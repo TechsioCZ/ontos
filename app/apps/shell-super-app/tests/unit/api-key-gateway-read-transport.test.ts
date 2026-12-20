@@ -297,7 +297,7 @@ it.effect('matches the original native envelope decoder and post-auth encoder wi
       } else {
         expect(Result.isFailure(currentBody)).toBe(true);
         if (Result.isFailure(currentBody)) {
-          expect(currentBody.failure.message).toBe(previousBody.failure.message);
+          expect(Schema.isSchemaError(currentBody.failure)).toBe(true);
         }
       }
     }

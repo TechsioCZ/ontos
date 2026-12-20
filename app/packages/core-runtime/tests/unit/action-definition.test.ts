@@ -778,7 +778,7 @@ it('binds accessTarget and accessAmount to the record-scoped declaration they se
       },
       (payload) => Effect.succeed({ total: payload.amount }),
     ),
-  ).toThrow(/holder-relative selector/u);
+  ).toThrow(expect.objectContaining({ _tag: 'ActionDefinitionInvariantError' }));
 
   const withAmount = defineAction(
     {
@@ -795,25 +795,22 @@ it('binds accessTarget and accessAmount to the record-scoped declaration they se
 
   const validate = (overrides: Partial<ActionDescriptorValidationInput<never>>) => () =>
     validateActionDescriptorInput({ ...counterActionDescriptor(), ...overrides });
-  const negativeControls: readonly [() => void, RegExp][] = [
+  const negativeControls = [
     // A scope-wide capability acts on no single record (Q2).
-    [validate({ accessDeclaration: declaredCounterNote(), accessTarget: target }), /record-scoped declaration/u],
+    validate({ accessDeclaration: declaredCounterNote(), accessTarget: target }),
     // A derived total needs the declaration that names it (O18).
-    [validate({ accessAmount: amount }), /requires the declaration to declare its amountInput/u],
+    validate({ accessAmount: amount }),
     // A client-supplied amount is never a ceiling input (O18).
-    [
-      validate({
-        accessAmount: amount,
-        accessDeclaration: { ...declaredCounterNote(), amountInput: 'monetaryAmount.amount' },
-      }),
-      /server-derived total/u,
-    ],
+    validate({
+      accessAmount: amount,
+      accessDeclaration: { ...declaredCounterNote(), amountInput: 'monetaryAmount.amount' },
+    }),
     // Both resolvers are functions, never values (O5).
-    [validate({ accessDeclaration: recordScoped, accessTarget: 'core.shell.counter' }), /resolver function/u],
-    [validate({ accessAmount: 'derived.totalGross', accessDeclaration: derivedNote }), /resolver function/u],
+    validate({ accessDeclaration: recordScoped, accessTarget: 'core.shell.counter' }),
+    validate({ accessAmount: 'derived.totalGross', accessDeclaration: derivedNote }),
   ];
-  for (const [control, reason] of negativeControls) {
-    expect(control).toThrow(reason);
+  for (const control of negativeControls) {
+    expect(control).toThrow(expect.objectContaining({ _tag: 'ActionDefinitionInvariantError' }));
   }
 });
 

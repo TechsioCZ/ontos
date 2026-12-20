@@ -172,7 +172,7 @@ it('refuses a Position from another Tenant in the declared request contract', ()
         },
       },
     }),
-  ).toThrow(/one Tenant/u);
+  ).toThrow(Schema.SchemaError);
 });
 
 it.effect('returns only a proven positive-union decision and records result evidence', () =>

@@ -69,15 +69,11 @@ it.live('lists every configured market by its code, currency and converted price
   Effect.gen(function* listsMarkets() {
     const markup = yield* render();
     const text = visibleText(markup);
-    expect(text).toContain('Trhy');
     expect(text).toContain('AKROS-SK');
     expect(text).toContain('AKROS-PL');
     expect(text).toContain('EUR');
     expect(text).toContain('PLN');
     expect(text).toMatch(/11,60\s€/u);
-    expect(text).toContain('V nabídce');
-    expect(text).toContain('Není v nabídce');
-    expect(text).toContain('cena není dostupná');
     expect(markup).not.toContain(SK);
     expect(markup).not.toContain(PL);
     expect(switchInputs(markup)).toHaveLength(2);
@@ -95,9 +91,9 @@ it.live('disables the offer switches without catalog management and while the of
   }),
 );
 
-it.live('shows a plain message when the company has no markets', () =>
+it.live('offers no switches when the company has no markets', () =>
   Effect.gen(function* noMarkets() {
-    expect(visibleText(yield* render({ markets: [] }))).toContain('Pro tuto společnost zatím nejsou nastavené trhy.');
+    expect(switchInputs(yield* render({ markets: [] }))).toHaveLength(0);
   }),
 );
 

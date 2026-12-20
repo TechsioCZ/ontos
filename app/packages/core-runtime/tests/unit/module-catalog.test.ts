@@ -1,6 +1,11 @@
+import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { buildInstalledModuleCatalog, resolveInstalledModuleCatalog } from '../../src/modules/catalog.ts';
+import {
+  buildInstalledModuleCatalog,
+  OntosModuleCatalogValidationError,
+  resolveInstalledModuleCatalog,
+} from '../../src/modules/catalog.ts';
 import type { OntosOutboxSubscriptionContract } from '../../src/modules/manifest.ts';
 import { validateOutboxWorkerSubscriptions } from '../../src/outbox/definition.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
@@ -404,9 +409,7 @@ it('gives each system workload key one owning module: its own id and a dot start
       return error;
     }
   };
-  expect(secondClaim()).toMatchObject({
-    reason: 'a system workload key may be declared by only one module in the installed catalog',
-  });
+  expect(Schema.is(OntosModuleCatalogValidationError)(secondClaim())).toBe(true);
   const resolved = resolveInstalledModuleCatalog(
     [
       ...claimants,

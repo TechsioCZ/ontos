@@ -36,9 +36,22 @@ trap 'rm -rf "$work"' EXIT
 
 empty() { jq -n '{runs: null, mutations: [], comparison: null}'; }
 
+# The services of the run's own plan artifact (zerops-delivery-plan, uploaded before its first mutation).
+planned_services() {
+  local artifact
+  artifact="$(gh api "$repository/actions/runs/$1/artifacts?name=zerops-delivery-plan" --jq '.artifacts[0].id // empty')" &&
+    [ -n "$artifact" ] &&
+    gh api "$repository/actions/artifacts/$artifact/zip" >"$work/plan-$1.zip" &&
+    unzip -p "$work/plan-$1.zip" plan.json | jq -cse '
+      if length == 1 and (.[0].services |
+        type == "array" and length > 0 and all(.[]; IN("app", "storefront", "shop", "n1")))
+      then .[0].services else error("no valid services after mutation") end'
+}
+
 # GitHub lists newest runs first. Read only through the first page containing our newest earlier
 # success. A moving page boundary, missing page, or missing origin must never hide a later mutation.
 read_runs() {
+  local candidate id services
   local page=1 suffix='' total='' expected count offset=0
   local route="$repository/actions/workflows/zerops-stage.yml/runs?per_page=50"
   : >"$work/runs.jsonl" || exit 1
@@ -60,12 +73,30 @@ read_runs() {
     ((count <= 50 && offset + count <= total && (count == 50 || offset + count == total))) || return 1
     jq -c --arg operator "$operator_run" '.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch") and
       .head_repository.id == .repository.id and .display_title != $operator) |
-      {conclusion, head_branch, head_sha, id, path, run_attempt, run_number, status}' \
+      {conclusion, event, head_branch, head_sha, id, path, run_attempt, run_number, status}' \
       "$work/page.json" >>"$work/runs.jsonl" || exit 1
     offset=$((offset + count))
-    if ((offset == total)) || jq -se --arg branch "$branch" --arg workflow "$workflow" --argjson n "$GITHUB_RUN_NUMBER" \
-      'any(.[]; (.head_branch == $branch or (.head_branch | startswith("candidate/"))) and .path == $workflow and .run_number < $n and
-        .status == "completed" and .conclusion == "success")' "$work/runs.jsonl" >/dev/null; then break; fi
+    # A dispatch can verify only a subset. Inspect each candidate's persisted plan before
+    # stopping pagination. Unknown artifacts cannot establish a global baseline.
+    while :; do
+      candidate="$(jq -sc --arg branch "$branch" --arg workflow "$workflow" --argjson n "$GITHUB_RUN_NUMBER" '
+        map(select((.head_branch == $branch or (.head_branch | startswith("candidate/"))) and .path == $workflow and
+          .run_number < $n and .status == "completed" and .conclusion == "success" and (.scoped != true))) |
+        max_by(.run_number)' "$work/runs.jsonl")" || return 1
+      [[ "$candidate" != null ]] || break
+      [[ "$(jq -r '.event' <<<"$candidate")" == workflow_dispatch ]] || break 2
+      id="$(jq -r '.id' <<<"$candidate")" || return 1
+      services="$(planned_services "$id")" || return 1
+      case "$services" in
+        '["app","storefront","shop","n1"]') break 2 ;;
+        '["app","storefront"]')
+          jq -c --argjson id "$id" 'if .id == $id then .scoped = true else . end' "$work/runs.jsonl" >"$work/marked" &&
+            mv "$work/marked" "$work/runs.jsonl" || return 1
+          ;;
+        *) return 1 ;;
+      esac
+    done
+    if ((offset == total)); then break; fi
     page=$((page + 1))
     suffix="&page=$page"
   done
@@ -100,7 +131,7 @@ esac
 jq -c --arg branch "$branch" --arg workflow "$workflow" --argjson number "$GITHUB_RUN_NUMBER" \
   '[.[] | select((.head_branch == $branch or (.head_branch | startswith("candidate/"))) and .path == $workflow and .run_number < $number)] | sort_by(-.run_number)' \
   "$work/runs.json" >"$work/earlier.json" || exit 1
-base="$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // null' "$work/earlier.json")" || exit 1
+base="$(jq -c 'first(.[] | select(.scoped != true and .status == "completed" and .conclusion == "success")) // null' "$work/earlier.json")" || exit 1
 if [ "$base" = null ]; then
   jq -n --slurpfile runs "$work/runs.json" '{runs: $runs[0], mutations: [], comparison: null}'
   exit $?
@@ -164,18 +195,6 @@ mutated() {
       then false
     else null end' "$collected"
 }
-# The services of the run's own plan artifact (zerops-delivery-plan, uploaded before its first mutation).
-planned_services() {
-  local artifact
-  artifact="$(gh api "$repository/actions/runs/$1/artifacts?name=zerops-delivery-plan" --jq '.artifacts[0].id // empty')" &&
-    [ -n "$artifact" ] &&
-    gh api "$repository/actions/artifacts/$artifact/zip" >"$work/plan-$1.zip" &&
-    unzip -p "$work/plan-$1.zip" plan.json | jq -cse '
-      if length == 1 and (.[0].services |
-        type == "array" and length > 0 and all(.[]; IN("app", "storefront", "shop", "n1")))
-      then .[0].services else error("no valid services after mutation") end'
-}
-
 # Keep the unbounded run and mutation lists in files, not in argv (which also has a per-argument limit on Linux).
 : >"$work/mutations.jsonl" || exit 1
 jq -r --argjson base "$base_number" '.[] | select(.run_number > $base) | .id' \

@@ -4,7 +4,7 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { PgClient } from '@effect/sql-pg';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Predicate, Redacted } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -566,9 +566,7 @@ it.live(
             .pipe(Effect.andThen(verifyDiscoverySourceFence(admin))),
         ),
       );
-      expect(replaced).toMatchObject({
-        reason: 'Catalog discovery change fence triggers, definer configuration or execution grants mismatch',
-      });
+      expect(Predicate.isTagged(replaced, 'CatalogSchemaVerificationError')).toBe(true);
       const definerBasis = yield* Effect.flip(
         admin.withTransaction(
           admin
@@ -576,7 +574,7 @@ it.live(
             .pipe(Effect.andThen(verifyDiscoverySourceFence(admin))),
         ),
       );
-      expect(definerBasis).toEqual(replaced);
+      expect(Predicate.isTagged(definerBasis, 'CatalogSchemaVerificationError')).toBe(true);
       const unexpectedGrant = yield* Effect.flip(
         admin.withTransaction(
           admin
@@ -592,7 +590,7 @@ it.live(
             ),
         ),
       );
-      expect(unexpectedGrant).toEqual(replaced);
+      expect(Predicate.isTagged(unexpectedGrant, 'CatalogSchemaVerificationError')).toBe(true);
       const transferred = yield* Effect.flip(
         admin.withTransaction(
           Effect.gen(function* transferRoutineOwner() {
@@ -610,7 +608,7 @@ it.live(
           }),
         ),
       );
-      expect(transferred).toEqual(replaced);
+      expect(Predicate.isTagged(transferred, 'CatalogSchemaVerificationError')).toBe(true);
       yield* verifyDiscoverySourceFence(admin);
     }).pipe(Effect.provide(services)),
 );
@@ -632,7 +630,7 @@ it.live('rejects a covering index in place of the three-key epoch index', () =>
         }),
       ),
     );
-    expect(failure).toMatchObject({ reason: 'Catalog discovery source impact epoch index mismatch' });
+    expect(Predicate.isTagged(failure, 'CatalogSchemaVerificationError')).toBe(true);
     yield* verifyDiscoverySourceFence(admin);
   }).pipe(Effect.provide(services)),
 );

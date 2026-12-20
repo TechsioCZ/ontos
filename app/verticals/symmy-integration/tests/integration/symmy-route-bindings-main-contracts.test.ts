@@ -112,7 +112,7 @@ const requiredOnly = (
   routeKey: SymmyEnrollmentRouteKey,
   contracts: readonly SymmyRouteContract[],
   enrolls?: (operation: SymmyRouteInventoryOperation) => boolean,
-) => requiredOnlyPlan(routeKey, contracts, true, enrolls).refusals.map(({ code, detail }) => `${code}: ${detail}`);
+) => requiredOnlyPlan(routeKey, contracts, true, enrolls).refusals;
 /** The customers route operations of these entrypoints. */
 const enrolling =
   (...entrypointKeys: readonly string[]) =>

@@ -2,7 +2,7 @@
 // The document edit saves against the revision its draft was built on: a page refresh that brings someone else's
 // change never moves a dirty draft onto the newer revision, so that change is refused instead of overwritten.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -84,8 +84,8 @@ const click = (name: string) => acted(() => Option.getOrThrow(Option.fromUndefin
 const save = (agenda: Agenda, count: number) =>
   click(labels.save).pipe(
     Effect.andThen(waitUntil(() => agenda.applied.length >= count)),
-    Effect.andThen(waitUntil(() => text().includes(labels.conflict) || text().includes(labels.saved))),
     Effect.andThen(networkIdle),
+    Effect.andThen(settle),
   );
 const toPage = (): void => {};
 
@@ -138,13 +138,13 @@ describe('document edit save against the revision of its draft', () => {
       expect(fieldValue(title)).toBe('Revize kotle 2026');
       yield* save(agenda, 1);
       expect(sentRevisions(agenda)).toEqual([3]);
-      expect(text()).toContain(labels.conflict);
+      expect(agenda.recordRevision).toBe(4);
       yield* click(labels.reloadLatest);
       expect(fieldValue(description)).toBe('Jejich popis');
       yield* typeInto(title, 'Revize kotle 2026');
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
-      expect(text()).toContain(labels.saved);
+      expect(agenda.recordRevision).toBe(5);
     }).pipe(Effect.provide(networkFor(agenda)));
   });
 
@@ -159,7 +159,7 @@ describe('document edit save against the revision of its draft', () => {
       yield* typeInto(title, 'Revize kotle 2026');
       yield* save(agenda, 1);
       expect(sentRevisions(agenda)).toEqual([4]);
-      expect(text()).toContain(labels.saved);
+      expect(agenda.recordRevision).toBe(5);
     }).pipe(Effect.provide(networkFor(agenda)));
   });
 
@@ -177,7 +177,7 @@ describe('document edit save against the revision of its draft', () => {
       yield* typeInto(title, 'Revize kotle 2027');
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
-      expect(text()).toContain(labels.saved);
+      expect(agenda.recordRevision).toBe(5);
     }).pipe(Effect.provide(networkFor(agenda)));
   });
 });

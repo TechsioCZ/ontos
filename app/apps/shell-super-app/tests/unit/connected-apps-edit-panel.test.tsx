@@ -1,4 +1,5 @@
 // @rstest-environment happy-dom
+import { saveLabelsFor } from '@app/admin-ui';
 import { settle, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   AgentAccessClientIdSchema,
@@ -22,6 +23,7 @@ import {
   ShellPolicyConflictProblemSchema,
 } from '../../shared/browser-api.ts';
 import { ConnectedAppsEditPanel } from '../../src/routes/[lang]/profile/connected-apps-edit-panel.tsx';
+import { writePolicyLabel } from '../../src/routes/[lang]/profile/connected-apps-model.ts';
 import { shellLocaleCopy } from '../support/shell-i18n.tsx';
 import { makeShellRouter, renderShellRoute } from '../support/shell-router.tsx';
 
@@ -126,13 +128,13 @@ const renderPanel = (props: Omit<ComponentProps<typeof ConnectedAppsEditPanel>, 
     return router;
   });
 
-/** The panel footer's Zavřít; the dialog's own close trigger carries the same label. */
+const labels = saveLabelsFor('cs');
 const closeButton = (): HTMLElement => {
-  const last = screen.getAllByRole('button', { name: 'Zavřít' }).at(-1);
-  if (last === undefined) {
-    throw new Error('The panel footer has no Zavřít button.');
+  const close = document.querySelector<HTMLElement>('button:has(+ [data-save-state])');
+  if (close === null) {
+    throw new Error('Missing panel footer close action.');
   }
-  return last;
+  return close;
 };
 
 const click = (element: HTMLElement) =>
@@ -140,13 +142,13 @@ const click = (element: HTMLElement) =>
     await userEvent.setup().click(element);
   }).pipe(Effect.andThen(settle));
 
-const saveButton = (): HTMLElement => screen.getByRole('button', { name: 'Uložit' });
+const saveButton = (): HTMLElement => screen.getByRole('button', { name: labels.save });
 
-it.live('changing the access writes nothing until Uložit, which writes once', () => {
+it.live('changing the access writes nothing until save, which writes once', () => {
   const bff = connectionBff();
   return Effect.gen(function* editThenSave() {
     yield* renderPanel(callbacks().props);
-    yield* click(screen.getByRole('radio', { name: 'Jen čtení' }));
+    yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
     yield* networkIdle;
     expect(bff.requests).toHaveLength(0);
     yield* click(saveButton());
@@ -157,15 +159,15 @@ it.live('changing the access writes nothing until Uložit, which writes once', (
   }).pipe(Effect.provide(bff.network));
 });
 
-it.live('leaving with unsaved changes asks first, and Zahodit změny sends nothing', () => {
+it.live('leaving with unsaved changes asks first, and discarding sends nothing', () => {
   const bff = connectionBff();
   return Effect.gen(function* leaveAsks() {
     const events = callbacks();
     yield* renderPanel(events.props);
-    yield* click(screen.getByRole('radio', { name: 'Jen čtení' }));
+    yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
     yield* click(closeButton());
     expect(events.closed).toHaveLength(0);
-    yield* click(screen.getByRole('button', { name: 'Zahodit změny' }));
+    yield* click(screen.getByRole('button', { name: labels.discard }));
     yield* networkIdle;
     expect(bff.requests).toHaveLength(0);
     expect(events.closed).toHaveLength(1);
@@ -177,7 +179,7 @@ it.live('says so and closes when the connection was revoked elsewhere', () => {
   return Effect.gen(function* revokedElsewhere() {
     const events = callbacks();
     yield* renderPanel(events.props);
-    yield* click(screen.getByRole('radio', { name: 'Jen čtení' }));
+    yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
     yield* click(saveButton());
     yield* waitUntil(() => events.stale.length > 0);
     yield* networkIdle;
@@ -186,7 +188,7 @@ it.live('says so and closes when the connection was revoked elsewhere', () => {
   }).pipe(Effect.provide(bff.network));
 });
 
-it.live('a route change with unsaved changes asks first, and Zahodit změny lets it go without saving', () => {
+it.live('a route change with unsaved changes asks first, and discarding lets it go without saving', () => {
   const bff = connectionBff();
   return Effect.gen(function* routeChangeAsks() {
     const router = yield* renderPanel(callbacks().props);
@@ -194,17 +196,17 @@ it.live('a route change with unsaved changes asks first, and Zahodit změny lets
     yield* Effect.promise(() => router.navigate({ search: { clean: 1 }, to: '/cs/profile' }));
     yield* settle;
     expect(router.state.location.href).toBe('/cs/profile?clean=1');
-    expect(screen.queryByRole('button', { name: 'Zahodit změny' })).toBeNull();
-    yield* click(screen.getByRole('radio', { name: 'Jen čtení' }));
+    expect(screen.queryByRole('button', { name: labels.discard })).toBeNull();
+    yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
     const navigations: string[] = [];
     const unsubscribe = router.history.subscribe(({ location }: { readonly location: { readonly href: string } }) => {
       navigations.push(location.href);
     });
     yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
     const navigation = yield* Effect.sync(() => router.navigate({ to: '/cs' }));
-    yield* waitUntil(() => screen.queryByRole('button', { name: 'Zahodit změny' }) !== null);
+    yield* waitUntil(() => screen.queryByRole('button', { name: labels.discard }) !== null);
     expect(router.state.location.href).toBe('/cs/profile?clean=1');
-    yield* click(screen.getByRole('button', { name: 'Zahodit změny' }));
+    yield* click(screen.getByRole('button', { name: labels.discard }));
     yield* Effect.promise(() => navigation);
     expect(router.state.location.pathname).toBe('/cs');
     expect(navigations).toEqual(['/cs']);

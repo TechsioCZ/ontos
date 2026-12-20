@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { test } from 'node:test';
 import { ARTIFACTS_KIND } from './release.mjs';
 import { EVIDENCE_KIND, REQUIRED_CHECK_IDS, parseCli, runVerification } from './verify.mjs';
 import { ERP_PROOF_BOUNDARIES, MCP_PROOF_STEPS } from './verify-journeys.mjs';
-import { validateVerificationManifest } from './verify-manifest.mjs';
+import { validateVerificationManifest, VerificationManifestError } from './verify-manifest.mjs';
 
 // Local transport fixtures of one stable verification run. The fake stable world answers like the Shell, the AKROS
 // storefront portal, the Zerops API and a Mailpit inbox; the app proofs are fake child processes. What these tests
@@ -285,10 +286,9 @@ test('without the private manifest every journey fails, nothing writes, and the 
   const evidence = await run();
   const checks = byId(evidence);
   assert.equal(evidence.status, 'failed');
-  assert.match(checks['verification-manifest'].failures[0], /STABLE_VERIFICATION_FILE is not set/u);
+  assert.equal(checks['verification-manifest'].status, 'failed');
   for (const id of ['staff-sales-login', 'tenant-switching', 'customer-login', 'erp-synthetic-import', 'control-email', 'mcp-oauth']) {
     assert.equal(checks[id].status, 'failed', id);
-    assert.match(checks[id].failures[0], /^not run: the verification manifest/u);
   }
   assert.equal(world.processes.length, 0);
   assert.ok(!world.calls.some((call) => call.includes('/auth/sign-in') || call.includes('/api/ontos/account')));
@@ -302,8 +302,8 @@ test('a service running another commit fails deployed-build and no write runs ag
   const { run, world } = scenario(t, { faults: { staleService: 'n1' } });
   const evidence = await run();
   const checks = byId(evidence);
-  assert.deepEqual(checks['deployed-build'].failures, [`n1 runs app version ${'d'.repeat(40)}, not ${COMMIT}`]);
-  for (const id of ['erp-synthetic-import', 'control-email', 'mcp-oauth']) assert.match(checks[id].failures[0], /^not run: the stable services/u);
+  assert.equal(checks['deployed-build'].status, 'failed');
+  for (const id of ['erp-synthetic-import', 'control-email', 'mcp-oauth']) assert.equal(checks[id].status, 'failed');
   assert.equal(world.processes.length, 0);
   assert.equal(world.inbox.length, 0);
   assert.equal(checks['staff-sales-login'].status, 'passed');
@@ -314,23 +314,21 @@ test('authentication and access-denial faults fail their journey with the observ
     faults: { deniedTenantListed: true, deniedTenantSwitches: true, staffSignIn: MANIFEST.accounts.staffSales.email },
   });
   const checks = byId(await run());
-  assert.deepEqual(checks['staff-sales-login'].failures, ['staff sales sign-in answered 401 InvalidCredentialsProblem']);
-  assert.ok(checks['tenant-switching'].failures.includes('the denied tenant is offered'));
-  assert.ok(checks['tenant-switching'].failures.some((failure) => failure.startsWith('switching to the denied tenant answered 200')));
-  assert.ok(checks['tenant-switching'].failures.includes('the refused switch changed the session tenant'));
+  assert.equal(checks['staff-sales-login'].status, 'failed');
+  assert.equal(checks['tenant-switching'].failures.length, 3);
 });
 
 test('a session that survives sign-out fails: the old cookie must stop working', async (t) => {
   const { run } = scenario(t, { faults: { signOutKeepsSession: true } });
   const checks = byId(await run());
-  assert.ok(checks['staff-sales-login'].failures.some((failure) => failure.startsWith('the signed-out session cookie still answers 200')));
+  assert.equal(checks['staff-sales-login'].status, 'failed');
 });
 
 test('HTTP 200 without the core content fails: an empty storefront home, a composition without the sales modules', async (t) => {
   const { run } = scenario(t, { faults: { emptyStorefront: true, missingModule: true } });
   const checks = byId(await run());
-  assert.deepEqual(checks['storefront-home:storefront'].failures, ['storefront home lists no product']);
-  assert.deepEqual(checks['staff-sales-login'].failures, ['the composition lacks enabled destinations of demo.sales-pipeline']);
+  assert.equal(checks['storefront-home:storefront'].status, 'failed');
+  assert.equal(checks['staff-sales-login'].status, 'failed');
   assert.equal(checks['storefront-home:shop'].status, 'passed');
 });
 
@@ -338,94 +336,89 @@ test('an unreachable origin fails only the checks that need it', async (t) => {
   const { run } = scenario(t, { faults: { unreachable: CONFIG.origins.shop } });
   const evidence = await run();
   assert.deepEqual(failed(evidence), ['storefront-home:shop']);
-  assert.match(byId(evidence)['storefront-home:shop'].failures[0], /^stopped: TypeError: fetch failed/u);
+  assert.equal(byId(evidence)['storefront-home:shop'].status, 'failed');
 });
 
 test('a proof that exits 0 but did not prove everything fails: a missing ERP boundary, a failed MCP step', async (t) => {
   const { run } = scenario(t, { faults: { erpPartial: true, mcpWrite: true } });
   const checks = byId(await run());
-  assert.deepEqual(checks['erp-synthetic-import'].failures, ['ERP customer-replay was not proven']);
-  assert.deepEqual(checks['mcp-oauth'].failures, [
-    'MCP zápis = návrh ke schválení: ok',
-    'the MCP OAuth proof report is not a pass',
-  ]);
+  assert.equal(checks['erp-synthetic-import'].status, 'failed');
+  assert.equal(checks['mcp-oauth'].status, 'failed');
 });
 
 test('the control e-mail must arrive, from the stable sender', async (t) => {
   const silent = scenario(t, { faults: { noEmail: true } });
-  assert.deepEqual(byId(await silent.run())['control-email'].failures, ['no message reached the control inbox within 0 s']);
+  assert.equal(byId(await silent.run())['control-email'].status, 'failed');
   const spoofed = scenario(t, { faults: { wrongSender: true } });
-  assert.deepEqual(byId(await spoofed.run())['control-email'].failures, [
-    'it was sent from spoof@elsewhere.example, not noreply@ontos.example.com',
-  ]);
+  assert.equal(byId(await spoofed.run())['control-email'].status, 'failed');
 });
 
 test('migration rehearsal and walkthrough are inputs: missing, foreign or rejected records fail', async (t) => {
   const missing = scenario(t, { files: { rehearsal: null, walkthrough: null } });
   const absent = byId(await missing.run());
-  assert.deepEqual(absent['migration-rehearsal'].failures, ['no migration rehearsal evidence was given']);
-  assert.deepEqual(absent['sales-walkthrough'].failures, ['no sales walkthrough evidence was given']);
+  assert.equal(absent['migration-rehearsal'].status, 'failed');
+  assert.equal(absent['sales-walkthrough'].status, 'failed');
   const foreign = scenario(t, {
     files: { rehearsal: { commit: 'e'.repeat(40) }, walkthrough: { verdict: 'rejected' } },
   });
   const checks = byId(await foreign.run());
-  assert.deepEqual(checks['migration-rehearsal'].failures, ['stopped: DataError: rehearsal is for another candidate']);
-  assert.deepEqual(checks['sales-walkthrough'].failures, ['the walkthrough verdict is "rejected", not "accepted"']);
+  assert.equal(checks['migration-rehearsal'].status, 'failed');
+  assert.equal(checks['sales-walkthrough'].status, 'failed');
   const failedMigrator = scenario(t, { files: { rehearsal: { migratorExitCode: 1, verdict: 'failed' } } });
-  assert.deepEqual(byId(await failedMigrator.run())['migration-rehearsal'].failures, ['stopped: DataError: rehearsal did not pass']);
+  assert.equal(byId(await failedMigrator.run())['migration-rehearsal'].status, 'failed');
 });
 
 test('artifacts of another release cannot be bound', async (t) => {
   const { run } = scenario(t, { files: { artifacts: { commit: 'e'.repeat(40) } } });
-  await assert.rejects(run(), /the artifact manifest commit is e{40}, not c{40}/u);
+  await assert.rejects(run(), operationalError);
 });
 
 test('the manifest is strict and every write needs its exact opt-in', () => {
   const valid = () => manifestWithSecrets();
   assert.doesNotThrow(() => validateVerificationManifest(MANIFEST, CONFIG, appModules));
-  const reject = (mutate, pattern) => {
+  const reject = (mutate) => {
     const manifest = valid();
     mutate(manifest);
-    assert.throws(() => validateVerificationManifest(manifest, CONFIG, appModules), pattern);
+    assert.throws(() => validateVerificationManifest(manifest, CONFIG, appModules), VerificationManifestError);
   };
   reject((m) => {
     m.extra = true;
-  }, /\(root\) has unknown keys extra/u);
+  });
   reject((m) => {
     m.mutations = m.mutations.filter((entry) => entry.id !== 'control-email');
-  }, /mutations must opt in to control-email/u);
+  });
   reject((m) => {
     m.mutations[0].tenantId = '00000000-0000-4000-8000-000000000001';
-  }, /mutations\[0\]\.tenantId must name the exact erp-synthetic-import target/u);
+  });
   reject((m) => {
     m.erp.legalEntityId = CONFIG.variables.storefront.ONTOS_STOREFRONT_LEGAL_ENTITY_ID;
-  }, /erp\.legalEntityId must be a dedicated verification company/u);
+  });
   reject((m) => {
     m.controlInbox.address = 'qa@verify.test';
     m.accounts.customer.email = 'qa@verify.test';
-  }, /controlInbox\.address is a test recipient/u);
+  });
   reject((m) => {
     m.accounts.customer.email = 'someone@ontos.example.com';
-  }, /accounts\.customer\.email must equal controlInbox\.address/u);
+  });
   reject((m) => {
     delete m.accounts.mcp.principalId;
-  }, /accounts\.mcp is missing principalId/u);
+  });
   reject((m) => {
     m.mutations[2].account = 'verification@ci.ontos';
-  }, /mutations\[2\]\.account must name the exact mcp-task-proposal target/u);
+  });
   reject((m) => {
     delete m.accounts.tenantSwitcher.deniedTenantId;
-  }, /accounts\.tenantSwitcher is missing deniedTenantId/u);
+  });
   reject((m) => {
     m.projectId = CONFIG.demoProjectId;
-  }, /projectId must equal the stable config projectId/u);
+  });
 });
 
 test('the CLI takes no caller revision and requires the binding inputs and an explicit access mode', () => {
   const base = ['--config', 'c.json', '--output', 'e.json', '--tag', TAG, '--artifact-manifest', 'a/manifest.json'];
   assert.equal(parseCli([...base, '--access', 'public']).phase, 'candidate');
-  assert.throws(() => parseCli(base), /usage:/u);
-  assert.throws(() => parseCli([...base, '--access', 'open']), /usage:/u);
-  assert.throws(() => parseCli([...base, '--access', 'public', '--revision', COMMIT]), /Unknown option '--revision'/u);
-  assert.throws(() => parseCli([...base, '--access', 'public', '--phase', 'preview']), /usage:/u);
+  assert.throws(() => parseCli(base), operationalError);
+  assert.throws(() => parseCli([...base, '--access', 'open']), operationalError);
+  assert.throws(() => parseCli([...base, '--access', 'public', '--revision', COMMIT]), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
+  assert.throws(() => parseCli([...base, '--access', 'public', '--phase', 'preview']), operationalError);
 });

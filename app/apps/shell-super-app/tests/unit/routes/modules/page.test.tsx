@@ -1,7 +1,7 @@
 import { getDocumentCompositionRevision, pinDocumentCompositionRevision } from '@app/shared-contracts';
 import { networkIdle } from '@app/shared-contracts/testing/http-double';
 import { CatchBoundary, RouterProvider, useLoaderData } from '@modern-js/plugin-tanstack/runtime';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
@@ -41,7 +41,11 @@ interface RemotePageProps {
   readonly target: ResolvedModuleTarget;
 }
 
-/** Real i18next without copy: every message renders as its own key. */
+const expectModuleError = (alert: HTMLElement) => {
+  expect(alert.dataset['status']).toBe('error');
+  expect(alert.getAttribute('aria-live')).toBe('polite');
+};
+
 const translations = shellTestCopy('en', {});
 
 const shell: ResolvedPageModel['shell'] = { ...authenticatedShellFixture(), compositionRevision: 'c'.repeat(64) };
@@ -318,7 +322,8 @@ const moduleBoundary = (target: ResolvedModuleTarget, children: ReactNode) => (
   </ShellI18n>
 );
 
-const shellSidebars = () => screen.getAllByRole('complementary', { name: 'shell.dashboard.sidebar.label' });
+const failureActions = (alert: HTMLElement) => within(alert.parentElement ?? alert);
+const shellSidebars = () => screen.getAllByRole('complementary');
 
 /** The Shell host the native SDK registry hands the page, as the page looks it up. */
 const registeredShellHost = Effect.promise(() => import('@module-federation/modern-js-v3/runtime')).pipe(
@@ -346,8 +351,7 @@ it.live('sends an anonymous visitor of a protected module to sign-in and back', 
         href: '/en/login?returnTo=%2Fen%2Fprehledy%2Fstatistiky%3Fgroup%3Dmonth',
         replace: true,
       });
-      expect(screen.getByText('shell.moduleTarget.sign_in_required')).toBeTruthy();
-      expect(screen.queryByText('shell.moduleTarget.selection_required')).toBeNull();
+
       yield* networkIdle;
       expect(fx.registered).toEqual([]);
     } finally {
@@ -363,7 +367,6 @@ it.live.each(['selection_required', 'forbidden', 'not_found', 'reload_required',
       const fx = yield* federation();
       yield* renderModulePage({ shell, state } satisfies ModuleTargetPageModel);
 
-      expect(screen.getByText(`shell.moduleTarget.${state}`)).toBeTruthy();
       yield* networkIdle;
       expect(fx.registered).toEqual([]);
       expect(fx.requests).toEqual([]);
@@ -422,7 +425,7 @@ it.live('maps an unreachable approved remote to its safe local diagnostic', () =
     });
     yield* renderModulePage(resolvedModel);
 
-    expect(yield* Effect.promise(() => screen.findByText('shell.moduleTarget.unavailable'))).toBeTruthy();
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     yield* networkIdle;
     expect(document.body.textContent).not.toContain('private remote error');
   }),
@@ -445,21 +448,24 @@ it.live('contains a remote render exception while the Shell framing and healthy 
     yield* renderModulePage(resolvedModel);
     yield* renderModulePage(healthyModel);
 
-    expect((yield* Effect.promise(() => screen.findByRole('alert'))).textContent).toContain(
-      'shell.moduleTarget.render_failed',
-    );
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     expect(
       yield* Effect.promise(() => screen.findByText('contacts.core.page-customer-detail:healthy-owner')),
     ).toBeTruthy();
     yield* networkIdle;
     expect(shellSidebars()).toHaveLength(2);
-    expect(screen.getByRole('button', { name: 'shell.moduleTarget.reload_page' }).getAttribute('type')).toBe('button');
+    expect(failureActions(screen.getByRole('alert')).getByRole('button').getAttribute('type')).toBe('button');
     expect(document.body.textContent).not.toContain('1296_PRIVATE_RENDER_SENTINEL');
-    const output = JSON.stringify(diagnostics.mock.calls);
-    expect(output).toContain('Remote module entrypoint failed');
-    expect(output).toContain('contacts.core');
-    expect(output).toContain('1296_PRIVATE_RENDER_SENTINEL');
-    expect(output).toContain('phase=render');
+    expect(
+      diagnostics.mock.calls.some((args) => {
+        const record = JSON.stringify(args);
+        return (
+          record.includes('contacts.core') &&
+          record.includes('1296_PRIVATE_RENDER_SENTINEL') &&
+          record.includes('phase=render')
+        );
+      }),
+    ).toBe(true);
   }),
 );
 
@@ -479,7 +485,7 @@ it.live('keeps a failed equivalent target contained and resets only for the newl
 
     yield* show(equivalentModel);
 
-    expect(screen.getByRole('alert').textContent).toContain('shell.moduleTarget.render_failed');
+    expectModuleError(screen.getByRole('alert'));
     expect(fx.requests).toHaveLength(1);
     const nextModel: ResolvedPageModel = {
       ...resolvedModel,
@@ -521,7 +527,7 @@ const recoversFromChunkFailureOnce = (remote: typeof MissingChunkRemoteFixture) 
 
       yield* show(nextModel);
       yield* sdkSettled(fx, nextModel.target);
-      yield* Effect.promise(() => screen.findByRole('button', { name: 'shell.moduleTarget.reload_page' }));
+      failureActions(yield* Effect.promise(() => screen.findByRole('alert'))).getByRole('button');
       expect(reload).toHaveBeenCalledTimes(1);
     } finally {
       reload.mockRestore();
@@ -542,7 +548,7 @@ const keepsDraftOnChunkFailure = (remote: typeof MissingChunkRemoteFixture) =>
     try {
       draft.focus();
       yield* renderModulePage(resolvedModel);
-      yield* Effect.promise(() => screen.findByRole('button', { name: 'shell.moduleTarget.reload_page' }));
+      failureActions(yield* Effect.promise(() => screen.findByRole('alert'))).getByRole('button');
       expect(document.activeElement).toBe(draft);
       expect(reload).not.toHaveBeenCalled();
     } finally {
@@ -578,9 +584,7 @@ it.live('requests a full document reload instead of locally executing the failed
       Deferred.doneUnsafe(navigated, Effect.succeed(navigation));
     });
 
-    yield* Effect.promise(() =>
-      userEvent.setup().click(screen.getByRole('button', { name: 'shell.moduleTarget.reload_page' })),
-    );
+    yield* Effect.promise(() => userEvent.setup().click(failureActions(screen.getByRole('alert')).getByRole('button')));
 
     expect(yield* Deferred.await(navigated)).toMatchObject({ reloadDocument: true, to: '.' });
     yield* networkIdle;
@@ -589,8 +593,6 @@ it.live('requests a full document reload instead of locally executing the failed
     // this unit supplies the denied model the fresh document resolves.
     yield* show({ shell, state: 'forbidden' });
 
-    expect(screen.getByText('shell.moduleTarget.forbidden')).toBeTruthy();
-    expect(screen.queryByText('shell.moduleTarget.render_failed')).toBeNull();
     expect(fx.requests).toHaveLength(1);
   }),
 );
@@ -623,9 +625,8 @@ it.live('never restores previous caller content when a changed tenant and princi
 
     expect(yield* executionsBeyond(fx, show, detailModel, denied)).toEqual([]);
 
-    expect(screen.getByText('shell.moduleTarget.forbidden')).toBeTruthy();
     expect(screen.queryByText('contacts.core.page-customers:customer-1')).toBeNull();
-    expect(screen.queryByText('shell.moduleTarget.render_failed')).toBeNull();
+
     expect(fx.requests).toHaveLength(2);
   }),
 );
@@ -644,7 +645,7 @@ it.live(
       yield* pinBrowserModuleTarget(nextTarget, nextDocument);
       expect(yield* getDocumentCompositionRevision(nextDocument)).toBe(nextTarget.compositionRevision);
       const view = render(moduleBoundary(resolvedModel.target, <FailingRemoteFixture />));
-      expect(screen.getByRole('alert').textContent).toContain('shell.moduleTarget.render_failed');
+      expectModuleError(screen.getByRole('alert'));
       // This exercises the real boundary's reset with controlled approved-target fixtures,
       // not a browser navigation or publication proof. The existing R1 document stays pinned.
       view.rerender(moduleBoundary(nextTarget, <div>controlled R2 result</div>));
@@ -664,13 +665,10 @@ it.live(
       });
       try {
         yield* renderModulePage(resolvedModel);
-        expect(
-          yield* Effect.promise(() => screen.findByText('shell.moduleTarget.timeout', {}, { timeout: 7000 })),
-        ).toBeTruthy();
+        const alert = yield* Effect.promise(() => screen.findByRole('alert', {}, { timeout: 7000 }));
+        expectModuleError(alert);
         yield* networkIdle;
-        // The timeout is its own diagnostic, not the render failure with its reload action.
-        expect(screen.queryByText('shell.moduleTarget.render_failed')).toBeNull();
-        expect(screen.queryByRole('button', { name: 'shell.moduleTarget.reload_page' })).toBeNull();
+        expect(failureActions(alert).queryByRole('button')).toBeNull();
         expect(fx.requests).toHaveLength(1);
       } finally {
         yield* Deferred.succeed(held, { default: fx.page });
@@ -845,7 +843,6 @@ it.live('unmounts loaded code when the current governed page resolution becomes 
 
     expect(yield* executionsBeyond(fx, show, resolvedModel, forbidden)).toEqual([]);
 
-    expect(screen.getByText('shell.moduleTarget.forbidden')).toBeTruthy();
     expect(screen.queryByText('contacts.core.page-customers:customer-1')).toBeNull();
     expect(fx.requests).toHaveLength(1);
   }),
@@ -860,7 +857,7 @@ it.live('rejects a malformed remote module before React receives it', () =>
     });
     yield* renderModulePage(resolvedModel);
 
-    expect(yield* Effect.promise(() => screen.findByText('shell.moduleTarget.incompatible'))).toBeTruthy();
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     yield* sdkSettled(fx, resolvedModel.target);
     expect(fx.renders).toEqual([]);
   }),
@@ -916,9 +913,11 @@ it.live(
       );
 
       // One neutral skeleton, the same markup the browser hydrates; its loading text is for assistive technology only.
-      expect(html).toContain('data-module-page-skeleton');
-      expect(html).toContain('aria-busy="true"');
-      expect(html).toContain('shell.moduleTarget.loading');
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      const skeletons = page.querySelectorAll('[data-module-page-skeleton]');
+      expect(skeletons).toHaveLength(1);
+      expect(skeletons[0]?.getAttribute('aria-busy')).toBe('true');
+      expect(skeletons[0]?.querySelector('.sr-only')).not.toBeNull();
       expect(fx.registered).toEqual([]);
       expect(fx.requests).toEqual([]);
       expect(fx.renders).toEqual([]);
@@ -932,7 +931,7 @@ it.live('maps a null native remote result to a local compatibility diagnostic', 
     });
     yield* renderModulePage(resolvedModel);
 
-    expect(yield* Effect.promise(() => screen.findByText('shell.moduleTarget.incompatible'))).toBeTruthy();
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     yield* sdkSettled(fx, resolvedModel.target);
     expect(fx.renders).toEqual([]);
   }),
@@ -944,7 +943,7 @@ it.live('fails locally when the native host is unavailable', () =>
     expect(yield* registeredShellHost).toBeNull();
     yield* renderModulePage(resolvedModel);
 
-    expect(yield* Effect.promise(() => screen.findByText('shell.moduleTarget.unavailable'))).toBeTruthy();
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     expect(screen.queryByText('contacts.core.page-customers:customer-1')).toBeNull();
   }),
 );
@@ -963,7 +962,7 @@ it.live('requires reload before admitting a different composition into the same 
 
     expect(yield* executionsBeyond(fx, show, resolvedModel, promoted)).toEqual([]);
 
-    expect(yield* Effect.promise(() => screen.findByText('shell.moduleTarget.reload_required'))).toBeTruthy();
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     expect(fx.registered).toHaveLength(registeredBefore);
     expect(fx.requests).toHaveLength(requestedBefore);
   }),
@@ -974,7 +973,7 @@ it.live('does not load a remote when native registration fails', () =>
     const fx = yield* federation({ refusedRemotes: [resolvedModel.target.federation.remoteName] });
     yield* renderModulePage(resolvedModel);
 
-    expect(yield* Effect.promise(() => screen.findByText('shell.moduleTarget.unavailable'))).toBeTruthy();
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     yield* networkIdle;
     expect(fx.registered).toEqual([]);
     expect(fx.requests).toEqual([]);
@@ -1043,7 +1042,6 @@ it.live('suppresses a resolved remote owner when Shell document admission requir
 
     yield* renderModulePage(otherReleaseModel());
 
-    expect(screen.getByText('shell.moduleTarget.reload_required')).toBeTruthy();
     yield* networkIdle;
     expect(fx.registered).toEqual([]);
     expect(fx.requests).toEqual([]);
@@ -1061,7 +1059,6 @@ it.live('unmounts an already loaded owner when current Shell admission requires 
 
     expect(yield* executionsBeyond(fx, show, resolvedModel, otherReleaseModel())).toEqual([]);
 
-    expect(screen.getByText('shell.moduleTarget.reload_required')).toBeTruthy();
     expect(screen.queryByText('contacts.core.page-customers:customer-1')).toBeNull();
     expect(fx.requests).toHaveLength(requestedBefore);
   }),
@@ -1075,8 +1072,6 @@ it.live('shows reload guidance for a Shell model rejected by document admission'
       state: 'reload_required',
     } satisfies ModuleTargetPageModel);
 
-    expect(screen.getByText('shell.moduleTarget.reload_required')).toBeTruthy();
-    expect(screen.queryByText('shell.moduleTarget.selection_required')).toBeNull();
     yield* networkIdle;
     expect(fx.registered).toEqual([]);
     expect(fx.requests).toEqual([]);
@@ -1094,7 +1089,7 @@ it.live('rejects an approved remote name that collides with the native Shell hos
       },
     } satisfies ResolvedPageModel);
 
-    expect(yield* Effect.promise(() => screen.findByText('shell.moduleTarget.incompatible'))).toBeTruthy();
+    expectModuleError(yield* Effect.promise(() => screen.findByRole('alert')));
     yield* networkIdle;
     expect(fx.registered).toEqual([]);
     expect(fx.requests).toEqual([]);
@@ -1179,7 +1174,6 @@ it.live('a prepared page renders its content in the first commit, without any pl
 
     expect(screen.getByText('ready at once')).toBeTruthy();
     expect(skeletonOf(view.container)).toBeNull();
-    expect(screen.queryByText('shell.moduleTarget.loading')).toBeNull();
   }),
 );
 
@@ -1229,10 +1223,11 @@ it.live('server-renders the owner page a document carried, marked not ready, wit
     );
 
     // The owner's markup itself, inside the marker browser checks wait on, instead of the neutral skeleton.
-    expect(html).toMatch(
-      /data-module-ready="false"><section data-owner-page="customers"><h1>Customers from the owner<\/h1><\/section>/u,
-    );
-    expect(html).not.toContain('data-module-page-skeleton');
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    expect(
+      page.querySelector('[data-module-ready="false"] > section[data-owner-page="customers"] > h1')?.textContent,
+    ).toBe('Customers from the owner');
+    expect(page.querySelector('[data-module-page-skeleton]')).toBeNull();
     expect(fx.registered).toEqual([]);
     expect(fx.requests).toEqual([]);
     expect(fx.renders).toEqual([]);

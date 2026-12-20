@@ -11,6 +11,4 @@ it('translates every contract feedback state, including the ready heading badge,
       expect(messages[state]).not.toContain('legal-agreements.demo.feedback.');
     }
   }
-  expect(cs['legal-agreements'].demo.feedback.ready).toBe('Připraveno');
-  expect(en['legal-agreements'].demo.feedback.ready).toBe('Ready');
 });

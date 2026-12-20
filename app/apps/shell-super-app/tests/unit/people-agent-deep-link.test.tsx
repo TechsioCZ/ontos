@@ -2,7 +2,7 @@
 import { settle, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { AGENT_ACCESS_PATHS, AgentEntityOverviewSchema } from '@app/shared-contracts/agent-access';
 import type { AgentEntityOverview } from '@app/shared-contracts/agent-access';
-import { browserNetwork, pinTestDocument, serveApi } from '@app/shared-contracts/testing/http-double';
+import { browserNetwork, networkIdle, pinTestDocument, serveApi } from '@app/shared-contracts/testing/http-double';
 import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder, HttpRouter, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 import { useLoaderData } from '@modern-js/plugin-tanstack/runtime';
@@ -20,14 +20,10 @@ const target = '00000000-0000-4000-8000-000000000003';
 const agentName = 'Asistent provozu';
 const linkedUrl = `/cs/people?agent=${target}`;
 const czech = shellLocaleCopy('cs');
-const copy = (key: string) => {
-  expect(czech.exists(key), `${key} has cs copy`).toBe(true);
-  return czech.t(key);
-};
-const editorTitle = () => {
-  expect(czech.exists('shell.agents.editor.editTitle')).toBe(true);
-  return czech.t('shell.agents.editor.editTitle', { name: agentName });
-};
+const issueButton = () =>
+  screen.queryByRole('button', {
+    name: (name, element) => name.length > 0 && element.matches('[role=dialog] section > h3 + p + div > button'),
+  });
 
 const overview = (hasProfile = true, principalId = target) =>
   Schema.decodeUnknownSync(AgentEntityOverviewSchema)({
@@ -72,7 +68,7 @@ const agentNetwork = (read: () => AgentEntityOverview, forbidden = false) =>
       AGENT_ACCESS_PATHS.list,
       Effect.suspend(() =>
         forbidden
-          ? HttpServerResponse.json({ detail: copy('shell.agents.errors.forbidden') }, { status: 403 })
+          ? HttpServerResponse.json({ detail: 'forbidden' }, { status: 403 })
           : Schema.encodeEffect(AgentEntityOverviewSchema)(read()).pipe(Effect.flatMap(HttpServerResponse.json)),
       ).pipe(Effect.orDie),
     ),
@@ -90,8 +86,8 @@ const agentRouter = (company: () => string = () => 'company') =>
     url: linkedUrl,
   });
 
-const editorName = () => screen.getByRole('textbox', { name: new RegExp(copy('shell.agents.editor.name'), 'u') });
-const editor = () => screen.queryByRole('dialog', { name: editorTitle() });
+const editorName = () => screen.getByLabelText(/./u, { selector: 'input[name=displayName]' });
+const editor = () => screen.queryByRole('dialog');
 
 afterEach(cleanup);
 
@@ -104,22 +100,20 @@ it.live('opens the linked real agent editor in-place, without a workforce route 
     yield* waitUntil(() => editor() !== null);
     expect(editorName().getAttribute('value')).toBe(agentName);
     expect(router.state.location.href).toBe(linkedUrl);
-    yield* waitUntil(() => screen.queryByText(copy('shell.agents.keys.empty')) !== null);
+    yield* waitUntil(() => issueButton() !== null);
+    yield* networkIdle;
   }).pipe(Effect.provide(agentNetwork(() => overview()))),
 );
 
-it.live('shows an absent profile honestly and an agent without roles as having no rights', () =>
+it.live('does not allow key issuance from a linked agent without a profile', () =>
   Effect.gen(function* absentAgentProfile() {
     yield* pinTestDocument;
     yield* agentEntitiesData.refresh('company');
     yield* renderShellRoute(agentRouter(), czech);
     yield* waitUntil(() => editor() !== null);
-    expect(screen.getByText(copy('shell.agents.section.noProfile'))).toBeTruthy();
-    expect(screen.queryByText(copy('shell.agents.connections.policy.approval'))).toBeNull();
-    // Rights come only from roles: an agent with none says so, and nothing it could use is listed.
-    expect(screen.getByText(copy('shell.agents.roles.badgeNone'))).toBeTruthy();
-    expect(screen.getByText(copy('shell.agents.roles.none'))).toBeTruthy();
-    expect(screen.getByText(copy('shell.agents.roles.usableNone'))).toBeTruthy();
+    yield* networkIdle;
+    expect(editorName().getAttribute('value')).toBe(agentName);
+    expect(issueButton()).toBeNull();
   }).pipe(Effect.provide(agentNetwork(() => overview(false)))),
 );
 
@@ -132,7 +126,8 @@ it.live('drops an old agent detail when the selected company no longer admits th
     const router = agentRouter(() => company);
     yield* renderShellRoute(router, czech);
     yield* waitUntil(() => editor() !== null);
-    yield* waitUntil(() => screen.queryByText(copy('shell.agents.keys.empty')) !== null);
+    yield* waitUntil(() => issueButton() !== null);
+    yield* networkIdle;
 
     company = 'other-company';
     answer = overview(true, '00000000-0000-4000-8000-000000000009');
@@ -151,7 +146,7 @@ it.live('does not render an admin-only creation control for a member without age
       agentRouter(() => 'forbidden-company'),
       czech,
     );
-    yield* waitUntil(() => screen.queryByText(copy('shell.agents.errors.forbidden')) !== null);
-    expect(screen.queryByRole('button', { name: copy('shell.agents.section.create') })).toBeNull();
+    yield* waitUntil(() => screen.queryAllByRole('alert').length > 0);
+    expect(screen.getByRole('button').closest('[role=alert]')).not.toBeNull();
   }).pipe(Effect.provide(agentNetwork(() => overview(), true))),
 );

@@ -21,14 +21,14 @@ const text = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 interface Logged {
   readonly level: LogLevel.LogLevel;
-  readonly record: string;
+  readonly record: unknown;
 }
 
 /** The answer of a page read that ends as stated, and every record the server writes about it at the level it runs at. */
 const answering = (reads: Effect.Effect<string, MandatoryReadFailure>, outcome = okOutcome(application)) => {
   const logged: Logged[] = [];
   const logger = Logger.make(({ logLevel, message }) => {
-    logged.push({ level: logLevel, record: text(message) });
+    logged.push({ level: logLevel, record: message });
   });
   const run = releaseGate({ profile, reads: () => reads, request }).pipe(
     Effect.provide(recordingResolution(outcome).layer),
@@ -46,25 +46,25 @@ const failures = [
       reason: 'The Product answer is not for the Product and channel asked',
     }),
     level: 'Warn',
-    record: ['"failure":"OwnerResponseMismatchError"', '"ownerCode":"PRODUCT_OTHER"', '"ownerCorrelation":"owner-42"'],
+    record: { failure: 'OwnerResponseMismatchError', ownerCode: 'PRODUCT_OTHER', ownerCorrelation: 'owner-42' },
     status: 503,
   },
   {
     failure: new OwnerUnavailableError({ reason: 'The Storefront API could not be reached' }),
     level: 'Warn',
-    record: ['"failure":"OwnerUnavailableError"'],
+    record: { failure: 'OwnerUnavailableError' },
     status: 503,
   },
   {
     failure: new OwnerRateLimitedError({ reason: 'limited', retryAfterSeconds: 4 }),
     level: 'Warn',
-    record: ['"failure":"OwnerRateLimitedError"'],
+    record: { failure: 'OwnerRateLimitedError' },
     status: 429,
   },
   {
     failure: new PageRefusedError({ refusal: { outcome: 'NOT_DISCLOSED' } }),
     level: 'Info',
-    record: ['"failure":"PageRefusedError"', '"refusal":"NOT_DISCLOSED"'],
+    record: { failure: 'PageRefusedError', refusal: 'NOT_DISCLOSED' },
     status: 404,
   },
 ] as const;
@@ -77,10 +77,8 @@ it.effect('records every failed page read with its reason class, the owner’s c
       const decision = yield* run;
       expect(decision.kind === 'ANSWER' ? decision.response.status : undefined).toBe(status);
       expect(logged.map((entry) => entry.level)).toEqual([level]);
-      for (const part of [...record, `"status":${status}`]) {
-        expect(logged[0]?.record).toContain(part);
-      }
-      expect(logged[0]?.record).not.toContain('visitor-secret');
+      expect(logged[0]?.record).toContainEqual(expect.objectContaining({ ...record, status }));
+      expect(text(logged[0]?.record)).not.toContain('visitor-secret');
     }
   }),
 );
@@ -93,7 +91,7 @@ it.effect('records a page whose reads ran past their deadline', () =>
     const decision = yield* Fiber.join(fiber);
     expect(decision.kind === 'ANSWER' ? decision.response.status : undefined).toBe(503);
     expect(logged.map((entry) => entry.level)).toEqual(['Warn']);
-    expect(logged[0]?.record).toContain('"failure":"DEADLINE"');
+    expect(logged[0]?.record).toContainEqual(expect.objectContaining({ failure: 'DEADLINE' }));
   }),
 );
 
@@ -110,18 +108,18 @@ it.effect('records a page that no context of this application can be built for, 
     );
     const decision = yield* other.run;
     expect(decision.kind === 'ANSWER' ? decision.response.status : undefined).toBe(404);
-    expect(other.logged[0]?.record).toContain('"failure":"RequestContextRefusedError"');
-    expect(other.logged[0]?.record).toContain('"refusal":"APPLICATION_MISMATCH"');
+    expect(other.logged[0]?.record).toContainEqual(expect.objectContaining({ failure: 'RequestContextRefusedError' }));
+    expect(other.logged[0]?.record).toContainEqual(expect.objectContaining({ refusal: 'APPLICATION_MISMATCH' }));
 
-    const logged: string[] = [];
+    const logged: unknown[] = [];
     const logger = Logger.make(({ message }) => {
-      logged.push(text(message));
+      logged.push(message);
     });
     yield* releaseGate({
       profile,
       reads: () => Effect.succeed('VIEW'),
       request: getRequest({ headers: { host: 'evil.example' } }),
     }).pipe(Effect.provide(recordingResolution(okOutcome()).layer), Effect.provide(Logger.layer([logger])));
-    expect(logged[0]).toContain('"failure":"HOST_NOT_APPROVED"');
+    expect(logged[0]).toContainEqual(expect.objectContaining({ failure: 'HOST_NOT_APPROVED' }));
   }),
 );

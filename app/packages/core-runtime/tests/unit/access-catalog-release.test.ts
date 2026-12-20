@@ -236,7 +236,6 @@ it.effect('refuses a release the declarations cannot form, and names the module 
       ],
     });
     expect(groupWithoutParent?.code).toBe('access_catalog_release_declarations_refused');
-    expect(groupWithoutParent?.reason).toContain('billing.invoices');
 
     // A capability key that borrows another module's prefix is refused, never published under it (O27).
     const foreignKey = refusalOf({

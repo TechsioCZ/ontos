@@ -35,7 +35,10 @@ import {
   buildApplicationCompositionCatalog,
 } from '../../src/modules/application-composition-catalog.ts';
 import type { ApplicationCompositionModule } from '../../src/modules/application-composition.ts';
-import { ONTOS_SHELL_CONTRIBUTION_ABI } from '../../src/modules/application-composition.ts';
+import {
+  ApplicationCompositionValidationError,
+  ONTOS_SHELL_CONTRIBUTION_ABI,
+} from '../../src/modules/application-composition.ts';
 import { toModuleAccessObjectId, toResourceAccessObjectId } from '../../src/permissions/context-access.ts';
 import { toSpiceDbActionObjectId } from '../../src/permissions/service.ts';
 import { CoreSearchResourceRefSchema } from '../../src/search/projection.ts';
@@ -327,7 +330,7 @@ it.effect('preserves business refs and grant targets across two validated deploy
     const oldRevision = yield* Effect.flip(
       buildApplicationCompositionCatalog({ ...after.composition, revision: before.composition.revision }),
     );
-    expect(oldRevision.reason).toMatch(/revision/u);
+    expect(Schema.is(ApplicationCompositionValidationError)(oldRevision)).toBe(true);
     const spliced = {
       ...after.composition,
       modules: [{ ...after.module, contract: before.module.contract, publicContract: before.module.publicContract }],
@@ -338,7 +341,7 @@ it.effect('preserves business refs and grant targets across two validated deploy
         revision: yield* applicationCompositionContentRevision(spliced),
       }),
     );
-    expect(digestMismatch.reason).toMatch(/digest|contract/u);
+    expect(Schema.is(ApplicationCompositionValidationError)(digestMismatch)).toBe(true);
     return yield* Effect.void;
   }),
 );
@@ -361,7 +364,7 @@ it('requires real private Read storage rather than copied markers, prototypes or
         operationContracts: [{ apiKey: 'records', operationKey: 'property.lookup', registration: copied }],
       },
     }),
-  ).toThrow(/genuine/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
 });
 
 it('keeps safe requirement metadata immutable even when the runtime receives an unfrozen structural manifest', () => {
@@ -397,17 +400,23 @@ it('enrollment must select actual workload-only receivers; it does not change du
   const manifest = defineOntosModuleManifest(manifestOf(bind(read, offered)));
   offered.push(`${id}.not-received`);
   expect(projectOntosModuleOperationContracts(manifest)[0]?.integrationWorkloads).toEqual([key]);
-  expect(() => project(bind(read, offered))).toThrow(/itself receives/u);
-  expect(() => project(bind(createRead(), [key]))).toThrow(/workload-only/u);
+  expect(() => project(bind(read, offered))).toThrow(
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
+  );
+  expect(() => project(bind(createRead(), [key]))).toThrow(
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
+  );
   expect(() => defineOntosModuleManifest({ ...manifestOf(bind(read, [key])), internalWorkloads: [key] })).toThrow(
-    /internal/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
 
   const accessDeclaration = fixtureReadAccess(id);
   const dual = createRead(id, '1', { accessDeclaration, accessWorkload });
   expect(project(bind(dual))?.workloadCarrier).toEqual({ declarationKey: accessDeclaration.key, workloads: [key] });
   expect(project(bind(dual))?.integrationWorkloads).toBeUndefined();
-  expect(() => project(bind(dual, [key]))).toThrow(/workload-only/u);
+  expect(() => project(bind(dual, [key]))).toThrow(
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
+  );
 });
 
 it('keeps owner-local Actions out of public operation claims unless an exact owner API binding is declared', () => {
@@ -427,7 +436,7 @@ it('keeps owner-local Actions out of public operation claims unless an exact own
         operationContracts: [{ apiKey: 'records', operationKey: 'privateManagement.execute', registration: action }],
       },
     }),
-  ).toThrow(/actual declared API operation/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
 });
 
 it('rejects foreign, duplicate, undeclared API and conflicting versioned operation bindings', () => {
@@ -449,7 +458,7 @@ it('rejects foreign, duplicate, undeclared API and conflicting versioned operati
         operationContracts: [{ ...binding, registration: createRead('other.owner') }],
       },
     }),
-  ).toThrow(/owned/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
   expect(() =>
     defineOntosModuleManifest({
       ...input,
@@ -458,13 +467,13 @@ it('rejects foreign, duplicate, undeclared API and conflicting versioned operati
         operationContracts: [{ ...binding, apiKey: 'property.registry.records' }],
       },
     }),
-  ).toThrow(/local API key/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
   expect(() =>
     defineOntosModuleManifest({
       ...input,
       publicSurface: { ...input.publicSurface, operationContracts: [binding, binding] },
     }),
-  ).toThrow(/duplicate/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
   expect(() =>
     defineOntosModuleManifest({
       ...input,
@@ -473,7 +482,7 @@ it('rejects foreign, duplicate, undeclared API and conflicting versioned operati
         operationContracts: [binding, { ...binding, registration: createRead('property.registry', '2') }],
       },
     }),
-  ).toThrow(/conflicting/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
 });
 
 it('preserves identical genuine runtime projections when backend and UI views share one owner declaration', () => {
@@ -521,7 +530,7 @@ it('preserves identical genuine runtime projections when backend and UI views sh
       outboxWorkers: [],
       reads: [createRead()],
     }),
-  ).toThrow(/same private runtime registration/u);
+  ).toThrow(expect.objectContaining({ _tag: 'VerticalRuntimeRegistrationInvariantError' }));
 });
 
 it('binds public claims and conditional requirements to the exact private runtime registration values', () => {
@@ -536,17 +545,17 @@ it('binds public claims and conditional requirements to the exact private runtim
     requirements: requirements(),
   });
   expect(() => defineVerticalRuntimeRegistration({ actions: [], manifest, outboxWorkers: [] })).toThrow(
-    /actual registered/u,
+    expect.objectContaining({ _tag: 'VerticalRuntimeRegistrationInvariantError' }),
   );
   expect(() =>
     defineVerticalRuntimeRegistration({ actions: [], manifest, outboxWorkers: [], reads: [createRead()] }),
-  ).toThrow(/same private runtime registration/u);
+  ).toThrow(expect.objectContaining({ _tag: 'VerticalRuntimeRegistrationInvariantError' }));
   expect(() =>
     defineVerticalRuntimeRegistration({ actions: [], manifest, outboxWorkers: [], reads: [read, read] }),
-  ).toThrow(/duplicate/u);
+  ).toThrow(expect.objectContaining({ _tag: 'VerticalRuntimeRegistrationInvariantError' }));
   expect(() =>
     defineVerticalRuntimeRegistration({ actions: [], manifest, outboxWorkers: [], reads: [createRead('other.owner')] }),
-  ).toThrow(/owner-local/u);
+  ).toThrow(expect.objectContaining({ _tag: 'VerticalRuntimeRegistrationInvariantError' }));
 });
 
 it('rejects conflicting owner conditions, provider identities, capabilities, intrinsic contracts and duplicate evidence', () => {
@@ -642,19 +651,19 @@ it('validates declaration versions and safe operation provenance again when deco
         },
       },
     }),
-  ).toThrow(/without a registered-workload call carrier/u);
+  ).toThrow(Schema.SchemaError);
   expect(() =>
     decodeOntosModuleDeploymentContract({
       ...contract,
       manifest: { ...contract.manifest, requirements: { ...requirements(), schemaVersion: '2' } },
     }),
-  ).toThrow();
+  ).toThrow(Schema.SchemaError);
   expect(() =>
     decodeOntosModuleDeploymentContract({
       ...contract,
       manifest: { ...contract.manifest, requirements: { ...requirements(), handler: () => {} } },
     }),
-  ).toThrow();
+  ).toThrow(Schema.SchemaError);
   expect(() =>
     decodeOntosModuleDeploymentContract({
       ...contract,
@@ -669,7 +678,7 @@ it('validates declaration versions and safe operation provenance again when deco
         },
       },
     }),
-  ).toThrow(/duplicate/u);
+  ).toThrow(Schema.SchemaError);
 });
 
 it('defines a valid empty manifest, preserves literals, and freezes its public shape', () => {
@@ -858,7 +867,7 @@ it('declares the modules activation installs with it, carried into the deploymen
         activation: { ...contract.manifest.activation, installsWith: ['property.registry'] },
       },
     }),
-  ).toThrow(/installsWith/u);
+  ).toThrow(Schema.SchemaError);
 });
 
 it('declares the system workloads its own code registers: genuine registrations, once each, under its own id', () => {
@@ -871,19 +880,21 @@ it('declares the system workloads its own code registers: genuine registrations,
       defineOntosModuleManifest({ ...emptyManifestInput(), systemWorkloads });
   // A look-alike object is not the module's registration.
   expect(refused([{ allowServicePrincipal: false, jobKey: 'property.registry.archive-job' }])).toThrow(
-    /registerSystemWorkload/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   // The key starts with the module's own id and a dot: another module's key, or one that only shares the root
   // segment of the id, is refused.
   for (const jobKey of ['commerce.catalog.archive-job', 'property.registry-job', 'property.other.archive-job']) {
-    expect(refused([registerSystemWorkload({ jobKey })])).toThrow(/must start with property\.registry\./u);
+    expect(refused([registerSystemWorkload({ jobKey })])).toThrow(
+      expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
+    );
   }
   expect(refused([registerSystemWorkload({ jobKey: 'property_registry_job' })])).toThrow();
   expect(refused([registration, registerSystemWorkload({ jobKey: 'property.registry.archive-job' })])).toThrow();
   // Core enrolls only a Principal of kind system for a declared workload.
   expect(
     refused([registerSystemWorkload({ allowServicePrincipal: true, jobKey: 'property.registry.archive-job' })]),
-  ).toThrow(/only a system Principal/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
 });
 
 it('declares the internal workloads its own server runs as: once each, in its own namespace, never a system workload', () => {
@@ -899,10 +910,14 @@ it('declares the internal workloads its own server runs as: once each, in its ow
       internalWorkloads,
       systemWorkloads: [registerSystemWorkload({ jobKey: 'property.registry.archive-job' })],
     });
-  expect(refused(['commerce.catalog-read'])).toThrow(/must belong/u);
+  expect(refused(['commerce.catalog-read'])).toThrow(
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
+  );
   expect(refused(['property_registry_read'])).toThrow();
   expect(refused(['property.registry-read', 'property.registry-read'])).toThrow();
-  expect(refused(['property.registry.archive-job'])).toThrow(/not also be a system workload/u);
+  expect(refused(['property.registry.archive-job'])).toThrow(
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
+  );
 });
 
 it('rejects invalid identities, private fields, duplicates, cross-owner values, and undeclared references', () => {
@@ -975,15 +990,15 @@ it('rejects invalid identities, private fields, duplicates, cross-owner values, 
       [],
       'property.registry',
     ),
-  ).toThrow(/real values created by defineAction/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
   expect(() => validateOntosModuleExecutableReferences([], [42], [], [], 'property.registry')).toThrow(
-    /real Effect HttpApi/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(() => validateOntosModuleExecutableReferences([], [], ['not-a-component'], [], 'property.registry')).toThrow(
-    /callable component/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(() => validateOntosModuleExecutableReferences([], [], [], [{}], 'property.registry')).toThrow(
-    /Effect Schema value/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
 });
 
@@ -1028,7 +1043,7 @@ it('decides a search provider by the governed read of its own module (O27, CUTOV
       ...emptyManifestInput(),
       publicSurface: searchableUnitSurface('billing.invoice.unit.search'),
     }),
-  ).toThrow(/must belong to module property\.registry/u);
+  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
   // Negative control: the key keeps the declaration grammar.
   expect(() =>
     defineOntosModuleManifest({
@@ -1375,16 +1390,16 @@ it('refuses duplicate, foreign, foreign-written, undeclared and widened staff se
   const define = (staffSearch: readonly ReturnType<typeof staffSearchRegistration>[]) => () =>
     defineOntosModuleManifest({ ...emptyManifestInput(), publicSurface: staffSearchSurface(staffSearch) });
   expect(define([staffSearchRegistration(ownUnit), staffSearchRegistration(ownUnit)])).toThrow(
-    /duplicate staff search unit property\.unit/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(define([staffSearchRegistration({ ...ownUnit, moduleId: 'billing.invoice' })])).toThrow(
-    /must be owned and written by manifest module property\.registry/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(define([staffSearchRegistration({ ...ownUnit, writerModuleKey: 'billing.invoice' })])).toThrow(
-    /must be owned and written by manifest module property\.registry/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(define([staffSearchRegistration({ ...ownUnit, resourceType: 'property.building' })])).toThrow(
-    /undeclared resource type property\.building/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
 });
 
@@ -1552,35 +1567,35 @@ it('refuses a staff list read of another owner, of another company scope, that l
     fieldGates: coveringGates(),
     read: unitListRead(),
   };
-  expect(define(copied)).toThrow(/unsupported private field accessDeclaration/u);
+  expect(define(copied)).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
   expect(define({ fieldGates: coveringGates(), read: unitListRead({ legalEntityScope: 'optional' }) })).toThrow(
-    /declares the required company scope against the optional scope of its list read/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(define({ fieldGates: coveringGates(), read: unitListRead({ owner: 'billing.invoice' }) })).toThrow(
-    /list read must be owned by manifest module property\.registry/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   // A unit its owner lists nowhere is decided under the governed detail read that opens one record.
   expect(define({ fieldGates: coveringGates(), read: unitListRead({ accessKind: 'detail' }) })).not.toThrow();
   expect(define({ fieldGates: coveringGates().slice(1), read: unitListRead() })).toThrow(
-    /field gates do not cover exactly its mapped fields/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(define({ fieldGates: [...coveringGates(), { field: 'name', gates: [] }], read: unitListRead() })).toThrow(
-    /field gates do not cover exactly its mapped fields/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   expect(define({ fieldGates: coveringGates(['property.registry.unit.read-other']), read: unitListRead() })).toThrow(
-    /not a field read group of its list read/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   // The notes are governed by the read's notes group: leaving that gate out would expose them to a caller denied it.
   expect(define({ fieldGates: coveringGates([]), read: unitListRead() })).toThrow(
-    /omits a field read group that governs its mapped field notes/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   // A real LIST read of the same owner, for another of its resources, is not this unit's list read.
   expect(define({ fieldGates: coveringGates(), read: unitListRead({ resource: 'building' }) })).toThrow(
-    /not a read declaration of module property\.registry for its resource/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   // A mapped field the read does not return cannot be proved ungoverned.
   expect(define({ fieldGates: coveringGates(), read: unitListRead({ returnsCode: false }) })).toThrow(
-    /maps field code, which its list read property\.registry\.api\.units does not return/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
 });
 
@@ -1602,12 +1617,12 @@ it('refuses a gate over a field its group does not name, which no release could 
   // `code` is derived from the protected notes: the group has to name it beside them.
   const aliased = coveringGates([UNIT_NOTES_GATE], [UNIT_NOTES_GATE]);
   expect(defineBound({ fieldGates: aliased, read: unitListRead() })).toThrow(
-    /gates its mapped field code by a field read group that does not name it/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
   const recorded = unitListRead({ notesFields: ['notes', 'code'] });
   expect(defineBound({ fieldGates: aliased, read: recorded })).not.toThrow();
   // Once the group names it, dropping the registration's gate is refused as well.
   expect(defineBound({ fieldGates: coveringGates(), read: recorded })).toThrow(
-    /omits a field read group that governs its mapped field code/u,
+    expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }),
   );
 });

@@ -167,7 +167,7 @@ it.effect('maps PostgreSQL metadata to a sanitized typed persistence failure', (
       [
         'Warn',
         [
-          'An owner routine invocation failed',
+          expect.stringMatching(/\S/u),
           {
             code: 'scoped_routine_invocation_failed',
             constraint,

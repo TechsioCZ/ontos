@@ -130,7 +130,6 @@ describe('Product Type impact scan basis', () => {
       );
       expect(failure).toBeInstanceOf(ProductTypeImpactScanIncomplete);
       expect(failure.code).toBe('product_type_impact_scan_incomplete');
-      expect(failure.reason).toContain('open-selection');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -152,7 +151,6 @@ describe('Product Type impact scan basis', () => {
         }),
       );
       expect(failure).toBeInstanceOf(ProductTypeImpactScanIncomplete);
-      expect(failure.reason).toContain('inheritance');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

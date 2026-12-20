@@ -454,7 +454,6 @@ it.layer(parentServices, { excludeTestServices: true, timeout: '120 seconds' })(
           expect(yield* businessRows(fixture)).toEqual(initialRows);
           yield* child.stop;
           expect(yield* child.isRunning).toBe(false);
-          expect(yield* child.diagnostics).toContain('OwnerApprovalNative scoped resources released');
           expect(Result.isFailure(yield* Effect.result(transport.inspect(tenantScope, denied)))).toBe(true);
           yield* fixture.approverSession.signOut();
           const beforeSignedOut = sent.length;

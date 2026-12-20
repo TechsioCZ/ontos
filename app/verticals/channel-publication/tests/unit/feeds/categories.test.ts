@@ -138,7 +138,7 @@ describe('Category of an offer (#1732)', () => {
       for (const entries of [[mapping(uuid(50), HEUREKA_A)], [override(identityKey, HEUREKA_A)]]) {
         const lacking = yield* read('HEUREKA', [...entries, elsewhere], assigned);
         expect(lacking.categories).toEqual([]);
-        expect(lacking.notes[0]?.reason).toContain('not in the supplied recipient category list');
+        expect(lacking.notes.map(({ field }) => field)).toEqual(['category']);
         const unsupplied = yield* assembleFeedConfiguration(registrationOf('HEUREKA'), entries);
         const without = yield* readOfferCategories(
           { scope: sellingScopeOf(contextOf('HEUREKA')), selection },
@@ -149,7 +149,7 @@ describe('Category of an offer (#1732)', () => {
           Effect.provide(Layer.mergeAll(worldCategories([offer(selection, { categories: assigned })]), digestLayer)),
         );
         expect(without.categories).toEqual([]);
-        expect(without.notes[0]?.reason).toContain('no recipient category list is supplied');
+        expect(without.notes.map(({ field }) => field)).toEqual(['category']);
       }
     }),
   );

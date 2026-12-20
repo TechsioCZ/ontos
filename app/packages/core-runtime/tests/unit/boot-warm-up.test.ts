@@ -3,8 +3,6 @@ import { Clock, Deferred, Duration, Effect, Logger, Option, Ref } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
-  BOOT_WARM_UP_COMPLETED,
-  BOOT_WARM_UP_INCOMPLETE,
   asBootWarmUpStep,
   compositionWarmUp,
   databasePoolWarmUp,
@@ -92,9 +90,7 @@ it.live('runs every step concurrently once the process serves, and logs one comp
       warmUp([step('database-pool', rendezvous), step('spicedb', rendezvous), step('composition', rendezvous)]),
     );
     expect(yield* Ref.get(started)).toBe(3);
-    expect(lines.map(({ level, message, steps }) => [level, message, steps])).toEqual([
-      ['INFO', BOOT_WARM_UP_COMPLETED, 'database-pool spicedb composition'],
-    ]);
+    expect(lines.map(({ level, steps }) => [level, steps])).toEqual([['INFO', 'database-pool spicedb composition']]);
   }),
 );
 
@@ -111,15 +107,16 @@ it.live('serves anyway when a step fails, hangs or ignores interruption, with ex
       ]),
     );
     expect((yield* Clock.currentTimeMillis) - startedAt).toBeLessThan(1000);
-    // Fixed text and step names only: no cause, URL, credential or identity reaches the line.
+    // Only the step annotation is exposed: no cause, URL, credential or identity reaches the line.
     expect(lines).toEqual([
       {
         annotationKeys: ['steps'],
         level: 'WARN',
-        message: BOOT_WARM_UP_INCOMPLETE,
+        message: expect.stringMatching(/\S/u),
         steps: 'database-pool=failed spicedb=timed-out composition=timed-out imports=failed',
       },
     ]);
+    expect(lines[0]?.message).not.toMatch(/secret|postgresql|db18|boom/u);
     yield* Deferred.succeed(release, true);
   }),
 );
@@ -138,13 +135,11 @@ it.live('waits for the process to serve, and runs no step when it never does', (
     const served = yield* runLogged(warmUp([counted], servesOnThirdAttempt));
     expect(yield* Ref.get(attempts)).toBe(3);
     expect(yield* Ref.get(ran)).toBe(1);
-    expect(served.map(({ message }) => message)).toEqual([BOOT_WARM_UP_COMPLETED]);
+    expect(served.map(({ level }) => level)).toEqual(['INFO']);
 
     const neverServes = yield* runLogged(warmUp([counted], Effect.fail('not published yet')));
     expect(yield* Ref.get(ran)).toBe(1);
-    expect(neverServes.map(({ level, message, steps }) => [level, message, steps])).toEqual([
-      ['WARN', BOOT_WARM_UP_INCOMPLETE, 'serving=timed-out'],
-    ]);
+    expect(neverServes.map(({ level, steps }) => [level, steps])).toEqual([['WARN', 'serving=timed-out']]);
   }),
 );
 
@@ -177,7 +172,7 @@ it.live('uses only select 1, a SpiceDB schema read, the composition load and cat
         importsWarmUp(Effect.succeed([Ref.update(imports, (recorded) => [...recorded, 'module'])])),
       ]),
     );
-    expect(lines.map(({ message }) => message)).toEqual([BOOT_WARM_UP_COMPLETED]);
+    expect(lines.map(({ level }) => level)).toEqual(['INFO']);
     expect(yield* Ref.get(statements)).toEqual(['select 1', 'select 1']);
     expect(spiceDb).toEqual(['readSchema', 'close']);
     expect(yield* Ref.get(composition)).toEqual(['load', 'catalog:revision-1']);

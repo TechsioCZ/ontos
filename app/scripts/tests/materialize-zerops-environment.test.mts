@@ -6,6 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { parseDocument } from 'yaml';
 
 import {
+  ZeropsEnvironmentMaterializationError,
   materializeZeropsEnvironment,
   materializeZeropsSetupFiles,
   SYMMY_INGRESS_VARIABLE,
@@ -83,7 +84,7 @@ for (const example of [
   it.effect(`rejects ${example.matches} exact matches instead of selecting a prefix or the first duplicate`, () =>
     Effect.gen(function* rejectsAmbiguousSetup() {
       const error = yield* Effect.flip(materializeZeropsEnvironment(example.input, stage, HOST));
-      expect(error.message).toBe(`zerops.yaml needs exactly one setup "${HOST}", found ${example.matches}`);
+      expect(error).toBeInstanceOf(ZeropsEnvironmentMaterializationError);
     }),
   );
   it.effect(`the real CLI rejects ${example.matches} matches without overwriting an existing output`, () =>
@@ -120,13 +121,13 @@ for (const example of [
 it.effect('rejects malformed YAML and a selected setup without its own deployment environment', () =>
   Effect.gen(function* rejectsInvalidSelectedSetup() {
     const malformed = yield* Effect.flip(materializeZeropsEnvironment('zerops: [', stage, HOST));
-    expect(malformed.message).toContain('has no zerops setups');
+    expect(malformed).toBeInstanceOf(ZeropsEnvironmentMaterializationError);
     const input = parseDocument(fixture);
     for (const phase of ['build', 'run']) {
       input.deleteIn(['zerops', 1, phase, 'envVariables', 'ULTRAMODERN_DEPLOYMENT_ENVIRONMENT']);
     }
     const missingEnvironment = yield* Effect.flip(materializeZeropsEnvironment(input.toString(), stage, HOST));
-    expect(missingEnvironment.message).toContain('no zerops.yaml setup sets ULTRAMODERN_DEPLOYMENT_ENVIRONMENT');
+    expect(missingEnvironment).toBeInstanceOf(ZeropsEnvironmentMaterializationError);
   }),
 );
 
@@ -162,7 +163,7 @@ for (const bytes of [49_999, 50_000, 50_001]) {
         expect(new TextEncoder().encode(text).byteLength).toBe(bytes);
       } else {
         const error = yield* Effect.flip(materializeZeropsEnvironment(input, stage, HOST));
-        expect(error.message).toContain('must be smaller than 50000 bytes');
+        expect(error).toBeInstanceOf(ZeropsEnvironmentMaterializationError);
       }
     }),
   );
@@ -246,7 +247,7 @@ it.effect('splits every setup into one pushable file per setup', () =>
       ],
     });
     const unnamed = yield* Effect.flip(materializeZeropsSetupFiles(`${fixture}  - setup: ../escape\n`, production));
-    expect(unnamed.message).toContain('cannot name a file');
+    expect(unnamed).toBeInstanceOf(ZeropsEnvironmentMaterializationError);
   }),
 );
 

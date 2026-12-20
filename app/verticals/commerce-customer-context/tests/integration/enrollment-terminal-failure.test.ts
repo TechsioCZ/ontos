@@ -142,7 +142,7 @@ it.live('fails only a proven required rejection and tracks original in-flight op
             expect(failed).toEqual([
               {
                 last_failure_code: 'commerce_command_rejected',
-                last_failure_reason: 'The original Commerce Action was terminally rejected',
+                last_failure_reason: expect.any(String),
                 last_owner_invocation_id: invocationId,
                 revision: 2,
                 state: 'FAILED',

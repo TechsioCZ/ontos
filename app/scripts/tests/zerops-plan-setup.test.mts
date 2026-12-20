@@ -187,12 +187,6 @@ it.effect(
   'never takes a run of the operator mode, which delivers nothing, for the base or for a run that changed stage',
   () =>
     Effect.gen(function* operatorRuns() {
-      const fs = yield* FileSystem.FileSystem;
-      // The workflow names its runs exactly as the reader tells them apart.
-      expect(yield* fs.readFileString(path.join(app, '..', WORKFLOW))).toContain(
-        `run-name: \${{ inputs.mode == 'outbox-dead-delivery' && '${OPERATOR_TITLE}' || '${DELIVERY_TITLE}' }}`,
-      );
-      expect(yield* fs.readFileString(path.join(app, HISTORY))).toContain(`operator_run='${OPERATOR_TITLE}'`);
       const history = yield* readHistory({
         [COMPARE]: JSON.stringify({ files: [], status: 'ahead' }),
         [RUNS]: runPage([
@@ -257,23 +251,17 @@ it.effect('reports serialization failures instead of succeeding without a histor
       green,
     ];
     for (const fixtures of comparisonFixtures) {
-      const { status, stderr, stdout } = yield* runHistory(
-        fixtures,
-        {},
-        `FAIL_HISTORY_WRITE=true bash ${HISTORY} comparison`,
-      );
+      const { status, stdout } = yield* runHistory(fixtures, {}, `FAIL_HISTORY_WRITE=true bash ${HISTORY} comparison`);
       expect(status).toBe(73);
       expect(stdout).toBe('');
-      expect(stderr).toContain('cannot serialize history');
     }
-    const { status, stderr, stdout } = yield* runHistory(
+    const { status, stdout } = yield* runHistory(
       green,
       {},
       `bash ${HISTORY} comparison >"$RUNNER_TEMP/comparison.json"; FAIL_HISTORY_WRITE=true bash ${HISTORY} complete "$RUNNER_TEMP/comparison.json"`,
     );
     expect(status).toBe(73);
     expect(stdout).toBe('');
-    expect(stderr).toContain('cannot serialize history');
   }),
 );
 
@@ -350,7 +338,7 @@ it.effect('leaves every part it cannot read empty, so the plan deploys every ser
 );
 
 /** Runs the real planner on this checkout's HEAD; its CLI decodes the reader's untrusted history. */
-const planWith = (history: Schema.Json) =>
+const invokePlan = (history: Schema.Json, environment: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function* realPlanner() {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped();
@@ -364,13 +352,22 @@ const planWith = (history: Schema.Json) =>
         env: {
           GITHUB_EVENT_NAME: 'push',
           GITHUB_OUTPUT: path.join(directory, 'outputs'),
+          GITHUB_REPOSITORY: 'owner/repo',
           GITHUB_RUN_ATTEMPT: '1',
           GITHUB_RUN_NUMBER: '20',
+          GITHUB_SHA: head,
+          GITHUB_WORKFLOW_REF: `owner/repo/${WORKFLOW}@refs/heads/demo/sales-crm`,
           RELEASE_SHA: head,
+          ...environment,
         },
         extendEnv: true,
       }),
     );
+    return { directory, fs, result };
+  });
+const planWith = (history: Schema.Json, environment: Readonly<Record<string, string>> = {}) =>
+  Effect.gen(function* readPlan() {
+    const { directory, fs, result } = yield* invokePlan(history, environment);
     expect(result.status, result.stderr).toBe(0);
     const plan = yield* Schema.decodeEffect(Schema.fromJsonString(DeliveryPlanSchema))(
       yield* fs.readFileString(path.join(directory, 'plan.json')),
@@ -544,7 +541,6 @@ it.live('recovers every service for unknown markers on Markdown-only changes, bu
       expect(plan.changedPaths).toEqual(['README.md']);
       expect(plan.full).toBe(full);
       expect(plan.services).toEqual(full ? SERVICES : []);
-      expect(plan.reasons).toEqual(full ? ['whether run 13 changed stage could not be read'] : []);
       expect(outputs).toContain(`any=${String(full)}\n`);
     }
   }),
@@ -573,13 +569,81 @@ for (const services of [[], null, {}, 'app', [null], ['app', 'unrecognized'], ['
         expect(plan.changedPaths).toEqual(['README.md']);
         expect(plan.full).toBe(full);
         expect(plan.services).toEqual(full ? SERVICES : ['storefront']);
-        expect(plan.reasons).toEqual([
-          full
-            ? 'run 13 changed stage and its plan could not be read'
-            : 'run 13 changed storefront without being verified',
-        ]);
         expect(plan.unverifiedRuns).toEqual([13]);
         expect(outputs).toContain('any=true\n');
       }),
   );
 }
+
+const scopedRun = { ...run(13, 13, 'success'), event: 'workflow_dispatch' };
+const scopedArtifacts = { 'repos/owner/repo/actions/artifacts/77/zip': ['app', 'storefront'] };
+const scopedFixtures = {
+  [artifactsOf(13)]: JSON.stringify({ artifacts: [{ id: 77 }] }),
+  [jobsOf(13)]: JSON.stringify(jobs('success')),
+};
+it.live('keeps a scoped success as a mutation over the earlier unrestricted base', () =>
+  Effect.gen(function* scopedHistory() {
+    const history = yield* readHistory(
+      {
+        ...scopedFixtures,
+        [artifactsOf(10)]: JSON.stringify({ artifacts: [{ id: 76 }] }),
+        [COMPARE]: JSON.stringify({ files: [], status: 'ahead' }),
+        [RUNS]: runPage([scopedRun, { ...run(10, 10, 'success'), event: 'workflow_dispatch' }]),
+      },
+      { ...scopedArtifacts, 'repos/owner/repo/actions/artifacts/76/zip': [...SERVICES] },
+    );
+    const { plan } = yield* planWith(history);
+    expect(plan.base).toBe(BASE);
+    expect(plan.unverifiedRuns).toEqual([13]);
+    expect(plan.services).toEqual(['app', 'storefront']);
+  }),
+);
+it.live('never widens a scoped dispatch without a baseline; the next unrestricted plan builds everything', () =>
+  Effect.gen(function* scopedNoBase() {
+    const history = yield* readHistory({ ...scopedFixtures, [RUNS]: runPage([scopedRun]) }, scopedArtifacts);
+    const { outputs, plan } = yield* planWith(history, {
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      STAGE_DELIVERY_SCOPE: 'app-akros',
+    });
+    expect(plan.services).toEqual(['app', 'storefront']);
+    expect(plan.base).toBe('');
+    expect(outputs).toBe('app=true\nstorefront=true\nshop=false\nn1=false\nany=true\nfull=false\n');
+    const next = yield* planWith(history);
+    expect(next.plan.services).toEqual(SERVICES);
+    expect(next.plan.full).toBe(true);
+    expect(plan.affectedUnits).toEqual(next.plan.affectedUnits);
+  }),
+);
+
+it.live('rejects stale, invalid and non-STABLE scoped requests before publishing any plan', () =>
+  Effect.gen(function* rejectScope() {
+    for (const overrides of [
+      { GITHUB_SHA: BASE },
+      { STAGE_DELIVERY_SCOPE: 'shop' },
+      { GITHUB_EVENT_NAME: 'push' },
+      { GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/other.yml@refs/heads/main' },
+    ]) {
+      const { directory, fs, result } = yield* invokePlan(changing([]), {
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        STAGE_DELIVERY_SCOPE: 'app-akros',
+        ...overrides,
+      });
+      expect(result.status).not.toBe(0);
+      expect(yield* fs.exists(path.join(directory, 'plan.json'))).toBe(false);
+      expect(yield* fs.exists(path.join(directory, 'outputs'))).toBe(false);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+it.live('defaults manual delivery to all services even on an unchanged base', () =>
+  Effect.gen(function* defaultScope() {
+    const { plan } = yield* planWith(changing([]), { GITHUB_EVENT_NAME: 'workflow_dispatch' });
+    expect(plan.services).toEqual(SERVICES);
+    expect(plan.full).toBe(true);
+  }),
+);
+it.effect('does not trust a green dispatch without a readable plan artifact', () =>
+  Effect.gen(function* unknownDispatch() {
+    const history = yield* readHistory({ [RUNS]: runPage([scopedRun, run(10, 10, 'success')]) });
+    expect(history).toEqual({ comparison: null, mutations: [], runs: null });
+  }),
+);

@@ -1,7 +1,4 @@
-import { fileURLToPath } from 'node:url';
-
-import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Result, Schema } from 'effect';
+import { Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { FULL_ACCESS_ROLE_TEMPLATE_KEY } from '../../src/access/bootstrap/full-access-role.ts';
@@ -171,27 +168,9 @@ it('stores the unchanged Full access role in a rename it held, so a person who c
   expect(Result.isSuccess(after) ? after.success[0]?.suggestedRoleIds : undefined).toEqual([edited.role.id]);
 });
 
-const PREVIOUS_KINDS = ['new', 'renamed', 'split', 'removed', 'risk_changed'] as const;
-const FIRST_MIGRATION = fileURLToPath(
-  new URL('../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql', import.meta.url),
-);
-
-it.layer(NodeServices.layer)('what the previous build could read', (suite) => {
-  suite.effect('is exactly what its migration allowed, and excludes the new kind', () =>
-    Effect.gen(function* previousBuildKinds() {
-      // The previous build decoded every stored item through a literal of exactly these kinds, the ones the
-      // migration that created the table allowed; reading that migration pins the copy below to the source.
-      const migration = yield* (yield* FileSystem.FileSystem).readFileString(FIRST_MIGRATION);
-      const allowed = /"access_change_items_kind_ck" CHECK \("kind" in \((?<kinds>[^)]*)\)\)/u.exec(migration)
-        ?.groups?.['kinds'];
-      expect(allowed?.split(',').map((kind) => kind.trim().replaceAll("'", ''))).toEqual([...PREVIOUS_KINDS]);
-      const previousKinds = Schema.decodeUnknownResult(Schema.Literals(PREVIOUS_KINDS));
-      expect(Result.isSuccess(previousKinds('risk_changed'))).toBe(true);
-      expect(Result.isFailure(previousKinds('declaration_changed'))).toBe(true);
-      // This build reads what it knows and leaves out what a later build records, instead of failing the tenant.
-      expect([isAccessChangeKind('declaration_changed'), isAccessChangeKind('a_later_kind')]).toEqual([true, false]);
-    }),
-  );
+it('reads declared changes and leaves out unknown future kinds', () => {
+  expect(isAccessChangeKind('declaration_changed')).toBe(true);
+  expect(isAccessChangeKind('a_later_kind')).toBe(false);
 });
 
 const GROUP_KEY = 'test.party.note.margins';

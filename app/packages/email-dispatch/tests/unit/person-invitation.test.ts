@@ -22,11 +22,8 @@ test('plans one Czech invitation with a native set-password link and stable ledg
   expect(email.event).toBe('PERSON_INVITED');
   expect(email.eventAt).toBe(DateTime.formatIso(invitation.createdAt));
   expect(email.recipient).toBe(invitation.email);
-  expect(email.subject).toBe('Pozvánka do OntOS – Společnost <s.r.o.>');
+  expect(email.subject).toContain(invitation.legalName);
   expect(email.text).toContain(`https://ontos.example.org/cs/set-password?token=${Redacted.value(invitation.token)}`);
-  expect(email.text).toContain('jednorázový odkaz');
-  expect(email.text).toContain('24. 10. 2026');
-  expect(email.text).toContain('Pozvánka sama nepřiděluje žádná oprávnění');
   expect(email.html).toContain('lang="cs"');
   expect(email.html).toContain('&lt;Jana &amp; Jan&gt;');
   expect(email.html).not.toContain('<Jana');

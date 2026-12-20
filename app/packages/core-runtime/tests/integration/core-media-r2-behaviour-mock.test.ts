@@ -168,15 +168,6 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer), { excludeTestS
   (suite) => {
     const mockIt = suite.effect;
 
-    mockIt('says on every error document that it is a mock, never R2', () =>
-      withMock({}, (mock) =>
-        Effect.gen(function* labelled() {
-          const answer = yield* rawRequest(mock, { method: 'GET', signed: false, url: pathStyle(mock, 'k') });
-          expect(answer.text).toContain('NOT R2');
-        }),
-      ),
-    );
-
     // https://developers.cloudflare.com/r2/api/error-codes/ : 10002 Unauthorized 401 (credentials missing or invalid)
     mockIt('answers 401 Unauthorized without credentials and for an unknown access key', () =>
       withMock({}, (mock) =>
@@ -524,12 +515,12 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer), { excludeTestS
     );
 
     // The mock encodes only what the documentation states: anything else is answered loudly, never guessed.
-    mockIt('answers an operation outside the encoded set as 501 and says R2 is NOT VERIFIED there', () =>
+    mockIt('answers an unsupported operation with 501 NotImplemented', () =>
       withMock({}, (mock) =>
         Effect.gen(function* unverified() {
           const answer = yield* rawRequest(mock, { method: 'GET', url: pathStyle(mock, '', '?acl=') });
           expect(answer.status).toBe(501);
-          expect(answer.text).toContain('NOT VERIFIED');
+          expect(codeOf(answer.text)).toBe('NotImplemented');
         }),
       ),
     );

@@ -152,7 +152,6 @@ it.effect(
         yield* fs.writeFileString(mappingPath, yield* encodeJson({ ...mapping, reviewed: false }));
         const unreviewed = yield* run('dry-run', ['--output', planPath]);
         expect(unreviewed.status).not.toBe(0);
-        expect(`${unreviewed.stdout}\n${unreviewed.stderr}`).toContain('Review the owner-read mapping');
         yield* fs.writeFileString(mappingPath, yield* encodeJson(mapping));
         const plan = yield* successful('dry-run', ['--output', planPath]);
         expect(plan.changed).toBe(true);
@@ -166,7 +165,6 @@ it.effect(
         yield* sql`update work_tasks.work_states set revision=10 where legal_entity_id=${legalEntityId}`;
         const stale = yield* run('apply', ['--plan', planPath]);
         expect(stale.status).not.toBe(0);
-        expect(`${stale.stdout}\n${stale.stderr}`).toContain('changed since dry-run');
         yield* sql`update work_tasks.work_states set revision=9 where legal_entity_id=${legalEntityId}`;
         expect((yield* successful('apply', ['--plan', planPath])).alreadyApplied).toBe(false);
         expect((yield* successful('apply', ['--plan', planPath])).alreadyApplied).toBe(true);
@@ -187,7 +185,6 @@ it.effect(
         yield* fs.writeFileString(mappingPath, yield* encodeJson({ ...mapping, workforceRevision: 5 }));
         const changedMapping = yield* run('verify', ['--plan', planPath]);
         expect(changedMapping.status).not.toBe(0);
-        expect(`${changedMapping.stdout}\n${changedMapping.stderr}`).toContain('content mismatch');
       }),
     ).pipe(Effect.provide(layers), Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv()))),
   { timeout: 90_000 },

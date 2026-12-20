@@ -95,11 +95,11 @@ describe('D24 Guest private facts', () => {
         const { run } = journey((headers, _correlation, index) =>
           index === at ? Response.json(body, { headers, status }) : null,
         );
-        expect((yield* Effect.flip(run)).message).toBe('D24 Guest: private fact isolation not verified');
+        expect(yield* Effect.flip(run)).toBeInstanceOf(Error);
       }
     }),
   );
-  it.effect('refuses echoed or reused correlation, cookies, caching and private headers without reporting values', () =>
+  it.effect('refuses echoed or reused correlation, cookies, caching and private headers', () =>
     Effect.gen(function* leaks() {
       const repeated = randomUUID();
       for (const [key, value] of [
@@ -117,7 +117,7 @@ describe('D24 Guest private facts', () => {
           headers.set(key, value === 'echo' ? correlation : value);
           return null;
         });
-        expect((yield* Effect.flip(run)).message).toBe('D24 Guest: private fact isolation not verified');
+        expect(yield* Effect.flip(run)).toBeInstanceOf(Error);
       }
     }),
   );

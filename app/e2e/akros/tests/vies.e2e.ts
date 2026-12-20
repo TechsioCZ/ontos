@@ -14,7 +14,7 @@ test(
       if (method === 'GET' || method === 'HEAD' || path === '/api/ontos/cart' || path === '/api/ontos/checkout') {
         return route.continue();
       }
-      if (method === 'POST' && path === '/api/ontos/orders' && postData?.includes(dic)) {
+      if (method === 'POST' && path === '/api/ontos/orders' && postData && JSON.parse(postData)?.draft?.vatId === dic) {
         rejected = true;
         return route.fulfill({ status: 409, json: { issues: [{ code: 'INVALID_VAT_ID' }] } });
       }
@@ -32,13 +32,16 @@ test(
     await screen.getByRole('button', 'Odeslat objednávku').click();
     await browser.waitForURL(/\/cs\/kosik\/dodaci-udaje/u, { timeout: 30_000 });
     expect(rejected).toBe(true);
-    const form = screen.getByRole('region', 'Dodací údaje');
-    const field = form.getByRole('textbox', 'DIČ (volitelné)');
+    const field = browser.locator('#checkout-vat-id');
     await expect(field).toHaveValue(dic);
     await expect(field).toHaveAttribute('aria-invalid', 'true');
-    const error = form.getByText('VIES nepotvrdil registraci DIČ pro obchod v EU. Opravte DIČ nebo ho vynechte.');
+    const message = await field.getAttribute('aria-errormessage');
+    if (!message) throw new Error('Missing VAT field error association');
+    const error = browser.locator(`[id="${message}"][data-status="error"]`);
     await expect(error).toBeVisible();
     await field.fill('');
     await expect(error).toHaveCount(0);
+    await expect(browser.locator('#checkout-vat-id[aria-invalid="true"]')).toHaveCount(0);
+    await expect(field).toHaveValue('');
   },
 );

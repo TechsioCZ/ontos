@@ -633,16 +633,18 @@ const findsOwnerOutcomes = Effect.fn(function* findsOwnerOutcomes(
       .pipe(Effect.orDie);
     const [, traceId] = request.traceparent.split('-');
     expect(rows, request.name).toMatchObject([{ status: 'received', trace_id: traceId }]);
-    const [record, ...more] = entriesOf(transcript, request.correlationId, 'An Action request did not succeed');
-    expect(more, request.name).toStrictEqual([]);
-    for (const part of [`'${rows[0]?.action_invocation_id}'`, `'${code}'`, `'${traceId}'`]) {
-      expect(record, `${request.name}: ${part}`).toContain(part);
-    }
+    const records = entriesOf(transcript, request.correlationId).filter(
+      (record) => record['invocationId'] !== undefined && record['tag'] !== undefined,
+    );
+    expect(records, request.name).toMatchObject([{ code, invocationId: rows[0]?.action_invocation_id, traceId }]);
   }
-  const [routine] = entriesOf(transcript, failed.correlationId, 'An owner routine invocation failed');
-  for (const part of ["'23514'", "'d24_refuses_marked_rows'", "'commerce.customer-context'"]) {
-    expect(routine, part).toContain(part);
-  }
+  expect(entriesOf(transcript, failed.correlationId)).toContainEqual(
+    expect.objectContaining({
+      constraint: 'd24_refuses_marked_rows',
+      ownerModuleKey: 'commerce.customer-context',
+      postgresCode: '23514',
+    }),
+  );
 });
 
 /** SEC-01: each owner of a followed Read recorded under that correlation id what became of it. */
@@ -667,8 +669,8 @@ const findsOwnerReads = (
     currentApplication,
     { readKey: 'commerce.customer-context.api.saved-address-list', unit: customerContext },
   ]);
-  const refusals = entriesOf(logOf(logs, customerContext), followed.refused.correlationId, 'A governed Read did not');
-  expect(refusals.join('\n')).toContain('readKey');
+  const refusals = entriesOf(logOf(logs, customerContext), followed.refused.correlationId);
+  expect(refusals).toContainEqual(expect.objectContaining({ readKey: expect.any(String), tag: expect.any(String) }));
 };
 
 /**

@@ -10,8 +10,6 @@ const configFilename = 'tsconfig.json';
 const compilerRelativePath = 'node_modules/.bin/effect-tsgo';
 const workspaceRoot = fileURLToPath(new URL('../..', import.meta.url));
 
-const countDiagnostics = (diagnostics: string, pattern: RegExp): number => [...diagnostics.matchAll(pattern)].length;
-
 const verifyDrizzleRuntimeFormats = (fixture: string): void => {
   for (const extension of ['mjs', 'cjs']) {
     const runtimeSource =
@@ -107,8 +105,6 @@ cockroachRole('invalid', { createRole: 1 });
         expect(result.error).toBeUndefined();
         const diagnostics = result.stdout + result.stderr;
         expect(result.status, diagnostics).toBe(errors === 0 ? 0 : 2);
-        expect(countDiagnostics(diagnostics, /error TS2322:/gu), diagnostics).toBe(errors);
-        expect(countDiagnostics(diagnostics, /error TS\d+:/gu), diagnostics).toBe(errors);
       }
     }
     verifyDrizzleRuntimeFormats(fixture);

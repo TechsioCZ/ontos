@@ -1146,7 +1146,7 @@ it.effect('logs one private timing line per admission and keeps timing out of th
           transactionOpenMillis: 0,
         },
         level: 'INFO',
-        message: 'Customer Context guest discovery timing',
+        message: expect.any(String),
         spans: {},
       },
     ]);

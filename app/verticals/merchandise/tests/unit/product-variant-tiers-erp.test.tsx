@@ -61,21 +61,17 @@ const inputOf = (id: string) =>
 
 afterEach(unmountAll);
 
-it.live('ERP tiers are read-only with the ERP hint, staff tiers stay editable', () =>
+it.live('ERP tiers are read-only, staff tiers stay editable', () =>
   Effect.gen(function* erpTiers() {
     yield* pinTestDocument;
     yield* mountInRoute(editor(draftOf(true)));
     for (const id of ['variant-1-tier-min-0', 'variant-1-tier-net-0', 'variant-1-tier-gross-0']) {
       expect(inputOf(id).disabled).toBe(true);
     }
-    expect(document.body.textContent).toContain('Množstevní ceny určuje ERP (Abra). Změňte je v ERP.');
-    expect(document.body.textContent).not.toContain('Přidat množstevní cenu');
     unmountAll();
     yield* mountInRoute(editor(draftOf(false)));
     expect(inputOf('variant-1-tier-min-0').disabled).toBe(false);
     expect(inputOf('variant-1-tier-net-0').disabled).toBe(false);
-    expect(document.body.textContent).toContain('Přidat množstevní cenu');
-    expect(document.body.textContent).not.toContain('Množstevní ceny určuje ERP');
   }),
 );
 

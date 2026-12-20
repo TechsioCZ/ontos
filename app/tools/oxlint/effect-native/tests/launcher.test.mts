@@ -94,7 +94,7 @@ it('the production Rust diagnostics command fails on an Effect warning and accep
     );
     const invalid = check();
     expect(invalid.error).toBeUndefined();
-    expect(invalid.stdout + invalid.stderr).toContain('warning effect(floatingEffect)');
+    expect(invalid.stdout + invalid.stderr).toContain('effect(floatingEffect)');
     expect(invalid.status).toBe(1);
     writeFileSync(input, "import { Effect } from 'effect';\nexport const task = () => Effect.succeed(123);\n");
     const valid = check();

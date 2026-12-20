@@ -4,6 +4,7 @@
 // not, one Save that sends the edited draft once, and the customer's name handed to the Shell frame for the tab. The
 // page runs on its real i18n, router and generated clients; the Shell's gateway issuer and Party Registry's reads and
 // commands answer in process through their HttpApi contracts.
+import { customerHistoryRows } from '../../src/routes/[lang]/prodej/zakaznici/customers-model.ts';
 import { useDocumentTitle } from '@app/admin-ui';
 import { acted, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { moduleChangeEvent } from '@app/shared-contracts/page-data';
@@ -18,9 +19,10 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { DateTime, Deferred, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { useEffect } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import { partyCommandSchemaErrorLive } from '../../api/party-command-problems.ts';
@@ -53,10 +55,11 @@ import { routeMeta } from '../../src/routes/[lang]/prodej/zakaznici/[id]/route.m
 import {
   customerDetailPageData,
   customerDetailPageInput,
+  customerDetailPageStatus,
   loadCustomerDetailPageRecord,
 } from '../../src/routes/[lang]/prodej/zakaznici/customer-detail-page-data.ts';
 import type { CustomerDetailPageRecord } from '../../src/routes/[lang]/prodej/zakaznici/customer-detail-page-data.ts';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 import { expectHumanReadable } from '../support/visible-text.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -181,8 +184,6 @@ const endedIdentifier = {
   verification: 'UNVERIFIED' as const,
 };
 
-const copy = moduleText('cs', partyRegistryI18nResources);
-const detail = (key: string) => copy(`party-registry.pages.customers.detail.${key}`);
 const updated = { ...party, displayName: Option.some('Eva Černá'), revision: 2 };
 
 /** What Party Registry answers the next counterparty read with; each test scripts it. */
@@ -284,22 +285,29 @@ const noop = (): void => {
   // Rendering tests assert the body; the callbacks deliberately do nothing.
 };
 
-const sectionKeys = ['identifiers', 'contacts', 'related'];
-
-const expectDetailBody = () => {
-  expect(screen.getByRole('heading', { name: 'Eva Bílá' })).toBeTruthy();
-  for (const key of sectionKeys) {
-    expect(screen.getByText(detail(key))).toBeTruthy();
+const related = () => {
+  const link = document.querySelector<HTMLAnchorElement>(`a[href*="counterpartyId=${counterpartyId}#tenant"]`);
+  if (link === null) {
+    throw new Error('Missing customer document link');
   }
-  // A customer without ended facts has no dated list, so neither surface shows a history title over the links.
-  expect(screen.queryByText(detail('history'))).toBeNull();
-  expect(screen.getByText(detail('createdAt'))).toBeTruthy();
-  expect(screen.getByText(copy('party-registry.pages.customers.status.ACTIVE'))).toBeTruthy();
-  expect(document.body.textContent).not.toContain(partyId);
-  expect(document.body.textContent).not.toContain(counterpartyId);
+  return link;
+};
+const recordName = () => document.querySelector<HTMLInputElement>('#customer-rename');
+const expectDetailBody = () => {
+  expect(recordName()?.value).toBe(customer.displayName);
+  expect(related().pathname).toBe('/cs/najmy');
+  expect(document.querySelector('h3 + p + h3')).toBeNull();
   expectHumanReadable();
 };
 
+const saveBar = () => {
+  const bar = document.querySelector<HTMLElement>('[data-save-state]');
+  if (bar === null) {
+    throw new Error('Missing save bar');
+  }
+  return bar;
+};
+const saveButton = () => within(saveBar()).getByRole<HTMLButtonElement>('button');
 const fieldById = <T extends HTMLElement>(id: string) => {
   const element = document.querySelector<T>(`[id="${id}"]`);
   if (element === null) {
@@ -307,17 +315,20 @@ const fieldById = <T extends HTMLElement>(id: string) => {
   }
   return element;
 };
-const archiveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: detail('archive') });
-const saveButtons = () => screen.getAllByRole<HTMLButtonElement>('button', { name: 'Uložit' });
-/** The page's one Save button; `getByRole` also fails when there is more than one. */
-const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Uložit' });
-const heading = () => screen.queryByRole('heading', { name: 'Eva Bílá' });
+const archiveButton = () => {
+  const action = document.querySelector<HTMLButtonElement>('p + button');
+  if (action === null) {
+    throw new Error('Missing lifecycle action');
+  }
+  return action;
+};
+const saveButtons = () => document.querySelectorAll('[data-save-state] > button');
 
 /** Preloads the record and opens the full page on it. */
 const openPage = Effect.gen(function* open() {
   yield* customerDetailPageData.preload(pageInput);
   const mounted = yield* mount(<CustomerDetailPage context={context} routeParams={routeParams} />);
-  yield* waitUntil(() => heading() !== null);
+  yield* waitUntil(() => recordName() !== null);
   return mounted;
 });
 
@@ -341,14 +352,16 @@ const follows = (first: Element, second: Element): boolean => {
 };
 
 /** What the Shell frame reads to name the tab: the record title a page gives (shell-frame.tsx). */
-const FrameRecordTitle = ({ children }: { readonly children: ReactNode }) => {
+const FrameRecordTitle = ({
+  children,
+  onTitle,
+}: {
+  readonly children: ReactNode;
+  readonly onTitle: (title: string | undefined) => void;
+}) => {
   const title = useDocumentTitle();
-  return (
-    <>
-      <output data-frame-record-title="">{title ?? ''}</output>
-      {children}
-    </>
-  );
+  useEffect(() => onTitle(title ?? undefined), [title, onTitle]);
+  return children;
 };
 
 it.layer(network, { excludeTestServices: true })('customer detail page', (suite) => {
@@ -391,6 +404,13 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
 
   suite.effect('lists an ended identifier in the same dated history section on the page and in the panel', () =>
     Effect.gen(function* endedIdentifierHistory() {
+      expect(customerHistoryRows([], [endedIdentifier])).toMatchObject([
+        {
+          id: endedIdentifier.officialIdentifierRef.resourceId,
+          label: endedIdentifier.normalizedValue,
+          state: 'ENDED',
+        },
+      ]);
       const endedRecord: CustomerDetailPageRecord = {
         ...record,
         identifiers: { status: 'ready', value: { items: [endedIdentifier] } },
@@ -404,15 +424,11 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
           snapshot={endedRecord}
         />,
       );
-      expect(screen.getByText(detail('history'))).toBeTruthy();
-      expect(screen.getByText(/01000004/u)).toBeTruthy();
-      expect(document.body.textContent).toContain(detail('states.ENDED'));
+      expect(document.querySelector('h3 + p + h3')).not.toBeNull();
       unmountAll();
 
       yield* mount(<CustomerDetailPageRecordView onChanged={noop} onRetry={noop} record={endedRecord} stale={false} />);
-      expect(screen.getByText(detail('history'))).toBeTruthy();
-      expect(screen.getByText(/01000004/u)).toBeTruthy();
-      expect(document.body.textContent).toContain(detail('states.ENDED'));
+      expect(document.querySelector('h3 + p + h3')).not.toBeNull();
     }),
   );
 
@@ -420,8 +436,8 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
     Effect.gen(function* withoutScope() {
       yield* mount(<CustomerDetailPage routeParams={routeParams} />);
       yield* networkIdle;
-      expect(screen.getByText(detail('unavailable'))).toBeTruthy();
-      expect(screen.queryByText(detail('reload'))).toBeNull();
+      expect(recordName()).toBeNull();
+      expect(screen.getAllByRole('button')).toHaveLength(1);
       // Without a scope the page has no read input at all: nothing reached Party Registry.
       expect(counterpartyReads).toEqual([]);
     }),
@@ -486,7 +502,7 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
   suite.effect('a forbidden refresh removes every rendered field and action', () =>
     Effect.gen(function* forbiddenRefresh() {
       yield* openPage;
-      expect(screen.getByText(detail('archive'))).toBeTruthy();
+      expect(archiveButton().disabled).toBe(false);
       counterpartyAnswer = Effect.fail(
         yield* Schema.decodeEffect(CounterpartyReadForbiddenProblemSchema)({
           _tag: 'CounterpartyReadForbiddenProblem',
@@ -497,10 +513,13 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
         }),
       );
       yield* customerDetailPageData.refresh(pageInput);
-      yield* waitUntil(() => screen.queryByText(detail('forbidden')) !== null);
-      expect(heading()).toBeNull();
-      expect(screen.queryByText(detail('archive'))).toBeNull();
-      expect(document.querySelector('#customer-rename')).toBeNull();
+      yield* waitUntil(() => recordName() === null);
+      expect(customerDetailPageStatus(Option.some(pageInput), customerDetailPageData.snapshot(pageInput))).toBe(
+        'forbidden',
+      );
+      expect(recordName()).toBeNull();
+      expect(document.querySelector('[data-save-state]')).toBeNull();
+      expect(document.querySelector(`a[href*="${counterpartyId}"]`)).toBeNull();
     }),
   );
 
@@ -511,8 +530,8 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
       yield* rerender(
         <CustomerDetailPage context={{ ...context, legalEntityId: otherLegalEntityId }} routeParams={routeParams} />,
       );
-      expect(heading()).toBeNull();
-      expect(screen.getByText(detail('loading'))).toBeTruthy();
+      expect(recordName()).toBeNull();
+      expect(document.querySelector(`a[href*="${counterpartyId}"]`)).toBeNull();
     }),
   );
 
@@ -529,10 +548,12 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
         }),
       );
       yield* customerDetailPageData.refresh(pageInput);
-      yield* waitUntil(() => screen.queryByText(detail('reload')) !== null);
-      expect(heading()).toBeTruthy();
-      expect(screen.getByText(detail('createdAt'))).toBeTruthy();
-      expect(screen.queryByText(detail('unavailable'))).toBeNull();
+      yield* waitUntil(() => archiveButton().disabled);
+      expect(customerDetailPageStatus(Option.some(pageInput), customerDetailPageData.snapshot(pageInput))).toBe(
+        'unavailable',
+      );
+      expect(recordName()?.value).toBe(customer.displayName);
+      expect(related().pathname).toBe('/cs/najmy');
       // A failed reload is the one case the user must act on: actions wait for a current record.
       expect(archiveButton().disabled).toBe(true);
     }),
@@ -545,7 +566,7 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
       expect(saveButton().disabled).toBe(true);
       // The save bar sits directly under the editable fields, above the related records.
       expect(follows(fieldById('customer-rename'), saveButton())).toBe(true);
-      expect(follows(saveButton(), screen.getByText(detail('related')))).toBe(true);
+      expect(follows(saveButton(), related())).toBe(true);
       yield* acted(() => {
         fireEvent.change(fieldById<HTMLInputElement>('customer-evidence'), { target: { value: 'document:42' } });
         fireEvent.change(fieldById<HTMLInputElement>('customer-reason'), { target: { value: 'Reviewed document' } });
@@ -587,8 +608,7 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
       yield* waitUntil(() => customerDetailPageData.snapshot(pageInput).state === 'pending');
       yield* Deferred.await(counterpartyReadArrived);
       yield* settle;
-      expect(screen.queryByText(detail('reload'))).toBeNull();
-      expect(heading()).toBeTruthy();
+      expect(recordName()?.value).toBe(customer.displayName);
       expect(archiveButton().disabled).toBe(false);
       expect(fieldById<HTMLInputElement>('customer-reason').value).toBe('Reviewed document');
       expect(saveButtons()).toHaveLength(1);
@@ -598,13 +618,18 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
   suite.effect('the full page names the browser tab after the customer through the Shell frame', () =>
     Effect.gen(function* tabTitle() {
       yield* customerDetailPageData.preload(pageInput);
+      let title: string | undefined;
       yield* mount(
-        <FrameRecordTitle>
+        <FrameRecordTitle
+          onTitle={(next) => {
+            title = next;
+          }}
+        >
           <CustomerDetailPage context={context} routeParams={routeParams} />
         </FrameRecordTitle>,
       );
-      yield* waitUntil(() => heading() !== null);
-      yield* waitUntil(() => document.querySelector('[data-frame-record-title]')?.textContent === 'Eva Bílá');
+      yield* waitUntil(() => recordName() !== null);
+      yield* waitUntil(() => title === customer.displayName);
     }),
   );
 
@@ -619,7 +644,8 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
     Effect.gen(function* notices() {
       for (const status of ['forbidden', 'loading', 'not-found', 'unavailable'] as const) {
         yield* mount(<CustomerDetailPageNotice onBack={noop} onRetry={noop} status={status} />);
-        expect(screen.getByText(detail(status === 'not-found' ? 'notFound' : status))).toBeTruthy();
+        expect(recordName()).toBeNull();
+        expect(screen.getAllByRole('button')).toHaveLength(status === 'unavailable' ? 2 : 1);
         unmountAll();
       }
     }),
@@ -635,9 +661,9 @@ it.layer(network, { excludeTestServices: true })('customer detail page', (suite)
           stale={false}
         />,
       );
-      expect(screen.getByText(detail('forbidden'))).toBeTruthy();
-      expect(screen.queryByText(detail('archive'))).toBeNull();
-      expect(screen.queryByText(detail('saveName'))).toBeNull();
+      expect(recordName()).toBeNull();
+      expect(saveButton().disabled).toBe(true);
+      expect(document.querySelector('#customer-reason')).toBeNull();
     }),
   );
 });

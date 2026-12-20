@@ -184,7 +184,6 @@ export const acceptedLedgers = () => [salesLedger(), recordedLedger(), oddStampL
 export interface Refusal {
   readonly build: () => StoredLedger;
   readonly name: string;
-  readonly problem: string;
 }
 
 export const refusals: readonly Refusal[] = [
@@ -198,7 +197,6 @@ export const refusals: readonly Refusal[] = [
         (entry) => ({ ...entry, updatedAt: '2026-02-30T12:00:00Z' }),
       ),
     name: 'a timestamp Finance reads but PostgreSQL cannot convert',
-    problem: 'invoice feb-30 cannot become a payment record: its updatedAt cannot be read as an instant',
   },
   {
     build: () =>
@@ -211,12 +209,10 @@ export const refusals: readonly Refusal[] = [
         manualPayments: [payment('other', 'paid:import', 500, '2026-03-01')],
       }),
     name: 'a record id that is already taken',
-    problem: 'invoice paid cannot become a payment record: a payment record already has the id paid:import',
   },
   {
     build: () => stored(7, 'one record past the limit', 9, limitState(companyOf(7).tenantId, 2)),
     name: 'a ledger past 5000 payment records',
-    problem: 'invoice one-1 cannot become a payment record: the ledger would hold more than 5000 payment records',
   },
   {
     build: () =>
@@ -228,7 +224,6 @@ export const refusals: readonly Refusal[] = [
         (entry) => ({ ...entry, ref: { ...entry.ref, resourceId: '\t' } }),
       ),
     name: 'an invoice reference that is only a tab',
-    problem: 'cannot become a payment record: its reference is empty or has surrounding whitespace',
   },
   {
     build: () =>
@@ -240,34 +235,8 @@ export const refusals: readonly Refusal[] = [
         (entry) => ({ ...entry, ref: { ...entry.ref, resourceId: ' invoice-1 ' } }),
       ),
     name: 'an invoice reference with surrounding spaces',
-    problem: 'invoice  invoice-1  cannot become a payment record: its reference is empty or has surrounding whitespace',
   },
 ];
 
 export const MIGRATION = 'drizzle/20261116003317_imported-payment-records/migration.sql';
 export const PROBE_TABLE = 'pg_temp.finance_states_payment_probe';
-const LEDGER_TABLE = '"finance_billing"."finance_states"';
-
-/**
- * The migration's statements against the probe table, as the migrator sends them, or what is wrong with its text: no
- * trigger or function outlives it, saves wait from before the records are computed, every check comes before the
- * only write, and once the table is the probe nothing names Finance's schema.
- */
-export const probeStatements = (migration: string) => {
-  const lockAt = migration.indexOf(`LOCK TABLE ${LEDGER_TABLE} IN SHARE ROW EXCLUSIVE MODE`);
-  const updates = migration.match(/^UPDATE /gmu) ?? [];
-  const problems = [
-    ...(migration.includes(LEDGER_TABLE) ? [] : ['the Finance ledger table is not named']),
-    ...(/CREATE (?:FUNCTION|TRIGGER)/u.test(migration) ? ['a function or trigger is created'] : []),
-    ...(lockAt !== -1 && lockAt < migration.indexOf('CREATE TEMP TABLE') ? [] : ['the lock comes after the reads']),
-    ...(updates.length === 1 ? [] : [`${updates.length} UPDATE statements`]),
-    ...(migration.indexOf('RAISE EXCEPTION') < migration.indexOf(`UPDATE ${LEDGER_TABLE}`)
-      ? []
-      : ['a check follows the write']),
-  ];
-  const probe = migration.replaceAll(LEDGER_TABLE, PROBE_TABLE);
-  return {
-    problems: probe.includes('finance_billing') ? [...problems, 'the probe still names finance_billing'] : problems,
-    statements: probe.split('--> statement-breakpoint'),
-  };
-};

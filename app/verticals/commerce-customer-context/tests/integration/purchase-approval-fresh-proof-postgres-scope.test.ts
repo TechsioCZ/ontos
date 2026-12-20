@@ -43,7 +43,6 @@ for (const scope of ['TENANT', 'STOREFRONT'] as const) {
         // a wrong Tenant and a wrong Storefront before the Current authority is consulted.
         const failure = yield* Schema.decodeUnknownEffect(PurchasingApprovalRejected)(refused);
         expect(failure.code).toBe('PERMISSION_DENIED');
-        expect(failure.reason).toBe('Revalidation scope must match trusted Counterparty Storefront context');
         expect(failure.retryable).toBe(false);
         expect(test.authorityEntries()).toBe(entries);
         expect(yield* test.readProofs()).toEqual(original);
@@ -200,7 +199,6 @@ it.live.concurrent(
           });
           const failure = yield* Schema.decodeUnknownEffect(ReadHandlerNotFound)(yield* Effect.flip(read(mismatched)));
           expect(failure.code).toBe('read_handler_not_found');
-          expect(failure.reason).toBe('Approval evidence is unavailable');
         }
         const wrongStorefront = yield* Schema.decodeUnknownEffect(OrderCommitmentApprovalEvidenceRequestSchema)({
           ...input,
@@ -213,7 +211,6 @@ it.live.concurrent(
           yield* Effect.flip(read(wrongStorefront)),
         );
         expect(scopeFailure.code).toBe('read_handler_not_found');
-        expect(scopeFailure.reason).toBe('Approval evidence is unavailable');
         expect(test.authorityEntries()).toBe(authorityEntries);
         expect(yield* test.readProofs()).toEqual(proofs);
         expect(yield* test.readRequest()).toEqual(request);

@@ -319,7 +319,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
       }),
     );
     await network.idle();
-    expect(await relayAt(0).text()).toBe('{"items":[null,{}],"nested":{"retained":"yes"}}');
+    expect(await relayAt(0).json()).toEqual({ items: [null, {}], nested: { retained: "yes" } });
   });
   it.each([null, true, 0, "opaque", [], { extra: [1, null, true] }])(
     "returns the owner's JSON answer %j unchanged",
@@ -350,7 +350,8 @@ describe("OntOS owner requests through the Storefront API edge", () => {
   it("answers an owner refusal with the owner's status and code", async () => {
     responses.push(ownerAnswer({ code: "forbidden", detail: "owner denied" }, { status: 403 }));
     const failure = await refusal(read());
-    expect(failure).toMatchObject({ code: "forbidden", detail: "owner denied", status: 403 });
+    expect(failure).toMatchObject({ code: "forbidden", status: 403 });
+    expect(relays()).toHaveLength(1);
   });
   it("relays one read with the storefront's access token and Channel", async () => {
     expect(await read({ slug: "fresh-product" })).toEqual({

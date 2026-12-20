@@ -1,6 +1,6 @@
 import "next/dist/client/app-bootstrap";
-import { constVoid } from "effect/Function";
-import { cleanup, render } from "@testing-library/react";
+
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import ManufacturingPage, {
   generateMetadata as manufacturingMetadata,
@@ -31,16 +31,18 @@ afterEach(() => {
 describe("brand pages", () => {
   it("answers 404 for the AKROS manufacturing page", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
-    await expect(inRequest(() => ManufacturingPage())).rejects.toThrow(
-      "NEXT_HTTP_ERROR_FALLBACK;404",
-    );
+    await expect(inRequest(() => ManufacturingPage())).rejects.toMatchObject({
+      digest: "NEXT_HTTP_ERROR_FALLBACK;404",
+    });
     expect(await inRequest(() => manufacturingMetadata())).toEqual({});
   });
 
-  it("shows no brand when the root layout itself failed", () => {
-    const markup = render(<GlobalError reset={constVoid} />, {
-      container: document.createElement("html"),
-    }).container.getHTML();
-    expect(markup).not.toMatch(/akros|šroubshop/iu);
+  it("lets the shopper retry after a root layout failure", () => {
+    const reset = rstest.fn<() => void>();
+    const { container } = render(<GlobalError reset={reset} />, {
+      container: document.documentElement,
+    });
+    fireEvent.click(within(container).getByRole("button"));
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 });

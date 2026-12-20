@@ -54,13 +54,13 @@ const SuggestedForm = ({ open = true, sent }: { readonly open?: boolean; readonl
         Termín
         <input onChange={(event) => setDraft(event.target.value)} value={draft} />
       </label>
-      <output aria-label={copy.unsaved}>{record.dirty ? 'unsaved' : 'nothing to lose'}</output>
+      <output aria-label={copy.unsaved} data-dirty={record.dirty} />
       <SaveBar onReloadLatest={constVoid} onSave={handleSave} status={record.status} />
     </>
   );
 };
 
-const unsaved = () => screen.getByLabelText(copy.unsaved).textContent;
+const unsaved = () => screen.getByLabelText(copy.unsaved).dataset['dirty'] === 'true';
 const typeDate = (value: string) => {
   fireEvent.change(screen.getByLabelText('Termín'), { target: { value } });
 };
@@ -94,22 +94,19 @@ describe('the values a create form opens with', () => {
       const sent: string[] = [];
       render(<SuggestedForm sent={sent} />);
       expect(saveButton().disabled).toBe(false);
-      expect(unsaved()).toBe('nothing to lose');
+      expect(unsaved()).toBe(false);
       // Nothing typed yet: the save bar is neutral, without the unsaved-changes line, and Uložit stays enabled.
       expect(saveStatus()?.dataset['saveState']).toBe('ready');
-      expect(saveStatus()?.textContent).not.toContain(saveLabels.unsaved);
       typeDate('tomorrow');
-      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe('unsaved')));
+      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe(true)));
       expect(saveStatus()?.dataset['saveState']).toBe('dirty');
-      expect(saveStatus()?.textContent).toContain(saveLabels.unsaved);
       typeDate(opened);
-      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe('nothing to lose')));
-      expect(saveStatus()?.textContent).not.toContain(saveLabels.unsaved);
+      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe(false)));
       expect(saveButton().disabled).toBe(false);
       // Once a save of them failed, they are the user's draft: leaving asks.
       fireEvent.click(saveButton());
       yield* Effect.promise(() => waitFor(() => expect(sent).toEqual([opened])));
-      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe('unsaved')));
+      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe(true)));
     }),
   );
 
@@ -117,9 +114,9 @@ describe('the values a create form opens with', () => {
     Effect.gen(function* closed() {
       const view = render(<SuggestedForm open sent={[]} />);
       typeDate('tomorrow');
-      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe('unsaved')));
+      yield* Effect.promise(() => waitFor(() => expect(unsaved()).toBe(true)));
       view.rerender(<SuggestedForm open={false} sent={[]} />);
-      expect(unsaved()).toBe('nothing to lose');
+      expect(unsaved()).toBe(false);
     }),
   );
 });

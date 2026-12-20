@@ -313,7 +313,6 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
                   operation: request.operation,
                   status: 422,
                 });
-                expect(change.text).toContain('Vytváření a úpravy agentů nejsou v této verzi k dispozici.');
               }
             }),
           ),

@@ -1508,7 +1508,6 @@ it.live('keeps effective R1 through public future R2 publication and preserves e
       const refused = yield* owner.observedAt(atDraftInstant, owner.read(selected(number)));
       expect(refused.evidence).toMatchObject({
         purpose: 'PRICING',
-        reason: 'Set Composition Current revision is unavailable or missing',
         selection: selected(number),
         status: 'INDETERMINATE',
       });

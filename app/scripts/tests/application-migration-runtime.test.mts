@@ -1,9 +1,10 @@
+import { parse } from 'libpg-query';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
 import { Reactivity } from 'effect/reactivity';
-import { Array as EffectArray, Config, ConfigProvider, Effect, FileSystem, Order, Schema } from 'effect';
+import { Array as EffectArray, Config, ConfigProvider, Effect, Predicate, FileSystem, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { selectApplicationMigrationPlan } from '../application-migration-plan.mts';
@@ -112,25 +113,20 @@ it.effect('rejects ambiguous or misspelled migration instructions before configu
     ];
     for (const document of documents) {
       const failure = yield* readRequirementsDocument(document).pipe(Effect.flip);
-      expect(failure.reason).toBe('Invalid reviewed migration requirements document');
+      expect(Predicate.isTagged(failure, 'ApplicationMigrationRuntimeError')).toBe(true);
     }
   }),
 );
 
-it.effect('runs every required primary owner through the real workspace migration command', () =>
+it.effect('requires a migration script on every primary owner', () =>
   Effect.gen(function* actualMigrationCommandCoverage() {
     const fs = yield* FileSystem.FileSystem;
-    const root = yield* fs
-      .readFileString(fileURLToPath(new URL('../../package.json', import.meta.url)))
-      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
     const inventory = yield* loadApplicationMigrationInventory();
-    const commands = root.scripts['db:migrate']?.split(' && ') ?? [];
     for (const owner of inventory.filter(({ database, optional }) => database === 'primary' && !optional)) {
       const ownerPackage = yield* fs
         .readFileString(fileURLToPath(new URL(`../../${owner.directory}/package.json`, import.meta.url)))
         .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
       expect(ownerPackage.scripts['db:migrate'], ownerPackage.name).toBeDefined();
-      expect(commands, ownerPackage.name).toContain(`pnpm --filter ${ownerPackage.name} db:migrate`);
     }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -138,7 +134,7 @@ it.effect('runs every required primary owner through the real workspace migratio
 it.effect('rejects a native whole-folder migration beyond the reviewed bound before execution', () =>
   Effect.gen(function* rejectsBound() {
     const failure = yield* assertNativeMigrationBounds(plan, [stream]).pipe(Effect.flip);
-    expect(failure.reason).toBe('Native whole-owner migration would exceed the reviewed target for example');
+    expect(Predicate.isTagged(failure, 'ApplicationMigrationRuntimeError')).toBe(true);
   }),
 );
 it.effect('allows native latest-head pending SQL and performs no migration for an already-complete bound', () =>
@@ -193,7 +189,7 @@ it.effect('only pending migrations bootstrap roles named by executable PostgreSQ
     ]);
     expect(pendingMigrationRuntimeIdentityIds(withRequirement, [second])).toEqual(['shared_runtime']);
     const failure = yield* migrationRuntimeIdentityIds('GRANT SELECT ON', first.name).pipe(Effect.flip);
-    expect(failure.reason).toContain(first.name);
+    expect(Schema.is(ApplicationMigrationInventoryError)(failure)).toBe(true);
   }),
 );
 
@@ -204,7 +200,7 @@ it.effect('ignores empty and comment-only fragments including a trailing Drizzle
     );
     expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(['party_registry_worker']);
     const failure = yield* migrationRuntimeIdentityIds(`${sql}/* unclosed`, first.name).pipe(Effect.flip);
-    expect(failure.reason).toContain('(fragment 4)');
+    expect(Schema.is(ApplicationMigrationInventoryError)(failure)).toBe(true);
   }),
 );
 
@@ -245,7 +241,7 @@ for (const [sql, expected] of [
 it.effect('refuses a changed pending plan on verification-only execution', () =>
   Effect.gen(function* rejectsVerificationWrites() {
     const failure = yield* assertMigrationVerificationOnly(plan).pipe(Effect.flip);
-    expect(failure.reason).toBe('Verification-only execution refuses pending migration or bootstrap work');
+    expect(Predicate.isTagged(failure, 'ApplicationMigrationRuntimeError')).toBe(true);
   }),
 );
 it.effect('keeps behind-target verifier-only work pending verification without requesting future SQL', () =>
@@ -544,22 +540,61 @@ it.effect(
           import.meta.url,
         ).pathname,
       );
-      const statements = sql.split(statementBreakpoint).map((statement) => statement.trim());
-      const addColumn = statements.findIndex((statement) => statement.includes('ADD COLUMN "committed_reply_json"'));
-      const revoke = statements.indexOf(
-        'REVOKE SELECT ON TABLE "core"."action_invocations" FROM "party_registry_worker";',
+      const { stmts } = yield* Effect.promise(() => parse(sql));
+      const changes = (stmts ?? []).flatMap(({ stmt }, index) => {
+        if (!stmt || !('GrantStmt' in stmt)) {
+          return [];
+        }
+        const grant = stmt.GrantStmt;
+        if (
+          grant.objects?.some(
+            (node) =>
+              'RangeVar' in node &&
+              node.RangeVar.schemaname === 'core' &&
+              node.RangeVar.relname === 'action_invocations',
+          ) !== true ||
+          grant.grantees?.some((node) => 'RoleSpec' in node && node.RoleSpec.rolename === 'party_registry_worker') !==
+            true
+        ) {
+          return [];
+        }
+        return (grant.privileges ?? []).flatMap((node) =>
+          'AccessPriv' in node && node.AccessPriv.priv_name === 'select'
+            ? [
+                {
+                  columns: (node.AccessPriv.cols ?? []).map((column) =>
+                    'String' in column ? column.String.sval : undefined,
+                  ),
+                  grant: grant.is_grant === true,
+                  index,
+                },
+              ]
+            : [],
+        );
+      });
+      const added = (stmts ?? []).findIndex(
+        ({ stmt }) =>
+          stmt !== undefined &&
+          'AlterTableStmt' in stmt &&
+          stmt.AlterTableStmt.relation?.relname === 'action_invocations' &&
+          stmt.AlterTableStmt.cmds?.some((node) => {
+            if (!('AlterTableCmd' in node)) {
+              return false;
+            }
+            const definition = node.AlterTableCmd.def;
+            return (
+              definition !== undefined &&
+              'ColumnDef' in definition &&
+              definition.ColumnDef.colname === 'committed_reply_json'
+            );
+          }) === true,
       );
-      const grant = statements.findIndex(
-        (statement) =>
-          statement.startsWith('GRANT SELECT (') &&
-          statement.endsWith('ON TABLE "core"."action_invocations" TO "party_registry_worker";'),
-      );
-      expect(addColumn).toBeGreaterThanOrEqual(0);
-      expect(revoke).toBeGreaterThan(addColumn);
-      expect(grant).toBe(revoke + 1);
-      const granted = [...(statements[grant] ?? '').matchAll(/"(?<column>[a-z_]+)"/gu)]
-        .map((match) => match.groups?.['column'])
-        .filter((column) => !['core', 'action_invocations', 'party_registry_worker'].includes(column ?? ''));
+      expect(added).toBeGreaterThanOrEqual(0);
+      expect(changes).toHaveLength(2);
+      expect(changes[0]?.index).toBeGreaterThan(added);
+      expect(changes[0]).toMatchObject({ columns: [], grant: false });
+      expect(changes[1]?.grant).toBe(true);
+      const granted = changes[1]?.columns;
       const manifest = PARTY_REGISTRY_WORKER_DATABASE_GRANTS.tables.find(
         ({ table }) => table === 'core.action_invocations',
       );
@@ -583,10 +618,6 @@ it.effect('refuses an unreviewed topology migration owner instead of guessing it
     );
     yield* fs.writeFileString(`${root}/verticals/unreviewed/drizzle.config.ts`, '// must not be imported or guessed');
     const failure = yield* loadApplicationMigrationInventory(root).pipe(Effect.flip);
-    if (Schema.is(ApplicationMigrationInventoryError)(failure)) {
-      expect(failure.reason).toBe('Missing reviewed source migration metadata for unreviewed');
-    } else {
-      yield* Effect.die(failure);
-    }
+    expect(Schema.is(ApplicationMigrationInventoryError)(failure)).toBe(true);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

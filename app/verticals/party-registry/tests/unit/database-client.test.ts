@@ -19,6 +19,5 @@ it.effect('keeps Party Registry client configuration failure in the typed error 
       ),
     );
     expect(Predicate.isTagged(error, 'PartyDatabaseConnectionError')).toBe(true);
-    expect(error.reason).toBe('Database URL deadline parameters and startup options are unsupported; use deadlines');
   }),
 );

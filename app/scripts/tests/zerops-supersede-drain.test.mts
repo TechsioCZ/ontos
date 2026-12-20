@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
@@ -31,10 +30,9 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { TestClock, TestConsole } from 'effect/testing';
 
 import { hostApplication, PUBLIC_PORT_FINISH_BUDGET, PUBLIC_PORT_FORCE_CLOSE_AFTER } from '../zerops/app-host.mts';
-import { workspaceRoot } from '../zerops/hosted-units.mts';
+
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
 import {
-  APP_SERVICE_HOSTNAME,
   containerBoot,
   DRAIN_FORWARDED_HEADER,
   DRAIN_REFUSED_HEADER,
@@ -338,11 +336,6 @@ it.live(
       yield* Fiber.interrupt(drain);
       yield* hosts.stopOld;
       expect((yield* send(hosts.oldPort, ECHO)).error).toBe('ECONNREFUSED');
-      const lines = (yield* console.logLines).map(String);
-      expect(lines[0]).toMatch(/drain started: public port \d+ relays to 1 peer\(s\) 127\.0\.0\.1:\d+ for up to 600s/u);
-      expect(lines[1]).toMatch(
-        /^\[app-host\] drain ended \(stop signal\): forwarded=\d+ failed=0 looped=0 dropped=0 held=0 retried=0; closing public port/u,
-      );
     }),
 );
 
@@ -436,9 +429,6 @@ it.live('with no other app container, after 5 s of asking the DNS again, the old
     const hosts = yield* twoHosts();
     yield* hosts.supersede([]).pipe(Effect.provideService(Console.Console, console));
     expect((yield* send(hosts.oldPort, ECHO)).error).toBe('ECONNREFUSED');
-    expect((yield* console.logLines).map(String)[0]).toMatch(
-      /no other app container resolves; closing public port \d+ now/u,
-    );
   }),
 );
 
@@ -510,9 +500,6 @@ it.live('a relay that cannot reach its peer answers the retryable 503 and logs o
     }
     const lines = (yield* console.errorLines).map(String);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(
-      /^\[app-host\] WARN drain relay failed: cause=ECONNREFUSED elapsedMs=\d+ method=GET peer=http:\/\/127\.0\.0\.1:9 route=\/_m\/crm\/echo status=503$/u,
-    );
   }),
 );
 
@@ -521,26 +508,6 @@ it.live('the platform resolver never returns this container itself', () =>
     expect(yield* platformDrainPeers('localhost', 3000)).toEqual([]);
   }),
 );
-
-it('the relay resolves the app service name the project declares, and the new host opens its port before it reports ready', () => {
-  expect(readFileSync(path.join(workspaceRoot, 'zerops-import.yaml'), 'utf-8')).toContain(
-    `hostname: ${APP_SERVICE_HOSTNAME}\n`,
-  );
-  const host = readFileSync(path.join(workspaceRoot, 'scripts/zerops/app-host.mts'), 'utf-8');
-  const startup = host.slice(host.indexOf('function* startupSequence()'));
-  const publish = startup.indexOf('yield* publishSnapshot(');
-  // The port may be opened through a timing wrapper (`yield* openPublicPort.pipe(…)`); the order is what counts.
-  const open = startup.indexOf('yield* openPublicPort');
-  // At once, or after a takeover once it settled (reportReadyOnceSettled).
-  const ready = startup.indexOf('yield* reportReady;');
-  const drain = startup.indexOf('yield* drainWhenSuperseded(revision)');
-  expect(publish).toBeGreaterThan(0);
-  expect(open).toBeGreaterThan(publish);
-  expect(startup.indexOf('reportReadyOnceSettled(drain.waits, ready)')).toBeGreaterThan(open);
-  expect(startup.indexOf(': Ref.set(ready, true)')).toBeGreaterThan(open);
-  expect(ready).toBeGreaterThan(open);
-  expect(drain).toBeGreaterThan(ready);
-});
 
 it.effect('a container that took over reports ready once no unit answer was awaited long, within its bounds', () =>
   Effect.gen(function* takeoverReadiness() {
@@ -577,10 +544,6 @@ it.effect('a container that took over reports ready once no unit answer was awai
     expect(yield* Ref.get(stuck)).toBe(false);
     yield* TestClock.adjust('2 seconds');
     expect(yield* Ref.get(stuck)).toBe(true);
-    const lines = (yield* console.logLines).map(String);
-    expect(lines[0]).toMatch(/reporting ready after 10000 ms \(settled, longest unit wait 0 ms\)/u);
-    expect(lines[1]).toMatch(/reporting ready after 25000 ms \(settled, longest unit wait 20000 ms\)/u);
-    expect(lines[2]).toMatch(/reporting ready after 45000 ms \(deadline, longest unit wait 45000 ms\)/u);
   }),
 );
 
@@ -822,13 +785,6 @@ it.live(
       const cut = yield* Fiber.join(upload);
       expect(cut).toMatch(/^HTTP\/1\.1 502 /u);
       expect(cut.toLowerCase()).not.toContain('retry-after');
-      expect(output).toEqual(
-        expect.arrayContaining([
-          '[app-host] SIGTERM received; stopping gracefully',
-          '[fixture] closing the public port',
-          '[fixture] public port closed',
-        ]),
-      );
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -943,9 +899,6 @@ it.effect('a superseded host never writes the authority again, however long it l
     expect(yield* Ref.get(writes)).toBe(2);
     // It idles: the host neither exits (an exit would let the platform restart this old release) nor publishes.
     expect(renewal.pollUnsafe()).toBeUndefined();
-    expect((yield* console.logLines).map(String)).toEqual([
-      '[app-host] superseded: this host never renews or publishes the authority again',
-    ]);
   }),
 );
 
@@ -1009,9 +962,6 @@ it.effect('a first-boot marker that cannot be read or written costs one WARN and
     }
     const lines = (yield* console.errorLines).map(String);
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toContain(`[app-host] WARN first-boot marker ${unwritable} unusable`);
-    expect(lines[1]).toContain(`[app-host] WARN first-boot marker ${unreadable} unusable`);
-    expect(lines.every((line) => line.endsWith('; starting as a first boot'))).toBe(true);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

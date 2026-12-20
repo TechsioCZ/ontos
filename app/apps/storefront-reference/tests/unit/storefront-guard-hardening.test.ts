@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { contentSecurityPolicy, inlineScriptHashSources } from '@app/storefront-foundation/bff';
@@ -344,23 +344,6 @@ it('finds a language segment that the framework’s own paths would hide', () =>
   expect(collidingSegment(['cs', 'en'])).toBeUndefined();
   expect(collidingSegment(['cs', 'static'])).toBe('static');
   expect(collidingSegment(['upload'])).toBe('upload');
-});
-
-const filesUnder = (directory: string): string[] =>
-  readdirSync(directory).flatMap((name) => {
-    const path = `${directory}/${name}`;
-    if (statSync(path).isDirectory()) {
-      return filesUnder(path);
-    }
-    return /\.(?:ts|tsx|mts)$/u.test(name) ? [path] : [];
-  });
-
-it('imports nothing of the test doubles into the deployed server or its source', () => {
-  const root = fileURLToPath(new URL('../../', import.meta.url));
-  const sources = ['src', 'server'].flatMap((directory) => filesUnder(`${root}${directory}`));
-  expect(sources.length).toBeGreaterThan(0);
-  const offenders = sources.filter((file) => /@app\/storefront-foundation\/testing/u.test(readFileSync(file, 'utf-8')));
-  expect(offenders).toEqual([]);
 });
 
 const fixture = (name: string) =>

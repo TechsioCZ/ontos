@@ -210,7 +210,9 @@ describe("PDP owner-backed route boundary", () => {
   it.each([{ selector: [] }, { selector: ["variant"] }, { selector: ["first", "second"] }])(
     "rejects a plural selector before a related read: %j",
     async ({ selector }) => {
-      await expect(page("cs", selector)).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
+      await expect(page("cs", selector)).rejects.toMatchObject({
+        digest: "NEXT_HTTP_ERROR_FALLBACK;404",
+      });
       expect(reads).toEqual([{ slug: product.slug }, { featured: true }]);
     },
   );

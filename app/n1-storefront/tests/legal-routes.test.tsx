@@ -248,7 +248,7 @@ describe("contact product selectors fail closed at the route boundary", () => {
           renderContact({ productId: "product", variantIds: "removed" }),
         );
         expect(failure).toBeInstanceOf(Error);
-        expect(failure).toHaveProperty("message", expect.stringMatching(/404/u));
+        expect(failure).toHaveProperty("digest", "NEXT_HTTP_ERROR_FALLBACK;404");
         expect(ownerReads()).toHaveLength(1);
       }),
   );
@@ -260,7 +260,7 @@ describe("contact product selectors fail closed at the route boundary", () => {
     Effect.gen(function* invalidSelector() {
       const failure = yield* Effect.flip(renderContact(query));
       expect(failure).toBeInstanceOf(Error);
-      expect(failure).toHaveProperty("message", expect.stringMatching(/404/u));
+      expect(failure).toHaveProperty("digest", "NEXT_HTTP_ERROR_FALLBACK;404");
       expect(reads).toEqual([]);
     }),
   );
@@ -293,7 +293,7 @@ describe("legal routes retain the existing content dispatch boundary", () => {
       Effect.gen(function* unknownContent() {
         const failure = yield* Effect.flip(renderPage(slug));
         expect(failure).toBeInstanceOf(Error);
-        expect(failure).toHaveProperty("message", expect.stringMatching(/404/u));
+        expect(failure).toHaveProperty("digest", "NEXT_HTTP_ERROR_FALLBACK;404");
         expect(reads).toEqual([]);
       }),
   );

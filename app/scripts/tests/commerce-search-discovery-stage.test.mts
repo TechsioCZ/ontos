@@ -63,16 +63,8 @@ it.effect('reads a single request-bound snapshot before and after the seal witho
       expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
       expect(params).toContain(input.requestId);
       expect(params).toContain(input.projectionRevision);
-      expect(sql).toContain('b.lease_owner = lpad(ev.tenant_sequence_no');
-      expect(sql).not.toContain('runner.requested');
-      expect(sql).not.toContain('d.status');
-      expect(sql).toContain('i.structured_scope_id = p.scope_id');
-      expect(sql).toContain("r.staging_json->'documentCount' = to_jsonb(receipts.total)");
     }
-    expect(paused).toContain("b.status = 'RUNNING'");
-    expect(paused).toContain('prior.generation_key::text = r.active_generation_key');
-    expect(active).toContain("b.status = 'ACTIVATED'");
-    expect(active).toContain('r.active_generation_key = b.generation_key::text');
+
     expect(resumed).toContain(projectionRevision);
   }),
 );

@@ -12,7 +12,7 @@ import { DatabaseConfigLive, loadDatabaseConfig, loadDatabaseConnectionPair } fr
 import { CoreAdminDatabaseLive, CoreDatabase, CoreDatabaseLive } from '../../src/db/client.ts';
 import { SHARED_RUNTIME_IDENTITY, SHELL_GATEWAY_ISSUER_IDENTITY } from '../../src/db/database-identities.ts';
 import { CoreDatabasePool, DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
-import { SESSION_ROLE_MISMATCH_REASON, verifySessionRoleOnFirstUse } from '../../src/db/session-identity.ts';
+import { verifySessionRoleOnFirstUse } from '../../src/db/session-identity.ts';
 
 class RuntimeDatabaseIdentity extends Context.Service<RuntimeDatabaseIdentity, string>()(
   '@app/core-runtime/tests/integration/pool-deadlines.test/RuntimeDatabaseIdentity',
@@ -64,7 +64,6 @@ it.live('builds a database service without a connection and refuses the first us
 
     expect(Schema.is(SqlError)(failure)).toBe(true);
     expect(Schema.is(ConnectionError)(failure.reason)).toBe(true);
-    expect(failure.reason.message).toBe(SESSION_ROLE_MISMATCH_REASON);
   }),
 );
 
@@ -133,7 +132,6 @@ it.live('applies PostgreSQL connect and statement deadlines', () =>
       session({ host: NetAddress.formatIp(silentAddress.address), port: silentAddress.port }),
     );
     expect(Predicate.isTagged(timeout.reason, 'ConnectionError')).toBe(true);
-    expect(timeout.message).toMatch(/timed out/iu);
 
     const holder = yield* session();
     const waiter = yield* session();

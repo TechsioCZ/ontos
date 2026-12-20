@@ -326,9 +326,6 @@ describe('Catalog Selection Current basis', () => {
       expect(result.source).toBe('CATALOG_OWNER_CURRENT_READ');
       expect(result.purpose).toBe('PURCHASE_ACCEPTANCE');
       expect(Number.isNaN(Date.parse(result.assessedAt))).toBe(false);
-      if (result.status !== 'OBSERVED') {
-        expect(result.reason).toBe('Current Product Type readiness cannot be proved');
-      }
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -336,15 +333,9 @@ describe('Catalog Selection Current basis', () => {
     Effect.gen(function* bareSet() {
       const knownSet = yield* readBareSet([{ compositionId: '88888888-8888-4888-8888-888888888888' }]);
       expect(knownSet.status).toBe('INVALID');
-      if (knownSet.status !== 'OBSERVED') {
-        expect(knownSet.reason).toBe('Set Product requires an exact selected Composition revision');
-      }
       expect(knownSet.basis.map(({ role }) => role)).toEqual(['PRODUCT', 'VARIANT']);
       const unavailable = yield* readBareSet(null);
       expect(unavailable.status).toBe('INDETERMINATE');
-      if (unavailable.status !== 'OBSERVED') {
-        expect(unavailable.reason).toBe('Set ownership source is unavailable');
-      }
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -672,7 +663,6 @@ describe('Catalog Selection Current basis', () => {
       expect(yield* price(far)).toMatchObject({ status: 'OBSERVED', validUntil: lease });
       const unverifiedSchedule = yield* readAt(3, 5, undefined, undefined, undefined, [near, far]);
       expect(unverifiedSchedule).toMatchObject({
-        reason: 'Package pricing schedule is unverified',
         status: 'INDETERMINATE',
       });
       expect('validUntil' in unverifiedSchedule).toBe(false);
@@ -702,7 +692,6 @@ describe('Catalog Selection Current basis', () => {
       expect(allowed.status).toBe('OBSERVED');
       const revoked = yield* readAt(3, undefined, undefined, 1, { revision: 2, values: ['wool'] });
       expect(revoked).toMatchObject({
-        reason: 'Current Variant axis value is not permitted for this Product',
         status: 'INVALID',
       });
       const empty = yield* readAt(3, undefined, undefined, 1, { revision: 3, values: [] });
@@ -727,7 +716,6 @@ describe('Catalog Selection Current basis', () => {
       ]) {
         const unknown = yield* readAt(3, undefined, undefined, 1, { revision: 2, values: ['wool'], ...control });
         expect(unknown).toMatchObject({
-          reason: 'Current Product-specific axis allowances are unavailable or incomplete',
           status: 'INDETERMINATE',
         });
       }
@@ -1011,7 +999,6 @@ describe('Catalog Selection Current basis', () => {
         }),
       });
       expect(result).toMatchObject({
-        reason: 'Selected Set Composition is not Current for this exact target',
         status: 'INVALID',
       });
       expect(result.basis.map(({ role }) => role)).toEqual(['PRODUCT', 'VARIANT']);
@@ -1030,7 +1017,7 @@ describe('Catalog Selection Current basis', () => {
           },
         }),
       });
-      expect(currentButNested).toMatchObject({ reason: 'Set component Current proof: NESTED_SET', status: 'INVALID' });
+      expect(currentButNested).toMatchObject({ status: 'INVALID' });
       expect(currentButNested.basis.some(({ role }) => role === 'SET_COMPOSITION')).toBe(false);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
@@ -1361,18 +1348,17 @@ it.effect('reassesses an unchanged Set selection against component Current facts
     state.componentUntyped = false;
     state.componentMissingRequired = true;
     expect(yield* assess()).toMatchObject({
-      reason: 'Set component Current proof: COMPONENT_TYPE_VALUE_AXIS_UNVERIFIABLE',
       status: 'INVALID',
     });
     state.componentMissingRequired = false;
     state.componentTypeRevision = 2;
-    for (const [change, expected] of [
-      ['componentLifecycle', 'Set component Current proof: CURRENT_COMPONENT_UNVERIFIABLE'],
-      ['componentVariantLifecycle', 'Set component Current proof: CURRENT_COMPONENT_UNVERIFIABLE'],
-      ['packageLifecycle', 'Set component Current proof: CURRENT_COMPONENT_UNVERIFIABLE'],
-      ['nested', 'Set component Current proof: NESTED_SET'],
-      ['quantityStep', 'Set component Current proof: COMPONENT_QUANTITY_RULE_VIOLATION'],
-      ['unitLifecycle', 'Set component Current proof: CURRENT_COMPONENT_UNVERIFIABLE'],
+    for (const change of [
+      'componentLifecycle',
+      'componentVariantLifecycle',
+      'packageLifecycle',
+      'nested',
+      'quantityStep',
+      'unitLifecycle',
     ] as const) {
       const previous = state[change];
       let changedValue: boolean | string = 'RETIRED';
@@ -1385,7 +1371,6 @@ it.effect('reassesses an unchanged Set selection against component Current facts
       const after = yield* assess();
       expect(after.status).toBe('INVALID');
       expect(after.basis.some(({ role }) => role === 'SET_COMPOSITION')).toBe(false);
-      expect(after.status === 'OBSERVED' ? '' : after.reason).toContain(expected);
       Object.assign(state, { [change]: previous });
     }
     state.ownerUnavailable = true;

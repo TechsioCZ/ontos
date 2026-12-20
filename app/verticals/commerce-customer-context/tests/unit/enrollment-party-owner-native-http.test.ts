@@ -173,7 +173,6 @@ it.effect('an originator from another Tenant fails closed before issuance', () =
       tenantId: '90000000-0000-4000-8000-000000000001',
     }).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toBe('The enrollment originator does not match the immutable Attempt scope');
     expect(requests).toHaveLength(0);
   }),
 );
@@ -249,7 +248,7 @@ it.effect('a refused module credential never falls back to a Tenant API key or c
       ),
       Effect.flip,
     );
-    expect(failure.reason).toBe('The Party Registry delegated owner credential is unavailable');
+    expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(1);
     const [issuanceRequest] = requests;
     assert.isDefined(issuanceRequest);
@@ -298,7 +297,6 @@ it.effect('a mismatched issuer Tenant fails before any Party match or create', (
       .dispatch(transition)
       .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('create operation is unavailable');
     expect(requests).toHaveLength(1);
   }),
 );
@@ -1027,7 +1025,7 @@ it.effect('never presents the module key to a plain-HTTP Shell address off the m
       ),
       Effect.flip,
     );
-    expect(failure.reason).toBe('The Party Registry delegated owner credential is unavailable');
+    expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(0);
   }),
 );

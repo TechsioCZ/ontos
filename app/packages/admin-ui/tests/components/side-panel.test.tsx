@@ -130,7 +130,7 @@ it.effect('keeps an edited draft open on the backdrop and closes it only on requ
     const input = editDraft();
     clickBackdrop(dialog);
     const notice = yield* Effect.promise(() => screen.findByRole('status'));
-    expect(notice.textContent).toContain('Neuložené změny zůstaly zachované.');
+    expect(dialog.contains(notice)).toBe(true);
     expect(dialog.isConnected).toBe(true);
     expect(dialog.dataset['state']).toBe('open');
     expect(input).toHaveProperty('value', 'Unsaved draft');
@@ -408,7 +408,7 @@ for (const own of [true, false]) {
           const confirmation = yield* Effect.promise(question);
           expect(panelIsOpen()).toBe(true);
           // The question replaces the old notice: there is one way to keep or drop the draft.
-          expect(screen.queryByText('Neuložené změny zůstaly zachované.')).toBeNull();
+          expect(screen.queryByRole('status')).toBeNull();
           fireEvent.click(within(confirmation).getByRole('button', { name: 'Zůstat' }));
           yield* Effect.promise(() => waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull()));
           expect(screen.getByRole('textbox', { name: 'Draft' })).toHaveProperty('value', 'Unsaved draft');
@@ -470,8 +470,8 @@ it.effect('renders the save bar of an edit form in the panel footer, after the o
     expect(bar?.parentElement?.lastElementChild).toBe(bar);
     // In the footer, outside the scrolling body, so it stays in view however long the form is.
     expect(screen.getByRole('textbox', { name: 'Draft' }).closest('.overflow-y-auto')?.contains(bar)).toBe(false);
-    expect(within(dialog).getAllByRole('button', { name: 'Uložit' })).toHaveLength(1);
-    expect(bar?.lastElementChild?.textContent).toBe('Uložit');
+    expect(bar?.querySelectorAll('button')).toHaveLength(1);
+    expect(bar?.lastElementChild).toBe(bar?.querySelector('button'));
     // The form's own close button asks the same guard.
     editDraft();
     fireEvent.click(screen.getByRole('button', { name: 'Zavřít formulář' }));

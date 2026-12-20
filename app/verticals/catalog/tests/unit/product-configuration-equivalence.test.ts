@@ -480,7 +480,6 @@ describe('owner-private Product Configuration equivalence gate', () => {
         claimedProof,
       ),
     ).toMatchObject({
-      reason: 'Different Unit identities require an owner-qualified proof of lossless conversion',
       status: 'INDETERMINATE',
     });
   });

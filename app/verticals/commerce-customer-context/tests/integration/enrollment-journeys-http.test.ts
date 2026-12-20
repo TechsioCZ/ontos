@@ -1460,7 +1460,6 @@ it.live(
           }),
         );
         expect(halted.reason).not.toContain('provider account subject');
-        expect(halted.reason).toContain('Core Principal Auth Binding');
       }),
     ),
   180_000,

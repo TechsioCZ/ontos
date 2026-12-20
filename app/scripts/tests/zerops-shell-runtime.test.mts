@@ -6,7 +6,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { systemError } from 'effect/PlatformError';
 import { expect, it } from 'effect-rstest';
 
-import { processEnvironment, shellRuntime, startUnitProcess } from '../zerops/app-host.mts';
+import { AppHostError, processEnvironment, shellRuntime, startUnitProcess } from '../zerops/app-host.mts';
 import { OWNERS_YOUNG_GENERATION_ARGUMENTS } from '../zerops/heap-limits.mts';
 import { SHELL_ID, workspaceRoot } from '../zerops/hosted-units.mts';
 
@@ -126,7 +126,7 @@ it.effect('fails a missing Bun binary without retrying the Shell on Node', () =>
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.flip,
     );
-    expect(failure.reason).toBe(`${SHELL_ID} failed to start`);
+    expect(failure).toBeInstanceOf(AppHostError);
     expect(attempts).toBe(1);
   }),
 );

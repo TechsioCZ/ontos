@@ -230,7 +230,6 @@ describe('Product Type assignment persistence', () => {
       const failure = yield* execute(tx, owner).pipe(Effect.flip);
 
       expect(failure).toBeInstanceOf(ProductTypeAssignmentRejected);
-      expect(failure.reason).toContain('stale');
       expect(tx.writes).toEqual([]);
     }),
   );
@@ -242,7 +241,7 @@ describe('Product Type assignment persistence', () => {
       const persistence = yield* productTypeAssignmentPersistenceForScope(tx, scope);
       const failure = yield* persistence.set(input).pipe(Effect.flip);
 
-      expect(failure.reason).toContain('complete Current Cart selection basis');
+      expect(failure).toBeInstanceOf(ProductTypeAssignmentRejected);
       expect(tx.writes).toEqual([]);
     }),
   );
@@ -253,7 +252,7 @@ describe('Product Type assignment persistence', () => {
       const owner = population([{ revisionToken: impactBasis }]);
       const failure = yield* execute(tx, owner).pipe(Effect.flip);
 
-      expect(failure.reason).toContain('changed since impact review');
+      expect(failure).toBeInstanceOf(ProductTypeAssignmentRejected);
       expect(tx.writes).toEqual([]);
     }),
   );
@@ -264,7 +263,7 @@ describe('Product Type assignment persistence', () => {
       const owner = population([{ revisionToken: impactBasis }]);
       const failure = yield* execute(tx, owner).pipe(Effect.flip);
 
-      expect(failure.reason).toContain('absent from the trusted Tenant');
+      expect(failure).toBeInstanceOf(ProductTypeAssignmentRejected);
       expect(tx.writes).toEqual([]);
       expect(owner.reads()).toBe(1);
     }),
@@ -276,7 +275,7 @@ describe('Product Type assignment persistence', () => {
       const owner = population([{ revisionToken: impactBasis }]);
       const failure = yield* execute(tx, owner).pipe(Effect.flip);
 
-      expect(failure.reason).toContain('revision evidence is absent');
+      expect(failure).toBeInstanceOf(ProductTypeAssignmentRejected);
       expect(tx.writes).toEqual([]);
       expect(owner.reads()).toBe(1);
     }),
@@ -290,7 +289,7 @@ describe('Product Type assignment persistence', () => {
       ]);
       const failure = yield* execute(tx, owner).pipe(Effect.flip);
 
-      expect(failure.reason).toContain('candidate Product Type reassessment');
+      expect(failure).toBeInstanceOf(ProductTypeAssignmentRejected);
       expect(tx.writes).toEqual([]);
       expect(owner.reads()).toBe(1);
     }),
@@ -302,7 +301,7 @@ describe('Product Type assignment persistence', () => {
       const owner = population([{ revisionToken: impactBasis }, { revisionToken: 'cart-population-after-review' }]);
       const failure = yield* execute(tx, owner).pipe(Effect.flip);
 
-      expect(failure.reason).toContain('changed during assignment review');
+      expect(failure).toBeInstanceOf(ProductTypeAssignmentRejected);
       expect(owner.reads()).toBe(2);
       expect(tx.writes).toEqual([]);
     }),

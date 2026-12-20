@@ -240,7 +240,6 @@ it.effect('rejects a mismatched tenant target before invoking the Core owner acc
     );
 
     expect(failure.code).toBe('PERMISSION_DENIED');
-    expect(failure.reason).toBe('The claimed submission target does not match the owner-current proposal');
     expect(routineKeys.filter((routineKey) => routineKey.startsWith('counterparty-access.'))).toEqual([]);
     return yield* Effect.void;
   }).pipe(
@@ -889,7 +888,6 @@ it.effect('treats exact owner-proof expiry as exclusive after a nonempty observa
     expect(before).toEqual({ buyer: 'ALLOWED', profile: 'ACTIVE', routeCurrent: true });
     const expired = yield* Effect.flip(currentProfileFixture({ finalAuthority: 'AT_EXPIRY' }).run('REVALIDATE'));
     expect(expired.code).toBe('CURRENT_STATE_INDETERMINATE');
-    expect(expired.reason).toBe('The final Bundle/Attempt authority did not verify the exact current binding');
     expect(expired.retryable).toBe(true);
   }),
 );

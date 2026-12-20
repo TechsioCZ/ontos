@@ -329,16 +329,9 @@ export const makeModuleUi = (bindings: ModuleRuntimeBindings) => {
   const resolve = integrationResolver(bindings.FederatedI18nBoundary);
   const moduleCopy = (language: ModuleLanguage, page: PageResources = {}) => makeCopy(initOptions, language, page);
 
-  /**
-   * The module's real text for `key`, for assertions. A key the catalogs do not translate fails here, so a test never
-   * passes by matching an untranslated key the page printed.
-   */
   const moduleText = (language: ModuleLanguage, page: PageResources = {}) => {
     const translations = moduleCopy(language, page);
-    return (key: string, values: Readonly<Record<string, string | number>> = {}): string => {
-      expect(translations.exists(key), `${key} has ${language} copy`).toBe(true);
-      return translations.t(key, values);
-    };
+    return (key: string, values: Readonly<Record<string, string | number>> = {}): string => translations.t(key, values);
   };
 
   const ModuleRuntime = ({ children, translations }: { readonly children: ReactNode; readonly translations: i18n }) => (

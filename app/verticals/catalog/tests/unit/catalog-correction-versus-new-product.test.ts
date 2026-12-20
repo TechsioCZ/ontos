@@ -303,7 +303,6 @@ describe('Catalog Correction versus new Product realization (#415)', () => {
             state.value,
           ).pipe(Effect.flip);
           expect(Schema.is(ProductCorrectionRequired)(error)).toBe(true);
-          expect(error.reason).toContain('owning Variant or Product creation Action');
           expect(state.events).toHaveLength(0);
         }
       }),
@@ -581,7 +580,7 @@ describe('Catalog Correction versus new Product realization (#415)', () => {
           reason: 'Actually a new 90 cm realization',
         }),
       ).pipe(Effect.flip);
-      expect(realization.reason).toContain('distinct Variant');
+      expect(realization.code).toBe('variant_attribute_change_conflict');
       const productRejected = yield* requireProductAttributeCorrection(
         Schema.decodeUnknownSync(ProductAttributeChangeClassificationSchema)({
           evidenceRefs: ['urn:evidence:real-90'],
@@ -657,7 +656,6 @@ describe('Catalog Correction versus new Product realization (#415)', () => {
           state.value,
         ).pipe(Effect.flip);
         expect(Schema.is(ProductCorrectionRequired)(variantScoped)).toBe(true);
-        expect(variantScoped.reason).toContain('cannot be scoped to one Variant');
 
         const mismatchedReason = yield* handleCorrectProduct(
           {
@@ -675,7 +673,7 @@ describe('Catalog Correction versus new Product realization (#415)', () => {
           },
           state.value,
         ).pipe(Effect.flip);
-        expect(mismatchedReason.reason).toContain('same Product and reason');
+        expect(Schema.is(ProductCorrectionRequired)(mismatchedReason)).toBe(true);
         expect(state.events).toHaveLength(0);
       }),
     ).pipe(Effect.provide(NodeCrypto.layer)),

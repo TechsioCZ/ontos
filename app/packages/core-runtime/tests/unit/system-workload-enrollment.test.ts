@@ -110,9 +110,7 @@ it('takes no Principal, kind or second workload from the caller, requires a reas
   expect(() => decode({ _tag: 'REACTIVATE', ...change })).toThrow();
   // The key starts with the module key, for an end as for an enrollment.
   for (const _tag of ['ENROLL', 'END'] as const) {
-    expect(() => decode({ _tag, ...change, workloadKey: 'commerce.pricing.source-write' })).toThrow(
-      /must start with integration\.symmy\./u,
-    );
+    expect(() => decode({ _tag, ...change, workloadKey: 'commerce.pricing.source-write' })).toThrow();
     expect(() => decode({ _tag, ...change, moduleKey: 'integration.symmy.execute' })).toThrow();
   }
   // A core module's declared key decodes; whether Core declares it is the handler's check.

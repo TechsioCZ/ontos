@@ -14,7 +14,7 @@ const migrator = readFileSync(migratorUrl, 'utf-8');
 /** The app container's runtime tree, which the Zerops build packs into its release archive. */
 const appRuntimePaths = readFileSync(new URL('../zerops/app-runtime-paths.txt', import.meta.url), 'utf-8').split('\n');
 
-for (const owner of [
+const requiredOwners = [
   'availability',
   'price-group-catalog',
   'assortment',
@@ -42,7 +42,17 @@ for (const owner of [
   'communications',
   'content',
   'channel-publication',
-]) {
+];
+
+it.effect('the primary migration inventory includes each required application owner', () =>
+  Effect.gen(function* primaryOwners() {
+    const inventory = yield* loadApplicationMigrationInventory();
+    const directories = inventory.filter(({ database }) => database === 'primary').map(({ directory }) => directory);
+    expect(directories).toEqual(expect.arrayContaining(requiredOwners.map((owner) => `verticals/${owner}`)));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+for (const owner of requiredOwners) {
   it(`D1 migrates and packages ${owner} before claiming database readiness`, () => {
     const migration = migrator.indexOf(`yield* migrate('verticals/${owner}', 'drizzle.config.ts');`);
     expect(migration).toBeGreaterThan(-1);

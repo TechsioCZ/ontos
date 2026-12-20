@@ -135,8 +135,13 @@ const overrideParts = (selector: string): readonly SelectorPart[] | undefined =>
 const matchesPackage = (part: SelectorPart, id: string): boolean =>
   part.version === '' ? nameOf(id) === part.name : id === `${part.name}@${part.version}`;
 
-const rangeSelector = (section: string, key: string): string =>
-  `${section}.${key} selects a version range this gate cannot evaluate; select an exact version or the bare name`;
+const allowedVersionsSection = 'peerDependencyRules.allowedVersions';
+interface Finding {
+  readonly code: string;
+  readonly key: string;
+  readonly section: string;
+}
+const rangeSelector = (section: string, key: string): Finding => ({ code: 'unsupported_range', key, section });
 
 const deadOverride = (
   key: string,
@@ -145,10 +150,10 @@ const deadOverride = (
   manifests: Manifests,
   required: RequiredOverrides,
   optionalPeer: OptionalPeerProbe,
-): readonly string[] => {
+): readonly Finding[] => {
   const requiredValue = required[key];
   if (requiredValue !== undefined) {
-    return value === requiredValue ? [] : [`overrides.${key} must match the pinned framework policy: ${requiredValue}`];
+    return value === requiredValue ? [] : [{ code: 'framework_mismatch', key, section: 'overrides' }];
   }
   const parts = overrideParts(key);
   if (parts === undefined) {
@@ -166,27 +171,27 @@ const deadOverride = (
     optionalPeer(parent, target)
   ) {
     return [...(lock.dependents.get(target) ?? [])].some((id) => matchesPackage(parent, id))
-      ? [`overrides.${key} did not remove the optional peer`]
+      ? [{ code: 'peer_not_removed', key, section: 'overrides' }]
       : [];
   }
   const importers = [...lock.importerEdges].filter(([, edges]) => edges.has(target)).map(([importer]) => importer);
   const dependents = [...(lock.dependents.get(target) ?? [])];
   if (dependents.length === 0 && importers.length === 0) {
-    return [`overrides.${key} matches nothing in pnpm-lock.yaml; delete it`];
+    return [{ code: 'unresolved', key, section: 'overrides' }];
   }
   if (parent !== undefined && !dependents.some((id) => matchesPackage(parent, id))) {
-    return [`overrides.${key} names a parent that no longer depends on ${target} in pnpm-lock.yaml; delete it`];
+    return [{ code: 'missing_edge', key, section: 'overrides' }];
   }
   if (dependents.length === 0 && importers.every((importer) => manifests[importer]?.[target] === value)) {
-    return [`overrides.${key} only restates the range every importer declares; delete it`];
+    return [{ code: 'redundant', key, section: 'overrides' }];
   }
   return [];
 };
 
-const deadPeerRule = (key: string, value: string, lock: Lockfile): readonly string[] => {
+const deadPeerRule = (key: string, value: string, lock: Lockfile): readonly Finding[] => {
   const parts = selectorParts(key);
   if (parts === undefined) {
-    return [rangeSelector('peerDependencyRules.allowedVersions', key)];
+    return [rangeSelector(allowedVersionsSection, key)];
   }
   const peer = parts.at(-1)?.name ?? key;
   const parent = parts.at(-2);
@@ -194,22 +199,22 @@ const deadPeerRule = (key: string, value: string, lock: Lockfile): readonly stri
     .filter(([id]) => parent === undefined || matchesPackage(parent, id))
     .flatMap(([, peers]) => peers.get(peer) ?? []);
   if (ranges.length === 0) {
-    return [`peerDependencyRules.allowedVersions.${key} matches no peer in pnpm-lock.yaml; delete it`];
+    return [{ code: 'missing_peer', key, section: allowedVersionsSection }];
   }
   if (ranges.every((range) => range === value)) {
-    return [`peerDependencyRules.allowedVersions.${key} only restates the declared peer range; delete it`];
+    return [{ code: 'redundant', key, section: allowedVersionsSection }];
   }
   return [];
 };
 
-const deadPackageExtension = (key: string, lock: Lockfile): readonly string[] => {
+const deadPackageExtension = (key: string, lock: Lockfile): readonly Finding[] => {
   const part = selectorParts(key)?.[0];
   if (part === undefined) {
     return [rangeSelector('packageExtensions', key)];
   }
   return [...lock.packageIds].some((id) => matchesPackage(part, id))
     ? []
-    : [`packageExtensions.${key} matches nothing in pnpm-lock.yaml; delete it`];
+    : [{ code: 'unresolved', key, section: 'packageExtensions' }];
 };
 
 /** A bare patch key applies to every resolved version, including remote-tarball identities. */
@@ -221,14 +226,12 @@ const patchTargets = (key: string, id: string): boolean => {
   return part.version === '' ? nameOf(id) === part.name : id === key;
 };
 
-const deadPatches = (workspaceYaml: string, lock: Lockfile): readonly string[] =>
+const deadPatches = (workspaceYaml: string, lock: Lockfile): readonly Finding[] =>
   patchEntries(workspaceYaml).flatMap(({ comment, key }) => [
     ...([...lock.packageIds].some((id) => patchTargets(key, id))
       ? []
-      : [`patchedDependencies.${key} matches nothing in pnpm-lock.yaml; delete the patch`]),
-    ...(/https:\/\/\S+/u.test(comment)
-      ? []
-      : [`patchedDependencies.${key} has no upstream URL; add a "# upstream: https://..." comment above it`]),
+      : [{ code: 'unresolved', key, section: 'patchedDependencies' }]),
+    ...(/https:\/\/\S+/u.test(comment) ? [] : [{ code: 'missing_upstream', key, section: 'patchedDependencies' }]),
   ]);
 
 const findDeadDependencyPolicy = (
@@ -237,12 +240,12 @@ const findDeadDependencyPolicy = (
   manifests: Manifests,
   required: RequiredOverrides = {},
   optionalPeer: OptionalPeerProbe = () => false,
-): readonly string[] => {
+): readonly Finding[] => {
   const lock = parseLockfile(lockSource);
   const workspace = Schema.decodeUnknownSync(WorkspaceSchema)(parseDocument(workspaceYaml).toJS() ?? {});
   return [
     ...Object.keys(required).flatMap((key) =>
-      workspace.overrides?.[key] === undefined ? [`overrides.${key} is required by the pinned framework policy`] : [],
+      workspace.overrides?.[key] === undefined ? [{ code: 'required', key, section: 'overrides' }] : [],
     ),
     ...Object.entries(workspace.overrides ?? {}).flatMap(([key, value]) =>
       deadOverride(key, value, lock, manifests, required, optionalPeer),
@@ -382,14 +385,14 @@ it('preserves exact framework security requirements without admitting neighborin
   const required = { [selector]: '1.0.1' };
   expect(findDeadDependencyPolicy(`overrides:\n  '${selector}': 1.0.1\n`, lockFixture, {}, required)).toEqual([]);
   expect(findDeadDependencyPolicy(`overrides:\n  '${selector}': 1.0.0\n`, lockFixture, {}, required)).toEqual([
-    `overrides.${selector} must match the pinned framework policy: 1.0.1`,
+    { code: 'framework_mismatch', key: selector, section: 'overrides' },
   ]);
   expect(findDeadDependencyPolicy('overrides: {}\n', lockFixture, {}, required)).toEqual([
-    `overrides.${selector} is required by the pinned framework policy`,
+    { code: 'required', key: selector, section: 'overrides' },
   ]);
   expect(
     findDeadDependencyPolicy(`overrides:\n  '${selector}': 1.0.1\n  unrelated: 9.9.9\n`, lockFixture, {}, required),
-  ).toEqual(['overrides.unrelated matches nothing in pnpm-lock.yaml; delete it']);
+  ).toEqual([{ code: 'unresolved', key: 'unrelated', section: 'overrides' }]);
 });
 
 it('rejects malformed framework policy evidence rather than inferring exceptions', () => {
@@ -422,7 +425,7 @@ patchedDependencies:
 `;
   expect(findDeadDependencyPolicy(workspace, lock, {})).toEqual([]);
   expect(findDeadDependencyPolicy(workspace.replace('  oxlint@1.81.0:', '  oxlint@1.80.0:'), lock, {})).toEqual([
-    'patchedDependencies.oxlint@1.80.0 matches nothing in pnpm-lock.yaml; delete the patch',
+    { code: 'unresolved', key: 'oxlint@1.80.0', section: 'patchedDependencies' },
   ]);
 });
 
@@ -436,12 +439,12 @@ it('flags overrides that match nothing, name a parent without that edge, or rest
   '@scope/host@^1.0.0>react@>=19.0.0': 19.2.8
 `;
   expect(findDeadDependencyPolicy(workspace, lockFixture, { '.': { zod: '4.6.5' } })).toEqual([
-    'overrides.optional-peer matches nothing in pnpm-lock.yaml; delete it',
-    'overrides.@missing/parent>react names a parent that no longer depends on react in pnpm-lock.yaml; delete it',
-    'overrides.drizzle-orm>react names a parent that no longer depends on react in pnpm-lock.yaml; delete it',
-    'overrides.zod only restates the range every importer declares; delete it',
-    'overrides.absent@>=1.0.0 <1.0.1 matches nothing in pnpm-lock.yaml; delete it',
-    'overrides.@scope/host@^1.0.0>react@>=19.0.0 selects a version range this gate cannot evaluate; select an exact version or the bare name',
+    { code: 'unresolved', key: 'optional-peer', section: 'overrides' },
+    { code: 'missing_edge', key: '@missing/parent>react', section: 'overrides' },
+    { code: 'missing_edge', key: 'drizzle-orm>react', section: 'overrides' },
+    { code: 'redundant', key: 'zod', section: 'overrides' },
+    { code: 'unresolved', key: 'absent@>=1.0.0 <1.0.1', section: 'overrides' },
+    { code: 'unsupported_range', key: '@scope/host@^1.0.0>react@>=19.0.0', section: 'overrides' },
   ]);
 });
 
@@ -454,10 +457,10 @@ it('flags peer rules for absent or unresolved parent versions, range selectors, 
     '@scope/host@^1.0.0>react': '>=19.0.0'
 `;
   expect(findDeadDependencyPolicy(workspace, lockFixture, {})).toEqual([
-    'peerDependencyRules.allowedVersions.@scope/absent>effect matches no peer in pnpm-lock.yaml; delete it',
-    'peerDependencyRules.allowedVersions.optional-peer only restates the declared peer range; delete it',
-    'peerDependencyRules.allowedVersions.@scope/host@2.0.0>react matches no peer in pnpm-lock.yaml; delete it',
-    'peerDependencyRules.allowedVersions.@scope/host@^1.0.0>react selects a version range this gate cannot evaluate; select an exact version or the bare name',
+    { code: 'missing_peer', key: '@scope/absent>effect', section: allowedVersionsSection },
+    { code: 'redundant', key: 'optional-peer', section: allowedVersionsSection },
+    { code: 'missing_peer', key: '@scope/host@2.0.0>react', section: allowedVersionsSection },
+    { code: 'unsupported_range', key: '@scope/host@^1.0.0>react', section: allowedVersionsSection },
   ]);
 });
 
@@ -478,10 +481,10 @@ packageExtensions:
       react: 19.2.8
 `;
   expect(findDeadDependencyPolicy(workspace, lockFixture, {})).toEqual([
-    'packageExtensions.eslint-plugin-perfectionist@5.10.1 matches nothing in pnpm-lock.yaml; delete it',
-    'packageExtensions.zod@4.6.4 matches nothing in pnpm-lock.yaml; delete it',
-    'patchedDependencies.drizzle-orm@1.0.0 has no upstream URL; add a "# upstream: https://..." comment above it',
-    'patchedDependencies.@better-fetch/fetch@1.3.1 matches nothing in pnpm-lock.yaml; delete the patch',
-    'patchedDependencies.absent-tarball matches nothing in pnpm-lock.yaml; delete the patch',
+    { code: 'unresolved', key: 'eslint-plugin-perfectionist@5.10.1', section: 'packageExtensions' },
+    { code: 'unresolved', key: 'zod@4.6.4', section: 'packageExtensions' },
+    { code: 'missing_upstream', key: 'drizzle-orm@1.0.0', section: 'patchedDependencies' },
+    { code: 'unresolved', key: '@better-fetch/fetch@1.3.1', section: 'patchedDependencies' },
+    { code: 'unresolved', key: 'absent-tarball', section: 'patchedDependencies' },
   ]);
 });

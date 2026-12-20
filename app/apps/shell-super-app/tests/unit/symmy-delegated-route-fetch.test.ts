@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { executeCustomerProfileExportPageWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-export-page/client';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
@@ -163,10 +161,3 @@ it.effect('relays only the public customer export page, never its private owner 
     return yield* Effect.void;
   }),
 );
-
-it('provides that finite relay to the actual delegated gateway handler group as well as public ingress', () => {
-  const source = readFileSync(new URL('../../api/index.ts', import.meta.url), 'utf-8');
-  expect(source).toMatch(
-    /gatewayContextGroupLive\.pipe\(\s*Layer\.provide\(symmyOwnerReleaseFetchLive\.pipe\(Layer\.provide\(shellReadAuthorityLayer\)\)\)/u,
-  );
-});

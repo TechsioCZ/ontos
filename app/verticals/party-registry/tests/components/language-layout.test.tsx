@@ -13,7 +13,7 @@ import type { ReactElement } from 'react';
 import { ultramodernUiMarker } from '../../shared/ultramodern-build.ts';
 import LanguageLayout from '../../src/routes/[lang]/layout.tsx';
 
-const CurrentRoute = (): ReactElement => <main>Current route</main>;
+const CurrentRoute = (): ReactElement => <main />;
 
 // The layout is mounted in the actual TanStack route tree the Modern runtime uses, so its Outlet
 // renders the matched child route instead of a stand-in.
@@ -40,9 +40,9 @@ it.effect('marks every localized Party Registry route with its UI release marker
     });
     const { container } = render(<RouterProvider router={router} />);
 
-    yield* Effect.promise(() => screen.findByText('Current route'));
+    const route = yield* Effect.promise(() => screen.findByRole('main'));
     const root = container.querySelector<HTMLElement>('[data-build-marker]');
     expect(root?.dataset['buildMarker']).toBe(ultramodernUiMarker.build);
-    expect(root?.textContent).toBe('Current route');
+    expect(root?.contains(route)).toBe(true);
   }),
 );

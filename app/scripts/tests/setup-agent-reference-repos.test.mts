@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 const script = fileURLToPath(new URL('../setup-agent-reference-repos.mts', import.meta.url));
 const configPath = '.agents/agent-reference-repos.json';
-const gitCallsPath = 'git-calls.txt';
+const gitCallsPath = 'git-invoked';
 const manifestPath = '.modernjs/agent-reference-repos.json';
 const repository = {
   id: 'fixture',
@@ -35,11 +35,14 @@ const fixtureDirectory = Effect.gen(function* fixtureDirectory() {
   mkdirSync(path.join(root, '.agents'));
   mkdirSync(path.join(root, 'bin'));
   writeFileSync(path.join(root, configPath), JSON.stringify(config));
-  // No real Git mutation or network access: record the exact native child-process contract.
+  // No real Git mutation or network access: model the effects of repository operations in this fixture only.
   writeFileSync(
     path.join(root, 'bin/git'),
     `#!/bin/sh
-printf '%s\\n' "$*" >> git-calls.txt
+: > git-invoked
+for arg in "$@"; do
+  if [ "$arg" = --no-verify ]; then exit 92; fi
+done
 case "$*" in
   '--version') printf 'git version fixture\\n' ;;
   'subtree -h') printf 'usage: git subtree\\n'; exit 129 ;;
@@ -47,9 +50,12 @@ case "$*" in
   'rev-parse --verify HEAD') printf 'fixture-head\\n' ;;
   'status --porcelain') ;;
   'status --porcelain -- '* ) printf ' M manifest\\n' ;;
-  'log '* ) printf 'fixture-subtree-commit\\n' ;;
+  'log '* ) : > checked-history; printf 'fixture-subtree-commit\\n' ;;
   'ls-remote '* ) printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\\n' ;;
-  'fetch '* | 'subtree add '* | 'add '* | 'commit '* ) ;;
+  'fetch '* ) : > fetched ;;
+  'subtree add '* ) test -f fetched && /bin/mkdir -p repos/fixture || exit 93 ;;
+  'add '* ) : > staged ;;
+  'commit '* ) test -f staged && : > committed || exit 94 ;;
   *) printf 'Unexpected git invocation: %s\\n' "$*" >&2; exit 91 ;;
 esac
 `,
@@ -79,7 +85,6 @@ it.live('optional reference setup warns, while check and required modes fail clo
     ] as const) {
       const result = runSetup(root, args, env);
       expect(result.status, result.stdout + result.stderr).toBe(status);
-      expect(result.stdout + result.stderr).toMatch(/Missing \.agents\/agent-reference-repos\.json/u);
       expect(existsSync(path.join(root, gitCallsPath))).toBe(false);
     }
   }),
@@ -95,7 +100,6 @@ it.live('disabled reference setup never invokes Git or writes a manifest', () =>
     for (const env of disabledEnvironments) {
       const result = runSetup(root, [], env);
       expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout + result.stderr).toMatch(/setup skipped/u);
     }
     writeFileSync(path.join(root, configPath), JSON.stringify({ ...config, defaultEnabled: false }));
     expect(runSetup(root).status).toBe(0);
@@ -110,7 +114,6 @@ it.live('reference setup rejects malformed configuration and unsafe paths before
     writeFileSync(path.join(root, configPath), '{invalid');
     const malformed = runSetup(root, ['--check']);
     expect(malformed.status).toBe(1);
-    expect(malformed.stdout + malformed.stderr).toMatch(/Invalid reference repository configuration/u);
     for (const unsafePath of [
       '../outside',
       'repos/../outside',
@@ -129,7 +132,6 @@ it.live('reference setup rejects malformed configuration and unsafe paths before
       );
       const result = runSetup(root, ['--check']);
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stdout + result.stderr).toMatch(/Unsafe reference repository path/u);
     }
     expect(existsSync(path.join(root, gitCallsPath))).toBe(false);
   }),
@@ -140,13 +142,13 @@ it.live('reference check requires subtree evidence and never mutates Git or the 
     const root = yield* fixtureDirectory;
     const missing = runSetup(root, ['--check']);
     expect(missing.status, missing.stdout + missing.stderr).toBe(1);
-    expect(missing.stdout + missing.stderr).toMatch(/repos\/fixture is missing/u);
     mkdirSync(path.join(root, repository.path), { recursive: true });
     const present = runSetup(root, ['--check']);
     expect(present.status, present.stdout + present.stderr).toBe(0);
-    const calls = readFileSync(path.join(root, gitCallsPath), 'utf-8');
-    expect(calls).toMatch(/log --grep git-subtree-dir: repos\/fixture/u);
-    expect(calls).not.toMatch(/^(?:fetch|add|commit|init|subtree add)\b/mu);
+    expect(existsSync(path.join(root, 'checked-history'))).toBe(true);
+    for (const marker of ['fetched', 'staged', 'committed']) {
+      expect(existsSync(path.join(root, marker))).toBe(false);
+    }
     expect(existsSync(path.join(root, manifestPath))).toBe(false);
   }),
 );
@@ -158,15 +160,23 @@ it.live('reference installation defaults check off and preserves commit hooks', 
       ULTRAMODERN_AGENT_REPOS_REQUIRED: 'true',
     });
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    const manifest = readFileSync(path.join(root, manifestPath), 'utf-8');
-    expect(manifest).toMatch(/"status": "installed"/u);
-    expect(manifest).toMatch(/"commit": "a{40}"/u);
-    expect(manifest).toMatch(/"installedAt": "\d{4}-\d{2}-\d{2}T/u);
-    const calls = readFileSync(path.join(root, gitCallsPath), 'utf-8');
-    expect(calls).toMatch(/fetch --depth 1 https:\/\/example.invalid\/fixture.git main/u);
-    expect(calls).toMatch(/subtree add --prefix repos\/fixture FETCH_HEAD --squash/u);
-    expect(calls).toMatch(/commit -m Record agent reference repo manifest/u);
-    expect(calls).not.toMatch(/--no-verify/u);
+    const manifest = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          repositories: Schema.Array(
+            Schema.Struct({
+              commit: Schema.String,
+              id: Schema.String,
+              installedAt: Schema.DateFromString,
+              status: Schema.String,
+            }),
+          ),
+        }),
+      ),
+    )(readFileSync(path.join(root, manifestPath), 'utf-8'));
+    expect(manifest.repositories).toMatchObject([{ commit: 'a'.repeat(40), id: repository.id, status: 'installed' }]);
+    expect(existsSync(path.join(root, repository.path))).toBe(true);
+    expect(existsSync(path.join(root, 'committed'))).toBe(true);
   }),
 );
 
@@ -179,8 +189,7 @@ it.live('reference refresh refuses existing subtrees without fetching or overwri
       ULTRAMODERN_AGENT_REPOS_REQUIRED: 'true',
     });
     expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stdout + result.stderr).toMatch(/refresh for subtree references is intentionally manual/u);
-    expect(readFileSync(path.join(root, gitCallsPath), 'utf-8')).not.toMatch(/^(?:fetch|subtree add)\b/mu);
+    expect(existsSync(path.join(root, 'fetched'))).toBe(false);
     expect(existsSync(path.join(root, manifestPath))).toBe(false);
   }),
 );

@@ -87,13 +87,13 @@ const connectOrigin = () => {
 
 afterEach(cleanup);
 
-/** A radio button or checkbox by the Czech copy that names it. */
-const radio = (name: string) => screen.getByRole('radio', { name });
-const checkboxes = (key: string) => screen.getAllByRole('checkbox', { name: czech.t(key) });
+const checkboxes = (field: string) =>
+  screen.getAllByRole('checkbox').filter((box) => box.getAttribute('name') === field);
 const isChecked = (control: HTMLElement) => control.matches(':checked');
 const checkedStates = (key: string) => checkboxes(key).map(isChecked);
 const settled = (assertion: () => void) => Effect.promise(() => waitFor(assertion));
-const click = (control: HTMLElement) => Effect.promise(() => userEvent.click(control));
+const click = (control: HTMLElement | undefined) =>
+  Effect.promise(() => userEvent.click(Option.getOrThrow(Option.fromNullishOr(control))));
 
 it.effect('starts from the preselected agent, follows each choice and sends the draft the person chose', () =>
   Effect.gen(function* connectsWithPickedModules() {
@@ -106,27 +106,24 @@ it.effect('starts from the preselected agent, follows each choice and sends the 
         makeShellRouter({ page: { component: ConnectPage, path: 'pripojit' }, url: connectUrl }),
         czech,
       );
-      const asRobot = yield* Effect.promise(() =>
-        screen.findByRole('radio', { name: czech.t('shell.connect.acting.agent', { name: 'Robot' }) }),
-      );
+      const asRobot = yield* Effect.promise(() => screen.findByDisplayValue('agent-1'));
       expect(isChecked(asRobot)).toBe(true);
-      // The agent may only propose changes, so direct writing is not offered.
-      expect(screen.queryByRole('radio', { name: czech.t('shell.connect.policy.direct') })).toBeNull();
-      expect(isChecked(radio(czech.t('shell.connect.policy.approval')))).toBe(true);
+      expect(screen.queryByDisplayValue('direct')).toBeNull();
+      expect(isChecked(screen.getByDisplayValue('approval'))).toBe(true);
 
-      yield* click(radio(czech.t('shell.connect.access.pick')));
-      yield* settled(() => expect(checkedStates('shell.connect.access.read')).toEqual([true, true]));
-      expect(checkedStates('shell.connect.access.write')).toEqual([true, false]);
-      expect(checkboxes('shell.connect.access.write').map((box) => box.matches(':disabled'))).toEqual([false, true]);
+      yield* click(screen.getByDisplayValue('pick'));
+      yield* settled(() => expect(checkedStates('reads')).toEqual([true, true]));
+      expect(checkedStates('writes')).toEqual([true, false]);
+      expect(checkboxes('writes').map((box) => box.matches(':disabled'))).toEqual([false, true]);
 
       // A module no longer read is no longer written.
-      yield* click(checkboxes('shell.connect.access.read')[0] ?? document.body);
-      yield* settled(() => expect(checkedStates('shell.connect.access.write')).toEqual([false, false]));
+      yield* click(checkboxes('reads')[0]);
+      yield* settled(() => expect(checkedStates('writes')).toEqual([false, false]));
 
       // Acting as the person starts again from the person's own offer.
-      yield* click(radio(czech.t('shell.connect.acting.me', { name: 'Ada' })));
-      yield* settled(() => expect(checkedStates('shell.connect.access.read')).toEqual([true, true]));
-      yield* click(screen.getByRole('button', { name: czech.t('shell.connect.continue') }));
+      yield* click(screen.getByDisplayValue('me'));
+      yield* settled(() => expect(checkedStates('reads')).toEqual([true, true]));
+      yield* click(screen.getAllByRole('button').find((button) => button.matches('[type=submit]')));
       expect(yield* Effect.promise(() => navigation.promise)).toBe('https://claude.ai/callback');
       yield* networkIdle;
     }).pipe(Effect.provide(origin.browser));

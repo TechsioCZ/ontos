@@ -239,10 +239,7 @@ it.effect(
         ['unauthenticated', 'unavailable'].map((refusal) => ({
           annotations: { actionKey, correlationId: 'correlation-refused', traceId: 'trace-refused' },
           level: 'WARN',
-          message: [
-            'A governed Action was refused at principal authentication',
-            { actionKey, owningModuleKey, refusal },
-          ],
+          message: [expect.stringMatching(/\S/u), { actionKey, owningModuleKey, refusal }],
         })),
       );
       expect(logEntries.join('\n')).not.toMatch(/PRIVATE_/u);

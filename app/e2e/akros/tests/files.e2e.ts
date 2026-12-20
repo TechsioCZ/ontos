@@ -87,8 +87,10 @@ test(
       return null;
     }, sku);
     await browser.evaluate(chooseFile);
-    const row = browser.locator('[data-sf-cart-import-preview] tbody tr').filter({ hasText: sku });
-    await expect(row).toContainText('Neznámý kód');
-    await expect(screen.getByRole('button', 'Přidat platné řádky (0)')).toBeDisabled();
+    const row = browser
+      .locator('[data-sf-cart-import-preview] tbody tr')
+      .filter({ has: screen.getByRole('cell', { name: sku, exact: true }) });
+    await expect(row).toHaveAttribute('data-status', 'unknown');
+    await expect(browser.locator('[role="dialog"]:has([data-sf-cart-import-preview]) button + button')).toBeDisabled();
   },
 );

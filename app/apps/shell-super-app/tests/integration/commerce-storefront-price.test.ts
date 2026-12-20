@@ -477,7 +477,7 @@ const survivesPricingOutage = withAccessAdminCase((accessCase) =>
       const record = recordsOf(edgeLog, storefrontCorrelationId).find(
         (found) => found['routeKey'] === 'retail-product-price.read' && found['status'] === '503',
       );
-      expect(record, String(record?.['raw'])).toMatchObject({
+      expect(record, String(record?.raw)).toMatchObject({
         failedOwner: 'commerce-customer-context',
         outcomeClass: 'owner_unavailable',
       });

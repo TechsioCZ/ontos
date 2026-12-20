@@ -66,7 +66,8 @@ const dependencies = {
 };
 
 const FOREIGN_ISSUER = 'https://foreign-gateway.example.test';
-const READ_REFUSAL = 'A governed Read was refused at principal authentication';
+const readRefusals = (log: string, correlationId: string) =>
+  entriesOf(log, correlationId).filter((record) => record['readKey'] !== undefined && record['refusal'] !== undefined);
 const REFUSING = [catalog, assortment] as const;
 
 /** Every process is remembered by its secrets; the two refusing owners also trust another issuer than the Shell's. */
@@ -164,18 +165,15 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 se
               const edgeLog = logOf(logs, edge);
               for (const { correlationId, failedOwner, ownerCapability, ownersCalled, readKey, unit } of followed) {
                 // Contract item 1: the refusing owner's own record, found by correlation id.
-                const [record, ...more] = entriesOf(logOf(logs, unit), correlationId, READ_REFUSAL);
-                expect(more, unit).toStrictEqual([]);
-                for (const part of [
-                  `'${readKey}'`,
-                  `'${readKey.split('.api.')[0]}'`,
-                  `'${traceOf(correlationId).traceId}'`,
-                  "refusal: 'unauthenticated'",
-                ]) {
-                  expect(record, `${unit}: ${part}`).toContain(part);
-                }
-                // The owner that was not asked wrote none, and the Registry, which accepted its call, served it.
-                expect(entriesOf(logOf(logs, registry), correlationId, READ_REFUSAL), registry).toStrictEqual([]);
+                expect(readRefusals(logOf(logs, unit), correlationId), unit).toMatchObject([
+                  {
+                    owningModuleKey: readKey.split('.api.')[0],
+                    readKey,
+                    refusal: 'unauthenticated',
+                    traceId: traceOf(correlationId).traceId,
+                  },
+                ]);
+                expect(readRefusals(logOf(logs, registry), correlationId), registry).toStrictEqual([]);
                 // Contract item 2: the edge names the refusing owner and a capability only when unambiguous.
                 const records = recordsOf(edgeLog, correlationId);
                 expect(records, correlationId).toHaveLength(1);
@@ -273,25 +271,29 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 se
               const logs = yield* logsOf(world, shellLog);
               const ownerLog = logOf(logs, customerContext);
               const edgeLog = logOf(logs, edge);
-              const [readRecord, ...moreReads] = entriesOf(ownerLog, read, 'A governed Read did not succeed');
-              expect(moreReads).toStrictEqual([]);
-              for (const part of [
-                "'read_result_invalid'",
-                "'ReadResultValidationError'",
-                "'commerce.customer-context.api.saved-address-list'",
-              ]) {
-                expect(readRecord, part).toContain(part);
-              }
-              const [changeRecord, ...moreChanges] = entriesOf(ownerLog, change, 'An Action request did not succeed');
-              expect(moreChanges).toStrictEqual([]);
-              for (const part of [
-                "'action_result_invalid'",
-                "'ActionResultValidationError'",
-                `'${traceOf(change).traceId}'`,
-                "'commerce.customer-context.update-saved-address'",
-              ]) {
-                expect(changeRecord, part).toContain(part);
-              }
+              expect(
+                entriesOf(ownerLog, read).filter(
+                  (record) => record['readKey'] !== undefined && record['tag'] !== undefined,
+                ),
+              ).toMatchObject([
+                {
+                  code: 'read_result_invalid',
+                  readKey: 'commerce.customer-context.api.saved-address-list',
+                  tag: 'ReadResultValidationError',
+                },
+              ]);
+              expect(
+                entriesOf(ownerLog, change).filter(
+                  (record) => record['actionKey'] !== undefined && record['tag'] !== undefined,
+                ),
+              ).toMatchObject([
+                {
+                  actionKey: 'commerce.customer-context.update-saved-address',
+                  code: 'action_result_invalid',
+                  tag: 'ActionResultValidationError',
+                  traceId: traceOf(change).traceId,
+                },
+              ]);
               const [edgeRead] = recordsOf(edgeLog, read);
               expect(edgeRead).toMatchObject({
                 failedOwner: 'commerce-customer-context',

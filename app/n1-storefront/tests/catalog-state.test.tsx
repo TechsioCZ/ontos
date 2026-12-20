@@ -35,8 +35,8 @@ describe("truthful product read loading", () => {
   });
   it("announces pending price and availability with a disabled neutral loading control", () => {
     const html = renderState("product", true);
-    expect(html).toContain("Načítání ceny");
-    expect(html).toContain("Načítání dostupnosti");
+    expect(html).toContain(getDictionary(locale).loadingPrice);
+    expect(html).toContain(getDictionary(locale).loadingAvailability);
     // A loading ui-kit Button stays focusable: it is aria-disabled, not natively disabled.
     expect(html).toContain('aria-disabled="true"');
     expect(html).toContain('aria-busy="true"');
@@ -47,8 +47,8 @@ describe("truthful product read loading", () => {
   it("localizes the outstanding reads without claiming an add-to-cart action", () => {
     locale = "en";
     const html = renderState("product", true);
-    expect(html).toContain("Loading price");
-    expect(html).toContain("Loading availability");
+    expect(html).toContain(getDictionary(locale).loadingPrice);
+    expect(html).toContain(getDictionary(locale).loadingAvailability);
     expect(html).toContain(getDictionary("en").notifications.loading);
     expect(html).not.toContain(getDictionary("en").addToCartDetail);
   });
@@ -73,7 +73,7 @@ describe("truthful product read loading", () => {
   it("does not replace the distinct category-loading state with product purchase placeholders", () => {
     const html = renderState("category", true);
     expect(html).toContain(getDictionary("cs").loadingCatalog);
-    expect(html).not.toContain("Načítání ceny");
-    expect(html).not.toContain("Načítání dostupnosti");
+    expect(html).not.toContain(getDictionary(locale).loadingPrice);
+    expect(html).not.toContain(getDictionary(locale).loadingAvailability);
   });
 });

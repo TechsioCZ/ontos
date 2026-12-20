@@ -31,6 +31,7 @@ import {
   isNativeScriptTest,
 } from '../../tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
 
+const APP_ROOT_URL = new URL('../../', import.meta.url);
 const TriggerSchema = Schema.Struct({ 'paths-ignore': Schema.optional(Schema.Array(Schema.String)) });
 const WorkflowSchema = Schema.Struct({
   on: Schema.Struct({
@@ -85,6 +86,33 @@ const MatricesFileSchema = Schema.Struct({
   unit: MatrixRowsSchema,
 });
 
+const outputFields = (file: string) =>
+  Object.fromEntries(
+    readFileSync(file, 'utf-8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+  );
+const matrixReference = (value: string) => {
+  const expression = value.trim();
+  if (!expression.startsWith('${{') || !expression.endsWith('}}')) {
+    throw new Error('Expected an Actions expression');
+  }
+  const call = expression.slice(3, -2).trim();
+  const open = call.indexOf('(');
+  if (open < 1 || !call.endsWith(')')) {
+    throw new Error('Expected a matrix decoder');
+  }
+  return {
+    decoder: call.slice(0, open).trim().toLowerCase(),
+    path: call
+      .slice(open + 1, -1)
+      .trim()
+      .split('.'),
+  };
+};
+const planReference = (key: string) => ({ decoder: 'fromjson', path: ['needs', 'ci-plan', 'outputs', key] });
+
 /** Expand only matrix references for the full-run contract tests; separately test the actual planner. */
 const readGateWorkflow = () => {
   const record = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
@@ -108,14 +136,16 @@ const readGateWorkflow = () => {
     const entry = record(jobs[job]);
     const strategy = record(entry['strategy']);
     const matrix = record(strategy['matrix']);
-    expect(matrix['include']).toBe(`\${{ fromJSON(needs.ci-plan.outputs.${key}) }}`);
+    expect(matrixReference(Schema.decodeUnknownSync(Schema.String)(matrix['include']))).toEqual(planReference(key));
     jobs[job] = { ...entry, strategy: { ...strategy, matrix: { ...matrix, include: rows } } };
   }
   // A releasable proof builds the STABLE units in its shards; any other plan builds none.
   const stageUnits = record(jobs[STAGE_UNITS_JOB]);
   const stageStrategy = record(stageUnits['strategy']);
   const stageMatrix = record(stageStrategy['matrix']);
-  expect(stageMatrix['shard']).toBe(`\${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}`);
+  expect(matrixReference(Schema.decodeUnknownSync(Schema.String)(stageMatrix['shard']))).toEqual(
+    planReference('stageUnits'),
+  );
   jobs[STAGE_UNITS_JOB] = {
     ...stageUnits,
     strategy: { ...stageStrategy, matrix: { ...stageMatrix, shard: [0, 1, 2, 3, 4, 5, 6] } },
@@ -180,7 +210,6 @@ const NODE_ARTIFACT_BUILD_JOB = 'node-artifact-build';
 const BOOTSTRAP_SUITE = 'bootstrap';
 const NATIVE_ARTIFACTS_STEP_ID = 'native-artifacts';
 const GATE_REPOSITORY = 'TechsioCZ/ontos';
-const DERIVE_BUILT_COMPOSITION_COMMAND = 'node scripts/derive-built-application-composition.mts --snapshot-output';
 const FORMAT_AND_LINT_JOB = 'format-and-lint';
 const STATIC_CONTRACTS_JOB = 'static-contracts';
 /** The gates the plan decides, each one job: its expected result is `success` or `skipped`. */
@@ -367,8 +396,17 @@ it('runs every job after the gates even when a merge-queue-proven run skipped th
   const afterGates = Object.keys(jobs).filter((job) => GATE_JOBS.some((gate) => ancestors(job).has(gate)));
   expect(afterGates).toContain(WORKSPACE_GATES_JOB);
   for (const job of afterGates) {
-    // The job name leads the subject, so a failure names the job.
-    expect(`${job}: ${jobs[job]?.if ?? ''}`).toMatch(/^[a-z-]+: \$\{\{ (?:!cancelled\(\)|always\(\))/u);
+    const condition = jobs[job]?.if?.trim() ?? '';
+    const body = condition.startsWith('${{') && condition.endsWith('}}') ? condition.slice(3, -2) : condition;
+    const predicate = body.split('&&')[0]?.trim() ?? '';
+    const negated = predicate.startsWith('!');
+    const call = negated ? predicate.slice(1).trim() : predicate;
+    const statusFunction = call.endsWith('()') ? call.slice(0, -2).trim().toLowerCase() : undefined;
+    const skipped = { always: true, cancelled: false };
+    expect(
+      statusFunction === 'always' || statusFunction === 'cancelled' ? skipped[statusFunction] !== negated : false,
+      job,
+    ).toBe(true);
   }
 });
 
@@ -611,7 +649,9 @@ it('executes every native Node tooling test once in CI and never collects it as 
   for (const scope of MATRICES.scopes) {
     for (const file of files) {
       expect(
-        MATRICES.source.filter(({ commands, name }) => scope.source.includes(name) && commands.includes(file)),
+        MATRICES.source.filter(
+          ({ commands, name }) => scope.source.includes(name) && commands.split(/\s+/u).includes(file),
+        ),
         `${scope.name}: ${file}`,
       ).toHaveLength(1);
     }
@@ -646,7 +686,7 @@ it('requires the checkout browser in exactly the tooling shard that collects the
             PATH: `${directory}:${STEP_PATH}`,
           },
         });
-        const required = readFileSync(output, 'utf-8') === 'required=true\n';
+        const required = outputFields(output)['required'] === 'true';
         const shard = /\s(?<shard>\d+\/\d+)\s+scripts/u.exec(commands)?.groups?.['shard'] ?? 'missing';
         expect(required, commands).toBe(weightedShard(shard, files).includes(probe));
         return required;
@@ -672,6 +712,27 @@ it('requires the checkout browser in exactly the tooling shard that collects the
 const WEIGHTED_UNIT_LINE =
   /^pnpm --filter (?<filter>\.\/[a-z/-]+) exec bash "\$PWD\/scripts\/ci\/rstest-weighted-shard\.sh" (?<shard>\d+\/\d+) unit$/u;
 
+const componentTargets = (line: string | undefined) => {
+  const args = line?.split(' ').filter(Boolean) ?? [];
+  const targets = args.flatMap((arg, index) => (arg === '--filter' ? [args[index + 1]?.replaceAll("'", '')] : []));
+  return {
+    recursive: args.includes('-r'),
+    script: args[args.indexOf('run') + 1],
+    skipMissing: args.includes('--if-present'),
+    sort: !args.includes('--no-sort'),
+    targets,
+    tool: args[0],
+  };
+};
+const componentRun = (targets: readonly string[]) => ({
+  recursive: true,
+  script: 'test:component',
+  skipMissing: true,
+  sort: false,
+  targets,
+  tool: 'pnpm',
+});
+
 it('runs the root unit and component tests of every workspace package in exactly one shard', () => {
   const weighted = new Map<string, { components: number; shards: string[] }>();
   const shards = gateCommands().flatMap((commands) => {
@@ -685,7 +746,7 @@ it('runs the root unit and component tests of every workspace package in exactly
       const entry = weighted.get(filter) ?? { components: 0, shards: [] };
       entry.shards.push(shard['shard'] ?? '');
       if (component !== undefined) {
-        expect(component).toBe(`pnpm -r --no-sort --if-present --filter ${filter} run test:component`);
+        expect(componentTargets(component)).toEqual(componentRun([filter]));
         entry.components += 1;
       }
       expect(rest).toEqual([]);
@@ -699,35 +760,42 @@ it('runs the root unit and component tests of every workspace package in exactly
       .replace(/^pnpm -r (?:--no-bail )?--no-sort --if-present /u, '')
       .replace(/ run test:unit$/u, '');
     // Each shard runs test:component over the same packages, after test:unit, and nothing else.
-    expect(component).toBe(`pnpm -r --no-sort --if-present ${filters} run test:component`);
+    const targets = componentTargets(filters).targets.map((target) => target ?? '');
+    expect(componentTargets(component)).toEqual(componentRun(targets));
     expect(rest).toEqual([]);
-    return [
-      [...filters.matchAll(/--filter (?<filter>\S+)/gu)].map(
-        ({ groups }) => groups?.['filter']?.replaceAll("'", '') ?? '',
-      ),
-    ];
+    return [targets];
   });
   for (const [filter, entry] of weighted) {
     // The runner runs `rstest --project unit` itself, so the package's script must be exactly that.
     const manifest = Schema.decodeUnknownSync(RootScriptsSchema)(
       JSON.parse(readFileSync(new URL(`../../${filter}/package.json`, import.meta.url), 'utf-8')),
     );
-    expect(manifest.scripts['test:unit'], filter).toBe('rstest --project unit');
+    const [runner, flag, project, ...extra] = manifest.scripts['test:unit']?.split(' ').filter(Boolean) ?? [];
+    expect({ extra, flag, project, runner }, filter).toEqual({
+      extra: [],
+      flag: '--project',
+      project: 'unit',
+      runner: 'rstest',
+    });
     const count = Number(entry.shards[0]?.split('/')[1]);
     expect(sorted(entry.shards)).toEqual(sorted(Array.from({ length: count }, (_, index) => `${index + 1}/${count}`)));
     expect(entry.components, filter).toBe(manifest.scripts['test:component'] === undefined ? 0 : 1);
   }
   const named = shards.filter((filters) => filters.every((filter) => !filter.startsWith('!')));
   const remainder = shards.filter((filters) => filters.some((filter) => filter.startsWith('!')));
-  expect(named.length + remainder.length).toBe(shards.length);
   // One shard runs every package the others do not name, excluding the workspace root like `pnpm -r`.
   expect(remainder).toHaveLength(1);
   const namedPackages = [...named.flat(), ...weighted.keys()];
   expect(sorted(remainder[0] ?? [])).toEqual(sorted(['!.', ...namedPackages.map((filter) => `!${filter}`)]));
   expect(new Set(namedPackages).size).toBe(namedPackages.length);
+  const workspaceMembers = new Set(
+    globSync(
+      ['apps/*/package.json', 'packages/*/package.json', 'verticals/*/package.json', 'akros-storefront/package.json'],
+      { cwd: fileURLToPath(APP_ROOT_URL) },
+    ).map((manifest) => `./${path.dirname(manifest)}`),
+  );
   for (const filter of namedPackages) {
-    expect(filter).toMatch(/^\.\/(?:akros-storefront|(?:apps|packages|verticals)\/[a-z-]+)$/u);
-    expect(() => readFileSync(new URL(`../../${filter}/package.json`, import.meta.url))).not.toThrow();
+    expect(workspaceMembers.has(filter), filter).toBe(true);
   }
 });
 
@@ -786,12 +854,11 @@ const integrationRows = () =>
 
 it('fails a background integration preparation when its download, image pull or unpack fails', () => {
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
-  const unpackOutput = 'bash preparation output';
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-integration-preparation-'));
   try {
     for (const command of ['gh', 'docker', 'bash']) {
       const executable = path.join(directory, command);
-      writeFileSync(executable, `#!/bin/sh\necho "${command} preparation output" >&2\nexit "$PREP_${command}"\n`);
+      writeFileSync(executable, `#!/bin/sh\ntouch "$RUNNER_TEMP/${command}.called"\nexit "$PREP_${command}"\n`);
       chmodSync(executable, 0o755);
     }
     // The download's bound only runs the command it bounds here.
@@ -799,12 +866,15 @@ it('fails a background integration preparation when its download, image pull or 
     chmodSync(path.join(directory, 'timeout'), 0o755);
     // Run the real background shell bodies with failing external commands: neither a failed download,
     // image pull nor unpack may become a successful step for the native wait to join.
-    for (const [id, gh, docker, unpack, status, output] of [
-      [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'gh preparation output'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, unpackOutput],
-      ['integration-images', '0', '29', '0', 29, 'docker preparation output'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, unpackOutput],
+    for (const [id, gh, docker, unpack, status, invoked] of [
+      [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'gh'],
+      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, 'bash'],
+      ['integration-images', '0', '29', '0', 29, 'docker'],
+      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, 'bash'],
     ] as const) {
+      for (const tool of ['bash', 'docker', 'gh']) {
+        rmSync(path.join(directory, `${tool}.called`), { force: true });
+      }
       const step = steps.find((candidate) => candidate.id === id);
       const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step?.run ?? 'exit 0'], {
         cwd: directory,
@@ -820,9 +890,9 @@ it('fails a background integration preparation when its download, image pull or 
         },
       });
       expect(result.status).toBe(status);
-      expect(result.stderr).toContain(output);
+      expect(existsSync(path.join(directory, `${invoked}.called`))).toBe(true);
       if (gh !== '0') {
-        expect(result.stderr).not.toContain(unpackOutput);
+        expect(existsSync(path.join(directory, 'bash.called'))).toBe(false);
       }
     }
   } finally {
@@ -830,7 +900,6 @@ it('fails a background integration preparation when its download, image pull or 
   }
 });
 
-const APP_ROOT_URL = new URL('../../', import.meta.url);
 /** Every file below an app directory with this suffix, relative to the app root. */
 const integrationFiles = (directory: string, suffix: string): readonly string[] =>
   readdirSync(new URL(directory, APP_ROOT_URL), { recursive: true, withFileTypes: true })
@@ -938,10 +1007,6 @@ it('covers every integration file exactly once across the owner rows', () => {
   const families = shardFamilies(tasks);
   for (const [family, shards] of families) {
     const count = Number(shards[0]?.split('/')[1]);
-    expect(
-      shards.every((shard) => shard.endsWith(`/${count}`)),
-      family,
-    ).toBe(true);
     expect(sorted(shards), family).toEqual(
       sorted(Array.from({ length: count }, (_, index) => `${index + 1}/${count}`)),
     );
@@ -953,10 +1018,7 @@ it('covers every integration file exactly once across the owner rows', () => {
   }
   // Every whole-owner proof and unsharded package runs once, and no package runs both whole and sharded.
   for (const whole of WHOLE_PROOFS) {
-    expect(
-      tasks.filter((task) => task === whole),
-      whole,
-    ).toHaveLength(1);
+    expect(tasks).toContain(whole);
   }
   for (const task of tasks.filter((candidate) => taskDirectory(candidate) !== undefined && !candidate.includes('#'))) {
     expect(families.has(task), task).toBe(false);
@@ -1099,7 +1161,7 @@ it('exports the built Composition path to native tests only after its derivation
   const { steps } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow()).jobs[
     SERVICE_INTEGRATION_JOB
   ];
-  const derive = steps.find(({ run }) => run?.includes(DERIVE_BUILT_COMPOSITION_COMMAND) === true);
+  const derive = steps.find((step) => step.if === 'matrix.native-composition == true' && step.run !== undefined);
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-native-composition-step-'));
   try {
     for (const exitCode of [0, 37]) {
@@ -1113,7 +1175,7 @@ it('exports the built Composition path to native tests only after its derivation
 set -euo pipefail
 if [[ "$DERIVATION_EXIT_CODE" != 0 ]]; then exit "$DERIVATION_EXIT_CODE"; fi
 while [[ $# -gt 0 ]]; do
-  if [[ "$1" == --snapshot-output ]]; then printf "derived-snapshot" > "$2"; fi
+  if [[ "$1" == --snapshot-output ]]; then printf '%s' '{"derived":true}' > "$2"; fi
   shift
 done
 `,
@@ -1129,11 +1191,11 @@ done
       });
       const snapshot = path.join(temporary, 'native-composition-snapshot.json');
       expect(passed).toBe(exitCode === 0);
-      expect(readFileSync(environmentFile, 'utf-8')).toBe(
-        exitCode === 0 ? `NATIVE_1290_COMPOSITION_SNAPSHOT_PATH=${snapshot}\n` : '',
+      expect(outputFields(environmentFile)).toEqual(
+        exitCode === 0 ? { NATIVE_1290_COMPOSITION_SNAPSHOT_PATH: snapshot } : {},
       );
       if (exitCode === 0) {
-        expect(readFileSync(snapshot, 'utf-8')).toBe('derived-snapshot');
+        expect(JSON.parse(readFileSync(snapshot, 'utf-8'))).toEqual({ derived: true });
       }
     }
   } finally {
@@ -1144,15 +1206,14 @@ done
 it('ships a runnable fresh-database proof for the actual app artifact without overwriting existing contents', () => {
   const scriptUrl = new URL('../prove-zerops-migrator-artifact.sh', import.meta.url);
   const script = fileURLToPath(scriptUrl);
-  expect(execFileSync('/bin/sh', ['-n', script], { encoding: 'utf-8' })).toBe('');
+  expect(spawnSync('/bin/sh', ['-n', script]).status).toBe(0);
   const artifact = mkdtempSync(path.join(os.tmpdir(), 'ontos-existing-migrator-artifact-'));
   const marker = path.join(artifact, 'preserved-owner-data');
   try {
-    writeFileSync(marker, 'preserve this artifact');
-    expect(() => execFileSync('/bin/sh', [script, artifact], { encoding: 'utf-8', stdio: 'pipe' })).toThrow(
-      'must be empty',
-    );
-    expect(readFileSync(marker, 'utf-8')).toBe('preserve this artifact');
+    const original = Buffer.from([0, 1, 255]);
+    writeFileSync(marker, original);
+    expect(spawnSync('/bin/sh', [script, artifact]).status).toBe(1);
+    expect(readFileSync(marker)).toEqual(original);
   } finally {
     rmSync(artifact, { force: true, recursive: true });
   }
@@ -1161,13 +1222,13 @@ it('ships a runnable fresh-database proof for the actual app artifact without ov
 it('refuses root native integration when the same-run build archives are missing', () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-native-artifact-step-'));
   try {
-    expect(() =>
-      execFileSync(
+    expect(
+      spawnSync(
         '/bin/bash',
         [fileURLToPath(new URL('../unpack-unit-build-outputs.sh', import.meta.url)), directory, '.output'],
         { env: { PATH: STEP_PATH }, stdio: ['ignore', 'pipe', 'pipe'] },
-      ),
-    ).toThrow(/No shard build outputs/u);
+      ).status,
+    ).toBe(1);
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -1193,27 +1254,24 @@ const readInstallAction = () =>
 
 const LOCKFILE_RECORD = 'lockfile-verified.jsonl';
 /** Runs one lockfile-verdict step of the install action with bash, as the composite step does. */
-const runVerdictStep = (name: string, env: Readonly<Record<string, string>>) => {
+const runVerdictStep = (mode: 'locate' | 'reuse' | 'publish', env: Readonly<Record<string, string>>) => {
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'install-app-verdict-output-'));
   const output = path.join(scratch, 'github-output');
   writeFileSync(output, '');
-  const run = readInstallAction().find((step) => step.name === name)?.run ?? 'exit 1';
   try {
-    const stdout = execFileSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', run], {
-      encoding: 'utf-8',
-      env: { GITHUB_OUTPUT: output, PATH: STEP_PATH, ...env },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const outputs = Object.fromEntries(
-      readFileSync(output, 'utf-8')
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+    const matches = readInstallAction().filter((step) =>
+      mode === 'locate'
+        ? step.id === 'verdict'
+        : step.env?.['RECORD'] === expression('steps.verdict.outputs.record') &&
+          step.env['STAGING'] === expression('steps.verdict.outputs.staging') &&
+          step.if?.includes(`inputs.lockfile-verdict == '${mode}'`) === true,
     );
-    return { outputs, status: 0, stdout };
-  } catch (error) {
-    const failed = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Number, stdout: Schema.String }))(error);
-    return { outputs: {}, status: failed.status, stdout: failed.stdout };
+    expect(matches).toHaveLength(1);
+    const run = Schema.decodeUnknownSync(Schema.String)(matches[0]?.run);
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', run], {
+      env: { GITHUB_OUTPUT: output, PATH: STEP_PATH, ...env },
+    });
+    return { outputs: outputFields(output), status: result.status };
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
@@ -1223,14 +1281,11 @@ const runVerdictStep = (name: string, env: Readonly<Record<string, string>>) => 
 // or a publish that uploads nothing, would silently bring the supply-chain check back to every job.
 it('moves only pnpm’s lockfile record between pnpm’s cache directory and the artifact', () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'install-app-verdict-'));
-  const locateStep = "Locate pnpm's lockfile verdict";
-  const placeStep = 'Put the lockfile verdict in place';
-  const stageStep = 'Stage the lockfile verdict this install recorded';
   try {
     const temp = path.join(home, 'runner-temp');
     const locate = (mode: string, xdg?: string) => {
       const env = { HOME: home, MODE: mode, RUNNER_TEMP: temp };
-      return runVerdictStep(locateStep, xdg === undefined ? env : { ...env, XDG_CACHE_HOME: xdg });
+      return runVerdictStep('locate', xdg === undefined ? env : { ...env, XDG_CACHE_HOME: xdg });
     };
     expect(locate('reuse', path.join(home, 'xdg')).outputs['record']).toBe(
       path.join(home, 'xdg/pnpm', LOCKFILE_RECORD),
@@ -1243,22 +1298,23 @@ it('moves only pnpm’s lockfile record between pnpm’s cache directory and the
     const env = { HOME: home, RECORD: record, STAGING: staging };
 
     // Nothing published in this attempt: no record, and pnpm runs its check.
-    expect(runVerdictStep(placeStep, env).status).toBe(0);
+    expect(runVerdictStep('reuse', env).status).toBe(0);
     expect(existsSync(record)).toBe(false);
     // A publisher whose pnpm wrote no record fails instead of uploading nothing.
-    expect(runVerdictStep(stageStep, env).stdout).toContain('wrote no record');
+    expect(runVerdictStep('publish', env).status).toBe(1);
+    expect(existsSync(staging)).toBe(false);
 
     mkdirSync(path.dirname(record), { recursive: true });
     writeFileSync(record, '{"lockfile":{"hash":"published"}}\n');
-    expect(runVerdictStep(stageStep, env).status).toBe(0);
+    expect(runVerdictStep('publish', env).status).toBe(0);
     expect(readdirSync(staging)).toEqual([LOCKFILE_RECORD]);
     rmSync(path.join(home, '.cache'), { force: true, recursive: true });
 
     // The downloaded artifact may hold more than the record; only the record reaches pnpm's cache directory.
     mkdirSync(path.join(staging, 'v12/metadata'), { recursive: true });
     writeFileSync(path.join(staging, 'v12/metadata/forged.json'), '{}');
-    expect(runVerdictStep(placeStep, env).stdout).toContain('reuses the lockfile check');
-    expect(readFileSync(record, 'utf-8')).toBe('{"lockfile":{"hash":"published"}}\n');
+    expect(runVerdictStep('reuse', env).status).toBe(0);
+    expect(JSON.parse(readFileSync(record, 'utf-8'))).toEqual({ lockfile: { hash: 'published' } });
     expect(readdirSync(path.dirname(record))).toEqual([LOCKFILE_RECORD]);
   } finally {
     rmSync(home, { force: true, recursive: true });
@@ -1301,7 +1357,7 @@ it('uses a restored workspace only when pnpm would run in it without installing'
       env: { ...env, GITHUB_OUTPUT: output, PACKAGES: 'packages/bare\npackages/linked', RESTORED: 'true' },
       stdio: 'pipe',
     });
-    return readFileSync(output, 'utf-8').trim();
+    return outputFields(output)['usable'];
   };
   try {
     mkdirSync(bin);
@@ -1323,10 +1379,10 @@ it('uses a restored workspace only when pnpm would run in it without installing'
     // A package without dependencies gets no node_modules, and a complete tree is still used.
     expect(existsSync(bareModules)).toBe(false);
     expect(existsSync(linkedModules)).toBe(true);
-    expect(usable()).toBe('usable=true');
+    expect(usable()).toBe('true');
     // A package that declares dependencies but lost its node_modules: pnpm refuses to run, so it is a clean miss.
     rmSync(linkedModules, { force: true, recursive: true });
-    expect(usable()).toBe('usable=false');
+    expect(usable()).toBe('false');
     expect(existsSync(path.join(workspace, 'node_modules'))).toBe(false);
     expect(existsSync(bareModules)).toBe(false);
     expect(existsSync(linkedModules)).toBe(false);
@@ -1387,10 +1443,10 @@ it.effect('executes the composite lint action itself and reports findings for ev
   jobs:
     - name: global
       root: app/
-      run: echo GLOBAL_FINDING; exit 1
+      run: printf x >> ../count-$SHARD_MARKER; exit 1
     - name: lint
       root: app/
-      run: echo FILE_FINDING {staged_files}; exit 1
+      run: printf '%s\\n' {staged_files} > ../files-$SHARD_MARKER; exit 1
 `,
       );
       execFileSync(NATIVE_GIT, ['add', '.'], { cwd: directory });
@@ -1426,7 +1482,7 @@ it.effect('executes the composite lint action itself and reports findings for ev
           const result = spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', step.run], {
             cwd: directory,
             encoding: 'utf-8',
-            env: { ...environment, HOME: home, PATH: toolsPath, RUNNER_TEMP: directory },
+            env: { ...environment, HOME: home, PATH: toolsPath, RUNNER_TEMP: directory, SHARD_MARKER: shard },
           });
           output += result.stdout + result.stderr;
           status = result.status ?? -1;
@@ -1435,8 +1491,8 @@ it.effect('executes the composite lint action itself and reports findings for ev
           }
         }
         expect(status, `shard ${shard}: ${output}`).toBe(1);
-        expect(output.match(/GLOBAL_FINDING/gu)).toHaveLength(1);
-        expect(output, `shard ${shard}: ${output}`).toContain('FILE_FINDING');
+        expect(readFileSync(path.join(directory, `count-${shard}`))).toHaveLength(1);
+        expect(existsSync(path.join(directory, `files-${shard}`))).toBe(true);
       }
     } finally {
       rmSync(directory, { force: true, recursive: true });

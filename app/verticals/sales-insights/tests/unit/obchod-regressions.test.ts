@@ -1,4 +1,4 @@
-import { Array as EffectArray, Order, Schema } from 'effect';
+import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { RecordsResponseSchema } from '@app/work-tasks/contracts/records';
 import { computeMetric, computePipelineSummary } from '../../shared/metrics.ts';
@@ -10,7 +10,7 @@ it('accepts the work producer current reference day instead of the original seed
   expect(Schema.is(date)('2026-11-01')).toBe(true);
   expect(Schema.is(date)('not-a-day')).toBe(false);
 });
-it('uses the same Czech opportunity labels in summary and chart/table/CSV series', () => {
+it('weights opportunity values by stage and keeps the raw totals in the summary', () => {
   const inputs: MetricInputs = {
     employees: [],
     invoices: [],
@@ -32,10 +32,9 @@ it('uses the same Czech opportunity labels in summary and chart/table/CSV series
   };
   const range = { from: '2026-01-01', groupBy: 'stage' as const, to: '2026-12-31' };
   expect(
-    EffectArray.sort(
-      computeMetric('pipeline_weighted_value', inputs, range).series.map((point) => point.label),
-      Order.String,
-    ),
-  ).toEqual(['Kvalifikovaná', 'Nová']);
-  expect(JSON.stringify(computePipelineSummary(inputs, range))).not.toMatch(/Lead|Kvalifikace/u);
+    computeMetric('pipeline_weighted_value', inputs, range)
+      .series.map(({ value }) => value)
+      .toSorted((a, b) => a - b),
+  ).toEqual([1000, 5000]);
+  expect(computePipelineSummary(inputs, range).open).toMatchObject({ count: 2, valueMinor: 30_000 });
 });

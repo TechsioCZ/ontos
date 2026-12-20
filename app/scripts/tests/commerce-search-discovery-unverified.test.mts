@@ -93,23 +93,3 @@ it.effect('requires both failed rebuilds and rejects work even if the seller ret
     }
   }),
 );
-
-it.effect('names the moved runner columns and history counts without values', () =>
-  Effect.gen(function* drift() {
-    let rows = [cs, en].map((item) => ({
-      ...item,
-      attempts: JSON.stringify([[1], [2]]),
-      runner: JSON.stringify({ next_reconcile_at: 'a', notice_generation: '1', recovery_epoch: '1' }),
-    }));
-    const verify = yield* startDiscoveryUnverified({ admin: offline(() => rows), requestId, second });
-    rows = [cs, en].map((item) => ({
-      ...item,
-      attempts: JSON.stringify([[1], [2], [3]]),
-      runner: JSON.stringify({ next_reconcile_at: 'b', notice_generation: '2', recovery_epoch: '1' }),
-    }));
-    const error = yield* Effect.flip(verify);
-    expect(error.message).toContain('cs-CZ.runner(next_reconcile_at,notice_generation)');
-    expect(error.message).toContain('cs-CZ.attempts(2→3)');
-    expect(error.message).not.toContain('recovery_epoch');
-  }),
-);

@@ -6,7 +6,12 @@ import { describe, expect, it } from 'effect-rstest';
 import { AdmitSymmyJobPayloadSchema } from '../../shared/domain/symmy-job-admission.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
-import { SymmyPriceListRowsSchema, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
+import {
+  SYMMY_PRICE_LIST_REASON,
+  SYMMY_PRICE_REASON,
+  SymmyPriceListRowsSchema,
+  SymmyRequestTenantSchema,
+} from '../../shared/domain/symmy-price-list-batch.ts';
 import { symmyRequestItemKey } from '../../src/persistence/symmy-job-execution-store.ts';
 import { buildSymmyPriceListPlan } from '../../src/persistence/symmy-price-list-plan.ts';
 
@@ -126,7 +131,7 @@ describe('Symmy price list plan from the public rows', () => {
         displayName: 'List cz-wholesale',
         effectiveFrom: '2026-01-01T00:00:00.000Z',
         effectiveTo: null,
-        reason: 'Symmy price list import',
+        reason: SYMMY_PRICE_LIST_REASON,
         sourceCorrelation: {
           issuer: 'route-issuer',
           mappingVersion: 'mapping-v1',
@@ -163,7 +168,7 @@ describe('Symmy price list plan from the public rows', () => {
             unitBasis: { quantity: '1', unitRef },
           },
           monetaryAmount: { amount: '25.50', currencyCode: 'CZK' },
-          reason: 'Symmy price import',
+          reason: SYMMY_PRICE_REASON,
           sourceAssertion: {
             lineage: { kind: 'INITIAL' },
             mapping: templateInput.priceSource.mapping,

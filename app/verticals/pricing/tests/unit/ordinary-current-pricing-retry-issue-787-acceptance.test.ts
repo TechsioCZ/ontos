@@ -228,7 +228,6 @@ describe('issue #787 bounded whole-attempt retry acceptance', () => {
       expect(calls).toEqual([1]);
       expect(Schema.is(PricingKnownInvalidOrConflictOutcomeSchema)(failure)).toBe(true);
       if (Schema.is(PricingKnownInvalidOrConflictOutcomeSchema)(failure)) {
-        expect(failure.reason).toBe('Exact Price key has two Current revisions');
         expect(failure.retryDirective).toBe('NONE');
       }
     }),

@@ -153,7 +153,6 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
           }),
         );
         expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout).toContain('render resources passed');
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   }

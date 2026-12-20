@@ -34,7 +34,7 @@ test('E1-02 a browser chooses a Variant through its own deployment and is sent n
       text: `${pathname}${search}\n${JSON.stringify(request.headers())}\n${request.postData() ?? ''}`,
     });
   });
-  const variants = page.getByRole('navigation', { name: 'Varianta' }).getByRole('link');
+  const variants = page.getByRole('navigation').locator('a[href^="?variant="]');
   // The choice is made once the scripts have the page, so it is asked in place: the request of the browser to its own
   // deployment's server that this row is about. The page waits only so long for that ask, and the deployment's reads of
   // the owners have a deadline of their own, which the first reads of a run can outlast: such an ask ends with no facts

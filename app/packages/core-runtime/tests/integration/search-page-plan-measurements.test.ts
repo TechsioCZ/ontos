@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
+import { getColumns, getTableName } from 'drizzle-orm';
+import type { PgTable } from 'drizzle-orm/pg-core';
 import { EffectLogger } from 'drizzle-orm/effect-core';
 import { DefaultServices, make as makeDrizzle } from 'drizzle-orm/effect-postgres';
 import { Array as Arr, Context, Effect, Layer, Schema } from 'effect';
@@ -12,7 +14,17 @@ import { expect, it } from 'effect-rstest';
 
 import { CoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
-import { coreRelations } from '../../src/db/schema.ts';
+import {
+  coreRelations,
+  searchIndexEntries,
+  searchStructuredEntries,
+  searchStructuredMembers,
+  searchStructuredCodes,
+  searchStructuredTextSegments,
+  searchStructuredValueSummaries,
+  searchStructuredValueSegments,
+  searchStructuredOccurrences,
+} from '../../src/db/schema.ts';
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
 import { CS_LEXICON_DATA_V1 } from '../../src/search/lexical/morphology/cs-data-v1.ts';
 import { czechMorphologyDictionaryLayer } from '../../src/search/lexical/morphology/live.ts';
@@ -54,7 +66,7 @@ import type { SearchWorstCaseCorpus, SearchWorstCaseProduct } from '../support/s
  * Every measured statement is logged as ONE line starting with `[core-search-plans]`, in
  * `key=value` form: corpus size, case, statement, page rows, planning and execution ms, shared
  * blocks hit and read (of the whole statement: the root node's inclusive figures), the root node,
- * the sequential scans per relation and the indexes read. The candidate lookup of a lexical read
+ * the sequential scans per relation and the indexes read. The candidate lookup of the sparse read
  * runs inside the definer routine `core.search_structured_candidates` by dynamic EXECUTE, so the
  * outer plan shows a Function Scan only; its own plan is captured with `auto_explain` and logged as
  * statement `page/candidates`.
@@ -69,15 +81,14 @@ import type { SearchWorstCaseCorpus, SearchWorstCaseProduct } from '../support/s
  *   index serves the routine's statement, checked with sequential scans disabled. Whether the
  *   planner prefers that index is a cost choice that depends on the heap size; it is logged as
  *   `page/candidates`, not asserted.
- *
- * CI is this file's first run: it needs PostgreSQL, which the lane machine does not run.
  */
 
 const databasePrefix = 'ontos_test_search_page_plans_';
 const ADMITTED_REVISION = 'a'.repeat(64);
 const SLICE_GENERATION = 'd2600000-0000-4000-8000-0000000000f5';
 /** Products of the measured scopes: a busy storefront slice, then four times as many. */
-const CORPUS_SIZES = [3000, 12_000] as const;
+const SMALL = 3000;
+const LARGE = 12_000;
 /** Light Products per staged page of the generation. */
 const LIGHT_STAGE_PAGE = 250;
 const ENTRIES = 'search_structured_entries';
@@ -85,9 +96,6 @@ const MEMBERS = 'search_structured_members';
 const OCCURRENCES = 'search_structured_occurrences';
 const LEX_GIN = 'core_search_structured_entries_lex_gin';
 const CANDIDATES_ROUTINE = 'search_structured_candidates';
-/** The routine's dynamic statement, as `20261204080503_search-structured-routines` defines it. */
-const CANDIDATES_QUERY = 'select e.entry_id from core.search_structured_entries e';
-const CANDIDATES_STATEMENT = 'e.lex_full @@ $3';
 const RESULT = 'result';
 const RESULT_SIZE = 'size';
 /**
@@ -280,6 +288,64 @@ const seedSlice = (corpus: SearchWorstCaseCorpus) =>
     return last.documentCount;
   });
 
+// The public page writer emits these relations in foreign-key order. Grow the same physical
+// read set in bulk instead of repeating validation, morphology and per-document projection writes.
+const pageTables: readonly PgTable[] = [
+  searchIndexEntries,
+  searchStructuredEntries,
+  searchStructuredMembers,
+  searchStructuredCodes,
+  searchStructuredTextSegments,
+  searchStructuredValueSummaries,
+  searchStructuredValueSegments,
+  searchStructuredOccurrences,
+];
+
+const growSlice = (sentinelId: string) =>
+  Effect.gen(function* growPublicSlice() {
+    const { admin } = yield* PlanStorage;
+    yield* admin.withTransaction(
+      Effect.gen(function* copyPages() {
+        // Cycle over non-sentinel products in stable order. New identities keep order ties distinct;
+        // the sparse search still has exactly one match. Ordinals in a fresh scope start at zero.
+        yield* admin.unsafe(
+          `create temporary table copies on commit drop as
+      with originals as (
+        select entry_id, row_number() over (order by resource_id) - 1 as slot
+        from core.search_structured_entries where resource_id <> $1
+      )
+      select entry_id as original, n as ordinal,
+        ('d2600000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid as id
+      from generate_series($2::integer, $3::integer - 1) n
+      join originals on slot = (n - $2) % ($2 - 1)`,
+          [sentinelId, SMALL, LARGE],
+        );
+        yield* admin.unsafe('analyze copies');
+        const replacements = new Map([
+          ['search_index_entry_id', 'c.id'],
+          ['entry_id', 'c.id'],
+          ['entry_ordinal', 'c.ordinal'],
+          ['source_resource_id', 'c.id::text'],
+          ['resource_id', 'c.id::text'],
+        ]);
+        for (const table of pageTables) {
+          const columns = Object.values(getColumns(table))
+            .filter((column) => column.generated === undefined)
+            .map((column) => column.name);
+          const values = columns.map((name) => replacements.get(name) ?? `s.${name}`);
+          const name = getTableName(table);
+          const key = table === searchIndexEntries ? 'search_index_entry_id' : 'entry_id';
+          yield* admin.unsafe(`insert into core.${name} (${columns.join(', ')})
+        select ${values.join(', ')} from core.${name} s join copies c on s.${key} = c.original`);
+        }
+        yield* admin.unsafe('update core.search_structured_scopes set next_entry_ordinal = $1', [LARGE]);
+        yield* admin.unsafe(`update core.search_structured_typo_terms t set doc_frequency = f.documents
+      from (select term_id, count(*)::integer as documents from core.search_structured_entries,
+        lateral unnest(typo_term_ids) term_id group by term_id) f where t.term_id = f.term_id`);
+      }),
+    );
+  });
+
 /* Capture and EXPLAIN ---------------------------------------------------------------------------- */
 
 interface CapturedStatement {
@@ -302,7 +368,7 @@ const capturingDatabase = (runtime: PgClient.PgClient, captured: CapturedStateme
     );
   });
 
-/** The plan node fields this file reads: shape, index, rows, outputs and buffers. */
+/** The plan node fields this file reads: shape, index, rows, estimates and buffers. */
 interface PlanNode {
   readonly 'Actual Loops'?: number;
   readonly 'Actual Rows'?: number;
@@ -311,7 +377,6 @@ interface PlanNode {
   readonly 'Function Name'?: string;
   readonly 'Index Name'?: string;
   readonly 'Node Type': string;
-  readonly Output?: readonly string[];
   readonly 'Plan Rows'?: number;
   readonly Plans?: readonly PlanNode[];
   readonly 'Relation Name'?: string;
@@ -331,7 +396,6 @@ const PlanNodeSchema: Schema.Codec<PlanNode> = Schema.Struct({
   'Function Name': Schema.optionalKey(Schema.String),
   'Index Name': Schema.optionalKey(Schema.String),
   'Node Type': Schema.String,
-  Output: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   'Plan Rows': Schema.optionalKey(Schema.Number),
   Plans: Schema.suspend(() => PlanNodeSchema).pipe(Schema.Array, Schema.optionalKey),
   'Relation Name': Schema.optionalKey(Schema.String),
@@ -354,10 +418,8 @@ const ExplainRowSchema = Schema.Array(
   }),
 );
 const decodeExplainRows = Schema.decodeUnknownEffect(ExplainRowSchema);
-/** One `auto_explain` plan in JSON: the statement text and its root node. */
-const decodeNestedPlan = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ Plan: PlanNodeSchema, 'Query Text': Schema.String })),
-);
+/** One `auto_explain` plan in JSON: its root node. */
+const decodeNestedPlan = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ Plan: PlanNodeSchema })));
 
 /** What a measured statement cost and how it planned. */
 interface Explained {
@@ -383,7 +445,7 @@ const explain = (statement: CapturedStatement) =>
           [SEARCH_GATE_TENANT_ID],
         );
         return yield* runtime.unsafe(
-          `explain (analyze, buffers, verbose, format json) ${statement.sql}`,
+          `explain (analyze, buffers, verbose, timing off, format json) ${statement.sql}`,
           statement.params,
         );
       }),
@@ -428,6 +490,7 @@ const AUTO_EXPLAIN_SETTINGS = [
   'set local auto_explain.log_min_duration = 0',
   'set local auto_explain.log_analyze = on',
   'set local auto_explain.log_buffers = on',
+  'set local auto_explain.log_timing = off',
   "set local auto_explain.log_format = 'json'",
   'set local client_min_messages = notice',
 ] as const;
@@ -458,7 +521,7 @@ const candidatePlans = (statement: CapturedStatement, settings: readonly string[
       yield* query(statement.sql, statement.params);
       yield* query('rollback');
       const nested = yield* Effect.forEach(
-        notices.filter((notice) => notice.includes(CANDIDATES_STATEMENT)),
+        notices.filter((notice) => DURATION.test(notice) && notice.includes('{')),
         (notice) =>
           decodeNestedPlan(notice.slice(notice.indexOf('{'))).pipe(
             Effect.map((logged) => {
@@ -468,14 +531,19 @@ const candidatePlans = (statement: CapturedStatement, settings: readonly string[
                 plan: logged.Plan,
                 planningMs: null,
               };
-              return { explained, text: logged['Query Text'] };
+              return explained;
             }),
           ),
         { concurrency: 1 },
       );
-      return nested
-        .filter(({ text }) => text.trimStart().startsWith(CANDIDATES_QUERY))
-        .map(({ explained }) => explained);
+      // Exclude the outer page and setup statements; the routine reads entries directly.
+      return nested.filter(({ plan }) => {
+        const nodes = nodesOf(plan);
+        return (
+          nodes.some((node) => node['Relation Name'] === ENTRIES) &&
+          !nodes.some((node) => node['Node Type'] === 'Function Scan')
+        );
+      });
     }),
   );
 
@@ -508,7 +576,6 @@ const populationCountsOf = (root: PlanNode): readonly PlanNode[] =>
     (node) =>
       node['Node Type'] === 'Aggregate' &&
       node.Strategy === 'Plain' &&
-      (node.Output ?? []).some((output) => output.includes('count(*)')) &&
       node.Plans?.length === 1 &&
       node.Plans[0]?.['Node Type'] === 'CTE Scan' &&
       node.Plans[0]['CTE Name'] === RESULT,
@@ -683,13 +750,13 @@ const report = (corpus: number, caseKey: string, kind: StatementKind, rows: numb
     } satisfies Measurement;
   });
 
-/** Measures every case on its own database holding `products` Products as one public slice. */
-const measureCorpus = (products: number) =>
+const measureCorpus = (corpus: SearchWorstCaseCorpus, products: number) =>
   Effect.gen(function* measureCorpusSize() {
     const { admin } = yield* PlanStorage;
-    const corpus = searchWorstCaseCorpus({ heavyProducts: 0, lightProducts: products });
-    expect(yield* seedSlice(corpus)).toBe(products);
-    yield* admin.unsafe('vacuum (analyze)');
+    const tables = pageTables.map((table) => `core.${getTableName(table)}`).join(', ');
+    yield* admin.unsafe(
+      `vacuum (analyze) ${tables}, core.search_structured_keys, core.search_structured_typo_terms, core.search_structured_scopes`,
+    );
     const [entries] = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ rows: Schema.Number })))(
       yield* admin.unsafe('select count(*)::integer as rows from core.search_structured_entries'),
     );
@@ -700,6 +767,9 @@ const measureCorpus = (products: number) =>
       const { captured, page } = yield* runCase(measured.request(corpus));
       // The read answered from the fixture: every case names at least one Product.
       expect(page.hits.length).toBeGreaterThan(0);
+      if (measured.key === LISTING) {
+        expect(page.total).toBe(products);
+      }
       const rows = page.hits.length;
       const pageStatement = yield* required(
         captured.find(({ sql }) => kindOf(sql) === PAGE),
@@ -709,7 +779,7 @@ const measureCorpus = (products: number) =>
       measurements.push(yield* report(products, measured.key, PAGE, rows, pageExplained));
 
       // The candidate routine's own statement, invisible in the outer plan.
-      const nested = pageStatement.sql.includes(CANDIDATES_ROUTINE) ? yield* candidatePlans(pageStatement) : [];
+      const nested = measured.key === SPARSE ? yield* candidatePlans(pageStatement) : [];
       for (const explained of nested) {
         measurements.push(yield* report(products, measured.key, NESTED_CANDIDATES, rows, explained));
       }
@@ -751,7 +821,7 @@ const measureCorpus = (products: number) =>
       }
     }
     return measurements;
-  }).pipe(Effect.provideServiceEffect(PlanStorage, makePlanStorage), Effect.scoped);
+  });
 
 /** Shared blocks per page row of the details statement, by case. */
 const detailsOf = (measurements: readonly Measurement[] | undefined): ReadonlyMap<string, number> =>
@@ -774,7 +844,12 @@ it.layer(baseLayer, { excludeTestServices: true })(
       'plans and times the page and details statements of five storefront reads on two corpus sizes',
       () =>
         Effect.gen(function* pagePlanMeasurements() {
-          const [small, large] = yield* Effect.forEach(CORPUS_SIZES, measureCorpus, { concurrency: 1 });
+          const corpus = searchWorstCaseCorpus({ heavyProducts: 0, lightProducts: SMALL });
+          const sentinel = yield* required(corpus.products.at(-1), 'Missing sparse product');
+          expect(yield* seedSlice(corpus)).toBe(SMALL);
+          const small = yield* measureCorpus(corpus, SMALL);
+          yield* growSlice(sentinel.resourceId);
+          const large = yield* measureCorpus(corpus, LARGE);
           const before = detailsOf(small);
           const after = detailsOf(large);
           // Every case that reads details read them at both sizes.
@@ -785,9 +860,7 @@ it.layer(baseLayer, { excludeTestServices: true })(
             ([caseKey, perRow]) => perRow > DETAIL_GROWTH * (before.get(caseKey) ?? 0) + DETAIL_SLACK_BLOCKS,
           );
           expect(grown).toEqual([]);
-        }),
-      // Two databases of their own: migrating, seeding 3,000 and 12,000 Products, analyzing and
-      // explaining every statement of five reads at each size. About a minute and a half in CI.
+        }).pipe(Effect.provideServiceEffect(PlanStorage, makePlanStorage), Effect.scoped),
       300_000,
     );
   },

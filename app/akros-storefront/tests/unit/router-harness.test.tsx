@@ -4,40 +4,43 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { NextRouter, flightResponse } from "../support/router";
 import { browserAt, serveHttp } from "../support/http";
-import { isFunction } from "effect/Predicate";
-import { get } from "effect/Struct";
+import { useEffect } from "react";
 
-const ReadRoute = () => {
+const ReadRoute = ({ onRoute }: { onRoute?: (pathname: string, query: string | null) => void }) => {
   const router = useRouter();
+  const pathname = usePathname();
+  const query = useSearchParams().get("q");
+  useEffect(() => {
+    onRoute?.(pathname, query);
+  }, [onRoute, pathname, query]);
   return (
-    <>
-      <output>
-        {usePathname()}|{useSearchParams().get("q")}|
-        {isFunction(get(router, "push")) ? "function" : "not a function"}
-      </output>
-      <button
-        onClick={() => {
-          router.push("/destination");
-          router.refresh();
-        }}
-        type="button"
-      >
-        Navigate
-      </button>
-    </>
+    <button
+      onClick={() => {
+        router.push("/destination");
+        router.refresh();
+      }}
+      type="button"
+    >
+      Navigate
+    </button>
   );
 };
 afterEach(cleanup);
 it("hydrates the real Next navigation contexts", async () => {
   browserAt("http://localhost:3000/catalog?q=bolt");
+  const routes: [string, string | null][] = [];
   await act(async () => {
     render(
       <NextRouter>
-        <ReadRoute />
+        <ReadRoute
+          onRoute={(path, query) => {
+            routes.push([path, query]);
+          }}
+        />
       </NextRouter>,
     );
   });
-  expect(screen.getByRole("status").textContent).toBe("/catalog|bolt|function");
+  expect(routes.at(-1)).toEqual(["/catalog", "bolt"]);
 });
 it("sends a real Next navigation and exactly one refresh over HTTP", async () => {
   const reply = await flightResponse("arrived");
@@ -58,7 +61,7 @@ it("sends a real Next navigation and exactly one refresh over HTTP", async () =>
       </NextRouter>,
     );
     await act(async () => {
-      screen.getByText("Navigate").click();
+      screen.getByRole("button").click();
       await refreshArrived.promise;
       await network.idle();
     });

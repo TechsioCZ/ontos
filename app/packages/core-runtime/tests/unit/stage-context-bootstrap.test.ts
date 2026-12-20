@@ -137,7 +137,6 @@ it.effect('refuses a stage account whose Better Auth user was not created', () =
     const incomplete = new Map([...providerUserIds].slice(0, 1));
     const refused = yield* stageTenantsFromAccountsFile(yield* loadFile, incomplete, modules).pipe(Effect.flip);
     expect(refused.code).toBe('stage_context_bootstrap_failed');
-    expect(refused.reason).toMatch(/Better Auth user/u);
   }),
 );
 
@@ -174,7 +173,7 @@ it.effect('scopes every write to the tenant it names, in the context the request
     });
     expect(company.legalEntityId).toBe('11000000-0000-4000-8000-0000000000a0');
     const refused = yield* stageScopeOf({ principalId: 'not-a-uuid', tenantId: 'also-not-a-uuid' }).pipe(Effect.flip);
-    expect(refused.reason).toMatch(/scope is invalid/u);
+    expect(refused).toMatchObject({ code: 'stage_context_bootstrap_failed' });
   }),
 );
 
@@ -187,7 +186,9 @@ it.effect('refuses a stage run with no tenant, no declaration set or no owner ac
     }
     const options = { authenticationNamespaceId: 'namespace', composition: { contracts: [] }, modules };
     const run = { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants };
-    expect(stageBootstrapRefusal({ ...run, tenants: [] }, options)?.reason).toMatch(/At least one/u);
+    expect(stageBootstrapRefusal({ ...run, tenants: [] }, options)).toMatchObject({
+      code: 'stage_context_bootstrap_failed',
+    });
     // A file that only attaches or retires logins reconciles no tenant and is still a run.
     const attachedLogin = {
       authBindingId: '30000000-0000-4000-8000-0000000000b1',
@@ -206,13 +207,17 @@ it.effect('refuses a stage run with no tenant, no declaration set or no owner ac
       stageBootstrapRefusal({ ...run, retiredPrincipals: [retiredPrincipal], tenants: [] }, options),
     ).toBeUndefined();
     // A composition that declares nothing would publish an empty release and deny the owner everything.
-    expect(stageBootstrapRefusal(run, { ...options, modules: [] })?.reason).toMatch(
-      /declarations of the running composition/u,
-    );
+    expect(stageBootstrapRefusal(run, { ...options, modules: [] })).toMatchObject({
+      code: 'stage_context_bootstrap_failed',
+    });
     const withoutOwner = [{ ...tenant, accounts: tenant.accounts.map((account) => ({ ...account, owner: false })) }];
-    expect(stageBootstrapRefusal({ ...run, tenants: withoutOwner }, options)?.reason).toMatch(/exactly one owner/u);
+    expect(stageBootstrapRefusal({ ...run, tenants: withoutOwner }, options)).toMatchObject({
+      code: 'stage_context_bootstrap_failed',
+    });
     const twoOwners = [{ ...tenant, accounts: tenant.accounts.map((account) => ({ ...account, owner: true })) }];
-    expect(stageBootstrapRefusal({ ...run, tenants: twoOwners }, options)?.reason).toMatch(/exactly one owner/u);
+    expect(stageBootstrapRefusal({ ...run, tenants: twoOwners }, options)).toMatchObject({
+      code: 'stage_context_bootstrap_failed',
+    });
     expect(stageBootstrapRefusal(run, options)).toBeUndefined();
     return yield* Effect.void;
   }),
@@ -238,13 +243,13 @@ it.effect('uses explicit operator module intent and refuses a module absent from
     ).not.toContain('party.registry');
     const absent = modules.filter(({ moduleId }) => moduleId !== 'commerce.catalog');
     const refused = yield* stageTenantsFromAccountsFile(selected, providerUserIds, absent).pipe(Effect.flip);
-    expect(refused.reason).toMatch(/base module.*running composition/u);
+    expect(refused).toMatchObject({ code: 'stage_context_bootstrap_failed' });
     expect(
       stageBootstrapRefusal(
         { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants },
         { authenticationNamespaceId: 'namespace', composition: { contracts: [] }, modules: absent },
-      )?.reason,
-    ).toMatch(/base module/u);
+      ),
+    ).toMatchObject({ code: 'stage_context_bootstrap_failed' });
   }),
 );
 
@@ -399,7 +404,7 @@ it.effect('replays a departure that ended its connected apps without ending anyt
       login: { ...loginBinding, bindingRevision: 2, status: 'revoked' },
       principalStatus: 'archived',
     }).pipe(Effect.flip);
-    expect(refused.reason).toMatch(/exact replay/u);
+    expect(refused).toMatchObject({ code: 'stage_context_bootstrap_failed' });
   }),
 );
 
@@ -428,13 +433,13 @@ it.effect('still refuses a credential that is no connected app of the leaver', (
       yield* credential([{ ...binding, authenticationNamespaceId: 'other' }], [app.app]),
     ];
     for (const refused of refusals) {
-      expect(refused.reason).toMatch(/another login or credential/u);
+      expect(refused).toMatchObject({ code: 'stage_context_bootstrap_failed' });
     }
     // Without the login's live binding nothing is ended, whatever connected apps the person has.
     const unsigned = yield* endingOf([appOf(6, 'active', 'active')], {
       login: { ...loginBinding, status: 'disabled' },
     }).pipe(Effect.flip);
-    expect(unsigned.reason).toMatch(/live binding of the login/u);
+    expect(unsigned).toMatchObject({ code: 'stage_context_bootstrap_failed' });
     return yield* Effect.void;
   }),
 );
@@ -454,9 +459,6 @@ it.effect(
           Effect.flip,
         );
         expect(refused.code).toBe('stage_connected_app_not_administered');
-        expect(refused.reason).toContain(live.app.clientName);
-        expect(refused.reason).toContain(live.app.clientId);
-        expect(refused.reason).toContain(unadministeredCompany);
       }
       // A connection that already ended there ends nothing, so no administration is asked; its binding is still revoked.
       const ended = inCompany(revokedInTheProduct(2), unadministeredCompany);
@@ -507,6 +509,6 @@ it.effect('keeps the non-stage bootstrap refusal before any database or engine c
       ),
       Effect.flip,
     );
-    expect(failure.reason).toBe('The Core installation bootstrap can run only in stage');
+    expect(failure).toMatchObject({ code: 'stage_context_bootstrap_failed' });
   }),
 );

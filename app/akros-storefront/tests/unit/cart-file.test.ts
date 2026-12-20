@@ -18,9 +18,26 @@ describe("cart CSV export", () => {
       cs.cart.file.header,
       "cs-CZ",
     );
-    expect(csv).toBe(
-      '\uFEFFkód;název;množství;jednotka\r\n10093300020008;"Šroub ""A2""; nerez – M 2 x 8";1250,5;ks\r\n\'-X;\'=HYPERLINK(1);3;m\r\n',
-    );
+    expect(csv.codePointAt(0)).toBe(0xfe_ff);
+    const lines = csv.slice(1).split("\r\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[3]).toBe("");
+    expect(lines[1].split('""')).toHaveLength(3);
+    expect(lines[1].split(";").at(-2)).toBe("1250,5");
+    expect(
+      lines[2]
+        .split(";")
+        .slice(0, 2)
+        .map((cell) => cell[0]),
+    ).toEqual(["'", "'"]);
+    expect(parseCsv(csv)).toStrictEqual({
+      invalid: [],
+      rows: [
+        { code: "10093300020008", quantity: 1250.5, row: 2 },
+        { code: "-X", quantity: 3, row: 3 },
+      ],
+      truncated: false,
+    });
   });
 
   it("reads its own export back", () => {

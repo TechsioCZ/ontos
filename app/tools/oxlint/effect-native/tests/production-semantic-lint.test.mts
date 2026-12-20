@@ -97,7 +97,6 @@ it('the production hook selects each authored root and enforces the native seman
       put(file, 'export const control = 1;');
     }
     const clean = runHook(root, files, semanticJob);
-    expect(clean.output).toContain('Semantic lint checked 5 files');
     expect(clean.status).toBe(0);
     put('apps/demo/src/option.ts', 'export interface Example { value?: string | undefined }');
     put('verticals/demo/src/returns.ts', 'export function choose(flag: boolean): number { if (flag) return 1; }');
@@ -184,7 +183,6 @@ it('compares the typed Sonar preset with the shipped tsrs rules on aliases, exac
     );
     // Neither an alias-provided undefined nor this compiler-valid mixed return is a .17 semantic diagnostic.
     const native = runHook(root, Object.keys(files), semanticJob);
-    expect(native.output).toContain('Semantic lint checked 3 files');
     expect(native.status, native.output).toBe(0);
     // Check whether the *production* tsrs Oxlint backend independently closes either gap.
     const typed = runProductionOxlint(

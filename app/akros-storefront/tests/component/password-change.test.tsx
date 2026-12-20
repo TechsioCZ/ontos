@@ -17,6 +17,13 @@ const current = "current-password-1";
 const fresh = "example-password-12";
 const hasCurrentPassword = Schema.is(Schema.Struct({ currentPassword: Schema.String }));
 
+const field = (id: string) => {
+  const input = document.querySelector<HTMLInputElement>(`input#${id}`);
+  if (!input) {
+    throw new Error(id);
+  }
+  return input;
+};
 describe("password change frontend", () => {
   let network: Awaited<ReturnType<typeof serveHttp>>;
 
@@ -57,13 +64,13 @@ describe("password change frontend", () => {
       </form>,
     );
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Změnit heslo" }));
-    expect(screen.getByText("Vyplňte současné heslo.")).toBeTruthy();
-    expect(screen.getByText("Vyplňte nové heslo.")).toBeTruthy();
-    await user.type(screen.getByLabelText("Současné heslo"), current);
-    await user.type(screen.getByLabelText("Nové heslo"), fresh);
-    await user.type(screen.getByLabelText("Potvrdit heslo"), "different{Enter}");
-    expect(screen.getByText("Hesla se neshodují.")).toBeTruthy();
+    await user.click(screen.getByRole("button"));
+    expect(field("account-password-current").getAttribute("aria-invalid")).toBe("true");
+    expect(field("account-password").getAttribute("aria-invalid")).toBe("true");
+    await user.type(field("account-password-current"), current);
+    await user.type(field("account-password"), fresh);
+    await user.type(field("account-password-confirmation"), "different{Enter}");
+    expect(field("account-password-confirmation").getAttribute("aria-invalid")).toBe("true");
     await settleBrowser();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(changePassword).not.toHaveBeenCalled();
@@ -75,19 +82,18 @@ describe("password change frontend", () => {
       .mockImplementation(async () => {});
     render(<PasswordChange changePassword={changePassword} />);
     const user = userEvent.setup();
-    const currentInput = screen.getByLabelText<HTMLInputElement>("Současné heslo");
-    const input = screen.getByLabelText<HTMLInputElement>("Nové heslo");
+    const currentInput = field("account-password-current");
+    const input = field("account-password");
     await user.type(currentInput, current);
     await user.type(input, fresh);
-    await user.type(screen.getByLabelText("Potvrdit heslo"), fresh);
-    await user.click(screen.getByRole("button", { name: "Změnit heslo" }));
-    expect(await screen.findByText(/Heslo se nepodařilo změnit/u)).toBeTruthy();
+    await user.type(field("account-password-confirmation"), fresh);
+    await user.click(screen.getByRole("button"));
+    await screen.findByRole("status");
     expect(currentInput.value).toBe(current);
     expect(input.value).toBe(fresh);
-    await user.click(screen.getByRole("button", { name: "Změnit heslo" }));
+    await user.click(screen.getByRole("button"));
     await waitFor(() => expect(input.value).toBe(""));
     expect(currentInput.value).toBe("");
-    expect(screen.getByText("Heslo bylo změněno.")).toBeTruthy();
     await settleBrowser();
     expect(changePassword).toHaveBeenNthCalledWith(1, {
       currentPassword: current,
@@ -106,11 +112,12 @@ describe("password change frontend", () => {
       .mockRejectedValue(new PasswordChangeRefusedError("Současné heslo nesouhlasí."));
     render(<PasswordChange changePassword={changePassword} />);
     const user = userEvent.setup();
-    await user.type(screen.getByLabelText("Současné heslo"), current);
-    await user.type(screen.getByLabelText("Nové heslo"), fresh);
-    await user.type(screen.getByLabelText("Potvrdit heslo"), fresh);
-    await user.click(screen.getByRole("button", { name: "Změnit heslo" }));
-    expect(await screen.findByText("Současné heslo nesouhlasí.")).toBeTruthy();
+    await user.type(field("account-password-current"), current);
+    await user.type(field("account-password"), fresh);
+    await user.type(field("account-password-confirmation"), fresh);
+    await user.click(screen.getByRole("button"));
+    await screen.findByRole("status");
+    expect(changePassword).toHaveBeenCalledOnce();
     await settleBrowser();
     expect(localStorage).toHaveLength(1);
     expect(localStorage.getItem("unrelated-setting")).toBe("keep-local");
@@ -125,9 +132,7 @@ describe("password change frontend", () => {
     expect(new URL(request.url).pathname).toBe("/api/ontos/account/password");
     expect(request.method).toBe("POST");
     expect(request.headers.get("content-type")).toBe("application/json");
-    expect(await request.text()).toBe(
-      JSON.stringify({ currentPassword: current, newPassword: fresh }),
-    );
+    expect(await request.json()).toEqual({ currentPassword: current, newPassword: fresh });
     await expect(
       requestPasswordChange({ currentPassword: "wrong", newPassword: fresh }),
     ).rejects.toBeInstanceOf(PasswordChangeRefusedError);

@@ -1,3 +1,5 @@
+import { loadModule, parseSync } from 'libpg-query';
+import type { Node } from 'libpg-query';
 import { randomUUID } from 'node:crypto';
 import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -23,9 +25,23 @@ import { TEST_FETCHED_TAX } from '../support/tax-fixtures.ts';
  * the company's head in memory, so each case shows exactly which head statements a read and a first write issue.
  */
 
-const installAndReadScopeSql =
-  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
-const headTable = '"demo_merchandise"."catalog_heads"';
+const installsScope = (targets: readonly Node[]) =>
+  targets.filter((target) => {
+    const value = 'ResTarget' in target ? target.ResTarget.val : undefined;
+    const name = value && 'FuncCall' in value ? value.FuncCall.funcname?.at(-1) : undefined;
+    return name !== undefined && 'String' in name && name.String.sval === 'set_config';
+  }).length === 2;
+
+const readsTable = (stmt: Node, table: string) =>
+  'SelectStmt' in stmt &&
+  (stmt.SelectStmt.fromClause ?? []).some(
+    (source) =>
+      'RangeVar' in source && source.RangeVar.schemaname === 'demo_merchandise' && source.RangeVar.relname === table,
+  );
+const probesRole = (targets: readonly Node[]) => {
+  const [first] = targets;
+  return targets.length === 1 && first !== undefined && 'ResTarget' in first && first.ResTarget.name === 'role';
+};
 
 interface StoredHead {
   readonly checkpoint: { readonly status: string } | null;
@@ -36,35 +52,43 @@ interface StoredHead {
 const harness = (options: { readonly concurrentWinner?: boolean; readonly initial?: StoredHead } = {}) =>
   Effect.gen(function* makeHarness() {
     let head = options.initial;
-    const statements: string[] = [];
+    yield* Effect.promise(() => loadModule());
+    const statements: Node[] = [];
     let scope = { legalEntityId: '', tenantId: '' };
     const services = yield* Layer.build(
       scriptedPgClientLayer(
         Effect.succeed(
           testSqlConnection((sql, params) => {
-            statements.push(sql);
-            if (/^(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\b/u.test(sql)) {
+            const statement = parseSync(sql).stmts?.[0]?.stmt;
+            if (!statement) {
+              return Effect.die('Missing statement');
+            }
+            statements.push(statement);
+            if ('TransactionStmt' in statement) {
               return Effect.succeed([]);
             }
-            // Main's scope authority probes the connected role before it installs a scope.
-            if (sql === 'select current_user::text as role') {
+            const targets = 'SelectStmt' in statement ? (statement.SelectStmt.targetList ?? []) : [];
+            if (probesRole(targets)) {
               return Effect.succeed([{ role: 'ontos_runtime' }]);
             }
-            // A session-setting role installs its scope and reads back the connected role in one statement.
-            if (sql === installAndReadScopeSql) {
+            if (installsScope(targets)) {
               scope = { legalEntityId: String(params[1]), tenantId: String(params[0]) };
               return Effect.succeed([
                 { legal_entity_id: scope.legalEntityId, role: 'ontos_runtime', tenant_id: scope.tenantId },
               ]);
             }
-            if (sql.startsWith('insert into') && sql.includes(headTable)) {
+            if (
+              'InsertStmt' in statement &&
+              statement.InsertStmt.relation?.schemaname === 'demo_merchandise' &&
+              statement.InsertStmt.relation.relname === 'catalog_heads'
+            ) {
               if (options.concurrentWinner === true) {
                 head = { checkpoint: null, revision: 1 };
               }
               head ??= { checkpoint: null, revision: 0 };
               return Effect.succeed([]);
             }
-            if (sql.startsWith('select') && sql.includes(headTable)) {
+            if (readsTable(statement, 'catalog_heads')) {
               // Values mode follows SELECT order: aiChanges, bootstrapCheckpoint, homepageFeaturedProductIds, revision,
               // storefrontCatalogSettings, taxRates.
               return Effect.succeed(
@@ -82,10 +106,7 @@ const harness = (options: { readonly concurrentWinner?: boolean; readonly initia
                     ],
               );
             }
-            if (
-              sql.startsWith('select') &&
-              /"demo_merchandise"\."(?:products|product_variants|price_tiers)"/u.test(sql)
-            ) {
+            if (['products', 'product_variants', 'price_tiers'].some((table) => readsTable(statement, table))) {
               return Effect.succeed([]);
             }
             return Effect.die(`Unexpected SQL: ${sql}`);
@@ -100,10 +121,19 @@ const harness = (options: { readonly concurrentWinner?: boolean; readonly initia
   });
 
 const store = { legalEntityId: randomUUID(), tenantId: randomUUID() };
-const headInserts = (statements: readonly string[]) =>
-  statements.filter((sql) => sql.startsWith('insert into') && sql.includes(headTable));
-const lockedReads = (statements: readonly string[]) =>
-  statements.filter((sql) => sql.includes(headTable) && sql.endsWith('for update'));
+const headInserts = (statements: readonly Node[]) =>
+  statements.flatMap((stmt) =>
+    'InsertStmt' in stmt && stmt.InsertStmt.relation?.relname === 'catalog_heads' ? [stmt.InsertStmt] : [],
+  );
+const lockedReads = (statements: readonly Node[]) =>
+  statements.filter(
+    (stmt) =>
+      readsTable(stmt, 'catalog_heads') &&
+      'SelectStmt' in stmt &&
+      (stmt.SelectStmt.lockingClause ?? []).some(
+        (clause) => 'LockingClause' in clause && clause.LockingClause.strength === 'LCS_FORUPDATE',
+      ),
+  );
 
 it.effect('creates a missing head at revision 0 inside the write, then holds its lock', () =>
   Effect.gen(function* firstWrite() {
@@ -112,7 +142,10 @@ it.effect('creates a missing head at revision 0 inside the write, then holds its
     expect(locked).toEqual(EMPTY_CATALOG_HEAD);
     expect(head()).toEqual({ checkpoint: null, revision: 0 });
     expect(headInserts(statements)).toHaveLength(1);
-    expect(headInserts(statements)[0]).toContain('on conflict ("tenant_id","legal_entity_id") do nothing');
+    expect(headInserts(statements)[0]?.onConflictClause).toMatchObject({
+      action: 'ONCONFLICT_NOTHING',
+      infer: { indexElems: [{ IndexElem: { name: 'tenant_id' } }, { IndexElem: { name: 'legal_entity_id' } }] },
+    });
     expect(lockedReads(statements)).toHaveLength(2);
   }),
 );
@@ -270,8 +303,8 @@ it.effect('rejects a source Upload at the locked head before any gallery read or
       expect(Schema.is(MerchandiseRevisionConflict)(failure)).toBe(true);
     }
     expect(lockedReads(statements)).toHaveLength(2);
-    expect(statements.some((sql) => sql.includes('"demo_merchandise"."products"'))).toBe(false);
-    expect(statements.some((sql) => /^(?:insert into|update|delete from)\b/u.test(sql))).toBe(false);
+    expect(statements.some((stmt) => readsTable(stmt, 'products'))).toBe(false);
+    expect(statements.some((stmt) => 'InsertStmt' in stmt || 'UpdateStmt' in stmt || 'DeleteStmt' in stmt)).toBe(false);
   }),
 );
 
@@ -286,7 +319,7 @@ for (const [authMethod, expectedRevision] of [
       // The empty scripted catalog has no product: matching source revisions and stale staff uploads still reach it.
       expect(Schema.is(MerchandiseNotFound)(failure)).toBe(true);
       expect(lockedReads(statements)).toHaveLength(1);
-      expect(statements.some((sql) => sql.includes('"demo_merchandise"."products"'))).toBe(true);
+      expect(statements.some((stmt) => readsTable(stmt, 'products'))).toBe(true);
     }),
   );
 }

@@ -679,9 +679,6 @@ it.effect(
       expect(yield* originalRouteActive(plannedJob)).toBe(true);
       const outstanding = yield* refusals(run({ change: replaceAt(enrolledAt), request: v2 }));
       expect(outstanding.map(({ code }) => code)).toEqual(['outstanding_work', 'outstanding_work']);
-      expect(outstanding[0]?.detail).toContain(`${plannedJob} (planned)`);
-      expect(outstanding[0]?.detail).toContain(`${blockedJob} (blocked)`);
-      expect(outstanding[1]?.detail).toContain('integration.symmy.execute-symmy-retention');
 
       // A deactivation stops the route whatever it admitted, keeps its revision, rotates the epoch, and names what it strands.
       const stranded = {

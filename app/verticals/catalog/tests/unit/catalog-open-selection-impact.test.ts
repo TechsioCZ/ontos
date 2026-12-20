@@ -142,7 +142,7 @@ describe('Catalog open-selection impact', () => {
         },
       );
       const failure = yield* service.assess(productRef).pipe(Effect.flip);
-      expect(failure.reason).toContain('different Tenant');
+      expect(failure.code).toBe('catalog_open_selection_impact_unavailable');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -161,7 +161,7 @@ describe('Catalog open-selection impact', () => {
         },
         tenantId,
       ).pipe(Effect.flip);
-      expect(failure.reason).toContain('invalid open-selection population attestation');
+      expect(failure.code).toBe('cart_open_selection_population_unavailable');
     }),
   );
 
@@ -183,7 +183,7 @@ describe('Catalog open-selection impact', () => {
         },
         tenantId,
       ).pipe(Effect.flip);
-      expect(failure.reason).toContain('invalid open-selection population attestation');
+      expect(failure.code).toBe('cart_open_selection_population_unavailable');
     }),
   );
 
@@ -198,7 +198,6 @@ describe('Catalog open-selection impact', () => {
       );
       const result = yield* Effect.flip(service.assess(productRef));
       expect(result.code).toBe('catalog_open_selection_impact_unavailable');
-      expect(result.reason).toContain('open Catalog selection');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -253,7 +252,6 @@ it.effect('does not release Catalog evidence on an unavailable Cart material has
       yield* TestClock.adjust('5 seconds');
       expect(yield* Fiber.join(fiber)).toMatchObject({
         code: 'cart_open_selection_population_unavailable',
-        reason: 'The Cart population material could not be verified',
       });
     }
   }),

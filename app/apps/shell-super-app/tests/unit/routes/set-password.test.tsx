@@ -1,4 +1,4 @@
-import { requiredLabelFor } from '@app/admin-ui';
+import { waitUntil } from '@app/admin-ui/testing/module-ui';
 import { RouterProvider } from '@modern-js/plugin-tanstack/runtime';
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 import { networkIdle, streamingBrowserNetwork } from '@app/shared-contracts/testing/http-double';
@@ -41,36 +41,49 @@ it.effect('renders no password field on the server, so nothing can be posted bef
   }),
 );
 
-it.effect('reads the required text of a required field in Czech', () =>
-  Effect.gen(function* requiredInCzech() {
+const fields = () => [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')];
+
+it.effect('requires two labeled password fields and enables password-manager creation', () =>
+  Effect.gen(function* requiredFields() {
     yield* renderShellRoute(setPasswordRouter(), czech);
-    expect(czech.exists('shell.invitation.newPassword')).toBe(true);
-    const password = yield* Effect.promise(() =>
-      screen.findByLabelText(new RegExp(czech.t('shell.invitation.newPassword'), 'u')),
-    );
-    const label = document.querySelector(`label[for="${password.id}"]`)?.textContent;
-    expect(label).toContain(requiredLabelFor('cs'));
-    expect(label).not.toContain('(required)');
+    yield* waitUntil(() => fields().length === 2);
+    for (const field of fields()) {
+      expect(field.required).toBe(true);
+      expect(field.autocomplete).toBe('new-password');
+      expect(field.labels).toHaveLength(1);
+    }
   }),
 );
 
 const typePasswords = (password: string, confirmation: string) =>
-  Effect.promise(async () => {
-    const user = userEvent.setup();
-    await user.type(await screen.findByLabelText(new RegExp(czech.t('shell.invitation.newPassword'), 'u')), password);
-    await user.type(screen.getByLabelText(new RegExp(czech.t('shell.invitation.confirmPassword'), 'u')), confirmation);
-    await user.click(screen.getByRole('button', { name: 'Nastavit heslo' }));
-  });
+  waitUntil(() => fields().length === 2).pipe(
+    Effect.andThen(
+      Effect.promise(async () => {
+        const user = userEvent.setup();
+        const [first, second] = fields();
+        if (!first || !second) {
+          expect.unreachable('Both password inputs must hydrate');
+        }
+        await user.type(first, password);
+        await user.type(second, confirmation);
+        const submit = first.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+        if (!submit) {
+          expect.unreachable('Password creation must submit its own form');
+        }
+        await user.click(submit);
+      }),
+    ),
+  );
 
 /** The invitation endpoint on the test DOM's network; `bodies` records what the page sent it. */
 const invitationOrigin = () => {
-  const bodies: string[] = [];
+  const bodies: unknown[] = [];
   const endpoint = HttpRouter.add(
     'POST',
     '/shell-super-app-api/invitation/set-password',
     Effect.gen(function* setPassword() {
       const request = yield* HttpServerRequest.HttpServerRequest;
-      bodies.push(yield* Effect.orDie(request.text));
+      bodies.push(yield* Effect.orDie(request.json));
       return HttpServerResponse.jsonUnsafe({ status: true });
     }),
   ).pipe(Layer.provide(HttpServer.layerServices));
@@ -83,11 +96,13 @@ it.effect('checks the password and its confirmation before anything is sent', ()
     yield* Effect.gen(function* typeInvalidPasswords() {
       yield* renderShellRoute(setPasswordRouter(), czech);
       yield* typePasswords('short', 'short');
-      expect(yield* Effect.promise(() => screen.findByText('Zvolte heslo o délce 8 až 128 znaků.'))).toBeDefined();
+      yield* waitUntil(() => fields()[0]?.getAttribute('aria-invalid') === 'true');
+      yield* networkIdle;
+      expect(origin.bodies).toEqual([]);
       cleanup();
       yield* renderShellRoute(setPasswordRouter(), czech);
       yield* typePasswords('long enough', 'different');
-      expect(yield* Effect.promise(() => screen.findByText('Hesla se neshodují.'))).toBeDefined();
+      yield* waitUntil(() => fields()[1]?.getAttribute('aria-invalid') === 'true');
       yield* networkIdle;
     }).pipe(Effect.provide(origin.browser));
     expect(origin.bodies).toEqual([]);
@@ -101,10 +116,12 @@ it.effect('sets the password once and drops the one-use token from the address',
     yield* Effect.gen(function* submitPasswords() {
       yield* renderShellRoute(setPasswordRouter(), czech);
       yield* typePasswords('long enough', 'long enough');
-      expect(yield* Effect.promise(() => screen.findByText(/Heslo je nastavené/u))).toBeDefined();
+      const login = yield* Effect.promise(() => screen.findByRole('link'));
+      expect(login.getAttribute('href')).toBe('/cs/login');
+      expect(fields()).toEqual([]);
       yield* networkIdle;
     }).pipe(Effect.provide(origin.browser));
-    expect(origin.bodies).toEqual([JSON.stringify({ password: 'long enough', token: 'a'.repeat(43) })]);
+    expect(origin.bodies).toEqual([{ password: 'long enough', token: 'a'.repeat(43) }]);
     expect(window.location.search).toBe('');
   }),
 );

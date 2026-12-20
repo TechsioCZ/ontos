@@ -70,16 +70,15 @@ afterEach(async () => {
 });
 
 describe("live order status BFF", () => {
-  it("reads only the owner storefrontOrderStatus view and returns a Czech label", async () => {
+  it("reads only the owner storefrontOrderStatus view and returns its nonfinal state", async () => {
     const response = await ask({ clientRequestId, orderId });
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({
+    expect(await response.json()).toMatchObject({
       final: false,
       id: orderId,
       number: "OBJ-2026-0031",
       status: "PACKING",
-      statusLabel: "Připravená k předání",
       updatedAt: "2026-10-20T21:40:00.000Z",
     });
     const reads = await gatewayRequests();
@@ -107,14 +106,11 @@ describe("live order status BFF", () => {
     const response = await ask({ clientRequestId, orderId });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      payment: { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", status: "PAID" },
+      payment: { method: "ONLINE_GATEWAY", status: "PAID" },
       status: "PACKING",
     });
   });
-  it.each([
-    ["CANCELLED", "Stornovaná"],
-    ["DELIVERED", "Dokončená"],
-  ])("marks %s orders as final", async (status, statusLabel) => {
+  it.each(["CANCELLED", "DELIVERED"])("marks %s orders as final", async (status) => {
     ownerAnswer = {
       orderStatus: {
         id: orderId,
@@ -124,7 +120,7 @@ describe("live order status BFF", () => {
       },
     };
     const response = await ask({ clientRequestId, orderId });
-    expect(await response.json()).toMatchObject({ final: true, statusLabel });
+    expect(await response.json()).toMatchObject({ final: true, id: orderId, status });
   });
   it.each([
     [{ clientRequestId: "bad", orderId }],

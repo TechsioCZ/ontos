@@ -829,7 +829,9 @@ const detailReadWithoutTarget = (selectors: readonly ('all' | 'assigned')[]) =>
 
 it('refuses a record-scoped read that declares field groups without the record they belong to (D14, O74)', () => {
   // A record-scoped read names the one record its groups are decided with.
-  expect(() => detailReadWithoutTarget(['assigned'])).toThrow(/accessTarget/u);
+  expect(() => detailReadWithoutTarget(['assigned'])).toThrow(
+    expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
+  );
   // A scope-wide read is its own parent read, so its groups need no record at all (O74).
   expect(() => detailReadWithoutTarget([])).not.toThrow();
   // Negative control: a row-scoped read has no single record, and is accepted as declared.

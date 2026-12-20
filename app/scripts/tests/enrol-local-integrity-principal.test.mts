@@ -1,8 +1,9 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Exit, Layer, Match, Redacted, Ref } from 'effect';
+import { Effect, Exit, Layer, Match, Predicate, Redacted, Ref, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
+import { ChangeSystemWorkloadEnrollmentPayloadSchema } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { enrolLocalIntegrityPrincipal } from '../enrol-local-integrity-principal.mts';
 import { LOCAL_DEVELOPMENT_CONTEXT } from '../initialize-local-development.mts';
 
@@ -73,9 +74,14 @@ it.layer(NodeCrypto.layer)('local integrity principal enrollment', (suite) => {
       expect(signIn?.url).toBe(`${origin}/shell-super-app-api/auth/sign-in`);
       expect(enrol?.url).toBe(`${origin}/shell-super-app-api/auth/identity/system-workload-enrollments`);
       expect(enrol?.headers).toMatchObject({ cookie: 'session=local-session', origin });
-      expect(enrol?.body).toContain('"moduleKey":"core.media"');
-      expect(enrol?.body).toContain('"workloadKey":"core.media.integrity"');
-      expect(enrol?.body).toContain('"_tag":"ENROLL"');
+      const payload = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(ChangeSystemWorkloadEnrollmentPayloadSchema),
+      )(enrol?.body);
+      expect(Predicate.isTagged(payload, 'ENROLL')).toBe(true);
+      expect(payload).toMatchObject({
+        moduleKey: 'core.media',
+        workloadKey: 'core.media.integrity',
+      });
       // A rerun is a new request: the saved reply of an earlier one must not stand for an enrollment ended since.
       expect(again?.headers['idempotency-key']).not.toBe(enrol?.headers['idempotency-key']);
     }),

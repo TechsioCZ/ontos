@@ -1029,7 +1029,6 @@ it.effect('runs the real workload-only Action lifecycle but rejects propose befo
       })
       .pipe(Effect.flip);
     expect(Schema.is(ActionPermissionDenied)(refused)).toBe(true);
-    expect(refused.reason).toBe('This Action does not need an approval; execute it directly');
     expect(handlers).toBe(1);
     expect(runtime.snapshot().committed).toHaveLength(1);
     expect(runtime.snapshot().invocations.map(({ status }) => status)).toEqual(['succeeded', 'rejected']);

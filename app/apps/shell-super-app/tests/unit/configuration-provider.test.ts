@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 
 import { NodeFileSystem } from '@effect/platform-node';
-import { Config, Effect, FileSystem, Schema } from 'effect';
+import { Config, Effect, FileSystem, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { loadAuthConfig } from '../../api/auth/config.ts';
@@ -94,7 +94,9 @@ it.effect('file loading failures retain the parser-specific typed error and safe
     const envPath = yield* fileSystem.makeTempDirectoryScoped();
     const authFailure = yield* Effect.flip(loadAuthConfig({ environment: {}, envPath }));
     const gatewayFailure = yield* Effect.flip(loadGatewayIssuerConfig({ environment: {}, envPath }));
-    expect(authFailure.reason).toBe('Unable to load the root authentication environment');
-    expect(gatewayFailure.reason).toBe('Unable to load the Shell gateway signing environment');
+    expect(Predicate.isTagged(authFailure, 'AuthConfigError')).toBe(true);
+    expect(authFailure.reason).not.toContain(envPath);
+    expect(Predicate.isTagged(gatewayFailure, 'GatewayIssuerConfigError')).toBe(true);
+    expect(gatewayFailure.reason).not.toContain(envPath);
   }).pipe(Effect.provide(NodeFileSystem.layer)),
 );

@@ -1,3 +1,4 @@
+import { column, predicates, queryPlan, selectedColumn } from '../support/query-contract.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -381,47 +382,53 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               });
               expect(outputs).not.toContain(sentinelFirst);
               expect(outputs).not.toContain(sentinelLast);
-              const probes = queries.filter(({ query }) => query.includes('organization_collision'));
-              expect(probes.length).toBeGreaterThan(0);
-              for (const probe of probes) {
-                expect(probe.query).toMatch(/^select exists \(select 1 from /u);
-                expect(probe.query).toContain('"current_display_name" =');
-                for (const forbidden of [
-                  '"party_id"',
-                  '"first_name"',
-                  '"last_name"',
-                  '"business_name"',
-                  '"current_type"',
-                  '"archived_at"',
-                  'party_aliases',
-                ]) {
-                  expect(probe.query).not.toContain(forbidden);
-                }
-              }
+              let probes = 0;
               for (const command of queries) {
-                if (command.query.includes('organization_collision')) {
-                  continue;
-                }
-                const selected = command.query.startsWith('select')
-                  ? command.query.split(' from ')[0]
-                  : command.query.split(' returning ')[1];
-                if (selected === undefined) {
-                  continue;
-                }
-                for (const forbidden of [
-                  'first_name',
-                  'last_name',
-                  'current_display_name',
-                  'candidate_snapshot',
-                  'evidence_explanation',
-                  'provenance_source',
-                ]) {
-                  expect(selected).not.toContain(forbidden);
-                }
-                if (selected.includes('evidence_evaluation')) {
-                  expect(selected).toContain("->>'sourceInputFingerprint'");
+                const { targets } = yield* queryPlan(command.query);
+                for (const target of targets) {
+                  if (!('ResTarget' in target)) {
+                    continue;
+                  }
+                  const value = target.ResTarget.val;
+                  if (target.ResTarget.name === 'organization_collision') {
+                    probes += 1;
+                    expect(targets).toHaveLength(1);
+                    expect(value).toMatchObject({ SubLink: { subLinkType: 'EXISTS_SUBLINK' } });
+                    const sub = value !== undefined && 'SubLink' in value ? value.SubLink.subselect : undefined;
+                    const probe = sub !== undefined && 'SelectStmt' in sub ? sub.SelectStmt : undefined;
+                    expect(probe?.fromClause).toMatchObject([{ RangeVar: { relname: 'parties' } }]);
+                    expect(probe?.targetList).toMatchObject([
+                      { ResTarget: { val: { A_Const: { ival: { ival: 1 } } } } },
+                    ]);
+                    expect(
+                      predicates(probe?.whereClause).map((test) =>
+                        'A_Expr' in test ? column(test.A_Expr.lexpr) : undefined,
+                      ),
+                    ).toEqual(['tenant_id', 'current_display_name']);
+                  } else {
+                    expect([
+                      'first_name',
+                      'last_name',
+                      'current_display_name',
+                      'candidate_snapshot',
+                      'evidence_explanation',
+                      'provenance_source',
+                      'evidence_evaluation',
+                    ]).not.toContain(selectedColumn(target));
+                    if (
+                      value !== undefined &&
+                      'A_Expr' in value &&
+                      column(value.A_Expr.lexpr) === 'evidence_evaluation'
+                    ) {
+                      expect(value.A_Expr).toMatchObject({
+                        name: [{ String: { sval: '->>' } }],
+                        rexpr: { A_Const: { sval: { sval: 'sourceInputFingerprint' } } },
+                      });
+                    }
+                  }
                 }
               }
+              expect(probes).toBeGreaterThan(0);
               const [facts] = yield* transaction
                 .select({ count: parties.revision })
                 .from(parties)

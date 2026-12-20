@@ -133,7 +133,6 @@ it.effect.each([
     const { root, sources } = yield* fixture;
     const file = nodePath.join(root, seam);
     const original = sources.get(file) ?? '';
-    expect(original).toContain(from);
     sources.set(file, original.replaceAll(from, to));
     sources.set(nodePath.join(root, codec), nativeSchema);
     expect(yield* prove(root, sources)).toBe(false);

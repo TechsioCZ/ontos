@@ -5,8 +5,8 @@ import { assert, expect, it } from 'effect-rstest';
 
 import { sha256Hex } from '../support/storefront-acceptance/digest.ts';
 import { substitutionsOfFixtures } from '../support/storefront-acceptance/fixtures.ts';
-import { PLAYWRIGHT_RESULT_FILE, browserTestName } from '../support/storefront-acceptance/playwright.ts';
-import { buildReport, renderMarkdown, verifyReport, writeReport } from '../support/storefront-acceptance/report.ts';
+import { PLAYWRIGHT_RESULT_FILE } from '../support/storefront-acceptance/playwright.ts';
+import { ReportSchema, buildReport, verifyReport, writeReport } from '../support/storefront-acceptance/report.ts';
 import {
   ScenarioDefinitionSchema,
   blockedUpstream,
@@ -182,32 +182,30 @@ const expectedOf = (rows: Rows, overrides: Partial<Parameters<typeof verifyRepor
 });
 
 const problemsOf = (directory: string, rows: Rows, overrides: Partial<Parameters<typeof verifyReport>[3]> = {}) =>
-  verifyReport(directory, buildReport(metadata, rows, []), [], expectedOf(rows, overrides)).pipe(
-    Effect.map((found) => found.join('\n')),
-  );
+  verifyReport(directory, buildReport(metadata, rows, []), [], expectedOf(rows, overrides));
 
 it.effect('a PASS or FAIL cannot be built without an artifact, a check or (for FAIL) a violation', () =>
   Effect.sync(() => {
     const artifact: Artifact = { file: 'exchanges/a.json', kind: 'HTTP_EXCHANGE', sha256: 'c'.repeat(64) };
-    expect(() => passed([], held)).toThrow();
-    expect(() => passed([artifact], [])).toThrow();
-    expect(() => passed([artifact], [check('x', false, 'a', 'b')])).toThrow();
-    expect(() => failed([], held, ['x'])).toThrow();
-    expect(() => failed([artifact], held, [])).toThrow();
+    expect(() => passed([], held)).toThrow(Schema.SchemaError);
+    expect(() => passed([artifact], [])).toThrow(Schema.SchemaError);
+    expect(() => passed([artifact], [check('x', false, 'a', 'b')])).toThrow(Schema.SchemaError);
+    expect(() => failed([], held, ['x'])).toThrow(Schema.SchemaError);
+    expect(() => failed([artifact], held, [])).toThrow(Schema.SchemaError);
     expect(passed([artifact], held).status).toBe('PASS');
-    expect(() => passed([{ ...artifact, sha256: 'not-a-digest' }], held)).toThrow();
+    expect(() => passed([{ ...artifact, sha256: 'not-a-digest' }], held)).toThrow(Schema.SchemaError);
   }),
 );
 
 it.effect('NOT_RUN needs a reason and BLOCKED_UPSTREAM needs an operation, an owner issue and evidence', () =>
   Effect.sync(() => {
-    expect(() => notRun('')).toThrow();
+    expect(() => notRun('')).toThrow(Schema.SchemaError);
     expect(() =>
       blockedUpstream({ evidence: { detail: 'd', kind: 'DECLARED' }, operation: 'op', ownerIssues: [] }),
-    ).toThrow();
+    ).toThrow(Schema.SchemaError);
     expect(() =>
       blockedUpstream({ evidence: { detail: '', kind: 'DECLARED' }, operation: 'op', ownerIssues: [1] }),
-    ).toThrow();
+    ).toThrow(Schema.SchemaError);
     expect(
       blockedUpstream({ evidence: { detail: 'd', kind: 'OPENAPI_ABSENT' }, operation: 'op', ownerIssues: [451] })
         .status,
@@ -242,13 +240,9 @@ it.effect(
         expect(yield* verifyReport(directory, report, [], expected)).toEqual([]);
         yield* writeReport(directory, report, [], expected);
         const fileSystem = yield* FileSystem.FileSystem;
-        const markdown = yield* fileSystem.readFileString(`${directory}/report.md`);
-        expect(markdown).toContain('| H-01 | PASS |');
-        expect(markdown).toContain('SUBSTITUTED owner seeds: principals-and-bindings-sql, registry-sql, shell-doubles');
-        expect(markdown).toContain('## Substituted owner seeds');
-        expect(markdown).toContain('| H-03 | BLOCKED_UPSTREAM |');
-        expect(markdown).toContain('#451');
-        expect(renderMarkdown(report)).toBe(markdown);
+        expect(yield* fileSystem.exists(`${directory}/report.md`)).toBe(true);
+        const json = yield* fileSystem.readFileString(`${directory}/report.json`);
+        expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(json)).toEqual(report);
       }),
     ),
 );
@@ -268,15 +262,14 @@ it.effect('a report that cites a missing, altered or non-exchange artifact does 
         { definition: definition('H-03'), outcome: passed([notAnExchange], held) },
       ];
       const report = buildReport(metadata, rows, []);
-      const problems = (yield* verifyReport(directory, report, [], expectedOf(rows))).join('\n');
-      expect(problems).toContain('H-01: artifact exchanges/none.json does not exist');
-      expect(problems).toContain('H-02: artifact exchanges/H-02-001.json does not match its digest');
-      expect(problems).toContain('H-03: artifact exchanges/H-03-001.json is not a recorded HTTP exchange');
+      const problems = yield* verifyReport(directory, report, [], expectedOf(rows));
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'artifact_missing', rowId: 'H-01' }));
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'digest_mismatch', rowId: 'H-02' }));
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'invalid_exchange', rowId: 'H-03' }));
       const outcome = yield* Effect.exit(writeReport(directory, report, [], expectedOf(rows)));
       expect(Exit.isFailure(outcome)).toBe(true);
       expect(yield* fileSystem.exists(`${directory}/report.json`)).toBe(false);
-      const listed = yield* fileSystem.readFileString(`${directory}/problems.txt`);
-      expect(listed.trimEnd()).toBe(problems);
+      expect(yield* fileSystem.exists(`${directory}/problems.txt`)).toBe(true);
     }),
   ),
 );
@@ -288,7 +281,7 @@ it.effect('a PASS may not cite the exchange of another row', () =>
       const problems = yield* problemsOf(directory, [
         { definition: definition('H-01'), outcome: passed([ofOther], held) },
       ]);
-      expect(problems).toContain('H-01: artifact exchanges/H-02-001.json is the exchange of H-02, not of this row');
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'foreign_exchange', rowId: 'H-01' }));
     }),
   ),
 );
@@ -299,7 +292,7 @@ it.effect('a PASS may not cite an exchange file another row recorded under its o
       const forged = yield* store(directory, 'exchanges/H-01-001.json', exchangeOf({ scenario: 'H-02' }));
       expect(
         yield* problemsOf(directory, [{ definition: definition('H-01'), outcome: passed([forged], held) }]),
-      ).toContain('is the exchange of H-02');
+      ).toContainEqual(expect.objectContaining({ code: 'foreign_exchange' }));
     }),
   ),
 );
@@ -310,7 +303,13 @@ it.effect('a PASS that needs a deployment exchange is refused on owner-edge exch
       const edge = yield* storeExchange(directory, 'H-01', { origin: 'EDGE' });
       expect(
         yield* problemsOf(directory, [{ definition: definition('H-01'), outcome: passed([edge], held) }]),
-      ).toContain('H-01: PASS has no cited artifact that is a DEPLOYMENT exchange (a page of the deployment)');
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'DEPLOYMENT' }),
+          rowId: 'H-01',
+        }),
+      );
     }),
   ),
 );
@@ -321,13 +320,18 @@ it.effect('a PASS is refused when the exchange has a status the row does not all
       const failing = yield* storeExchange(directory, 'H-01', { status: 503 });
       expect(
         yield* problemsOf(directory, [{ definition: definition('H-01'), outcome: passed([failing], held) }]),
-      ).toContain('PASS has no cited artifact that is a DEPLOYMENT exchange');
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'DEPLOYMENT' }),
+        }),
+      );
       const allowed = yield* storeExchange(directory, 'H-02', { origin: 'EDGE', status: 404 });
       expect(
         yield* problemsOf(directory, [
           { definition: definition('H-02', [edgeExpectation]), outcome: passed([allowed], held) },
         ]),
-      ).toBe('');
+      ).toEqual([]);
     }),
   ),
 );
@@ -342,7 +346,12 @@ it.effect('every expectation of a row needs its own exchange: one answer does no
           outcome: passed([deployment], held),
         },
       ];
-      expect(yield* problemsOf(directory, rows)).toContain('that is a EDGE exchange (a read of the edge)');
+      expect(yield* problemsOf(directory, rows)).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'EDGE' }),
+        }),
+      );
     }),
   ),
 );
@@ -395,24 +404,31 @@ it.effect('a browser PASS needs a trace of a test that the ingested Playwright r
     Effect.gen(function* browser() {
       const fileSystem = yield* FileSystem.FileSystem;
       const trace = yield* traceOf(directory, 'passed');
-      expect(browserTestName(trace)).toBe('[chromium] storefront.spec.ts › H-01 first visit');
 
-      expect(yield* problemsOf(directory, browserRow(trace))).toContain('this run ingested no Playwright result');
+      expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
+        expect.objectContaining({ code: 'browser_result_missing' }),
+      );
 
       yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('unexpected'));
-      expect(yield* problemsOf(directory, browserRow(trace))).toContain('lists browser test');
+      expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
+        expect.objectContaining({ code: 'browser_status_mismatch' }),
+      );
 
       yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('skipped'));
-      expect(yield* problemsOf(directory, browserRow(trace))).toContain('not passed');
+      expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
+        expect.objectContaining({ code: 'browser_status_mismatch' }),
+      );
 
       yield* fileSystem.writeFileString(
         `${directory}/${PLAYWRIGHT_RESULT_FILE}`,
         playwrightResult('expected').replace('first visit', 'another visit'),
       );
-      expect(yield* problemsOf(directory, browserRow(trace))).toContain('is not in the Playwright result');
+      expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
+        expect.objectContaining({ code: 'browser_test_missing' }),
+      );
 
       yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('expected'));
-      expect(yield* problemsOf(directory, browserRow(trace))).toBe('');
+      expect(yield* problemsOf(directory, browserRow(trace))).toEqual([]);
     }),
   ),
 );
@@ -423,13 +439,17 @@ it.effect('a browser PASS cannot rest on a trace of a test that failed, or on no
       const fileSystem = yield* FileSystem.FileSystem;
       yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('unexpected'));
       const trace = yield* traceOf(directory, 'failed');
-      expect(yield* problemsOf(directory, browserRow(trace))).toContain('PASS rests on browser test');
+      expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
+        expect.objectContaining({ code: 'browser_test_failed' }),
+      );
       const exchange = yield* storeExchange(directory, 'H-01');
       expect(
         yield* problemsOf(directory, [
           { definition: definition('H-01', [traceExpectation]), outcome: passed([exchange], held) },
         ]),
-      ).toContain('a trace of a passed browser test');
+      ).toContainEqual(
+        expect.objectContaining({ code: 'missing_evidence', expectation: expect.objectContaining({ kind: 'TRACE' }) }),
+      );
     }),
   ),
 );
@@ -439,13 +459,15 @@ it.effect('a report without a commit is refused when a revision is required, and
     Effect.gen(function* revision() {
       const artifact = yield* storeExchange(directory, 'H-01');
       const rows = [{ definition: definition('H-01'), outcome: passed([artifact], held) }];
-      expect(yield* problemsOf(directory, rows, { requireRevision: true })).toContain('which is not a commit');
+      expect(yield* problemsOf(directory, rows, { requireRevision: true })).toContainEqual(
+        expect.objectContaining({ code: 'invalid_revision' }),
+      );
       const real = buildReport({ ...metadata, revision: 'a'.repeat(40) }, rows, []);
       expect(yield* verifyReport(directory, real, [], expectedOf(rows, { requireRevision: true }))).toEqual([]);
       const leakyRows: Rows = [{ definition: definition('H-01'), outcome: notRun('token s3cr3t-value leaked') }];
       const leaky = buildReport(metadata, leakyRows, []);
-      expect((yield* verifyReport(directory, leaky, ['s3cr3t-value'], expectedOf(leakyRows))).join('\n')).toContain(
-        'holds a secret of the run',
+      expect(yield* verifyReport(directory, leaky, ['s3cr3t-value'], expectedOf(leakyRows))).toContainEqual(
+        expect.objectContaining({ code: 'secret_exposed' }),
       );
     }),
   ),
@@ -456,7 +478,9 @@ it.effect('a row id cannot be listed twice', () =>
     Effect.gen(function* twice() {
       const artifact = yield* storeExchange(directory, 'H-01');
       const row = { definition: definition('H-01'), outcome: passed([artifact], held) };
-      expect(yield* problemsOf(directory, [row, row])).toContain('H-01: listed twice');
+      expect(yield* problemsOf(directory, [row, row])).toContainEqual(
+        expect.objectContaining({ code: 'duplicate_row', rowId: 'H-01' }),
+      );
     }),
   ),
 );
@@ -485,20 +509,32 @@ it.effect('a Product page cannot be passed by a static file of an unrelated host
       const problems = yield* problemsOf(directory, [
         { definition: row, outcome: passed([file], held, substitutionsOfFixtures(row.fixtures)) },
       ]);
-      expect(problems).toContain('did not reach a deployment of this run');
-      expect(problems).toContain('E1-01: PASS has no cited artifact that is a DEPLOYMENT exchange');
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'wrong_target' }));
+      expect(problems).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'DEPLOYMENT' }),
+          rowId: 'E1-01',
+        }),
+      );
       const served = yield* storeExchange(directory, 'E1-01', { path: '/static/js/index.js', sequence: 2 });
       expect(
         yield* problemsOf(directory, [
           { definition: row, outcome: passed([served], held, substitutionsOfFixtures(row.fixtures)) },
         ]),
-      ).toContain('E1-01: PASS has no cited artifact that is a DEPLOYMENT exchange');
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'DEPLOYMENT' }),
+          rowId: 'E1-01',
+        }),
+      );
       const page = yield* storeExchange(directory, 'E1-01', { path: productPage, sequence: 3 });
       expect(
         yield* problemsOf(directory, [
           { definition: row, outcome: passed([page], held, substitutionsOfFixtures(row.fixtures)) },
         ]),
-      ).toBe('');
+      ).toEqual([]);
     }),
   ),
 );
@@ -516,7 +552,7 @@ it.effect('an answer of the edge labelled as a deployment is refused', () =>
         yield* problemsOf(directory, [
           { definition: row, outcome: passed([file], held, substitutionsOfFixtures(row.fixtures)) },
         ]),
-      ).toContain('did not reach a deployment of this run');
+      ).toContainEqual(expect.objectContaining({ code: 'wrong_target' }));
     }),
   ),
 );
@@ -529,8 +565,8 @@ it.effect('a row whose evidence was edited away from the registry is refused', (
       const rows: Rows = [{ definition: row, outcome: passed([file], held, substitutionsOfFixtures(row.fixtures)) }];
       const report = buildReport(metadata, rows, []);
       const forged = { ...report, rows: report.rows.map((entry) => ({ ...entry, evidence: [] })) };
-      const problems = (yield* verifyReport(directory, forged, [], expectedOf(rows))).join('\n');
-      expect(problems).toContain('E1-01: the row is not the one the registry declares');
+      const problems = yield* verifyReport(directory, forged, [], expectedOf(rows));
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'declaration_mismatch', rowId: 'E1-01' }));
     }),
   ),
 );
@@ -556,8 +592,8 @@ it.effect('a browser row cannot be passed by a text file named trace.zip and an 
       const problems = yield* problemsOf(directory, [
         { definition: row, outcome: passed([trace], held, substitutionsOfFixtures(row.fixtures)) },
       ]);
-      expect(problems).toContain('E1-08: artifact trace.zip is not a zip archive');
-      expect(problems).toContain('is not a test of this row');
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'invalid_zip', rowId: 'E1-08' }));
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'foreign_browser_test' }));
       yield* fileSystem.writeFileString(
         `${directory}/${PLAYWRIGHT_RESULT_FILE}`,
         playwrightResult('expected')
@@ -575,7 +611,7 @@ it.effect('a browser row cannot be passed by a text file named trace.zip and an 
             ),
           },
         ]),
-      ).toContain('was not attached by browser test');
+      ).toContainEqual(expect.objectContaining({ code: 'unattached_trace' }));
     }),
   ),
 );
@@ -586,11 +622,13 @@ it.effect('a summary that does not count the rows, or a report without the regis
       const report = buildReport(metadata, [], []);
       const forged = { ...report, summary: { ...report.summary, PASS: 49, TOTAL: 49 } };
       const expected = expectedOf([], { registry: [registered('E1-01')] });
-      const problems = (yield* verifyReport(directory, forged, [], expected)).join('\n');
-      expect(problems).toContain('E1-01: the registry row is missing from the report');
-      expect(problems).toContain('the summary states PASS 49, the rows count 0');
+      const problems = yield* verifyReport(directory, forged, [], expected);
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'missing_row', rowId: 'E1-01' }));
+      expect(problems).toContainEqual(expect.objectContaining({ code: 'summary_mismatch' }));
       const unknown: Rows = [{ definition: definition('H-99'), outcome: notRun('later') }];
-      expect(yield* problemsOf(directory, unknown, { registry: [] })).toContain('H-99: the registry has no such row');
+      expect(yield* problemsOf(directory, unknown, { registry: [] })).toContainEqual(
+        expect.objectContaining({ code: 'unknown_row', rowId: 'H-99' }),
+      );
     }),
   ),
 );
@@ -601,16 +639,18 @@ it.effect('a row an upstream owner blocks in this run is never a PASS', () =>
       const file = yield* storeExchange(directory, 'E1-16.availability', { path: productPage });
       const row = registered('E1-16.availability');
       const rows: Rows = [{ definition: row, outcome: passed([file], held, substitutionsOfFixtures(row.fixtures)) }];
-      expect(yield* problemsOf(directory, rows, { upstream: new Map([['availability-evidence', blocked]]) })).toContain(
-        'E1-16.availability: an owner blocks this row in this run, so it cannot be PASS',
-      );
+      expect(
+        yield* problemsOf(directory, rows, { upstream: new Map([['availability-evidence', blocked]]) }),
+      ).toContainEqual(expect.objectContaining({ code: 'blocked_owner', rowId: 'E1-16.availability' }));
       const claimed: Rows = [
         {
           definition: row,
           outcome: blockedUpstream({ evidence: blocked.evidence, operation: 'op', ownerIssues: [874] }),
         },
       ];
-      expect(yield* problemsOf(directory, claimed)).toContain('no owner blocks this row in this run');
+      expect(yield* problemsOf(directory, claimed)).toContainEqual(
+        expect.objectContaining({ code: 'unblocked_owner' }),
+      );
     }),
   ),
 );
@@ -621,7 +661,7 @@ it.effect('a PASS that names no substituted seed of a seeded world is refused', 
       const file = yield* storeExchange(directory, 'E1-01', { path: productPage });
       expect(
         yield* problemsOf(directory, [{ definition: registered('E1-01'), outcome: passed([file], held, []) }]),
-      ).toContain('E1-01: the substituted seeds of this row are not the ones its fixtures rest on');
+      ).toContainEqual(expect.objectContaining({ code: 'seed_mismatch', rowId: 'E1-01' }));
     }),
   ),
 );
@@ -637,11 +677,11 @@ it.effect('one exchange cannot stand for two expectations of one side', () =>
           outcome: passed(artifacts, held),
         },
       ];
-      expect(yield* problemsOf(directory, rowsOf([one, one]))).toContain(
-        'H-01: PASS cites one artifact for two of its expectations',
+      expect(yield* problemsOf(directory, rowsOf([one, one]))).toContainEqual(
+        expect.objectContaining({ code: 'artifact_reused', rowId: 'H-01' }),
       );
       const other = yield* storeExchange(directory, 'H-01', { sequence: 2 });
-      expect(yield* problemsOf(directory, rowsOf([one, other]))).toBe('');
+      expect(yield* problemsOf(directory, rowsOf([one, other]))).toEqual([]);
     }),
   ),
 );
@@ -654,13 +694,18 @@ it.effect('a refusal expectation is met only by a host the deployment does not a
         { definition: row, outcome: passed([artifact], held, substitutionsOfFixtures(row.fixtures)) },
       ];
       const approved = yield* storeExchange(directory, 'E1-03.refusal', { status: 404 });
-      expect(yield* problemsOf(directory, rowsOf(approved))).toContain('PASS has no cited artifact');
+      expect(yield* problemsOf(directory, rowsOf(approved))).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ host: 'UNAPPROVED', kind: 'EXCHANGE' }),
+        }),
+      );
       const stranger = yield* storeExchange(directory, 'E1-03.refusal', {
         host: `unknown.localhost:${DEPLOYMENT_PORT}`,
         sequence: 2,
         status: 404,
       });
-      expect(yield* problemsOf(directory, rowsOf(stranger))).toBe('');
+      expect(yield* problemsOf(directory, rowsOf(stranger))).toEqual([]);
     }),
   ),
 );
@@ -677,16 +722,24 @@ it.effect('a page cannot be passed by an empty answer, a redirect to nowhere or 
   withDirectory((directory) =>
     Effect.gen(function* hollow() {
       const empty = yield* storeExchange(directory, 'E1-01', { bodyBytes: 0, path: productPage });
-      expect(yield* forgedRow(directory, 'E1-01', [empty])).toContain('answers 200 with no body');
+      expect(yield* forgedRow(directory, 'E1-01', [empty])).toContainEqual(
+        expect.objectContaining({ code: 'empty_body' }),
+      );
       const untyped = yield* storeExchange(directory, 'E1-01', { headers: [], path: productPage, sequence: 2 });
-      expect(yield* forgedRow(directory, 'E1-01', [untyped])).toContain('is not an HTML document');
+      expect(yield* forgedRow(directory, 'E1-01', [untyped])).toContainEqual(
+        expect.objectContaining({ code: 'invalid_document' }),
+      );
       const nothing = yield* storeExchange(directory, 'E1-02.bundle', {
         headers: [['content-type', 'text/html; charset=UTF-8']],
         path: '/static/nothing',
       });
-      expect(yield* forgedRow(directory, 'E1-02.bundle', [nothing])).toContain('is not a built client file');
+      expect(yield* forgedRow(directory, 'E1-02.bundle', [nothing])).toContainEqual(
+        expect.objectContaining({ code: 'invalid_bundle' }),
+      );
       const nowhere = yield* storeExchange(directory, 'E1-12', { headers: [], path: productPage, status: 308 });
-      expect(yield* forgedRow(directory, 'E1-12', [nowhere])).toContain('redirects without a Location');
+      expect(yield* forgedRow(directory, 'E1-12', [nowhere])).toContainEqual(
+        expect.objectContaining({ code: 'missing_location' }),
+      );
     }),
   ),
 );
@@ -695,7 +748,6 @@ it.effect('a page cannot be passed by an empty answer, a redirect to nowhere or 
 it.effect('a served page requires one successful resource call without discovery or follow-up', () =>
   withDirectory((directory) =>
     Effect.gen(function* unowned() {
-      const refused = 'requires exactly one successful storefront resource read';
       const cases = [
         { ownerCalls: null },
         { ownerCalls: [] },
@@ -717,14 +769,18 @@ it.effect('a served page requires one successful resource call without discovery
           path: productPage,
           sequence: index + 1,
         });
-        expect(yield* forgedRow(directory, 'E1-01', [artifact])).toContain(refused);
+        expect(yield* forgedRow(directory, 'E1-01', [artifact])).toContainEqual(
+          expect.objectContaining({ code: 'owner_read_missing' }),
+        );
       }
       const answered = yield* storeExchange(directory, 'E1-01', {
         ownerCalls: [200],
         path: productPage,
         sequence: cases.length + 1,
       });
-      expect(yield* forgedRow(directory, 'E1-01', [answered])).not.toContain(refused);
+      expect(yield* forgedRow(directory, 'E1-01', [answered])).not.toContainEqual(
+        expect.objectContaining({ code: 'owner_read_missing' }),
+      );
       // An absence, a redirect and a client file may be answered without any owner.
       const absent = yield* storeExchange(directory, 'E1-01', {
         ownerCalls: [],
@@ -732,9 +788,13 @@ it.effect('a served page requires one successful resource call without discovery
         sequence: cases.length + 2,
         status: 404,
       });
-      expect(yield* forgedRow(directory, 'E1-01', [absent])).not.toContain(refused);
+      expect(yield* forgedRow(directory, 'E1-01', [absent])).not.toContainEqual(
+        expect.objectContaining({ code: 'owner_read_missing' }),
+      );
       const file = yield* storeExchange(directory, 'E1-02.bundle', { ownerCalls: [], path: '/static/js/main.js' });
-      expect(yield* forgedRow(directory, 'E1-02.bundle', [file])).not.toContain(refused);
+      expect(yield* forgedRow(directory, 'E1-02.bundle', [file])).not.toContainEqual(
+        expect.objectContaining({ code: 'owner_read_missing' }),
+      );
     }),
   ),
 );
@@ -750,11 +810,11 @@ it.effect('one address cannot stand for a published, an absent and a retired pag
           storeExchange(directory, 'E1-13.guest', { injected: true, path: paths[0], sequence: 4, status: 503 }),
         ]);
       const same = yield* answers([productPage, productPage, productPage]);
-      expect(yield* forgedRow(directory, 'E1-13.guest', same)).toContain(
-        'one address is cited for two different answers',
+      expect(yield* forgedRow(directory, 'E1-13.guest', same)).toContainEqual(
+        expect.objectContaining({ code: 'contradictory_answers' }),
       );
       const apart = yield* answers([productPage, `${productPage}-unknown`, `${productPage}-retired`]);
-      expect(yield* forgedRow(directory, 'E1-13.guest', apart)).toBe('');
+      expect(yield* forgedRow(directory, 'E1-13.guest', apart)).toEqual([]);
     }),
   ),
 );
@@ -774,14 +834,17 @@ it.effect('an unavailability without an injected fault and an unconditional GET 
         status: 410,
       });
       const down = yield* storeExchange(directory, 'E1-13.guest', { path: productPage, sequence: 4, status: 503 });
-      expect(yield* forgedRow(directory, 'E1-13.guest', [published, absent, retired, down])).toContain(
-        'the unavailability while an owner fails',
+      expect(yield* forgedRow(directory, 'E1-13.guest', [published, absent, retired, down])).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ injected: true, kind: 'EXCHANGE', statuses: [503] }),
+        }),
       );
       const row = registered('E1-19.guest');
       const conditional = row.evidence.find(
         (expectation) => expectation.kind === 'EXCHANGE' && expectation.conditional === true,
       );
-      expect(conditional?.label).toBe('the conditional GET of it');
+      expect(conditional).toMatchObject({ conditional: true, kind: 'EXCHANGE', method: 'GET' });
     }),
   ),
 );
@@ -800,8 +863,12 @@ it.effect('rejects JSON in place of a page and accepts plain text health checks'
         path: '/health',
         sequence: 2,
       });
-      expect(yield* forgedRow(directory, 'E1-01', [json])).toContain('is not an HTML document');
-      expect(yield* forgedRow(directory, 'E1-01', [health])).not.toContain('is not an HTML document');
+      expect(yield* forgedRow(directory, 'E1-01', [json])).toContainEqual(
+        expect.objectContaining({ code: 'invalid_document' }),
+      );
+      expect(yield* forgedRow(directory, 'E1-01', [health])).not.toContainEqual(
+        expect.objectContaining({ code: 'invalid_document' }),
+      );
     }),
   ),
 );
@@ -813,15 +880,20 @@ it.effect('takes neither a health answer nor an API answer for a page', () =>
         headers: [['content-type', 'text/plain; charset=utf-8']],
         path: '/health',
       });
-      expect(yield* forgedRow(directory, 'E1-15.positive', [health])).toContain(
-        'a page with customer data from a published route',
+      expect(yield* forgedRow(directory, 'E1-15.positive', [health])).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'DEPLOYMENT' }),
+        }),
       );
       const answer = yield* storeExchange(directory, 'E1-15.positive', {
         headers: [['content-type', 'application/json']],
         path: '/cs/homepage',
         sequence: 2,
       });
-      expect(yield* forgedRow(directory, 'E1-15.positive', [answer])).toContain('is not an HTML document');
+      expect(yield* forgedRow(directory, 'E1-15.positive', [answer])).toContainEqual(
+        expect.objectContaining({ code: 'invalid_document' }),
+      );
     }),
   ),
 );
@@ -847,11 +919,10 @@ it.effect('takes two answers for contradicting only where they were asked with t
           storeExchange(directory, 'E1-13.guest', { path: `${productPage}-retired`, sequence: 3, status: 410 }),
           storeExchange(directory, 'E1-13.guest', { injected: true, path: productPage, sequence: 4, status: 503 }),
         ]);
-      const contradiction = 'one address is cited for two different answers';
-      expect(yield* forgedRow(directory, 'E1-13.guest', yield* answers(['a'.repeat(64), 'a'.repeat(64)]))).toContain(
-        contradiction,
-      );
-      expect(yield* forgedRow(directory, 'E1-13.guest', yield* answers(['a'.repeat(64), 'c'.repeat(64)]))).toBe('');
+      expect(
+        yield* forgedRow(directory, 'E1-13.guest', yield* answers(['a'.repeat(64), 'a'.repeat(64)])),
+      ).toContainEqual(expect.objectContaining({ code: 'contradictory_answers' }));
+      expect(yield* forgedRow(directory, 'E1-13.guest', yield* answers(['a'.repeat(64), 'c'.repeat(64)]))).toEqual([]);
     }),
   ),
 );

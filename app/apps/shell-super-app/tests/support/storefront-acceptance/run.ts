@@ -149,6 +149,7 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
   if (deployed.status !== 200) {
     return yield* new UpstreamProbeFailure({
       reason: `The deployed Storefront API answered ${deployed.status} for ${OPENAPI_PATH}`,
+      source: 'deployment',
     });
   }
   const upstream = yield* detectUpstream(repository, deployed.text);
@@ -220,9 +221,10 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
   });
   const defects: readonly RunnerDefect[] = [
     ...run.defects,
-    ...upstream.drift.map((message): RunnerDefect => ({
+    ...upstream.drift.map(({ only, path: route }): RunnerDefect => ({
+      code: 'upstream_drift',
       id: 'upstream',
-      message: `The deployed OpenAPI document differs from the versioned file: ${message}`,
+      message: `The deployed OpenAPI document differs from the versioned file: ${route} is ${only} only`,
     })),
   ];
   const report = buildReport(

@@ -512,7 +512,6 @@ const cases = (): readonly Case[] => [
     arrange: (world) => {
       world.recipientAuthority.answers.set('contact-customer-1', () => Effect.die(broken(ownerText)));
     },
-    logged: 'Recipient gate check failed unexpectedly',
     name: 'a recipient owner defect',
     ...heldUnavailable,
   },
@@ -520,7 +519,6 @@ const cases = (): readonly Case[] => [
     arrange: (world) => {
       world.privacy.answers.set('customer-1', () => Effect.die(broken(ownerText)));
     },
-    logged: 'Privacy eligibility check failed unexpectedly',
     name: 'a Privacy owner defect',
     ...heldUnavailable,
   },
@@ -798,7 +796,6 @@ describe('no address, token or personalized content reaches ordinary evidence (#
         ]) {
           expect(seen.spans.some((line) => line.startsWith(span))).toBe(true);
         }
-        expect(seen.logs.some((line) => line.includes('Message Intent pre-handoff processed'))).toBe(true);
 
         expect(
           leaksIn(

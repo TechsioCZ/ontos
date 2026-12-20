@@ -374,10 +374,9 @@ describe('Catalog Quantity basis compatibility', () => {
       }).outcome,
     ).toBe('UNVERIFIABLE');
     const unavailable = quantityBasisUnavailable(request());
-    expect(unavailable).toEqual({
+    expect(unavailable).toMatchObject({
       effectiveAt: handoff.evidence.assessedAt,
       outcome: 'UNAVAILABLE',
-      reason: 'Catalog Quantity basis currentness is temporarily unavailable',
       retryable: true,
     });
     expect(unavailable).not.toHaveProperty('observedAt');

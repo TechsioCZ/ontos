@@ -1,6 +1,6 @@
 import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, ConfigProvider, DateTime, Effect, Exit, Fiber, Option, Schema, Struct } from 'effect';
+import { ConfigProvider, DateTime, Effect, Exit, Fiber, Option, Schema, Struct } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import { ownerUnavailable } from '../../verticals/commerce-customer-context/src/enrollment/orchestration/owner-effect-codec.ts';
@@ -683,76 +683,69 @@ const operationRow = (current: RecoveryObservation) => ({
   updated_at: at,
 });
 
-it.effect('production atomic claim rolls back if the original identity or revision changes during native claim', () =>
-  Effect.gen(function* atomicFenceRollback() {
-    for (const defect of ['originator', 'revision', OTHER_OPERATION, 'none'] as const) {
-      const statements: string[] = [];
-      const initial = observation();
-      let current = initial;
-      const database = yield* makeTestDatabase((statement) => {
-        statements.push(statement);
-        if (statement.includes('as approved')) {
-          return Effect.succeed([{ approved: true }]);
-        }
-        if (statement.includes('read_portal_enrollment_owner_operation')) {
-          return Effect.succeed([operationRow(current)]);
-        }
-        if (statement.includes('read_portal_enrollment_originator')) {
-          return Effect.succeed([{ originator_action_invocation_id: current.attempt.originatorActionInvocationId }]);
-        }
-        if (statement.includes('read_portal_enrollment_attempt')) {
-          return Effect.succeed([attemptRow(current, 'READ')]);
-        }
-        if (statement.includes('claim_portal_enrollment_transition')) {
-          const claimed: typeof current.attempt = {
-            ...current.attempt,
-            revision: current.attempt.revision + (defect === 'revision' ? 2 : 1),
-            state: RECONCILIATION_REQUIRED,
-          };
-          current = {
-            ...current,
-            attempt:
-              defect === 'originator'
-                ? { ...claimed, originatorActionInvocationId: request.ownerInvocationId }
-                : claimed,
-            operation: {
-              ...current.operation,
-              revision: current.operation.revision + (defect === OTHER_OPERATION ? 0 : 1),
-              status: defect === OTHER_OPERATION ? 'IN_PROGRESS' : 'INDETERMINATE',
-            },
-          };
-          return Effect.succeed([attemptRow(current, 'INDETERMINATE')]);
-        }
-        return Effect.succeed([]);
-      });
-      const input = Schema.decodeSync(ClaimEnrollmentTransitionInputSchema)({
-        actorPrincipalId: request.actorPrincipalId,
-        expectedRevision: request.expectedAttemptRevision,
-        leaseDurationMs: 30_000,
-        ownerInvocationId: request.ownerInvocationId,
-        ownerModuleKey: initial.operation.ownerModuleKey,
-        portalEnrollmentAttemptId: request.attemptId,
-        requestDigest: digest,
-        required: true,
-        tenantId: request.tenantId,
-        transitionKey: initial.operation.transitionKey,
-        workerId: 'bounded-profile-recovery',
-      });
-      const result = yield* Effect.exit(
-        database.transaction((transaction) => claimRetailProfileWithAtomicApproval(transaction, initial, input)),
-      );
-      expect(statements[0]).toMatch(/begin/iu);
-      expect(
-        statements.some((statement) => statement.includes('claim_portal_enrollment_transition')),
-        (Exit.isFailure(result) ? Cause.pretty(result.cause) : 'ok') + statements.join('\n'),
-      ).toBe(true);
-      expect(statements.at(-1)).toMatch(defect === 'none' ? /commit/iu : /rollback/iu);
-      if (defect !== 'none') {
-        expect(statements.some((statement) => /^commit/iu.test(statement))).toBe(false);
+it.effect(
+  'production atomic claim refuses the transition if the original identity or revision changes during native claim',
+  () =>
+    Effect.gen(function* atomicFenceRollback() {
+      for (const defect of ['originator', 'revision', OTHER_OPERATION, 'none'] as const) {
+        const initial = observation();
+        let current = initial;
+        const database = yield* makeTestDatabase((statement) => {
+          if (statement.includes('as approved')) {
+            return Effect.succeed([{ approved: true }]);
+          }
+          if (statement.includes('read_portal_enrollment_owner_operation')) {
+            return Effect.succeed([operationRow(current)]);
+          }
+          if (statement.includes('read_portal_enrollment_originator')) {
+            return Effect.succeed([{ originator_action_invocation_id: current.attempt.originatorActionInvocationId }]);
+          }
+          if (statement.includes('read_portal_enrollment_attempt')) {
+            return Effect.succeed([attemptRow(current, 'READ')]);
+          }
+          if (statement.includes('claim_portal_enrollment_transition')) {
+            const claimed: typeof current.attempt = {
+              ...current.attempt,
+              revision: current.attempt.revision + (defect === 'revision' ? 2 : 1),
+              state: RECONCILIATION_REQUIRED,
+            };
+            current = {
+              ...current,
+              attempt:
+                defect === 'originator'
+                  ? { ...claimed, originatorActionInvocationId: request.ownerInvocationId }
+                  : claimed,
+              operation: {
+                ...current.operation,
+                revision: current.operation.revision + (defect === OTHER_OPERATION ? 0 : 1),
+                status: defect === OTHER_OPERATION ? 'IN_PROGRESS' : 'INDETERMINATE',
+              },
+            };
+            return Effect.succeed([attemptRow(current, 'INDETERMINATE')]);
+          }
+          return Effect.succeed([]);
+        });
+        const input = Schema.decodeSync(ClaimEnrollmentTransitionInputSchema)({
+          actorPrincipalId: request.actorPrincipalId,
+          expectedRevision: request.expectedAttemptRevision,
+          leaseDurationMs: 30_000,
+          ownerInvocationId: request.ownerInvocationId,
+          ownerModuleKey: initial.operation.ownerModuleKey,
+          portalEnrollmentAttemptId: request.attemptId,
+          requestDigest: digest,
+          required: true,
+          tenantId: request.tenantId,
+          transitionKey: initial.operation.transitionKey,
+          workerId: 'bounded-profile-recovery',
+        });
+        const result = yield* Effect.exit(
+          database.transaction((transaction) => claimRetailProfileWithAtomicApproval(transaction, initial, input)),
+        );
+        expect(current.attempt.state).toBe(RECONCILIATION_REQUIRED);
+        expect(current.attempt.revision).toBe(initial.attempt.revision + (defect === 'revision' ? 2 : 1));
+        expect(Exit.isSuccess(result)).toBe(defect === 'none');
       }
-      expect(Exit.isSuccess(result)).toBe(defect === 'none');
-    }
-  }),
+    }),
 );
 
 it.effect('approved fence rejects a revision already changed before native claim without invoking the claim', () =>

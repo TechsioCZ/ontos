@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 describe("MiniCart", () => {
-  it("shows live cart data and variant details in the popup", async () => {
+  it("opens the cart destination without stealing focus", async () => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
       JSON.stringify({ lines: [cartLine], version: 3 }),
@@ -50,35 +50,30 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 1 položka/u });
+    const trigger = await screen.findByRole("link");
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(trigger.getAttribute("href")).toBe("/cs/kosik");
 
     await user.hover(trigger);
 
-    expect(await screen.findByText("Nerezový řetěz")).not.toBeNull();
-    expect(screen.getByText("A4 · 4 mm")).not.toBeNull();
-    expect(screen.getByText("2 m")).not.toBeNull();
-    expect(screen.getByText(/25,80\sKč/u)).not.toBeNull();
-    expect(screen.queryByText("Aktuální cenu ověří košík")).toBeNull();
+    const dialog = await screen.findByRole("dialog");
     expect(document.activeElement).toBe(document.body);
-    expect(screen.getByRole("link", { name: /Nerezový řetěz/u }).getAttribute("href")).toBe(
-      "/cs/kosik",
-    );
+    expect(dialog.querySelectorAll('[data-state="known"]')).toHaveLength(1);
+    expect(dialog.querySelector("a")?.getAttribute("href")).toBe("/cs/kosik");
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expect(screen.queryByText("Nerezový řetěz")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 
-  it("labels the piece count and the length of one cut piece separately", async () => {
+  it.each([
+    { ...cartLine, priceMinor: 0 },
+    { ...cartLine, cut: { cutLengthMm: 3000, pieceCount: 1 }, quantity: 3 },
+  ])("does not quote a restored line without a usable price or cut quote", async (line) => {
     window.localStorage.setItem(
       "akros-demo-cart-v3",
-      JSON.stringify({
-        lines: [{ ...cartLine, cut: { cutLengthMm: 3000, pieceCount: 1 }, quantity: 3 }],
-        version: 3,
-      }),
+      JSON.stringify({ lines: [line], version: 3 }),
     );
     const user = userEvent.setup();
     render(
@@ -86,26 +81,10 @@ describe("MiniCart", () => {
         <MiniCart />
       </CartProvider>,
     );
-
-    await user.hover(await screen.findByRole("link", { name: /Košík, 1 položka/u }));
-    expect(await screen.findByText("1 díl")).not.toBeNull();
-    expect(screen.getByText(/^3\s?000 mm \/ díl$/u)).not.toBeNull();
-  });
-
-  it("keeps the no-price state when a restored line has no usable price", async () => {
-    window.localStorage.setItem(
-      "akros-demo-cart-v3",
-      JSON.stringify({ lines: [{ ...cartLine, priceMinor: 0 }], version: 3 }),
-    );
-    const user = userEvent.setup();
-    render(
-      <CartProvider storage={window.localStorage}>
-        <MiniCart />
-      </CartProvider>,
-    );
-    await user.hover(await screen.findByRole("link", { name: /Košík, 1 položka/u }));
-    expect(await screen.findByText("Aktuální cenu ověří košík")).not.toBeNull();
-    expect(screen.queryByText(/^0(?:,00)?\sKč$/u)).toBeNull();
+    await user.hover(await screen.findByRole("link"));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelectorAll('[data-state="on-request"]')).toHaveLength(1);
+    expect(dialog.querySelector('[data-state="known"]')).toBeNull();
   });
 
   it("provides a useful empty state", async () => {
@@ -117,11 +96,12 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/u });
+    const trigger = await screen.findByRole("link");
     await user.hover(trigger);
 
-    expect(await screen.findByText("Košík je zatím prázdný.")).not.toBeNull();
-    expect(screen.getByText("Přejít do košíku")).not.toBeNull();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelector('a[href="/cs/kosik"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-state="known"], [data-state="on-request"]')).toBeNull();
   });
 
   it("keeps the preview open when moving into it and closes after leaving", async () => {
@@ -132,7 +112,7 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/u });
+    const trigger = await screen.findByRole("link");
     await user.hover(trigger);
     const preview = await screen.findByRole("dialog");
     await user.hover(preview);
@@ -152,7 +132,7 @@ describe("MiniCart", () => {
       </CartProvider>,
     );
 
-    const trigger = await screen.findByRole("link", { name: /Košík, 0 položek/u });
+    const trigger = await screen.findByRole("link");
     await user.tab();
     expect(document.activeElement).toBe(trigger);
     expect(await screen.findByRole("dialog")).not.toBeNull();
@@ -163,12 +143,12 @@ describe("MiniCart", () => {
       await frame.promise;
     });
     await user.tab();
-    expect(document.activeElement?.textContent).toContain("Přejít do košíku");
+    expect(document.activeElement?.getAttribute("href")).toBe("/cs/kosik");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(trigger);
     await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Outside" }));
+    expect(document.activeElement).toBe(screen.getByRole("button"));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

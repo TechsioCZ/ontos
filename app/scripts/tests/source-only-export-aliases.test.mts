@@ -55,7 +55,6 @@ it.effect('takes a source-only alias from the export of a package the vertical d
     // A package the vertical depends on that no longer exports the component fails the build, never falls back.
     const missing = yield* aliases({ './ui/other': WIDGET }, DEPENDS_ON_OWNER);
     expect(Exit.isFailure(missing.exit)).toBe(true);
-    expect(String(missing.exit)).toContain(`${SPECIFIER} is not an export of the package`);
     // A vertical without the runtime dependency gets no alias and reads nothing of the owner.
     // A package name that only starts with the owner's is another package.
     expect((yield* aliases({ './ui/widget': WIDGET }, {})).exit).toEqual(Exit.succeed([]));

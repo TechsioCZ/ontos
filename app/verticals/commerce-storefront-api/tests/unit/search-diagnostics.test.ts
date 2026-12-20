@@ -121,7 +121,7 @@ const observe = Effect.fnUntraced(function* observe(owners: Owners) {
     if (status !== 200) {
       expect(decodeJson(answer.text)).toMatchObject({ code: outcomeCode, correlationId });
     }
-    const records = logs.filter(({ message }) => message === 'Commerce storefront request');
+    const records = logs.filter(({ annotations }) => 'outcomeCode' in annotations);
     expect(records.map(({ annotations }) => annotations)).toMatchObject([
       { correlationId, outcomeCode, routeKey: 'search.full', status },
     ]);

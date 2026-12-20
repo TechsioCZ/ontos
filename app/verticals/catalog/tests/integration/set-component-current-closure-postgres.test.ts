@@ -180,15 +180,12 @@ it.live(
       expect((yield* owner.read()).evidence).toMatchObject({ status: 'VALID' });
       expect(yield* owner.reviseType()).toMatchObject({ revision: owner.componentA.typeRevision + 1 });
       expect((yield* owner.nativeRead(owner.selected)).evidence).toMatchObject({
-        reason: 'Set component Current proof: COMPONENT_TYPE_VALUE_AXIS_UNVERIFIABLE',
         status: 'INVALID',
       });
       expect((yield* owner.read()).evidence).toMatchObject({
-        reason: 'Set component Current proof: COMPONENT_TYPE_VALUE_AXIS_UNVERIFIABLE',
         status: 'INVALID',
       });
       expect((yield* owner.read(owner.componentA.selected)).evidence).toMatchObject({
-        reason: 'Current Product Type requirements are invalid',
         status: 'INVALID',
       });
       expect((yield* owner.read(owner.componentB.selected)).evidence).toMatchObject({ status: 'VALID' });

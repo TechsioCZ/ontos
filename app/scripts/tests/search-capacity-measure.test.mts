@@ -208,11 +208,12 @@ describe('controlled search probe', () => {
 
   it.effect('checks readiness between batches and rejects unsafe bounds before any contact', () =>
     Effect.gen(function* stopUnhealthyProbe() {
+      const unhealthy = new Error('unhealthy');
       let checks = 0;
       let sent = 0;
       const ready = Effect.suspend(() => {
         checks += 1;
-        return checks === 1 ? Effect.void : Effect.fail(new Error('unhealthy'));
+        return checks === 1 ? Effect.void : Effect.fail(unhealthy);
       });
       const ask = () =>
         Effect.sync(() => {
@@ -220,10 +221,10 @@ describe('controlled search probe', () => {
           return answer;
         });
       for (const limit of [0, 1.5, 6]) {
-        expect((yield* Effect.flip(probeRoutes(['a'], limit, ask, ready))).message).toContain('between 1 and 5');
+        expect(yield* Effect.flip(probeRoutes(['a'], limit, ask, ready))).toMatchObject({ inFlight: limit });
       }
       expect(checks).toBe(0);
-      expect((yield* Effect.flip(probeRoutes(['a', 'b'], 1, ask, ready))).message).toBe('unhealthy');
+      expect(yield* Effect.flip(probeRoutes(['a', 'b'], 1, ask, ready))).toBe(unhealthy);
       expect(sent).toBe(1);
     }),
   );

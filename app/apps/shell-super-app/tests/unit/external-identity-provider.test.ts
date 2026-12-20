@@ -373,7 +373,7 @@ it.effect('admits a gateway-context assertion audienced for the provider verific
     const refused = yield* Effect.result(acquireFor(makeProviderRequest(gatewayAudience)));
     expect(Result.isFailure(refused)).toBe(true);
     if (Result.isFailure(refused)) {
-      expect(refused.failure.reason).toBe('The external identity receiving audience changed during admission');
+      expect(refused.failure.code).toBe('identity_unavailable');
     }
     expect(issueCalls).toHaveLength(1);
 
@@ -382,9 +382,7 @@ it.effect('admits a gateway-context assertion audienced for the provider verific
     );
     expect(Result.isFailure(substitutedOperation)).toBe(true);
     if (Result.isFailure(substitutedOperation)) {
-      expect(substitutedOperation.failure.reason).toBe(
-        'The provider authentication operation changed during admission',
-      );
+      expect(substitutedOperation.failure.code).toBe('identity_unavailable');
     }
     expect(issueCalls).toHaveLength(1);
   }),
@@ -428,7 +426,8 @@ it.effect('refuses a provider workload assertion when its captured composition r
     expect(issueRevisions).toEqual([staleRevision]);
     expect(Result.isFailure(result)).toBe(true);
     if (Result.isFailure(result)) {
-      expect(result.failure.reason).toBe('The Shell workload is not authorized to call provider verification');
+      expect(result.failure.code).toBe('identity_unavailable');
+      expect(result.failure.cause).toMatchObject({ code: 'gateway_revision_unsupported', stage: 'audience' });
     }
   }),
 );

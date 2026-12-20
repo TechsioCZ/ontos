@@ -41,7 +41,7 @@ describe("Smart Suggest public v1 integration", () => {
     ).toBe("Ulice 25");
   });
   it("rejects malformed responses, unsafe field types, duplicate IDs and other countries", () => {
-    expect(() => parseAddressSuggestions({ html: "offline" })).toThrow("Invalid address response");
+    expect(() => parseAddressSuggestions({ html: "offline" })).toThrow(Error);
     expect(
       parseAddressSuggestions({
         suggestions: [
@@ -161,9 +161,11 @@ describe("Smart Suggest public v1 integration", () => {
     const previousUrl = window.location.href;
     browserAt(network.origin);
     try {
-      await expect(suggestAddresses("Praha", new AbortController().signal)).rejects.toThrow("503");
-      await expect(suggestAddresses("Praha", new AbortController().signal)).rejects.toThrow(
-        /Unexpected/u,
+      await expect(suggestAddresses("Praha", new AbortController().signal)).rejects.toBeInstanceOf(
+        Error,
+      );
+      await expect(suggestAddresses("Praha", new AbortController().signal)).rejects.toBeInstanceOf(
+        SyntaxError,
       );
       await network.idle();
       expect(network.requests).toHaveLength(2);

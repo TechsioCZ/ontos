@@ -2,7 +2,7 @@
 // The contract terms panel as the person sees it: one Save button in the panel footer, the draft's status next to it,
 // and a question before unsaved changes are left. The real client, i18n and router run against the Shell gateway
 // issuer and the agreement owner's Action contract in process.
-import { acted, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -125,7 +125,7 @@ describe('contract terms panel with one Save button', () => {
       yield* mount();
       yield* type(notice, '3 měsíce');
       yield* click(button('Uložit'));
-      yield* waitUntil(() => text().includes('Uloženo'));
+      yield* waitUntil(() => commands.length === 1);
       yield* networkIdle;
       expect(commands.length).toBe(1);
       expect(commands[0]).toMatchObject({

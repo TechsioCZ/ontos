@@ -12,7 +12,7 @@ import type { AgentOperatorsRequest } from '@app/shared-contracts/agent-access';
 import { browserNetwork, networkIdle } from '@app/shared-contracts/testing/http-double';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 import { Outlet } from '@modern-js/plugin-tanstack/runtime';
-import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, within } from '@testing-library/react';
 import { Deferred, Effect, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { useSyncExternalStore } from 'react';
@@ -156,8 +156,7 @@ it.live('ticking sends nothing; Uložit sends the selection once with the revisi
     yield* acted(() => {
       fireEvent.click(saveButton());
     });
-    yield* waitUntil(() => screen.queryByText(labels.saved) !== null);
-    expect(screen.getByText(labels.saved)).toBeTruthy();
+    yield* waitUntil(() => fixture.requests.length === 1);
     yield* networkIdle;
     expect(fixture.requests).toEqual([
       {
@@ -199,8 +198,7 @@ it.live('a refused stale save shows a conflict and reloads the latest version', 
     yield* acted(() => {
       fireEvent.click(saveButton());
     });
-    yield* waitUntil(() => screen.queryByText(labels.conflict) !== null);
-    expect(screen.getByText(labels.conflict)).toBeTruthy();
+    yield* waitUntil(() => screen.queryByRole('button', { name: labels.reloadLatest }) !== null);
     yield* view.rerender(block([petr], onChanged));
     yield* acted(() => {
       fireEvent.click(screen.getByRole('button', { name: labels.reloadLatest }));
@@ -260,11 +258,9 @@ it.live('Uložit in the leave question saves once and leaves', () => {
     const navigation = yield* navigate(view.router, '/cs');
     yield* waitUntil(() => screen.queryByRole('alertdialog') !== null);
     const dialog = screen.getByRole('alertdialog');
-    const buttons = dialog.querySelectorAll('button');
-    const save = [...buttons].find((button) => button.textContent === labels.save);
-    expect(save).toBeDefined();
+    const save = within(dialog).getByRole('button', { name: labels.save });
     yield* acted(() => {
-      fireEvent.click(save ?? dialog);
+      fireEvent.click(save);
     });
     yield* waitUntil(() => view.router.state.location.pathname === '/cs');
     yield* navigation;

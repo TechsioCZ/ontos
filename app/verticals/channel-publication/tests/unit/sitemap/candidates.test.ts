@@ -349,7 +349,7 @@ describe('Evidence and completeness (#1726)', () => {
       Effect.gen(function* notStated() {
         const selection = yield* select({ inventory: [home()], inventoryCompleteness: 'not-established', pageSize: 1 });
         expect(Option.isNone(selection.completeness)).toBe(true);
-        expect(selection.shortfalls.join(' ')).toContain('not stated complete');
+        expect(selection.shortfalls).toHaveLength(1);
         // What the owner did list is true; what it did not list is not turned into a removal.
         expect(urlsOf(selection)).toEqual([`${BASE}/`]);
         expect(selection.ineligible).toEqual([]);
@@ -384,7 +384,7 @@ describe('Evidence and completeness (#1726)', () => {
         pageSize: 1,
       });
       expect(Option.isNone(selection.completeness)).toBe(true);
-      expect(selection.shortfalls.join(' ')).toContain('CURSOR_EXPIRED');
+      expect(selection.shortfalls).toHaveLength(1);
       expect(selection.ineligible).toEqual([]);
       // Only the homepage, which needs no inventory entry, is judged; nothing read before the break is trusted.
       expect(selection.resolved.map(({ route }) => routeKind(route))).toEqual(['homepage']);

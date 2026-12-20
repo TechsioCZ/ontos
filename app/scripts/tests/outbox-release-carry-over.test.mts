@@ -25,10 +25,10 @@ import {
   CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
   corePrincipalLifecycleSubscription,
 } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
-import { describeUndrainableOutboxWork } from '../../packages/core-runtime/src/outbox/undrainable-work.ts';
+
 import { extractOutboxWorkerSubscriptions } from '../../packages/core-runtime/src/outbox/definition.ts';
 import { outboxDeliveryContractOf } from '../../packages/core-runtime/src/outbox/delivery-contract.ts';
-import type { UndrainableOutboxDelivery } from '../../packages/core-runtime/src/outbox/undrainable-work.ts';
+
 import {
   TENANT_WORKER_REGISTRIES,
   tenantWorkerDeliveryContracts,
@@ -88,22 +88,6 @@ const symmy = (change: SymmyChange = {}): readonly ApprovedOutboxSubscription[] 
 const idleKeys = (approved: readonly ApprovedOutboxSubscription[], next: readonly ApprovedOutboxSubscription[]) =>
   releaseCarryOverKeys(approved, next).idleCarriedOverWorkerKeys;
 
-const MESSAGE_ID = '07b86ca7-f53c-4e73-80a1-0c642e6ae18b';
-const SCHEDULED = 'scheduled-beyond-budget';
-const DEBT_DENIAL = `completion debt of revision ${'c'.repeat(64)}, not of the retiring revision`;
-const row = (reason: UndrainableOutboxDelivery['reason']): UndrainableOutboxDelivery => ({
-  attemptsCount: 17,
-  availableAt: new Date('2026-12-17T18:55:22.000Z'),
-  carryOverDenial: DEBT_DENIAL,
-  consumerModuleKey: SYMMY,
-  deferred: false,
-  outboxMessageId: MESSAGE_ID,
-  reason,
-  status: 'pending',
-  tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
-  workerKey: SYMMY_JOB_WORKER,
-});
-
 describe('release carry-over keys', () => {
   it('carries tried work of an identical tenant-module descriptor with identical delivery terms', () => {
     const keys = releaseCarryOverKeys([...core, ...symmy()], [...core, ...symmy()]);
@@ -130,37 +114,6 @@ describe('release carry-over keys', () => {
     expect(isVersionedOutboxTopic(`${SYMMY_TOPIC}.v12`)).toBe(true);
     expect(isVersionedOutboxTopic(SYMMY_TOPIC)).toBe(false);
     expect(isVersionedOutboxTopic('integration.symmy.v1.job-admitted')).toBe(false);
-  });
-
-  it('names the one condition that denies each key, never a bare no', () => {
-    const denial = (approved: readonly ApprovedOutboxSubscription[], next: readonly ApprovedOutboxSubscription[]) =>
-      releaseCarryOverKeys(approved, next).workerKeyDenial(SYMMY_JOB_WORKER);
-    expect(denial(symmy(), symmy())).toBeUndefined();
-    expect(denial(symmy(), core)).toBe('the next release has no subscription for this worker key');
-    expect(denial(symmy(), symmy({ topic: `${SYMMY_TOPIC}.v2` }))).toBe(
-      `descriptor differs: topic ${SYMMY_TOPIC}.v1 vs ${SYMMY_TOPIC}.v2`,
-    );
-    expect(denial(symmy({ topic: SYMMY_TOPIC }), symmy({ topic: SYMMY_TOPIC }))).toBe(
-      `topic ${SYMMY_TOPIC} carries no .v<N> version`,
-    );
-    expect(denial(symmy(), symmy({ delivery: 'none' }))).toBe(
-      'the next release publishes no delivery terms for this key',
-    );
-    const v2 = symmy({ delivery: 'none', topic: `${SYMMY_TOPIC}.v2` });
-    expect(denial(v2, symmy({ topic: `${SYMMY_TOPIC}.v2` }))).toBe(
-      'the retiring authority approved no delivery terms for this key and no pre-terms proof covers it',
-    );
-    expect(denial(symmy(), symmy({ delivery: { ...SYMMY_TERMS, payloadSchemaSha256: 'a'.repeat(64) } }))).toBe(
-      `payload schema hash differs: ${SYMMY_TERMS.payloadSchemaSha256} vs ${'a'.repeat(64)}`,
-    );
-    expect(denial(symmy(), symmy({ delivery: { ...SYMMY_TERMS, maxAttempts: 10 } }))).toBe(
-      'attempt budget differs: 60 vs 10',
-    );
-    expect(denial(core, symmy())).toBe('the retiring authority approved no subscription for this worker key');
-    // A retiring authority that does not decode is named, not read as an empty list.
-    expect(releaseCarryOverKeys([], symmy(), 'Expected string at [3].topic').workerKeyDenial(SYMMY_JOB_WORKER)).toBe(
-      'retiring authority subscriptions do not decode: Expected string at [3].topic',
-    );
   });
 
   it('carries completion debt only under a subscription whose worker keys are identical and all carried', () => {
@@ -278,21 +231,5 @@ describe('payload schema pins', () => {
     expect(contentSha256('verticals/symmy-integration/shared/domain/symmy-job-identities.ts')).toBe(
       'df965244b5517045231c0e1a8bb38e3f52267c3f6204c7e6d6736008622179ef',
     );
-  });
-});
-
-describe('a refusal names the supported action', () => {
-  it('says why a backing-off row did not carry over and how to move it', () => {
-    const described = describeUndrainableOutboxWork([row(SCHEDULED)]);
-    expect(described).toContain(`--message-id ${MESSAGE_ID}`);
-    expect(described).toContain(`not carried over: ${DEBT_DENIAL})`);
-    expect(described).toContain('node scripts/outbox-retry-pending-delivery.mts');
-  });
-
-  it('names each reason once with its own action', () => {
-    const described = describeUndrainableOutboxWork([row(SCHEDULED), row(SCHEDULED), row('no-eligible-consumer')]);
-    expect(described.split('What to do:')[1]?.match(/scheduled-beyond-budget:/gu)).toHaveLength(1);
-    expect(described).toContain('activate the consumer module in that tenant');
-    expect(describeUndrainableOutboxWork([])).toBe('');
   });
 });

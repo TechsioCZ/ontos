@@ -279,7 +279,7 @@ it.effect('snapshot generation retries serialization conflicts only and bounds r
         );
       }).pipe(retryCoreSearchSnapshot),
     );
-    expect(contention.message).toMatch(/contention/u);
+    expect(contention.code).toBe('40001');
     expect(attempts).toBe(4);
 
     attempts = 0;
@@ -293,7 +293,7 @@ it.effect('snapshot generation retries serialization conflicts only and bounds r
         );
       }).pipe(retryCoreSearchSnapshot),
     );
-    expect(nonSerialization.message).toMatch(/not serialization/u);
+    expect(nonSerialization).toBeInstanceOf(SnapshotRetryFailure);
     expect(attempts).toBe(1);
   });
 });

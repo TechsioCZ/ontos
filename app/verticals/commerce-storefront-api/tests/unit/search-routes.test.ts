@@ -550,7 +550,7 @@ const ownerQuestionOf = (routeKey: SearchRouteKey, query: string) =>
     : { languageTag: locale, query };
 
 const recordsOf = (logs: ReturnType<typeof Logger.formatStructured.log>[]) =>
-  logs.filter((entry) => entry.message === 'Commerce storefront request').map(({ annotations }) => annotations);
+  logs.filter((entry) => 'outcomeCode' in entry.annotations).map(({ annotations }) => annotations);
 
 const headerOf = (headers: readonly (readonly [string, string])[], name: string) =>
   headers.find(([key]) => key === name)?.[1];
@@ -2155,7 +2155,7 @@ const pricedEdge = Effect.fnUntraced(function* pricedEdge() {
       '12.50',
       ...listing.handoffs.map(({ evidence }) => evidence.membership.attestationId),
     ]);
-    const logged = edge.logs.findLast(({ message }) => message === 'Commerce storefront request');
+    const logged = edge.logs.findLast(({ annotations }) => 'outcomeCode' in annotations);
     return { answer, called: kindsOf(edge.owners.calls), level: logged?.level, record: logged?.annotations };
   });
   return { ask, edge, listing };

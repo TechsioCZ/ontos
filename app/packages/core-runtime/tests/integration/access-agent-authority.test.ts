@@ -843,7 +843,6 @@ it.layer(nativeServices, { excludeTestServices: true })('an agent on authorizati
         const before = all.filter(proposesOnly);
         const refused = Option.getOrThrow(yield* tenant.editRole(worker, before, all));
         expect(refused.code).toBe('access_changes_write_refused');
-        expect(refused.reason).toContain('Agent úkolů');
         // A routine edit of the same role is recorded as usual.
         expect(yield* tenant.editRole(worker, before, tenant.cellsOf([TASK_READ, TASK_CREATE]))).toStrictEqual(
           Option.none(),

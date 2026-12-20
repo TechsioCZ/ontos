@@ -9,7 +9,7 @@ import { checkVariantFilterRecovery } from "./variant-filter-checks.mjs";
 
 const base = process.env.AKROS_TEST_BASE_URL ?? "http://localhost:3000/cs";
 const Product = Schema.Struct({
-  detail: Schema.Struct({ variants: Schema.Array(Schema.Struct({ label: Schema.String })) }),
+  detail: Schema.Struct({ variants: Schema.Array(Schema.Struct({ id: Schema.String })) }),
   slug: Schema.String,
 });
 const decodeCatalog = Schema.decodeUnknownSync(
@@ -21,31 +21,23 @@ const { products } = decodeCatalog(
     "utf-8",
   ),
 );
-const [largest] = products.toSorted((a, b) => b.detail.variants.length - a.detail.variants.length);
+const largest = products.find(
+  (p) => p.slug === "srouby-s-valcovou-hlavou-s-vnitrnim-sestihranem-din-912-a2",
+);
 assert.ok(largest !== undefined);
-const wallThicknessLabel = "Tloušťka stěny (mm)";
-const resetLabel = "Obnovit filtry";
 const sliderQuery = { selector: '[role="slider"]', valueAttribute: "aria-valuenow" };
-/** @type {readonly (readonly [typeof Product.Type | undefined, string])[]} */
+/** @type {readonly (readonly [typeof Product.Type | undefined, readonly number[]])[]} */
 const fixtures = [
-  [largest, "Průměr (mm)"],
+  [largest, [1.6, 30, 3, 260]],
   [
-    products.find((p) => p.slug.startsWith("plechy-brousene-") && p.detail.variants.length > 4),
-    "Tloušťka (mm)",
+    products.find((p) => p.slug === "plechy-brousene-povrch-k-240-s-folii-k-240-f-mat-1-4016"),
+    [0.8, 2, 1000, 1250, 2000, 2500],
   ],
   [
-    products.find((p) => p.slug.startsWith("trubky-ctvercove-") && p.detail.variants.length > 4),
-    wallThicknessLabel,
+    products.find((p) => p.slug === "trubky-ctvercove-brousene-s-folii-mat-1-4301"),
+    [15, 60, 15, 60, 1.2, 2],
   ],
-  [
-    products.find(
-      (p) =>
-        p.slug.startsWith("trubky-") &&
-        !/ctvercov|obdelnikov/u.test(p.slug) &&
-        p.detail.variants.length > 4,
-    ),
-    wallThicknessLabel,
-  ],
+  [products.find((p) => p.slug === "trubky-kruhove-bezesve-mat-1-4404"), [4, 88.9, 0.5, 4.55]],
 ];
 const browser = await chromium.launch(
   process.env.AKROS_CHROMIUM_PATH !== undefined && process.env.AKROS_CHROMIUM_PATH !== ""
@@ -58,10 +50,10 @@ try {
   page.setDefaultTimeout(30_000);
   /** @type {string[]} */
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => errors.push(error.name));
   page.on("console", (message) => {
-    if (message.type() === "error" && /hydrat/iu.test(message.text())) {
-      errors.push(message.text());
+    if (message.type() === "error") {
+      errors.push(message.type());
     }
   });
   /** @param {number} index The next fixture, visited only after the previous checks complete. */
@@ -70,31 +62,29 @@ try {
     if (fixture === undefined) {
       return;
     }
-    const [product, expectedLabel] = fixture;
+    const [product, bounds] = fixture;
     assert.ok(product !== undefined);
     await page.goto(`${base}/produkt/${product.slug}`, { waitUntil: "domcontentloaded" });
     await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
-    const form = page.getByRole("form", { name: "Filtrování variant" });
+    const form = page.locator("form.sf-variant-purchase__filter-bar");
     await form.waitFor();
-    assert.equal(
-      await form.getByRole("spinbutton", { name: `Minimum – ${expectedLabel}` }).count(),
-      1,
+    const sliders = form.getByRole("slider");
+    await sliders.first().waitFor();
+    assert.deepEqual(
+      await sliders.evaluateAll((items) =>
+        items.map((item) => Number(item.getAttribute("aria-valuenow"))),
+      ),
+      bounds,
     );
-    const labels = await form
-      .getByRole("spinbutton", { name: /^Minimum/u })
-      .evaluateAll((inputs) => inputs.map((input) => input.getAttribute("aria-label")));
+    assert.equal(await form.getByRole("spinbutton").count(), bounds.length);
     assert.equal(await form.getByRole("checkbox").count(), 0);
-    assert.equal(await form.getByRole("spinbutton", { name: /Cena/u }).count(), 0);
-    if (product !== largest) {
-      assert.ok(labels.every((label) => label !== null && !label.includes("Minimum – Průměr")));
-    }
     await checkFixtures(index + 1);
   };
   await checkFixtures();
   await page.goto(`${base}/produkt/${largest.slug}`, { waitUntil: "domcontentloaded" });
   await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
-  const form = page.getByRole("form", { name: "Filtrování variant" });
-  const input = form.getByRole("spinbutton", { name: "Minimum – Průměr (mm)" });
+  const form = page.locator("form.sf-variant-purchase__filter-bar");
+  const input = form.getByRole("spinbutton").nth(0);
   await input.fill("");
   assert.equal(await input.inputValue(), "");
   await input.pressSequentially("3,");
@@ -107,7 +97,7 @@ try {
   );
   assert.equal(await input.inputValue(), "3,5");
   assert.equal(await input.evaluate((element) => element === document.activeElement), true);
-  await form.getByRole("button", { name: resetLabel }).click();
+  await form.getByRole("button").click();
   await input.fill("");
   await input.pressSequentially("3.5");
   await page.waitForFunction(
@@ -118,7 +108,7 @@ try {
   await input.press("Tab");
   const blurredValue = await input.inputValue();
   assert.equal(Number(blurredValue.replace(",", ".")), 3.5);
-  await form.getByRole("button", { name: resetLabel }).click();
+  await form.getByRole("button").click();
   const slider = form.getByRole("slider").first();
   await slider.focus();
   await slider.press("ArrowRight");
@@ -130,7 +120,7 @@ try {
   assert.equal(await slider.evaluate((element) => element === document.activeElement), true);
   const keyboardValue = await input.inputValue();
   assert.ok(Number(keyboardValue.replace(",", ".")) > 1.6);
-  await form.getByRole("button", { name: resetLabel }).click();
+  await form.getByRole("button").click();
   const thumb = await slider.boundingBox();
   assert.ok(thumb);
   await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
@@ -141,8 +131,8 @@ try {
   assert.ok(dragged > 1.6, "pointer drag changes the lower bound");
   const pointerValue = await input.inputValue();
   assert.equal(Number(pointerValue.replace(",", ".")), dragged);
-  await form.getByRole("button", { name: resetLabel }).click();
-  await checkVariantFilterRecovery(page, largest);
+  await form.getByRole("button").click();
+  await checkVariantFilterRecovery(page, largest.detail.variants.length, [4, 120]);
   assert.deepEqual(errors, []);
   process.stdout.write(
     "Variant filter input, keyboard/pointer slider and empty-result recovery passed.\n",

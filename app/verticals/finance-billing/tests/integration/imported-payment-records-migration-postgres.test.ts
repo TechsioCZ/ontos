@@ -9,13 +9,13 @@
  * Timestamps Finance reads (date only, no offset, an offset across midnight, a finer fraction) are dated as Finance
  * dates them; a timestamp it cannot convert, an invoice reference Finance would read back trimmed (a tab, padding),
  * a taken record id and a ledger past 5,000 records refuse the whole
- * migration, naming the company, before anything is written. A second run changes nothing.
+ * migration before anything is written. A second run changes nothing.
  */
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Cause, Effect, Exit, FileSystem, Option, Path, Predicate, Redacted, Schema } from 'effect';
-import type { SqlError } from 'effect/sql/SqlError';
+import { parse } from 'libpg-query';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { FinanceStateSchema } from '../../shared/apis/records.ts';
@@ -27,7 +27,6 @@ import {
   limitLedger,
   oddStampLedger,
   oddStamps,
-  probeStatements,
   recordedLedger,
   refusals,
   salesImportDays,
@@ -38,16 +37,6 @@ import type { StoredLedger } from './imported-payment-records-fixtures.ts';
 const StoredRowsSchema = Schema.Array(
   Schema.Struct({ name: Schema.String, revision: Schema.Number, text: Schema.String }),
 );
-
-/** The driver's message and the PostgreSQL error it wraps, which carries the RAISE text. */
-const messageOf = (error: SqlError): string => {
-  const { cause } = error.reason;
-  return [
-    error.message,
-    error.reason.message,
-    Predicate.hasProperty(cause, 'message') && Predicate.isString(cause.message) ? cause.message : '',
-  ].join('\n');
-};
 
 /** The probe holding `ledgers`, the migration run `runs` times (each in its own savepoint), and what is stored then. */
 const migrateProbe = Effect.fn('ImportedPaymentRecordsMigration.probe')(function* migrateProbe(
@@ -78,7 +67,7 @@ const migrateProbe = Effect.fn('ImportedPaymentRecordsMigration.probe')(function
         );
       }
       const before = yield* admin.unsafe(`select name, revision, state::text as text from ${PROBE_TABLE}`);
-      const failures: string[] = [];
+      const failures: unknown[] = [];
       for (let run = 0; run < runs; run += 1) {
         yield* admin.unsafe('savepoint migration_run');
         // One statement per query, as the migrator sends them.
@@ -87,7 +76,8 @@ const migrateProbe = Effect.fn('ImportedPaymentRecordsMigration.probe')(function
         );
         if (Exit.isFailure(outcome)) {
           const error = Cause.findErrorOption(outcome.cause);
-          failures.push(Option.isSome(error) ? messageOf(error.value) : Cause.pretty(outcome.cause));
+          const { cause } = Option.getOrThrow(error).reason;
+          failures.push(Predicate.hasProperty(cause, 'code') ? cause.code : undefined);
           yield* admin.unsafe('rollback to savepoint migration_run');
         } else {
           yield* admin.unsafe('release savepoint migration_run');
@@ -107,9 +97,32 @@ const loadProbe = Effect.fn('ImportedPaymentRecordsMigration.load')(function* lo
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const migration = yield* fs.readFileString(path.join(import.meta.dirname, '..', '..', MIGRATION));
-  const { problems, statements } = probeStatements(migration);
-  expect(problems).toEqual([]);
-  return statements;
+  const probe = migration
+    .replaceAll('"finance_billing"."finance_states"', PROBE_TABLE)
+    .replaceAll('finance_billing', 'pg_temp');
+  const parsed = yield* Effect.promise(() => parse(probe));
+  const ledger = { relname: 'finance_states_payment_probe', schemaname: 'pg_temp' };
+  // PostgreSQL lock mode 6 is ShareRowExclusiveLock. Admit only this transaction-local plan.
+  const local = { VariableSetStmt: { is_local: true } };
+  expect(parsed.stmts?.map(({ stmt }) => stmt)).toMatchObject([
+    local,
+    { LockStmt: { mode: 6, relations: [{ RangeVar: ledger }] } },
+    local,
+    { CreateTableAsStmt: { into: { onCommit: 'ONCOMMIT_DROP', rel: { relpersistence: 't' } } } },
+    { DoStmt: { args: expect.any(Array) } },
+    { UpdateStmt: { relation: ledger } },
+    {
+      DropStmt: {
+        objects: [
+          { List: { items: [{ String: { sval: 'pg_temp' } }, { String: { sval: 'finance_imported_payments' } }] } },
+        ],
+        removeType: 'OBJECT_TABLE',
+      },
+    },
+    local,
+    local,
+  ]);
+  return probe.split('--> statement-breakpoint');
 });
 
 const byName = (rows: typeof StoredRowsSchema.Type) => new Map(rows.map((row) => [row.name, row]));
@@ -170,18 +183,14 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Imported payment re
 
   for (const refusal of refusals) {
     suite.effect(
-      `refuses ${refusal.name}, naming the company, and writes no ledger`,
+      `refuses ${refusal.name} and writes no ledger`,
       () =>
         Effect.scoped(
           Effect.gen(function* refusedMigration() {
             const probe = yield* loadProbe();
             const refused = refusal.build();
             const { after, before, failures } = yield* migrateProbe(probe, [salesLedger(), refused], 1);
-            expect(failures).toHaveLength(1);
-            expect(failures[0]).toContain(
-              `Finance ledger of tenant ${refused.tenantId} company ${refused.legalEntityId}`,
-            );
-            expect(failures[0]).toContain(refusal.problem);
+            expect(failures).toEqual(['P0001']);
             // The ledger it could change is untouched as well.
             const stored = byName(after);
             for (const row of before) {

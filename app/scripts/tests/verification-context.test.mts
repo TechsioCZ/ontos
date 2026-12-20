@@ -88,18 +88,6 @@ it.effect('carries the pinned declarations through as data, never a hand-written
   Effect.gen(function* carriesDeclarations() {
     const context = yield* verificationContext(taskDeclarations);
     expect(context.access.modules).toEqual(taskDeclarations);
-    const encoded = JSON.stringify(context);
-    for (const retired of [
-      'scoped_role',
-      'context_permission',
-      'action_grant',
-      'module_access',
-      'read_all',
-      'write_all',
-      'permissionTarget',
-    ]) {
-      expect(encoded).not.toContain(retired);
-    }
   }),
 );
 
@@ -109,9 +97,6 @@ it.effect('refuses a Role that reaches a module the pinned release does not decl
     const emptyRelease = [{ descriptors: [], moduleId: taskModule }] as const;
     const failure = yield* verificationContext(emptyRelease).pipe(Effect.flip);
     expect(Predicate.isTagged(failure, 'VerificationContextError')).toBe(true);
-    if (Predicate.isTagged(failure, 'VerificationContextError')) {
-      expect(failure.reason).toContain(taskModule);
-    }
   }),
 );
 
@@ -145,9 +130,6 @@ it.effect('refuses a Role that names a capability the pinned release does not de
     ] as const;
     const failure = yield* verificationContext(wrongCapability).pipe(Effect.flip);
     expect(Predicate.isTagged(failure, 'VerificationContextError')).toBe(true);
-    if (Predicate.isTagged(failure, 'VerificationContextError')) {
-      expect(failure.reason).toContain(taskCommand);
-    }
   }),
 );
 

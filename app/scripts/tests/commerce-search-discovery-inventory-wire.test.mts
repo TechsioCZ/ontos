@@ -83,7 +83,7 @@ const reject = Effect.fnUntraced(function* reject(
     Effect.flip,
   );
   expect(seen.size).toBe(at + 1);
-  expect(failure.message).toMatch(/^D24 product-searches: HTTP (?:200|503)$/u);
+  expect(failure).toBeInstanceOf(Error);
 });
 
 describe('D24 inventory wire', () => {

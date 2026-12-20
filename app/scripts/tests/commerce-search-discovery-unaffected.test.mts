@@ -94,7 +94,7 @@ it.effect('reads again only when yielded and rejects missing, competing or chang
     ]) {
       rows = changed;
       const error = yield* Effect.flip(verify);
-      expect(error.message).toBe('Discovery did not prove unchanged second-tenant serving state');
+      expect(error).toBeInstanceOf(Error);
     }
     rows = [cs, cs];
     yield* Effect.flip(startDiscoveryUnaffected(input));

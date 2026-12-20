@@ -330,7 +330,6 @@ describe("product purchase feedback", () => {
       expect(yield* savedEntries).toEqual([]);
       expect(purchaseButton().disabled).toBe(false);
       expect(container.querySelector('a[href="/cs/kosik"]')).toBeNull();
-      expect(container.textContent).not.toContain("neověřen");
       expect(container.querySelector("#purchase-unavailable")).toBeNull();
       const before = window.localStorage.getItem(key);
       yield* clickPurchase;

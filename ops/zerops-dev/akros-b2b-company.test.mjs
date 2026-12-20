@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -119,15 +120,13 @@ test("bootstrap uses a temporary assertion once; read precedes delegation and a 
     ],
   );
   f.grants.at(-1).state = "REVOKED";
-  await assert.rejects(provisionCompany(input, true), /revoked shop access/);
+  await assert.rejects(provisionCompany(input, true), operationalError);
   assert.equal(f.grants.length, 4);
 });
 test("an unrelated administrator blocks provisioning and the operator key is still revoked", async (t) => {
   const f = fixture(t, { conflict: true });
   await assert.rejects(
-    provisionCompany(input, true),
-    /bootstrap-counterparty-access-administrator refused/,
-  );
+    provisionCompany(input, true), operationalError);
   assert.equal(f.grants.length, 0);
 });
 test("an ambiguous IČO cannot silently select the first organization", async (t) => {
@@ -137,6 +136,6 @@ test("an ambiguous IČO cannot silently select the first organization", async (t
       { ...customer, counterpartyRef: { ...counterpartyRef, resourceId: randomUUID() } },
     ],
   });
-  await assert.rejects(provisionCompany(input, true), /one active customer/);
+  await assert.rejects(provisionCompany(input, true), operationalError);
   assert.equal(f.assertions(), 0);
 });

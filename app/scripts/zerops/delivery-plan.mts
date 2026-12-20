@@ -60,6 +60,7 @@ export interface PriorRun {
   readonly path: string;
   readonly run_attempt: number;
   readonly run_number: number;
+  readonly scoped?: boolean;
   readonly status: string;
 }
 /**
@@ -94,6 +95,7 @@ export interface DeliveryInputs {
   readonly previousRuns: readonly PriorRun[];
   readonly runAttempt: number;
   readonly runNumber: number;
+  readonly scope?: 'all' | 'app-akros';
   readonly units: readonly DeliveryUnit[];
 }
 /**
@@ -210,13 +212,15 @@ const earlierRuns = (runs: readonly PriorRun[], runNumber: number) =>
     ),
   );
 /**
- * The verified base: the newest earlier run that ended in success. A green run deployed and verified every service its
+ * The verified base: the newest earlier unrestricted success. A green run deployed and verified every service its
  * plan selected, and its plan held every service an earlier unverified run had changed, so stage was verified at its
  * commit. Null when no such run is in the history read.
  */
 export const previousVerifiedBase = (runs: readonly PriorRun[], runNumber: number): PriorRun | null =>
-  earlierRuns(runs, runNumber).find((run) => run.status === 'completed' && run.conclusion === 'success') ?? null;
-/** The runs after the base, newest first: each ended without success, or has not ended. */
+  earlierRuns(runs, runNumber).find(
+    (run) => run.status === 'completed' && run.conclusion === 'success' && run.scoped !== true,
+  ) ?? null;
+/** The runs after the base, newest first: including successful scoped deliveries. */
 export const runsSinceBase = (runs: readonly PriorRun[], runNumber: number, base: PriorRun) =>
   earlierRuns(runs, runNumber).filter((run) => run.run_number > base.run_number);
 
@@ -276,7 +280,7 @@ const dependentUnitIds = (
 /** Why the plan cannot start from a verified base and a complete list of changes, or null when it can. */
 const fullReleaseReason = (input: DeliveryInputs, base: PriorRun | null): string | null => {
   if (input.forceFull) {
-    return 'a dispatched run deploys every service';
+    return input.scope === 'app-akros' ? 'manual app and AKROS delivery' : 'a dispatched run deploys every service';
   }
   if (input.runAttempt > 1) {
     return 'a re-run attempt deploys every service';
@@ -437,11 +441,13 @@ export const planDelivery = (input: DeliveryInputs) =>
       affectedUnits: sortArray(Order.String)([...selection.affected]),
       base: base?.head_sha ?? '',
       changedPaths: input.comparison?.changedPaths ?? [],
-      full: selection.full,
+      full: selection.full && input.scope !== 'app-akros',
       migrations: selection.migrations,
       reasons: selection.reasons,
       schemaVersion: 2 as const,
-      services: SERVICES.filter((service) => selection.selected.has(service)),
+      services: SERVICES.filter((service) =>
+        input.scope === 'app-akros' ? service === 'app' || service === 'storefront' : selection.selected.has(service),
+      ),
       sourceRevision: input.head,
       unverifiedRuns: selection.unverifiedRuns,
     };

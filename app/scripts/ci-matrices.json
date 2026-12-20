@@ -152,9 +152,9 @@
         "./verticals/tax#1/4",
         "./verticals/sales-pipeline",
         "root:7/47",
+        "./apps/shell-super-app#20/30",
         "root:42/47",
-        "root:30/47",
-        "./apps/shell-super-app#20/30"
+        "root:30/47"
       ]
     },
     {
@@ -253,6 +253,7 @@
         "./packages/core-runtime#5/8",
         "./packages/core-runtime#2/8",
         "./verticals/commerce-order#2/2",
+        "./apps/shell-super-app#13/30",
         "root:35/47",
         "root:46/47",
         "./verticals/commerce-customer-context#4/56",
@@ -263,7 +264,6 @@
         "whole:storefront-price-availability",
         "./apps/shell-super-app#3/30",
         "./apps/shell-super-app#7/30",
-        "./apps/shell-super-app#13/30",
         "./apps/shell-super-app#15/30",
         "./apps/shell-super-app#18/30",
         "./apps/shell-super-app#19/30"

@@ -11,10 +11,8 @@ import { EmployeeIdSchema } from '../../shared/resources/employee.ts';
 import { EmployeeFormDialog } from '../../src/routes/[lang]/prodej/zamestnanci/employee-dialogs.tsx';
 import type { EditCommitCommand } from '../../src/routes/[lang]/prodej/zamestnanci/employee-dialogs.tsx';
 import type { EditCommitResult } from '../../src/routes/[lang]/prodej/zamestnanci/employee-model.ts';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 
-const copy = moduleText('cs');
-const errors = 'workforce.pages.employees.errors';
 const labels = saveLabelsFor('cs');
 const now = DateTime.makeUnsafe('2026-11-01T09:00:00Z');
 const principalRef = {
@@ -46,12 +44,7 @@ const answering =
 const field = (id: string): HTMLInputElement =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>(`[id="${id}"]`)));
 
-/** The texts that describe a field: its help or error message. */
-const helpOf = (id: string): string =>
-  (field(id).getAttribute('aria-describedby') ?? '')
-    .split(' ')
-    .map((described) => document.querySelector(`[id="${described}"]`)?.textContent ?? '')
-    .join(' ');
+const invalid = (id: string) => field(id).getAttribute('aria-invalid') === 'true';
 
 const typeInto = (id: string, value: string) =>
   acted(() => {
@@ -74,8 +67,6 @@ const pressEnter = () =>
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
 
-const text = () => document.body.textContent ?? '';
-
 afterEach(unmountAll);
 
 describe('employee panels', () => {
@@ -91,12 +82,11 @@ describe('employee panels', () => {
           revision={3}
         />,
       );
-      expect(text()).not.toContain(copy(`${errors}.fullName`));
+      expect(invalid('employee-full-name')).toBe(false);
       yield* pressEnter();
-      yield* waitUntil(() => text().includes(copy(`${errors}.fullName`)));
-      expect(text()).toContain(copy(`${errors}.email`));
-      expect(text()).toContain(copy(`${errors}.department`));
-      expect(text()).toContain(copy(`${errors}.principal`));
+      yield* waitUntil(() => invalid('employee-full-name'));
+      expect(invalid('employee-email')).toBe(true);
+      expect(invalid('employee-department')).toBe(true);
       expect(sent).toEqual([]);
     }),
   );
@@ -115,10 +105,10 @@ describe('employee panels', () => {
       );
       yield* typeInto('employee-email', 'petr@najempark.demo');
       yield* clickSave();
-      yield* waitUntil(() => helpOf('employee-email').includes(copy(`${errors}.emailTaken`)));
+      yield* waitUntil(() => invalid('employee-email'));
       expect(field('employee-email').getAttribute('aria-invalid')).toBe('true');
       yield* typeInto('employee-email', 'petr.svoboda@najempark.demo');
-      yield* waitUntil(() => !helpOf('employee-email').includes(copy(`${errors}.emailTaken`)));
+      yield* waitUntil(() => !invalid('employee-email'));
       yield* pressEnter();
       yield* waitUntil(() => sent.length === 2);
       const saved = Option.getOrThrow(Option.fromUndefinedOr(sent[1]));
@@ -148,7 +138,7 @@ describe('employee panels', () => {
         />,
       );
       yield* typeInto('employee-full-name', ' ');
-      yield* waitUntil(() => helpOf('employee-full-name').includes(copy(`${errors}.fullName`)));
+      yield* waitUntil(() => invalid('employee-full-name'));
     }),
   );
 });

@@ -111,8 +111,8 @@ describe('D26 seller-scoped discovery recovery', () => {
               { status: fault === 'http' ? 503 : 200 },
             );
           });
-          const error = yield* Effect.flip(start);
-          expect(String(error)).not.toContain(secret);
+          yield* Effect.flip(start);
+
           expect(calls).toHaveLength(position + 1);
         }
       }

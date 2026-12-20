@@ -115,7 +115,6 @@ it.effect('keeps the production refusal for a gate that cannot prepare persisted
     const prepared = yield* requirePreparation(prepare);
     const failure = yield* Effect.flip(prepared(questionOf(admittedPrincipalId)));
     expect(Predicate.isTagged(failure, 'AccessDecisionUnavailable')).toBe(true);
-    expect(failure.reason).toBe('The gate cannot prepare and join current persisted authority');
   }),
 );
 

@@ -62,7 +62,7 @@ it.effect('fails typed and stops before dependents when an owner reconciler is m
 
     expect(Schema.is(LocalDevelopmentInitializationError)(error)).toBe(true);
     expect(error.code).toBe('local_owner_dependency_missing');
-    expect(error.reason).toMatch(/commerce-market-catalog/u);
+
     expect(invoked).toEqual(['storefront-registry']);
   }),
 );

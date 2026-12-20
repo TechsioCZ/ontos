@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
 
 import { NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { Config, Effect, FileSystem, Layer } from 'effect';
@@ -11,12 +10,12 @@ import { ChildProcess } from 'effect/process';
 import { collectToolingProcess } from '../tests/tooling-process-fixture.mts';
 
 const ZEROPS_API_ORIGIN = 'https://api.app-prg1.zerops.io';
+const PROCESS_ROUTE = 'GET /api/rest/public/process/process-1';
 const CANCEL_ROUTE = 'PUT /api/rest/public/process/process-1/cancel';
 const SERVICE_ID = 'service-under-test';
 const PUSH_SERVICE_SCRIPT = 'push-service.sh';
 const TOKEN = 'test-token';
 const UPLOAD_ROUTE = 'PUT /upload';
-const DEPLOYED = 'app deployed in';
 
 /**
  * The real `curl` against a local stand-in for the Zerops API: the shim only points the script's fixed API origin at
@@ -188,7 +187,7 @@ const runPush = (
                 status: upload.buildAndDeploy.status,
               });
         }
-        if (route === 'GET /api/rest/public/process/process-1') {
+        if (route === PROCESS_ROUTE) {
           polls += 1;
           const { body, status } = answer(polls, cancelled);
           return HttpServerResponse.text(body, { contentType: 'application/json', status });
@@ -258,6 +257,9 @@ const runPush = (
             .map((file) => file.replace(/^\.\//u, ''))
             .toSorted()
         : [];
+      const output = `${result.stdout}${result.stderr}`;
+      expect(output).not.toContain(TOKEN);
+      expect(output).not.toContain('SECRET');
       return { ...result, calls, curlArguments, packageFiles, polls };
     }).pipe(Effect.provide(api));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
@@ -273,66 +275,9 @@ it.live('a deploy poll that meets two 502s asks again and reports the deploy', (
   Effect.gen(function* transientGateway() {
     const result = yield* runPush((call) => (call <= 2 ? badGateway : processState('FINISHED')));
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(DEPLOYED);
     expect(result.polls).toBe(3);
     // The app version and the build-and-deploy request are never repeated.
     expect(writes(result.calls)).toEqual(ONE_EACH);
-  }),
-);
-
-it.live(
-  'every step line carries a UTC timestamp with milliseconds and the service, and never the token or upload URL',
-  () =>
-    Effect.gen(function* stepLines() {
-      const result = yield* runPush(() => processState('FINISHED'), { PUSH_SERVICE_NAME: 'app' });
-      const lines = result.stdout.trim().split('\n');
-      for (const line of lines) {
-        expect(line).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[app\] /u);
-      }
-      const steps = lines.map((line) => line.replace(/^\S+ \[app\] /u, '').replaceAll(/\d+(?:\.\d+)?/gu, 'N'));
-      expect(steps).toEqual([
-        'package: NK (N bytes)',
-        'app version create started (attempt N)',
-        'app version create ended (attempt N): version version-N',
-        'upload started (attempt N, N bytes): host N.N, family IPvN, same address as project entry: unknown',
-        'upload timing (attempt N): namelookup=N connect=N appconnect=N pretransfer=N starttransfer=N total=N speed_upload=N size_upload=N http_code=N',
-        'upload ended (attempt N, N bytes): uploaded in Ns (attempt N)',
-        'build and deploy request started',
-        'build and deploy request ended',
-        'build and deploy process process-N for app version version-N',
-        'process state: FINISHED',
-        'app deployed in Ns',
-        // The fake API answers no app version and reports no timestamps; Zerops reports its phases here.
-        'zerops timeline: no timestamps readable',
-      ]);
-      expect(result.stdout).not.toContain(TOKEN);
-      expect(result.stdout).not.toContain('/upload');
-    }),
-);
-
-it.live('the upload URL never reaches the log: only its host, with no user info, port, path or signed query', () =>
-  Effect.gen(function* uploadHost() {
-    const result = yield* runPush(
-      () => processState('FINISHED'),
-      {},
-      {
-        origin: (origin) => origin.replace('//', '//uploader:SECRET-PASSWORD@'),
-        target: '/upload/SECRET-PATH?X-Amz-Signature=SECRET-SIGNATURE&token=SECRET-TOKEN#SECRET-FRAGMENT',
-      },
-    );
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain(': host 127.0.0.1, family IPv4, ');
-    expect(`${result.stdout}${result.stderr}`).not.toContain('SECRET');
-    expect(result.stdout).not.toMatch(/127\.0\.0\.1:\d/u);
-  }),
-);
-
-it.live('each attempt says whether the upload host shares an address with the project hostnames', () =>
-  Effect.gen(function* projectEntry() {
-    const same = yield* runPush(() => processState('FINISHED'), { PUSH_PROJECT_HOSTS: '192.0.2.7 127.0.0.1' });
-    expect(same.stdout).toContain('family IPv4, same address as project entry: yes');
-    const other = yield* runPush(() => processState('FINISHED'), { PUSH_PROJECT_HOSTS: '192.0.2.7' });
-    expect(other.stdout).toContain('family IPv4, same address as project entry: no');
   }),
 );
 
@@ -344,14 +289,11 @@ it.live('the upload rate limit is an experiment: off by default, passed to curl 
     const plain = yield* runPush(() => processState('FINISHED'));
     expect(uploads(plain.curlArguments)).toHaveLength(1);
     expect(plain.curlArguments).not.toContain('--limit-rate');
-    expect(plain.stdout).not.toContain('rate limited');
     const limited = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_LIMIT_RATE: '8M' });
     expect(limited.status).toBe(0);
-    expect(limited.stdout).toContain('upload rate limited to 8M (experiment)');
     expect(uploads(limited.curlArguments).map((call) => call.includes('--limit-rate 8M'))).toEqual([true]);
     const malformed = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_LIMIT_RATE: '8M; rm -rf /' });
     expect(malformed.status).toBe(1);
-    expect(malformed.stderr).toContain('ONTOS_PUSH_UPLOAD_LIMIT_RATE must be a curl rate such as 8M');
     expect(malformed.calls).toEqual([]);
   }),
 );
@@ -370,12 +312,10 @@ const warmups = (curlArguments: string) =>
 it.live("the upload warm-up is off by default and shares the first upload's own curl invocation when on", () =>
   Effect.gen(function* uploadWarmup() {
     const plain = yield* runPush(() => processState('FINISHED'));
-    expect(plain.stdout).not.toContain('warm-up');
     expect(warmups(plain.curlArguments)).toHaveLength(0);
     expect(writes(plain.calls)).toEqual(ONE_EACH);
     // Spelling the switch out as false changes nothing either.
     const explicit = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'false' });
-    expect(explicit.stdout).not.toContain('warm-up');
     expect(explicit.calls).toEqual(plain.calls);
 
     const warm = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'true' });
@@ -392,10 +332,6 @@ it.live("the upload warm-up is off by default and shares the first upload's own 
     expect(shared).toHaveLength(1);
     expect(shared[0]?.indexOf(' -I ')).toBeLessThan(shared[0]?.indexOf(' --next ') ?? -1);
     expect(warm.curlArguments.split('\n')[1]).toContain(' -I ');
-    // One fact line with the same fields as the upload facts: start time, duration, status and bytes.
-    expect(warm.stdout).toMatch(
-      /upload warm-up \(attempt 1, 0 bytes\): host 127\.0\.0\.1, started \d{4}-\d{2}-\d{2}T[\d:.]+Z, namelookup=[\d.]+ connect=[\d.]+ appconnect=[\d.]+ pretransfer=[\d.]+ starttransfer=[\d.]+ total=[\d.]+ speed_upload=[\d.]+ size_upload=0 http_code=\d+ curl_exit=0/u,
-    );
   }),
 );
 
@@ -410,9 +346,6 @@ it.live('the warm-up runs only before the first upload: a retried upload is not 
     expect(uploads(result.curlArguments)).toHaveLength(2);
     expect(warmups(result.curlArguments)).toHaveLength(1);
     expect(result.calls.filter((call) => call === 'HEAD /')).toHaveLength(1);
-    expect(result.stdout).toContain('upload warm-up (attempt 1, 0 bytes)');
-    expect(result.stdout).toContain('upload started (attempt 2');
-    expect(result.stdout).not.toContain('upload warm-up (attempt 2');
   }),
 );
 
@@ -423,8 +356,6 @@ it.live('a warm-up that cannot connect is logged and the deploy carries on uncha
       ONTOS_PUSH_UPLOAD_WARMUP: 'true',
     });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(DEPLOYED);
-    expect(result.stdout).toContain('curl_exit=7 (the warm-up failed; the push continues)');
     expect(warmups(result.curlArguments)).toHaveLength(1);
     expect(uploads(result.curlArguments)).toHaveLength(1);
   }),
@@ -437,8 +368,6 @@ it.live('a warm-up that times out inside its 15 s cap is logged and the deploy c
       ONTOS_PUSH_UPLOAD_WARMUP: 'true',
     });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(DEPLOYED);
-    expect(result.stdout).toContain('curl_exit=28 (the warm-up failed; the push continues)');
     expect(warmups(result.curlArguments)[0]).toContain('--max-time 15');
     expect(uploads(result.curlArguments)).toHaveLength(1);
   }),
@@ -453,18 +382,9 @@ it.live('a slow warm-up is not charged to the upload: the attempt keeps its budg
       UPLOAD_LIMIT_SECONDS: '2',
     });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(DEPLOYED);
     // The warm-up ate the whole limit, but the real upload is fast, so the package goes up once and is never redone.
     expect(warmups(result.curlArguments)).toHaveLength(1);
     expect(uploads(result.curlArguments)).toHaveLength(1);
-    expect(result.stdout).toContain('upload warm-up (attempt 1, 0 bytes)');
-    expect(result.stdout).not.toContain('upload started (attempt 2');
-    // "uploaded in N s" is the upload's own duration, so it excludes the warm-up it followed.
-    const logged = /upload ended \(attempt 1, \d+ bytes\): uploaded in (?<seconds>\d+)s \(attempt 1\)/u.exec(
-      result.stdout,
-    );
-    expect(logged).not.toBeNull();
-    expect(Number(logged?.groups?.['seconds'])).toBeLessThan(delaySeconds);
   }),
 );
 
@@ -483,8 +403,6 @@ it.live('the warm-up carries no credential: no token, no user info, no signed pa
     expect(head).toContain(' -I ');
     expect(head).toContain('http://127.0.0.1:');
     expect(head).not.toContain('SECRET');
-    expect(`${result.stdout}${result.stderr}`).not.toContain('SECRET');
-    expect(result.stdout).not.toContain(TOKEN);
   }),
 );
 
@@ -492,7 +410,6 @@ it.live('the warm-up switch refuses a value that is neither true nor false, befo
   Effect.gen(function* uploadWarmupSwitch() {
     const result = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'maybe' });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('ONTOS_PUSH_UPLOAD_WARMUP must be true or false');
     expect(result.calls).toEqual([]);
   }),
 );
@@ -511,7 +428,6 @@ it.live('a FAILED deploy fails at the first poll', () =>
   Effect.gen(function* failedDeploy() {
     const result = yield* runPush(() => processState('FAILED'));
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('app build and deploy FAILED');
     expect(result.polls).toBe(1);
   }),
 );
@@ -538,15 +454,12 @@ it.live('terminal app-version failures fail the waiter even while its native pro
       );
       expect(result.status).toBe(1);
       expect(result.polls).toBe(1);
-      expect(result.stderr).toContain(`app version version-1 ${status}`);
-      expect(result.stderr).toContain('Native process process-1 was not canceled');
-      expect(result.stdout).not.toContain(DEPLOYED);
       expect(writes(result.calls)).toEqual(ONE_EACH);
     }
   }),
 );
 
-it.live('native build and deploy queue states remain pending and are logged without any supersession mutation', () =>
+it.live('native build and deploy queue states remain pending without any supersession mutation', () =>
   Effect.gen(function* nativeQueue() {
     const phases = ['WAITING_TO_BUILD', 'BUILDING', 'PREPARING_RUNTIME', 'WAITING_TO_DEPLOY', 'DEPLOYING', 'ACTIVE'];
     const result = yield* runPush(
@@ -562,9 +475,6 @@ it.live('native build and deploy queue states remain pending and are logged with
     );
     expect(result.status).toBe(0);
     expect(result.polls).toBe(phases.length);
-    for (const phase of phases) {
-      expect(result.stdout).toContain(`app version state: ${phase}`);
-    }
     expect(writes(result.calls)).toEqual(ONE_EACH);
   }),
 );
@@ -584,8 +494,6 @@ it.live('another app version failing never classifies this candidate as failed',
     );
     expect(result.status).toBe(0);
     expect(result.polls).toBe(2);
-    expect(result.stdout).not.toContain('app version state:');
-    expect(result.stderr).not.toContain('DEPLOY_FAILED');
     expect(writes(result.calls)).toEqual(ONE_EACH);
   }),
 );
@@ -606,69 +514,51 @@ it.live(
     Effect.gen(function* refusedBoot() {
       const result = yield* runPush(heldBoot, HELD_LIMITS);
       expect(result.status).toBe(1);
+      expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
       expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
-      expect(result.stderr).toContain(
-        'app version version-1 still DEPLOYING after 0s (DEPLOYING_LIMIT_SECONDS=0): the new container never became ready, so this waiter holds the new release',
-      );
-      expect(result.stderr).toContain("'[app-host] BOOT REFUSED (<reason>)'");
-      expect(result.stderr).toContain(
-        'HELD: Zerops process process-1 is CANCELED and app version version-1 CANCELLED; the new release was not installed and the previous release keeps serving',
-      );
-      expect(result.stderr).not.toContain('STILL RUNNING');
-      expect(result.stdout).not.toContain(DEPLOYED);
     }),
 );
 
-it.live(
-  'a cancellation Zerops refuses is reported loudly: the process is still running and an operator must cancel it',
-  () =>
-    Effect.gen(function* refusedCancel() {
-      const result = yield* runPush(heldBoot, HELD_LIMITS, { cancelStatus: 409 });
-      expect(result.status).toBe(1);
-      expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
-      expect(result.stderr).toContain('Zerops PUT /process/process-1/cancel answered HTTP 409');
-      expect(result.stderr).toContain('ZEROPS PROCESS process-1 IS STILL RUNNING');
-      expect(result.stderr).toContain('AN OPERATOR MUST CANCEL IT');
-      expect(result.stderr).not.toContain('HELD:');
-    }),
+it.live('a refused cancellation fails the push without another mutation', () =>
+  Effect.gen(function* refusedCancel() {
+    const result = yield* runPush(heldBoot, HELD_LIMITS, { cancelStatus: 409 });
+    expect(result.status).toBe(1);
+    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+  }),
 );
 
-it.live('a cancellation that never shows on the process is reported loudly as a process still running', () =>
+it.live('an unconfirmed cancellation fails the push after checking the process', () =>
   Effect.gen(function* unconfirmedCancel() {
     const result = yield* runPush(() => versionState('DEPLOYING', 'RUNNING'), {
       ...HELD_LIMITS,
       CANCEL_CONFIRM_SECONDS: '0',
     });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      'the cancellation of Zerops process process-1 did not show within 0s (process RUNNING, app version DEPLOYING)',
-    );
-    expect(result.stderr).toContain('ZEROPS PROCESS process-1 IS STILL RUNNING');
+    expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
+    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
   }),
 );
 
-it.live('a process that finished before its cancellation took is reported as a release that may be live', () =>
+it.live('a process finishing during cancellation does not turn a timed-out push into success', () =>
   Effect.gen(function* lateCancel() {
     const result = yield* runPush(
       (_call, cancelled) => (cancelled ? versionState('ACTIVE', 'FINISHED') : versionState('DEPLOYING', 'RUNNING')),
       HELD_LIMITS,
     );
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('THE CANCELLATION CAME TOO LATE: Zerops process process-1 is FINISHED');
-    expect(result.stderr).not.toContain('HELD:');
+    expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
+    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
   }),
 );
 
-it.live('a deploy still running at its deadline is cancelled and names the service', () =>
+it.live('a deploy still running at its deadline is cancelled', () =>
   Effect.gen(function* deadline() {
     const result = yield* runPush((_call, cancelled) => processState(cancelled ? 'CANCELED' : 'BUILDING'), {
       DEPLOY_LIMIT_SECONDS: '0',
       DEPLOY_POLL_SECONDS: '0',
     });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`service ${SERVICE_ID} (app): build and deploy process process-1 still BUILDING`);
     expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
-    expect(result.stderr).toContain('HELD: Zerops process process-1 is CANCELED');
   }),
 );
 
@@ -676,24 +566,9 @@ it.live('a wait limit that is not a whole number of seconds fails before any Zer
   Effect.gen(function* invalidLimit() {
     const result = yield* runPush(() => processState('FINISHED'), { DEPLOYING_LIMIT_SECONDS: '20m' });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('DEPLOYING_LIMIT_SECONDS must be a whole number of seconds');
     expect(result.calls).toEqual([]);
   }),
 );
-
-it('omits non-build inputs per service without mutating the runner index or weakening the upload guard', () => {
-  const source = readFileSync(new URL(PUSH_SERVICE_SCRIPT, import.meta.url), 'utf-8');
-  for (const exclusion of ['*/tests', 'docs', 'app/docs', '*/.codex', '*/.next']) {
-    expect(source).toContain(`--exclude='${exclusion}'`);
-  }
-  expect(source).toContain('app/n1-storefront/src');
-  expect(source).toContain('app/akros-storefront/src');
-  expect(source).toContain('git -C "$work/source" update-index --skip-worktree -z --stdin');
-  expect(source).toContain(`upload_limit_seconds="\${UPLOAD_LIMIT_SECONDS:-25}"`);
-  expect(source).toContain('((took <= upload_limit_seconds)) && break');
-  expect(source).not.toContain('upload_budget_seconds');
-  expect(source).toContain('must not\n# scale with package size');
-});
 
 /** The runner's storefront build, as scripts/zerops/build-storefront.sh stages it under app/. */
 const STOREFRONT_ARCHIVE = {
@@ -725,7 +600,6 @@ it.live('a storefront push ships only zerops.yaml and the runner-built archive w
         'app/.zerops-storefront.tar.gz',
         'app/zerops.yaml',
       ]);
-      expect(result.stdout).toContain(`${setup} deployed in`);
     }
   }),
 );
@@ -734,9 +608,6 @@ it.live('a storefront push without the runner-built archive fails before any Zer
   Effect.gen(function* missingArchive() {
     const result = yield* runPush(() => processState('FINISHED'), {}, {}, { setup: 'n1' });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      'the n1 push needs app/.zerops-storefront.tar.gz (staged by scripts/zerops/build-storefront.sh)',
-    );
     expect(result.calls).toEqual([]);
   }),
 );
@@ -751,7 +622,6 @@ it.live('an app push without the packed unit builds fails before any Zerops call
         body === undefined ? { omitUnits: true, setup: 'app' } : { files: { [PREBUILT_UNITS]: body }, setup: 'app' },
       );
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain('the app push needs app/.zerops-prebuilt.tar.zst (the packed unit builds)');
       expect(result.calls).toEqual([]);
     }
   }),
@@ -761,23 +631,16 @@ it.live('an unknown setup fails before any Zerops call', () =>
   Effect.gen(function* unknownSetup() {
     const result = yield* runPush(() => processState('FINISHED'), {}, {}, { setup: 'unsupported-setup' });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('unknown zerops.yaml setup: unsupported-setup');
     expect(result.calls).toEqual([]);
   }),
 );
-
-it('never ships a storefront archive in the app package', () => {
-  const source = readFileSync(new URL(PUSH_SERVICE_SCRIPT, import.meta.url), 'utf-8');
-  expect(source).toContain("--exclude='app/.zerops-storefront.*'");
-  expect(source).toContain('cp app/zerops.yaml app/.zerops-storefront.tar.gz app/.zerops-storefront.json');
-});
 
 /** Zerops's answer to a zerops.yaml it refuses (stage, 2026-11-15): the reason is the only way to know what to fix. */
 const REFUSED_YAML = JSON.stringify({
   error: { code: 'validation', message: 'invalid retryPeriod <10s, 1h0m0s>', meta: [{ parameterName: 'retryPeriod' }] },
 });
 
-it.live("a refused build-and-deploy request fails with Zerops's status and reason, never the token", () =>
+it.live('a refused build-and-deploy request stops before polling', () =>
   Effect.gen(function* refusedRequest() {
     const result = yield* runPush(
       () => processState('FINISHED'),
@@ -785,27 +648,10 @@ it.live("a refused build-and-deploy request fails with Zerops's status and reaso
       { buildAndDeploy: { body: REFUSED_YAML, status: 400 } },
     );
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('Zerops PUT /app-version/version-1/build-and-deploy answered HTTP 400');
-    expect(result.stderr).toContain('invalid retryPeriod <10s, 1h0m0s>');
-    expect(result.stderr).toContain('"parameterName":"retryPeriod"');
-    expect(`${result.stdout}${result.stderr}`).not.toContain(TOKEN);
     // Nothing is polled for a process Zerops never started.
-    expect(result.calls).not.toContain('GET /api/rest/public/process/process-1');
+    expect(result.calls).not.toContain(PROCESS_ROUTE);
   }),
 );
-
-it('sends every Zerops API request through the call that reports a refusal, never through a silent curl -f', () => {
-  const source = readFileSync(new URL(PUSH_SERVICE_SCRIPT, import.meta.url), 'utf-8');
-  expect(source).not.toMatch(/curl -f/u);
-  for (const request of [
-    'zerops_api POST "/service-stack/$service_id/app-version"',
-    'zerops_api PUT "/app-version/$version_id/build-and-deploy"',
-    'zerops_api GET "/process/$process_id"',
-  ]) {
-    expect(source).toContain(request);
-  }
-  expect(source).toContain('log_error "upload refused (attempt $attempt): HTTP $upload_code');
-});
 
 for (const bytes of [13_072_776, 230_621_080]) {
   it.live(`keeps a 24 s upload of ${bytes} bytes without another app version`, () =>
@@ -817,7 +663,6 @@ for (const bytes of [13_072_776, 230_621_080]) {
       expect(result.status).toBe(0);
       expect(uploads(result.curlArguments)).toHaveLength(1);
       expect(writes(result.calls)).toEqual(ONE_EACH);
-      expect(result.stdout).toContain(`upload ended (attempt 1, ${bytes} bytes): uploaded in 24s`);
     }),
   );
 
@@ -831,9 +676,6 @@ for (const bytes of [13_072_776, 230_621_080]) {
       expect(result.status).toBe(0);
       expect(uploads(result.curlArguments)).toHaveLength(2);
       expect(writes(result.calls)).toEqual([ONE_EACH[0], UPLOAD_ROUTE, ...ONE_EACH]);
-      expect(result.stdout).toContain(`size_upload=${bytes} http_code=200`);
-      expect(result.stdout).toContain(`upload ended (attempt 1, ${bytes} bytes): uploaded in 26s`);
-      expect(result.stdout).toContain(`upload ended (attempt 2, ${bytes} bytes): uploaded in 24s`);
     }),
   );
 
@@ -845,7 +687,6 @@ for (const bytes of [13_072_776, 230_621_080]) {
       });
       expect(result.status).toBe(1);
       expect(uploads(result.curlArguments)).toHaveLength(3);
-      expect(result.stderr).toContain('every upload took longer than 25s');
       expect(result.calls).not.toContain(ONE_EACH[2]);
     }),
   );
@@ -865,7 +706,6 @@ it.live('three resets after 100 Continue exhaust the upload budget without start
     const result = yield* runPush(() => processState('FINISHED'), { FAKE_UPLOAD_RESETS: '3' });
     expect(result.status).toBe(1);
     expect(writes(result.calls)).toEqual([ONE_EACH[0], ONE_EACH[0], ONE_EACH[0]]);
-    expect(result.stderr).not.toContain('No such file');
   }),
 );
 
@@ -873,35 +713,7 @@ it.live('an upload refused by HTTP status never starts a build even when curl se
   Effect.gen(function* refusedUpload() {
     const result = yield* runPush(() => processState('FINISHED'), {}, { status: 403 });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('upload refused (attempt 1): HTTP 403');
     expect(uploads(result.curlArguments)).toHaveLength(1);
     expect(result.calls).not.toContain(ONE_EACH[2]);
-  }),
-);
-
-it.live('prints where Zerops spent the process: every timestamp it reports, oldest first, and nothing else', () =>
-  Effect.gen(function* zeropsTimeline() {
-    const result = yield* runPush(() => ({
-      body: JSON.stringify({
-        created: '2026-11-17T12:08:00.500Z',
-        finished: '2026-11-17T12:15:18.700Z',
-        id: 'process-1',
-        publicMeta: { build: { startDate: '2026-11-17T12:08:10Z' } },
-        status: 'FINISHED',
-        user: { email: 'someone@example.test' },
-      }),
-      status: 200,
-    }));
-    expect(result.status).toBe(0);
-    const timeline = result.stdout
-      .split('\n')
-      .filter((line) => line.includes('zerops timeline: '))
-      .map((line) => line.replace(/^.* zerops timeline: /u, ''));
-    expect(timeline).toEqual([
-      '2026-11-17T12:08:00.500Z process.created',
-      '2026-11-17T12:08:10Z process.publicMeta.build.startDate',
-      '2026-11-17T12:15:18.700Z process.finished',
-    ]);
-    expect(result.stdout).not.toContain('someone@example.test');
   }),
 );

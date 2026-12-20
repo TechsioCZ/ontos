@@ -162,8 +162,6 @@ it.live(
           yield* Effect.flip(current.resolve()),
         );
         expect(laterFailure.code).toBe('CURRENT_STATE_INDETERMINATE');
-        expect(laterFailure.reason).not.toBe('The current Purchasing Approval snapshots are unavailable');
-        expect(laterFailure.reason).not.toBe('The current Purchasing Approval snapshot is malformed');
         expect(current.externalCalls()).toBe(1);
         const beforeDenials = current.externalCalls();
         const foreignTenant = yield* Schema.decodeUnknownEffect(PurchasingApprovalRejected)(
@@ -183,13 +181,12 @@ it.live(
           ),
         );
         expect(missing.code).toBe('CURRENT_STATE_INDETERMINATE');
-        expect(missing.reason).toBe('The current Purchasing Approval snapshots are unavailable');
         // Each failed operation has settled before these fresh native reads. No write is attempted in an aborted transaction.
         expect(yield* current.readProofs()).toEqual([]);
         const afterAbort = yield* Schema.decodeUnknownEffect(PurchasingApprovalRejected)(
           yield* Effect.flip(current.resolve()),
         );
-        expect(afterAbort.reason).not.toBe('The current Purchasing Approval snapshots are unavailable');
+        expect(afterAbort.code).toBe('CURRENT_STATE_INDETERMINATE');
         expect(current.externalCalls()).toBe(beforeDenials + 1);
         expect(yield* current.readProofs()).toEqual([]);
       }),

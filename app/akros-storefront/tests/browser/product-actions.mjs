@@ -11,6 +11,7 @@ const Product = Schema.Struct({
   detail: Schema.Struct({
     variants: Schema.Array(Schema.Struct({ id: Schema.String, sku: Schema.String })),
   }),
+  id: Schema.String,
   priceMinor: Schema.Number,
   slug: Schema.String,
 });
@@ -31,9 +32,9 @@ const product = products.find(
 );
 assert.ok(product !== undefined);
 const [a, b] = product.detail.variants;
-assert.ok(a !== undefined && b !== undefined);
+assert.ok(a !== undefined);
+assert.ok(b !== undefined);
 const key = "akros-demo-watched-variants-v1";
-const watchDialogName = "Hlídat varianty";
 const browser = await chromium.launch(
   process.env.AKROS_CHROMIUM_PATH !== undefined && process.env.AKROS_CHROMIUM_PATH !== ""
     ? { executablePath: process.env.AKROS_CHROMIUM_PATH }
@@ -45,21 +46,23 @@ try {
   page.setDefaultNavigationTimeout(120_000);
   /** @type {string[]} */
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  const dialog = page.getByRole("dialog");
+  const confirmSelection = dialog.locator(".sf-favorites-total ~ button").last();
+  const watch = page.locator(".sf-product-actions__watch");
+  const selection = page.locator("[data-shared-variant-selection]");
+  page.on("pageerror", (error) => errors.push(error.name));
   await page.goto(`${base}/produkt/${product.slug}`, { waitUntil: "domcontentloaded" });
   await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
-  await page.getByRole("button", { exact: true, name: "Hlídat produkt" }).click();
-  let dialog = page.getByRole("dialog", { name: watchDialogName });
+  await watch.click();
   await dialog.locator("tbody tr").first().waitFor();
   assert.equal(await dialog.locator("tbody tr").count(), product.detail.variants.length);
-  await dialog.getByRole("checkbox", { exact: true, name: `Vybrat variantu ${a.sku}` }).check();
+  await dialog.locator("tbody").getByRole("checkbox").nth(0).check();
   await page.keyboard.press("Escape");
   assert.equal(await page.evaluate((storageKey) => localStorage.getItem(storageKey), key), null);
-  await page.getByRole("button", { exact: true, name: "Hlídat produkt" }).click();
-  dialog = page.getByRole("dialog", { name: watchDialogName });
-  await dialog.getByRole("checkbox", { exact: true, name: `Vybrat variantu ${a.sku}` }).check();
-  await dialog.getByRole("checkbox", { exact: true, name: `Vybrat variantu ${b.sku}` }).check();
-  await dialog.getByRole("button", { name: "Uložit hlídání" }).click();
+  await watch.click();
+  await dialog.locator("tbody").getByRole("checkbox").nth(0).check();
+  await dialog.locator("tbody").getByRole("checkbox").nth(1).check();
+  await confirmSelection.click();
   await dialog.waitFor({ state: "hidden" });
   const saved = decodeWatched(
     await page.evaluate((storageKey) => localStorage.getItem(storageKey), key),
@@ -70,56 +73,56 @@ try {
   );
   assert.equal(await page.evaluate(() => localStorage.getItem("akros-demo-favorites-v1")), null);
   await page.reload();
-  await page.getByRole("button", { exact: true, name: "Upravit hlídání (2)" }).click();
-  dialog = page.getByRole("dialog", { name: watchDialogName });
-  assert.equal(
-    await dialog
-      .getByRole("checkbox", { exact: true, name: `Vybrat variantu ${a.sku}` })
-      .isChecked(),
-    true,
-  );
+  await watch.click();
+
+  assert.equal(await dialog.locator("tbody").getByRole("checkbox").nth(0).isChecked(), true);
   await page.keyboard.press("Escape");
   await page.setViewportSize({ height: 1000, width: 1920 });
-  await page.getByRole("button", { exact: true, name: "Upravit hlídání (2)" }).click();
-  dialog = page.getByRole("dialog", { name: watchDialogName });
-  await dialog.getByRole("checkbox", { exact: true, name: `Vybrat variantu ${a.sku}` }).uncheck();
-  await dialog.getByRole("checkbox", { exact: true, name: `Vybrat variantu ${b.sku}` }).uncheck();
-  await dialog.getByRole("button", { name: "Uložit hlídání" }).click();
+  await watch.click();
+  await dialog.locator("tbody").getByRole("checkbox").nth(0).uncheck();
+  await dialog.locator("tbody").getByRole("checkbox").nth(1).uncheck();
+  await confirmSelection.click();
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(
     decodeWatched(await page.evaluate((storageKey) => localStorage.getItem(storageKey), key)),
     [],
   );
-  await page.getByRole("button", { exact: true, name: "Dotaz na produkt" }).click();
-  dialog = page.getByRole("dialog", { name: "Dotaz na varianty" });
-  await dialog.getByRole("checkbox", { exact: true, name: `Vybrat variantu ${a.sku}` }).check();
-  await dialog.getByRole("checkbox", { exact: true, name: `Vybrat variantu ${b.sku}` }).check();
-  await dialog.getByRole("button", { name: "Pokračovat k dotazu" }).click();
+  await page.locator(".sf-product-actions__question").click();
+
+  await dialog.locator("tbody").getByRole("checkbox").nth(0).check();
+  await dialog.locator("tbody").getByRole("checkbox").nth(1).check();
+  await confirmSelection.click();
   await page.waitForURL("**/kontakty?**");
   await page.locator("#contact-subject").waitFor();
-  assert.match(await page.locator("#contact-subject").inputValue(), /VRUTY/u);
-  const message = await page.locator("#contact-message").inputValue();
-  assert.ok(message.includes(a.sku) && message.includes(b.sku));
+  const query = new URL(page.url()).searchParams;
+  assert.equal(query.get("productId"), product.id);
+  assert.equal(query.get("variantIds"), [a.id, b.id].join(","));
+  assert.ok(await page.locator("#contact-subject").inputValue());
+  assert.ok(await page.locator("#contact-message").inputValue());
   const href = `/produkt/${product.slug}?${new URLSearchParams({ variantIds: [a.id, b.id].join(",") })}#product-variants`;
   await page.goto(`${base}${href}`);
-  await page.locator("[data-shared-variant-selection]").waitFor();
+  await selection.waitFor();
   const rows = page.locator(".sf-variant-data-table tbody tr");
   await rows.first().waitFor();
   assert.equal(await rows.count(), 2);
-  const text = await rows.allTextContents();
-  assert.ok(text.some((row) => row.includes(a.sku)) && text.some((row) => row.includes(b.sku)));
-  await page.getByRole("link", { exact: true, name: "Zobrazit všechny varianty" }).click();
+  assert.deepEqual(
+    await rows
+      .locator("[data-variant-detail-link]")
+      .evaluateAll((links) => links.map((link) => link.dataset.variantDetailLink)),
+    [a.id, b.id],
+  );
+  await selection.getByRole("link").click();
   await page.waitForURL(`**/produkt/${product.slug}#product-variants`);
-  assert.equal(await page.locator("[data-shared-variant-selection]").count(), 0);
+  assert.equal(await selection.count(), 0);
   await page.goto(`${base}/produkt/${product.slug}?variantIds=not-in-catalog`);
-  await page.getByText("Sdílené varianty již nejsou v katalogu.", { exact: true }).waitFor();
+  await selection.getByRole("link").waitFor();
   assert.equal(await page.locator(".sf-variant-data-table").count(), 0);
   const standalone = products.find(
     (item) => item.detail.variants.length === 0 && item.priceMinor > 0,
   );
   assert.ok(standalone !== undefined);
   await page.goto(`${base}/produkt/${standalone.slug}?variantIds=not-in-catalog`);
-  await page.getByText("Sdílené varianty již nejsou v katalogu.", { exact: true }).waitFor();
+  await selection.getByRole("link").waitFor();
   assert.equal(await page.locator(".sf-purchase-form").count(), 0);
   assert.deepEqual(errors, []);
   process.stdout.write(

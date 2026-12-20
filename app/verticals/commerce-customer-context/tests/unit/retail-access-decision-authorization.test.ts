@@ -71,7 +71,6 @@ it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suit
         access: 'allowed',
         compositionRevision,
         executeOwnerQuery: (query) => {
-          expect(query.sql).toContain('resolve_retail_principal');
           expect(query.scope).toEqual({ legalEntityId, tenantId });
           expect(query.params).toEqual([tenantId, legalEntityId, profileId, principal.principalId]);
           return Effect.succeed([{ outcome: 'PROFILE_NOT_FOUND', payload: null }]);
@@ -128,10 +127,7 @@ it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suit
         const harness = yield* makeReadTestHarness({
           access: 'allowed',
           compositionRevision,
-          executeOwnerQuery: (query) => {
-            expect(query.sql).toContain('resolve_retail_principal');
-            return Effect.succeed([{ outcome: 'PROFILE_NOT_FOUND', payload: null }]);
-          },
+          executeOwnerQuery: () => Effect.succeed([{ outcome: 'PROFILE_NOT_FOUND', payload: null }]),
           onOwnerAuthorization: (ownerInput) => {
             ownerInputs.push(ownerInput);
             return 'allowed' as const;

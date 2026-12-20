@@ -1,7 +1,8 @@
-import { Option, Schema } from 'effect';
+import { Exit, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  AcceptedTaxTermsSchema,
   AuthoritativeOriginalAcceptedRecordSchema,
   originalUnitBaseline,
 } from '../../src/domain/accepted-tax-terms.ts';
@@ -34,9 +35,14 @@ describe('Accepted Tax Terms', () => {
     const terms = decodeAcceptedTaxTerms(input());
 
     expect(encodeAcceptedTaxTerms(terms)).toEqual(input());
-    expect(() => decodeAcceptedTaxTerms({ ...input(), orderCommitmentTime: '2026-10-08T10:00:02.000Z' })).toThrow(
-      /original Order Commitment Time/u,
-    );
+    expect(
+      Exit.isFailure(
+        Schema.decodeUnknownExit(AcceptedTaxTermsSchema)({
+          ...input(),
+          orderCommitmentTime: '2026-10-08T10:00:02.000Z',
+        }),
+      ),
+    ).toBe(true);
   });
 
   it('#945 F3 #907 F172 never accept a Result that does not follow from its Decision, e.g. an older preview', () => {

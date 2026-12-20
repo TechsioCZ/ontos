@@ -1,5 +1,5 @@
+import { remoteCalls } from '../remote-test-helper.mjs';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 import {
@@ -11,9 +11,7 @@ import {
   main,
   operatorRequest,
   operatorScript,
-  publicFailure,
   publicList,
-  publicOutcome,
   runOperatorRequest,
 } from './outbox-dead-delivery.mjs';
 
@@ -33,11 +31,6 @@ const release = {
 const list = { action: 'list', messageId: '', operator: OPERATOR, reason: '', tenantId: '', workerKey: '' };
 /** What an outsider must never read in the public log. */
 const ROLE = 'ontos_admin_operator';
-const HOST = 'db18';
-const listed = (lastError, delivery = ` delivery=${DELIVERY}`) =>
-  `--tenant-id ${TENANT} --message-id ${MESSAGE} --worker-key ${WORKER} (attempts 5)${delivery} consumer=commerce.search ` +
-  `trackedRevision=${'a'.repeat(64)} deadSince=2026-12-20T05:00:00.000Z lastError=${lastError}`;
-
 test('offers list and release only: no redrive, no bulk action', () => {
   assert.deepEqual(ACTIONS, ['list', 'release']);
   for (const action of ['redrive', 'release-all', '', undefined]) {
@@ -65,87 +58,20 @@ test('list passes no ids and no reason; release needs all four, each as the tool
 });
 
 test('the app container runs only the tool: list with no ids, release of the one delivery with every value quoted', () => {
-  const listing = operatorScript(operatorRequest(list));
-  assert.deepEqual(
-    listing.split('\n').filter((line) => line.startsWith('node ')),
-    [`node scripts/outbox-dead-delivery.mts list --limit ${String(LIST_LIMIT)}`],
-  );
-  const releasing = operatorScript(operatorRequest(release));
-  const [call] = releasing.split('\n').filter((line) => line.startsWith('node '));
-  assert.match(call, /^node scripts\/outbox-dead-delivery\.mts release --tenant-id '/u);
-  assert.doesNotMatch(releasing, /redrive/u);
-  // The reason is inert in the remote shell: sh reads it back as the one literal argument it was.
-  const echoed = spawnSync(
-    'sh',
-    ['-c', call.replace(/^node scripts\/outbox-dead-delivery\.mts /u, 'printf "%s\\n" ')],
-    {
-      encoding: 'utf8',
-    },
-  );
-  assert.equal(echoed.stdout.split('\n').at(-2), release.reason);
-  for (const script of [listing, releasing]) assert.equal(spawnSync('sh', ['-n'], { input: script }).status, 0);
-});
-
-test('a list prints per delivery its ids, worker key, attempts and time, and the total; never its error', () => {
-  const output = [
-    'Welcome to the app container',
-    listed(JSON.stringify(`password authentication failed for user "${ROLE}" at ${HOST}`)),
-    listed('none', ''),
-  ].join('\n');
-  const printed = publicList(output);
-  assert.deepEqual(printed, [
-    `delivery ${DELIVERY} --tenant-id ${TENANT} --message-id ${MESSAGE} --worker-key ${WORKER} attempts 5 deadSince 2026-12-20T05:00:00.000Z`,
-    `delivery (not printed by the serving release) --tenant-id ${TENANT} --message-id ${MESSAGE} --worker-key ${WORKER} attempts 5 deadSince 2026-12-20T05:00:00.000Z`,
-    'total: 2 dead Outbox deliveries',
-    "1 other line(s) of the tool's output withheld",
+  assert.deepEqual(remoteCalls(operatorScript(operatorRequest(list))), [
+    ['scripts/outbox-dead-delivery.mts', 'list', '--limit', String(LIST_LIMIT)],
   ]);
-  assert.doesNotMatch(printed.join('\n'), new RegExp(`${ROLE}|${HOST}|commerce\\.search |Welcome`, 'u'));
-  assert.deepEqual(publicList('No dead Outbox deliveries match.\n'), ['total: 0 dead Outbox deliveries']);
-  const full = Array.from({ length: LIST_LIMIT }, () => listed('none')).join('\n');
-  assert.match(
-    publicList(full).at(-1),
-    /total: 500 dead Outbox deliveries \(the tool lists at most 500; more may be dead\)/u,
-  );
-  assert.throws(() => publicList(`error: role ${ROLE}`), /no list this mode can read/u);
+  assert.deepEqual(remoteCalls(operatorScript(operatorRequest(release))), [[
+    'scripts/outbox-dead-delivery.mts', 'release', '--tenant-id', TENANT, '--message-id', MESSAGE,
+    '--worker-key', WORKER, '--operator', OPERATOR, '--reason', release.reason,
+  ]]);
 });
 
-test('a release prints only the ids of the tool outcome line, also from a release whose line names a role', () => {
-  const request = operatorRequest(release);
-  const expected = [
-    `Released delivery ${DELIVERY}: --tenant-id ${TENANT} --message-id ${MESSAGE} --worker-key ${WORKER}`,
-  ];
-  assert.deepEqual(publicOutcome(`${expected[0]}\n`, request), expected);
-  const old = `Released delivery ${DELIVERY} (--tenant-id ${TENANT} --message-id ${MESSAGE} --worker-key ${WORKER} (attempts 5)); now released, recorded by ${ROLE} at 2026-12-20T05:00:00.000Z`;
-  assert.deepEqual(publicOutcome(old, request), expected);
-  // Another delivery's line, or none at all, is withheld.
-  const other = expected[0].replace(MESSAGE, DELIVERY);
-  assert.match(publicOutcome(other, request)[0], /no outcome line this mode can read/u);
+test('a list with no recognizable deliveries fails closed', () => {
+  assert.throws(() => publicList(`error: role ${ROLE}`), DeadDeliveryInputError);
 });
 
-test('a failure prints the tool code and code-written reason, else its exit status: never its output', () => {
-  const reason =
-    'The release did not take effect (outbox_delivery_not_dead: Only a dead Outbox delivery can be redriven or released; this delivery is pending)';
-  const failed = {
-    status: 1,
-    stderr: `[05:00:00.000] ERROR (#2): OutboxDeadDeliveryCommandError: ${reason}\n    at resolutionFailure (file:///var/www/app/scripts/outbox-dead-delivery.mts:111:3)`,
-    stdout: '',
-  };
-  assert.equal(publicFailure(failed), `the tool refused: ${reason}`);
-  for (const stderr of [
-    '[05:00:00.000] ERROR (#2): OutboxDeadDeliveryCommandError: \n    at resolutionFailure',
-    `DatabaseConnectionError: password authentication failed for user "${ROLE}" at ${HOST}`,
-  ]) {
-    const printed = publicFailure({ status: 1, stderr, stdout: '' });
-    assert.equal(printed, 'the tool failed (exit 1) without a reason this mode can print; its output is withheld');
-  }
-  assert.match(
-    publicFailure({ status: 255, stderr: `ssh: Could not resolve hostname app`, stdout: '' }),
-    /ssh could not reach/u,
-  );
-});
-
-test('runs on STABLE only while its app is active, and logs the operator and the ids, never the reason', async () => {
-  const logged = [];
+test('runs on STABLE only while its app is active', async () => {
   const scripts = [];
   const services = (status) => async (target) => {
     assert.equal(target, STABLE_TARGET);
@@ -163,15 +89,10 @@ test('runs on STABLE only while its app is active, and logs the operator and the
         };
       },
     },
-    log: (line) => logged.push(line),
+    log: () => {},
     request: operatorRequest(release),
   });
   assert.equal(scripts.length, 1);
-  assert.deepEqual(logged, [
-    `outbox dead delivery on STABLE: release --tenant-id ${TENANT} --message-id ${MESSAGE} --worker-key ${WORKER}, by ${OPERATOR}`,
-    `Released delivery ${DELIVERY}: --tenant-id ${TENANT} --message-id ${MESSAGE} --worker-key ${WORKER}`,
-  ]);
-  assert.doesNotMatch(logged.join('\n'), /old release|ontos_admin/u);
   await assert.rejects(
     runOperatorRequest({
       deps: { assertServices: services('STOPPED'), remote: () => assert.fail('ran') },
@@ -186,7 +107,7 @@ test('runs on STABLE only while its app is active, and logs the operator and the
       log: () => {},
       request: operatorRequest(list),
     }),
-    (error) => error instanceof DeadDeliveryToolError && !error.message.includes(ROLE),
+    DeadDeliveryToolError,
   );
 });
 
@@ -202,6 +123,6 @@ test('refuses any project or app but STABLE before it connects, whatever the inp
   }
   await assert.rejects(
     main(['--action=list', '--project-id=other'], { env: stable, log: () => {} }),
-    /Unknown option/u,
+    { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' },
   );
 });

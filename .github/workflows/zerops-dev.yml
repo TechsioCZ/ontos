@@ -7,6 +7,10 @@ on:
       - demo/sales-crm
   workflow_dispatch:
     inputs:
+      reviewed_transition:
+        description: 'resume only: independently reviewed DEV publisher transition JSON (empty keeps superseded)'
+        type: string
+        default: ''
       ref:
         description: A sales-stable/YYYY-MM-DD[-N] tag, or a branch or commit of demo/sales-crm to pin as the next tag
         type: string
@@ -78,6 +82,10 @@ jobs:
       name: sales-stable
       deployment: false
     steps:
+      - &validate-review
+        name: Refuse reviewed publication outside verified resume
+        if: inputs.reviewed_transition != '' && inputs.mode != 'resume'
+        run: exit 1
       - name: Checkout the requested DEV control revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -114,6 +122,7 @@ jobs:
       tag: ${{ steps.pin.outputs.tag }}
       sha: ${{ steps.pin.outputs.sha }}
     steps:
+      - *validate-review
       - name: Checkout demo/sales-crm with every tag
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -594,9 +603,10 @@ jobs:
           fi
           printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
       - &publish-dev
-        name: Record earlier field paths, publish the access catalog and rewrite the ERP editor grants
+        name: Record earlier field paths and publish the access catalog
         env:
           MODE: access-release
+          DEV_REVIEWED_TRANSITION: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'resume' && inputs.reviewed_transition || '' }}
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: &access-release |
           set -euo pipefail
@@ -747,6 +757,7 @@ jobs:
       name: sales-stable
       deployment: false
     steps:
+      - *validate-review
       - name: Checkout the dispatched DEV revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -802,6 +813,7 @@ jobs:
       name: sales-stable
       deployment: false
     steps:
+      - *validate-review
       - name: Checkout the dispatched DEV revision with every tag
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -847,6 +859,7 @@ jobs:
       name: sales-stable
       deployment: false
     steps:
+      - *validate-review
       - name: Checkout the dispatched DEV revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -892,6 +905,7 @@ jobs:
       name: sales-stable
       deployment: false
     steps:
+      - *validate-review
       - name: Checkout the dispatched DEV revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:

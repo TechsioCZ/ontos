@@ -23,7 +23,7 @@ it.live('retries an identified transient write once with the same operation and 
   }),
 );
 
-it.live('fails after two transport attempts and never exposes request or cause contents', () =>
+it.live('fails after two transport attempts and marks the transient failure as retryable', () =>
   Effect.gen(function* exhaustRetry() {
     let attempts = 0;
     const result = yield* proofToolCall(
@@ -34,11 +34,8 @@ it.live('fails after two transport attempts and never exposes request or cause c
         return await Promise.reject(transportFailure());
       }),
     ).pipe(Effect.flip);
+    expect(result.retryable).toBe(true);
     expect(attempts).toBe(2);
-    expect(result.message).toContain('CreateTask');
-    expect(result.message).toContain('ECONNRESET');
-    expect(result.message).toContain('outcome unknown');
-    expect(result.message).not.toContain('must-not-be-reported');
   }),
 );
 

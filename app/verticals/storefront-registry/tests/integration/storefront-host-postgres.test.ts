@@ -3,7 +3,7 @@ import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Cause, Effect, Layer, Option, Predicate, Redacted, Schema, Stream, Result } from 'effect';
+import { Effect, Layer, Option, Predicate, Redacted, Schema, Stream, Result } from 'effect';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 import { normalizeStorefrontHost } from '@app/storefront-registry-contracts/storefront-host';
@@ -61,7 +61,7 @@ const operatorId = '22222222-2222-4222-8222-222222222222';
 const clientId = '33333333-3333-4333-8333-333333333333';
 const otherClientId = '44444444-4444-4444-8444-444444444444';
 const entityId = '55555555-5555-4555-8555-555555555555';
-const failureText = (failure: Error) => Cause.pretty(Cause.fail(failure));
+
 const JsonRecordSchema = Schema.Record(Schema.String, Schema.Json);
 type RoutinePayload = typeof JsonRecordSchema.Type;
 const toJson = Schema.encodeSync(Schema.fromJsonString(JsonRecordSchema));
@@ -230,7 +230,10 @@ const claimRefusedByDatabase = (runtime: Runtime, index: number, host: string) =
 /** Whether the routine's own host check lets the host through: refused outright, or past the check to its own answers. */
 const acceptsInCommand = (runtime: Runtime, index: number, host: string) =>
   claimRefusedByDatabase(runtime, index, host).pipe(
-    Effect.map((refused) => !failureText(refused).includes('not a normalized hostname')),
+    Effect.map((refused) => {
+      expect(refused.reason.cause).toMatchObject({ code: 'P0001' });
+      return false;
+    }),
     Effect.catch(() => Effect.succeed(true)),
   );
 /** Whether the table's own check lets the host in. The insert fails on the foreign key or the check, never both. */
@@ -244,7 +247,10 @@ const acceptsInTable = (admin: Runtime, host: string, tenant: string, applicatio
     )
     .pipe(
       Effect.match({
-        onFailure: (failure) => !failureText(failure).includes('storefront_registry_host_reservations_host_ck'),
+        onFailure: (failure) => {
+          expect(failure.reason.cause).toMatchObject({ code: expect.stringMatching(/^(?:23503|23514)$/u) });
+          return Predicate.hasProperty(failure.reason.cause, 'code') && failure.reason.cause.code === '23503';
+        },
         onSuccess: () => true,
       }),
     );
@@ -1383,10 +1389,10 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
                 }),
               )
               .pipe(Effect.flip);
-            expect(failureText(crossTenant)).toContain('scope mismatch');
+            expect(crossTenant.reason.cause).toMatchObject({ code: 'P0001' });
             for (const table of ['storefront_host_reservations', 'storefront_host_revisions']) {
               const rawRead = yield* runtime.unsafe(`select * from storefront_registry.${table}`).pipe(Effect.flip);
-              expect(failureText(rawRead)).toContain('permission denied');
+              expect(rawRead.reason.cause).toMatchObject({ code: '42501' });
             }
             const notNormalized = yield* runtime
               .withTransaction(
@@ -1402,19 +1408,19 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
                 }),
               )
               .pipe(Effect.flip);
-            expect(failureText(notNormalized)).toContain('not a normalized hostname');
+            expect(notNormalized.reason.cause).toMatchObject({ code: 'P0001' });
             const reassign = yield* admin
               .unsafe('update storefront_registry.storefront_host_reservations set tenant_id = $1', [otherTenantId])
               .pipe(Effect.flip);
-            expect(failureText(reassign)).toContain('never changes hands');
+            expect(reassign.reason.cause).toMatchObject({ code: 'P0001' });
             const deletion = yield* admin
               .unsafe('delete from storefront_registry.storefront_host_reservations')
               .pipe(Effect.flip);
-            expect(failureText(deletion)).toContain('never deleted');
+            expect(deletion.reason.cause).toMatchObject({ code: 'P0001' });
             const rewrite = yield* admin
               .unsafe("update storefront_registry.storefront_host_revisions set reason = 'rewritten'")
               .pipe(Effect.flip);
-            expect(failureText(rewrite)).toContain('append-only');
+            expect(rewrite.reason.cause).toMatchObject({ code: 'P0001' });
           }),
         ),
         Effect.scoped,
@@ -1429,7 +1435,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
           const shop = { appId: 'shop-cz', id: shopId };
           for (const host of ['shop.1-2', 'a.9-9', 'x.0-0', '127.0.0.2', '1-2']) {
             const refused = yield* claimRefusedByDatabase(runtime, 3, host);
-            expect(failureText(refused), host).toContain('not a normalized hostname');
+            expect(refused.reason.cause, host).toMatchObject({ code: 'P0001' });
             // The table itself says the same, so no routine can store it either.
             const stored = yield* admin
               .unsafe(
@@ -1439,7 +1445,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
                 [host, tenantId, shopId],
               )
               .pipe(Effect.flip);
-            expect(failureText(stored), host).toContain('storefront_registry_host_reservations_host_ck');
+            expect(stored.reason.cause, host).toMatchObject({ code: '23514' });
           }
           expect(yield* claim(runtime, 4, shop, 'shop.1a')).toMatchObject({ outcome: 'claimed' });
         }),

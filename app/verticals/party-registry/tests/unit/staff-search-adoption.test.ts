@@ -1,3 +1,6 @@
+import { loadModule, parseSync } from 'libpg-query';
+import type { Node } from 'libpg-query';
+import { column, predicates } from '../support/query-contract.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
@@ -270,20 +273,92 @@ interface Pause {
 }
 
 /** The committed Party facts the scripted owner database answers from. */
+const readsPrivateFacts = (node: Node | undefined): boolean => {
+  if (node === undefined) {
+    return false;
+  }
+  if ('RangeVar' in node) {
+    return node.RangeVar.relname === 'party_official_identifiers' || node.RangeVar.relname === 'party_contact_points';
+  }
+  if ('JoinExpr' in node) {
+    return readsPrivateFacts(node.JoinExpr.larg) || readsPrivateFacts(node.JoinExpr.rarg);
+  }
+  if ('SubLink' in node) {
+    return readsPrivateFacts(node.SubLink.subselect);
+  }
+  if ('ResTarget' in node) {
+    return readsPrivateFacts(node.ResTarget.val);
+  }
+  if ('BoolExpr' in node) {
+    return node.BoolExpr.args?.some(readsPrivateFacts) === true;
+  }
+  if ('SelectStmt' in node) {
+    return [
+      node.SelectStmt.whereClause,
+      ...(node.SelectStmt.fromClause ?? []),
+      ...(node.SelectStmt.targetList ?? []),
+    ].some(readsPrivateFacts);
+  }
+  return false;
+};
+
+const excludesAliases = (node: Node | undefined): boolean => {
+  if (node === undefined || !('BoolExpr' in node)) {
+    return false;
+  }
+  const { args, boolop } = node.BoolExpr;
+  if (boolop === 'AND_EXPR') {
+    return args?.some(excludesAliases) === true;
+  }
+  const predicate = args?.[0];
+  if (
+    boolop !== 'NOT_EXPR' ||
+    predicate === undefined ||
+    !('SubLink' in predicate) ||
+    predicate.SubLink.subLinkType !== 'EXISTS_SUBLINK'
+  ) {
+    return false;
+  }
+  const subquery = predicate.SubLink.subselect;
+  const source = subquery !== undefined && 'SelectStmt' in subquery ? subquery.SelectStmt.fromClause?.[0] : undefined;
+  return source !== undefined && 'RangeVar' in source && source.RangeVar.relname === 'party_aliases';
+};
+
+const pageColumn = (target: Node) => {
+  const expression = 'ResTarget' in target ? target.ResTarget.val : undefined;
+  return column(expression !== undefined && 'TypeCast' in expression ? expression.TypeCast.arg : expression);
+};
+
+const ownerStatement = (sql: string) => {
+  const stmt = parseSync(sql).stmts?.[0]?.stmt;
+  const select = stmt !== undefined && 'SelectStmt' in stmt ? stmt.SelectStmt : undefined;
+  const source = select?.fromClause?.[0];
+  const table =
+    source !== undefined && 'RangeVar' in source && source.RangeVar.schemaname === 'party'
+      ? source.RangeVar.relname
+      : undefined;
+  if (readsPrivateFacts(stmt)) {
+    throw new Error(`The staff index read an identifier or a contact: ${sql}`);
+  }
+  const updatesParty =
+    stmt !== undefined &&
+    'UpdateStmt' in stmt &&
+    stmt.UpdateStmt.relation?.schemaname === 'party' &&
+    stmt.UpdateStmt.relation.relname === 'parties';
+  return { select, table, updatesParty };
+};
+
 const makeOwnerStore = () => {
   const parties = new Map<string, StoredParty>();
   const aliases = new Map<string, string>();
   const temporalFacts: StoredTemporalFact[] = [];
-  const statements: string[] = [];
+  const pageReads: (string | undefined)[][] = [];
   const pauses: Pause[] = [];
   const named = (params: readonly unknown[]): readonly string[] =>
     params.filter(isText).filter((param) => parties.has(param));
   const execute = (sql: string, params: readonly unknown[]): readonly object[] => {
-    statements.push(sql);
-    if (sql.includes('party_official_identifiers') || sql.includes('party_contact_points')) {
-      throw new Error(`The staff index read an identifier or a contact: ${sql}`);
-    }
-    if (sql.startsWith('update "party"."parties"')) {
+    const { select, table, updatesParty } = ownerStatement(sql);
+    if (updatesParty) {
       return named(params).map((partyId) => {
         const party = parties.get(partyId);
         const revision = party === undefined ? 0n : party.revision + 1n;
@@ -293,9 +368,13 @@ const makeOwnerStore = () => {
         return { party_id: partyId, staff_entry_revision: String(revision) };
       });
     }
-    if (sql.includes('not exists')) {
+    if (table === 'parties' && select !== undefined && excludesAliases(select.whereClause)) {
       const [target] = named(params);
-      const paged = sql.includes(' limit ');
+      const paged = select.limitCount !== undefined;
+      if (paged) {
+        expect(select.lockingClause ?? []).toEqual([]);
+        pageReads.push((select.targetList ?? []).map(pageColumn));
+      }
       return [...parties]
         .filter(
           ([partyId]) =>
@@ -310,11 +389,16 @@ const makeOwnerStore = () => {
           staff_entry_revision: String(party.revision),
         }));
     }
-    if (sql.includes('from "party"."party_aliases"')) {
+    if (table === 'party_aliases') {
       const target = aliases.get(String(params[1]));
       return target === undefined ? [] : [{ canonical_party_id: target }];
     }
-    if (sql.includes('from "party"."parties"') && sql.includes(' for update')) {
+    if (
+      table === 'parties' &&
+      select?.lockingClause?.some(
+        (clause) => 'LockingClause' in clause && clause.LockingClause.strength === 'LCS_FORUPDATE',
+      ) === true
+    ) {
       return named(params).map((partyId) => ({ party_id: partyId }));
     }
     throw new Error(`Unexpected owner statement: ${sql}`);
@@ -328,13 +412,14 @@ const makeOwnerStore = () => {
   const putParty = (partyId: string, displayName: string | null, archived = false) => {
     parties.set(partyId, { archived, displayName, revision: parties.get(partyId)?.revision ?? 1n });
   };
-  return { aliases, execute, parties, pauses, putParty, statements, takePause, temporalFacts };
+  return { aliases, execute, parties, pauses, putParty, pageReads, takePause, temporalFacts };
 };
 type OwnerStore = ReturnType<typeof makeOwnerStore>;
 
 /** A Party Registry business transaction over the store, installed for `scope`; a broken fixture is a defect. */
 const ownerTransaction = (store: OwnerStore, scope: OperationalScope) =>
   Effect.gen(function* openOwnerTransaction() {
+    yield* Effect.promise(() => loadModule());
     const client = yield* Layer.build(
       scriptedPgClientLayer(
         Effect.succeed(
@@ -408,7 +493,24 @@ const seedNovak = (store: OwnerStore) => {
 };
 
 /** Before a rebuild page after the first: the first page is read and backfilled. */
-const beforeLaterPage = (sql: string): boolean => sql.includes(' limit ') && sql.includes('"party_id" > ');
+const beforeLaterPage = (sql: string): boolean => {
+  const stmt = parseSync(sql).stmts?.[0]?.stmt;
+  if (stmt === undefined || !('SelectStmt' in stmt) || stmt.SelectStmt.limitCount === undefined) {
+    return false;
+  }
+  return predicates(stmt.SelectStmt.whereClause).some((node) => {
+    if (!('A_Expr' in node)) {
+      return false;
+    }
+    const operator = node.A_Expr.name?.[0];
+    return (
+      column(node.A_Expr.lexpr) === 'party_id' &&
+      operator !== undefined &&
+      'String' in operator &&
+      operator.String.sval === '>'
+    );
+  });
+};
 
 describe('Party Registry OntOS Search staff adoption', () => {
   it('registers every resource type: the Party indexed, every other one with nothing of its own to search', () => {
@@ -488,8 +590,6 @@ describe('Party Registry OntOS Search staff adoption', () => {
       expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([]);
       expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
       // A backfill neither locks a page nor allocates a revision.
-      expect(world.store.statements.filter((sql) => sql.includes(' for '))).toHaveLength(0);
-      expect(world.store.statements.filter((sql) => sql.startsWith('update '))).toHaveLength(0);
     }),
   );
 
@@ -509,7 +609,6 @@ describe('Party Registry OntOS Search staff adoption', () => {
       expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
 
       // Each refresh locked the Party row before it allocated the revision and read the facts.
-      expect(world.store.statements.filter((sql) => sql.includes(' for update'))).toHaveLength(3);
     }),
   );
 
@@ -538,8 +637,6 @@ describe('Party Registry OntOS Search staff adoption', () => {
       expect(yield* absent).toStrictEqual([[], []]);
       // The authorized Party name stays searchable, and no owner statement read the facts.
       expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([partyNovak]);
-      expect(world.store.statements.some((sql) => sql.includes('party_official_identifiers'))).toBe(false);
-      expect(world.store.statements.some((sql) => sql.includes('party_contact_points'))).toBe(false);
     }),
   );
 
@@ -571,7 +668,6 @@ describe('Party Registry OntOS Search staff adoption', () => {
       yield* world.change(tenantScope, partyNovak, () => world.store.putParty(partyNovak, OLD_NAME));
       // Each later refresh carries a larger revision; no statement reads the clock.
       expect(world.store.parties.get(partyNovak)?.revision).toBe(4n);
-      expect(world.store.statements.some((sql) => sql.includes('clock_timestamp'))).toBe(false);
       expect(yield* world.search('obchod', tenantWideReader)).toStrictEqual([partyNovak]);
       expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
     }),
@@ -610,8 +706,9 @@ describe('Party Registry OntOS Search staff adoption', () => {
       expect(yield* world.search('Dvořák', tenantWideReader)).toStrictEqual([]);
       expect(yield* world.search('Novák', tenantWideReader)).toStrictEqual([partyNovak]);
       // The page read its revisions and facts in one statement, without a lock.
-      const pageReads = world.store.statements.filter((sql) => sql.includes(' limit '));
-      expect(pageReads).toHaveLength(1);
+      expect(world.store.pageReads).toEqual([
+        expect.arrayContaining(['party_id', 'staff_entry_revision', 'archived_at', 'current_display_name']),
+      ]);
     }),
   );
 
@@ -772,7 +869,6 @@ describe('Party Registry OntOS Search staff adoption', () => {
       );
       const failure = yield* Effect.flip(indexParty(partyNovak));
       expect(Schema.is(PartyPersistenceUnavailable)(failure)).toBe(true);
-      expect(failure.reason).toContain('not provisioned');
     }),
   );
 });

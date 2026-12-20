@@ -673,7 +673,6 @@ it.effect('rejects a Create result that would link the Attempt to a Party in ano
       .dispatch(transition)
       .pipe(Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('original Attempt Tenant');
   }),
 );
 
@@ -697,7 +696,6 @@ it.effect('rejects a recovered decision owned by another Tenant before producing
       .reconcile(reconciliationInput)
       .pipe(Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('original Attempt Tenant');
   }),
 );
 

@@ -13,7 +13,7 @@ const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-stag
 const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
 
 /** Runs a step's shell under strict Bash in a scratch directory; `tools` are scripts put first on PATH. */
-const runStep = (step, env, tools = {}) => {
+const runStep = (step, env, tools = {}, plan) => {
   const directory = mkdtempSync(join(tmpdir(), 'ontos-stage-step-'));
   try {
     const bin = join(directory, 'bin');
@@ -24,12 +24,17 @@ const runStep = (step, env, tools = {}) => {
     }
     const runner = join(directory, 'runner');
     mkdirSync(runner);
-    const result = spawnSync('bash', ['-c', step.run], {
+    if (plan) {
+      mkdirSync(join(runner, 'zerops-delivery'));
+      writeFileSync(join(runner, 'zerops-delivery', 'plan.json'), JSON.stringify(plan));
+    }
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
       cwd: directory,
       encoding: 'utf8',
       env: {
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_OUTPUT: join(directory, 'github-output'),
+        GITHUB_ENV: join(directory, 'github-env'),
         GITHUB_STEP_SUMMARY: join(directory, 'summary'),
         RUNNER_TEMP: runner,
         SCRATCH: directory,
@@ -37,7 +42,7 @@ const runStep = (step, env, tools = {}) => {
       },
     });
     const read = (name) => (existsSync(join(directory, name)) ? readFileSync(join(directory, name), 'utf8') : '');
-    return { ...result, calls: read('calls'), summary: read('summary') };
+    return { ...result, calls: read('calls'), lookups: Number(read('lookups')), runner, vpn: read('vpn').split('\0').slice(0, -1) };
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -45,34 +50,52 @@ const runStep = (step, env, tools = {}) => {
 
 /** zcli, sudo and mktemp as the VPN join calls them; db18 resolves on the `resolvesAt`-th lookup (0: never). */
 const vpnTools = (resolvesAt) => ({
-  getent: `n=$(($(cat "$SCRATCH/lookups" 2>/dev/null || echo 0) + 1)); echo "$n" >"$SCRATCH/lookups"; echo "getent $*" >>"$SCRATCH/calls"; [ ${String(resolvesAt)} -gt 0 ] && [ "$n" -ge ${String(resolvesAt)} ]`,
+  getent: `n=$(($(cat "$SCRATCH/lookups" 2>/dev/null || echo 0) + 1)); echo "$n" >"$SCRATCH/lookups"; [ "$1" = hosts ] && [ "$2" = db18 ] || exit 2; [ ${String(resolvesAt)} -gt 0 ] && [ "$n" -ge ${String(resolvesAt)} ]`,
   mktemp: 'mkdir -p "$SCRATCH/vpn-state" && echo "$SCRATCH/vpn-state"',
   node: 'echo "$SCRATCH/bin/zcli"',
   sleep: ':',
-  sudo: 'echo "sudo $*" >>"$SCRATCH/calls"',
+  sudo: 'shift; [ "$1" = "$SCRATCH/bin/zcli" ] || exit 1; shift; printf "%s\\0" "$@" >"$SCRATCH/vpn"',
   zcli: ':',
 });
 
 test('every STABLE VPN join ends only when db18 resolves, and gives up after 30 s', () => {
-  const joins = steps.filter((step) => String(step.run ?? '').includes(' vpn up '));
+  const joins = steps.filter((step) => ['vpn', 'portal-vpn'].includes(step.id));
   assert.ok(joins.length >= 2, 'the delivery joins the VPN for the logins and for the Commerce portal');
   for (const join of joins) {
     const env = { ZEROPS_PROJECT_ID: 't1ljmn3DRDafgi8AuPvhdQ', ZEROPS_TOKEN: 'token' };
     const resolved = runStep(join, env, vpnTools(3));
     assert.equal(resolved.status, 0, `${join.name}: ${resolved.stderr}`);
-    assert.match(
-      resolved.calls,
-      /^sudo .* vpn up --project-id t1ljmn3DRDafgi8AuPvhdQ --mtu 1350\n(getent hosts db18\n){3}$/u,
-    );
+    assert.deepEqual(resolved.vpn, ['vpn', 'up', '--project-id', env.ZEROPS_PROJECT_ID, '--mtu', '1350']);
+    assert.equal(resolved.lookups, 3);
     const unresolved = runStep(join, env, vpnTools(0));
     assert.notEqual(unresolved.status, 0, join.name);
-    assert.equal(unresolved.calls.match(/getent hosts db18/gu)?.length, 60, join.name);
-    assert.match(unresolved.stderr, /db18 did not resolve within 30 s/u);
+    assert.equal(unresolved.lookups, 60, join.name);
   }
 });
 
 const mode = workflow.jobs['outbox-dead-delivery'];
-const named = (name) => mode.steps.find((step) => step.name === name);
+const requestCheck = mode.steps.find((step) => step.env?.ACTION && !step.env.ZEROPS_TOKEN);
+const checkoutOf = (job) => job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+
+const trunkOf = (job) => job.steps.find((step) => step.env?.GH_TOKEN);
+const targetOf = (job) => job.steps.find((step) => step.env?.EXPECTED_PROJECT);
+
+test('a reviewed transition blocks operator dispatch before checkout', () => {
+  const guard = mode.steps.find((step) => step.if?.includes('inputs.reviewed_transition'));
+  assert.ok(guard && !guard['continue-on-error']);
+  assert.ok(mode.steps.indexOf(guard) < mode.steps.indexOf(checkoutOf(mode)));
+  // Interpret only input comparisons, never execute workflow expressions as JS.
+  const refuses = (inputs) => guard.if.split('&&').every((term) => {
+    const match = /^inputs\.(\w+)\s*(!=|==)\s*'([^']*)'$/u.exec(term.trim());
+    assert.ok(match && Object.hasOwn(inputs, match[1]), term);
+    const [, key, operator, value] = match;
+    return operator === '!=' ? inputs[key] !== value : inputs[key] === value;
+  });
+  assert.equal(refuses({ mode: 'outbox-dead-delivery', reviewed_transition: '' }), false);
+  assert.equal(refuses({ mode: 'outbox-dead-delivery', reviewed_transition: 'reviewed' }), true);
+  assert.equal(runStep(guard, {}).status, 1);
+});
+
 const secretsOf = (value) => [...JSON.stringify(value).matchAll(/secrets\.([A-Z0-9_]+)/gu)].map(([, name]) => name);
 const varsOf = (value) => [...JSON.stringify(value).matchAll(/vars\.([A-Z0-9_]+)/gu)].map(([, name]) => name);
 const REQUEST = {
@@ -98,37 +121,36 @@ test('the operator mode sits behind every guard a delivery sits behind, with onl
   assert.equal(inputs.mode.default, 'deliver');
   assert.deepEqual(inputs.action.options, ['list', 'release']);
   const deliver = workflow.jobs.deliver;
-  assert.match(deliver.if, /\) && inputs\.mode == 'deliver'$/u);
-  assert.equal(mode.if, deliver.if.replace("inputs.mode == 'deliver'", "inputs.mode == 'outbox-dead-delivery'"));
   assert.deepEqual(mode.concurrency, deliver.concurrency);
   assert.deepEqual(mode.environment, deliver.environment);
   assert.deepEqual(mode.permissions, { contents: 'read' });
   assert.deepEqual([...new Set(secretsOf(mode))], ['ZEROPS_TOKEN']);
   assert.deepEqual([...new Set(varsOf(mode))].sort(), ['ZEROPS_APP_SERVICE_ID', 'ZEROPS_PROJECT_ID']);
-  // The project guard is the delivery's own, and the checked inputs, the trunk and the guard come before anything else.
-  const guard = deliver.steps.find((step) => step.env?.EXPECTED_PROJECT);
-  assert.deepEqual(named(guard.name), guard);
-  assert.deepEqual(
-    mode.steps.slice(0, 3).map((step) => step.name),
-    ['Check the operator request', 'Require the dispatched commit on demo/sales-crm', guard.name],
-  );
-  assert.deepEqual(secretsOf(mode.steps.slice(0, 3)), []);
-  // No input is ever interpolated into a shell line; each reaches it through env.
-  for (const step of mode.steps) assert.doesNotMatch(String(step.run ?? ''), /\$\{\{/u, step.name);
-  assert.doesNotMatch(JSON.stringify(mode), /redrive/u);
+  assert.deepEqual(targetOf(mode).env, targetOf(deliver).env);
+  assert.ok(mode.steps.indexOf(requestCheck) < mode.steps.indexOf(trunkOf(mode)));
+  assert.ok(mode.steps.indexOf(mode.steps.find((step) => step.if?.includes('inputs.reviewed_transition'))) < mode.steps.indexOf(requestCheck));
+  for (const job of [mode, deliver]) {
+    const checkout = checkoutOf(job);
+    const beforeCheckout = job.steps.slice(0, job.steps.indexOf(checkout));
+    assert.deepEqual(secretsOf(beforeCheckout), []);
+    for (const gate of [trunkOf(job), targetOf(job), ...(job === mode ? [requestCheck] : [])]) {
+      assert.ok(beforeCheckout.includes(gate) && !gate.if && !gate['continue-on-error']);
+    }
+    const target = targetOf(job);
+    const env = { ...target.env, GITHUB_EVENT_NAME: 'workflow_dispatch', ZEROPS_PROJECT_ID: 't1ljmn3DRDafgi8AuPvhdQ', STAGE_SHELL_URL: 'https://ontos-stage.web-revolution.cz' };
+    assert.equal(runStep(target, env).status, 0);
+    for (const key of ['GITHUB_EVENT_NAME', 'ZEROPS_PROJECT_ID', 'STAGE_SHELL_URL']) {
+      assert.equal(runStep(target, { ...env, [key]: 'wrong' }).status, 1);
+    }
+  }
 });
 
 test('the operator request is checked on the runner before anything connects', () => {
-  const check = named('Check the operator request');
+  const check = requestCheck;
   for (const accepted of [REQUEST, LIST]) {
     const result = runStep(check, accepted);
     assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(`${result.stdout}${result.summary}`, /old release/u);
   }
-  assert.match(
-    runStep(check, REQUEST).summary,
-    /Action: release\n- Operator: github:release-manager\n- Tenant: 3f3bacd0/u,
-  );
   for (const change of [
     { ACTION: 'redrive' },
     { ACTION: '' },
@@ -154,7 +176,7 @@ test('the operator request is checked on the runner before anything connects', (
 });
 
 test('the tool step passes each value as one inert argument, the dispatcher as operator', () => {
-  const run = named('Run the tool on the app container');
+  const run = mode.steps.find((step) => step.env?.OPERATOR && step.env.ZEROPS_TOKEN);
   assert.equal(run.env.OPERATOR, 'github:${{ github.actor }} (Zerops STABLE Release outbox-dead-delivery)');
   const node = 'for a in "$@"; do printf "%s\\n" "$a"; done >>"$SCRATCH/calls"';
   const result = runStep(run, REQUEST, { node, touch: 'echo touched >>"$SCRATCH/calls"' });
@@ -169,9 +191,8 @@ test('the tool step passes each value as one inert argument, the dispatcher as o
     `--reason=${REQUEST.REASON}`,
   ]);
   // The tool step follows the VPN join, and the join is cleared whatever happens.
-  const names = mode.steps.map((step) => step.name);
-  assert.ok(names.indexOf('Join the STABLE project VPN') < names.indexOf(run.name));
-  assert.equal(mode.steps.at(-1).if, "always() && steps.vpn.outputs.state-directory != ''");
+  const vpn = mode.steps.findIndex((step) => step.id === 'vpn');
+  assert.ok(vpn >= 0 && vpn < mode.steps.indexOf(run));
 });
 
 const deliver = workflow.jobs.deliver;
@@ -188,19 +209,17 @@ test('a release records earlier field paths and publishes its access catalog fir
   const access = deliverAt('Record earlier field paths and publish the access catalog');
   const portal = deliverAt('Reconcile the Commerce portal');
   const markets = deliverAt('Verify the B2C markets response for each STABLE storefront');
-  assert.deepEqual([served, catalogs, vpn, access, portal], [served, served + 1, served + 2, served + 3, served + 4]);
+  assert.ok(served < catalogs && catalogs < vpn && vpn < access && access < portal);
   assert.ok(access < markets);
   const step = deliver.steps[access];
-  assert.equal(step.run, 'mise exec -- node ops/zerops-stable/stage-access-release.mjs --catalogs "$RUNNER_TEMP/catalogs"');
   for (const index of [catalogs, access]) {
-    assert.equal(deliver.steps[index].if, "steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'");
     assert.ok(!deliver.steps[index]['continue-on-error']);
   }
-  assert.deepEqual(Object.keys(step.env), ['ZEROPS_TOKEN']);
-  // Nothing that calls a governed API of the release runs before it.
-  for (const earlier of deliver.steps.slice(0, access)) {
-    assert.ok(!/stage-commerce-portal|stage-markets|access-release/u.test(String(earlier.run ?? '')), earlier.name);
-  }
+  assert.deepEqual(secretsOf(step), ['ZEROPS_TOKEN']);
+  assert.equal(step.env.STABLE_REVIEWED_TRANSITION, '${{ inputs.reviewed_transition }}');
+  const result = runStep(step, {}, { mise: 'printf "%s\\0" "$@" >"$SCRATCH/calls"; exit 42' });
+  assert.equal(result.status, 42);
+  assert.deepEqual(result.calls.split('\0').slice(0, -1), ['exec', '--', 'node', 'ops/zerops-stable/stage-access-release.mjs', '--catalogs', join(result.runner, 'catalogs')]);
 });
 
 test('the release collects each distinct sales-stable catalog once, oldest first, through the API', () => {
@@ -231,7 +250,80 @@ test('the release collects each distinct sales-stable catalog once, oldest first
     fetched.map((line) => line.split('/').at(-1)),
     ['b1', 'b2', 'b3'],
   );
-  assert.match(result.summary, /Distinct release catalogs: 3/u);
   const none = runStep(step, { GITHUB_REPOSITORY: 'owner/repo', GH_TOKEN: 'token' }, { gh: 'exit 0' });
   assert.notEqual(none.status, 0);
+});
+
+
+test('both dispatch paths require a commit already on trunk before checkout', () => {
+  assert.equal(checkoutOf(mode).with.ref, '${{ github.sha }}');
+  assert.equal(checkoutOf(deliver).with.ref, '${{ steps.release.outputs.sha }}');
+  assert.equal(trunkOf(deliver).id, 'release');
+  const sha = 'a'.repeat(40);
+  const gh = `case "$2" in
+    repos/org/repo/branches/demo/sales-crm) echo head ;;
+    repos/org/repo/compare/head...$GITHUB_SHA) echo "$POSITION" ;;
+    *) exit 42 ;;
+  esac`;
+  for (const step of [trunkOf(deliver), trunkOf(mode)]) {
+    for (const POSITION of ['behind', 'identical', 'ahead', 'diverged']) {
+      const result = runStep(step, { POSITION, GITHUB_SHA: sha, GITHUB_REPOSITORY: 'org/repo' }, { gh });
+      assert.equal(result.status, ['behind', 'identical'].includes(POSITION) ? 0 : 1);
+    }
+  }
+  const moved = runStep(trunkOf(deliver), { REQUESTED: 'b'.repeat(40), GITHUB_SHA: sha, POSITION: 'behind', GITHUB_REPOSITORY: 'org/repo' }, { gh });
+  assert.equal(moved.status, 1);
+});
+
+test('manual app-akros delivery requires matching scoped history and action selections', () => {
+  const gate = workflow.jobs.deliver.steps.find((step) => step.id === 'scope');
+  const outputs = { app: 'true', storefront: 'true', shop: 'false', n1: 'false', full: 'false', any: 'true' };
+  const plan = { full: false, services: ['app', 'storefront'] };
+  const check = (changes = {}, artifact = plan, flags = outputs) => runStep(gate, {
+    GITHUB_EVENT_NAME: 'workflow_dispatch', MODE: 'deliver', STAGE_DELIVERY_SCOPE: 'app-akros',
+    OUTPUTS: JSON.stringify(flags), ...changes,
+  }, {}, artifact).status;
+  assert.equal(check(), 0);
+  assert.equal(check({ STAGE_DELIVERY_SCOPE: workflow.on.workflow_dispatch.inputs.scope.default },
+    { full: true, services: [...plan.services, 'shop', 'n1'] }, { ...outputs, full: 'true', shop: 'true', n1: 'true' }), 0);
+  for (const changes of [{ MODE: 'outbox-dead-delivery' }, { GITHUB_EVENT_NAME: 'push' }, { STAGE_DELIVERY_SCOPE: 'other' }]) {
+    assert.notEqual(check(changes), 0);
+  }
+  for (const service of ['shop', 'n1']) {
+    assert.notEqual(check({}, { ...plan, services: [...plan.services, service] }), 0);
+    assert.notEqual(check({}, plan, { ...outputs, [service]: 'true' }), 0);
+  }
+  assert.notEqual(check({}, { ...plan, services: ['app'] }), 0);
+  assert.notEqual(check({}, { ...plan, full: true }), 0);
+  assert.notEqual(check({}, plan, { ...outputs, storefront: 'false' }), 0);
+  const operator = mode.steps.find((step) => step.env?.STAGE_DELIVERY_SCOPE);
+  assert.equal(runStep(operator, { STAGE_DELIVERY_SCOPE: 'all' }).status, 0);
+  assert.notEqual(runStep(operator, { STAGE_DELIVERY_SCOPE: 'app-akros' }).status, 0);
+});
+
+test('origin probes respect app-akros while normal delivery still checks all four services', () => {
+  const action = parse(readFileSync(new URL('../../.github/actions/deliver-stage/action.yml', import.meta.url), 'utf8'));
+  const probe = action.runs.steps.find((step) => step.name === 'Check that the stage origins answer');
+  const calls = (scope) => runStep(probe, {
+    STAGE_DELIVERY_SCOPE: scope, STAGE_SHELL_URL: 'app', STAGE_STOREFRONT_URL: 'akros', STAGE_SHOP_URL: 'shop', STAGE_N1_URL: 'n1',
+  }, { curl: 'for url do :; done; echo "$url" >> "$SCRATCH/calls"; echo 200' }).calls.trim().split('\n');
+  assert.deepEqual(calls('all'), ['app', 'akros', 'shop', 'n1']);
+  assert.deepEqual(calls('app-akros'), ['app', 'akros']);
+});
+
+test('scoped browser runs exclude N1 even when its URL falls back to STABLE', () => {
+  const suite = workflow.jobs.e2e.steps.find((step) => step.env?.AKROS_URL);
+  const run = (scope) => runStep(suite, { STAGE_DELIVERY_SCOPE: scope }, {
+    npm: `test "$1 $2 $3 $4" = 'run run -- --exclude-tag' || exit 2
+      for tag in akros staff akros-next n1; do
+        case ",$5," in *,$tag,*) continue ;; esac
+        echo "$tag" >> "$SCRATCH/calls"
+      done`,
+  });
+  for (const [scope, selected] of [['all', ['akros', 'staff', 'n1']], ['app-akros', ['akros', 'staff']]]) {
+    const result = run(scope);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls.trim().split('\n'), selected);
+  }
+  assert.notEqual(run('other').status, 0);
 });

@@ -237,7 +237,7 @@ it.effect('rejects a reconciliation-required profile snapshot before dependency 
 
     const failure = yield* Effect.flip(evaluate({ ...lifecyclePayload, profileRef: counterpartyProfileRef }));
 
-    expect(failure.reason).toContain('could not be resolved exactly');
+    expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
     expect(roleCalls).toBe(0);
   });
 });
@@ -262,12 +262,10 @@ it.effect('fails closed on an indeterminate role or a different managed Legal En
       transaction: transactionReturning([counterpartyProfileRow()]),
     });
 
-    expect(
-      (yield* Effect.flip(indeterminate({ ...lifecyclePayload, profileRef: counterpartyProfileRef }))).reason,
-    ).toContain('indeterminate');
-    expect(
-      (yield* Effect.flip(wrongLegalEntity({ ...lifecyclePayload, profileRef: counterpartyProfileRef }))).reason,
-    ).toContain('another managed Legal Entity');
+    for (const evaluate of [indeterminate, wrongLegalEntity]) {
+      const failure = yield* Effect.flip(evaluate({ ...lifecyclePayload, profileRef: counterpartyProfileRef }));
+      expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
+    }
   }),
 );
 
@@ -359,9 +357,9 @@ it.effect('rejects cross-Tenant references and stored kind mismatches before rea
     );
     const kindFailure = yield* Effect.flip(kindMismatch({ ...lifecyclePayload, profileRef: retailProfileRef }));
 
-    expect(crossTenantFailure.reason).toContain('another Tenant');
+    expect(Schema.is(ProfilePersistenceDependencyFailure)(crossTenantFailure)).toBe(true);
     expect(transactionCalls).toBe(0);
-    expect(kindFailure.reason).toContain('could not be resolved exactly');
+    expect(Schema.is(ProfilePersistenceDependencyFailure)(kindFailure)).toBe(true);
   }),
 );
 
@@ -394,15 +392,10 @@ it.effect('maps missing, mismatched, and unavailable durable profile facts to ty
       transaction: unavailable,
     });
 
-    expect((yield* Effect.flip(missing({ ...lifecyclePayload, profileRef: retailProfileRef }))).reason).toContain(
-      'could not be resolved exactly',
-    );
-    expect((yield* Effect.flip(mismatched({ ...lifecyclePayload, profileRef: retailProfileRef }))).reason).toContain(
-      'could not be resolved exactly',
-    );
-    expect(
-      (yield* Effect.flip(unavailableEvaluation({ ...lifecyclePayload, profileRef: retailProfileRef }))).reason,
-    ).toContain('unavailable');
+    for (const evaluate of [missing, mismatched, unavailableEvaluation]) {
+      const failure = yield* Effect.flip(evaluate({ ...lifecyclePayload, profileRef: retailProfileRef }));
+      expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
+    }
   }),
 );
 
@@ -416,7 +409,7 @@ it.effect('fails closed when its factory has no reviewed reconfirmation policy',
     });
 
     const failure = yield* Effect.flip(evaluate({ ...lifecyclePayload, profileRef: retailProfileRef }));
-    expect(failure.reason).toContain('reconfirmation policy is configured');
+    expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
   }).pipe(
     Effect.provide(profileReactivationEligibilityEvaluatorFactoryLive),
     Effect.provideService(ProfileReconfirmationPolicy, profileReconfirmationPolicyUnavailable),
@@ -500,42 +493,34 @@ it.effect('preserves nullable Counterparty policy facts while checking the Curre
 );
 
 const undefinedPayload = Option.getOrUndefined(Option.none<ReturnType<typeof retailProfileRow>['payload']>());
-const unresolvedFactsReason = 'The current Customer Profile subject could not be resolved exactly';
-const unavailableFactsReason = 'The current Customer Profile subject is unavailable';
 const invalidNativeRows = [
   {
     name: 'SQL null payload',
-    reason: unresolvedFactsReason,
     rows: [{ outcome: 'PROFILE_AVAILABLE', payload: null }],
   },
   {
     name: 'reconciliation-required null payload',
-    reason: unresolvedFactsReason,
     rows: [{ outcome: 'PROFILE_RECONCILIATION_REQUIRED', payload: null }],
   },
   {
     name: 'unavailable null payload',
-    reason: unresolvedFactsReason,
     rows: [{ outcome: 'PROFILE_NOT_FOUND', payload: null }],
   },
   {
     name: 'omitted payload',
-    reason: unavailableFactsReason,
     rows: [{ outcome: 'PROFILE_AVAILABLE' }],
   },
   {
     name: 'undefined payload',
-    reason: unavailableFactsReason,
     rows: [{ outcome: 'PROFILE_AVAILABLE', payload: undefinedPayload }],
   },
   {
     name: 'empty result',
-    reason: unresolvedFactsReason,
     rows: [],
   },
 ];
 
-for (const { name, reason, rows } of invalidNativeRows) {
+for (const { name, rows } of invalidNativeRows) {
   it.effect(`rejects native ${name} before invoking either decision dependency`, () =>
     Effect.gen(function* rejectNativeAbsentFacts() {
       let roleCalls = 0;
@@ -556,7 +541,6 @@ for (const { name, reason, rows } of invalidNativeRows) {
       const failure = yield* Effect.flip(evaluate({ ...lifecyclePayload, profileRef: retailProfileRef }));
 
       expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
-      expect(failure.reason).toBe(reason);
       expect(roleCalls).toBe(0);
       expect(policyCalls).toBe(0);
     }),

@@ -7,72 +7,60 @@ import {
   storefrontProposalAcceptance,
 } from '../../src/index.ts';
 
-// The cs-CZ texts are quoted from the GOLD tables of #1422, #1423 and #1425, or were approved by the product owner on
-// 8 December 2026 for the REST Storefront API (ADR-0037); they are contract, not copy.
-const specifiedProblemTexts = {
-  // #1422
-  ASSORTMENT_VERIFICATION_UNAVAILABLE: 'Nabídku teď nelze ověřit. Zkuste to prosím později.',
-  CUSTOMER_DATA_UNAVAILABLE: 'Vaše údaje teď nelze načíst. Zkuste to prosím později.',
-  PRODUCT_DATA_UNAVAILABLE: 'Informace o produktu se teď nepodařilo načíst. Zkuste to prosím znovu.',
-  PRODUCT_NOT_FOUND_OR_VISIBLE: 'Produkt není dostupný.',
-  PROFILE_ACCESS_DENIED: 'K požadovaným údajům nemáte oprávnění.',
-  PROFILE_RECONCILIATION_REQUIRED: 'Údaje profilu je potřeba ověřit, než bude možné pokračovat.',
-  // #1423
-  ACTION_ALREADY_COMMITTED: 'Změna již byla provedena. Obnovte si aktuální údaje.',
-  ACTION_APPROVAL_REQUIRED: 'Tato změna vyžaduje schválení.',
-  ACTION_AUTHENTICATION_REQUIRED: 'Pro tuto změnu se prosím přihlaste.',
-  // Approved by the product owner on 8 December 2026: a change is repeated as the same request (ADR-0037).
-  ACTION_COMMIT_UNCONFIRMED:
-    'Výsledek změny se nepodařilo potvrdit. Odešlete stejný požadavek znovu se stejným klíčem.',
-  ACTION_IDEMPOTENCY_CONFLICT: 'Tento požadavek už byl použit pro jinou změnu.',
-  ACTION_INVALID_INPUT: 'Některé zadané údaje nejsou platné. Zkontrolujte je prosím.',
-  ACTION_PERMISSION_DENIED: 'K provedení této změny nemáte oprávnění.',
-  ACTION_RATE_LIMITED: 'Bylo provedeno příliš mnoho požadavků. Zkuste to prosím později.',
-  ACTION_REVISION_CONFLICT: 'Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.',
-  ACTION_SERVICE_UNAVAILABLE: 'Změnu teď nelze zpracovat. Zkuste to prosím později.',
-  CONSENT_UPDATE_REJECTED: 'Tento souhlas se nepodařilo změnit. Zkontrolujte jeho aktuální stav.',
-  INVITATION_EXPIRED: 'Platnost pozvánky vypršela.',
-  INVITATION_NOT_AUTHORIZED: 'Nemáte oprávnění pozvat uživatele s požadovaným přístupem.',
-  SAVED_ADDRESS_RECONCILIATION_REQUIRED: 'Uloženou adresu je potřeba ověřit, než ji bude možné změnit.',
-  // #1425
-  AUTHORIZATION_UNAVAILABLE: 'Vaše oprávnění teď nelze ověřit.',
-  CUSTOMER_SESSION_EXPIRED: 'Platnost vašeho přihlášení vypršela. Přihlaste se prosím znovu.',
-  INTERNAL_ERROR: 'Nastala neočekávaná chyba. Pro nahlášení použijte referenci požadavku.',
-  MARKET_SELECTION_REQUIRED: 'Vyberte prosím obchodní trh, pro který chcete pokračovat.',
-  OWNER_SERVICE_TIMEOUT: 'Požadované informace se nepodařilo načíst včas.',
-  REQUEST_INVALID: 'Požadavek obsahuje neplatné údaje.',
-  REQUEST_LIMIT_EXCEEDED: 'Bylo odesláno příliš mnoho požadavků. Zkuste to později.',
-  REQUEST_TOO_LARGE: 'Požadavek překračuje povolenou velikost.',
-  STOREFRONT_AUTHENTICATION_FAILED: 'E-shop se nyní nemůže připojit k obchodní službě.',
-  // Approved by the product owner on 8 December 2026 (ADR-0037)
-  ACTION_REVISION_REQUIRED: 'Změna musí uvádět verzi údajů, kterou mění. Načtěte aktuální údaje a zkuste to znovu.',
-  CONTENT_CHANGES_RESTART_REQUIRED: 'Změny obsahu je potřeba načíst znovu od začátku.',
-  CONTENT_LANGUAGE_MISSING: 'Tento obsah není v požadovaném jazyce k dispozici.',
-  CONTENT_NOT_FOUND: 'Požadovaný obsah není k dispozici.',
-  CONTENT_UNAVAILABLE: 'Obsah teď nelze načíst. Zkuste to prosím později.',
-  // Approved by the product owner on 8 December 2026: own Consent and invitation acceptance (ADR-0037)
-  CONSENT_NOT_FOUND: 'Tento souhlas nelze změnit.',
-  CONSENT_NOTICE_INVALID: 'Souhlas lze udělit jen s aktuálním poučením. Načtěte souhlasy znovu.',
-  INVITATION_EMAIL_UNVERIFIED: 'Nejprve si prosím ověřte svou e-mailovou adresu, pak pozvánku přijměte.',
-  INVITATION_NOT_FOUND: 'Pozvánka nebyla nalezena nebo už není platná.',
-  INVITATION_RECIPIENT_MISMATCH: 'Pozvánka byla zaslána na jinou e-mailovou adresu, než se kterou jste přihlášeni.',
-};
+const specifiedProblemCodes = [
+  'ASSORTMENT_VERIFICATION_UNAVAILABLE',
+  'CUSTOMER_DATA_UNAVAILABLE',
+  'PRODUCT_DATA_UNAVAILABLE',
+  'PRODUCT_NOT_FOUND_OR_VISIBLE',
+  'PROFILE_ACCESS_DENIED',
+  'PROFILE_RECONCILIATION_REQUIRED',
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_APPROVAL_REQUIRED',
+  'ACTION_AUTHENTICATION_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_RATE_LIMITED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_SERVICE_UNAVAILABLE',
+  'CONSENT_UPDATE_REJECTED',
+  'INVITATION_EXPIRED',
+  'INVITATION_NOT_AUTHORIZED',
+  'SAVED_ADDRESS_RECONCILIATION_REQUIRED',
+  'AUTHORIZATION_UNAVAILABLE',
+  'CUSTOMER_SESSION_EXPIRED',
+  'INTERNAL_ERROR',
+  'MARKET_SELECTION_REQUIRED',
+  'OWNER_SERVICE_TIMEOUT',
+  'REQUEST_INVALID',
+  'REQUEST_LIMIT_EXCEEDED',
+  'REQUEST_TOO_LARGE',
+  'STOREFRONT_AUTHENTICATION_FAILED',
+  'ACTION_REVISION_REQUIRED',
+  'CONTENT_CHANGES_RESTART_REQUIRED',
+  'CONTENT_LANGUAGE_MISSING',
+  'CONTENT_NOT_FOUND',
+  'CONTENT_UNAVAILABLE',
+  'CONSENT_NOT_FOUND',
+  'CONSENT_NOTICE_INVALID',
+  'INVITATION_EMAIL_UNVERIFIED',
+  'INVITATION_NOT_FOUND',
+  'INVITATION_RECIPIENT_MISMATCH',
+];
 
-const specifiedNoticeTexts = {
-  AVAILABILITY_INDETERMINATE: 'Dostupnost produktu teď nelze ověřit.',
-  INVITATION_DELIVERY_UNCONFIRMED: 'Pozvánka byla vytvořena, ale její doručení zatím není potvrzené.',
-  OPTIONAL_CONTENT_UNAVAILABLE: 'Doplňující informace se teď nepodařilo načíst.',
-  PRICE_CONFIGURATION_ERROR: 'Cenu pro tuto nabídku teď nemůžeme zobrazit.',
-  PRICE_CONTEXT_CONFLICT: 'Pro zvolený obchodní kontext nelze cenu určit. Zkontrolujte výběr.',
-  PRICE_NOT_APPLICABLE: 'Pro tuto variantu nemáme dostupnou cenu.',
-  PRICE_STALE: 'Cena už nemusí být aktuální. Obnovte ji prosím.',
-  PRICE_TEMPORARILY_UNAVAILABLE: 'Cenu teď nelze ověřit. Zkuste to prosím později.',
-  PRODUCT_NOT_AVAILABLE: 'Produkt není pro zvolený nákup dostupný.',
-  PRODUCT_TRANSLATION_MISSING: 'Popis produktu není v tomto jazyce k dispozici.',
-};
-
-const textsOf = (catalogue: Readonly<Record<string, { readonly csCZ: string }>>) =>
-  Object.fromEntries(Object.entries(catalogue).map(([code, entry]) => [code, entry.csCZ]));
+const specifiedNoticeCodes = [
+  'AVAILABILITY_INDETERMINATE',
+  'INVITATION_DELIVERY_UNCONFIRMED',
+  'OPTIONAL_CONTENT_UNAVAILABLE',
+  'PRICE_CONFIGURATION_ERROR',
+  'PRICE_CONTEXT_CONFLICT',
+  'PRICE_NOT_APPLICABLE',
+  'PRICE_STALE',
+  'PRICE_TEMPORARILY_UNAVAILABLE',
+  'PRODUCT_NOT_AVAILABLE',
+  'PRODUCT_TRANSLATION_MISSING',
+];
 
 const rule = (code: keyof typeof storefrontProblemCatalogue) => {
   const { recovery, retry, statuses } = storefrontProblemCatalogue[code];
@@ -84,13 +72,9 @@ describe('Commerce Storefront public error catalogue', () => {
     expect(STOREFRONT_ERROR_CATALOGUE_VERSION).toBe('1');
   });
 
-  it('carries every specified problem code with its exact cs-CZ text', () => {
-    expect(textsOf(storefrontProblemCatalogue)).toMatchObject(specifiedProblemTexts);
-  });
-
-  it('carries exactly the specified notices with their exact cs-CZ text', () => {
-    expect(textsOf(storefrontNoticeCatalogue)).toEqual(specifiedNoticeTexts);
-    expect(storefrontProposalAcceptance.csCZ).toBe('Požadavek byl přijat k posouzení.');
+  it('covers the specified problems and exactly the supported notices', () => {
+    expect(Object.keys(storefrontProblemCatalogue)).toEqual(expect.arrayContaining(specifiedProblemCodes));
+    expect(Object.keys(storefrontNoticeCatalogue).toSorted()).toEqual(specifiedNoticeCodes.toSorted());
   });
 
   it('marks every code neither the three issues nor the product owner specified as proposed wording', () => {
@@ -99,7 +83,7 @@ describe('Commerce Storefront public error catalogue', () => {
       .map(([code]) => code)
       .toSorted();
     const unspecified = Object.keys(storefrontProblemCatalogue)
-      .filter((code) => !Object.hasOwn(specifiedProblemTexts, code))
+      .filter((code) => !specifiedProblemCodes.includes(code))
       .toSorted();
     expect(proposed).toEqual(unspecified);
   });

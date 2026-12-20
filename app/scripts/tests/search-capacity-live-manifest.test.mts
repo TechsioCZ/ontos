@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Predicate, Effect } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 import {
@@ -179,7 +179,7 @@ describe('operator opens of verified staff receipts', () => {
         { ...page, next: 'more', results },
       ]) {
         const error = yield* Effect.flip(operatorOpens(verified, 42, 'owner', () => Effect.succeed(answer)));
-        expect(error.reason).toContain('operator discovery');
+        expect(Predicate.isTagged(error, 'CapacityTargetError')).toBe(true);
       }
     }),
   );

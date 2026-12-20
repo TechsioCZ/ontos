@@ -1,6 +1,6 @@
 // @rstest-environment happy-dom
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { EmailReceiptsApi } from '@app/email-dispatch/receipt-api';
 import {
   browserNetwork,
@@ -79,9 +79,9 @@ it.live('keeps a changed email preference local until Save and sends the complet
     yield* networkIdle;
     expect(requests).toEqual([]);
     yield* acted(() => saveButton().click());
-    yield* waitUntil(() => text().includes('Uloženo'));
+    yield* waitUntil(() => requests.length === 1 && saveButton().disabled);
     yield* networkIdle;
-    expect(text()).toContain('Uloženo');
+    expect(saveButton().disabled).toBe(true);
     expect(requests).toEqual([
       expect.objectContaining({
         command: {

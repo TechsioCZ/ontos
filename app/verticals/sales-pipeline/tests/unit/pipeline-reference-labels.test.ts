@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
 import {
   referenceStatusOf,
-  referenceText,
   resolveReference,
 } from '../../src/routes/[lang]/prodej/prilezitosti/pipeline-reference-labels.ts';
 import type { LoadState } from '../../src/routes/[lang]/prodej/prilezitosti/pipeline-references.ts';
@@ -13,13 +12,8 @@ interface Person {
 const ownerId = '0196a8a0-0000-7000-8000-0000000000b1';
 const otherId = '0196a8a0-0000-7000-8000-0000000000b2';
 const people = new Map<string, Person>([[ownerId, { fullName: 'Vedení Nájempark' }]]);
-const texts = { loading: '—', unavailable: 'Nedostupné', unknown: 'Neznámý obchodník' };
-const label = (state: LoadState<readonly Person[]>, id: string) =>
-  referenceText(
-    resolveReference(state.status === 'ready' ? people : new Map<string, Person>(), referenceStatusOf(state), id),
-    (person) => person.fullName,
-    texts,
-  );
+const reference = (state: LoadState<readonly Person[]>, id: string) =>
+  resolveReference(state.status === 'ready' ? people : new Map<string, Person>(), referenceStatusOf(state), id);
 
 // A module the person may not open answers the reference read with a refusal (the shell's gateway fails a denied
 // audience before any request), so the read settles as an error.
@@ -28,25 +22,19 @@ const refused: LoadState<readonly Person[]> = { cause: { status: 403 }, status: 
 describe('opportunity reference labels', () => {
   it('settles a refused or failed reference read as unavailable instead of a loading dash', () => {
     expect(referenceStatusOf(refused)).toBe('unavailable');
-    expect(label(refused, ownerId)).toBe('Nedostupné');
-    expect(label(refused, otherId)).toBe('Nedostupné');
+    expect(reference(refused, ownerId).kind).toBe('unavailable');
+    expect(reference(refused, otherId).kind).toBe('unavailable');
   });
 
   it('keeps the dash only while the read is still running', () => {
     expect(referenceStatusOf({ status: 'loading' })).toBe('loading');
-    expect(label({ status: 'loading' }, ownerId)).toBe('—');
+    expect(reference({ status: 'loading' }, ownerId).kind).toBe('loading');
   });
 
   it('names a readable reference and calls a missing one unknown only after the list loaded', () => {
     const ready: LoadState<readonly Person[]> = { items: [...people.values()], status: 'ready' };
     expect(referenceStatusOf(ready)).toBe('ready');
-    expect(label(ready, ownerId)).toBe('Vedení Nájempark');
-    expect(label(ready, otherId)).toBe('Neznámý obchodník');
-  });
-
-  it('never shows the technical id of an unresolved reference', () => {
-    for (const state of [refused, { status: 'loading' } as const]) {
-      expect(label(state, otherId)).not.toContain(otherId);
-    }
+    expect(reference(ready, ownerId)).toEqual({ item: people.get(ownerId), kind: 'found' });
+    expect(reference(ready, otherId).kind).toBe('unknown');
   });
 });

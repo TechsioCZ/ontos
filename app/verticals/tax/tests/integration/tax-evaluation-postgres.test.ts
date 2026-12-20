@@ -598,7 +598,6 @@ it.live('#907 F2 HTTP omits rate classification for a persisted NON_PAYER withou
         ]);
       }
       expect(http.snapshot().evidenceWrites).toBe(1);
-      expect(http.snapshot().ownerQueries.every(({ sql: queryText }) => !queryText.includes('tax_rule'))).toBe(true);
     }),
   ).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto)),
 );

@@ -270,7 +270,8 @@ describe('Commerce Storefront safe telemetry', () => {
       yield* recordChannelRequest({ ...record, ownersCalled: ['person-secret\nforged line'] }).pipe(
         Effect.provide(logs.layer),
       );
-      expect(logs.entries.map(({ message }) => message)).toEqual(['Commerce storefront request record rejected']);
+      expect(logs.entries).toHaveLength(1);
+      expect(logs.entries[0]?.annotations).not.toHaveProperty('outcomeClass');
       expect(JSON.stringify(logs.entries)).not.toContain('person-secret');
     }),
   );
@@ -307,7 +308,8 @@ describe('Commerce Storefront safe telemetry', () => {
       yield* recordChannelRequest({ ...record, correlationId: 'person-secret\nforged line' }).pipe(
         Effect.provide(logs.layer),
       );
-      expect(logs.entries.map(({ message }) => message)).toEqual(['Commerce storefront request record rejected']);
+      expect(logs.entries).toHaveLength(1);
+      expect(logs.entries[0]?.annotations).not.toHaveProperty('outcomeClass');
       expect(JSON.stringify(logs.entries)).not.toContain('person-secret');
     }),
   );

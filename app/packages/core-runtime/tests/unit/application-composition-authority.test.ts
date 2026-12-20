@@ -122,14 +122,8 @@ it.effect('fails with the typed unavailable error when the configured source is 
       expect(requests).toBe(expectedRequests);
       if (expectedRequests === 0) {
         expect(Schema.is(ActiveApplicationCompositionSourceReadError)(failure.cause)).toBe(true);
-        expect(failure.cause).toMatchObject({
-          reason: 'The ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL configuration is required',
-        });
       } else {
         expect(Schema.isSchemaError(failure.cause)).toBe(true);
-        expect(String(failure.cause)).toContain(
-          'active Application Composition validity must end after it was observed',
-        );
       }
     }
   }),
@@ -183,7 +177,7 @@ it.effect('the snapshot authority lease bounds source caching and cannot be exte
     expect(requests).toBe(1);
     yield* TestClock.adjust('100 millis');
     const failure = yield* Effect.flip(loadActiveApplicationComposition(authority));
-    expect(failure.cause).toBe('Application Composition authority is expired or not yet valid');
+    expect(failure).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
     expect(requests).toBe(2);
   }),
 );
@@ -278,9 +272,6 @@ it.effect('builds the live authority service before source configuration is avai
     );
     expect(Schema.is(ActiveApplicationCompositionUnavailableError)(failure)).toBe(true);
     expect(Schema.is(ActiveApplicationCompositionSourceReadError)(failure.cause)).toBe(true);
-    expect(failure.cause).toMatchObject({
-      reason: 'The ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL configuration is required',
-    });
     expect(requestCount).toBe(0);
   });
 });

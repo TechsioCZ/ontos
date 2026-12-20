@@ -1,6 +1,19 @@
+import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Deferred, Duration, Effect, Fiber, Option, Redacted, Ref, Schema, Semaphore } from 'effect';
+import {
+  ConfigProvider,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  Predicate,
+  Redacted,
+  Ref,
+  Schema,
+  Semaphore,
+} from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -9,7 +22,6 @@ import { parseDocument } from 'yaml';
 import { ActiveApplicationCompositionUnavailableError } from '../../packages/core-runtime/src/modules/active-application-composition-errors.ts';
 import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { ApplicationCompositionValidationError } from '../../packages/core-runtime/src/modules/application-composition.ts';
-
 import {
   AppHostError,
   admitLegacyExpansion,
@@ -361,12 +373,6 @@ describe('finiteProcessEnvironment', () => {
       expect(without).toEqual(Option.none());
     }),
   );
-
-  it('gives every finite child the container setting', () => {
-    const host = readFileSync(new URL('../zerops/app-host.mts', import.meta.url), 'utf-8');
-    expect(host.split('finiteProcessEnvironment(env, yield* containerCompileCache)').length).toBe(3);
-    expect(host).not.toContain('finiteProcessEnvironment(env)');
-  });
 });
 
 it('removes inherited writer authority only for the verification child', () => {
@@ -655,11 +661,10 @@ describe('derivedEnvironment', () => {
 
 describe('ownerEntrySource', () => {
   const createUnitServer = '  const app = await createProdServer(prodServerOptions);';
-  const nodeModuleImport = "import { createRequire } from 'node:module';";
   const generated = [
-    "import app from '/abs/app/node_modules/x/y.js';",
-    "import { thing } from 'pkg/sub';",
-    nodeModuleImport,
+    "import { EventEmitter } from 'node:events';",
+    'const prodServerOptions = {};',
+    'const createProdServer = () => new EventEmitter();',
     'async function main() {',
     createUnitServer,
     '  const port = process.env.PORT || 8080;',
@@ -671,55 +676,43 @@ describe('ownerEntrySource', () => {
     '',
   ].join('\n');
 
-  it('exports start(port, configureServer, reusePort) without the trailing main call', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain('export async function start(port, configureServer, reusePort = false) {');
-    expect(source).not.toContain('main();');
-    expect(source).not.toContain('const port = process.env.PORT');
+  const entrySchema = Schema.Struct({
+    start: Schema.declare(
+      (
+        value,
+      ): value is (port: number, configure: (server: EventEmitter) => void, reusePort?: boolean) => Promise<void> =>
+        Predicate.isFunction(value),
+    ),
   });
-
-  it('binds the loopback host only, sharing the port only when the host asks', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain("app.listen({ host: '127.0.0.1', reusePort,");
-  });
-
-  it('rewrites imports relative to the dist directory', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain("import app from '../node_modules/x/y.js';");
-    expect(source).toContain("import { thing } from '../node_modules/pkg/sub/index.js';");
-    expect(source).toContain(nodeModuleImport);
-  });
-
-  it('hands the unit server to configureServer before it listens', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage) ?? '';
-    const configured = source.indexOf('configureServer(app);');
-    expect(configured).toBeGreaterThan(source.indexOf(createUnitServer.trim()));
-    expect(configured).toBeLessThan(source.indexOf('app.listen('));
-  });
-
-  it('resolves start only once the server listens, and fails it when listening fails', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage) ?? '';
-    const listen = source.indexOf('app.listen(');
-    // Both outcomes are observed before listen is called, and start awaits them after it.
-    expect(source.indexOf('app.once("listening", onListening);')).toBeGreaterThan(
-      source.indexOf('configureServer(app);'),
-    );
-    expect(source.indexOf('app.once("error", onError);')).toBeLessThan(listen);
-    expect(source.indexOf('await listening;')).toBeGreaterThan(listen);
-    expect(source.trimEnd().endsWith('await listening;\n}')).toBe(true);
-    // A server that listened keeps its later errors: the start-time error listener leaves on listening.
-    expect(source).toContain('app.off("error", onError);');
-  });
-
-  it('keeps the CommonJS export after the awaited listen', () => {
-    const commonJs = generated.replace(
-      nodeModuleImport,
-      "const { createProdServer } = require('@modern-js/prod-server');",
-    );
-    const source = ownerEntrySource(commonJs, DIST, resolvePackage) ?? '';
-    expect(source).toContain('async function start(port, configureServer, reusePort = false) {');
-    expect(source.trimEnd().endsWith('await listening;\n}\nmodule.exports = { start };')).toBe(true);
-  });
+  it.live('starts on loopback only after configuration and propagates listen failures', () =>
+    Effect.gen(function* startOwner() {
+      const source = Option.getOrThrow(Option.fromUndefinedOr(ownerEntrySource(generated, DIST, resolvePackage)));
+      const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+      const entry = yield* Schema.decodeUnknownEffect(entrySchema)(yield* Effect.promise(() => import(moduleUrl)));
+      for (const reusePort of [false, true]) {
+        const addresses: { host: string; port: number; reusePort: boolean }[] = [];
+        const configure = (server: EventEmitter) => {
+          Object.assign(server, {
+            listen(options: (typeof addresses)[number]) {
+              addresses.push(options);
+              server.emit('listening');
+            },
+          });
+        };
+        yield* Effect.promise(() => entry.start(4102, configure, reusePort));
+        expect(addresses).toEqual([{ host: '127.0.0.1', port: 4102, reusePort }]);
+      }
+      const failure = new Error('listen failed');
+      const rejectListen = (server: EventEmitter) => {
+        Object.assign(server, { listen: () => server.emit('error', failure) });
+      };
+      const rejected = yield* Effect.tryPromise({
+        catch: (error) => error,
+        try: () => entry.start(4102, rejectListen),
+      }).pipe(Effect.flip);
+      expect(rejected).toBe(failure);
+    }),
+  );
 
   it('returns undefined for an unexpected entry shape', () => {
     expect(ownerEntrySource('export const unrelated = 1;\n', DIST, resolvePackage)).toBeUndefined();
@@ -739,28 +732,6 @@ describe('moduleCredentialCallersOf', () => {
     ]);
     expect(moduleCredentialCallersOf([SHELL_ID])).toEqual([]);
   });
-});
-
-it('renders the typed composition failure chain and stops at an untyped cause', () => {
-  const inner = new ApplicationCompositionValidationError({
-    cause: Redacted.make(new Error('postgres://secret')),
-    reason: 'module integration.symmy contribution does not match its component expose',
-  });
-  const outer = new ApplicationCompositionAuthorityError({
-    cause: new ActiveApplicationCompositionUnavailableError({
-      cause: inner,
-      reason: 'The active Application Composition snapshot is unavailable or invalid',
-    }),
-    code: 'application_composition_authority_unavailable',
-    reason: 'The complete Application Composition snapshot is invalid or expired',
-  });
-  expect(compositionFailureReasons(outer)).toBe(
-    [
-      'ApplicationCompositionAuthorityError: The complete Application Composition snapshot is invalid or expired',
-      'ActiveApplicationCompositionUnavailableError: The active Application Composition snapshot is unavailable or invalid',
-      'ApplicationCompositionValidationError: module integration.symmy contribution does not match its component expose',
-    ].join(' <- '),
-  );
 });
 
 const DEAD_OUTBOX_REFUSAL = new AppHostBootRefused({
@@ -827,6 +798,28 @@ it('holds the dead Outbox gate and the release access proof instead of exiting o
   expect(proof).toContain('untilBootAccepted');
   const step = host.slice(host.indexOf('const verifyReleaseAccessIntent'), host.indexOf('// ONTOS_APP_HOST_PUBLISH'));
   expect(step).toContain('new AppHostBootRefused({ detail: problem.reason, reason: RELEASE_ACCESS_REFUSED })');
+});
+
+it('renders the typed composition failure chain and stops at an untyped cause', () => {
+  const inner = new ApplicationCompositionValidationError({
+    cause: Redacted.make(new Error('postgres://secret')),
+    reason: 'module integration.symmy contribution does not match its component expose',
+  });
+  const outer = new ApplicationCompositionAuthorityError({
+    cause: new ActiveApplicationCompositionUnavailableError({
+      cause: inner,
+      reason: 'The active Application Composition snapshot is unavailable or invalid',
+    }),
+    code: 'application_composition_authority_unavailable',
+    reason: 'The complete Application Composition snapshot is invalid or expired',
+  });
+  expect(compositionFailureReasons(outer)).toBe(
+    [
+      'ApplicationCompositionAuthorityError: The complete Application Composition snapshot is invalid or expired',
+      'ActiveApplicationCompositionUnavailableError: The active Application Composition snapshot is unavailable or invalid',
+      'ApplicationCompositionValidationError: module integration.symmy contribution does not match its component expose',
+    ].join(' <- '),
+  );
 });
 
 const migrationFixture = (phase: string, revision = 'old') => {

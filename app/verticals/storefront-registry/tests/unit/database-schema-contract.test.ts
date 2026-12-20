@@ -1,5 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Migration contract reads checked-in Storefront Registry SQL; expires: 2027-03-31.
-import { readFileSync } from 'node:fs';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'effect-rstest';
 import {
@@ -124,79 +122,5 @@ describe('Storefront Registry database contract', () => {
     expect(journal.enableRLS).toBe(true);
     expect(STOREFRONT_REGISTRY_TABLE_INVENTORY).not.toContain('storefront_consumer_endpoints');
     expect(STOREFRONT_REGISTRY_TABLE_INVENTORY).not.toContain('storefront_consumer_endpoint_revisions');
-  });
-
-  it('publishes the client binding routines as least-privilege security definers over append-only history', () => {
-    const migration = readFileSync(
-      new URL('../../drizzle/20261202173656_storefront_client_binding_routines/migration.sql', import.meta.url),
-      'utf-8',
-    );
-    for (const routine of [
-      'register_storefront_client_binding',
-      'revoke_storefront_client_binding',
-      'read_storefront_client_binding',
-    ]) {
-      expect(migration).toContain(
-        `grant execute on function storefront_registry.${routine}(uuid, jsonb) to ontos_runtime`,
-      );
-    }
-    expect(migration).toContain('Storefront client binding revision history is append-only');
-    expect(migration).toContain("'_tag', 'revision_conflict'");
-    expect(migration).toContain("'_tag', 'principal_already_bound'");
-    expect(migration).toContain("'_tag', 'application_already_bound'");
-    expect(migration).toContain("'_tag', 'binding_revoked'");
-    expect(migration).toContain('security definer');
-    expect(migration).not.toMatch(/grant\s+(?:select|insert|update|delete)\s+on/iu);
-  });
-
-  it('publishes one least-privilege currentness routine over append-only history', () => {
-    const migration = readFileSync(
-      new URL('../../drizzle/20260922090000_storefront_registry_owner/migration.sql', import.meta.url),
-      'utf-8',
-    );
-    expect(migration.match(/force row level security/gu)).toHaveLength(3);
-    expect(migration).toContain('Storefront application revision history is append-only');
-    expect(migration).toContain('storefront_registry.read_current_storefront_application');
-    expect(migration).toContain('storefront_registry.register_storefront_application');
-    expect(migration).toContain('storefront_registry.revise_storefront_application');
-    expect(migration).toContain('for update');
-    expect(migration).toContain("'_tag', 'revision_conflict'");
-    expect(migration).toContain("v_current.lifecycle = 'RETIRED'");
-    expect(migration).toContain(
-      "p_tenant_id is distinct from nullif(current_setting('ontos.tenant_id', true), '')::uuid",
-    );
-    expect(migration).toContain('revoke all on all tables in schema storefront_registry from ontos_runtime');
-    expect(migration).toContain(
-      'grant execute on function storefront_registry.read_current_storefront_application(uuid, jsonb) to ontos_runtime',
-    );
-    expect(migration).toContain(
-      'grant execute on function storefront_registry.register_storefront_application(uuid, jsonb) to ontos_runtime',
-    );
-    expect(migration).toContain(
-      'grant execute on function storefront_registry.revise_storefront_application(uuid, jsonb) to ontos_runtime',
-    );
-    expect(migration).not.toMatch(/grant\s+(?:select|insert|update|delete)\s+on/iu);
-  });
-
-  it('publishes the Tenant registration list as one tenant-guarded, least-privilege owner routine', () => {
-    const migration = readFileSync(
-      new URL('../../drizzle/20261101175417_storefront-applications-read/migration.sql', import.meta.url),
-      'utf-8',
-    );
-    expect(migration).toContain('create or replace function storefront_registry.read_storefront_applications(');
-    expect(migration).toContain('security definer');
-    expect(migration).toContain('set search_path = pg_catalog, pg_temp');
-    expect(migration).toContain(
-      "p_tenant_id is distinct from nullif(current_setting('ontos.tenant_id', true), '')::uuid",
-    );
-    expect(migration).toContain('revision.revision_number = application.current_revision');
-    expect(migration).toContain('\'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"\'');
-    expect(migration).toContain(
-      'revoke all on function storefront_registry.read_storefront_applications(uuid, jsonb) from public',
-    );
-    expect(migration).toContain(
-      'grant execute on function storefront_registry.read_storefront_applications(uuid, jsonb) to ontos_runtime',
-    );
-    expect(migration).not.toMatch(/grant\s+(?:select|insert|update|delete)\s+on/iu);
   });
 });

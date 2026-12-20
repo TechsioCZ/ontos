@@ -106,7 +106,7 @@ describe('Pricing Accepted order handoff contract', () => {
     } as const;
 
     for (const forbidden of ['delivery', 'finalPayable', 'orderStatus', 'shipping', 'tax']) {
-      expect(() => decodeStrict({ ...current, [forbidden]: 'not-pricing-truth' })).toThrow();
+      expect(() => decodeStrict({ ...current, [forbidden]: 'not-pricing-truth' })).toThrow(Schema.SchemaError);
     }
   });
 });

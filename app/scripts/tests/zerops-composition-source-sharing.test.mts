@@ -4,6 +4,7 @@ import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { ActiveApplicationCompositionSourceReadError } from '../../packages/core-runtime/src/modules/active-application-composition-source-errors.ts';
 import { ActiveApplicationCompositionSourceLive } from '../../packages/core-runtime/src/modules/active-application-composition-source.node.ts';
 import { ActiveApplicationCompositionSource } from '../../packages/core-runtime/src/modules/active-application-composition-source-service.ts';
 import { startProcessCompositionSourceReads } from '../zerops/process-composition-source-reads.mts';
@@ -102,7 +103,7 @@ it.effect('a 304 that does not confirm the held bytes fails and is not cached', 
       yield* readFrom(first.fetch, environment);
       yield* TestClock.adjust(PAST_FRESHNESS);
       const failure = yield* Effect.flip(readFrom(wrongConfirmation, environment));
-      expect(failure.reason).toContain('HTTP 304');
+      expect(failure).toBeInstanceOf(ActiveApplicationCompositionSourceReadError);
       // The stale read was not extended: the next reader still revalidates.
       const second = makeSource(() => original);
       yield* readFrom(second.fetch, environment);

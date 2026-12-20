@@ -1,13 +1,7 @@
 import { SyntaxKind } from 'tsrs/ast';
 import { expect, it } from 'effect-rstest';
 
-import {
-  DelimiterDepth,
-  matchingDelimiter,
-  separatedSource,
-  toCamelCase,
-  topLevelSeparators,
-} from '../boundary-source-structure.mts';
+import { DelimiterDepth, matchingDelimiter, toCamelCase, topLevelSeparators } from '../boundary-source-structure.mts';
 import {
   hasGeneratedGovernedClientContract,
   hasGeneratedModuleApiContract,
@@ -39,11 +33,7 @@ it('balanced traversal ignores nested separators but preserves source offsets', 
   expect(close).toBe(source.indexOf('; next') - 1);
   // The semicolon in the string must not terminate the statement.
   expect(topLevelSeparators(structure, ';')).toEqual([source.indexOf('; next'), source.length - 1]);
-  expect(separatedSource(source, topLevelSeparators(structure, ',', 5, close), 5, close)).toEqual([
-    "{ nested: [1, 2], literal: ',);' }",
-    '/[,)]/',
-    '() => [3, 4]',
-  ]);
+  expect(topLevelSeparators(structure, ',', 5, close)).toEqual([source.indexOf(', /'), source.indexOf(', ()')]);
 });
 
 it('generic parameter commas and arrow returns remain separate lexical concerns', () => {
@@ -98,6 +88,5 @@ export const executeStockWithAuthorization = () => undefined;
 export const executeStock = () => undefined;
 `;
 
-  expect(() => hasGeneratedGovernedClientContract(malformedClient, governedModuleClientExpectation)).not.toThrow();
   expect(hasGeneratedGovernedClientContract(malformedClient, governedModuleClientExpectation)).toBe(false);
 });

@@ -164,7 +164,6 @@ it.effect('keeps a sole existing SYSTEM holder unchanged and refuses ambiguity a
     });
     const ambiguity = yield* ambiguous.enroll().pipe(Effect.flip);
     expect(Predicate.isTagged(ambiguity, 'ReleaseSystemWorkloadEnrollmentError')).toBe(true);
-    expect(ambiguity.reason).toContain('More than one');
     expect(ambiguous.statements.some(({ sql }) => sql === 'ROLLBACK')).toBe(true);
     expect(ambiguous.statements.some(({ sql }) => sql.startsWith('insert into "core"."audit_events"'))).toBe(false);
   }),

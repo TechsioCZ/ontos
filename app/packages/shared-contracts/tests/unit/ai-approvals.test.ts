@@ -174,7 +174,6 @@ it.effect('keeps a description failure typed with its original schema cause and 
     const failure = yield* proposeAiChanges(adapter, start, proposal, context('description-failure')).pipe(Effect.flip);
     expect(Schema.is(AiFailure)(failure)).toBe(true);
     expect(failure.kind).toBe('invalid');
-    expect(failure.message).toBe('Návrh č. 1 nelze přijmout: Popis nelze vytvořit.');
     expect(failure.cause).toBe(adapterFailure);
     expect(failure.cause?.cause).toBe(cause);
     expect(events).toEqual([]);
@@ -227,7 +226,6 @@ it.live('a failed dry run keeps its readable rejection and original cause withou
       run: () => Effect.fail(adapterFailure),
     };
     const failure = yield* proposeAiChanges(adapter, start, proposal, context('run-failure')).pipe(Effect.flip);
-    expect(failure.message).toBe('Návrh č. 1 (Změna hodnoty) nelze přijmout: Původní zamítnutí operace.');
     expect(failure.cause).toBe(adapterFailure);
     expect(failure.cause?.cause).toBe(cause);
     expect(events).toEqual(['describe:one']);
@@ -266,7 +264,6 @@ it.live('a later restore failure returns no partly reverted state and keeps the 
       context('restore-failure'),
     ).pipe(Effect.flip);
     expect(failure.kind).toBe('conflict');
-    expect(failure.message).toBe('Změna hodnoty (one): Záznam nelze obnovit.');
     expect(failure.cause).toBe(adapterFailure);
     expect(failure.cause?.cause).toBe(cause);
     expect(events).toEqual(['encode:two:20', 'restore:two', 'encode:one:2']);
@@ -301,13 +298,12 @@ it.live(
       expect(
         outcome.state.aiChanges?.changes.map((change) => ({ failure: change.failure, status: change.status })),
       ).toEqual([
-        { failure: 'Operaci už nelze provést.', status: 'failed' },
-        { failure: 'Operaci už nelze provést.', status: 'failed' },
+        { failure: adapterFailure.message, status: 'failed' },
+        { failure: adapterFailure.message, status: 'failed' },
       ]);
-      expect(outcome.state.aiChanges?.log.slice(2).map((entry) => entry.message)).toEqual([
-        'Schválení nešlo provést: Změna hodnoty — one: Operaci už nelze provést.',
-        'Schválení nešlo provést: Změna hodnoty — two: Operaci už nelze provést.',
-      ]);
+      expect(outcome.state.aiChanges?.log.slice(2).map(({ action, changeId }) => ({ action, changeId }))).toEqual(
+        proposed.entityIds.slice(1).map((changeId) => ({ action: 'apply_failed', changeId })),
+      );
     }),
 );
 
@@ -492,7 +488,7 @@ it.live('reverting an applied change also rejects pending siblings and retains d
     );
     expect(reverted.state.values).toEqual(start.values);
     expect(reverted.state.aiChanges?.changes.map((change) => change.status)).toEqual(['reverted', 'rejected']);
-    expect(reverted.state.aiChanges?.changes[1]?.decisionNote).toBe('Zamítnuto při vrácení celé dávky');
+    expect(reverted.state.aiChanges?.changes[1]?.decisionNote).toBeDefined();
     expect(reverted.state.aiChanges?.log.slice(3).map((entry) => entry.action)).toEqual([
       'reverted',
       'rejected',

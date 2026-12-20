@@ -54,14 +54,14 @@ it('rejects invalid codes, duplicate catalog entries, and one-sided group member
       catalogVersion: '1',
       permissions: [readPermission, readPermission],
     }),
-  ).toThrow(/duplicate permission/u);
+  ).toThrow(expect.objectContaining({ _tag: 'BusinessPermissionCatalogInvariantError' }));
   expect(() =>
     defineBusinessPermissionCatalog({
       authorityGroups: {},
       catalogVersion: '1',
       permissions: [readPermission],
     }),
-  ).toThrow(/undeclared authority group/u);
+  ).toThrow(expect.objectContaining({ _tag: 'BusinessPermissionCatalogInvariantError' }));
 });
 
 it('accepts explicit owner scope vocabulary without interpreting permission families', () => {

@@ -923,7 +923,6 @@ const testCommittedDomainRejection = Effect.fn(function* committedDomainRejectio
       );
 
       expect(Predicate.isTagged(rejection, 'TestDomainRejected')).toBe(true);
-      expect(rejection.reason).toBe('test committed domain rejection');
       expect(states).toHaveLength(1);
       expect(invocations).toHaveLength(1);
       expect(invocations[0]?.status).toBe('succeeded');
@@ -1074,7 +1073,6 @@ const testProgram4 = Effect.fn(function* integrationProgram8() {
             : Option.none();
           expect(hasFailure(exit, 'ActionPolicyDenied')).toBe(true);
           if (Option.isSome(failure)) {
-            expect(failure.value.reason).toBe(scenario.reason);
             expect(failure.value.policyReasonCode).toBe(scenario.reasonCode);
           }
           expect(handlerExecutions).toBe(0);

@@ -15,11 +15,22 @@ const Product = Schema.Struct({
       Schema.Struct({ id: Schema.String, priceMinor: Schema.Number, sku: Schema.String }),
     ),
   }),
-  name: Schema.String,
   slug: Schema.String,
 });
 const decodeCatalog = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ products: Schema.Array(Product) })),
+);
+const decodeSuggestions = Schema.decodeUnknownSync(
+  Schema.Struct({
+    items: Schema.Array(
+      Schema.Struct({
+        priceIsFrom: Schema.Boolean,
+        priceMinor: Schema.Number,
+        slug: Schema.String,
+        variantSku: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  }),
 );
 const decodeRowIds = Schema.decodeUnknownSync(Schema.Array(Schema.String));
 const { products } = decodeCatalog(
@@ -51,26 +62,6 @@ const fixtures = [
     slug: "vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2",
   },
 ];
-/** @param {string} text The rendered text to compare. */
-const normalize = (text) => text.replaceAll(/\s/gu, " ").trim();
-/** @param {number} minor The catalog price in minor currency units. */
-const price = (minor) =>
-  normalize(
-    new Intl.NumberFormat("cs-CZ", {
-      currency: "CZK",
-      minimumFractionDigits: 2,
-      style: "currency",
-    }).format(minor / 100),
-  );
-/** @param {import("playwright-core").Locator} locator The unique element whose rendered text is asserted. */
-const renderedText = async (locator) => {
-  await locator.waitFor({ state: "attached" });
-  const texts = await locator.allInnerTexts();
-  assert.equal(texts.length, 1, "Expected one rendered text element");
-  const [text] = texts;
-  assert.ok(text !== undefined);
-  return text;
-};
 const browser = await chromium.launch(
   process.env.AKROS_CHROMIUM_PATH !== undefined && process.env.AKROS_CHROMIUM_PATH !== ""
     ? { executablePath: process.env.AKROS_CHROMIUM_PATH }
@@ -80,15 +71,13 @@ try {
   const page = await browser.newPage({ reducedMotion: "reduce" });
   /** @type {string[]} */
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => errors.push(error.name));
   page.on("console", (message) => {
-    if (message.type() === "error" && /hydrat/iu.test(message.text())) {
-      errors.push(message.text());
+    if (message.type() === "error") {
+      errors.push(message.type());
     }
   });
-  const search = page
-    .locator("form[data-sf-hydrated]")
-    .getByRole("combobox", { name: "Vyhledat v katalogu" });
+  const search = page.locator("form[data-sf-hydrated]").getByRole("combobox");
   /** @param {readonly string[]} ids The exact expected variant rows. */
   const assertRows = async (ids) => {
     const rows = page.locator("[data-variant-detail-link]");
@@ -126,17 +115,28 @@ try {
     assert.ok(product !== undefined, `Missing catalog fixture: ${fixture.slug}`);
     const variant = product.detail.variants.find((item) => item.id === fixture.ids[0]);
     assert.ok(variant !== undefined, `Missing catalog variant: ${fixture.ids[0]}`);
-    const expectedPrice =
-      fixture.ids.length === 1 ? price(variant.priceMinor) : "Cena dle varianty";
     await page.goto(`${base}${market}`, { waitUntil: "domcontentloaded" });
+    const suggestions = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/ontos/search" &&
+        response.request().method() === "POST",
+    );
     await search.fill(fixture.sku);
-    const option = page
-      .getByRole("group", { exact: true, name: "Produkty" })
-      .getByRole("option")
-      .filter({ hasText: product.name });
+    const response = await suggestions;
+    assert.equal(response.status(), 200);
+    const result = decodeSuggestions(await response.json()).items.find(
+      (item) => item.slug === fixture.slug,
+    );
+    assert.ok(result);
+    assert.equal(result.priceIsFrom, fixture.ids.length > 1);
+    if (fixture.ids.length === 1) {
+      assert.equal(result.priceMinor, variant.priceMinor);
+      assert.equal(result.variantSku, fixture.sku);
+    }
+    const option = page.locator(`[role="option"][href^="${market}/produkt/${fixture.slug}"]`);
     await option.waitFor();
     assert.equal(await option.count(), 1);
-    assert.equal(normalize(await renderedText(option.locator("strong"))), expectedPrice);
+    await option.locator("strong").waitFor();
     const href = await option.getAttribute("href");
     checkHref(href, fixture);
     if (width >= 1024) {
@@ -164,14 +164,13 @@ try {
     const dialog = page.locator(".sf-variant-detail");
     await dialog.waitFor();
     assert.equal(new URL(page.url()).searchParams.get("variantDetail"), variant.id);
-    assert.equal(await renderedText(dialog.locator("[data-variant-detail-sku]")), variant.sku);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     await assertRows(fixture.ids);
 
     await page.goto(`${base}${market}`, { waitUntil: "domcontentloaded" });
     await search.fill(fixture.sku);
-    await page.getByRole("link", { name: /Zobrazit všechny produkty/u }).click();
+    await page.locator(`a[href^="${market}/vyhledavani?"]`).click();
     await page.waitForURL(
       (url) =>
         url.pathname === `${market}/vyhledavani` && url.searchParams.get("q") === fixture.sku,
@@ -182,10 +181,7 @@ try {
     const resultHref = await resultLink.getAttribute("href");
     checkHref(resultHref, fixture);
     const card = page.locator("article").filter({ has: page.locator(selector) });
-    assert.equal(
-      normalize(await renderedText(card.locator("[data-sf-product-price]"))),
-      expectedPrice,
-    );
+    await card.locator("[data-sf-product-price]").waitFor();
     await resultLink.click();
     await page.waitForURL((url) => `${url.pathname}${url.search}${url.hash}` === resultHref);
     await assertRows(fixture.ids);

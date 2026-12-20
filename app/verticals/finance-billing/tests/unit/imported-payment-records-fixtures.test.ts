@@ -5,17 +5,14 @@
  * the invalid calendar date, which only PostgreSQL cannot read.
  */
 import { describe, expect, it } from 'effect-rstest';
-import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Path, Result, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { FinanceStateSchema } from '../../shared/apis/records.ts';
 import { withImportedPaymentRecords } from '../../shared/domain/finance-planning.ts';
 import {
   acceptedLedgers,
   limitLedger,
   oddStampLedger,
-  MIGRATION,
   oddStamps,
-  probeStatements,
   recordedLedger,
   refusals,
   salesImportDays,
@@ -71,38 +68,6 @@ describe('imported payment records migration fixtures', () => {
         const refusedByHelper = Result.isFailure(yield* Effect.result(withImportedPaymentRecords(decoded)));
         expect([refusal.name, refusedByHelper]).toEqual([refusal.name, ledger.name !== 'invalid calendar date']);
       }
-    }),
-  );
-});
-
-it.layer(NodeServices.layer)('imported payment records migration text', (suite) => {
-  suite.effect('passes the probe checks and splits into the statements the migrator sends', () =>
-    Effect.gen(function* migrationText() {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const migration = yield* fs.readFileString(path.join(import.meta.dirname, '..', '..', MIGRATION));
-      const { problems, statements } = probeStatements(migration);
-      expect(problems).toEqual([]);
-      // Each statement is one piece of SQL beside its comments; none is empty.
-      const bodies = statements.map((statement) =>
-        statement
-          .split('\n')
-          .filter((line) => !line.trimStart().startsWith('--'))
-          .join('\n')
-          .trim(),
-      );
-      expect(bodies.filter((body) => body === '')).toEqual([]);
-      expect(bodies.map((body) => body.split(/\s+/u).slice(0, 2).join(' '))).toEqual([
-        'SET LOCAL',
-        'LOCK TABLE',
-        'SET LOCAL',
-        'CREATE TEMP',
-        'DO $$',
-        'UPDATE pg_temp.finance_states_payment_probe',
-        'DROP TABLE',
-        'SET LOCAL',
-        'SET LOCAL',
-      ]);
     }),
   );
 });

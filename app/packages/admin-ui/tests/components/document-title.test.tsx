@@ -11,13 +11,13 @@ const Frame = ({ children }: { readonly children: ReactNode }) => {
   const title = useDocumentTitle();
   return (
     <>
-      <span data-testid="title">{title ?? copy.shell}</span>
+      <span data-record={title ?? copy.shell} data-testid="title" />
       {children}
     </>
   );
 };
 
-const shownTitle = () => document.querySelector('[data-testid="title"]')?.textContent;
+const shownTitle = () => document.querySelector<HTMLElement>('[data-testid="title"]')?.dataset['record'];
 
 afterEach(() => {
   cleanup();

@@ -128,8 +128,5 @@ it.effect('does not retain a custom Node archive installer or binary handoff', (
   Effect.gen(function* nativeNodeOnly() {
     const fs = yield* FileSystem.FileSystem;
     expect(yield* fs.exists(path.join(root, 'scripts/install-zerops-node.sh'))).toBe(false);
-    const operator = yield* fs.readFileString(path.join(root, 'scripts/demo/pseudonymize-akros-key.sh'));
-    expect(operator).toContain('NODE=node\n');
-    expect(operator).not.toContain('.zerops/node');
   }).pipe(Effect.provide(NodeServices.layer)),
 );

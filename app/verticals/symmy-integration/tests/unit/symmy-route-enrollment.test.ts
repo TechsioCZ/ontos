@@ -327,12 +327,6 @@ const inventoryOf = (routeKey: SymmyEnrollmentRouteKey): SymmyRouteInventory => 
 };
 const codes = (enrollment: SymmyRouteEnrollmentRequest) =>
   symmyRouteRequestRefusals(enrollment, inventoryOf(enrollment.routeKey)).map(({ code }) => code);
-/** The request refusals of a request, each as code and detail. */
-const requestRefusals = (enrollment: SymmyRouteEnrollmentRequest) =>
-  symmyRouteRequestRefusals(enrollment, inventoryOf(enrollment.routeKey)).map(
-    ({ code, detail }) => `${code}: ${detail}`,
-  );
-
 type RouteRow = typeof symmyJobRoutes.$inferSelect;
 const storedRow = (enrollment: SymmyRouteEnrollmentRequest, changes: Partial<RouteRow> = {}): RouteRow => ({
   ...symmyPlannedRouteRow(enrollment),
@@ -357,11 +351,9 @@ const decided = (
 /** A deactivation of the request's route at a token, with the route its selector holds. */
 const stopAt = (enrollment: SymmyRouteEnrollmentRequest, expectedChangeToken: number, bySelector?: RouteRow) =>
   decideSymmyRouteDeactivation(enrollment, Option.fromUndefinedOr(bySelector), expectedChangeToken);
-/** The related-route refusals of a request, each as code and detail. */
+/** The related-route refusals of a request, by code. */
 const relatedRefusals = (enrollment: SymmyRouteEnrollmentRequest, related: readonly RouteRow[]) =>
-  symmyRelatedRouteRefusals(enrollment, inventoryOf(enrollment.routeKey), related).refusals.map(
-    ({ code, detail }) => `${code}: ${detail}`,
-  );
+  symmyRelatedRouteRefusals(enrollment, inventoryOf(enrollment.routeKey), related).refusals.map(({ code }) => code);
 const refusalCodes = (
   decision: ReturnType<typeof decideSymmyRouteDeactivation> | ReturnType<typeof decideSymmyRouteWrite>,
 ) => (Schema.is(SymmyRouteEnrollmentRefused)(decision) ? decision.refusals.map(({ code }) => code) : []);
@@ -692,28 +684,22 @@ describe('Symmy route request refusals', () => {
   });
 
   it('requires a customer groups route to enroll the Group definition read the Shell admits through, for a company', () => {
-    expect(
-      requestRefusals(withConfiguration('customerGroupsBatch', { items: [item('CUSTOMER_GROUP', [createGroup])] })),
-    ).toEqual([
-      'required_operation_missing: customerGroupsBatch cannot serve a request without commerce.customer-context.api.customer-group-definition-source@1',
-    ]);
-    expect(requestRefusals(request('customerGroupsBatch'))).toEqual([]);
+    expect(codes(withConfiguration('customerGroupsBatch', { items: [item('CUSTOMER_GROUP', [createGroup])] }))).toEqual(
+      ['required_operation_missing'],
+    );
+    expect(codes(request('customerGroupsBatch'))).toEqual([]);
     // Either write is enough beside the read, as the Shell and the planner serve both: an update-only route is enrolled.
     expect(
-      requestRefusals(
+      codes(
         withConfiguration('customerGroupsBatch', {
           items: [item('CUSTOMER_GROUP', [updateGroup, groupDefinitionSource])],
         }),
       ),
     ).toEqual([]);
     expect(
-      requestRefusals(
-        withConfiguration('customerGroupsBatch', { items: [item('CUSTOMER_GROUP', [groupDefinitionSource])] }),
-      ),
-    ).toEqual(['required_operation_missing: customerGroupsBatch admits writes and enrolls no owner write']);
-    expect(requestRefusals(request('customerGroupsBatch', {}, ['legalEntityId']))).toEqual([
-      'company_scope_required: customerGroupsBatch reads or writes the data of one company and cannot be enrolled on a Tenant-only route',
-    ]);
+      codes(withConfiguration('customerGroupsBatch', { items: [item('CUSTOMER_GROUP', [groupDefinitionSource])] })),
+    ).toEqual(['required_operation_missing']);
+    expect(codes(request('customerGroupsBatch', {}, ['legalEntityId']))).toEqual(['company_scope_required']);
   });
 
   it('requires a customers route to enroll a complete person or organization plan', () => {
@@ -830,7 +816,7 @@ describe('Symmy route state refusals', () => {
         activeModules: new Set(facts.moduleKeys),
         principalIneligible: Option.some('inactive'),
       }),
-    ).toEqual([{ code: 'integration_principal_not_active', detail: 'The integration principal is inactive' }]);
+    ).toMatchObject([{ code: 'integration_principal_not_active' }]);
   });
 
   it('compares the logical source of the routes of one source, field by field', () => {
@@ -856,9 +842,9 @@ describe('Symmy route state refusals', () => {
     );
     expect(
       symmyRelatedRouteRefusals(customers, inventoryOf('customersBatch'), [otherCompany]).refusals.map(
-        ({ detail }) => detail,
+        ({ code }) => code,
       ),
-    ).toEqual([`Route ${peerRouteId} (adminCustomers) of the same source names another legalEntityId`]);
+    ).toEqual(['source_identity_differs_from_counterpart']);
     const customerRead = storedRow(
       request('adminCustomers', {
         configuration: { items: [item('CUSTOMER', [customerPage])], sourceRouteId },
@@ -868,9 +854,9 @@ describe('Symmy route state refusals', () => {
     );
     expect(
       symmyRelatedRouteRefusals(customers, inventoryOf('customersBatch'), [customerRead]).refusals.map(
-        ({ detail }) => detail,
+        ({ code }) => code,
       ),
-    ).toEqual([`Route ${peerRouteId} (adminCustomers) of the same source names another sourceMappingVersion`]);
+    ).toEqual(['source_identity_differs_from_counterpart']);
     expect(
       symmyRelatedRouteRefusals(customers, inventoryOf('customersBatch'), [
         { ...customerRead, fixturePlan: null },
@@ -931,15 +917,11 @@ describe('Symmy route state refusals', () => {
       }),
     );
     expect(refusals.map(({ code }) => code)).toEqual(['outstanding_work', 'outstanding_work', 'outstanding_work']);
-    expect(refusals[0]?.detail).toContain(`${routeId} (indeterminate)`);
-    expect(refusals[1]?.detail).toContain('integration.symmy.execute-symmy-retention');
-    expect(refusals[1]?.detail).toContain(groupId);
-    expect(refusals[2]?.detail).toContain(peerRouteId);
     expect(
       symmyOutstandingRefusals(
         outstanding({ admissions: [], jobs: [{ jobId: routeId, state: 'planned' }], listedAll: false }),
-      ).map(({ detail }) => detail),
-    ).toEqual([`Settle these jobs first: ${routeId} (planned)`, 'The route has more outstanding work than is listed']);
+      ).map(({ code }) => code),
+    ).toEqual(['outstanding_work', 'outstanding_work']);
   });
 
   it('keeps the group route and the membership route of one source in one company', () => {
@@ -954,12 +936,10 @@ describe('Symmy route state refusals', () => {
       );
     const peers = (group: RouteRow) =>
       symmyRelatedRouteRefusals(membership, inventoryOf('customerGroupCustomersBatch'), [group]).refusals.map(
-        ({ detail }) => detail,
+        ({ code }) => code,
       );
     expect(peers(groupIn(legalEntityId))).toEqual([]);
-    expect(peers(groupIn(unitRef.resourceId))).toEqual([
-      `Route ${peerRouteId} (customerGroupsBatch) of the same source names another legalEntityId`,
-    ]);
+    expect(peers(groupIn(unitRef.resourceId))).toEqual(['source_identity_differs_from_counterpart']);
   });
 
   it('requires the active priceLists route of its company and its price reads of a prices route that revises, both ways', () => {
@@ -983,30 +963,24 @@ describe('Symmy route state refusals', () => {
     const company = { legalEntityId };
     const lists = (operations: readonly [Operation, ...Operation[]], listsCompany: Partial<EncodedRequest>) =>
       storedRow(listsOf(operations, listsCompany, { routeId: peerRouteId }));
-    expect(relatedRefusals(revising, [])).toEqual([
-      'price_revision_reads_missing: A REVISE price is read through the active priceLists route of this principal, and none is enrolled',
-    ]);
+    expect(relatedRefusals(revising, [])).toEqual(['price_revision_reads_missing']);
     const withoutPrices = lists([associations, groupDefinition], company);
     expect(relatedRefusals(revising, [withoutPrices])).toEqual([
-      `price_revision_reads_missing: Route ${peerRouteId} (priceLists) does not enroll commerce.pricing.api.price-schedule@1, which a REVISE price reads`,
-      `price_revision_reads_missing: Route ${peerRouteId} (priceLists) does not enroll commerce.pricing.api.price-group-source-prices@1, which a REVISE price reads`,
+      'price_revision_reads_missing',
+      'price_revision_reads_missing',
     ]);
     expect(relatedRefusals(revising, [lists(priceReads, company)])).toEqual([]);
     // The REVISE reads the prices of the priceLists route's company, so a Tenant-only one or another company's is refused.
-    expect(relatedRefusals(revising, [lists(priceReads, {})])).toEqual([
-      `price_revision_company_differs: Route ${peerRouteId} (priceLists) reads the prices of company none, not of ${legalEntityId}, which this route revises`,
-    ]);
+    expect(relatedRefusals(revising, [lists(priceReads, {})])).toEqual(['price_revision_company_differs']);
     expect(relatedRefusals(revising, [lists(priceReads, { legalEntityId: otherLegalEntityId })])).toEqual([
-      `price_revision_company_differs: Route ${peerRouteId} (priceLists) reads the prices of company ${otherLegalEntityId}, not of ${legalEntityId}, which this route revises`,
+      'price_revision_company_differs',
     ]);
     const tenantOnly = request(
       'priceListPricesBatch',
       { configuration: { ...valid.priceListPricesBatch().configuration, sourceRouteId } },
       ['legalEntityId'],
     );
-    expect(relatedRefusals(tenantOnly, [lists(priceReads, {})])).toEqual([
-      'company_scope_required: A REVISE price is read for one company, which this prices route does not name',
-    ]);
+    expect(relatedRefusals(tenantOnly, [lists(priceReads, {})])).toEqual(['company_scope_required']);
     expect(
       relatedRefusals(
         withConfiguration('priceListPricesBatch', { items: [item('PRICE', [definePrice])], sourceRouteId }),
@@ -1020,15 +994,12 @@ describe('Symmy route state refusals', () => {
         routeId: peerRouteId,
       }),
     );
-    expect(
-      relatedRefusals(listsOf([associations, groupDefinition], company), [revisingRow]).map(
-        (line) => line.split(':')[0],
-      ),
-    ).toEqual(['price_revision_reads_missing', 'price_revision_reads_missing']);
-    expect(relatedRefusals(listsOf(priceReads, company), [revisingRow])).toEqual([]);
-    expect(relatedRefusals(listsOf(priceReads, {}), [revisingRow])).toEqual([
-      `price_revision_company_differs: Route ${peerRouteId} (priceListPricesBatch) revises the prices of company ${legalEntityId}, which this route, of none, does not read`,
+    expect(relatedRefusals(listsOf([associations, groupDefinition], company), [revisingRow])).toEqual([
+      'price_revision_reads_missing',
+      'price_revision_reads_missing',
     ]);
+    expect(relatedRefusals(listsOf(priceReads, company), [revisingRow])).toEqual([]);
+    expect(relatedRefusals(listsOf(priceReads, {}), [revisingRow])).toEqual(['price_revision_company_differs']);
   });
 });
 

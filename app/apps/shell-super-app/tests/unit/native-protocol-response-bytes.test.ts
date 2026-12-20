@@ -199,9 +199,7 @@ it.effect('MCP protocol errors and discovery preserve full JSON bytes without in
     expect(unauthorized.status).toBe(401);
     expect(unauthorized.headers.get('content-type')).toBe('application/json');
     expect(unauthorized.headers.has('content-length')).toBe(false);
-    expect(yield* Effect.promise(() => unauthorized.text())).toBe(
-      '{"error":"invalid_token","error_description":"Přístupový token neplatí. Připojte aplikaci znovu."}',
-    );
+    expect(yield* Effect.promise(() => unauthorized.json())).toMatchObject({ error: 'invalid_token' });
     const response = yield* serveMcpMetadata(sdkDeps)(new Request(config.prmUrl));
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');

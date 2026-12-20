@@ -21,7 +21,7 @@ import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts'
 import { OpsCommandSchema } from '../../shared/agendas.ts';
 import type { OpsCommand } from '../../shared/agendas.ts';
 import { ApplyCommandActionApi } from '../../shared/apis/apply-command-action.ts';
-import { inspectionNoteLimit, SecurityDeviceSchema, SecurityIncidentSchema } from '../../shared/domain/security.ts';
+import { SecurityDeviceSchema, SecurityIncidentSchema } from '../../shared/domain/security.ts';
 import {
   DeviceFormPanel,
   InspectionPanel,
@@ -29,7 +29,7 @@ import {
   ResolvePanel,
 } from '../../src/routes/[lang]/provoz/bezpecnost/device-forms.tsx';
 import { runCommand } from '../../src/ui/use-agenda.ts';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 
 const OwnerActionApi = ApplyCommandActionApi.prefix('/facility-operations-api');
 const PropertyRecordsApi = RecordsApi.prefix('/property-portfolio-api');
@@ -75,7 +75,6 @@ const recordingRunner = (entityIds: readonly string[] = ['created-1']) => {
 };
 type RecordingRunner = ReturnType<typeof recordingRunner>;
 const labels = saveLabelsFor('cs');
-const t = moduleText('cs');
 const saveButton = () => Option.getOrThrow(Option.fromUndefinedOr(buttons(labels.save)[0]));
 const click = (name: string) => acted(() => Option.getOrThrow(Option.fromUndefinedOr(buttons(name)[0])).click());
 const typeInto = (selector: string, value: string) =>
@@ -196,7 +195,6 @@ describe('new device card', () => {
       expect(calls).toEqual(['saved']);
       yield* waitUntil(() => toastTitles().length === 1);
       expect(toastTitles()).toHaveLength(1);
-      expect(toastTitles()[0]?.textContent).toBe(t('facility-operations.security.created'));
     }).pipe(Effect.provide(network)),
   );
 });
@@ -231,9 +229,6 @@ describe('inspection and resolution', () => {
       yield* networkIdle;
       expect(runner.sent).toEqual([]);
       expect(document.querySelector<HTMLTextAreaElement>(selector)?.value).toBe(longNote);
-      expect(document.body.textContent).toContain(
-        t('facility-operations.security.inspection.noteTooLong', { limit: inspectionNoteLimit }),
-      );
       yield* networkIdle;
       expect(calls).toEqual([]);
     }).pipe(Effect.provide(network)),

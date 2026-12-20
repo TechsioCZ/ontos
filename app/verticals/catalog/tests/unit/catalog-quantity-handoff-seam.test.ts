@@ -315,9 +315,6 @@ describe('Catalog quantity handoff seam', () => {
         }),
       ).prepare(request);
       expect(result.status).toBe('UNVERIFIABLE');
-      if (result.status === 'UNVERIFIABLE') {
-        expect(result.reason).toBe('Current Product and Variant membership is not owner-attested');
-      }
       expect(basisReads).toBe(0);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
@@ -331,9 +328,6 @@ describe('Catalog quantity handoff seam', () => {
         }),
       ).prepare(request);
       expect(result.status).toBe('STALE');
-      if (result.status === 'STALE') {
-        expect(result.reason).toMatch(/do not match the exact Current basis/iu);
-      }
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

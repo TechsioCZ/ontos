@@ -4,7 +4,6 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FinanceForbidden, FinanceReferenceUnavailable } from '../../shared/actions/apply-command.ts';
 import { FinanceForbiddenProblemSchema, mapFinanceForbiddenProblem } from '../../shared/finance-action-problems.ts';
-import { knownReasonText } from '../../src/routes/[lang]/finance/finance-ui.tsx';
 import {
   EXPORT_ISSUER_IDENTITY_FORBIDDEN,
   EXPORT_PARTNER_IDENTITY_FORBIDDEN,
@@ -32,7 +31,6 @@ describe('accounting export reference refusals', () => {
       EXPORT_ISSUER_IDENTITY_FORBIDDEN,
     ]);
     expect(FinanceForbiddenProblemSchema.fields.status.literal).toBe(403);
-    expect(knownReasonText(problem.detail)).toContain('nemá právo číst identifikaci firmy');
   });
 
   it('a Party Registry refusal of the partner read is a permission problem with its own reason', () => {
@@ -45,7 +43,6 @@ describe('accounting export reference refusals', () => {
       }),
     );
     expect([Schema.is(FinanceForbidden)(refused), refused.reason]).toEqual([true, EXPORT_PARTNER_IDENTITY_FORBIDDEN]);
-    expect(knownReasonText(EXPORT_PARTNER_IDENTITY_FORBIDDEN)).toContain('identifikaci obchodních partnerů');
   });
 
   it('an unreachable or failing owner stays unavailable (503)', () => {

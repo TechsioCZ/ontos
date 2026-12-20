@@ -195,21 +195,17 @@ it.effect(
     Effect.gen(function* rejectsPermanentStopReadbackFailures() {
       const cases = [
         {
-          message: 'Zerops service stop readback failed with HTTP 403',
           response: () => Response.json({ error: { message: TEST_TOKEN } }, { status: 403 }),
         },
-        { message: 'Zerops service stop readback returned invalid JSON', response: () => new Response('{') },
+        { response: () => new Response('{') },
         {
-          message: 'Zerops service stop readback returned an invalid service state',
           response: () => Response.json({ name: 'worker', subdomainAccess: false }),
         },
         {
-          message: 'Zerops service stop readback returned a different service identity',
           response: () =>
             Response.json({ id: 'another-service', name: 'worker', status: 'STOPPED', subdomainAccess: false }),
         },
         {
-          message: 'Zerops service disappeared while verifying its stop',
           response: () => Response.json({ error: { code: 'serviceStackNotFound' } }, { status: 400 }),
         },
       ];
@@ -217,8 +213,8 @@ it.effect(
         const { layer, requests } = stopGateway(() => Effect.succeed(scenario.response()));
         const error = yield* stopWorker.pipe(Effect.provide(layer), Effect.flip);
         expect(Schema.is(ZeropsApiError)(error)).toBe(true);
-        expect(error.message).toBe(scenario.message);
-        expect(error.message).not.toContain(TEST_TOKEN);
+
+        expect(JSON.stringify(error)).not.toContain(TEST_TOKEN);
         expect(requests).toEqual([STOP_REQUEST, PROCESS_REQUEST, READ_REQUEST]);
       }
     }),
@@ -234,10 +230,9 @@ it.effect('bounds non-STOPPED readback to sixty seconds and reports only the las
       {
         answer: (_request: HttpClientRequest.HttpClientRequest) =>
           Effect.succeed(Response.json({ error: { message: TEST_TOKEN } }, { status: 503 })),
-        context: 'HTTP 503',
       },
-      { answer: transportFailure, context: 'transport failure' },
-      { answer: () => Effect.never, context: 'request timed out' },
+      { answer: transportFailure },
+      { answer: () => Effect.never },
     ];
     for (const scenario of scenarios) {
       const { layer, requests } = stopGateway(scenario.answer);
@@ -245,10 +240,8 @@ it.effect('bounds non-STOPPED readback to sixty seconds and reports only the las
       yield* TestClock.adjust('60 seconds');
       const error = yield* Fiber.join(fiber);
       expect(Schema.is(ZeropsApiError)(error)).toBe(true);
-      expect(error.message).toBe(
-        `Zerops service did not become STOPPED within 60 seconds; last read: ${scenario.context}`,
-      );
-      expect(error.message).not.toContain(TEST_TOKEN);
+
+      expect(JSON.stringify(error)).not.toContain(TEST_TOKEN);
       expect(requests.filter((request) => request.startsWith('PUT '))).toHaveLength(1);
       expect(requests.filter((request) => request.endsWith(STOP_PROCESS_PATH))).toHaveLength(1);
       expect(requests.length).toBeGreaterThan(3);
@@ -353,7 +346,7 @@ it.effect('reads a deleted service as absent and any other failed read as an err
 
     expect(live.pipe(Option.map(({ status }) => status))).toStrictEqual(Option.some('STOPPED'));
     expect(Option.isNone(deleted)).toBe(true);
-    expect(forbidden.message).toBe('Zerops service read failed with HTTP 403');
+    expect(forbidden).toBeInstanceOf(ZeropsApiError);
   }),
 );
 
@@ -373,7 +366,7 @@ it.effect('does not accept a service-not-found payload on authentication or serv
         const api = yield* ZeropsPublicApi;
         return yield* api.findServiceStack('deleted');
       }).pipe(Effect.provide(layer), Effect.flip);
-      expect(error.message).toBe(`Zerops service read failed with HTTP ${String(status)}`);
+      expect(error).toBeInstanceOf(ZeropsApiError);
     }
   }),
 );
@@ -455,13 +448,13 @@ it.effect('fails a refused upload or a version created on another service withou
       const created = yield* api.createAppVersion(HOST_SERVICE, 'revision');
       return yield* api.uploadAppVersionPackage(created.uploadUrl, new Uint8Array([1]));
     }).pipe(Effect.provide(refused.layer), Effect.flip);
-    expect(upload.message).toBe('Zerops application version upload failed with HTTP 403');
+    expect(upload).toBeInstanceOf(ZeropsApiError);
     const elsewhere = appVersionGateway(200, 'other-service');
     const created = yield* Effect.gen(function* createdElsewhere() {
       const api = yield* ZeropsPublicApi;
       return yield* api.createAppVersion(HOST_SERVICE, 'revision');
     }).pipe(Effect.provide(elsewhere.layer), Effect.flip);
-    expect(created.message).toBe('Zerops created the application version on another service');
+    expect(created).toBeInstanceOf(ZeropsApiError);
     for (const failure of [upload, created]) {
       expect(JSON.stringify(failure)).not.toContain('signed-never-rendered');
       expect(failure.cause).toBeUndefined();

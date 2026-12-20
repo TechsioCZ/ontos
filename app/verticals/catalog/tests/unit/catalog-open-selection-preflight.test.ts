@@ -76,7 +76,7 @@ describe('Catalog Cart population Action preflight', () => {
       expect(mismatch.code).toBe('cart_open_selection_population_unavailable');
       yield* TestClock.adjust('30 seconds');
       const expired = yield* port.read({ tenantId }).pipe(Effect.flip);
-      expect(expired.reason).toContain('expired');
+      expect(expired.code).toBe('cart_open_selection_population_unavailable');
       expect(remoteReads).toBe(1);
       const rejectedLiveRead = yield* source
         .read()

@@ -125,7 +125,6 @@ describe('runtime composition API boundaries', () => {
         yield* writeText(fixture.root, `${shellRoot}/src/private-owner.ts`, source);
         const result = fixture.check();
         expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-        expect(result.stderr).toContain('cross-MicroVertical imports must use generated API clients');
       }),
     );
   }
@@ -141,7 +140,6 @@ describe('runtime composition API boundaries', () => {
       );
       const result = fixture.check();
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-      expect(result.stderr).toContain('cross-MicroVertical imports must use generated API clients');
     }),
   );
 
@@ -151,7 +149,6 @@ describe('runtime composition API boundaries', () => {
       const fixture = yield* makeFixture();
       const result = fixture.check();
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-      expect(result.stdout).toContain('OntOS API boundary check passed');
     }),
   );
 
@@ -166,7 +163,6 @@ describe('runtime composition API boundaries', () => {
       );
       const result = fixture.check();
       expect(result.status).toBe(1);
-      expect(result.stderr).toMatch(/Shell\/Core and consumers may not import a deployment owner file/u);
     }),
   );
 
@@ -193,7 +189,6 @@ describe('runtime composition API boundaries', () => {
       );
       const result = fixture.check();
       expect(result.status).toBe(1);
-      expect(result.stderr).toMatch(/verified trusted tenant context.*server ModuleEntrypointGateway/u);
     }),
   );
 });

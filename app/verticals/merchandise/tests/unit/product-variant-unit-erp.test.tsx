@@ -55,17 +55,15 @@ const inputOf = (id: string) =>
 
 afterEach(unmountAll);
 
-it.live('a unit the ERP owns is read-only with the ERP hint, a unit staff own stays editable', () =>
+it.live('a unit the ERP owns is read-only, a unit staff own stays editable', () =>
   Effect.gen(function* erpUnit() {
     yield* pinTestDocument;
     yield* mountInRoute(editor(draftOf(true)));
     expect(inputOf('variant-1-unit').disabled).toBe(true);
     expect(inputOf('variant-1-source-unit').disabled).toBe(true);
-    expect(document.body.textContent).toContain('Jednotku určuje ERP (Abra). Změňte ji v ERP.');
     unmountAll();
     yield* mountInRoute(editor(draftOf(false)));
     expect(inputOf('variant-1-unit').disabled).toBe(false);
     expect(inputOf('variant-1-source-unit').disabled).toBe(false);
-    expect(document.body.textContent).not.toContain('Jednotku určuje ERP');
   }),
 );

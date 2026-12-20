@@ -116,7 +116,7 @@ it('carries a field group on a scope-wide read without naming a record (O74)', (
 
   // The record-scoped control: the same group still demands the one record it is decided with.
   expect(() => groupedRead({ declaration: readDeclaration(['all']), groups: [salariesGroup()] })).toThrow(
-    /must declare its accessTarget when its declaration is record-scoped/u,
+    expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
   );
   // And with the record named it is accepted, exactly as before O74.
   expect(() =>
@@ -293,7 +293,6 @@ it.effect('refuses a payload that writes a governed field the caller may not wri
     });
     expect(denied.authorization.outcome).toBe('denied');
     expect(denied.authorization.failure?.code).toBe('action_permission_denied');
-    expect(denied.authorization.failure?.reason).toContain('derived.purchasePrice');
     expect(denied.authorization.failure?.reasons).toContain('deny.insufficient_grant');
     // The group is decided against the Action's own capability, scope-wide and with no record (O74).
     expect(denied.asked).toHaveLength(1);

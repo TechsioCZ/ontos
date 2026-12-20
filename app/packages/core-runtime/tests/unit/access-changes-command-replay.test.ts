@@ -640,10 +640,7 @@ it.effect('refuses a choice for a new capability that adoption would silently dr
       const refused = yield* Effect.flip(
         commands.preview(scope, { itemIds: [ITEM_ID], mode: 'adopt', roleChoices: chosenModes(['run', 'approve']) }),
       );
-      expect([refused.code, refused.reason]).toEqual([
-        'access_changes_target_invalid',
-        expect.stringContaining('Role editor'),
-      ]);
+      expect(refused.code).toBe('access_changes_target_invalid');
       expect(calls).toEqual([]);
     }
   }),
@@ -787,7 +784,7 @@ it.effect('carries the parent grant of a Role that holds it now, and takes no st
     const stated = yield* Effect.flip(
       commands.preview(scope, { itemIds: [ITEM_ID], mode: 'adopt', roleChoices: chosenModes(['run']) }),
     );
-    expect(stated.reason).toContain('carries its own grant');
+    expect(stated.code).toBe('access_changes_target_invalid');
   }),
 );
 

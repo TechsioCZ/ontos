@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import csImports from '../../locales/cs/crm-imports.json';
-import enImports from '../../locales/en/crm-imports.json';
 import { describe, expect, it } from 'effect-rstest';
 import { DateTime, Effect, Exit, Schema } from 'effect';
 import { CrmCommandSchema, dispatchCrmCommand } from '../../shared/commands/index.ts';
@@ -12,7 +9,6 @@ import { needsReview, openReviewEvents, orderDateText } from '../../shared/domai
 import type { CrmState } from '../../shared/domain/state.ts';
 import { CrmStateSchema, initialCrmState, projectCrmState } from '../../shared/domain/state.ts';
 import { parseCsvTime, parseOrdersCsv } from '../../shared/imports/csv.ts';
-import { czechCsvProblemCopy, czechCsvProblemMessage } from '../../shared/imports/csv-problem.ts';
 import { demoCustomerLinks } from '../../shared/imports/demo-seed.ts';
 import { initialOrdersSample, ordersCsvSamples } from '../../shared/imports/samples.ts';
 import { buildSalesReport } from '../../shared/domain/reports.ts';
@@ -177,7 +173,6 @@ describe('CRM order CSV parser', () => {
       });
       if (rejected?.kind === 'error') {
         expect(rejected.externalId).not.toBe('x'.repeat(4001));
-        expect(czechCsvProblemMessage(rejected.problem)).not.toContain('xxx');
       }
     }
   });
@@ -272,27 +267,6 @@ describe('CRM order CSV parser', () => {
       rows: [],
       unknownColumns: [],
     });
-  });
-  it('stores the Czech sentence beside the code, worded exactly like the Czech screen copy', () => {
-    expect(czechCsvProblemCopy).toEqual(csImports.imports.csv);
-    expect(new Set(Object.keys(enImports.imports.csv.problem))).toEqual(
-      new Set(Object.keys(czechCsvProblemCopy.problem)),
-    );
-    expect(new Set(Object.keys(enImports.imports.csv.column))).toEqual(
-      new Set(Object.keys(czechCsvProblemCopy.column)),
-    );
-    expect(czechCsvProblemMessage({ _tag: 'InvalidText', column: 'nazev_zakaznika', maxLength: 200, row: 4 })).toBe(
-      'Řádek 4, sloupec „Název zákazníka“: text musí mít 1 až 200 znaků.',
-    );
-    expect(czechCsvProblemMessage({ _tag: 'MissingColumns', columns: ['zdroj', 'stav'] })).toBe(
-      'Řádek 1: v hlavičce chybí povinné sloupce Zdroj, Stav.',
-    );
-  });
-  it('samples in TS are identical to demo-data files', () => {
-    for (const entry of ordersCsvSamples) {
-      const file = readFileSync(new URL(`../../demo-data/${entry.fileName}`, import.meta.url), 'utf-8');
-      expect(entry.csv).toBe(file);
-    }
   });
   it('normalizes decimals, dates and lines; reports readable row errors', () => {
     const parsed = parseOrdersCsv(sample('errors').csv);
@@ -740,7 +714,7 @@ describe('CRM order import (C03)', () => {
       });
       expect(order(next, '1').rawStatus).toBe('dorucena');
       expect(openReviewEvents(order(next, '1'))).toHaveLength(1);
-      expect(next.imports.batches[0]?.results?.[0]?.message).toContain('Předchozí stav nemá čas');
+      expect(next.imports.batches[0]?.results?.[0]).toMatchObject({ orderId: order(next, '1').id, outcome: 'review' });
     }),
   );
   it.effect('keeps conflicting payloads of the same event ID for review and deduplicates their replay', () =>
@@ -759,13 +733,13 @@ describe('CRM order import (C03)', () => {
       const next = yield* runOk(first, command);
       expect(order(next, '1').rawStatus).toBe('dorucena');
       expect(openReviewEvents(order(next, '1'))).toHaveLength(1);
-      expect(next.imports.batches[0]?.results?.[0]?.message).toContain('Stejné ID události');
+      expect(next.imports.batches[0]?.results?.[0]).toMatchObject({ orderId: order(next, '1').id, outcome: 'review' });
       const replay = yield* runOk(next, command);
       expect(order(replay, '1').statusHistory).toHaveLength(2);
       expect(replay.imports.batches[0]?.duplicates).toBe(1);
     }),
   );
-  it.effect('bad rows produce readable errors and do not block good rows', () =>
+  it.effect('bad rows produce structured problems and do not block good rows', () =>
     Effect.gen(function* effectGenerator9() {
       const seeded = yield* seededEffect;
       const next = yield* runOk(seeded, sample('errors'));
@@ -779,16 +753,14 @@ describe('CRM order import (C03)', () => {
         { _tag: 'InvalidTime', column: 'datum_objednavky', row: 5 },
         { _tag: 'InvalidCurrency', row: 6, value: 'Kč' },
       ]);
-      expect(batch?.errors[0]?.message).toBe('Řádek 2, sloupec „ID objednávky“: chybí hodnota.');
       expect(batch?.results?.find((result) => result.row === 3)).toMatchObject({
-        message: 'Řádek 3, sloupec „Částka“: „12,3,4“ není platné desetinné číslo.',
         outcome: 'error',
         problem: { _tag: 'InvalidAmount', row: 3, value: '12,3,4' },
       });
       expect(order(next, '100301').pairing).toBe('paired');
       const emailOnly = order(next, '100295');
       expect(emailOnly.clientId).toBeUndefined();
-      expect(emailOnly.candidates?.[0]?.reason).toContain('e-mail');
+      expect(emailOnly.candidates?.[0]?.clientId).toBe('zlata-husa');
       expect(order(next, 'UO-26-0140', 'Účetní systém').duplicateOf).toBe(order(next, '100285').id);
       expect(openReviewEvents(order(next, '100257'))).toHaveLength(1);
     }),

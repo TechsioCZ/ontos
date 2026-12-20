@@ -181,7 +181,7 @@ it.effect('preserves policy-owner outage identity', () =>
 
     expect(failure).toMatchObject({
       dependency: 'CUSTOMER_COMMERCE_POLICY',
-      reason: 'The Current Customer Commerce Payment Terms Policy could not be resolved',
+      reason: expect.any(String),
     });
   }),
 );

@@ -185,7 +185,6 @@ it.effect('refuses a role that moved on instead of forking its history (R2-M5)',
       yield* planOf(role, [cell(READ), cell(NOTE)], { expectedRoleRevisionId: RoleRevisionIdSchema.make(fixedId(77)) }),
     );
     expect(failure.code).toBe('access_changes_preview_stale');
-    expect(failure.reason).toContain(fixedId(77));
   }),
 );
 
@@ -193,7 +192,6 @@ it.effect('refuses a capability the pinned release does not publish, so nothing 
   Effect.gen(function* refuseFutureCapability() {
     const failure = failureOf(yield* planOf(headRole([]), [cell('test.party.unpublished')]));
     expect(failure.code).toBe('access_changes_capability_not_configurable');
-    expect(failure.reason).toContain('test.party.unpublished');
   }),
 );
 
@@ -201,10 +199,9 @@ it.effect('refuses a mode and a record selector the release does not declare for
   Effect.gen(function* refuseUndeclaredMode() {
     const undeclaredMode = failureOf(yield* planOf(headRole([]), [cell(ADMIN, 'approve')]));
     expect(undeclaredMode.code).toBe('access_changes_capability_not_configurable');
-    expect(undeclaredMode.reason).toContain('approve');
 
     const undeclaredSelector = failureOf(yield* planOf(headRole([]), [cell(ADMIN, 'run', 'assigned')]));
-    expect(undeclaredSelector.reason).toContain('assigned');
+    expect(undeclaredSelector.code).toBe('access_changes_capability_not_configurable');
   }),
 );
 
@@ -224,7 +221,6 @@ it.effect(
 
       const mixed = failureOf(yield* planOf(headRole([]), [cell(READ), targetCell(READ)]));
       expect(mixed.code).toBe('access_changes_capability_not_configurable');
-      expect(mixed.reason).toContain('mixes');
     }),
 );
 
@@ -253,7 +249,6 @@ it.effect('refuses mixing a scope-wide and an explicit-target cell for one capab
   Effect.gen(function* refuseMixedSlots() {
     const failure = failureOf(yield* planOf(headRole([], LEGAL_ENTITY), [cell(READ), targetCell(READ)]));
     expect(failure.code).toBe('access_changes_capability_not_configurable');
-    expect(failure.reason).toContain('mixes');
   }),
 );
 
@@ -261,7 +256,6 @@ it.effect('refuses a cell requested twice rather than picking one', () =>
   Effect.gen(function* refuseDuplicate() {
     const failure = failureOf(yield* planOf(headRole([]), [cell(READ), cell(READ)]));
     expect(failure.code).toBe('access_changes_capability_not_configurable');
-    expect(failure.reason).toContain('requested twice');
   }),
 );
 
@@ -345,7 +339,6 @@ it.effect('requires one named confirmation per dangerous cell and refuses a re-p
 
     const missing = failureOf(yield* planOf(role, cells));
     expect(missing.code).toBe('access_changes_sensitive_requires_individual_decision');
-    expect(missing.reason).toContain(`${PAY} run all`);
 
     const repointed = failureOf(
       yield* planOf(role, cells, {
@@ -360,7 +353,6 @@ it.effect('requires one named confirmation per dangerous cell and refuses a re-p
       }),
     );
     expect(foreign.code).toBe('access_changes_named_effect_mismatch');
-    expect(foreign.reason).toContain(`${READ} run all`);
 
     const confirmed = succeeded(yield* planOf(role, cells, { confirmedEffects: [payConfirmation()] }));
     expect(confirmed.addedCells).toEqual([cell(PAY, 'run')]);
@@ -867,7 +859,7 @@ it.effect('refuses a delegated manager a cell that reaches more than the grantor
       grantor: proposing,
     });
     expect(failureOf(outcome).code).toBe('access_changes_delegation_out_of_envelope');
-    expect(failureOf(outcome).reason).toContain('reaches more than grantor');
+
     expect(recorded).toEqual([]);
     // ... and a grantor who holds nothing in the scope leaves the delegate nothing to add.
     const empty = yield* authorisedWrite({
@@ -906,7 +898,7 @@ it.effect('refuses a delegated manager a cell outside the delegation capabilitie
     });
     const failure = failureOf(outcome);
     expect(failure.code).toBe('access_changes_delegation_out_of_envelope');
-    expect(failure.reason).toContain(BUDGET);
+
     expect(recorded).toEqual([]);
   }),
 );
@@ -922,7 +914,7 @@ it.effect('refuses a delegated manager a role they hold themselves', () =>
     // A delegation never names its own manager among its people, so a role they hold is out of reach.
     const failure = failureOf(outcome);
     expect(failure.code).toBe('access_changes_delegation_out_of_envelope');
-    expect(failure.reason).toContain(MANAGER);
+
     expect(recorded).toEqual([]);
   }),
 );

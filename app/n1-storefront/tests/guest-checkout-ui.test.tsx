@@ -106,11 +106,11 @@ describe("N1 guest checkout composition", () => {
             result={result}
           />,
         );
-        expect(html).toContain("Cena bez DPH včetně dopravy");
+        expect(html).toContain(getDictionary("cs").checkout.netIncludesShipping);
         expect(html).toContain("126,61");
         expect(html).toContain("153,2");
         expect(html).not.toContain("-2,39");
-        expect(html).toContain("Z toho doprava");
+        expect(html).toContain(getDictionary("cs").checkout.shippingIncluded);
       }),
   );
 

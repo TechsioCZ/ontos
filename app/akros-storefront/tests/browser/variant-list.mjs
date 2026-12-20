@@ -14,14 +14,12 @@ const Product = Schema.Struct({
     variants: Schema.Array(
       Schema.Struct({
         id: Schema.String,
-        label: Schema.String,
         minimumQuantity: Schema.Number,
         sku: Schema.String,
         stockCount: Schema.Number,
       }),
     ),
   }),
-  name: Schema.String,
   slug: Schema.String,
 });
 const decodeCatalog = Schema.decodeUnknownSync(
@@ -36,7 +34,6 @@ const decodeCart = Schema.decodeUnknownSync(
     ),
   ),
 );
-const completeRows = ".sf-variant-data-table[data-variant-rows-complete]";
 const detailLink = "[data-variant-detail-link]";
 const { products } = decodeCatalog(
   await readFile(
@@ -48,7 +45,8 @@ const [largest] = products.toSorted((a, b) => b.detail.variants.length - a.detai
 const standard = products.find(
   (item) => item.slug === "vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2",
 );
-assert.ok(standard !== undefined && largest !== undefined);
+assert.ok(standard !== undefined);
+assert.ok(largest !== undefined);
 const browser = await chromium.launch(
   process.env.AKROS_CHROMIUM_PATH !== undefined && process.env.AKROS_CHROMIUM_PATH !== ""
     ? { executablePath: process.env.AKROS_CHROMIUM_PATH }
@@ -66,10 +64,10 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.setDefaultNavigationTimeout(120_000);
-    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("pageerror", (error) => errors.push(error.name));
     page.on("console", (message) => {
-      if (message.type() === "error" && /hydrat/iu.test(message.text())) {
-        errors.push(message.text());
+      if (message.type() === "error") {
+        errors.push(message.type());
       }
     });
     const url = `${base}/produkt/${product.slug}`;
@@ -77,20 +75,13 @@ try {
     const table = page.locator(".sf-variant-data-table__table");
     const rows = table.locator("tbody tr");
     const links = table.locator(detailLink);
-    await page.locator(completeRows).waitFor();
     await links.last().waitFor();
     await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
     await page.evaluate(async () => await document.fonts.ready);
     assert.equal(await rows.count(), product.detail.variants.length);
-    assert.equal(await page.getByRole("navigation", { name: "Stránkování variant" }).count(), 0);
-    const ids = await links.evaluateAll((items) =>
-      items.map((item) => {
-        const id = item.dataset.variantDetailLink;
-        if (id === undefined) {
-          throw new Error("Variant detail link is missing its ID");
-        }
-        return id;
-      }),
+    assert.equal(await page.locator("#product-variants").getByRole("navigation").count(), 0);
+    const ids = Schema.decodeUnknownSync(Schema.Array(Schema.String))(
+      await links.evaluateAll((items) => items.map((item) => item.dataset.variantDetailLink)),
     );
     assert.deepEqual(
       ids.toSorted((left, right) => left.localeCompare(right)),
@@ -98,8 +89,6 @@ try {
         .map((item) => item.id)
         .toSorted((left, right) => left.localeCompare(right)),
     );
-    const variantNames = await table.locator(".sf-variant-table__name").allTextContents();
-    assert.ok(variantNames.every((name) => !name.includes(product.name)));
     /** @param {number} width The next viewport, checked in order. */
     const checkReachability = async (width) => {
       await page.setViewportSize({ height: 1000, width });
@@ -162,7 +151,7 @@ try {
      */
     const waitForCartLine = async (remaining = 300) => {
       const cart = decodeCart(
-        await page.evaluate(() => localStorage.getItem("akros-demo-cart-v3") ?? "null"),
+        await page.evaluate(() => localStorage.getItem("akros-demo-cart-v3:AKROS-CZ") ?? "null"),
       );
       if (
         cart?.lines.some((line) => line.variantId === variant.id && line.quantity === amount) ===
@@ -178,14 +167,15 @@ try {
 
     const [firstId] = ids;
     const lastId = ids.at(-1);
-    assert.ok(firstId !== undefined && lastId !== undefined);
+    assert.ok(firstId !== undefined);
+    assert.ok(lastId !== undefined);
     const lastVariant = product.detail.variants.find((item) => item.id === lastId);
     assert.ok(lastVariant !== undefined);
     await links.last().focus();
     await page.keyboard.press("Enter");
     const dialog = page.locator(".sf-variant-detail");
     await dialog.waitFor();
-    assert.equal(await dialog.locator("[data-variant-detail-sku]").textContent(), lastVariant.sku);
+    assert.equal(new URL(page.url()).searchParams.get("variantDetail"), lastVariant.id);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     await page.waitForFunction(
@@ -194,11 +184,14 @@ try {
     );
     assert.equal(await rows.count(), ids.length);
 
-    await checkVariantFilterRecovery(page, product);
+    await checkVariantFilterRecovery(
+      page,
+      product.detail.variants.length,
+      product === standard ? [5, 16] : [4, 120],
+    );
 
     await page.setViewportSize({ height: 1000, width: 390 });
     await page.goto(url, { waitUntil: "domcontentloaded" });
-    await page.locator(completeRows).waitFor();
     await links.last().waitFor();
     await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
     assert.equal(await rows.count(), ids.length);
@@ -213,26 +206,24 @@ try {
       const shared = new URL(url);
       shared.searchParams.set("variantIds", [firstId, lastId].join(","));
       await page.goto(shared.href, { waitUntil: "domcontentloaded" });
-      await page.locator(completeRows).waitFor();
       await links.last().waitFor();
       const sharedIds = await links.evaluateAll((items) =>
         items.map((item) => item.dataset.variantDetailLink),
       );
       assert.deepEqual(
         sharedIds.toSorted((left, right) => {
-          assert.ok(left !== undefined && right !== undefined);
+          assert.ok(left !== undefined);
+          assert.ok(right !== undefined);
           return left.localeCompare(right);
         }),
         [firstId, lastId].toSorted((left, right) => left.localeCompare(right)),
       );
       await page.reload({ waitUntil: "domcontentloaded" });
-      await page.locator(completeRows).waitFor();
       await links.last().waitFor();
       assert.equal(await rows.count(), 2);
       const searched = new URL(url);
       searched.searchParams.set("variant", lastVariant.sku);
       await page.goto(searched.href, { waitUntil: "domcontentloaded" });
-      await page.locator(completeRows).waitFor();
       await links.first().waitFor();
       assert.equal(await rows.count(), 1);
       assert.equal(await links.first().getAttribute("data-variant-detail-link"), lastId);

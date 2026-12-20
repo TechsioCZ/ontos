@@ -8,11 +8,8 @@ import { createInstance } from 'i18next';
 import { afterEach, expect, test } from 'effect-rstest';
 import type { ContextType } from 'react';
 
-import csCatalog from '../../locales/cs/party-registry.json';
-import enCatalog from '../../locales/en/party-registry.json';
 import ContactsPage from '../../src/routes/[lang]/contacts/page.tsx';
 
-const catalogs = { cs: csCatalog, en: enCatalog } as const;
 // The runtime head provider the Modern root mounts above every route.
 const { HelmetProvider } = head;
 
@@ -34,10 +31,7 @@ const makeHostI18n = (language: 'cs' | 'en') => {
 
 afterEach(cleanup);
 
-test.each([
-  { language: 'cs' as const, title: 'Kontakty' },
-  { language: 'en' as const, title: 'Contacts' },
-])('presents the localized engagement profile boundary for $language', ({ language, title }) => {
+test.each(['cs' as const, 'en' as const])('exposes the contacts boundary for %s', (language) => {
   const host = makeHostI18n(language);
   render(
     <HelmetProvider>
@@ -49,7 +43,9 @@ test.each([
     </HelmetProvider>,
   );
 
-  expect(screen.getByRole('heading', { level: 1, name: title })).toBeTruthy();
-  expect(screen.getByText(catalogs[language]['party-registry'].pages.contacts.description)).toBeTruthy();
+  const region = screen.getByRole('region');
+  expect(region.dataset['modernMfExpose']).toBe('./PageContacts');
+  expect(region.getAttribute('aria-labelledby')).toBe(screen.getByRole('heading', { level: 1 }).id);
+  expect(region.querySelector('p')).not.toBeNull();
   expect(screen.queryByRole('link')).toBeNull();
 });

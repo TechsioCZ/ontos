@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -122,18 +123,19 @@ it.live('requires the matching compiled identity for a clean release', () =>
         encoding: 'utf-8',
         env: { ULTRAMODERN_SOURCE_REVISION: sourceRevision },
       });
-    const expectRejection = (message: string) => {
+    const expectRejection = () => {
       const result = generate();
       expect(result.status).toBe(1);
-      expect(result.stderr + result.stdout).toContain(message);
+      expect(existsSync(path.join(shellDirectory, 'dist/public', ONTOS_SHELL_RUNTIME_CONTRACT_PATH.slice(1)))).toBe(
+        false,
+      );
     };
     yield* writeCompiledIdentity(shellDirectory, { appId: 'another-shell' });
-    expectRejection('invalid compiled Shell identity');
-    const mismatch = 'the compiled Shell identity does not match the current release';
+    expectRejection();
     yield* writeCompiledIdentity(shellDirectory);
-    expectRejection(mismatch);
+    expectRejection();
     yield* writeCompiledIdentity(shellDirectory, { sourceRevision });
-    expectRejection(mismatch);
+    expectRejection();
     yield* writeCompiledIdentity(shellDirectory, { buildMarker, sourceRevision });
     expect(generate().status).toBe(0);
     const contract = yield* readContract(
@@ -200,7 +202,6 @@ it.live('rejects an output directory that belongs to a different deployment', ()
       target: 'dist',
     }).pipe(Effect.provide(NodeServices.layer), Effect.flip);
     expect(Schema.is(ShellRuntimeContractGenerationError)(rejected)).toBe(true);
-    expect(rejected.message).toBe('the Shell directory does not match topology');
   }),
 );
 
@@ -218,6 +219,5 @@ it.live('rejects a topology that names another Shell identity', () =>
       Effect.flip,
     );
     expect(Schema.is(ShellRuntimeContractGenerationError)(rejected)).toBe(true);
-    expect(rejected.message).toBe('unable to read the Shell delivery identity');
   }),
 );

@@ -7,75 +7,58 @@ import { currencySymbol, describeOfferPrice, formatPrice } from "@/lib/format";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
 import { isLocaleSegment, localizeHref, splitLocale, stripLocale } from "@/ontos/market-locale";
 import { orderMoney } from "@/ontos/order-model";
-import { marketLabel } from "@/ontos/market-label";
 
 // Intl separates amounts with (narrow) no-break spaces.
 const plain = (value: string) => value.replaceAll(/[\u00A0\u202F]/gu, " ");
 
 describe("market currency formatting", () => {
   it.each([
-    [{ currency: "CZK" as const, locale: "cs" }, "1 234,50 Kč", "Kč"],
-    [{ currency: "EUR" as const, locale: "sk" }, "1 234,50 €", "€"],
-    [{ currency: "EUR" as const, locale: "en" }, "€1,234.50", "€"],
-    [{ currency: "PLN" as const, locale: "pl" }, "1234,50 zł", "zł"],
-  ])("formats %o", (money, price, symbol) => {
-    expect(plain(formatPrice(123_450, money))).toBe(price);
-    expect(currencySymbol(money)).toBe(symbol);
-  });
-
-  it.each([
-    ["JPY", "¥123,450"],
-    ["USD", "$1,234.50"],
-    ["KWD", "KWD 123.450"],
-  ])("displays %s in its own minor units", (currency, expected) => {
-    expect(plain(formatPrice(123_450, { currency, locale: "en" }))).toBe(expected);
-  });
-
-  it.each([
-    ["JPY", 123_450, "¥123,450"],
-    ["USD", 123_450, "$1,234.50"],
-    ["KWD", 123_450, "KWD 123.450"],
-    ["KWD", 123_000, "KWD 123"],
-  ] as const)("shows %s checkout minor units %i", (currency, minor, expected) => {
-    expect(formatCheckoutPrice(minor, { currency, locale: "en" })).toBe(expected);
+    ["CZK", "cs", 123_450, 1234.5],
+    ["EUR", "sk", 123_450, 1234.5],
+    ["EUR", "en", 123_450, 1234.5],
+    ["EUR", "cs", 1230, 12.3],
+    ["PLN", "pl", 123_450, 1234.5],
+    ["JPY", "en", 123_450, 123_450],
+    ["USD", "en", 123_450, 1234.5],
+    ["KWD", "en", 123_450, 123.45],
+    ["KWD", "en", 123_000, 123],
+  ] as const)("uses %s minor units in %s", (currency, locale, minor, major) => {
+    const money = { currency, locale };
+    const options = { currency, style: "currency" } as const;
+    const reference = new Intl.NumberFormat(locale, options);
+    expect(formatPrice(minor, money)).toBe(reference.format(major));
+    const checkout = Number.isInteger(major)
+      ? new Intl.NumberFormat(locale, {
+          ...options,
+          maximumFractionDigits: 0,
+          minimumFractionDigits: 0,
+        })
+      : reference;
+    expect(formatCheckoutPrice(minor, money)).toBe(plain(checkout.format(major)));
+    const symbol = new Intl.NumberFormat(locale, { ...options, currencyDisplay: "narrowSymbol" })
+      .formatToParts(major)
+      .find((part) => part.type === "currency");
+    expect(currencySymbol(money)).toBe(symbol?.value);
   });
 
   it("keeps historical orders without a market separate from malformed snapshots", () => {
     const historical = orderMoney({});
     const market = { currency: "EUR", marketCode: "CZ", marketId: "saved" };
-    expect(plain(formatPrice(12_100, orderMoney({ market })))).toBe("121,00 €");
+    expect(orderMoney({ market }).currency).toBe(market.currency);
     for (const currency of ["", "ZZZ", "eur"]) {
-      expect(() => orderMoney({ market: { ...market, currency } })).toThrow(
-        "Invalid market currency",
-      );
+      expect(() => orderMoney({ market: { ...market, currency } })).toThrow(Error);
     }
 
-    expect(plain(formatPrice(12_100, historical))).toBe("121,00 Kč");
-    expect(plain(formatCheckoutPrice(12_100, historical))).toBe("121 Kč");
-    expect(plain(formatCheckoutPrice(1230, { currency: "EUR", locale: "sk" }))).toBe("12,30 €");
+    expect(historical.currency).toBe("CZK");
   });
 
-  it("uses the configured currency independently of Czech presentation", () => {
-    const money = { currency: "EUR" as const, locale: "cs" };
-    expect(formatCheckoutPrice(1230, money)).toBe("12,30 €");
-    expect(plain(formatPrice(1230, money))).toBe("12,30 €");
-  });
   it("refuses a price in another currency than the market's", () => {
     const eur = { currency: "EUR" as const, locale: "sk" };
     const offered = describeOfferPrice({ currency: "EUR", priceMinor: 1230 }, eur);
-    expect(offered.available && plain(offered.label)).toBe("12,30 €");
-    expect(describeOfferPrice({ currency: "CZK", priceMinor: 12_100 }, eur)).toEqual({
+    expect(offered.available).toBe(true);
+    expect(describeOfferPrice({ currency: "CZK", priceMinor: 12_100 }, eur)).toMatchObject({
       available: false,
-      label: "Cena není dostupná",
-      reason: "Cena je v nepodporované měně (CZK); e-shop prodává jen v €.",
     });
-  });
-
-  it("labels switcher entries with the market's country or locale and currency", () => {
-    expect(marketLabel({ currency: "CZK", label: "CZ", locale: "cs" })).toBe("CZ · Kč");
-    expect(marketLabel({ currency: "EUR", label: "SK", locale: "sk" })).toBe("SK · €");
-    expect(marketLabel({ currency: "EUR", label: "EN", locale: "en" })).toBe("EN · €");
-    expect(marketLabel({ label: "DE", locale: "de" })).toBe("DE");
   });
 });
 

@@ -1,4 +1,4 @@
-import { Effect, Exit } from 'effect';
+import { Predicate, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { startProcessDatabasePools } from '../zerops/process-database-pools.mts';
 
@@ -10,9 +10,8 @@ it.live('owns the process registry through startup and shutdown and rejects a se
         yield* startProcessDatabasePools;
         const registry = globalThis.ontosDatabasePoolRegistry;
         expect(registry).toBeDefined();
-        const duplicate = yield* Effect.exit(Effect.scoped(startProcessDatabasePools));
-        expect(Exit.isFailure(duplicate)).toBe(true);
-        expect(String(duplicate)).toContain('DatabasePoolHostAlreadyStarted');
+        const duplicate = yield* Effect.flip(Effect.scoped(startProcessDatabasePools));
+        expect(Predicate.isTagged(duplicate, 'DatabasePoolHostAlreadyStarted')).toBe(true);
         expect(globalThis.ontosDatabasePoolRegistry).toBe(registry);
       }),
     );

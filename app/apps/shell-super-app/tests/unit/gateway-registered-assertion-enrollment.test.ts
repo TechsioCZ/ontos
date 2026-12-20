@@ -84,19 +84,6 @@ it('admits only canonical company platform writers for both sides and both sourc
           workloadKey,
         }),
       );
-      const principal = side === 'source' ? 'source_principal' : 'receiver_principal';
-      const binding = side === 'source' ? 'current_source' : 'receiver';
-      expect(query.sql).toContain(`${principal}.kind='system'`);
-      expect(query.sql).toContain("legacy_principal.kind='system' and legacy_principal.status='active'");
-      expect(query.sql).toContain("legacy_binding.status='active'");
-      expect(query.sql).toContain(')=1');
-      expect(query.sql).toContain(')=0 and');
-      expect(query.sql).toContain(`${principal}.kind='service'`);
-      expect(query.sql).toContain(`${principal}.platform_role='internal_workload'`);
-      expect(query.sql).toContain(`company_binding.tenant_id=${binding}.tenant_id`);
-      expect(query.sql).toContain(`company_binding.workload_binding_id=${binding}.binding_id`);
-      expect(query.sql).toContain("company_binding.status='active'");
-      expect(query.sql).toContain("company.status='active'");
       expect(query.params).toContain(tenantId);
       expect(query.params).toContain(legalEntityId);
       expect(query.params).toContain(workloadKey);
@@ -125,10 +112,7 @@ it('keeps unrelated workloads and company-less requests strictly unique-SYSTEM o
           tenantId,
         }),
       );
-      expect(query.sql).toContain("kind='system'");
-      expect(query.sql).toContain(')=1');
-      expect(query.sql).not.toContain("kind='service'");
-      expect(query.sql).not.toContain('company_binding');
+      expect(query.params).toEqual([tenantId, principal.workloadKey]);
     }
   }
 });

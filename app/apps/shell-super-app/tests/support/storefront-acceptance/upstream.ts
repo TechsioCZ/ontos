@@ -124,23 +124,28 @@ const openApiFinding = (
 /** The OpenAPI document could not be read: the run has nothing to base an absence on, which is a defect and not a block. */
 export class UpstreamProbeFailure extends Schema.TaggedError<UpstreamProbeFailure>()('UpstreamProbeFailure', {
   reason: Schema.String,
+  source: Schema.Literals(['deployment', 'repository']),
 }) {
   override get message() {
     return this.reason;
   }
 }
 
-const decodeOpenApi = (source: string, text: string) =>
+const decodeOpenApi = (source: 'deployment' | 'repository', text: string) =>
   Schema.decodeUnknownEffect(Schema.fromJsonString(OpenApiSchema))(text).pipe(
     Effect.map(({ paths }) => paths),
     Effect.mapError(
-      () => new UpstreamProbeFailure({ reason: `${source} is missing or is not an OpenAPI document with paths` }),
+      () =>
+        new UpstreamProbeFailure({
+          reason: `${source === 'deployment' ? 'The deployed OpenAPI document' : D24_OPENAPI} is missing or is not an OpenAPI document with paths`,
+          source,
+        }),
     ),
   );
 
 export interface UpstreamDetection {
   /** Paths the deployed document and the versioned file do not both hold; empty when they agree. */
-  readonly drift: readonly string[];
+  readonly drift: readonly { readonly only: 'deployed' | 'versioned'; readonly path: string }[];
   readonly findings: ReadonlyMap<UpstreamKey, UpstreamFinding>;
 }
 
@@ -153,15 +158,15 @@ export const detectUpstream = Effect.fn('StorefrontAcceptance.detectUpstream')(f
   repository: Repository,
   deployedText: string,
 ) {
-  const deployed = yield* decodeOpenApi('The deployed OpenAPI document', deployedText);
-  const versioned = yield* decodeOpenApi(D24_OPENAPI, yield* repository.read(D24_OPENAPI));
+  const deployed = yield* decodeOpenApi('deployment', deployedText);
+  const versioned = yield* decodeOpenApi('repository', yield* repository.read(D24_OPENAPI));
   const drift = [
     ...Object.keys(deployed)
       .filter((path) => !(path in versioned))
-      .map((path) => `${path} is deployed only`),
+      .map((path) => ({ only: 'deployed' as const, path })),
     ...Object.keys(versioned)
       .filter((path) => !(path in deployed))
-      .map((path) => `${path} is versioned only`),
+      .map((path) => ({ only: 'versioned' as const, path })),
   ];
   const findings = new Map<UpstreamKey, UpstreamFinding>();
   for (const key of UpstreamKeySchema.literals) {

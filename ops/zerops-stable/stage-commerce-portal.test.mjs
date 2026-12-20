@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -77,13 +78,20 @@ test('the release sync leaves the migrated portal key in place, release after re
 });
 
 test('the release sync refuses an app without exactly one owner map', async () => {
-  await assert.rejects(sync(githubMap(), fakeStore({})), /Expected one installed owner map/u);
+  await assert.rejects(sync(githubMap(), fakeStore({})), operationalError);
 });
 
 test('the portal reconcile refuses every project and service but the preserved STABLE app, before reading anything', async () => {
   const log = () => {};
-  const stable = { ZEROPS_APP_SERVICE_ID: app, ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.projectId, ZEROPS_TOKEN: 'token' };
-  await assert.rejects(stageCommercePortal({ env: { ...stable, ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.demoProjectId }, log }), /Unexpected STABLE target/u);
-  await assert.rejects(stageCommercePortal({ env: { ...stable, ZEROPS_APP_SERVICE_ID: 'other' }, log }), /Unexpected STABLE target/u);
-  await assert.rejects(stageCommercePortal({ env: { ...stable, STABLE_BOOTSTRAP_JSON: '' }, log }), /STABLE_BOOTSTRAP_JSON is required/u);
+  const stable = { STAGE_DELIVERY_SCOPE: 'all', ZEROPS_STOREFRONT_SERVICE_ID: 'storefront', ZEROPS_APP_SERVICE_ID: app, ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.projectId, ZEROPS_TOKEN: 'token' };
+  await assert.rejects(stageCommercePortal({ env: { ...stable, ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.demoProjectId }, log }), operationalError);
+  await assert.rejects(stageCommercePortal({ env: { ...stable, ZEROPS_APP_SERVICE_ID: 'other' }, log }), operationalError);
+  await assert.rejects(stageCommercePortal({ env: { ...stable, STABLE_BOOTSTRAP_JSON: '' }, log }), operationalError);
+});
+
+test('stage portal refuses absent or unknown delivery scope before reading the bootstrap bundle', async () => {
+  for (const scope of [undefined, '', 'other']) {
+    await assert.rejects(stageCommercePortal({ env: { STAGE_DELIVERY_SCOPE: scope } }), /Expected STAGE_DELIVERY_SCOPE/u);
+  }
+  await assert.rejects(stageCommercePortal({ env: { STAGE_DELIVERY_SCOPE: 'app-akros' } }), /AKROS storefront service/u);
 });

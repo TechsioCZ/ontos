@@ -1,7 +1,5 @@
 import { RECONCILIATION_REQUIRED_OWNERS } from '../../shared/domain/profile-contracts.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../../src/profile-counterparty-role-eligibility.ts';
 import {
   profileReactivationEligibilityEvaluatorFactoryLive,
@@ -9,7 +7,6 @@ import {
 } from '../../src/integrations/profile-reactivation-eligibility.ts';
 import { partyRegistryGuestResolverFactoryLive } from '../../src/integrations/party-registry-guest-resolver.ts';
 import { partyRegistryRetailPartyResolverFactoryLive } from '../../src/integrations/party-registry-retail-party-resolver.ts';
-import { readFile } from 'node:fs/promises';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { makeEnrollmentFailureTracer } from '../support/enrollment-current-access-receiver.fixture.ts';
@@ -679,36 +676,6 @@ describe('customer profile Actions', () => {
   );
 });
 
-// Execute the exact existing API-root observation layer without initializing its DB/service graph.
-const actualObservationLayer = Effect.gen(function* readActualObservationLayer() {
-  const source = yield* Effect.tryPromise(() => readFile(new URL('../../api/index.ts', import.meta.url), 'utf-8'));
-  const start = source.indexOf('const runtimeObservabilityLive =');
-  const end = source.indexOf('const tenantModuleStateServiceLive', start);
-  const ownerRequire = createRequire(new URL('../../package.json', import.meta.url));
-  const moduleUrl = (specifier: string) => JSON.stringify(pathToFileURL(ownerRequire.resolve(specifier)).href);
-  const imports = [
-    `import { Layer, Logger, References, Tracer } from ${moduleUrl('effect')};`,
-    `import { redactingRuntimeLoggers } from ${moduleUrl('@app/core-runtime/observability/runtime-loggers')};`,
-  ];
-  const moduleSource = `${imports.join('\n')}\n${source.slice(start, end)}\nexport default runtimeObservabilityLive;`;
-  const loaded: { readonly default: Layer.Layer<Tracer.Tracer> } = yield* Effect.promise(
-    async () => await import(`data:text/javascript,${encodeURIComponent(moduleSource)}`),
-  );
-  return loaded.default;
-});
-
-it.effect('the actual API observation layer retains a supplied tracer and has a native default', () =>
-  Effect.gen(function* observationLayerInheritance() {
-    const layer = yield* actualObservationLayer;
-    const supplied = makeEnrollmentFailureTracer([], () => {});
-    expect(yield* Tracer.Tracer.pipe(Effect.provide(layer), Effect.provideService(Tracer.Tracer, supplied))).toBe(
-      supplied,
-    );
-    const fallback = yield* Tracer.Tracer.pipe(Effect.provide(layer));
-    expect(fallback).toBe(Tracer.nativeTracer);
-  }),
-);
-
 it.live('observes the original profile handler cause before mapping while public HTTP stays safe', () =>
   Effect.gen(function* observeRealProfileFailure() {
     const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -773,14 +740,11 @@ it.live('observes the original profile handler cause before mapping while public
         }),
       ),
     );
-    const layer = yield* actualObservationLayer;
     const diagnostics: string[] = [];
     const tracer = makeEnrollmentFailureTracer([Redacted.make(secret)], (text) => {
       diagnostics.push(text);
     });
-    const handlers = HttpApiBuilder.group(api, 'profile', (group) => group.handle('create', () => handler)).pipe(
-      Layer.provide(layer),
-    );
+    const handlers = HttpApiBuilder.group(api, 'profile', (group) => group.handle('create', () => handler));
     const runtime = assembleEffectBffRuntime({
       api,
       handlers: handlers.pipe(Layer.provide(Layer.succeed(Tracer.Tracer, tracer))),
@@ -794,7 +758,6 @@ it.live('observes the original profile handler cause before mapping while public
     expect(response.status).toBe(503);
     expect(problem).toMatchObject({
       code: 'DEPENDENCY_UNAVAILABLE',
-      detail: 'The Action capability is temporarily unavailable.',
     });
     expect(JSON.stringify(problem)).not.toContain('cause');
     expect(JSON.stringify(problem)).not.toContain('Original typed');

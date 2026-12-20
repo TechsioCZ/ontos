@@ -46,12 +46,17 @@ describe("cart XLSX export and import", () => {
       ],
       header,
     );
-    expect(strFromU8(unzipSync(bytes)["xl/worksheets/sheet1.xml"])).toContain("<v>1250.5</v>");
+
     const read = readCartXlsx(bytes);
     if (read.kind !== "read") {
       throw new Error("the export should read back");
     }
-    expect(read.records[0].cells).toStrictEqual(["kód", "název", "množství", "jednotka"]);
+    expect(read.records[0].cells).toStrictEqual([
+      header.code,
+      header.name,
+      header.quantity,
+      header.unit,
+    ]);
     expect(parseCartRecords(read.records)).toStrictEqual({
       invalid: [],
       rows: [
@@ -65,8 +70,9 @@ describe("cart XLSX export and import", () => {
   it("keeps formula-looking text as text, in the export and on import", () => {
     const bytes = toXlsx([{ name: "=HYPERLINK(1)", quantity: 2, sku: "-X", unit: "@ks" }], header);
     const sheet = strFromU8(unzipSync(bytes)["xl/worksheets/sheet1.xml"]);
-    expect(sheet).not.toContain("<f>");
-    expect(sheet).toContain('<t xml:space="preserve">=HYPERLINK(1)</t>');
+    const document = new DOMParser().parseFromString(sheet, "application/xml");
+    expect(document.getElementsByTagNameNS(MAIN, "f")).toHaveLength(0);
+    expect(document.getElementsByTagNameNS(MAIN, "c")).toHaveLength(8);
     const read = readCartXlsx(bytes);
     expect(read.kind === "read" && read.records[1].cells).toStrictEqual([
       "-X",

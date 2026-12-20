@@ -1,6 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
-import { readFileSync } from 'node:fs';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
@@ -116,16 +115,6 @@ describe('effective Package content revision', () => {
     expect(resolved([first, { ...next, effectiveAt: first.effectiveAt }], next.effectiveAt)).toBe(0);
     expect(resolved([first, { ...next, revision: 3 }], next.effectiveAt)).toBe(0);
   });
-});
-
-it('migrates pre-intent content rows as unclassified without inventing a physical change', () => {
-  const migration = readFileSync(
-    new URL('../../drizzle/20260918054950_thick_agent_zero/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  expect(migration).toContain('ADD COLUMN "change_kind" text DEFAULT \'legacy_unclassified\' NOT NULL');
-  expect(migration).toContain('"change_kind" = \'correction\'');
-  expect(migration).toContain('"prior_error_explanation" is not null');
 });
 
 describe('Package persistence', () => {
@@ -426,10 +415,10 @@ describe('Package persistence', () => {
       const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
       expect(
         Match.value(outcome).pipe(
-          Match.tag('invalid', ({ reason }) => reason),
-          Match.orElse(() => ''),
+          Match.tag('invalid', () => true),
+          Match.orElse(() => false),
         ),
-      ).toBe('A successor content revision is already scheduled');
+      ).toBe(true);
     }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 

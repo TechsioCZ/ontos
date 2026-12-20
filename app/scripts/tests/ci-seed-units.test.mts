@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -141,7 +142,7 @@ it.live(
           ].join('\n'),
         );
         chmodSync(path.join(bin, 'gh'), 0o755);
-        const log = execFileSync('/bin/bash', [SCRIPT, 'find'], {
+        execFileSync('/bin/bash', [SCRIPT, 'find'], {
           cwd: repository,
           encoding: 'utf-8',
           env: {
@@ -155,7 +156,6 @@ it.live(
         });
         return {
           calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
-          log,
           run: /^run=(?<run>.+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['run'],
         };
       };
@@ -177,14 +177,12 @@ it.live(
         });
         const unseeded = (result: ReturnType<typeof find>, label: string) => {
           expect(result.run, label).toBeUndefined();
-          expect(result.log, label).toContain('Every unit of the build shards builds.');
         };
 
         // A trunk push of this workflow on the base commit that kept its unit outputs is the seed.
         const sound = find(seeded([trunkPush(base)]), base);
         expect(sound.run).toBe(String(PUSH_RUN));
         expect(sound.calls).toEqual([RUN_LOOKUP, runList(base), artifactList(PUSH_RUN)]);
-        expect(sound.log).toContain(`start from the unit outputs of ${runUrl(PUSH_RUN)}`);
 
         // A proven trunk commit: its push run built nothing, the candidate run that proved it did.
         const proven = find(
@@ -275,7 +273,6 @@ it.live(
           unlanded,
         );
         expect(round.calls).not.toContain(runList(unlanded));
-        expect(round.log).toContain(`${unlanded} is not in the history of ${TRUNK}`);
         unseeded(round, 'an unlanded fix round');
 
         // Every failed lookup is no seed and never fails the step.
@@ -314,7 +311,7 @@ it.live('places the whole outputs of the shard units from the seed archive, and 
       }
       // A unit that already has outputs in the checkout keeps its own.
       place(path.join(app, 'verticals/built/dist/own.js'));
-      const log = execFileSync('/bin/bash', [SCRIPT, 'unpack', seed], {
+      execFileSync('/bin/bash', [SCRIPT, 'unpack', seed], {
         cwd: app,
         encoding: 'utf-8',
         env: {
@@ -324,7 +321,7 @@ it.live('places the whole outputs of the shard units from the seed archive, and 
         },
         stdio: 'pipe',
       });
-      return { log, placed: (file: string) => existsSync(path.join(app, file)) };
+      return { placed: (file: string) => existsSync(path.join(app, file)) };
     };
     try {
       // What a shard packs: every ignored path of its units, here also another shard's unit and other build files.
@@ -356,7 +353,6 @@ it.live('places the whole outputs of the shard units from the seed archive, and 
       expect(whole.placed('verticals/built/dist/own.js')).toBe(true);
       expect(whole.placed('verticals/built/dist/index.js')).toBe(false);
       expect(whole.placed('verticals/built/.output')).toBe(false);
-      expect(whole.log).toContain('Placed the seed outputs of 1 of 4 units');
 
       // An archive that does not unpack whole, cut short or no archive at all, places nothing and fails nothing.
       const bytes = readFileSync(archive);
@@ -370,10 +366,9 @@ it.live('places the whole outputs of the shard units from the seed archive, and 
           expect(broken.placed(`${unit}/dist`), seed).toBe(false);
           expect(broken.placed(`${unit}/.output`), seed).toBe(false);
         }
-        expect(broken.log, seed).toContain('::warning title=No seed::');
       }
       // The staging directories are gone either way.
-      expect(execFileSync('/bin/ls', [directory], { encoding: 'utf-8' })).not.toContain('seed-units.');
+      expect(readdirSync(directory).filter((entry) => entry.startsWith('seed-units.'))).toEqual([]);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }

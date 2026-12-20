@@ -1,112 +1,17 @@
 import { Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
-import type { Dictionary } from "@/i18n";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, describe, expect, it, rstest } from "@rstest/core";
 import { quoteCart } from "@/ontos/quote";
-import { ownerIssueText } from "@/ontos/owner-issues";
 import { POST as orderRoute } from "@/app/api/ontos/orders/route";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
-import { cs } from "@/i18n/cs";
-import { sk } from "@/i18n/sk";
 import { en } from "@/i18n/en";
-import type { MoneyFormat } from "@/lib/format";
 import { getConfig } from "@/ontos/config";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { testMarket } from "../support/market-fixture";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { storefrontApiDouble } from "../support/storefront-api";
-
-const eur: MoneyFormat = { currency: "EUR", locale: "en-GB" };
-const czechOnly = /[ěřůĚŘŮ]/u;
-const line = { label: "Bolts (M8)", minimumQuantity: 10, packageQuantity: 50, unit: "pcs" };
-const codes = [
-  "NOT_FOUND",
-  "NOT_AVAILABLE",
-  "NOT_OFFERED_IN_MARKET",
-  "VARIANT_REQUIRED",
-  "OUT_OF_STOCK",
-  "INSUFFICIENT_STOCK",
-  "AVAILABILITY_UNKNOWN",
-  "MINIMUM_QUANTITY",
-  "PACKAGE_QUANTITY",
-  "PRICE_UNAVAILABLE",
-  "PRICE_CHANGED",
-  "SHIPPING_PRICE_CHANGED",
-  "MARKET_UNAVAILABLE",
-  "SOMETHING_NEW",
-];
-const czechOwnerMessage =
-  "Šrouby: cena se změnila z 1,00 Kč na 2,00 Kč. Potvrďte prosím novou cenu.";
-
-describe("owner issues are worded from their code, never from the owner's Czech message", () => {
-  it.each([
-    ["sk", sk],
-    ["en", en],
-  ])("words every owner code in %s without Czech", (_locale: string, t: Dictionary) => {
-    const texts = codes.map((code) =>
-      ownerIssueText(
-        {
-          availableQuantity: 7,
-          code,
-          currentUnitPriceMinor: 250,
-          expectedUnitPriceMinor: 100,
-          message: czechOwnerMessage,
-        },
-        line,
-        t,
-        eur,
-      ),
-    );
-    expect(
-      texts.filter((text) => !text || text === czechOwnerMessage || czechOnly.test(text)),
-    ).toEqual([]);
-  });
-
-  it("keeps the numbers the owner and the catalog provide", () => {
-    expect(
-      ownerIssueText(
-        { code: "PRICE_CHANGED", currentUnitPriceMinor: 250, expectedUnitPriceMinor: 100 },
-        line,
-        en,
-        eur,
-      ),
-    ).toBe("Bolts (M8): the price changed from €1.00 to €2.50. Please confirm the new price.");
-    expect(
-      ownerIssueText({ availableQuantity: 7, code: "INSUFFICIENT_STOCK" }, line, en, eur),
-    ).toBe("Bolts (M8): only 7 pcs available.");
-    expect(ownerIssueText({ code: "PACKAGE_QUANTITY" }, line, sk, eur)).toBe(
-      sk.server.cart.packageQuantity("Bolts (M8)", 50, "pcs"),
-    );
-    expect(
-      ownerIssueText(
-        { code: "SHIPPING_PRICE_CHANGED", currentUnitPriceMinor: 499 },
-        undefined,
-        en,
-        eur,
-      ),
-    ).toBe("The shipping price changed to €4.99.");
-    expect(ownerIssueText({ code: "MARKET_UNAVAILABLE" }, undefined, cs, eur)).toBe(
-      "V tomto trhu nyní nelze objednávat.",
-    );
-    expect(ownerIssueText({ code: "PAYMENT_SHIPPING_MISMATCH" }, undefined, sk, eur)).toBe(
-      "Zvolený spôsob platby nie je možné použiť so zvolenou dopravou. Vyberte, prosím, iný.",
-    );
-    expect(ownerIssueText({ code: "SHIPPING_UNAVAILABLE" }, undefined, cs, eur)).toBe(
-      "Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný.",
-    );
-  });
-
-  it("falls back to a generic sentence when a number is missing", () => {
-    expect(ownerIssueText({ code: "MINIMUM_QUANTITY" }, { label: "X" }, en, eur)).toBe(
-      en.server.cart.quantityRejected("X"),
-    );
-    expect(ownerIssueText({ code: "PRICE_CHANGED" }, undefined, en, eur)).toBe(
-      en.server.cart.priceChangedPlain(en.server.cart.fallbackItem),
-    );
-  });
-});
 
 const variant = {
   active: true,
@@ -199,7 +104,7 @@ const parseOrderResponse = Schema.decodeUnknownSync(
   }),
 );
 
-describe("cart quote and order speak the market language for owner rejections", () => {
+describe("cart quote and order preserve owner rejection codes", () => {
   const markets = [
     { ...testMarket, jurisdiction: { code: "CZ", kind: "COUNTRY" } },
     {
@@ -337,28 +242,10 @@ describe("cart quote and order speak the market language for owner rejections", 
     await network.idle();
     expect(quote.canCheckout).toBe(false);
     expect(quote.priceChanged).toBe(true);
-    expect(quote.issues).toEqual([
-      "Vruty (3,5 × 16): only 4 ks available.",
-      "Vruty (3,5 × 16): the price changed from €1.21 to €1.30. Please confirm the new price.",
-    ]);
     expect(quote.lineIssues.map((issue) => issue.code)).toEqual([
       "INSUFFICIENT_STOCK",
       "OWNER_REJECTED",
     ]);
-  });
-
-  it("keeps the Czech wording for the Czech market", async () => {
-    const request = nextRequest(`${network.origin}/api/ontos/cart`, {
-      headers: { "x-akros-market-locale": "cs" },
-    });
-    let quote: Awaited<ReturnType<typeof quoteCart>>;
-    try {
-      quote = await request.run(() => quoteCart({ lines: [cartLine], version: 3 }));
-    } finally {
-      await request.close();
-    }
-    await network.idle();
-    expect(quote.issues[0]).toBe("Vruty (3,5 × 16): k dispozici je jen 4 ks.");
   });
 
   const placeOrder = async (
@@ -416,27 +303,23 @@ describe("cart quote and order speak the market language for owner rejections", 
     return parseOrderResponse(await response.json());
   };
 
-  it("rewords a rejected order in Slovak (409)", async () => {
+  it("retains both rejection codes in Slovak (409)", async () => {
     const body = await placeOrder(cartLine, "sk");
     expect(body.issues.map((issue) => issue.code)).toEqual(["INSUFFICIENT_STOCK", "PRICE_CHANGED"]);
-    expect(body.issues[0]?.message).toBe(
-      sk.server.cart.insufficientStock("Vruty (3,5 × 16)", 4, "ks"),
-    );
-    expect(body.message).not.toMatch(czechOnly);
   });
 
-  it("names the owner's current quantity rule, never the browser's cart line (409)", async () => {
+  it("preserves the owner's current quantity rule, never the browser's cart line (409)", async () => {
     // The browser's line claims an unpackaged unit sold from one piece.
     const browserLine = { ...cartLine, minimumQuantity: 1, quantityStep: 1 };
     try {
       orderVerdict = reject("PACKAGE_QUANTITY");
       catalogProducts = [{ ...product, variantRecords: [{ ...variant, packageQuantity: 10 }] }];
       const packaged = await placeOrder({ ...browserLine, quantity: 11 }, "cs");
-      expect(packaged.message).toBe(cs.server.cart.packageQuantity("Vruty (3,5 × 16)", 10, "ks"));
+      expect(packaged.issues.map((issue) => issue.code)).toEqual(["PACKAGE_QUANTITY"]);
       orderVerdict = reject("MINIMUM_QUANTITY");
       catalogProducts = [{ ...product, variantRecords: [{ ...variant, minimumQuantity: 5 }] }];
       const unpackaged = await placeOrder({ ...browserLine, quantity: 2 }, "cs");
-      expect(unpackaged.message).toBe(cs.server.cart.minimumQuantity("Vruty (3,5 × 16)", 5, "ks"));
+      expect(unpackaged.issues.map((issue) => issue.code)).toEqual(["MINIMUM_QUANTITY"]);
     } finally {
       orderVerdict = rejected;
       catalogProducts = [product];

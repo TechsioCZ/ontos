@@ -154,7 +154,7 @@ it.layer(services)('Storefront dispatch time on PostgreSQL', (suite) => {
           const direct = yield* runtime
             .unsafe('select 1 from storefront_registry.storefront_dispatch_times')
             .pipe(Effect.flip);
-          expect(String(direct.reason.cause)).toContain('permission denied');
+          expect(direct.reason.cause).toMatchObject({ code: '42501' });
         }),
       ),
       Effect.scoped,

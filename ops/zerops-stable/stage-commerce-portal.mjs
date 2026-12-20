@@ -53,14 +53,18 @@ const refuse = (message) => {
 };
 
 export const stageCommercePortal = async ({ env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
-  const config = STABLE_PORTAL_TARGET;
+  const scope = env.STAGE_DELIVERY_SCOPE;
+  if (scope !== 'all' && scope !== 'app-akros') refuse('Expected STAGE_DELIVERY_SCOPE all or app-akros');
+  const storefront = env.ZEROPS_STOREFRONT_SERVICE_ID;
+  if (!storefront?.trim()) refuse('Expected the STABLE AKROS storefront service');
+  const config = { ...STABLE_PORTAL_TARGET, services: { ...STABLE_PORTAL_TARGET.services, storefront } };
   if (env.ZEROPS_PROJECT_ID !== config.projectId || env.ZEROPS_APP_SERVICE_ID !== config.services.app) {
     refuse('Unexpected STABLE target');
   }
   if (!env.ZEROPS_TOKEN) refuse('ZEROPS_TOKEN is required');
   const bundle = parsePortalBundle(env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
   const deps = liveRunDependencies({ client: createZeropsClient({ token: env.ZEROPS_TOKEN }), config, token: env.ZEROPS_TOKEN });
-  return commercePortal({ bundle, config, deps, log });
+  return commercePortal({ bundle, config, deps, log, scope });
 };
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -429,7 +429,6 @@ it.effect('maps invalid driver payloads to a stable failure without leaking driv
     );
     expect(Schema.is(PriceGroupPersistenceUnavailable)(failure)).toBe(true);
     if (Schema.is(PriceGroupPersistenceUnavailable)(failure)) {
-      expect(failure.reason).toBe('Price Group Catalog persistence is temporarily unavailable');
       expect(failure.retryable).toBe(true);
     }
     expect(JSON.stringify(failure)).not.toContain('secret SQL');

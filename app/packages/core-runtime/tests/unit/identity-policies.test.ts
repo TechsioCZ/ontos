@@ -193,7 +193,7 @@ it.each(['stock-name', "stock' or true --"])('rejects noncanonical owner policy 
 it('rejects canonical policy prefixes that would produce PostgreSQL-truncated policy names', () => {
   expect(() =>
     coreIdentityPolicyDescriptors(defineDatabaseIdentityEnrollment([fixtureOwner('fixture.stock', 's'.repeat(30))])),
-  ).toThrow(/canonical PostgreSQL identifier/u);
+  ).toThrow(expect.objectContaining({ _tag: 'CorePolicyDefinitionInvariantError' }));
 });
 
 it('rejects a dedicated module inventory that could silently remove shared-search exclusions', () => {

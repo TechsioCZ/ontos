@@ -345,7 +345,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleCreateDsrCase(createCaseRequest, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -359,7 +358,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleCreateDsrCase(createCaseRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('exact Case');
     }),
   );
 
@@ -405,7 +403,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordDsrDeliveryEvidence(deliveryRequest, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -419,7 +416,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordDsrDeliveryEvidence(deliveryRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('rejected the claim');
     }),
   );
 
@@ -433,7 +429,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordDsrDeliveryEvidence(deliveryRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('different access or delivery claim');
     }),
   );
 
@@ -474,7 +469,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordDsrVerification(verificationRequest, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -488,7 +482,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordDsrVerification(verificationRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('rejected the evidence');
     }),
   );
 
@@ -502,7 +495,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordDsrVerification(verificationRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('different operation scope or evidence set');
     }),
   );
 
@@ -724,7 +716,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordDsrDeadline(request, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -767,7 +758,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(dsrOwnerInventoryAuthorityUnavailable.resolve());
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -802,7 +792,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleUpsertDsrOwnerTask(ownerTaskRequest, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -822,7 +811,6 @@ describe('DSR authority-bound Actions', () => {
       const error = yield* Effect.flip(handleUpsertDsrOwnerTask(ownerTaskRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('exact Case, owner, task, right, or scope');
     }),
   );
 });

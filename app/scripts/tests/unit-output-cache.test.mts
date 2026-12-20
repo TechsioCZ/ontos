@@ -24,7 +24,6 @@ import { unitInputGraph } from '../ci/unit-inputs.mts';
 import type { GitEntry, WorkspacePackage } from '../ci/unit-inputs.mts';
 
 const OTHER_ORIGIN = 'https://deployed.example.test';
-const DIGEST_MISMATCH = 'input digest';
 
 const UNIT = 'catalog';
 const DIRECTORY = `app/verticals/${UNIT}`;
@@ -111,6 +110,7 @@ const receipt: CacheReceipt = {
   schemaVersion: RECEIPT_SCHEMA_VERSION,
   unit: UNIT,
 };
+const plannedBuild = (mismatch: string | undefined) => planOutputCache([{ mismatch, unit: UNIT }]).build;
 const check = (overrides: Partial<Parameters<typeof firstOutputMismatch>[0]> = {}) =>
   firstOutputMismatch({ digest: HASH, files, identity, receipt, unit: UNIT, ...overrides });
 
@@ -170,7 +170,7 @@ it.effect('counts the post-build script as an input only through the driver that
     const kept = yield* gatesInputDigest(inputs);
     const changed = yield* gatesInputDigest({ ...inputs, graph: changeEntry(POST_BUILD_PATH) });
     expect(changed).not.toBe(kept);
-    expect(check({ digest: changed, receipt: { ...receipt, digest: kept } })).toContain(DIGEST_MISMATCH);
+    expect(plannedBuild(check({ digest: changed, receipt: { ...receipt, digest: kept } }))).toEqual([UNIT]);
     expect(yield* committedInputs(changeEntry(POST_BUILD_PATH), driver, CATALOG_PATH)).not.toBe(
       yield* committedInputs(inputs.graph, driver, CATALOG_PATH),
     );
@@ -232,21 +232,23 @@ it('keeps only exact matches; missing, truncated, changed-mode and foreign outpu
 
 it('requires nonempty entrypoints independently of a matching receipt', () => {
   expect(requiredOutputMismatch(files, FILE)).toBeUndefined();
-  expect(requiredOutputMismatch([], FILE)).toContain(FILE);
+  expect(plannedBuild(requiredOutputMismatch([], FILE))).toEqual([UNIT]);
   expect(
-    requiredOutputMismatch(
-      files.map((file) => ({ ...file, size: 0 })),
-      FILE,
+    plannedBuild(
+      requiredOutputMismatch(
+        files.map((file) => ({ ...file, size: 0 })),
+        FILE,
+      ),
     ),
-  ).toContain(FILE);
-  expect(requiredOutputMismatch(files, OUTPUT_ENTRY)).toContain(OUTPUT_ENTRY);
+  ).toEqual([UNIT]);
+  expect(plannedBuild(requiredOutputMismatch(files, OUTPUT_ENTRY))).toEqual([UNIT]);
 });
 
 it('rejects empty and truncated type bundles', () => {
-  expect(typeBundleMismatch(new Uint8Array())).toContain('header');
+  expect(plannedBuild(typeBundleMismatch(new Uint8Array()))).toEqual([UNIT]);
   const truncated = Buffer.alloc(40);
   truncated.writeUInt32LE(0x04_03_4b_50, 0);
-  expect(typeBundleMismatch(truncated)).toContain('truncated');
+  expect(plannedBuild(typeBundleMismatch(truncated))).toEqual([UNIT]);
   const complete = Buffer.alloc(98);
   complete.writeUInt32LE(0x04_03_4b_50, 0);
   complete.writeUInt32LE(0x02_01_4b_50, 30);
@@ -262,8 +264,8 @@ it.effect('rejects a receipt from another target or origin even when the output 
     const cached = { ...receipt, digest: original };
     const target = yield* gatesInputDigest({ ...inputs, profile: { ...profile, target: 'cloudflare' } });
     const origin = yield* gatesInputDigest({ ...inputs, environment: [['ONTOS_PUBLIC_ORIGIN', OTHER_ORIGIN]] });
-    expect(check({ digest: target, receipt: cached })).toContain(DIGEST_MISMATCH);
-    expect(check({ digest: origin, receipt: cached })).toContain(DIGEST_MISMATCH);
+    expect(plannedBuild(check({ digest: target, receipt: cached }))).toEqual([UNIT]);
+    expect(plannedBuild(check({ digest: origin, receipt: cached }))).toEqual([UNIT]);
     return yield* Effect.void;
   }),
 );
@@ -271,8 +273,8 @@ it.effect('rejects a receipt from another target or origin even when the output 
 it('preserves an old build identity across a newer checkout and rejects identity rewriting', () => {
   expect(check()).toBeUndefined();
   expect(receipt.identity.sourceRevision).toBe(OLD_REVISION);
-  expect(check({ identity: { ...identity, sourceRevision: CURRENT_REVISION } })).toContain('identity');
-  expect(check({ identity: { ...identity, buildMarker: OTHER_HASH } })).toContain('identity');
+  expect(plannedBuild(check({ identity: { ...identity, sourceRevision: CURRENT_REVISION } }))).toEqual([UNIT]);
+  expect(plannedBuild(check({ identity: { ...identity, buildMarker: OTHER_HASH } }))).toEqual([UNIT]);
 });
 
 it('decodes receipts with Schema and rejects missing, truncated or invalid JSON receipts', () => {
@@ -280,7 +282,7 @@ it('decodes receipts with Schema and rejects missing, truncated or invalid JSON 
   const encoded = Schema.encodeSync(codec)(receipt);
   expect(Schema.decodeUnknownSync(codec)(encoded)).toEqual(receipt);
   for (const corrupt of ['', encoded.slice(0, -2), '{}', '{"schemaVersion":2}']) {
-    expect(() => Schema.decodeUnknownSync(codec)(corrupt)).toThrow();
+    expect(() => Schema.decodeUnknownSync(codec)(corrupt)).toThrow(Schema.SchemaError);
   }
 });
 
@@ -315,8 +317,10 @@ it.effect('keeps an in-output symlink as a link, and its target change rebuilds 
     yield* fs.symlink('../@bleedingdev/other', path.join(modules, ALIAS));
     const changed = yield* inventory(root);
     expect(
-      firstOutputMismatch({ digest: receipt.digest, files: changed, identity, receipt: cached, unit: UNIT }),
-    ).toContain(ALIAS_LINK);
+      plannedBuild(
+        firstOutputMismatch({ digest: receipt.digest, files: changed, identity, receipt: cached, unit: UNIT }),
+      ),
+    ).toEqual([UNIT]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

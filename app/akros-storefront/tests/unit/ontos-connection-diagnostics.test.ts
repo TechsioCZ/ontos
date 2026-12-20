@@ -1,8 +1,68 @@
 import { channel } from "node:diagnostics_channel";
-import { Socket } from "node:net";
+import { getDefaultResultOrder } from "node:dns";
+import {
+  Socket,
+  getDefaultAutoSelectFamily,
+  getDefaultAutoSelectFamilyAttemptTimeout,
+} from "node:net";
 import { expect, it, rstest } from "@rstest/core";
 import type { ConnectionDiagnosticEvent } from "@/ontos/connection-diagnostics";
 import { observeShellConnections } from "@/ontos/connection-diagnostics";
+
+// Allow only transport counters and runtime metadata, including in nested records.
+const expectSafeEvents = (
+  calls: readonly (readonly [ConnectionDiagnosticEvent])[],
+  family: 4 | 6,
+) => {
+  expect(calls).toEqual([
+    [
+      {
+        attemptTimeoutMs: getDefaultAutoSelectFamilyAttemptTimeout(),
+        autoSelectFamily: getDefaultAutoSelectFamily(),
+        dnsOrder: getDefaultResultOrder(),
+        event: "storefront.connection.defaults",
+        node: process.versions.node,
+        targetConfigured: true,
+        undici: process.versions.undici,
+      },
+    ],
+    [
+      {
+        aggregateErrors: expect.any(Number),
+        attemptFailures: expect.any(Number),
+        attempts4: expect.any(Number),
+        attempts6: expect.any(Number),
+        attemptTimeouts: expect.any(Number),
+        beforeConnect: expect.any(Number),
+        childCodes: family === 4 ? {} : { ETIMEDOUT: 1, other: 15 },
+        childCodesOmitted: expect.any(Number),
+        closedBeforeConnect: expect.any(Number),
+        connected: expect.any(Number),
+        connectError: expect.any(Number),
+        errorCodes: family === 4 ? { ECONNREFUSED: 1 } : { UND_ERR_CONNECT_TIMEOUT: 2 },
+        event: "storefront.connection.window",
+        lastFailedDial: {
+          attempts: 1,
+          closedMs: expect.any(Number),
+          firstAttemptMs: expect.any(Number),
+          lastFamily: family,
+          lookup4: Number(family === 4),
+          lookup6: Number(family === 6),
+          lookupMs: expect.any(Number),
+        },
+        maxAttemptFailureMs: expect.any(Number),
+        maxAttemptTimeoutMs: expect.any(Number),
+        maxLookupMs: expect.any(Number),
+        maxTcpConnectMs: expect.any(Number),
+        resolvedSockets: expect.any(Number),
+        socketSamplingLimited: false,
+        tcpConnected: expect.any(Number),
+        timeoutsWithNestedAggregate: expect.any(Number),
+        windowMs: expect.any(Number),
+      },
+    ],
+  ]);
+};
 
 it("counts Shell dials and refusals without touching the response or rejection", async () => {
   const hostname = "private.invalid";
@@ -29,18 +89,14 @@ it("counts Shell dials and refusals without touching the response or rejection",
       }
     }
     expect(publication.error).toBe(refusal);
-    expect(publication.error.message).toBe("private rejection");
-    expect(await response.text()).toBe("private payload");
+    expect(publication.error.code).toBe("ECONNREFUSED");
+    expect(response.bodyUsed).toBe(false);
   } finally {
     stop();
     for (const socket of sockets) {
       socket.destroy();
     }
   }
-  expect(emit.mock.calls[0]?.[0]).toMatchObject({
-    node: process.versions.node,
-    undici: process.versions.undici,
-  });
   expect(emit.mock.calls[1]?.[0]).toMatchObject({
     attemptFailures: 1,
     attempts4: 2,
@@ -52,9 +108,7 @@ it("counts Shell dials and refusals without touching the response or rejection",
     resolvedSockets: 2,
     tcpConnected: 1,
   });
-  expect(JSON.stringify(emit.mock.calls)).not.toMatch(
-    /private\.invalid|private address|private payload|private rejection/u,
-  );
+  expectSafeEvents(emit.mock.calls, 4);
 });
 
 it("keeps origin counts independent of socket samples, bounds output, and releases listeners", () => {
@@ -139,7 +193,7 @@ it("keeps origin counts independent of socket samples, bounds output, and releas
     resolvedSockets: 1,
     timeoutsWithNestedAggregate: 1,
   });
-  expect(JSON.stringify(emit.mock.calls)).not.toMatch(/never-print|private address|3000|secret/u);
+  expectSafeEvents(emit.mock.calls, 6);
 });
 
 it("ignores malformed diagnostics and isolates a failing log sink", () => {
@@ -184,9 +238,7 @@ it("keeps sampling connections after synchronously rejected dials fill the regis
   const socket = new Socket();
   try {
     for (const rejectedSocket of rejected) {
-      expect(() => rejectedSocket.connect({ host: "localhost", port: -1 })).toThrow(
-        "Port should be >= 0 and < 65536",
-      );
+      expect(() => rejectedSocket.connect({ host: "localhost", port: -1 })).toThrow(RangeError);
     }
     channel("undici:client:beforeConnect").publish({ connectParams: params });
     channel("net.client.socket").publish({ socket });

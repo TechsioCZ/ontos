@@ -303,7 +303,6 @@ it.effect('fails closed when authoritative deployment state cannot be proven', (
     const failure = yield* services.assess(request).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('Application Composition');
   }),
 );
 

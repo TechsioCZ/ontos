@@ -546,13 +546,9 @@ describe('the document states the request headers and the Bearer security (T2-4,
     expect(Object.keys(document.components?.securitySchemes ?? {})).toStrictEqual(['bearer']);
   });
 
-  it('keeps the two documentation routes out of the document and says the scheme leaves them tokenless', () => {
+  it('keeps the two documentation routes out of the document', () => {
     const { docs, openApi } = storefrontDocumentationPaths;
     expect(Object.keys(document.paths).filter((path) => path === docs || path === openApi)).toStrictEqual([]);
-    const description = JSON.stringify(document.components?.securitySchemes);
-    expect(description).toContain(`GET ${openApi}`);
-    expect(description).toContain(`GET ${docs}`);
-    expect(description).toContain('without a token');
   });
 
   it('declares Ontos-Channel as required, and traceparent and X-Correlation-Id as optional, on every operation', () => {

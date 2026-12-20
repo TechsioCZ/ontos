@@ -154,7 +154,7 @@ jobs:
       integrationBrowser: ${{ steps.selection.outputs.integrationBrowser || steps.changes.outputs.integrationBrowser }}
       integrationOwners: ${{ steps.selection.outputs.integrationOwners || steps.changes.outputs.integrationOwners }}
       integrationTopology: ${{ steps.selection.outputs.integrationTopology || steps.changes.outputs.integrationTopology }}
-      seed-run: ${{ steps.seed.outputs.run }}
+      seed-run: ${{ steps.seed.outputs.run || steps.full-seed.outputs.run }}
       stageUnits: ${{ steps.stage-units.outputs.shards }}
     steps:
       - name: Harden Runner
@@ -207,6 +207,24 @@ jobs:
           BASE_SHA: ${{ steps.changes.outputs.base }}
           GH_TOKEN: ${{ github.token }}
         run: bash app/scripts/ci/seed-units.sh find
+      # A full dispatch has no comparison base. Search only behind this checkout, without narrowing the plan.
+      # find also accepts landed candidate runs; only publish a trunk push for a forced demo build.
+      - name: Find a trusted trunk push for the full demo Node builds
+        id: full-seed
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="$(git rev-parse --verify HEAD^1)" || exit 0
+          result="$(mktemp)" || exit 0
+          trap 'rm -f "$result"' EXIT
+          BASE_SHA="$base" GITHUB_OUTPUT="$result" bash app/scripts/ci/seed-units.sh find || exit 0
+          run="$(sed -n 's/^run=//p' "$result")"
+          [[ "$run" =~ ^[0-9]+$ ]] || exit 0
+          producer="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.event + ":" + .head_branch')" || exit 0
+          if [[ "$producer" == push:demo/sales-crm ]]; then
+            echo "run=$run" >>"$GITHUB_OUTPUT"
+          fi
       - name: Record the documentation or exact-commit no-op
         if: steps.changes.outputs.mode == 'docs' || steps.changes.outputs.mode == 'proven'
         env:

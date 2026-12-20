@@ -4,7 +4,7 @@
  */
 export const CATALOG = {
   /** A top-level category with subcategories and many products. */
-  category: { slug: 'srouby', title: 'Šrouby' },
+  category: { slug: 'srouby' },
   /** A query that matches a handful of products of that category and is not a product code. */
   filter: { query: 'DIN 933', matches: /DIN 933/iu },
   /** A query nothing matches. */

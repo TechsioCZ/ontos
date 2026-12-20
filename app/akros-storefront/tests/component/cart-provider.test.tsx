@@ -9,7 +9,7 @@ import { browserAt, serveHttp } from "../support/http";
 import { AddToCartButton } from "@/features/cart/add-to-cart-button";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
-import { cs } from "@/i18n/cs";
+
 import type { CartItemSnapshot, CartState } from "@/features/cart/cart-state";
 
 const item: CartItemSnapshot = {
@@ -28,13 +28,20 @@ const item: CartItemSnapshot = {
 const CartCount = () => {
   const { itemCount } = useCart();
 
-  return <output aria-label="Počet položek v košíku">{itemCount}</output>;
+  return <input data-testid="item-count" readOnly type="hidden" value={itemCount} />;
 };
 
 const CartQuantity = () => {
   const { cart } = useCart();
 
-  return <output aria-label="Množství první položky">{cart.lines[0]?.quantity ?? 0}</output>;
+  return (
+    <input
+      data-testid="line-quantity"
+      readOnly
+      type="hidden"
+      value={cart.lines[0]?.quantity ?? 0}
+    />
+  );
 };
 
 afterEach(cleanup);
@@ -50,15 +57,11 @@ describe("CartProvider", () => {
       </CartProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "Přidat do košíku: Screw" }));
-    await waitFor(() =>
-      expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("1"),
-    );
-    await user.click(screen.getByRole("button", { name: "Přidat do košíku: Screw" }));
+    await user.click(screen.getByRole("button"));
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1"));
+    await user.click(screen.getByRole("button"));
 
-    await waitFor(() =>
-      expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("1"),
-    );
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1"));
   });
 
   it("adds the requested minimum order quantity", async () => {
@@ -71,10 +74,10 @@ describe("CartProvider", () => {
       </CartProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: `${cs.actions.addToCart}: Screw` }));
+    await user.click(screen.getByRole("button"));
 
     await waitFor(() =>
-      expect(screen.getByLabelText("Množství první položky").textContent).toBe("10"),
+      expect(screen.getByTestId<HTMLInputElement>("line-quantity").value).toBe("10"),
     );
   });
 
@@ -98,7 +101,7 @@ describe("CartProvider", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("1");
+      expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1");
     });
   });
 
@@ -127,20 +130,20 @@ describe("CartProvider", () => {
       </CartProvider>,
     );
     await waitFor(() => {
-      expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("1");
+      expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1");
     });
 
     resetCustomerData();
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("0");
+      expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("0");
     });
     rerender(
       <CartProvider storage={storage} storageScope="AKROS-CZ">
         <CartCount />
       </CartProvider>,
     );
-    expect(screen.getByLabelText("Počet položek v košíku").textContent).toBe("0");
+    expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("0");
     // The mounted provider saves its emptied carts; nothing of the other market or the checkout is left.
     await waitFor(() => {
       expect(JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-CZ") ?? "null")).toEqual({
@@ -181,7 +184,7 @@ describe("CartProvider", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Množství první položky").textContent).toBe("0.5");
+      expect(screen.getByTestId<HTMLInputElement>("line-quantity").value).toBe("0.5");
     });
   });
 });

@@ -52,32 +52,37 @@ const header = (pathname = "/cs") => (
   </AppRouterContext.Provider>
 );
 
+const menuTrigger = () => {
+  const menu = document.querySelector<HTMLElement>(".sf-header__mobile-menu");
+  if (!menu) {
+    throw new Error("Missing mobile menu");
+  }
+  return within(menu).getByRole("button", { expanded: false });
+};
 describe("SiteHeader mobile navigation", () => {
   it("opens one modal with catalog, account and information links, then restores focus", async () => {
     const user = userEvent.setup();
     renderStorefront(header());
-    const trigger = screen.getByRole("button", { name: "Otevřít navigaci" });
-    expect(trigger.textContent?.trim()).toBe("");
+    const trigger = menuTrigger();
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(trigger);
 
-    const dialog = await screen.findByRole("dialog", { name: "Menu" });
+    const dialog = await screen.findByRole("dialog");
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    const catalog = within(dialog).getByRole("navigation", { name: "Katalog" });
     expect(
-      within(catalog)
-        .getByRole("link", { name: "Nerezový spojovací materiál" })
-        .getAttribute("href"),
-    ).toBe("/cs/kategorie/nerezovy-spojovaci-material");
-    for (const [name, href] of [
-      ["Přihlášení", "/cs/prihlaseni"],
-      ["Můj účet", "/cs/muj-ucet"],
-      ["Oblíbené", "/cs/oblibene"],
-      ["Kontakty", "/cs/kontakty"],
-    ]) {
-      expect(within(dialog).getByRole("link", { name }).getAttribute("href")).toBe(href);
-    }
+      within(dialog)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(
+      expect.arrayContaining([
+        "/cs/kategorie/nerezovy-spojovaci-material",
+        "/cs/prihlaseni",
+        "/cs/muj-ucet",
+        "/cs/oblibene",
+        "/cs/kontakty",
+      ]),
+    );
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -87,25 +92,29 @@ describe("SiteHeader mobile navigation", () => {
     const user = userEvent.setup();
     browserAt(`${network.origin}/cs/blog`);
     renderStorefront(header("/cs/blog"));
-    await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
-    const dialog = await screen.findByRole("dialog", { name: "Menu" });
-    const branch = within(dialog).getByRole("button", { name: "Nerezový spojovací materiál" });
+    await user.click(menuTrigger());
+    const dialog = await screen.findByRole("dialog");
+    const category = dialog.querySelector('a[href="/cs/kategorie/nerezovy-spojovaci-material"]');
+    if (!category?.parentElement) {
+      throw new Error("Missing category");
+    }
+    const branch = within(category.parentElement).getByRole("button");
     expect(branch.getAttribute("aria-expanded")).toBe("false");
     await user.click(branch);
     expect(branch.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("dialog")).toBe(dialog);
 
-    await user.click(within(dialog).getByRole("link", { name: "Blog" }));
+    await user.click(within(dialog).getByRole("link", { current: "page" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("opens the active category trail and closes on a route change", async () => {
     const user = userEvent.setup();
     const { rerender } = renderStorefront(header("/cs/kategorie/a-2-141"));
-    await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
-    const dialog = await screen.findByRole("dialog", { name: "Menu" });
-    expect(within(dialog).getByRole("link", { name: "A 2" }).getAttribute("aria-current")).toBe(
-      "page",
+    await user.click(menuTrigger());
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("link", { current: "page" }).getAttribute("href")).toBe(
+      "/cs/kategorie/a-2-141",
     );
     rerender(header("/cs/blog"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -114,14 +123,12 @@ describe("SiteHeader mobile navigation", () => {
   it("closes the menu when the viewport changes to desktop", async () => {
     const user = userEvent.setup();
     renderStorefront(header());
-    await user.click(screen.getByRole("button", { name: "Otevřít navigaci" }));
-    expect(await screen.findByRole("dialog", { name: "Menu" })).toBeTruthy();
+    await user.click(menuTrigger());
+    expect(await screen.findByRole("dialog")).toBeTruthy();
     act(() => {
       window.happyDOM.setViewport({ height: 844, width: 1280 });
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(
-      screen.getByRole("button", { name: "Otevřít navigaci" }).getAttribute("aria-expanded"),
-    ).toBe("false");
+    expect(menuTrigger().getAttribute("aria-expanded")).toBe("false");
   });
 });

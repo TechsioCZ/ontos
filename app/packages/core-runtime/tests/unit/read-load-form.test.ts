@@ -1,3 +1,4 @@
+import { ReadDefinitionInvariantError } from '../../src/reads/read-definition-invariant-error.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -71,8 +72,6 @@ it('defines the same read from { load: handler } as from the bare handler', () =
   expect(Object.isFrozen(wrapped.descriptor)).toBe(true);
 });
 
-const loadFormRefusal =
-  /a pipeline is a plain object of load and optional prepare and finish steps, each an own enumerable data property holding a function/u;
 // Each value below satisfies the `{ load }` type (an object that is no fresh literal may carry more keys,
 // and a getter or a non-enumerable property still types as `load`), so only the definition-time check
 // stands between it and a registration.
@@ -104,16 +103,16 @@ it('refuses every other shape of the { load } form at definition', () => {
   // `prepare` and `finish` are a staged read's own steps, so they define; `prepared` is no step.
   expect(define(withPrepare)).not.toThrow();
   expect(define(withFinish)).not.toThrow();
-  expect(define(withPrepared)).toThrow(loadFormRefusal);
-  expect(define(withExtraKey)).toThrow(loadFormRefusal);
-  expect(define(withSymbolKey)).toThrow(loadFormRefusal);
-  expect(define(withGetter)).toThrow(loadFormRefusal);
-  expect(define(withHiddenLoad)).toThrow(loadFormRefusal);
-  expect(define(withLoadThatIsNoHandler)).toThrow(loadFormRefusal);
-  expect(define(withInheritedLoad)).toThrow(loadFormRefusal);
-  expect(define(handlerArray)).toThrow(loadFormRefusal);
-  expect(define(withStepsOnPrototype)).toThrow(loadFormRefusal);
-  expect(define(withSubstitutingProxy)).toThrow(loadFormRefusal);
+  expect(define(withPrepared)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withExtraKey)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withSymbolKey)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withGetter)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withHiddenLoad)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withLoadThatIsNoHandler)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withInheritedLoad)).toThrow(ReadDefinitionInvariantError);
+  expect(define(handlerArray)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withStepsOnPrototype)).toThrow(ReadDefinitionInvariantError);
+  expect(define(withSubstitutingProxy)).toThrow(ReadDefinitionInvariantError);
   expect(define(Object.setPrototypeOf({ load: loadFormHandler }, null))).not.toThrow();
   // Control: the bare handler and the exact `{ load }` object are both accepted.
   expect(() =>

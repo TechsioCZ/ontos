@@ -3,9 +3,9 @@ import path from 'node:path';
 import { NodeServices } from '@effect/platform-node';
 import { Effect, FileSystem } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
-import { assert, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
-import { cpuMarkdown, layoutOf, parseCpuSnapshot, segmentCpu } from '../bench/search-foundation/cpu.mts';
+import { layoutOf, parseCpuSnapshot, segmentCpu } from '../bench/search-foundation/cpu.mts';
 
 const segment = { label: 'mixed', phase: 'mixed', requests: 4, window: 0 };
 
@@ -77,9 +77,7 @@ cpu 1 2 3 4 5 6 7 private
   });
   expect(segmentCpu(segment, parseCpuSnapshot(''), snapshot)).toBeNull();
   const report = segmentCpu(segment, parseCpuSnapshot('15 0 0 3 shell'), snapshot);
-  assert(report !== null);
-  expect(cpuMarkdown([report])).toContain('shell (15) 7.5');
-  expect(cpuMarkdown([report])).not.toContain('private');
+  expect(report?.processes).toEqual([{ msPerRequest: 7.5, pid: '15', role: 'shell' }]);
 });
 
 it('accounts for replicas, reused PIDs and non-app CPU without listing unrelated processes in the layout', () => {

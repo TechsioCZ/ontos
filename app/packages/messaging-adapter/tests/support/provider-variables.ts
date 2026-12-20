@@ -38,21 +38,34 @@ export const json = <Value>(value: Value) => Redacted.make(encodeJson(value));
 /** Everything a run logged, as one text, so that a test can show what is NOT in it. */
 export const capturedLogs = () => {
   const lines: string[] = [];
+  const errors: unknown[] = [];
+  const warnings: unknown[] = [];
   const logger = Logger.make(({ fiber, logLevel, message }) => {
+    if (logLevel === 'Warn') {
+      warnings.push(...(Array.isArray(message) ? message : [message]));
+    }
+    if (logLevel === 'Error') {
+      errors.push(...(Array.isArray(message) ? message : [message]));
+    }
     lines.push(encodeJson([logLevel, message, fiber.getRef(References.CurrentLogAnnotations)]));
   });
   /** Runs a program with this logger as its only one. */
   const capture = <Value, Failure, Requirements>(program: Effect.Effect<Value, Failure, Requirements>) =>
     Effect.provideService(program, Logger.CurrentLoggers, new Set([logger]));
-  return { capture, text: () => lines.join('\n') };
+  return { capture, errors, text: () => lines.join('\n'), warnings };
 };
 
 /** The configuration the three variables resolve to, with what was logged while resolving them. */
 export const resolved = (variables: Parameters<typeof resolveProviderConfiguration>[0]) => {
   const logs = capturedLogs();
-  return logs
-    .capture(resolveProviderConfiguration(variables))
-    .pipe(Effect.map((configuration) => ({ configuration, logged: logs.text() })));
+  return logs.capture(resolveProviderConfiguration(variables)).pipe(
+    Effect.map((configuration) => ({
+      configuration,
+      errors: logs.errors,
+      logged: logs.text(),
+      warnings: logs.warnings,
+    })),
+  );
 };
 
 /** A fictional sender entry as a case writes it, wrong or not. */

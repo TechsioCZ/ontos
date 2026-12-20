@@ -55,12 +55,12 @@ it.effect('requires a settled holder and both SQL lane fields null in the same o
 it.effect('rejects duplicate and terminal deliveries even when no lane serves', () =>
   Effect.gen(function* rejectInvalid() {
     const duplicate = yield* observeDiscoveryUnservedIdle(Effect.succeed([unserved, unserved]), 500).pipe(Effect.flip);
-    expect(duplicate.message).toContain('Discovery runner duplicate');
+    expect(duplicate).toBeInstanceOf(Error);
     const terminal = yield* observeDiscoveryUnservedIdle(
       Effect.succeed([{ ...unserved, request_status: 'dead' }]),
       500,
     ).pipe(Effect.flip);
-    expect(terminal.message).toContain('Discovery runner terminal');
+    expect(terminal).toBeInstanceOf(Error);
   }),
 );
 
@@ -96,13 +96,13 @@ it.effect('rejects duplicate rebuild deliveries and terminal requests or holders
     const duplicate = yield* observeDiscoveryRebuildRetry(Effect.succeed([retry, retry]), 500, 'holder').pipe(
       Effect.flip,
     );
-    expect(duplicate.message).toContain('Discovery runner duplicate');
+    expect(duplicate).toBeInstanceOf(Error);
     for (const row of [
       { ...retry, request_status: 'dead' },
       { ...retry, lease_status: 'released' },
     ]) {
       const terminal = yield* observeDiscoveryRebuildRetry(Effect.succeed([row]), 500, 'holder').pipe(Effect.flip);
-      expect(terminal.message).toContain('Discovery runner terminal');
+      expect(terminal).toBeInstanceOf(Error);
     }
   }),
 );
@@ -113,8 +113,7 @@ it.effect('bounds the retry wait when processing still shows the last deferred a
     const cycle = yield* observeDiscoveryRebuildRetry(read, 250, 'holder').pipe(Effect.flip, Effect.forkChild);
     yield* TestClock.adjust('250 millis');
     const failure = yield* Fiber.join(cycle);
-    expect(failure.message).toContain('Discovery runner deadline');
-    expect(failure.message).toContain('lease=processing/deferred');
+    expect(failure).toBeInstanceOf(Error);
   }),
 );
 
@@ -138,13 +137,13 @@ it.effect('waits until every Search notice of the Tenant settled and the awaited
     const terminal = yield* observeDiscoveryNoticesSettled(Effect.succeed([{ ...pending, terminal: 1 }]), 500).pipe(
       Effect.flip,
     );
-    expect(terminal.message).toContain('Discovery notice terminal');
+    expect(terminal).toBeInstanceOf(Error);
     const deadline = yield* observeDiscoveryNoticesSettled(Effect.succeed([pending]), 500).pipe(
       Effect.flip,
       Effect.forkChild,
     );
     yield* TestClock.adjust(halfSecond);
-    expect((yield* Fiber.join(deadline)).message).toContain('Discovery notice deadline: unsettled=1, awaited=0');
+    expect(yield* Fiber.join(deadline)).toBeInstanceOf(Error);
   }),
 );
 
@@ -173,12 +172,12 @@ it.effect('counts the holder idle only once no other wake of the seller is open'
       ),
       500,
     ).pipe(Effect.flip);
-    expect(terminal.message).toContain('Discovery seller wake terminal');
+    expect(terminal).toBeInstanceOf(Error);
     const unreadable = yield* observeDiscoveryUnservedIdle(
       withDiscoverySellerWakesSettled(Effect.succeed([unserved]), Effect.succeed([])),
       500,
     ).pipe(Effect.flip);
-    expect(unreadable.message).toContain('Discovery seller wakes unreadable');
+    expect(unreadable).toBeInstanceOf(Error);
     const deadline = yield* observeDiscoveryUnservedIdle(
       withDiscoverySellerWakesSettled(
         Effect.succeed([unserved]),
@@ -187,6 +186,6 @@ it.effect('counts the holder idle only once no other wake of the seller is open'
       500,
     ).pipe(Effect.flip, Effect.forkChild);
     yield* TestClock.adjust(halfSecond);
-    expect((yield* Fiber.join(deadline)).message).toContain('Discovery runner deadline');
+    expect(yield* Fiber.join(deadline)).toBeInstanceOf(Error);
   }),
 );

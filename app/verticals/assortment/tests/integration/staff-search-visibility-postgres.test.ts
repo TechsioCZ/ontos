@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { inspect } from 'node:util';
+import { findPostgresFailure } from '@app/core-runtime';
 
 import type { OperationalScope } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
@@ -230,9 +230,9 @@ it.live('lets the Assortment worker page through every record of its session Ten
       const refused = yield* Effect.flip(
         page('staff_search_applicability_bindings', 'applicability_binding_id', legalEntityId, null, 3),
       );
-      expect(inspect(refused, { depth: 12 })).toContain('scope mismatch');
+      expect(Option.getOrUndefined(findPostgresFailure(refused))?.code).toBe('42501');
       const oversized = yield* Effect.flip(page('staff_search_stable_rules', 'stable_rule_id', null, null, 1001));
-      expect(inspect(oversized, { depth: 12 })).toContain('scope mismatch');
+      expect(Option.getOrUndefined(findPostgresFailure(oversized))?.code).toBe('42501');
     }),
   ),
 );

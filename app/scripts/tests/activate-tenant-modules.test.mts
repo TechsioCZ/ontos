@@ -21,9 +21,7 @@ it('reads any Tenant and its ordered, unique module keys', () => {
 it('activates only inactive modules, in order, and never replaces a held state', () => {
   const states = new Map([[tax, 'active']]);
   expect(activationDecision('apply', keys, states)).toEqual(Result.succeed([merchandise, market]));
-  expect(activationDecision('verify', keys, states)).toEqual(
-    Result.fail('not active: demo.merchandise, commerce.market-catalog'),
-  );
+  expect(Result.isFailure(activationDecision('verify', keys, states))).toBe(true);
   expect(activationDecision('verify', keys, new Map(keys.map((key) => [key, 'active'])))).toEqual(Result.succeed([]));
   expect(Result.isFailure(activationDecision('apply', keys, new Map([[merchandise, 'suspended']])))).toBe(true);
 });

@@ -8,7 +8,13 @@ import { demoTest } from './demo-runtime';
 const storefront = 'http://localhost:3070';
 const mailpit = 'http://localhost:8026';
 const productPath = '/cs/produkt/vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2';
-const shippingMethod = 'PPL – doručení na adresu';
+const draftSchema = Schema.Struct({
+  deliveryId: Schema.Literal('PPL'),
+  email: Schema.String,
+  paymentMethodId: Schema.Literal('CASH_ON_DELIVERY'),
+});
+const checkout = Schema.Struct({ draft: draftSchema });
+const readDraft = Schema.decodeUnknownSync(checkout);
 
 const readPlacedOrder = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -62,56 +68,59 @@ demoTest(
     await expect(await request.get(`${storefront}${productPath}`, { maxRedirects: 0 })).toBeOK();
     await page.goto(`${storefront}${productPath}`);
     await expect(page).toHaveURL(`${storefront}${productPath}`);
-    const addPack = page
-      .getByRole('button', { name: /Koupit celé balení vrut (?:3\.5x 30|4 x 20|4 x 45)/u })
-      .and(page.locator('button:enabled'))
-      .first();
-    await expect(addPack).toBeEnabled();
-    await addPack.click();
-    await page.getByRole('link', { exact: true, name: 'Košík, 1 položka' }).click();
-    await page.getByRole('button', { exact: true, name: 'Objednat bez registrace' }).click();
-    const payment = page.getByRole('region', { exact: true, name: 'Platba' });
-    await payment.getByRole('radio', { name: 'Dobírka (platba při převzetí)' }).click();
-    await expect(payment.getByRole('radio', { name: 'Dobírka (platba při převzetí)' })).toBeChecked();
-    const shipping = page.getByRole('region', { exact: true, name: 'Doprava' });
-    await shipping.getByText(shippingMethod, { exact: true }).click();
-    await expect(shipping.getByRole('radio', { name: shippingMethod })).toBeChecked();
-    await page
-      .getByRole('group', { exact: true, name: 'Doprava a platba' })
-      .getByRole('button', { exact: true, name: 'Dodací údaje' })
-      .click();
-    await expect(page.getByRole('heading', { exact: true, name: 'Dodací údaje' })).toBeVisible();
-
-    const details = page.getByRole('group', { exact: true, name: 'Dodací údaje' });
-    await details.getByRole('textbox', { exact: true, name: 'E-mail (povinné)' }).fill(recipient);
-    await details.getByRole('textbox', { exact: true, name: 'Jméno (povinné)' }).fill('Test');
-    await details.getByRole('textbox', { exact: true, name: 'Příjmení (povinné)' }).fill('Objednávka');
-    await details.getByRole('combobox', { exact: true, name: 'Ulice, č.p. (povinné)' }).fill('Bakalovo nábřeží 8');
-    await details.getByRole('textbox', { exact: true, name: 'Město (povinné)' }).fill('Brno');
-    await details.getByRole('textbox', { exact: true, name: 'PSČ (povinné)' }).fill('639 00');
-    await details.getByRole('textbox', { exact: true, name: 'Telefon (povinné)' }).fill('777000000');
-    await details.getByRole('button', { exact: true, name: 'Souhrn objednávky' }).click();
+    const variants = page.locator(
+      'tr:has(td:is([aria-label="10799700035030"], [aria-label="10799700040020"], [aria-label="10799700040045"]))',
+    );
+    await variants.locator('button.sf-variant-table__buy-button--package:enabled').first().click();
+    await page.locator('a[href="/cs/kosik"]:has([aria-live="polite"])').click();
+    await expect(page.locator('[data-sf-cart-line-quantity]')).toHaveCount(1);
+    await page.locator('button[data-sf-checkout-action][type="button"]').click();
+    const choose = async (kind: string, value: string) => {
+      const method = page.locator(`[data-sf-checkout-method="${kind}"]:has(input[value="${value}"])`);
+      await method.locator('[data-sf-checkout-method-name]').click();
+      await expect(method.locator('input[type="radio"]')).toBeChecked();
+    };
+    await choose('payment', 'CASH_ON_DELIVERY');
+    await choose('delivery', 'PPL');
+    await page.locator('form:has([data-sf-checkout-methods]) button[type="submit"]').click();
+    const details = page.locator('form[data-sf-checkout-address]');
+    await details.locator('#checkout-email').fill(recipient);
+    await details.locator('#billing-firstName').fill('Test');
+    await details.locator('#billing-lastName').fill('Objednávka');
+    await details.locator('[data-address-field="billing-street"]').getByRole('combobox').fill('Bakalovo nábřeží 8');
+    await details.locator('#billing-city').fill('Brno');
+    await details.locator('#billing-postalCode').fill('639 00');
+    await details.locator('input[type="tel"]').fill('777000000');
+    await details.locator('button[type="submit"]').click();
 
     await expect(page).toHaveURL(`${storefront}/cs/kosik/shrnuti`);
-    await expect(page.getByRole('heading', { exact: true, name: 'Shrnutí objednávky' })).toBeVisible();
-    await expect(
-      page.getByText(`Objednáváte bez registrace. Potvrzení a změny stavu pošleme na ${recipient}.`),
-    ).toBeVisible();
+    const review = page.locator('form[data-sf-checkout-review]');
+    await expect(review.locator('#review-title')).toBeVisible();
+    const expectedDraft = { deliveryId: 'PPL', email: recipient, paymentMethodId: 'CASH_ON_DELIVERY' };
+    const stored = (key: string) => page.evaluate((item) => sessionStorage.getItem(item), key);
+    const drafts = await page.evaluate(() =>
+      Object.keys(sessionStorage)
+        .filter((key) => key.startsWith('sf-checkout-v2:') && key.endsWith(':default'))
+        .map((key) => sessionStorage.getItem(key)),
+    );
+    expect(Schema.decodeUnknownSync(Schema.Array(Schema.fromJsonString(checkout)))(drafts)).toEqual([
+      { draft: expectedDraft },
+    ]);
     const [submitted] = await Promise.all([
       page.waitForResponse(
         (response) => response.url() === `${storefront}/api/ontos/orders` && response.request().method() === 'POST',
       ),
-      page.getByRole('button', { exact: true, name: 'Odeslat objednávku' }).click(),
+      review.locator('button[type="submit"]').click(),
     ]);
     expect(submitted.ok(), `Order submission returned HTTP ${submitted.status()}`).toBe(true);
-    const submittedBody = Schema.decodeUnknownSync(
-      Schema.Struct({ draft: Schema.Struct({ paymentMethodId: Schema.Literal('CASH_ON_DELIVERY') }) }),
-    )(submitted.request().postDataJSON());
-    expect(submittedBody.draft.paymentMethodId).toBe('CASH_ON_DELIVERY');
+    expect(readDraft(submitted.request().postDataJSON()).draft).toEqual(expectedDraft);
     const { orderNumber } = readPlacedOrder(await submitted.json());
-    await expect(
-      page.getByRole('heading', { name: `Objednávka č. ${orderNumber} byla uložena do OntOS` }),
-    ).toBeVisible();
+    await expect(page.locator('[data-sf-checkout] header h1')).toBeVisible();
+    await expect(page.locator('[data-sf-checkout] a[href="/cs/registrace"]')).toBeVisible();
+    const receipt = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ email: Schema.String, orderNumber: Schema.String })),
+    );
+    expect(receipt(await stored('sf-guest-order'))).toEqual({ email: recipient, orderNumber });
 
     const subject = `ŠroubShop – přijali jsme vaši objednávku ${orderNumber}`;
     await expect.poll(findMail, { timeout: 30_000 }).toEqual([expect.objectContaining({ Subject: subject })]);

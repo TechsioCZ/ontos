@@ -29,10 +29,10 @@ it.effect('admits a Shell-hosted read only for the release its request captured'
     current = changed;
     const moved = yield* Effect.flip(inRequest(loadActiveApplicationComposition(authority)));
     expect(moved).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(moved.reason).toBe('The Shell request release changed');
+
     current = captured;
-    expect((yield* Effect.flip(loadActiveApplicationComposition(authority))).reason).toBe(
-      'The Shell request release is unavailable',
+    expect(yield* Effect.flip(loadActiveApplicationComposition(authority))).toBeInstanceOf(
+      ActiveApplicationCompositionUnavailableError,
     );
   }),
 );
@@ -50,9 +50,8 @@ it.effect('does not let a copy of the service answer for the release pin', () =>
     for (const copy of [assigned, proxy]) {
       const refused = yield* Effect.flip(inRequest(loadActiveApplicationComposition(narrowToCapturedRelease(copy))));
       expect(refused).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-      expect(refused.cause).toBe('The service was not built by the Active Application Composition module');
     }
     const honest = yield* Effect.flip(inRequest(loadActiveApplicationComposition(narrowToCapturedRelease(built))));
-    expect(honest.reason).toBe('The Shell request release changed');
+    expect(honest).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
   }),
 );

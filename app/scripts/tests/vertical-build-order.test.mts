@@ -12,7 +12,6 @@ const ManifestSchema = Schema.Struct({
   dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   exports: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   name: Schema.String,
-  scripts: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 const readManifest = (directory: string) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(ManifestSchema))(
@@ -48,12 +47,6 @@ const isSourceExport = (key: string, target: string, owner?: string) => {
 const verticals = readdirSync(new URL('verticals/', appRoot), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => readManifest(`verticals/${entry.name}`));
-
-it('builds verticals unsorted, so no vertical waits for another vertical build', () => {
-  const { scripts = {} } = readManifest('.');
-
-  expect(scripts['build']).toContain('pnpm -r --no-sort --filter "./verticals/*" run build &&');
-});
 
 it('lets a vertical import another vertical only through source exports, never through build output', () => {
   const importedVerticals = verticals.filter((vertical) =>

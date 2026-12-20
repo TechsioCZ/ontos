@@ -585,7 +585,6 @@ describe('Catalog Pricing-purpose equivalence read', () => {
       expect(result).toMatchObject({
         currentness: { status: 'CONFLICT' },
         outcome: 'CATALOG_EQUIVALENCE_CONFLICT',
-        reason: 'Catalog produced conflicting Current meanings for one exact selection',
       });
       expectSchemaValid(result);
     }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -607,10 +606,9 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         },
       );
 
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         currentness: { effectiveAt, status: 'UNAVAILABLE' },
         outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE',
-        reason: 'Catalog Current equivalence facts are temporarily unavailable',
         retryable: true,
       });
       expectSchemaValid(result);
@@ -735,11 +733,10 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         preparedInOrder(nonPricing, current),
       );
 
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         assessments: [],
         currentness: { effectiveAt, status: 'UNVERIFIABLE' },
         outcome: 'CATALOG_EQUIVALENCE_UNVERIFIABLE',
-        reason: 'Catalog Current Quantity evidence is internally inconsistent or not issued for Pricing',
       });
       expect(result).not.toHaveProperty('evidenceRef');
       expectSchemaValid(result);

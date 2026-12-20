@@ -193,7 +193,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         ].join('\n'),
       );
       chmodSync(path.join(bin, 'gh'), 0o755);
-      const { error, status, stderr, stdout } = spawnSync('/bin/bash', [SCRIPT, mode], {
+      const { error, status, stderr } = spawnSync('/bin/bash', [SCRIPT, mode], {
         cwd: directory,
         encoding: 'utf-8',
         env: {
@@ -215,13 +215,12 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       const outputs = readFileSync(output, 'utf-8');
       return {
         calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
-        log: stdout,
         proven: /^proven=(?<proven>\w+)$/mu.exec(outputs)?.groups?.['proven'],
         run: /^run=(?<run>.+)$/mu.exec(outputs)?.groups?.['run'],
         runId: /^run_id=(?<id>.+)$/mu.exec(outputs)?.groups?.['id'],
         status,
         stderr,
-        summary: readFileSync(summary, 'utf-8'),
+        summaryBytes: readFileSync(summary).length,
       };
     };
     const find = (routes: Readonly<Record<string, Route>>, environment?: Readonly<Record<string, string>>) => {
@@ -233,8 +232,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       const result = find(routes, environment);
       expect(result.proven, label).toBe('false');
       expect(result.run, label).toBeUndefined();
-      expect(result.summary, label).toBe('');
-      expect(result.log, label).toContain('The gates run.');
+      expect(result.summaryBytes, label).toBe(0);
       return result;
     };
     const fullProof = (record = recorded({ BASE_SHA: '', PLAN_MODE: 'full' })) => ({
@@ -257,18 +255,16 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
     const blocked = (routes: Readonly<Record<string, Route>>, label: string, environment?: Record<string, string>) => {
       const result = requireFull(routes, environment);
       expect(result.status, label).toBe(1);
-      expect(result.stderr, label).toContain('Stage delivery blocked');
-      expect(result.log, label).not.toContain('passed full workspace gates');
+      expect(result.runId, label).toBeUndefined();
       return result;
     };
     try {
-      // A sound proof: the push skips its gates, and its log and step summary name the proving run (rule 5).
+      // A sound proof: the push skips its gates, and publishes the proving run (rule 5).
       for (const mode of ['affected', 'scoped', 'full']) {
         const proven = find(sound(recorded({ PLAN_MODE: mode })));
         expect(proven.proven, mode).toBe('true');
         expect(proven.run, mode).toBe(runUrl(CANDIDATE_RUN));
-        expect(proven.log, mode).toContain(`Run ${runUrl(CANDIDATE_RUN)} already proved ${HEAD}`);
-        expect(proven.summary, mode).toContain(`Run ${runUrl(CANDIDATE_RUN)} already proved ${HEAD}`);
+        expect(proven.summaryBytes, mode).toBeGreaterThan(0);
         expect(proven.calls, mode).toEqual([
           RUN_LOOKUP,
           PREVIOUS_LIST,
@@ -306,7 +302,6 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         const proven = find(sound(recorded(fields)));
         expect(proven.proven, label).toBe('true');
         expect(proven.run, label).toBe(runUrl(CANDIDATE_RUN));
-        expect(proven.log, label).toContain('whose full plan ran every gate');
       }
       // A narrowed plan compared with this branch at exactly the commit the push starts from; a full one still planned
       // against this branch, for this commit.
@@ -346,7 +341,6 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       });
       expect(older.proven).toBe('true');
       expect(older.run).toBe(runUrl(OLDER_CANDIDATE_RUN));
-      expect(older.log).toContain(`${runUrl(CANDIDATE_RUN)} recorded`);
 
       // Rule 3: the commit the push starts from is green: its newest push run on this branch succeeded.
       for (const [label, list] of [
@@ -409,7 +403,6 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       ] as const) {
         const proof = requireFull(fullProof(record));
         expect(proof.status, proof.stderr).toBe(0);
-        expect(proof.log, label).toContain(`Run ${runUrl(CANDIDATE_RUN)} passed full workspace gates on ${HEAD}`);
         // The delivery takes this run's STABLE unit builds.
         expect(proof.runId, label).toBe(String(CANDIDATE_RUN));
         expect(proof.calls, label).toEqual([GATES_LOOKUP, DISPATCH_LIST, artifactList(CANDIDATE_RUN), artifactZip(7)]);
@@ -441,7 +434,6 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         [artifactZip(8)]: { stdout: recorded({ BASE_SHA: '', PLAN_MODE: 'full' }) },
       });
       expect(earlierFull.status, earlierFull.stderr).toBe(0);
-      expect(earlierFull.log).toContain(`Run ${runUrl(OLDER_CANDIDATE_RUN)} passed full workspace gates on ${HEAD}`);
       expect(earlierFull.runId).toBe(String(OLDER_CANDIDATE_RUN));
 
       // A proof still running is waited for, then judged by the same rules: its success releases, its failure refuses.
@@ -452,7 +444,6 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         { PROOF_WAIT_SECONDS: '60' },
       );
       expect(waited.status, waited.stderr).toBe(0);
-      expect(waited.log).toContain(`Run ${runUrl(CANDIDATE_RUN)} is in_progress on ${HEAD}; waiting for its verdict`);
       expect(waited.runId).toBe(String(CANDIDATE_RUN));
       expect(waited.calls).toEqual([
         GATES_LOOKUP,

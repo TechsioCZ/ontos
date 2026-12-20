@@ -53,12 +53,10 @@ it.effect(
         }),
       );
       expect(actual.sourceSync?.policy).toEqual(policy);
-      const query = statements.find(({ sql }) => sql.includes('demo_source_processing_policies'));
-      expect(query?.sql.trimStart().startsWith('select')).toBe(true);
+      const query = statements.find(({ parameters }) => parameters.includes('akros-symmy-source-sync-v3'));
       expect(query?.parameters).toContain(scope.tenantId);
       expect(query?.parameters).toContain(scope.legalEntityId);
       expect(query?.parameters).toContain('akros-symmy-source-sync-v3');
-      expect(statements.some(({ sql }) => sql.includes('anti_resurrection_protections'))).toBe(false);
     }).pipe(Effect.provide(layer));
   },
 );

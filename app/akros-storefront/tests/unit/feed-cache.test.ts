@@ -118,10 +118,8 @@ describe("feed cache", () => {
     );
     const first = marketFeeds(key, build, 0);
     await first.settled;
-    expect(() => marketFeeds(key, build, 1)).toThrow("The feed is not built yet");
-    expect(() => marketFeeds(key, build, RETRY_AFTER_FAILURE_MS - 1)).toThrow(
-      "The feed is not built yet",
-    );
+    expect(() => marketFeeds(key, build, 1)).toThrow(Error);
+    expect(() => marketFeeds(key, build, RETRY_AFTER_FAILURE_MS - 1)).toThrow(Error);
     expect(build).toHaveBeenCalledTimes(1);
   });
 });

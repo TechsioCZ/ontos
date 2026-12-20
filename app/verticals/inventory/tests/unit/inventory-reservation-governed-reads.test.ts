@@ -1,11 +1,9 @@
+import { NodeCrypto } from '@effect/platform-node';
+import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
+import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import type { OperationalScope } from '@app/core-runtime';
-import {
-  ReadHandlerNotFound,
-  ReadPermissionDenied,
-  allowOwnerAuthorizationOverlay,
-  defineDatabaseIdentityEnrollment,
-} from '@app/core-runtime';
+import { ReadHandlerNotFound, ReadPermissionDenied } from '@app/core-runtime';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
@@ -46,9 +44,6 @@ import {
   verifyReservationConfirmation,
 } from '../../src/api/reservation-confirmation-verification.read.ts';
 import { getReadPermissionTargetResolver } from '../../../../packages/core-runtime/src/reads/definition.ts';
-import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
-import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { makeTestBoundAccessGate } from '../../../../packages/core-runtime/src/testing/access-gate.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -61,8 +56,6 @@ const bindingId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const attemptId = 'attempt-checkout-1';
 const issuedAt = '2026-09-24T10:00:00.000Z';
 const expiresAt = '2026-09-24T10:15:00.000Z';
-const installAndReadScopeSql =
-  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
 const scope = {
   authBindingId: '44444444-4444-4444-8444-444444444444',
   authContextRef: 'better-auth-session:inventory-reservation-governed-reads',
@@ -268,63 +261,36 @@ it.effect('reads the exact Reservation with bounded evidence and returns typed n
   }),
 );
 
-it.effect('denies the exact Inventory Resource before opening owner persistence or producing evidence', () =>
+it.effect('denies the exact Inventory Resource before owner persistence and records the denial', () =>
   Effect.gen(function* denyBeforeOwnerPersistence() {
-    const statements: string[] = [];
-    const stages: string[] = [];
-    const database = {
-      executor: yield* makeTestDatabase((statement, params) => {
-        statements.push(statement);
-        // A session-setting role installs its scope and reads back the connected role in one statement.
-        if (statement === installAndReadScopeSql) {
-          expect(params).toEqual([tenantId, scope.legalEntityId]);
-          return Effect.succeed([{ legal_entity_id: scope.legalEntityId, role: 'ontos_runtime', tenant_id: tenantId }]);
-        }
-        return Effect.succeed([]);
-      }),
-    };
     const gate = makeTestBoundAccessGate();
-    const runtime = makeReadRuntime(
-      database,
-      openModuleEntrypointGateway,
-      { resolve: () => Effect.succeed(scope) },
-      {
-        // The gate is the only authority: the retired target checks are never consulted (O62).
-        legalEntities: ({ legalEntityIds }) =>
-          Effect.succeed(legalEntityIds.map((key) => ({ decision: 'allowed' as const, key }))),
-        modules: ({ moduleIds }) => Effect.succeed(moduleIds.map((key) => ({ decision: 'allowed' as const, key }))),
-        ownerPermissions: () => Effect.die('The gate decides; no legacy owner target is checked'),
-        resources: () => Effect.die('The gate decides; no legacy resource target is checked'),
-        tenants: ({ tenantIds }) => Effect.succeed(tenantIds.map((key) => ({ decision: 'allowed' as const, key }))),
-      },
-      {
-        accessDecision: gate.bound,
-        databaseIdentities: defineDatabaseIdentityEnrollment([]),
-        onStage: (stage) => {
-          stages.push(stage);
-        },
-
-        ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
-        ownerRegistration: inventoryRegistration,
-      },
-    );
+    const harness = yield* makeReadTestHarness({
+      accessDecision: gate.bound,
+      executeOwnerQuery: () => Effect.die('Denied reads must not access owner persistence'),
+      operationTime: new Date(issuedAt),
+      ownerAuthorizationDecision: 'allowed',
+      ownerRegistration: inventoryRegistration,
+      scope,
+    });
     const input = Schema.decodeUnknownSync(InventoryReservationDetailRequestSchema)({ reservationRef });
-    const failure = yield* runtime
+    const failure = yield* harness.runtime
       .runRead({
         input,
         principal,
         registration: inventoryReservationDetailRead,
         transport: { correlationId: scope.correlationId },
       })
-      .pipe(Effect.flip);
+      .pipe(Effect.provide(harness.layer), Effect.provideService(AccessDecisionGate, gate.accessDecision), Effect.flip);
 
     expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
     expect(gate.accessDecision.askedDecisions[0]?.carrier.accessDeclaration?.key).toBe(
       'commerce.inventory.inventory-reservation.read',
     );
-    expect(statements.some((statement) => statement.includes('"inventory".'))).toBe(false);
+    const { evidenceWrites, ownerQueries, stages } = harness.snapshot();
+    expect(ownerQueries).toEqual([]);
+    expect(evidenceWrites).toBe(1);
     expect(stages).toEqual(['input_decoded', 'scope_validated', 'module_state_checked', 'permission_checked']);
-  }),
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 it.effect('verifies the exact Confirmation, Reservation, and Attempt while preserving current health and history', () =>

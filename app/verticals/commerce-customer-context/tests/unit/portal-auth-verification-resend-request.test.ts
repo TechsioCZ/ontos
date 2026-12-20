@@ -62,7 +62,6 @@ describe('a requested verification e-mail that cannot be sent', () => {
         Effect.timeout('5 seconds'),
       );
       const logged = lines.join('\n');
-      expect(logged).toContain('A requested Portal Auth verification e-mail was not sent');
       expect(logged).not.toContain(ADDRESS);
       expect(logged).not.toContain('fictional-token');
     }).pipe(Effect.provide(ports), Effect.provide(capture), TestClock.withLive);

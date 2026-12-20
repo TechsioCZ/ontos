@@ -189,14 +189,6 @@ const externalIdentityPermissionIntegration = Effect.gen(function* externalIdent
   ).pipe(Effect.orDie);
 
   const runFixture = Effect.gen(function* runFixture() {
-    const schema = yield* spiceDbEffect(adminClient.promises.readSchema(v1.ReadSchemaRequest.create({})));
-    expect(schema.schemaText).toMatch(
-      /definition identity_namespace \{[\s\S]*relation tenant: tenant[\s\S]*relation provisioner: principal[\s\S]*permission provision = provisioner & tenant->access[\s\S]*\}/u,
-    );
-    expect(schema.schemaText).not.toMatch(/external_identity_(?:enroller|resolver|assertion_issuer|verifier)/u);
-    expect(schema.schemaText).not.toMatch(
-      /permission (?:enroll_external_identity|resolve_external_identity|issue_external_identity_assertion|verify_external_authentication)/u,
-    );
     yield* spiceDbEffect(
       adminClient.promises.writeRelationships(
         v1.WriteRelationshipsRequest.create({

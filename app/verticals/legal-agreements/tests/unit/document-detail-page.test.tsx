@@ -7,6 +7,7 @@ import { text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import {
   browserNetwork,
+  networkIdle,
   pinTestDocument,
   serveApi,
   shellGatewayIssuer,
@@ -178,8 +179,16 @@ it.live('opens the exact document deep link from the owner records without a sea
 
 it.live('renders two selectors as invalid without reading records or choosing one', () =>
   Effect.gen(function* twoSelectors() {
-    yield* show({ ...props, search: `?resourceId=${contractId}&documentId=${documentId}` });
-    expect(text()).toContain('Odkaz obsahuje dva různé záznamy');
+    const invalid = { ...props, search: `?resourceId=${contractId}&documentId=${documentId}` };
+    yield* Effect.promise(() => preloadPage(invalid));
+    expect(reads).toEqual([]);
+    yield* show(invalid);
+    yield* waitUntil(() => document.querySelector('a[href="/cs/smlouvy"]') !== null);
+    yield* networkIdle;
+    expect(document.querySelector('output[aria-live="polite"]')).not.toBeNull();
+    expect(document.querySelector('a[href*="resourceId="]')).toBeNull();
+    expect(counterpartyReads).toEqual([]);
+    expect(reads).toEqual([]);
     expect(text()).not.toContain('Předávací protokol');
   }).pipe(Effect.provide(network)),
 );
@@ -189,13 +198,16 @@ it.live('keeps a missing document indistinguishable while a failed read stays fo
     const missingProps = { ...props, search: `?documentId=${missingDocumentId}` };
     yield* Effect.promise(() => preloadPage(missingProps));
     yield* show(missingProps);
-    yield* waitUntil(() => text().includes('Dokument nebyl nalezen nebo k němu nemáte přístup.'));
+    yield* waitUntil(() => document.querySelector('a[href="/cs/smlouvy"]') !== null);
+    const missing = text();
+    expect(missing).not.toContain('Předávací protokol');
     unmountAll();
     agreements.invalidate();
     answer = Effect.fail(refused);
     yield* Effect.promise(() => preloadPage(props));
     yield* show(props);
-    yield* waitUntil(() => text().includes('Pro tuto oblast nemáte oprávnění.'));
-    expect(text()).not.toContain('Dokument nebyl nalezen');
+    yield* waitUntil(() => document.querySelector('a[href="/cs/smlouvy"]') !== null);
+    expect(text()).not.toBe(missing);
+    expect(text()).not.toContain('Předávací protokol');
   }).pipe(Effect.provide(network)),
 );

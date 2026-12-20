@@ -1,5 +1,5 @@
 import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest, test } from 'effect-rstest';
@@ -122,26 +122,50 @@ afterEach(() => {
   expect(missingKeys, 'Missing P13 keys').toEqual([]);
 });
 
+const execution = () => {
+  const button = screen.getByRole('article').querySelector<HTMLButtonElement>('button[aria-describedby$="-execution"]');
+  if (!button) {
+    throw new Error('Missing execution control');
+  }
+  expect(document.querySelector(`[id="${button.getAttribute('aria-describedby')}"]`)).toBeTruthy();
+  return button;
+};
+const decisions = () => [
+  ...screen.getByRole('article').querySelectorAll<HTMLButtonElement>('button:not([aria-describedby$="-execution"])'),
+];
+const onlyDecision = () => {
+  const buttons = decisions();
+  if (buttons.length !== 1 || !buttons[0]) {
+    throw new Error('Expected one decision control');
+  }
+  return buttons[0];
+};
+
 for (const copy of [cs, en]) {
   it.effect(`renders P13 approval copy and disables execution in ${copy.shell.accessAdmin.approvals.title}`, () =>
     Effect.gen(function* rendersLocalizedApproval() {
       setCopy(copy);
       const handlers = callbacks();
-      renderCopy(<ApprovalsInbox model={approvalsViewModel(list())} {...handlers} />);
-      expect(screen.getByRole('region', { name: copy.shell.accessAdmin.approvals.title })).toBeDefined();
-      expect(screen.getByText('Invoice 42')).toBeDefined();
-      expect(screen.getByText('100 CZK')).toBeDefined();
-      expect(screen.getByText('0123456789ab')).toBeDefined();
-      expect(screen.queryByText('a'.repeat(64))).toBeNull();
-      const execute = screen.getByRole('button', { name: copy.shell.accessAdmin.approvals.actions.execute });
+      const item = proposal();
+      const model = approvalsViewModel(
+        list(proposal({ permitted: { ...item.permitted, rejection: { allowed: false } } })),
+      );
+      expect(model).toMatchObject({
+        items: [
+          { command: { digestShort: '0123456789ab', fields: [{ value: '100 CZK' }], targetLabel: 'Invoice 42' } },
+        ],
+      });
+      expect(JSON.stringify(model)).not.toContain(item.commandDigest);
+      renderCopy(<ApprovalsInbox model={model} {...handlers} />);
+      expect(screen.getByRole('article').querySelectorAll('section dd')).toHaveLength(5);
+      const execute = execution();
       expect(execute.hasAttribute('disabled')).toBe(true);
       expect(execute.getAttribute('aria-describedby')).toBeTruthy();
-      expect(screen.getByText(copy.shell.accessAdmin.approvals.executeDisabled, { exact: false })).toBeDefined();
+
       yield* Effect.promise(() => userEvent.click(execute));
+      expect(handlers.onExecute).not.toHaveBeenCalled();
       expect(handlers.onDecision).not.toHaveBeenCalled();
-      yield* Effect.promise(() =>
-        userEvent.click(screen.getByRole('button', { name: copy.shell.accessAdmin.approvals.actions.approve })),
-      );
+      yield* Effect.promise(() => userEvent.click(onlyDecision()));
       expect(handlers.onDecision).toHaveBeenCalledExactlyOnceWith(proposal().proposalId, 'approve');
     }),
   );
@@ -150,24 +174,24 @@ for (const copy of [cs, en]) {
 for (const status of ['approved', 'rejected', 'expired', 'lapsed', 'executed'] as const) {
   test(`renders ${status} without offering approval or rejection`, () => {
     renderCopy(<ApprovalsInbox model={approvalsViewModel(list(proposal({ status })))} {...callbacks()} />);
-    expect(screen.getByText(en.shell.accessAdmin.approvals.status[status])).toBeDefined();
-    expect(screen.queryByRole('button', { name: en.shell.accessAdmin.approvals.actions.approve })).toBeNull();
-    expect(screen.queryByRole('button', { name: en.shell.accessAdmin.approvals.actions.reject })).toBeNull();
-    expect(
-      screen.getByRole('button', { name: en.shell.accessAdmin.approvals.actions.execute }).hasAttribute('disabled'),
-    ).toBe(true);
+
+    expect(decisions()).toHaveLength(0);
+    expect(execution().disabled).toBe(true);
   });
 }
 
-test('agent proposals cannot be approved even if server eligibility says true', () => {
+test('agent proposals permit rejection only even if server approval eligibility says true', () => {
   const item = proposal();
+  const handlers = callbacks();
   renderCopy(
     <ApprovalsInbox
       model={approvalsViewModel(list(proposal({ requester: { ...item.requester, kind: 'agent' } })))}
-      {...callbacks()}
+      {...handlers}
     />,
   );
-  expect(screen.queryByRole('button', { name: en.shell.accessAdmin.approvals.actions.approve })).toBeNull();
+  fireEvent.click(onlyDecision());
+  expect(handlers.onDecision).toHaveBeenCalledExactlyOnceWith(item.proposalId, 'reject');
+  expect(execution().disabled).toBe(true);
 });
 
 it.effect('requester withdraw is distinct from approval and rejection; pending disables every mutation', () =>
@@ -177,45 +201,39 @@ it.effect('requester withdraw is distinct from approval and rejection; pending d
     });
     const handlers = callbacks();
     const { rerender } = renderCopy(<ApprovalsInbox model={approvalsViewModel(list(item))} {...handlers} />);
-    expect(screen.queryByRole('button', { name: en.shell.accessAdmin.approvals.actions.approve })).toBeNull();
-    expect(screen.queryByRole('button', { name: en.shell.accessAdmin.approvals.actions.reject })).toBeNull();
-    yield* Effect.promise(() =>
-      userEvent.click(screen.getByRole('button', { name: en.shell.accessAdmin.approvals.actions.withdraw })),
-    );
+    yield* Effect.promise(() => userEvent.click(onlyDecision()));
     expect(handlers.onDecision).toHaveBeenCalledExactlyOnceWith(item.proposalId, 'withdraw');
     rerender(<ApprovalsInbox model={approvalsViewModel(list(item))} {...handlers} pending />);
-    expect(
-      screen.getByRole('button', { name: en.shell.accessAdmin.approvals.actions.withdraw }).hasAttribute('disabled'),
-    ).toBe(true);
+    expect(onlyDecision().hasAttribute('disabled')).toBe(true);
   }),
 );
 
 test('redacted target never becomes a guessed link or an exposed record identifier', () => {
   const item = proposal();
-  renderCopy(
-    <ApprovalsInbox
-      model={approvalsViewModel(
-        list(
-          proposal({
-            command: { ...item.command, fields: [], target: { recordKey: AccessRecordKeySchema.make('private-id') } },
-          }),
-        ),
-      )}
-      {...callbacks()}
-    />,
+  const model = approvalsViewModel(
+    list(
+      proposal({
+        command: { ...item.command, fields: [], target: { recordKey: AccessRecordKeySchema.make('private-id') } },
+      }),
+    ),
   );
-  expect(screen.queryByText('private-id')).toBeNull();
+  expect(JSON.stringify(model)).not.toContain('private-id');
+  renderCopy(<ApprovalsInbox model={model} {...callbacks()} />);
   expect(screen.queryByRole('link')).toBeNull();
-  expect(screen.getByText(en.shell.accessAdmin.common.notAvailable)).toBeDefined();
 });
 
 for (const state of ['loading', 'unauthenticated', 'forbidden', 'conflict', 'invalid', 'unavailable'] as const) {
   test(`renders explicit ${state} state without stale proposal data`, () => {
-    renderCopy(<ApprovalsInbox model={{ state }} {...callbacks()} />);
-    expect(screen.queryByText('Invoice 42')).toBeNull();
-    expect(screen.queryByRole('button', { name: en.shell.accessAdmin.approvals.actions.approve })).toBeNull();
-    const refresh = screen.queryByRole('button', { name: en.shell.accessAdmin.common.refresh });
-    expect(refresh !== null).toBe(state === 'unavailable' || state === 'conflict' || state === 'invalid');
+    const handlers = callbacks();
+    renderCopy(<ApprovalsInbox model={{ state }} {...handlers} />);
+    expect(screen.queryByRole('article')).toBeNull();
+    if (state === 'unavailable' || state === 'conflict' || state === 'invalid') {
+      fireEvent.click(screen.getByRole('button'));
+      expect(handlers.onRefresh).toHaveBeenCalledTimes(1);
+      expect(handlers.onDecision).not.toHaveBeenCalled();
+    } else {
+      expect(screen.queryByRole('button')).toBeNull();
+    }
   });
 }
 
@@ -223,10 +241,14 @@ it.effect('empty and paginated lists are distinct and next page emits only a sem
   Effect.gen(function* paginatedList() {
     const handlers = callbacks();
     renderCopy(<ApprovalsInbox model={approvalsViewModel({ items: [], nextCursor: 'next-cursor' })} {...handlers} />);
-    expect(screen.getByText(en.shell.accessAdmin.approvals.empty)).toBeDefined();
-    yield* Effect.promise(() =>
-      userEvent.click(screen.getByRole('button', { name: en.shell.accessAdmin.approvals.nextPage })),
-    );
+
+    const buttons = screen.getAllByRole('button');
+    const [next] = buttons;
+    if (!next || buttons.length !== 2) {
+      throw new Error('Expected next page and refresh');
+    }
+    yield* Effect.promise(() => userEvent.click(next));
+    expect(handlers.onRefresh).not.toHaveBeenCalled();
     expect(handlers.onNextPage).toHaveBeenCalledTimes(1);
   }),
 );
@@ -410,9 +432,11 @@ for (const { error, state } of nativeFailures) {
 
 test('unknown execution refusal is sanitized instead of exposing raw backend diagnostics', () => {
   const item = proposal({ execution: { available: false, reason: 'private backend diagnosis' }, status: 'approved' });
-  renderCopy(<ApprovalsInbox model={approvalsViewModel(list(item))} {...callbacks()} />);
-  expect(screen.queryByText('private backend diagnosis', { exact: false })).toBeNull();
-  expect(screen.getByText(en.shell.accessAdmin.common.unavailable, { exact: false })).toBeDefined();
+  const model = approvalsViewModel(list(item));
+  expect(model).toMatchObject({ items: [{ executionReasonKey: 'shell.accessAdmin.common.unavailable' }] });
+  expect(JSON.stringify(model)).not.toContain(item.execution.reason);
+  renderCopy(<ApprovalsInbox model={model} {...callbacks()} />);
+  expect(execution().disabled).toBe(true);
 });
 
 test('execution availability never enables pending or agent-created proposals', () => {
@@ -511,7 +535,7 @@ it.live('feature fences two same-tick execute clicks before React pending render
           initial={approvalsViewModel(list(executableProposal()))}
         />,
       );
-      const button = screen.getByRole('button', { name: en.shell.accessAdmin.approvals.actions.execute });
+      const button = execution();
       expect(button.hasAttribute('disabled')).toBe(false);
       act(() => {
         fireEvent.click(button);
@@ -520,7 +544,12 @@ it.live('feature fences two same-tick execute clicks before React pending render
       yield* Deferred.await(started);
       yield* networkQuietExcept(1);
       yield* Deferred.succeed(finished, true);
-      yield* Effect.promise(() => screen.findByText(en.shell.accessAdmin.approvals.status.executed));
+      yield* Effect.promise(() =>
+        waitFor(() => {
+          expect(screen.getByRole('article').closest('[aria-busy]')?.getAttribute('aria-busy')).toBe('false');
+          expect(execution().disabled).toBe(true);
+        }),
+      );
       yield* networkIdle;
       expect(bff.requests.filter(({ endpoint }) => endpoint === 'executeAccessApproval')).toHaveLength(1);
     }).pipe(Effect.provide(bff.browser));
@@ -561,22 +590,14 @@ it.live('503 refresh and explicit retry retain the same execution idempotency ke
           initial={approvalsViewModel(list(executableProposal()))}
         />,
       );
-      yield* Effect.promise(() =>
-        userEvent.click(screen.getByRole('button', { name: en.shell.accessAdmin.approvals.actions.execute })),
-      );
-      yield* Effect.promise(() => screen.findByText(en.shell.accessAdmin.common.unavailable));
+      yield* Effect.promise(() => userEvent.click(execution()));
+      yield* Effect.promise(() => waitFor(() => expect(screen.queryByRole('article')).toBeNull()));
       yield* networkIdle;
-      yield* Effect.promise(() =>
-        userEvent.click(screen.getByRole('button', { name: en.shell.accessAdmin.common.refresh })),
-      );
+      yield* Effect.promise(() => userEvent.click(screen.getByRole('button')));
       yield* Deferred.await(refreshed);
       yield* networkIdle;
-      yield* Effect.promise(() =>
-        screen.findByRole('button', { name: en.shell.accessAdmin.approvals.actions.execute }),
-      );
-      yield* Effect.promise(() =>
-        userEvent.click(screen.getByRole('button', { name: en.shell.accessAdmin.approvals.actions.execute })),
-      );
+      yield* Effect.promise(() => waitFor(() => expect(execution().disabled).toBe(false)));
+      yield* Effect.promise(() => userEvent.click(execution()));
       yield* Deferred.await(retried);
       yield* networkIdle;
       expect(makeKey).toHaveBeenCalledTimes(1);

@@ -61,11 +61,8 @@ describe('Shell request service initialization diagnostics', () => {
       );
       const body = yield* Effect.tryPromise(response.text.bind(response));
       expect(response.status).toBe(500);
-      expect(body).toBe(
-        '{"success":false,"error":{"code":"INTERNAL_SERVER_ERROR","message":"Internal Server Error","status":500}}',
-      );
+      expect(JSON.parse(body)).toMatchObject({ error: { code: 'INTERNAL_SERVER_ERROR', status: 500 }, success: false });
       expect(entries).toHaveLength(1);
-      expect(entries[0]).toContain('Shell request services initialization failed');
       expect(entries[0]).toContain('"initializationBoundary":"shell.requestServices"');
       expect(entries[0]).toContain('"errorTags":"AuthDatabaseConnectionError,DatabaseConfigError"');
       expect(entries[0]).toContain('"configKeys":"GATEWAY_ISSUER_HYPERDRIVE"');

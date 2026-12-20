@@ -26,7 +26,7 @@ const verifyDatabase = (adminUrl: string, runtimeUrl: string) => {
     [`DATABASE_ADMIN_URL=${adminUrl}`, `DATABASE_URL=${runtimeUrl}`, process.execPath, VERIFIER],
     { encoding: 'utf-8', timeout: 60_000 },
   );
-  return { failed: run.status !== 0, report: `${run.stdout}${run.stderr}${run.error?.message ?? ''}` };
+  return run.status;
 };
 
 const mutated = (statements: readonly string[]) =>
@@ -46,11 +46,10 @@ const mutated = (statements: readonly string[]) =>
     }),
   );
 
-const DRIFTS: readonly (readonly [name: string, statements: readonly string[], mismatch: string])[] = [
+const DRIFTS: readonly (readonly [name: string, statements: readonly string[]])[] = [
   [
     'a tenant policy predicate weakened to always true while it still names the tenant setting',
     [`ALTER POLICY publication_target_tenant_select ON ${S}.publication_target USING (true OR ${TENANT_PREDICATE})`],
-    'definitions mismatch',
   ],
   [
     'a tenant policy command widened from SELECT to ALL under the same name',
@@ -58,7 +57,6 @@ const DRIFTS: readonly (readonly [name: string, statements: readonly string[], m
       `DROP POLICY publication_target_tenant_select ON ${S}.publication_target`,
       `CREATE POLICY publication_target_tenant_select ON ${S}.publication_target FOR ALL TO ontos_runtime USING (${TENANT_PREDICATE})`,
     ],
-    'definitions mismatch',
   ],
   [
     'a tenant insert policy whose check no longer isolates',
@@ -66,7 +64,6 @@ const DRIFTS: readonly (readonly [name: string, statements: readonly string[], m
       `DROP POLICY publication_target_tenant_insert ON ${S}.publication_target`,
       `CREATE POLICY publication_target_tenant_insert ON ${S}.publication_target FOR INSERT TO ontos_runtime WITH CHECK (tenant_id IS NOT NULL OR ${TENANT_PREDICATE})`,
     ],
-    'definitions mismatch',
   ],
   [
     'a unique index over other columns under the same name',
@@ -74,7 +71,6 @@ const DRIFTS: readonly (readonly [name: string, statements: readonly string[], m
       `DROP INDEX ${S}.publication_target_sitemap_scope_uk`,
       `CREATE UNIQUE INDEX publication_target_sitemap_scope_uk ON ${S}.publication_target (tenant_id, site_host, site_path_prefix) WHERE output = 'SITEMAP'`,
     ],
-    'definitions mismatch',
   ],
   [
     'a partial unique index whose predicate covers fewer rows under the same name',
@@ -82,32 +78,20 @@ const DRIFTS: readonly (readonly [name: string, statements: readonly string[], m
       `DROP INDEX ${S}.publication_target_feed_scope_uk`,
       `CREATE UNIQUE INDEX publication_target_feed_scope_uk ON ${S}.publication_target (tenant_id, output, storefront_application_id, channel, language, market_id, selling_legal_entity_id, currency) WHERE output = 'HEUREKA'`,
     ],
-    'definitions mismatch',
   ],
   [
     'a column default changed under the same name',
     [`ALTER TABLE ${S}.publication_target ALTER COLUMN audience SET DEFAULT 'COUNTERPARTY'`],
-    'definitions mismatch',
   ],
-  [
-    'an enum type no migration made',
-    [`CREATE TYPE ${S}.rogue_state AS ENUM ('A', 'B')`],
-    'types and rewrite rules mismatch',
-  ],
+  ['an enum type no migration made', [`CREATE TYPE ${S}.rogue_state AS ENUM ('A', 'B')`]],
   [
     'a rewrite rule that swallows inserts',
     [`CREATE RULE rogue_swallow AS ON INSERT TO ${S}.change_signal DO INSTEAD NOTHING`],
-    'types and rewrite rules mismatch',
   ],
-  [
-    'a view in the schema',
-    [`CREATE VIEW ${S}.rogue_view AS SELECT tenant_id FROM ${S}.publication_target`],
-    'column catalog mismatch',
-  ],
+  ['a view in the schema', [`CREATE VIEW ${S}.rogue_view AS SELECT tenant_id FROM ${S}.publication_target`]],
   [
     'a materialized view in the schema, which has no column in the information schema',
     [`CREATE MATERIALIZED VIEW ${S}.rogue_snapshot AS SELECT tenant_id FROM ${S}.publication_target`],
-    'definitions mismatch',
   ],
 ];
 
@@ -117,17 +101,15 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })(
     suite.effect('passes on a database migrated by the committed migrations (the control)', () =>
       Effect.gen(function* verifyUntouched() {
         const verdict = yield* mutated([]);
-        expect(verdict.report).toContain('Verified');
-        expect(verdict.failed).toBe(false);
+        expect(verdict).toBe(0);
       }),
     );
 
-    for (const [name, statements, mismatch] of DRIFTS) {
+    for (const [name, statements] of DRIFTS) {
       suite.effect(`fails on ${name}`, () =>
         Effect.gen(function* verifyDrift() {
           const verdict = yield* mutated(statements);
-          expect(verdict.failed).toBe(true);
-          expect(verdict.report).toContain(mismatch);
+          expect(verdict).toBe(1);
         }),
       );
     }

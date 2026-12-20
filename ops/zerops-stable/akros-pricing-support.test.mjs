@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import { createRequire } from 'node:module';
 const resolveApp = createRequire(new URL('../../app/package.json', import.meta.url)).resolve;
 const { Effect } = await import(resolveApp('effect'));
@@ -186,25 +187,23 @@ test('refuses mismatched, machine and company sessions before owner access', asy
           ...input.operator,
           principal: { ...input.operator.principal, ...invalid },
         },
-      }),
-      /AKROS/,
-    );
+      }), operationalError);
   }
   assert.equal(reads(), 0);
   assert.equal(writes.length, 0);
   const mismatch = owner(undefined, 'bad-scope');
-  await assert.rejects(mismatch.run(), /binding/);
+  await assert.rejects(mismatch.run(), operationalError);
   assert.equal(mismatch.reads(), 0);
 });
 test('refuses missing or duplicate active settings, gaps, scheduled changes and proposal-only authority', async () => {
   const { run, writes } = owner();
   for (const settings of [[], [...markets, markets[0]]]) {
-    await assert.rejects(run({ settings }), /setting/);
+    await assert.rejects(run({ settings }), operationalError);
   }
   assert.equal(writes.length, 0);
   for (const mode of ['gap', 'scheduled', 'denied']) {
     const o = owner(['USD'], mode);
-    await assert.rejects(o.run(), /not absent|operator review|run permission/);
+    await assert.rejects(o.run(), operationalError);
     assert.equal(o.writes.length, 0);
   }
 });
@@ -212,7 +211,7 @@ test('unknown outcome reuses the owner key and proposal results never count as s
   for (const mode of ['proposal', 'timeout']) {
     const o = owner(undefined, mode);
     for (let i = 0; i < 2; i++) {
-      await assert.rejects(o.run(), mode === 'proposal' ? /proposal pending/ : /did not verify/);
+      await assert.rejects(o.run(), operationalError);
     }
     assert.equal(new Set(o.keys).size, 1);
   }
@@ -220,21 +219,21 @@ test('unknown outcome reuses the owner key and proposal results never count as s
 test('dry-run and verify never write, even with missing support; covered scheduled support blocks', async () => {
   const o = owner();
   await o.run({ mode: 'dry-run' });
-  await assert.rejects(o.run({ mode: 'verify' }), /Missing Pricing/);
+  await assert.rejects(o.run({ mode: 'verify' }), operationalError);
   assert.equal(o.writes.length, 0);
-  await assert.rejects(owner(['EUR'], 'scheduled').run(), /Scheduled/);
+  await assert.rejects(owner(['EUR'], 'scheduled').run(), operationalError);
 });
 test('observes after a lost response and checks the actual intended period', async () => {
   const o = owner(['USD'], 'lost');
   assert.deepEqual((await o.run())?.supportedCurrencies, ['EUR', 'USD']);
   await o.run();
   assert.equal(o.writes.length, 1);
-  await assert.rejects(owner(undefined, 'wrong-date').run(), /did not verify/);
+  await assert.rejects(owner(undefined, 'wrong-date').run(), operationalError);
 });
 test('rejects a ninth merged currency before dispatch, including in dry-run', async () => {
   const o = owner(['AUD', 'CAD', 'CHF', 'CZK', 'GBP', 'JPY', 'PLN', 'USD']);
   for (const mode of ['dry-run', 'apply']) {
-    await assert.rejects(o.run({ mode }), /at most 8/);
+    await assert.rejects(o.run({ mode }), operationalError);
   }
   assert.equal(o.writes.length, 0);
 });

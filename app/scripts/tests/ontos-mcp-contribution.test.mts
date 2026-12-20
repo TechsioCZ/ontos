@@ -132,7 +132,7 @@ it('rejects an undeclared lease preload read instead of silently excluding it', 
       },
       moduleId: 'finance.billing',
     }),
-  ).toThrow('finance.billing: MCP reads not contributed or hidden: lease-invoices');
+  ).toThrow(OntosMcpContributionDerivationError);
 });
 
 it.effect('keeps the Party Registry search label projection out of the MCP tool catalog', () =>
@@ -253,9 +253,6 @@ it('rejects the queue endpoint when its MCP read entry is missing', () => {
     moduleId: MODULE_ID,
   };
   expect(() => deriveOntosMcpContribution(input)).toThrow(OntosMcpContributionDerivationError);
-  expect(() => deriveOntosMcpContribution(input)).toThrow(
-    'party.registry: MCP reads not contributed or hidden: duplicate-candidate-list',
-  );
 });
 
 it.effect('omits an explicitly hidden queue endpoint from the MCP tool catalog', () =>

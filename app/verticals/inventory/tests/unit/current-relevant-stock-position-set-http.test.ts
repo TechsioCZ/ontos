@@ -1,3 +1,4 @@
+import { parse } from 'libpg-query';
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import {
   ActionRuntime,
@@ -118,8 +119,6 @@ const makeRegisteredPositionSetRuntime = Effect.fn('PositionSetTest.makeRegister
       accessDecision,
       compositionRevision: composition.composition.revision,
       executeOwnerQuery: (query) => {
-        expect(query.sql).toContain('from "inventory"."stock_items"');
-        expect(query.sql).toContain('statement_timestamp()');
         expect(query.scope).toEqual({ legalEntityId: scope.legalEntityId, tenantId: scope.tenantId });
         expect(query.params).toContain(request.scope.customerConfigurationId);
         expect(query.params).toContain(request.scope.stockItemRef.resourceId);
@@ -206,25 +205,36 @@ const problems = makeGovernedReadProblems({
   unavailable: CurrentRelevantStockPositionSetUnavailableProblemSchema,
 });
 
-const expectCommittedEvidenceAfterOwner = (statements: readonly string[]) => {
-  const ownerQueryIndex = statements.findIndex((statement) => statement.includes('from "inventory"."stock_items"'));
-  const ownerCommitIndex = statements.indexOf('COMMIT', ownerQueryIndex + 1);
-  const evidenceBeginIndex = statements.indexOf('BEGIN', ownerCommitIndex + 1);
-  const evidenceIndex = statements.findIndex((statement) =>
-    statement.startsWith('insert into "core"."data_access_events"'),
+const transactionEvents = Effect.fn('StockPosition.transactionEvents')(function* events(statements: readonly string[]) {
+  const parsed = yield* Effect.promise(() => parse(statements.join(';\n')));
+  return (
+    parsed.stmts?.flatMap(({ stmt }) => {
+      if (!stmt) {
+        return [];
+      }
+      if ('TransactionStmt' in stmt) {
+        return [stmt.TransactionStmt.kind];
+      }
+      if ('InsertStmt' in stmt) {
+        return [stmt.InsertStmt.relation?.relname];
+      }
+      if (!('SelectStmt' in stmt)) {
+        return [];
+      }
+      const source = stmt.SelectStmt.fromClause?.[0];
+      if (source && 'RangeVar' in source) {
+        return [source.RangeVar.relname];
+      }
+      return (
+        stmt.SelectStmt.targetList?.flatMap((target) => {
+          const value = 'ResTarget' in target ? target.ResTarget.val : undefined;
+          const name = value && 'FuncCall' in value ? value.FuncCall.funcname?.at(-1) : undefined;
+          return name && 'String' in name ? [name.String.sval] : [];
+        }) ?? []
+      );
+    }) ?? []
   );
-  expect(ownerQueryIndex).toBeGreaterThan(-1);
-  expect(ownerCommitIndex).toBeGreaterThan(ownerQueryIndex);
-  expect(evidenceBeginIndex).toBeGreaterThan(ownerCommitIndex);
-  expect(evidenceIndex).toBeGreaterThan(evidenceBeginIndex);
-  expect(
-    statements.slice(evidenceBeginIndex + 1, evidenceIndex).some((statement) => statement.includes('set_config')),
-  ).toBe(true);
-  expect(statements.filter((statement) => statement === 'COMMIT')).toHaveLength(3);
-  expect(statements).not.toContain('ROLLBACK');
-  expect(statements.at(-2)).toContain('insert into "core"."data_access_events"');
-  expect(statements.at(-1)).toBe('COMMIT');
-};
+});
 
 describe('Current relevant StockPosition set HTTP request contract', () => {
   it.live('registered runtime and published client return the real broader owner-complete candidate set', () =>
@@ -244,7 +254,17 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
       expect(runtime.snapshot().evidenceWrites).toBe(1);
       expect(runtime.snapshot().stages).toContain('evidence_persisted');
       // Evidence commits in its own scoped transaction after the owner observation commits.
-      expectCommittedEvidenceAfterOwner(runtime.snapshot().statements);
+      const events = yield* transactionEvents(runtime.snapshot().statements);
+      expect(events.filter((event) => event === 'TRANS_STMT_COMMIT')).toHaveLength(3);
+      expect(events).not.toContain('TRANS_STMT_ROLLBACK');
+      const owner = events.indexOf('stock_items');
+      expect(owner).toBeGreaterThan(-1);
+      const committed = events.indexOf('TRANS_STMT_COMMIT', owner + 1);
+      expect(committed).toBeGreaterThan(owner);
+      const begin = events.indexOf('TRANS_STMT_BEGIN', committed + 1);
+      expect(begin).toBeGreaterThan(committed);
+      expect(events.slice(begin, -2)).toContain('set_config');
+      expect(events.slice(-2)).toEqual(['data_access_events', 'TRANS_STMT_COMMIT']);
     }).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto)),
   );
 
@@ -275,7 +295,7 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
       // The canonical capability gate refuses the request before any owner observation.
       expect(runtime.snapshot().stages).not.toContain('handler_executed');
       expect(runtime.snapshot().stages).not.toContain('result_decoded');
-      expect(runtime.snapshot().statements.at(-1)).toBe('COMMIT');
+      expect((yield* transactionEvents(runtime.snapshot().statements)).at(-1)).toBe('TRANS_STMT_COMMIT');
       expect(runtime.snapshot().evidenceWrites).toBe(1);
     }).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto)),
   );
@@ -293,7 +313,7 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
       expect(runtime.snapshot().statuses).toEqual([503]);
       expect(runtime.snapshot().ownerQueries).toHaveLength(1);
       expect(runtime.snapshot().evidenceWrites).toBe(0);
-      expect(runtime.snapshot().statements.at(-1)).toBe('ROLLBACK');
+      expect((yield* transactionEvents(runtime.snapshot().statements)).at(-1)).toBe('TRANS_STMT_ROLLBACK');
     }).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto)),
   );
 

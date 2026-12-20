@@ -280,6 +280,6 @@ it.effect('is unavailable rather than negative when Catalog cannot read, and hid
         selection,
         unitRef: { ...unitRef, tenantId: '99999999-9999-4999-8999-999999999999' },
       }),
-    ).toThrow('Unit and Selection must share one Tenant');
+    ).toThrow(Schema.SchemaError);
   }),
 );

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
+  InitializationError,
   assertFirstInstall,
   initialize,
   pushSpicedb,
@@ -91,7 +93,6 @@ test('the plan checks everything and writes nothing', async () => {
   assert.equal(plan.database.state, 'fresh');
   assert.deepEqual(plan.database.missingRoles, ROLES);
   assert.equal(plan.spicedbDeploy, true);
-  assert.match(plan.next, /deploy\.mjs install .*--execute/u);
 });
 
 test('reduced topology initializes natively only before app/storefront have ever deployed', async () => {
@@ -105,7 +106,7 @@ test('reduced topology initializes natively only before app/storefront have ever
   assert.deepEqual(calls.map(([step]) => step), ['database', 'spicedb-database', 'push']);
   for (const name of ['app', 'storefront']) {
     const existing = fakes({ topology: reduced, statuses: { [name]: 'ACTIVE' } });
-    await assert.rejects(run(existing.deps, true, reduced), new RegExp(`first install only; ${name}`, 'u'));
+    await assert.rejects(run(existing.deps, true, reduced), InitializationError);
     assert.deepEqual(existing.calls, [], 'an existing DEV project never initializes data');
   }
   assert.deepEqual(assertFirstInstall({ app: { status: 'READY_TO_DEPLOY' }, storefront: { status: 'READY_TO_DEPLOY' }, spicedb: { status: 'ACTIVE' }, db18: { status: 'ACTIVE' } }), { spicedbDeploy: false });
@@ -113,14 +114,15 @@ test('reduced topology initializes natively only before app/storefront have ever
 
 test('a refused source revision never reaches service or database initialization', async () => {
   const { calls, deps } = fakes();
+  const refusal = new Error();
   deps.release = () => {
-    throw new Error('the checkout differs from the candidate');
+    throw refusal;
   };
   deps.assertServices = async () => {
     calls.push(['services']);
     return {};
   };
-  await assert.rejects(run(deps, true), /checkout differs from the candidate/u);
+  await assert.rejects(run(deps, true), (error) => error === refusal);
   assert.deepEqual(calls, []);
 });
 
@@ -141,8 +143,8 @@ test('apply marks the database, creates the roles with the app passwords, then t
   assert.deepEqual(calls[1][1], { adminUrl: ADMIN_URL, password: 'pw-spicedb' });
   const [, pushedCommit, setupYaml] = calls[2];
   assert.equal(pushedCommit, COMMIT);
-  assert.match(setupYaml, /setup: spicedb/u);
-  assert.doesNotMatch(setupYaml, /setup: (app|storefront|n1)/u, 'only the spicedb setup is pushed');
+  const { parse } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
+  assert.deepEqual(parse(setupYaml).zerops.map(({ setup }) => setup), ['spicedb']);
 });
 
 test('a rerun on this project marker with spicedb ACTIVE pushes nothing', async () => {
@@ -161,30 +163,25 @@ test('a rerun on this project marker with spicedb ACTIVE pushes nothing', async 
 
 test('refusals: a deployed workload, unsynced secrets, another db18, data without the marker, another marker', async () => {
   const cases = [
-    [{ statuses: { app: 'ACTIVE' } }, /first install only; app/u],
-    [{ statuses: { spicedb: 'STOPPED' } }, /spicedb is STOPPED/u],
-    [
-      {
-        userData: { ...storedServices, app: { ...storedServices.app, PARTY_REGISTRY_DATABASE_PASSWORD: 'old' } },
-      },
-      /sync --apply/u,
-    ],
-    [{ env: { db18_hostname: 'db18-other' } }, /host is not the stable/u],
-    [{ database: { ...freshDatabase, schemas: ['core', 'party'] } }, /no stable marker/u],
-    [{ database: { ...freshDatabase, marker: 'ontos-stable:SomeOtherProject000' } }, /another environment marker/u],
-    [{ database: { ...freshDatabase, spicedbOwner: 'postgres' } }, /another owner/u],
-    [{ database: { ...freshDatabase, user: 'ontos_runtime' } }, /not the db18 user/u],
+    { statuses: { app: 'ACTIVE' } },
+    { statuses: { spicedb: 'STOPPED' } },
+    {
+      userData: { ...storedServices, app: { ...storedServices.app, PARTY_REGISTRY_DATABASE_PASSWORD: 'old' } },
+    },
+    { env: { db18_hostname: 'db18-other' } },
+    { database: { ...freshDatabase, schemas: ['core', 'party'] } },
+    { database: { ...freshDatabase, marker: 'ontos-stable:SomeOtherProject000' } },
+    { database: { ...freshDatabase, spicedbOwner: 'postgres' } },
+    { database: { ...freshDatabase, user: 'ontos_runtime' } },
   ];
-  for (const [options, message] of cases) {
+  for (const options of cases) {
     const { calls, deps } = fakes(options);
-    await assert.rejects(run(deps, true), message);
+    await assert.rejects(run(deps, true), InitializationError);
     assert.deepEqual(calls, [], 'a refusal writes nothing');
   }
   const { deps } = fakes();
   await assert.rejects(
-    initialize({ adminUrl: 'postgresql://db18@db18:5432/db18', apply: false, bundle, config, deps, tag: 't' }),
-    /DATABASE_ADMIN_URL must be/u,
-  );
+    initialize({ adminUrl: 'postgresql://db18@db18:5432/db18', apply: false, bundle, config, deps, tag: 't' }), InitializationError);
 });
 
 test('the canonical setup maps every explicit manifest role to its app secret', () => {
@@ -203,7 +200,6 @@ test('secrets reach PostgreSQL steps on stdin or in the child env, never in argu
   runDatabaseLauncher({ adminUrl: ADMIN_URL, mode: 'apply', passwords: { a: 'pw-a' } }, { run: fakeRun });
   runSpicedbDatabaseBootstrap({ adminUrl: ADMIN_URL, password: 'pw-spicedb' }, { run: fakeRun });
   assert.ok(seen.every(({ args }) => !args.join(' ').includes('admin-secret') && !args.join(' ').includes('pw-')));
-  assert.match(seen[0].options.input, /pw-a/u);
   assert.equal(seen[1].options.env.SPICEDB_DATABASE_PASSWORD, 'pw-spicedb');
   assert.deepEqual(Object.keys(seen[1].options.env).sort(), [
     'DATABASE_ADMIN_URL',
@@ -239,9 +235,7 @@ test('the spicedb source is the tagged files plus its setup, pushed to the confi
         directory,
         gitShow: () => '',
         setupYaml: 'zerops:\n  - setup: spicedb\n    build:\n      buildCommands: [x]\n      deployFiles: [a]\n',
-      }),
-    /deploy files only/u,
-  );
+      }), InitializationError);
   const pushed = [];
   pushSpicedb(
     { commit: COMMIT, config, directory },

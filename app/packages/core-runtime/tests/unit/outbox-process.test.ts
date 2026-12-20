@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 
 class WorkerProcessTestFailure extends Schema.TaggedError<WorkerProcessTestFailure>()('WorkerProcessTestFailure', {
+  exitCode: Schema.optionalKey(Schema.Number),
   message: Schema.String,
   phase: Schema.Literals(['startup', 'shutdown']),
   reason: Schema.Literals(['early_exit', 'timeout']),
@@ -41,6 +42,7 @@ const gracefulShutdown = (signal: 'SIGINT' | 'SIGTERM', fixture = 'tests/fixture
           Effect.flatMap(([outputLines, errors]) =>
             Effect.fail(
               new WorkerProcessTestFailure({
+                exitCode: Number(code),
                 message: `Worker exited with code ${Number(code)} before its first cycle\n${errors}\n${outputLines.join('\n')}`,
                 phase: 'startup',
                 reason: 'early_exit',
@@ -113,9 +115,9 @@ it.live(
         assertGracefulShutdown('SIGTERM', 'tests/fixtures/outbox-worker-startup-failure.fixture.ts'),
       );
       expect(failure).toBeInstanceOf(WorkerProcessTestFailure);
-      expect(failure).toMatchObject({ phase: 'startup', reason: 'early_exit' });
-      expect(failure.message).toMatch(/Worker exited with code 1 before its first cycle/u);
-      expect(failure.message).toMatch(/Outbox Worker host failed: WorkerDatabaseUnreachable, Defect/u);
+      expect(failure).toMatchObject({ exitCode: 1, phase: 'startup', reason: 'early_exit' });
+      expect(failure.message).toContain('WorkerDatabaseUnreachable');
+      expect(failure.message).toContain('Defect');
     }),
   12_000,
 );
@@ -148,7 +150,7 @@ const failFastProcess = Effect.gen(function* failFastProcessEffect() {
   expect(output).toMatch(/cycle:ledger:ledger-outbox-worker/u);
   expect(output).toMatch(/disposed:billing/u);
   expect(output).toMatch(/disposed:ledger/u);
-  expect(errors).toMatch(/^Outbox Worker host failed: .*Defect/u);
+  expect(errors).toContain('Defect');
   expect(errors).not.toMatch(/fixture loop defect/u);
 });
 

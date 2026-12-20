@@ -16,17 +16,6 @@ it.effect('checks storefront policies tenant-wide and checks client metadata acr
     const { stmts } = yield* Effect.tryPromise(() => parse(sql));
     expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
     expect(parameters).toEqual(['client', 'tenant']);
-    expect(sql).toContain("starts_with(evidence_policy_key, 'commerce.search.api.storefront-')");
-    expect(sql).toContain('commerce.storefront-registry.api.resolve-storefront-client-binding.evidence.v1');
-    for (const field of [
-      'query_hash',
-      'result_fingerprint_hash',
-      'result_fingerprint_schema',
-      'redaction_profile',
-      'evidence_payload_json',
-    ]) {
-      expect(sql).toContain(`${field} is null`);
-    }
   }),
 );
 

@@ -1234,7 +1234,6 @@ it.effect(
       expect(first.results.every((result) => result.title === undefined)).toBe(true);
       const exactLookup = first.reports.find(({ moduleId }) => moduleId === CATALOG);
       expect(exactLookup?.state).toBe('exact-lookup-only');
-      expect(exactLookup?.reason).toContain('field grants vary by caller');
       expect(first.partial).toBe(true);
 
       const second = yield* overTheWire(

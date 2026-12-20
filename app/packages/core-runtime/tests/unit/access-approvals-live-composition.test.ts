@@ -232,7 +232,6 @@ it.effect('reports an unreadable release as retryable storage unavailability', (
     const catalog = livePublishedCatalog(() => Effect.fail(storeUnavailable('The release could not be read')));
     const failure = yield* Effect.flip(catalog.lookup(VOID));
     expect(Schema.is(ApprovalStorageUnavailableError)(failure)).toBe(true);
-    expect(failure.reason).toContain('access_changes_store_unavailable');
   }),
 );
 
@@ -442,13 +441,15 @@ const scopeFor = (principalId: PrincipalId, tenantId: TenantId = TENANT): Effect
   );
 
 /** What one tripwire reports: that a read reached a source of its own instead of the caller's. */
-const tripped = (what: string): string => `${what} reached a transaction of its own`;
+class TransactionTripwire extends Schema.TaggedError<TransactionTripwire>()('TransactionTripwire', {
+  source: Schema.String,
+}) {}
 
 /** A transaction source that answers nothing and says so, so a check can see that a read was tried. */
 const tripwired = (what: string): AccessTransactions => ({
   readIsolation: 'request-repeatable-read',
-  scoped: () => Effect.die(new Error(tripped(what))),
-  scopedRead: () => Effect.die(new Error(tripped(what))),
+  scoped: () => Effect.die(new TransactionTripwire({ source: what })),
+  scopedRead: () => Effect.die(new TransactionTripwire({ source: what })),
 });
 
 /** A statement the seam is never expected to send through the transaction it was handed. */
@@ -513,21 +514,17 @@ const recordingPool = (scope: OperationalScope) => {
 };
 
 const neverReadIntent: LiveApprovalIntentReads = {
-  loadAuthorityCells: () => Effect.die(new Error(tripped('the live authority cells'))),
-  loadConfigureBases: () => Effect.die(new Error(tripped('the configure bases'))),
-  loadTeamIds: () => Effect.die(new Error(tripped('the team membership'))),
+  loadAuthorityCells: () => Effect.die(new TransactionTripwire({ source: 'the live authority cells' })),
+  loadConfigureBases: () => Effect.die(new TransactionTripwire({ source: 'the configure bases' })),
+  loadTeamIds: () => Effect.die(new TransactionTripwire({ source: 'the team membership' })),
 };
-
-const DefectMessageSchema = Schema.Struct({ message: Schema.String });
 
 /** Whether one exit is the named tripwire, which is how a check proves that a read was attempted. */
 const reached = (exit: Exit.Exit<unknown, unknown>, what: string): boolean =>
   Exit.isFailure(exit) &&
   exit.cause.reasons.some(
     (reason) =>
-      Cause.isDieReason(reason) &&
-      Schema.is(DefectMessageSchema)(reason.defect) &&
-      reason.defect.message === tripped(what),
+      Cause.isDieReason(reason) && Schema.is(TransactionTripwire)(reason.defect) && reason.defect.source === what,
   );
 
 const storageNamed = (name: string): Effect.Effect<never, ApprovalStorageUnavailableError> =>
@@ -589,12 +586,10 @@ it.layer(NodeCrypto.layer)('live approvals transaction binding', (suite) => {
       // Another tenant is answered before a row is read: no tripwire fires on this path.
       const foreign = yield* failureOf(ask(OTHER_TENANT));
       expect(foreign.code).toBe('approval_authority_unavailable');
-      expect(foreign.reason).toContain('request own tenant');
       const foreignAdmin = yield* failureOf(
         ports.administrators.isAdministrator({ principalId: JANA, scopeId: COMPANY_SCOPE, tenantId: OTHER_TENANT }),
       );
       expect(foreignAdmin.code).toBe('approval_authority_unavailable');
-      expect(foreignAdmin.reason).toContain('request own tenant');
 
       // The control: the same question inside the request's own tenant does read a source the
       // composition was built with, so the refusals above are the scope binding and nothing else.

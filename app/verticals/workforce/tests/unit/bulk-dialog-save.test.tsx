@@ -1,6 +1,6 @@
 // @rstest-environment happy-dom
 // Bulk dialogs must send the selected employees and the module-specific patch.
-import { requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
+import { saveLabelsFor } from '@app/admin-ui';
 import { acted, unmountAll } from '@app/admin-ui/testing/module-ui';
 import { Deferred, Effect, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
@@ -99,13 +99,12 @@ describe('bulk employee dialogs', () => {
     }),
   );
 
-  it.live('reads the required text of a required field in Czech', () =>
+  it.live('exposes the required field to assistive technology', () =>
     Effect.gen(function* requiredFieldCopy() {
       yield* mountInRoute(
         <BulkDepartmentDialog commit={recording([])} ids={ids} onClose={constVoid} onSaved={constVoid} />,
       );
-      expect(field('bulk-department').labels?.[0]?.textContent).toContain(requiredLabelFor('cs'));
-      expect(document.body.textContent).not.toContain('(required)');
+      expect(field('bulk-department').matches('[required], [aria-required="true"]')).toBe(true);
     }),
   );
 });

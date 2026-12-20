@@ -113,11 +113,13 @@ test('normalizeLegacySlice resolves the decider name and maps unknown statuses t
 test('CreateClient contacts are expanded into per-contact diff lines', () => {
   const [batch] = normalizeLegacySlice(crm, slice, { canDecide: true, names });
   const pending = batch?.items.find((item) => item.status === 'pending');
-  const labels = pending?.diff.map((line) => line.label) ?? [];
-  expect(labels).toContain('Kontakt 1 · Jméno');
-  expect(labels).toContain('Kontakt 1 · Hlavní kontakt');
-  const primary = pending?.diff.find((line) => line.label === 'Kontakt 1 · Hlavní kontakt');
-  expect(primary?.after).toBe('ano');
+  expect(pending?.diff).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ after: 'Jan', field: 'contacts.0.name' }),
+      expect.objectContaining({ after: 'jan@firma.cz', field: 'contacts.0.email' }),
+      expect.objectContaining({ field: 'contacts.0.primary' }),
+    ]),
+  );
 });
 
 test('projects exact module-native proposals and their declared, stored record references', () => {
@@ -146,7 +148,7 @@ test('projects exact module-native proposals and their declared, stored record r
     expect(entry.recordReference).toEqual({ resourceId: 'client-1', resourceType: 'fixture.note' });
   }
   expect(entries[0]?.actionInvocationId).toBe('invocation-1');
-  expect(entries[1]?.actionLabel).toBe('Schváleno: Jana Nováková');
+  expect(entries[1]?.actionLabel).toContain(names.get('principal-jana'));
   const unknown = moduleActivityFromRecords(crm, { aiChanges: native }, { names, recordLinks: [] });
   expect(unknown[0]?.recordReference).toBeUndefined();
   expect(moduleActivityFromRecords(crm, undefined, { names, recordLinks })).toEqual([]);

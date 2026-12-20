@@ -276,7 +276,6 @@ it.effect('maps governed Party Registry failures to the typed persistence depend
     const failure = yield* Effect.flip(resolverWith(execute)({ counterpartyResourceId, tenantId }));
 
     expect(failure).toBeInstanceOf(ProfilePersistenceDependencyFailure);
-    expect(failure.reason).toBe('Party Registry Counterparty eligibility is unavailable');
   }),
 );
 
@@ -372,7 +371,6 @@ it.effect('fails closed without server composition authority', () =>
       }),
     );
     expect(failure).toBeInstanceOf(ProfilePersistenceDependencyFailure);
-    expect(failure.reason).toBe('Party Registry Counterparty eligibility is unavailable');
   }),
 );
 

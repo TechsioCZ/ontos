@@ -186,6 +186,10 @@ const effectiveRoutines = (statements: readonly string[]) => {
   return Object.fromEntries(routines);
 };
 
+const partialKeys = (table: Parameters<typeof getTableConfig>[0]) =>
+  getTableConfig(table)
+    .indexes.filter(({ config }) => config.unique && config.where !== undefined)
+    .map(({ config }) => config.columns.map((column) => ('name' in column ? column.name : undefined)));
 const uniqueColumns = (table: Parameters<typeof getTableConfig>[0]) =>
   getTableConfig(table).uniqueConstraints.map(({ columns }) => columns.map((column) => column.name));
 const primaryKeyColumns = (table: Parameters<typeof getTableConfig>[0]) =>
@@ -763,6 +767,9 @@ describe('Commerce Search database contract', () => {
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+  });
+
+  it('qualifies slice pointers by tenant and group unit', () => {
     expect(foreignKeys(discoverySlices).filter(({ foreignTable }) => foreignTable === 'discovery_group_units')).toEqual(
       [
         {
@@ -1513,11 +1520,29 @@ describe('Commerce Search projection schema', () => {
       ],
     ]);
     // A NULL company is one value: the Guest slice of a tuple stays unique.
+    expect(getTableConfig(discoverySlices).uniqueConstraints[0]?.nullsNotDistinct).toBe(true);
     expect(migrationStatements()).toContainEqual(
       expect.stringContaining(
         'UNIQUE NULLS NOT DISTINCT("tenant_id","storefront_app_id","market_id","channel","selling_legal_entity_id","language_tag","subject_class","counterparty_id")',
       ),
     );
+  });
+
+  it('scopes partial uniqueness to the tenant and the full lane, run or group identity', () => {
+    expect(partialKeys(sliceLanes)).toEqual([
+      ['tenant_id', 'slice_id', 'profile_fingerprint', 'attribute_role_bindings'],
+    ]);
+    expect(partialKeys(sliceRuns)).toEqual([['tenant_id', 'lane_id']]);
+    expect(partialKeys(discoveryGroupUnits)).toEqual([
+      [
+        'tenant_id',
+        'selling_legal_entity_id',
+        'storefront_app_id',
+        'language_tag',
+        'group_kind',
+        'profile_fingerprint',
+      ],
+    ]);
   });
 
   it('limits live profile lanes and running jobs without blocking retired lanes or finished runs', () => {

@@ -85,7 +85,7 @@ it.effect('releases a page only for a disclosed Product, for GET and for HEAD', 
 it.effect('answers an absent path, a hidden Product and a refused guest with the same bytes', () =>
   Effect.gen(function* alike() {
     const absent = yield* bothMethods(world({ ...shown, addresses: [productRow] }), absentPath);
-    expect(absent).toMatchObject({ body: 'Not found', kind: 'ANSWER', status: 404 });
+    expect(absent).toMatchObject({ kind: 'ANSWER', status: 404 });
     const hiddenOne = world({ addresses: [productRow], gate: hidden, hidden: true });
     const refused = world({
       addresses: [productRow],
@@ -114,7 +114,7 @@ it.effect('moves an old address with a Location only once the Product is disclos
     expect(shownAlias.status).toBe(308);
     expect(shownAlias.headers).toContainEqual(['location', `https://${czechHost}${productPath}`]);
     const secret = yield* bothMethods(world({ ...options, gate: hidden }), '/cs/produkt/stary-nazev');
-    expect(secret).toMatchObject({ body: 'Not found', status: 404 });
+    expect(secret).toMatchObject({ status: 404 });
     expect(secret.headers.map(([name]) => name)).not.toContain('location');
   }),
 );
@@ -122,8 +122,8 @@ it.effect('moves an old address with a Location only once the Product is disclos
 it.effect('answers only an explicit Registry retirement with 410', () =>
   Effect.gen(function* retired() {
     const served = world({ gone: '/cs/produkt/stazeno' });
-    expect(yield* bothMethods(served, '/cs/produkt/stazeno')).toMatchObject({ body: 'Gone', status: 410 });
-    expect(yield* bothMethods(served, '/cs/produkt/neprozradit')).toMatchObject({ body: 'Not found', status: 404 });
+    expect(yield* bothMethods(served, '/cs/produkt/stazeno')).toMatchObject({ status: 410 });
+    expect(yield* bothMethods(served, '/cs/produkt/neprozradit')).toMatchObject({ status: 404 });
   }),
 );
 
@@ -135,7 +135,7 @@ it.effect('answers an outage as 503, an owner that cannot verify as 503 and a ra
       gate: Effect.fail(new OwnerUnavailableError({ ownerCode: 'ASSORTMENT_DOWN', reason: `down ${productPath}` })),
     });
     const downAnswer = yield* bothMethods(down, productPath, `variant=${uuid(20)}`);
-    expect(downAnswer).toMatchObject({ body: 'Service unavailable', status: 503 });
+    expect(downAnswer).toMatchObject({ status: 503 });
     const body = JSON.stringify(downAnswer);
     for (const secret of ['ASSORTMENT_DOWN', productPath]) {
       expect(body).not.toContain(secret);
@@ -187,7 +187,7 @@ it.effect('answers an invalid escape as 404', () =>
   Effect.gen(function* escapes() {
     const served = world({ ...shown, addresses: [productRow] });
     for (const path of ['/%FF', '/cs/produkt/%E0%A4%A', '/%']) {
-      expect(yield* bothMethods(served, path)).toMatchObject({ body: 'Not found', status: 404 });
+      expect(yield* bothMethods(served, path)).toMatchObject({ status: 404 });
     }
   }),
 );

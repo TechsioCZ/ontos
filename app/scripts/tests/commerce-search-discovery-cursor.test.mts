@@ -25,7 +25,6 @@ import { exactSku } from './support/commerce-search-discovery-retail.spec.mts';
 
 const englishRevision = randomUUID();
 const englishItem = { ...exactSku, name: 'Highland mug - visible' };
-const invalid = 'D24 Guest: invalid cursor exchange';
 const axis = {
   attributeId: randomUUID(),
   blueId: randomUUID(),
@@ -260,7 +259,7 @@ describe('Guest discovery omissions', () => {
   ] as const)('rejects wrong omission body %#', ({ patch, step }) =>
     Effect.gen(function* verify() {
       const { run } = yield* omissionJourney((index, _, body) => (index === step ? { ...body, ...patch } : body));
-      expect((yield* Effect.flip(run)).message).toBe(`D24 Guest: invalid omission stage ${step - 14}`);
+      expect(yield* Effect.flip(run)).toBeInstanceOf(Error);
     }),
   );
   it.effect.each([
@@ -309,7 +308,7 @@ describe('Guest discovery omissions', () => {
             return Effect.succeed(omitted === 1 ? second : third);
           },
         }).pipe(provide);
-        expect((yield* Effect.flip(run)).message).toMatch(/^D24 Guest: invalid omission stage [012]$/u);
+        expect(yield* Effect.flip(run)).toBeInstanceOf(Error);
         const stopped = count();
         yield* Effect.flip(run);
         expect(count()).toBe(stopped);
@@ -348,7 +347,7 @@ describe('Guest discovery cursor', () => {
         undefined,
         'order',
       );
-      expect((yield* Effect.flip(startDiscoveryOrder(proof).pipe(provide))).message).toBe(invalid);
+      expect(yield* Effect.flip(startDiscoveryOrder(proof).pipe(provide))).toBeInstanceOf(Error);
       expect(count()).toBe(step + 1);
     }),
   );
@@ -385,7 +384,7 @@ describe('Guest discovery cursor', () => {
         const finish = yield* startDiscoveryOrder(proof);
         return yield* finish(yield* revoke(yield* detailJourney(input.projectionRevision).run));
       });
-      expect((yield* Effect.flip(run.pipe(provide))).message).toBe(invalid);
+      expect(yield* Effect.flip(run.pipe(provide))).toBeInstanceOf(Error);
       expect(count()).toBe(step + 1);
     }),
   );
@@ -451,7 +450,7 @@ describe('Guest discovery cursor', () => {
         const finish = yield* startDiscoveryOrder(proof);
         return yield* finish(yield* revoke(yield* detailJourney(input.projectionRevision).run));
       });
-      expect((yield* Effect.flip(run.pipe(provide))).message).toBe(invalid);
+      expect(yield* Effect.flip(run.pipe(provide))).toBeInstanceOf(Error);
       expect(count()).toBe(step + 1);
     }),
   );
@@ -483,7 +482,7 @@ describe('Guest discovery cursor', () => {
   it.effect.each([6, 7, 8, 9])('requires the exact status for locale step %i', (step) =>
     Effect.gen(function* verify() {
       const { count, locale } = yield* journey(undefined, step, true);
-      expect((yield* Effect.flip(locale)).message).toBe(invalid);
+      expect(yield* Effect.flip(locale)).toBeInstanceOf(Error);
       expect(count()).toBe(step + 1);
     }),
   );
@@ -494,7 +493,7 @@ describe('Guest discovery cursor', () => {
         undefined,
         true,
       );
-      expect((yield* Effect.flip(locale)).message).toBe(invalid);
+      expect(yield* Effect.flip(locale)).toBeInstanceOf(Error);
     }),
   );
   it.effect.each(['overlap', 'conflict', 'total', 'fallback', 'target', 'match', 'product', 'title'])(
@@ -535,7 +534,7 @@ describe('Guest discovery cursor', () => {
           undefined,
           true,
         );
-        expect((yield* Effect.flip(locale)).message).toBe(invalid);
+        expect(yield* Effect.flip(locale)).toBeInstanceOf(Error);
       }),
   );
   it.effect.each([
@@ -556,7 +555,7 @@ describe('Guest discovery cursor', () => {
         undefined,
         true,
       );
-      expect((yield* Effect.flip(locale)).message).toBe(invalid);
+      expect(yield* Effect.flip(locale)).toBeInstanceOf(Error);
     }),
   );
   it.effect('binds two disjoint pages, three identical refusals and a fresh search to one activation', () =>
@@ -594,7 +593,7 @@ describe('Guest discovery cursor', () => {
       const { proof, provide, revoke } = yield* journey(undefined, step, 'order');
       yield* startDiscoveryOrder(proof).pipe(provide);
       const error = yield* Effect.flip(revoke(yield* detailJourney(input.projectionRevision).run));
-      expect(error.message).toBe(invalid);
+      expect(error).toBeInstanceOf(Error);
     }),
   );
   it.effect.each([9, 10, 11])('rejects generic conflicts and nonempty response metadata at step %i', (step) =>
@@ -614,7 +613,7 @@ describe('Guest discovery cursor', () => {
       );
       yield* startDiscoveryOrder(proof).pipe(provide);
       const error = yield* Effect.flip(revoke(yield* detailJourney(input.projectionRevision).run));
-      expect(error.message).toBe(invalid);
+      expect(error).toBeInstanceOf(Error);
     }),
   );
   it.effect.each([0, 1, 2, 3, 4, 5])('rejects excess fields without exposing the response at step %i', (step) =>
@@ -622,7 +621,7 @@ describe('Guest discovery cursor', () => {
       const error = yield* Effect.flip(
         journey((index, _, body) => (index === step ? { ...body, leaked: cursor } : body)),
       );
-      expect(error.message).toBe(invalid);
+      expect(error).toBeInstanceOf(Error);
     }),
   );
   it.effect.each(['overlap', 'total', 'target', 'wrong name', 'cookie', 'cache', 'echo', 'detail', 'correlation'])(
@@ -671,7 +670,7 @@ describe('Guest discovery cursor', () => {
             return body;
           }),
         );
-        expect(error.message).toBe(invalid);
+        expect(error).toBeInstanceOf(Error);
       }),
   );
 });

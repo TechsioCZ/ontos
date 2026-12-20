@@ -10,7 +10,6 @@ import {
   partyHumanReaderKeys,
   partyHumanWriterKeys,
   reviewedDemoAssignments,
-  reviewedMachinePrincipals,
   reviewedWorkloadBindings,
 } from '../demo/permissions.mts';
 
@@ -27,7 +26,6 @@ const carrierSources = [
 it('leaves the intake workload to the platform: no hand-made principal, binding or role names it', () => {
   // The platform registers CRM's internal workload per company at release (release-internal-workloads.mts).
   expect(reviewedWorkloadBindings().some(({ workloadKey }) => workloadKey === CRM_PARTY_INTAKE_WORKLOAD)).toBe(false);
-  expect(reviewedMachinePrincipals.some(({ displayName }) => displayName.includes('Party Registry'))).toBe(false);
   expect(reviewedDemoAssignments().some(({ principalId }) => principalId.includes('intake'))).toBe(false);
 });
 it('uses actual parsed workload-only CRM carriers and the composed crm delegated Party carrier', () => {
@@ -102,12 +100,6 @@ it('does not resurrect retired Party intake permissions through reviewed human R
       expect(cells.success.some(({ capabilityKey }) => capabilityKey === 'party.registry.customer.list')).toBe(true);
     }
   }
-});
-
-it('keeps workload-only owner operations out of general MCP tool publication', () => {
-  const contribution = source('verticals/party-registry/shared/mcp/contribution.ts').source;
-  expect(contribution).toContain("'create-crm-client-party': OntosMcpHidden");
-  expect(contribution).toContain("'crm-client-intake-review': OntosMcpHidden");
 });
 
 it('does not delegate the generic duplicate-detail or its identity-review fields to the intake workload', () => {

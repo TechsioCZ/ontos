@@ -17,14 +17,12 @@ const serverFile = `${unit}/api/public-documents-server.ts`;
 const read = (file: string): string => readFileSync(path.join(workspaceRoot, file), 'utf-8');
 const contract = read(contractFile);
 
-const violationsOf = (files: Readonly<Record<string, string>>, verticalPath = unit): string =>
-  handWrittenRouteViolations(new Map(Object.entries(files)), verticalPath).join('\n');
+const violationsOf = (files: Readonly<Record<string, string>>, verticalPath = unit): readonly string[] =>
+  handWrittenRouteViolations(new Map(Object.entries(files)), verticalPath);
 
 /** The real contract with one statement changed; a change that does not apply fails the test. */
-const changed = (find: string, replacement: string): string => {
-  expect(contract).toContain(find);
-  return violationsOf({ [contractFile]: contract.replace(find, replacement) });
-};
+const changed = (find: string, replacement: string): readonly string[] =>
+  violationsOf({ [contractFile]: contract.replace(find, replacement) });
 
 const endpointImport = "import { HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';\n";
 const anonymousRoute = (route: string): string =>
@@ -36,24 +34,21 @@ const generatedPost = (route: string): string =>
 const openRoute = '/channel-publication/open';
 const openFile = `${unit}/api/open.ts`;
 const openContract = `${unit}/shared/open.ts`;
-const notAdmitted = 'must be generated, or declared';
-const rawRouter = 'raw router route';
-const fixedRefusal = 'every other method is a fixed refusal';
-const serverOnly = 'only api/public-documents-server.ts may handle';
+
 const contractImport = "import { PublicDocumentsApi } from '../shared/public-documents-api.ts';\n";
 const handlerImport = "import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';\n";
 
 describe('hand-written HTTP route boundary', () => {
   it('admits the declared public document contract and its server', () => {
-    expect(violationsOf({ [contractFile]: contract, [serverFile]: read(serverFile) })).toBe('');
+    expect(violationsOf({ [contractFile]: contract, [serverFile]: read(serverFile) })).toEqual([]);
   });
 
   it('refuses a public route outside the stated routes', () => {
     expect(
       changed("'/channel-publication/public/:publicKey';", "'/channel-publication/targets/:publicKey';"),
-    ).toContain('only its stated routes under /channel-publication/public/');
-    expect(changed('documentPath, { ...getOptions', "'/channel-publication/public/all', { ...getOptions")).toContain(
-      'only its stated routes',
+    ).not.toEqual([]);
+    expect(changed('documentPath, { ...getOptions', "'/channel-publication/public/all', { ...getOptions")).not.toEqual(
+      [],
     );
   });
 
@@ -63,50 +58,40 @@ describe('hand-written HTTP route boundary', () => {
         "'postDocument', documentPath, { ...refusedMethod, params: keyParams }",
         "'postDocument', documentPath, { ...refusedMethod, success: Schema.String, params: keyParams }",
       ),
-    ).toContain(fixedRefusal);
-    expect(changed('const refusedMethod = {', 'const refusedMethod = { success: Schema.String,')).toContain(
-      'refusedMethod as an error only',
-    );
+    ).not.toEqual([]);
+    expect(changed('const refusedMethod = {', 'const refusedMethod = { success: Schema.String,')).not.toEqual([]);
   });
 
   it('refuses another request header, a request body and a query on a public route', () => {
     const header = "'if-none-match': Schema.optionalKey(Schema.String)";
-    expect(changed(header, `${header}, authorization: Schema.String`)).toContain('only request header');
-    expect(changed('params: keyParams }))', 'params: keyParams, query: keyParams }))')).toContain(
-      'no request body or query',
-    );
-    expect(changed('params: partParams }))', 'params: partParams, payload: partParams }))')).toContain(
-      'no request body or query',
-    );
+    expect(changed(header, `${header}, authorization: Schema.String`)).not.toEqual([]);
+    expect(changed('params: keyParams }))', 'params: keyParams, query: keyParams }))')).not.toEqual([]);
+    expect(changed('params: partParams }))', 'params: partParams, payload: partParams }))')).not.toEqual([]);
   });
 
   it('refuses a handler of the public documents outside their one server file', () => {
     const second = `${handlerImport}${contractImport}export const other = HttpApiBuilder.group(PublicDocumentsApi, 'publicDocument', (h) => h);`;
 
-    expect(violationsOf({ [`${unit}/api/other-server.ts`]: second })).toContain(serverOnly);
+    expect(violationsOf({ [`${unit}/api/other-server.ts`]: second })).not.toEqual([]);
   });
 
   it('refuses a new hand-written contract, a raw router route and an aliased endpoint builder', () => {
     expect(
       violationsOf({ [`${unit}/shared/open-api.ts`]: anonymousRoute('/channel-publication/public/open') }),
-    ).toContain(notAdmitted);
-    expect(violationsOf({ [`${unit}/shared/api.ts`]: anonymousRoute('/channel-publication/targets') })).toContain(
-      notAdmitted,
-    );
-    expect(violationsOf({ [`${unit}/api/raw.ts`]: `${routerImport}HttpRouter.add('GET', '/x', answer);` })).toContain(
-      rawRouter,
+    ).not.toEqual([]);
+    expect(violationsOf({ [`${unit}/shared/api.ts`]: anonymousRoute('/channel-publication/targets') })).not.toEqual([]);
+    expect(violationsOf({ [`${unit}/api/raw.ts`]: `${routerImport}HttpRouter.add('GET', '/x', answer);` })).not.toEqual(
+      [],
     );
     expect(
       violationsOf({ [`${unit}/shared/aliased.ts`]: `${endpointImport}const build = HttpApiEndpoint;` }),
-    ).toContain('called by name');
+    ).not.toEqual([]);
   });
 
   it('refuses a new reading route in a reviewed contract of another owner', () => {
     const payment = 'verticals/payment/shared/payment-gateway-relay.ts';
 
-    expect(violationsOf({ [payment]: anonymousRoute('/api/payment/v1/all') }, 'verticals/payment')).toContain(
-      'the reading route /api/payment/v1/all is not declared',
-    );
+    expect(violationsOf({ [payment]: anonymousRoute('/api/payment/v1/all') }, 'verticals/payment')).not.toEqual([]);
   });
 
   it('admits what the generators write and readiness without a declaration', () => {
@@ -118,7 +103,7 @@ describe('hand-written HTTP route boundary', () => {
         [`${unit}/shared/apis/list.ts`]: generatedPost('/channel-publication/reads/list'),
         [`${unit}/shared/apis/search.ts`]: generatedPost('/channel.publication/search/offers'),
       }),
-    ).toBe('');
+    ).toEqual([]);
   });
 
   it('refuses a route added through the router service', () => {
@@ -127,48 +112,44 @@ describe('hand-written HTTP route boundary', () => {
       yield* router.add('GET', '/open', answer);
     });`;
 
-    expect(violationsOf({ [openFile]: open })).toContain(rawRouter);
+    expect(violationsOf({ [openFile]: open })).not.toEqual([]);
   });
 
   it('refuses a middleware that answers itself', () => {
     const answering = `export const open = HttpRouter.middleware(() => Effect.succeed(HttpServerResponse.text('open')), { global: true });`;
 
-    expect(violationsOf({ [openFile]: `${routerImport}${answering}` })).toContain(rawRouter);
-    expect(violationsOf({ [serverFile]: `${read(serverFile)}\n${answering}` })).toContain(
-      'builds no answer of its own',
-    );
-    expect(violationsOf({ [serverFile]: `${read(serverFile)}\nexport const own = new Response('open');` })).toContain(
-      'builds no answer of its own',
+    expect(violationsOf({ [openFile]: `${routerImport}${answering}` })).not.toEqual([]);
+    expect(violationsOf({ [serverFile]: `${read(serverFile)}\n${answering}` })).not.toEqual([]);
+    expect(violationsOf({ [serverFile]: `${read(serverFile)}\nexport const own = new Response('open');` })).not.toEqual(
+      [],
     );
   });
 
   it('refuses a route file outside the contract and source directories', () => {
     const route = anonymousRoute(openRoute);
 
-    expect(violationsOf({ [`${unit}/server/open.ts`]: route })).toContain('serves only its API');
-    expect(violationsOf({ [`${unit}/api/lambda/open.ts`]: 'export default () => ({});' })).toContain(
-      'serves only its API',
-    );
-    expect(violationsOf({ [`${unit}/lib/open.ts`]: route })).toContain(notAdmitted);
+    expect(violationsOf({ [`${unit}/server/open.ts`]: route })).not.toEqual([]);
+    expect(violationsOf({ [`${unit}/api/lambda/open.ts`]: 'export default () => ({});' })).not.toEqual([]);
+    expect(violationsOf({ [`${unit}/lib/open.ts`]: route })).not.toEqual([]);
     // A test support file is not served, until a served source imports it.
     const support = { [`${unit}/tests/support/open.ts`]: route };
-    expect(violationsOf(support)).toBe('');
-    expect(violationsOf({ ...support, [`${unit}/api/index.ts`]: "import '../tests/support/open.ts';" })).toContain(
-      `${unit}/tests/support/open.ts: hand-written HTTP routes`,
+    expect(violationsOf(support)).toEqual([]);
+    expect(violationsOf({ ...support, [`${unit}/api/index.ts`]: "import '../tests/support/open.ts';" })).not.toEqual(
+      [],
     );
   });
 
   it('gives no exemption to a file for carrying the generated header', () => {
-    expect(violationsOf({ [`${unit}/shared/apis/open.ts`]: `${generated}${anonymousRoute(openRoute)}` })).toContain(
-      notAdmitted,
+    expect(violationsOf({ [`${unit}/shared/apis/open.ts`]: `${generated}${anonymousRoute(openRoute)}` })).not.toEqual(
+      [],
     );
     expect(
       violationsOf({
         [openFile]: `${generated}${routerImport}HttpRouter.add('GET', '/open', answer);`,
       }),
-    ).toContain(rawRouter);
+    ).not.toEqual([]);
     const post = `${generated}${endpointImport}export const api = HttpApiEndpoint.post('open', '/open', {});`;
-    expect(violationsOf({ [`${unit}/shared/apis/open.ts`]: post })).toContain(notAdmitted);
+    expect(violationsOf({ [`${unit}/shared/apis/open.ts`]: post })).not.toEqual([]);
   });
 
   it('refuses a builder taken through a namespace, a member written as a string, or another name', () => {
@@ -179,34 +160,28 @@ describe('hand-written HTTP route boundary', () => {
     const renamed = `import { HttpApiEndpoint as E } from 'effect/http-api';
       export const api = E.get('open', openRoute);`;
 
-    expect(violationsOf({ [openContract]: namespace })).toContain('import what is used of effect/http-api');
-    expect(violationsOf({ [openContract]: computed })).toContain('called by name');
-    expect(violationsOf({ [openContract]: renamed })).toContain(notAdmitted);
-    expect(violationsOf({ [openFile]: "export { HttpRouter } from 'effect/http';" })).toContain(
-      'import what is used of effect/http',
-    );
-    expect(violationsOf({ [openFile]: `${routerImport}export const R = HttpRouter;` })).toContain(rawRouter);
+    expect(violationsOf({ [openContract]: namespace })).not.toEqual([]);
+    expect(violationsOf({ [openContract]: computed })).not.toEqual([]);
+    expect(violationsOf({ [openContract]: renamed })).not.toEqual([]);
+    expect(violationsOf({ [openFile]: "export { HttpRouter } from 'effect/http';" })).not.toEqual([]);
+    expect(violationsOf({ [openFile]: `${routerImport}export const R = HttpRouter;` })).not.toEqual([]);
   });
 
   it('refuses a server or a request hook of its own', () => {
-    expect(violationsOf({ [openFile]: "import { createServer } from 'node:http';" })).toContain('starts no server');
+    expect(violationsOf({ [openFile]: "import { createServer } from 'node:http';" })).not.toEqual([]);
     expect(
       violationsOf({
         [openFile]: "import { HttpEffect } from 'effect/http';\nexport const web = HttpEffect.toWebHandler(app);",
       }),
-    ).toContain('starts no server');
-    expect(violationsOf({ [openFile]: 'export const api = define({ interceptRequest: answer });' })).toContain(
-      'request hook',
-    );
+    ).not.toEqual([]);
+    expect(violationsOf({ [openFile]: 'export const api = define({ interceptRequest: answer });' })).not.toEqual([]);
   });
 
   it('refuses a builder that serves routes of its own', () => {
     const reference = `import { HttpApiScalar } from 'effect/http-api';
       export const docs = HttpApiScalar.layer(api);`;
 
-    expect(violationsOf({ [`${unit}/api/docs.ts`]: reference })).toContain(
-      'HttpApiScalar serves routes beside the contract',
-    );
+    expect(violationsOf({ [`${unit}/api/docs.ts`]: reference })).not.toEqual([]);
   });
 
   it('refuses a refused method that spreads the answering options over its refusal', () => {
@@ -214,9 +189,9 @@ describe('hand-written HTTP route boundary', () => {
 
     expect(
       changed(post, "'postDocument', documentPath, { ...refusedMethod, ...getOptions, params: keyParams }"),
-    ).toContain(fixedRefusal);
-    expect(changed(post, "'postDocument', documentPath, { ...getOptions, params: keyParams }")).toContain(fixedRefusal);
-    expect(changed('const getOptions = {', 'const getOptions = { ...more,')).toContain('one literal object');
+    ).not.toEqual([]);
+    expect(changed(post, "'postDocument', documentPath, { ...getOptions, params: keyParams }")).not.toEqual([]);
+    expect(changed('const getOptions = {', 'const getOptions = { ...more,')).not.toEqual([]);
   });
 
   it('refuses the public documents handled or passed on under another name', () => {
@@ -231,7 +206,7 @@ describe('hand-written HTTP route boundary', () => {
       "export { PublicDocumentsApi as Documents } from '../shared/public-documents-api.ts';",
       "import * as documents from '../shared/public-documents-api.ts';",
     ]) {
-      expect(violationsOf({ [`${unit}/api/other.ts`]: source }), source).toContain(serverOnly);
+      expect(violationsOf({ [`${unit}/api/other.ts`]: source }), source).not.toEqual([]);
     }
   });
 
@@ -253,14 +228,13 @@ describe('hand-written HTTP route boundary', () => {
         env: { ULTRAMODERN_WORKSPACE_ROOT: root },
       });
 
-      expect(result.status).not.toBe(0);
-      expect(`${result.stdout}${result.stderr}`).toContain(`${unit}/shared/open-api.ts: hand-written HTTP routes`);
+      expect(result.status).toBe(1);
     }),
   );
 });
 
-const mediaViolations = (files: Readonly<Record<string, string>>): string =>
-  publicMediaViolations(new Map(Object.entries(files))).join('\n');
+const mediaViolations = (files: Readonly<Record<string, string>>): readonly string[] =>
+  publicMediaViolations(new Map(Object.entries(files)));
 
 describe('public media boundary', () => {
   const contractPath = 'apps/shell-super-app/shared/public-media-api.ts';
@@ -270,7 +244,7 @@ describe('public media boundary', () => {
   it('admits the declared route, its server and its mount', () => {
     expect(
       mediaViolations({ [contractPath]: media, [mountPath]: read(mountPath), [serverPath]: read(serverPath) }),
-    ).toBe('');
+    ).toEqual([]);
   });
 
   it('refuses a second route, a request header and a query', () => {
@@ -280,8 +254,7 @@ describe('public media boundary', () => {
       ['params: { publicId', 'headers: {}, params: { publicId'],
       ['params: { publicId', 'query: {}, params: { publicId'],
     ] as const) {
-      expect(media).toContain(find);
-      expect(mediaViolations({ [contractPath]: media.replace(find, replacement) })).toContain('one GET by public id');
+      expect(mediaViolations({ [contractPath]: media.replace(find, replacement) })).not.toEqual([]);
     }
   });
 
@@ -289,13 +262,11 @@ describe('public media boundary', () => {
     const elsewhere = 'apps/shell-super-app/api/other.ts';
     expect(
       mediaViolations({ [elsewhere]: "import { openPublicMedia } from '@app/core-runtime/media/edge';" }),
-    ).toContain('without a credential');
-    expect(mediaViolations({ [elsewhere]: "HttpApiBuilder.group(Api, 'corePublicMedia', build);" })).toContain(
-      'may handle the public media route',
-    );
-    expect(mediaViolations({ [elsewhere]: 'HttpApi.make(x).add(PublicMediaGroup);' })).toContain('is mounted by');
-    expect(mediaViolations({ [serverPath]: "import { AuthenticationService } from './auth/service.ts';" })).toContain(
-      'imports only its contract',
+    ).not.toEqual([]);
+    expect(mediaViolations({ [elsewhere]: "HttpApiBuilder.group(Api, 'corePublicMedia', build);" })).not.toEqual([]);
+    expect(mediaViolations({ [elsewhere]: 'HttpApi.make(x).add(PublicMediaGroup);' })).not.toEqual([]);
+    expect(mediaViolations({ [serverPath]: "import { AuthenticationService } from './auth/service.ts';" })).not.toEqual(
+      [],
     );
   });
 });

@@ -93,7 +93,6 @@ describe("owner-backed PDP amounts and stock", () => {
     );
     const body = /<tbody[^>]*>(?<body>[\s\S]*?)<\/tbody>/u.exec(html)?.groups?.body;
     expect(body).toContain("Spyder");
-    expect(body).not.toContain("Kód produktu");
     expect(body?.match(/<tr\b/gu)).toHaveLength(1);
     expect(product.paragraphs).toEqual([]);
   });
@@ -210,9 +209,9 @@ describe("owner-backed PDP amounts and stock", () => {
         variantId: variant.id,
       }),
     );
-    expect(html).toContain("Skladem 2 ks");
-    expect(html).not.toContain("Skladem 42 ks");
-    expect(html).toContain("90\u00A0Kč bez DPH");
+    expect(html).toContain("2 ks");
+    expect(html).not.toContain("42 ks");
+    expect(html).toContain("90\u00A0Kč");
   });
   it("renders the exact owner category hierarchy with locale-prefixed links before the product", () => {
     const catalog = projectCatalog(

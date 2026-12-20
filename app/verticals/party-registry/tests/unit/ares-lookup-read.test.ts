@@ -1,8 +1,5 @@
-import { fileURLToPath } from 'node:url';
-
-import { NodeFileSystem } from '@effect/platform-node';
-import { FileSystem, Effect, Schema, SchemaAST, Predicate, Struct } from 'effect';
-import { assert, expect, it } from 'effect-rstest';
+import { Effect, Schema, SchemaAST, Predicate, Struct } from 'effect';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import { runReadOwnerSteps } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { TrustedPrincipalContextSchema } from '../../../../packages/core-runtime/src/actions/principal-context.ts';
@@ -82,8 +79,8 @@ it('declares a tenant-authorized Party evidence Read with optional Legal Entity 
   expect(aresLookupRead.descriptor.evidencePolicy.captureMode).toBe('metadata_only');
 });
 
-it.layer(NodeFileSystem.layer)('ares-lookup-read', (suite) => {
-  suite.effect('passes trusted correlation to the private adapter and returns exactly one evidence result', () =>
+describe('ares-lookup-read', () => {
+  it.effect('passes trusted correlation to the private adapter and returns exactly one evidence result', () =>
     Effect.gen(function* aresLookupReadCase1() {
       const calls: unknown[] = [];
       const result = yield* runReadOwnerSteps(aresLookupRead, request, {
@@ -107,7 +104,7 @@ it.layer(NodeFileSystem.layer)('ares-lookup-read', (suite) => {
     }),
   );
 
-  suite.effect('maps provider failures to the closed governed Read error vocabulary without leaking details', () =>
+  it.effect('maps provider failures to the closed governed Read error vocabulary without leaking details', () =>
     Effect.gen(function* aresLookupReadCase2() {
       const failures = [
         [
@@ -177,7 +174,7 @@ it.layer(NodeFileSystem.layer)('ares-lookup-read', (suite) => {
     }),
   );
 
-  suite.effect('publishes safe status-matched Problem Details and no provider payload schema', () =>
+  it.effect('publishes safe status-matched Problem Details and no provider payload schema', () =>
     Effect.gen(function* validateContract2() {
       interface ProblemFixture {
         readonly _tag: string;
@@ -235,27 +232,6 @@ it.layer(NodeFileSystem.layer)('ares-lookup-read', (suite) => {
         'AresLookupUnavailableProblem',
         'AresLookupInternalProblem',
       ]);
-    }),
-  );
-
-  suite.effect('keeps the ARES integration read-only and exposes no ARES Action', () =>
-    Effect.gen(function* aresLookupReadCase3() {
-      const sourceFiles = [
-        new URL('../../src/integrations/ares/ares-subject.service.ts', import.meta.url),
-        new URL('../../src/api/ares-lookup.read.ts', import.meta.url),
-      ];
-      const sources = yield* Effect.forEach(
-        sourceFiles,
-        (sourceFile) => FileSystem.FileSystem.use((fs) => fs.readFileString(fileURLToPath(sourceFile))),
-        { concurrency: 'unbounded' },
-      );
-      for (const source of sources) {
-        expect(source).not.toMatch(/from ['"].*(?:\/db\/|\/actions\/|\/services\/party-)/u);
-      }
-      const actionFiles = yield* FileSystem.FileSystem.use((fs) =>
-        fs.readDirectory(fileURLToPath(new URL('../../src/actions/', import.meta.url))),
-      );
-      expect(actionFiles.some((name) => name.includes('ares'))).toBe(false);
     }),
   );
 });

@@ -2,7 +2,11 @@ import { NodeServices } from '@effect/platform-node';
 import { Effect, FileSystem, Path } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { checkSharedSourceFile, walkSourceFiles } from '../check-ontos-module-contracts.mts';
+import {
+  OntosModuleContractCheckError,
+  checkSharedSourceFile,
+  walkSourceFiles,
+} from '../check-ontos-module-contracts.mts';
 
 /*
  * The module-contract gate reads a module's own sources. Gitignored build output is not source: a compiled bundle
@@ -35,24 +39,30 @@ it.layer(NodeServices.layer)('module contract source walk', (suite) => {
           .writeFileString(target, source)
           .pipe(
             Effect.andThen(checkSharedSourceFile(fileSystem, target)),
-            Effect.match({ onFailure: ({ message }) => message, onSuccess: () => 'accepted' }),
+            Effect.match({ onFailure: (error) => error, onSuccess: () => 'accepted' }),
           );
-      const privateSource = 'imports production vertical private source';
-      const privateDeployment = 'imports a private deployment manifest or registration';
 
       expect(yield* outcome("import { a } from '@app/pricing-contracts';\n")).toBe('accepted');
       expect(yield* outcome("import { a } from '@app/core-runtime/src/modules/manifest.ts';\n")).toBe('accepted');
       expect(yield* outcome("import { a } from '@app/pricing/sources';\n")).toBe('accepted');
-      expect(yield* outcome("import { a } from '@app/pricing/src/domain.ts';\n")).toContain(privateSource);
-      expect(yield* outcome("export * from\n  '../../verticals/pricing/db';\n")).toContain(privateSource);
-      expect(yield* outcome("const owner = await import('@app/tax/vertical.registration/parts');\n")).toContain(
-        privateSource,
+      expect(yield* outcome("import { a } from '@app/pricing/src/domain.ts';\n")).toBeInstanceOf(
+        OntosModuleContractCheckError,
       );
-      expect(yield* outcome("const owner = await import('@app/tax/vertical.registration');\n")).toContain(
-        privateDeployment,
+      expect(yield* outcome("export * from\n  '../../verticals/pricing/db';\n")).toBeInstanceOf(
+        OntosModuleContractCheckError,
       );
-      expect(yield* outcome("const owner = require('../vertical.manifest.ts');\n")).toContain(privateDeployment);
-      expect(yield* outcome("import { a } from './vertical.runtime-declaration';\n")).toContain(privateDeployment);
+      expect(yield* outcome("const owner = await import('@app/tax/vertical.registration/parts');\n")).toBeInstanceOf(
+        OntosModuleContractCheckError,
+      );
+      expect(yield* outcome("const owner = await import('@app/tax/vertical.registration');\n")).toBeInstanceOf(
+        OntosModuleContractCheckError,
+      );
+      expect(yield* outcome("const owner = require('../vertical.manifest.ts');\n")).toBeInstanceOf(
+        OntosModuleContractCheckError,
+      );
+      expect(yield* outcome("import { a } from './vertical.runtime-declaration';\n")).toBeInstanceOf(
+        OntosModuleContractCheckError,
+      );
     }),
   );
 });

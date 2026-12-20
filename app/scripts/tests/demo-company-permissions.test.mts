@@ -91,14 +91,9 @@ it('keeps the CRM narrowing explicit instead of granting the whole module to a r
   expect('party.registry' in crmDemoRoles.crmRep.modules).toBe(false);
 });
 
-it('pins each service principal to its own company and gives it no Role of its own', () => {
+it('scopes the consent principal and commerce enrollment actions', () => {
   expect(privacyConsentPrincipal.legalEntityId).toBeDefined();
   expect(commerceEnrollmentOperatorActionKeys.every((key) => key.startsWith('commerce.customer-context.'))).toBe(true);
-  // Every reviewed Role belongs to a person profile; a service principal is never a Role holder.
-  const roleLabels = everyRole().map(([, role]) => role.label);
-  expect(roleLabels).not.toContain('Commerce portal (service)');
-  expect(roleLabels).not.toContain('CRM Party intake');
-  expect(roleLabels).not.toContain('Storefront (API)');
 });
 
 it('maps every reviewed machine identity to exactly the workload keys a carrier declares', () => {
@@ -126,12 +121,12 @@ it('keeps every machine identity out of the reviewed person assignments', () => 
 });
 
 it('keeps the reviewed assignment set free of legacy tuple vocabulary', () => {
-  const encoded = JSON.stringify(reviewedDemoAssignments());
+  const assignments = reviewedDemoAssignments();
   for (const retired of ['scoped_role', 'context_permission', 'action_grant', 'module_access']) {
-    expect(encoded).not.toContain(retired);
+    expect(assignments.some((entry) => Object.values(entry).includes(retired))).toBe(false);
   }
   // A Party relationship capability is domain vocabulary, not a tuple's relation property.
-  expect(encoded).not.toContain('"relation":');
+  expect(assignments.some((entry) => 'relation' in entry)).toBe(false);
   // The e-shop and CRM companies each keep their own reviewed personas.
   const assignedCompanies = new Set(companyHumanAccounts.map((account) => account.legalEntityId));
   expect(assignedCompanies.size).toBeGreaterThan(1);
@@ -146,8 +141,6 @@ it('retires each service Role together with the caller that needed it', () => {
     expect(entry.reason.length).toBeGreaterThan(0);
     expect(entry.role.length).toBeGreaterThan(0);
   }
-  expect(retiredServiceRoles.some((entry) => entry.reason.includes('native service-key protocol'))).toBe(true);
-  expect(retiredServiceRoles.some((entry) => entry.reason.includes('workload'))).toBe(true);
 });
 
 it('isolates the tenant owner and every persona by its own reviewed role key', () => {

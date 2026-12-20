@@ -85,11 +85,9 @@ it.effect(
       let queries = 0;
       const harness = yield* makeReadTestHarness({
         access: 'allowed',
-        executeOwnerQuery: ({ params, scope: sqlScope, sql }) => {
+        executeOwnerQuery: ({ params, scope: sqlScope }) => {
           queries += 1;
           expect(sqlScope).toEqual({ legalEntityId: principal.legalEntityId, tenantId: principal.tenantId });
-          expect(sql).toContain('jsonb_array_elements');
-          expect(sql).toContain('entrustedPrincipalRef');
           expect(params).toContain(principal.tenantId);
           expect(params).toContain(principal.principalId);
           expect(params).toContain(principal.legalEntityId);

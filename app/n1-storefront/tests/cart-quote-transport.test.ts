@@ -941,12 +941,12 @@ const collectQuoteLogs = (logs: CapturedQuoteLog[]) =>
   ]);
 /** The two context reads each log their own timing line; the quote's own diagnostic is the rest. */
 const quoteDiagnostics = (logs: readonly CapturedQuoteLog[]) => {
-  const reads = logs.filter((log) => log.message === "N1 gateway read");
+  const reads = logs.filter((log) => log.annotations.route !== undefined);
   expect(reads.map((log) => log.annotations.route)).toEqual([
     "/catalog-reads/market-catalog",
     "/currency-aware/merchandise/records",
   ]);
-  return logs.filter((log) => log.message !== "N1 gateway read");
+  return logs.filter((log) => log.annotations.route === undefined);
 };
 const privateQuoteValues = [
   "PRIVATE_QUOTE_PASSWORD",
@@ -974,8 +974,8 @@ it.effect("correlates a public 503 to the server and native Action logs with gen
     expect(response.status).toBe(503);
     const quoteRequestId = response.headers.get("x-correlation-id");
     expect(quoteRequestId).toMatch(/^[\da-f-]{36}$/u);
-    const failure = logs.find((log) => log.message === "N1 cart quote could not be confirmed");
-    const native = logs.find((log) => log.message === "N1 cart quote native request failed");
+    const failure = logs.find((log) => log.annotations.phase === "native-action-unavailable");
+    const native = logs.find((log) => log.annotations.nativeCode !== undefined);
     const action = owner.calls.find((call) => call.url.includes("/actions/"));
     expect(failure?.annotations).toMatchObject({
       phase: "native-action-unavailable",

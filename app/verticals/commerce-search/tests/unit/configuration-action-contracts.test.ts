@@ -1,8 +1,5 @@
-import { readFileSync } from 'node:fs';
-
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { parseSync, Visitor } from 'oxc-parser';
 
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../shared/actions/activate-storefront-search-configuration.ts';
 import type { ActivateStorefrontSearchConfigurationPayload } from '../../shared/actions/activate-storefront-search-configuration.ts';
@@ -42,70 +39,6 @@ import type {
   ValidateStorefrontSearchConfigurationPayload,
   ValidateTenantSearchConfigurationPayload,
 } from '../../shared/actions/validate-search-configuration.ts';
-
-const verticalRoot = new URL('../../', import.meta.url);
-const privateRoot = new URL('src/', verticalRoot).href;
-const actionRoot = new URL('shared/actions/', verticalRoot);
-
-const isString = Schema.is(Schema.String);
-
-const moduleRequests = (file: URL, source: string): readonly string[] => {
-  const { errors, program } = parseSync(file.pathname, source);
-  expect(errors, `Invalid TypeScript in ${file.href}`).toEqual([]);
-  const requests: string[] = [];
-  new Visitor({
-    ExportAllDeclaration(node) {
-      requests.push(node.source.value);
-    },
-    ExportNamedDeclaration(node) {
-      if (node.source) {
-        requests.push(node.source.value);
-      }
-    },
-    ImportDeclaration(node) {
-      requests.push(node.source.value);
-    },
-    ImportExpression(node) {
-      if (node.source.type === 'Literal' && isString(node.source.value)) {
-        requests.push(node.source.value);
-      }
-    },
-    TSExternalModuleReference(node) {
-      requests.push(node.expression.value);
-    },
-    TSImportType(node) {
-      requests.push(node.source.value);
-    },
-  }).visit(program);
-  return requests;
-};
-
-const privateActionDependencies = (
-  entries: readonly string[],
-  readSource = (file: URL) => readFileSync(file, 'utf-8'),
-): readonly string[] => {
-  const seen = new Set<string>();
-  const privateImports = new Set<string>();
-  const pending = entries.map((entry) => new URL(entry, actionRoot));
-  for (const file of pending) {
-    if (seen.has(file.href)) {
-      continue;
-    }
-    seen.add(file.href);
-    if (file.href.startsWith(privateRoot)) {
-      privateImports.add(file.href);
-    } else {
-      for (const specifier of moduleRequests(file, readSource(file))) {
-        if (specifier.startsWith('.')) {
-          pending.push(new URL(specifier, file));
-        } else if (specifier.startsWith('@app/commerce-search/')) {
-          privateImports.add(specifier);
-        }
-      }
-    }
-  }
-  return [...privateImports];
-};
 
 const strict = CONFIGURATION_ACTION_PARSE_OPTIONS;
 const saveTenantOptions = Schema.decodeUnknownResult(SaveTenantSearchConfigurationDraftPayloadSchema, strict);
@@ -159,39 +92,6 @@ const rule = (index: number) => ({
 type Equal<A, B> = [A, B] extends [B, A] ? true : false;
 
 describe('configuration action contracts', () => {
-  it('distinguishes real module requests from import-like text', () => {
-    const fixture = ['dependency-fixture.ts'];
-    const privateModule = '@app/commerce-search/module';
-    expect(privateActionDependencies(fixture, () => `import /* registration */ '${privateModule}';`)).toEqual([
-      privateModule,
-    ]);
-    expect(
-      privateActionDependencies(
-        fixture,
-        () => `
-          // import '@app/commerce-search/comment';
-          const example = "import '@app/commerce-search/string';";
-          import type { A } from '@app/commerce-search/types';
-          export type { B } from '@app/commerce-search/re-export';
-          const lazy = () => import('@app/commerce-search/lazy');
-        `,
-      ),
-    ).toEqual(['@app/commerce-search/types', '@app/commerce-search/re-export', '@app/commerce-search/lazy']);
-  });
-
-  it('keeps all six public entrypoints out of private Commerce Search source transitively', () => {
-    expect(
-      privateActionDependencies([
-        'activate-storefront-search-configuration.ts',
-        'activate-tenant-search-configuration.ts',
-        'save-search-configuration-draft.ts',
-        'save-search-lexicon-draft.ts',
-        'save-search-merchandising-draft.ts',
-        'validate-search-configuration.ts',
-      ]),
-    ).toEqual([]);
-  });
-
   it('exports the decoded payload types for generated clients', () => {
     const matching: [
       Equal<

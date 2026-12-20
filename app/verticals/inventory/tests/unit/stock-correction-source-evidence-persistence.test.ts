@@ -211,6 +211,6 @@ describe('Stock Correction source evidence persistence', () => {
         ...evidence,
         businessObservedAt: '2026-08-31T23:59:59.999Z',
       }),
-    ).toThrow(/observed at or after the selected owner cutover/u);
+    ).toThrow(Schema.SchemaError);
   });
 });

@@ -145,7 +145,6 @@ describe('Current-backed Pricing Commitment Confirmation issuance', () => {
 
       expect(Schema.is(PricingCommitmentConfirmationSourceInvalidSchema)(outcome)).toBe(true);
       if (Schema.is(PricingCommitmentConfirmationSourceInvalidSchema)(outcome)) {
-        expect(outcome.reason).toBe('The owner validity policy must select a positive interval of at most 30 seconds');
         expect(outcome.retryable).toBe(false);
       }
       expect(proofCalls).toBe(0);

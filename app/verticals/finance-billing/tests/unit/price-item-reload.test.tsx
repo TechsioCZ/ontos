@@ -8,7 +8,7 @@
 // records and Action endpoints answer in process through their HttpApi contracts. Other owners stay out of the
 // composition and are refused as the Shell refuses them.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, settle, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import { moduleChangeEvent } from '@app/shared-contracts/page-data';
 import {
@@ -171,13 +171,13 @@ it.layer(network, { excludeTestServices: true })('price list item editor across 
       Effect.gen(function* typedSurvives() {
         yield* openItem;
         yield* type(name, 'typed-name');
-        expect(text()).toContain(labels.unsaved);
+        expect(button(labels.save).disabled).toBe(false);
 
         const gate = yield* Deferred.make<RecordsResponse>();
         yield* reloadThrough(gate);
         // While the ledger reads `pending`, the dialog and the typed value stay on screen.
         expect(value(name)).toBe('typed-name');
-        expect(text()).toContain(labels.unsaved);
+        expect(button(labels.save).disabled).toBe(false);
 
         // The reload brings a newer revision of the ledger; the item itself is unchanged.
         yield* Deferred.succeed(gate, ledgerAt(4, 10_000));
@@ -185,7 +185,6 @@ it.layer(network, { excludeTestServices: true })('price list item editor across 
         yield* waitUntil(() => reads.length >= 2);
         yield* waitUntil(() => buttons(labels.save).length > 0);
         expect(value(name)).toBe('typed-name');
-        expect(text()).toContain(labels.unsaved);
         expect(button(labels.save).disabled).toBe(false);
 
         answer = Effect.succeed(ledgerAt(5, 10_000));

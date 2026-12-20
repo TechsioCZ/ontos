@@ -1,3 +1,5 @@
+import { loadModule, parseSync } from 'libpg-query';
+import { column, predicates, queryPlan } from '../support/query-contract.ts';
 import { DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 import { extractVerticalRuntimeSafeDescriptors, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -151,9 +153,29 @@ it.effect('requires an ACTIVE customer role in the native Party query, not only 
       );
       expect(Option.isNone(result)).toBe(true);
       expect(queries).toHaveLength(1);
-      const [query] = queries;
-      expect(query).toContain('"state" = \'ACTIVE\'');
-      expect(query).toContain('"role_type" = \'CUSTOMER\'');
+      const { select } = yield* queryPlan(queries[0] ?? '');
+      const roles = predicates(select?.whereClause).flatMap((predicate) => {
+        if (!('SubLink' in predicate) || predicate.SubLink.subLinkType !== 'EXISTS_SUBLINK') {
+          return [];
+        }
+        const sub = predicate.SubLink.subselect;
+        if (sub === undefined || !('SelectStmt' in sub)) {
+          return [];
+        }
+        return predicates(sub.SelectStmt.whereClause).flatMap((test) => {
+          if (!('A_Expr' in test)) {
+            return [];
+          }
+          const { lexpr, name, rexpr } = test.A_Expr;
+          return rexpr !== undefined && 'A_Const' in rexpr ? [[column(lexpr), name, rexpr.A_Const.sval?.sval]] : [];
+        });
+      });
+      for (const [field, value] of [
+        ['state', 'ACTIVE'],
+        ['role_type', 'CUSTOMER'],
+      ]) {
+        expect(roles).toContainEqual([field, [{ String: { sval: '=' } }], value]);
+      }
     }),
   ),
 );
@@ -637,12 +659,21 @@ interface BatchKernelOptions {
 const makeBatchKernel = (options: BatchKernelOptions = {}) => {
   const scope = nativeBatchScope(options.actorAppId);
   const operationAt = Schema.decodeUnknownSync(Schema.DateFromString)('2026-11-07T12:00:00.000Z');
-  const statements: string[] = [];
+  let transactionDepth = 0;
   const requests: CallExecutionRequest[] = [];
   const insideTransactions: number[] = [];
   const database = makeTestDatabase((statement) =>
     Effect.sync(() => {
-      statements.push(statement);
+      const stmt = parseSync(statement).stmts?.[0]?.stmt;
+      if (stmt !== undefined && 'TransactionStmt' in stmt) {
+        const { kind } = stmt.TransactionStmt;
+        if (kind === 'TRANS_STMT_BEGIN' || kind === 'TRANS_STMT_START') {
+          transactionDepth += 1;
+        }
+        if (kind === 'TRANS_STMT_COMMIT' || kind === 'TRANS_STMT_ROLLBACK') {
+          transactionDepth -= 1;
+        }
+      }
       // The governed opener: the connected role, then the scope install and its read-back with the trusted time.
       const scopeRow = {
         legal_entity_id: companyId,
@@ -705,10 +736,7 @@ const makeBatchKernel = (options: BatchKernelOptions = {}) => {
         execute: (request) =>
           Effect.sync(() => {
             requests.push(request);
-            insideTransactions.push(
-              statements.filter((statement) => /^begin/iu.test(statement)).length -
-                statements.filter((statement) => /^(?:commit|rollback)$/iu.test(statement.trim())).length,
-            );
+            insideTransactions.push(transactionDepth);
             const outcome = answerCall(request);
             return {
               outcome,
@@ -735,6 +763,7 @@ const makeBatchKernel = (options: BatchKernelOptions = {}) => {
   const runBatch = (rows: readonly CustomerProfileExportRowRequest[] = batchRows(12)) =>
     Effect.scoped(
       Effect.gen(function* executeKernel() {
+        yield* Effect.promise(() => loadModule());
         const sessions = yield* KernelSessions;
         const session = yield* sessions.open(
           {

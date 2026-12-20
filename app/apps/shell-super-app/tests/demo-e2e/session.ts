@@ -14,11 +14,13 @@ export const demoUiTest = mergeTests(
           await test.step(`Sign in as ${email}`, async () => {
             await page.goto('/en/login');
             const form = page.locator('form[data-hydrated]').filter({ has: page.locator('input[name="login"]') });
-            await form.getByRole('textbox', { name: /^Login \(required\)$/u }).fill(email);
-            await form.getByLabel(/^Password/u).fill(Redacted.value(await demoRuntime.runPromise(demoCredential)));
-            await form.getByRole('button', { exact: true, name: 'Login' }).click();
+            await form.locator('input[name="login"]').fill(email);
+            await form
+              .locator('input[name="password"]')
+              .fill(Redacted.value(await demoRuntime.runPromise(demoCredential)));
+            await form.locator('button[type="submit"]').click();
             await expect(page).toHaveURL(/\/en\/?$/u);
-            await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeVisible();
+            await expect(page.getByRole('complementary')).toBeVisible();
           }),
       );
     },

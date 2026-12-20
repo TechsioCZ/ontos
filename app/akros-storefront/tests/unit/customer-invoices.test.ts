@@ -64,12 +64,14 @@ it("pages invoices by issue date across order pages, excluding delivery notes", 
 });
 
 it("refuses the entire overview if a later page contains a foreign order", async () => {
-  const read = async (_customer: typeof account, _id?: string, offset = 0) =>
-    customerOrderPage(account, {
+  const offsets: number[] = [];
+  const read = async (_customer: typeof account, _id?: string, offset = 0) => {
+    offsets.push(offset);
+    return customerOrderPage(account, {
       orders: [offset === 0 ? order : { ...order, customerAccountId: "foreign" }],
       totalOrders: 2,
     });
-  await expect(readCustomerInvoices(account, 1, read)).rejects.toThrow(
-    "customer order response is malformed",
-  );
+  };
+  await expect(readCustomerInvoices(account, 1, read)).rejects.toBeInstanceOf(Error);
+  expect(offsets).toEqual([0, 1]);
 });

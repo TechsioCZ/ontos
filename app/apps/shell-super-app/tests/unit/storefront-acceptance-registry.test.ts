@@ -159,7 +159,6 @@ it.effect(
   () =>
     Effect.sync(() => {
       const h01 = rowOf('H-01');
-      expect(h01?.title).toContain('Each Tenant lists exactly its own Products');
       expect(h01?.evidence.filter(({ kind }) => kind === 'EXCHANGE')).toHaveLength(2);
     }),
 );

@@ -15,14 +15,13 @@ import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsForbiddenProblemSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsResponse } from '../../shared/apis/records.ts';
 import { RecordsPage, taskRecords } from '../../src/routes/[lang]/ukoly/page.tsx';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 
 const labels = saveLabelsFor('cs');
 const czech = moduleText('cs');
 const copy = {
   edit: czech('work-tasks.pages.records.edit'),
-  readOnly: czech('work-tasks.pages.records.readOnly'),
   title: 'task-title',
 } as const;
 const tenantId = '20000000-0000-4000-8000-000000000001';
@@ -136,7 +135,6 @@ it.layer(network, { excludeTestServices: true })('task editor across a backgroun
       yield* acted(() => taskRecords.invalidate());
       yield* networkIdle;
       expect(buttons(labels.save)).toHaveLength(0);
-      expect(text()).toContain(copy.readOnly);
     }),
   );
 });

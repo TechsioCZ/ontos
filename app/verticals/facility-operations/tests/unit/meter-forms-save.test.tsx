@@ -1,6 +1,6 @@
 // @rstest-environment happy-dom
 // Meter creation and readings map their serial numbers, quantities and destination IDs.
-import { requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
+import { saveLabelsFor } from '@app/admin-ui';
 import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { RecordsApi, RecordsResponseSchema } from '@app/property-portfolio/contracts/records';
 import {
@@ -151,28 +151,16 @@ describe('new meter', () => {
     }).pipe(Effect.provide(network)),
   );
 
-  it.live('reads the required text of a required field in Czech', () =>
-    Effect.gen(function* requiredText() {
-      yield* pinTestDocument;
-      yield* mountMeterInDocumentLanguage('cs');
-      expect(document.body.textContent).toContain(requiredLabelFor('cs'));
-    }).pipe(Effect.scoped, Effect.provide(network)),
-  );
-
-  it.live('does not render an English required marker in the Czech meter form', () =>
-    Effect.gen(function* noEnglishRequiredText() {
-      yield* pinTestDocument;
-      yield* mountMeterInDocumentLanguage('cs');
-      expect(document.body.textContent).not.toContain('(required)');
-    }).pipe(Effect.scoped, Effect.provide(network)),
-  );
-
-  it.live('marks the meter serial label as required in Czech', () =>
+  it.live('associates the serial label with the required meter input', () =>
     Effect.gen(function* requiredSerialLabel() {
       yield* pinTestDocument;
       yield* mountMeterInDocumentLanguage('cs');
-      const label = document.querySelector('label[for="meter-serial"]');
-      expect(label?.textContent ?? '').toContain(requiredLabelFor('cs'));
+      const label = document.querySelector<HTMLLabelElement>('label[for="meter-serial"]');
+      const input = Option.getOrThrow(
+        Option.fromNullOr(document.querySelector<HTMLInputElement>('input#meter-serial')),
+      );
+      expect(label?.control).toBe(input);
+      expect(input.required).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(network)),
   );
 });

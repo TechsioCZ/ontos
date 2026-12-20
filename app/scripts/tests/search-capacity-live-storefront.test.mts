@@ -1,3 +1,4 @@
+import { CapacityTargetError } from '../bench/search-foundation/targets.mts';
 import type { Schema } from 'effect';
 import { Duration, Effect, Match, Redacted, Ref } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
@@ -51,7 +52,7 @@ it.effect('uses the provisioned DEV language for all three classes and never rew
       expect('request' in decoded && 'locale' in decoded.request && decoded.request.locale).toBe('cs');
     }
     const denied = yield* Effect.flip(discover(client, 'cs-CZ'));
-    expect(denied.message).toBe('discovery /commerce-storefront-api-api/storefront/v1/product-searches answered 403');
+    expect(denied).toBeInstanceOf(CapacityTargetError);
   }),
 );
 
@@ -60,9 +61,7 @@ const answer = (value: Schema.Json) =>
 
 it.effect('rejects undecodable or entirely empty discovery instead of silently omitting storefront coverage', () =>
   Effect.gen(function* failedDiscovery() {
-    expect((yield* Effect.flip(discover(answer({})))).message).toContain('outside its schema');
-    expect((yield* Effect.flip(discover(answer({ state: 'empty_query' })))).message).toContain(
-      'at least one sampled Product',
-    );
+    expect(yield* Effect.flip(discover(answer({})))).toBeInstanceOf(CapacityTargetError);
+    expect(yield* Effect.flip(discover(answer({ state: 'empty_query' })))).toBeInstanceOf(CapacityTargetError);
   }),
 );

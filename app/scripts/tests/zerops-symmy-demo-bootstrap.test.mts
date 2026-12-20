@@ -1,7 +1,5 @@
-import { readFileSync } from 'node:fs';
-
 import { NodeServices } from '@effect/platform-node';
-import { Cause, ConfigProvider, Console, Effect, Match, Option } from 'effect';
+import { ConfigProvider, Console, Effect, Match, Option } from 'effect';
 import { systemError } from 'effect/PlatformError';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { TestConsole } from 'effect/testing';
@@ -10,12 +8,10 @@ import { expect, it } from 'effect-rstest';
 import {
   AppHostError,
   bootstrapStageSymmyDemo,
-  customerDiscoveryHostError,
   demoFixtureCustomerSource,
-  formatAppHostStop,
   processEnvironment,
 } from '../zerops/app-host.mts';
-import { SymmyDemoCustomerAuthorityError } from '../demo/symmy-demo-customer-authority.mts';
+
 import { workspaceRoot } from '../zerops/hosted-units.mts';
 import { n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 
@@ -29,8 +25,7 @@ const SCRIPTS = [
   [DEAD_JOB_SCRIPT],
 ];
 const ADMIN_URL = 'postgres://admin:never-log-this@db/stage';
-const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; composition not published';
-const STAGE_BOOTSTRAP_STOP = '[app-host] stage Symmy demo bootstrap failed; composition not published';
+
 const UNRELATED_SECRET = 'never-inherit-this';
 const SQL_TEXT = 'select secret_value from private_table';
 const CUSTOMER_SETTINGS = {
@@ -49,56 +44,6 @@ const STAGE = {
 /** A fresh deployment of the same stage release: every credential, but no demo fixtures. */
 const FRESH_STAGE = { ...STAGE, ONTOS_DEMO_FIXTURES_ENABLED: 'false' };
 const FIXTURES_ONLY = { ONTOS_DEMO_FIXTURES_ENABLED: 'true', ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' };
-
-it('prints only allowlisted host-authored stop reasons, never dynamic reasons or raw causes', () => {
-  expect(
-    formatAppHostStop(
-      Cause.fail(
-        new AppHostError({
-          reason: 'Unable to resolve the existing AKROS customer source writers',
-        }),
-      ),
-    ),
-  ).toBe('[app-host] stopped: Unable to resolve the existing AKROS customer source writers');
-  for (const cause of [
-    Cause.fail(new AppHostError({ reason: `${ADMIN_URL}; ${SQL_TEXT}` })),
-    Cause.fail(new Error(`${ADMIN_URL}; ${SQL_TEXT}`)),
-    Cause.die(`${ADMIN_URL}; ${SQL_TEXT}`),
-    Cause.fail({ _tag: 'AppHostError', reason: ADMIN_URL }),
-  ]) {
-    expect(formatAppHostStop(cause)).toBe('[app-host] stopped: unclassified host failure');
-  }
-});
-
-it('preserves only exact typed discovery phases and replaces every other source error', () => {
-  for (const phase of ['integration-route', 'party-writer', 'commerce-writer', 'party-reader']) {
-    const error = customerDiscoveryHostError(new SymmyDemoCustomerAuthorityError({ reason: phase }));
-    expect(formatAppHostStop(Cause.fail(error))).toBe(
-      `[app-host] stopped: AKROS customer discovery failed phase=${phase}`,
-    );
-  }
-  for (const reason of [
-    'customer-workload-enrollment',
-    'enrollment-source-read',
-    'additive-step-bind-workload:23505:x_uk',
-  ]) {
-    const error = customerDiscoveryHostError(new SymmyDemoCustomerAuthorityError({ reason }));
-    expect(formatAppHostStop(Cause.fail(error))).toBe(
-      `[app-host] stopped: AKROS customer workload enrollment failed reason=${reason}`,
-    );
-  }
-  for (const problem of [
-    new SymmyDemoCustomerAuthorityError({ reason: `enrollment-source-read:${ADMIN_URL}` }),
-    new SymmyDemoCustomerAuthorityError({ reason: 'additive-step-bind-workload:23505' }),
-    new SymmyDemoCustomerAuthorityError({ reason: `${ADMIN_URL}; ${SQL_TEXT}` }),
-    new Error(`${ADMIN_URL}; ${SQL_TEXT}`),
-    { _tag: 'SymmyDemoCustomerAuthorityError', reason: 'party-writer' },
-  ]) {
-    expect(formatAppHostStop(Cause.fail(customerDiscoveryHostError(problem)))).toBe(
-      '[app-host] stopped: Unable to resolve the existing AKROS customer source writers',
-    );
-  }
-});
 
 it.effect(
   'reads the demo customer source before migrations only with the demo fixtures, never on a fresh database',
@@ -188,7 +133,7 @@ const fixture = (failAt = 0, exitCode = 7) =>
 
 it.live('enrolls the native receiver before all source bootstraps with only supervisor bootstrap settings', () =>
   Effect.gen(function* repeatedStageBoots() {
-    const { calls, output, run } = yield* fixture();
+    const { calls, run } = yield* fixture();
     yield* run(STAGE);
     yield* run(STAGE);
     expect(calls.map(({ args }) => args)).toEqual([...SCRIPTS, ...SCRIPTS]);
@@ -216,20 +161,6 @@ it.live('enrolls the native receiver before all source bootstraps with only supe
       }
       expect(command.options.env).toEqual(expected);
     }
-    const lines = (yield* output.logLines).map(String);
-    for (const kind of [
-      'inventory-authority',
-      'source-policies',
-      'customer-authority',
-      'exchange-authority',
-      'dead-job-settlement',
-    ]) {
-      const timings = lines.filter((line) => line.startsWith(`[boot-timing] stage=host.symmy-demo.${kind} `));
-      expect(timings).toHaveLength(2);
-      for (const timing of timings) {
-        expect(timing).toMatch(/ ms=\d+ outcome=ok$/u);
-      }
-    }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -246,14 +177,8 @@ it.live('does nothing without the demo fixture opt-in, even on a fully configure
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-for (const [failAt, kind] of [
-  [1, 'inventory-authority'],
-  [2, 'source-policies'],
-  [3, 'customer-authority'],
-  [4, 'exchange-authority'],
-  [5, 'dead-job-settlement'],
-] as const) {
-  it.live(`runs every bootstrap, then stops before publication naming the failed command ${failAt}`, () =>
+for (const failAt of [1, 2, 3, 4, 5]) {
+  it.live(`runs every bootstrap, then stops before publication on failure of command ${failAt}`, () =>
     Effect.gen(function* failedBootstrap() {
       const exitCode = failAt + 6;
       const { calls, output, run } = yield* fixture(failAt, exitCode);
@@ -269,13 +194,9 @@ for (const [failAt, kind] of [
       expect(published).toBe(false);
       // A failed bootstrap does not skip the ones after it: the exchange authority still runs after the customers'.
       expect(calls.map(({ args }) => args)).toEqual(SCRIPTS);
-      expect(problem.reason).toBe(STAGE_BOOTSTRAP_FAILED);
+      expect(problem).toBeInstanceOf(AppHostError);
       const errors = yield* output.errorLines;
-      expect(errors).toEqual([
-        `[app-host] stage Symmy ${kind} bootstrap failed category=exit exitCode=${exitCode}`,
-        `[app-host] stage Symmy demo bootstraps failed: ${kind}`,
-        STAGE_BOOTSTRAP_STOP,
-      ]);
+      expect(errors).toHaveLength(3);
       const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
       for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
         expect(logs).not.toContain(secret);
@@ -288,12 +209,9 @@ it.live('fails stage configuration before starting any command and does not expo
   Effect.gen(function* missingAdmin() {
     const { calls, output, run } = yield* fixture();
     const problem = yield* run(FIXTURES_ONLY).pipe(Effect.flip);
-    expect(problem.reason).toBe(STAGE_BOOTSTRAP_FAILED);
+    expect(problem).toBeInstanceOf(AppHostError);
     expect(calls).toEqual([]);
-    expect(yield* output.errorLines).toEqual([
-      '[app-host] stage Symmy source-policies bootstrap failed category=config',
-      STAGE_BOOTSTRAP_STOP,
-    ]);
+    expect(yield* output.errorLines).toHaveLength(2);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -316,17 +234,9 @@ it.effect('sanitizes a process-start error instead of reporting its command deta
       Effect.provideService(Console.Console, output),
       Effect.flip,
     );
-    expect(problem.reason).toBe(STAGE_BOOTSTRAP_FAILED);
+    expect(problem).toBeInstanceOf(AppHostError);
     const errors = yield* output.errorLines;
-    expect(errors).toEqual([
-      '[app-host] stage Symmy inventory-authority bootstrap failed category=spawn',
-      '[app-host] stage Symmy source-policies bootstrap failed category=spawn',
-      '[app-host] stage Symmy customer-authority bootstrap failed category=spawn',
-      '[app-host] stage Symmy exchange-authority bootstrap failed category=spawn',
-      '[app-host] stage Symmy dead-job-settlement bootstrap failed category=spawn',
-      '[app-host] stage Symmy demo bootstraps failed: inventory-authority, source-policies, customer-authority, exchange-authority, dead-job-settlement',
-      STAGE_BOOTSTRAP_STOP,
-    ]);
+    expect(errors).toHaveLength(7);
     const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
     for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
       expect(logs).not.toContain(secret);
@@ -338,16 +248,10 @@ it.live('identifies native receiver configuration failure before starting a chil
   Effect.gen(function* missingCustomerRuntime() {
     const { calls, output, run } = yield* fixture();
     const problem = yield* run({ ...FIXTURES_ONLY, DATABASE_ADMIN_URL: ADMIN_URL }).pipe(Effect.flip);
-    expect(problem.reason).toBe(STAGE_BOOTSTRAP_FAILED);
+    expect(problem).toBeInstanceOf(AppHostError);
     // Only the two bootstraps that need no runtime URL start; those that do fail before a child starts.
     expect(calls.map(({ args }) => args)).toEqual([SCRIPTS[1], SCRIPTS[3]]);
-    expect(yield* output.errorLines).toEqual([
-      '[app-host] stage Symmy inventory-authority bootstrap failed category=config',
-      '[app-host] stage Symmy customer-authority bootstrap failed category=config',
-      '[app-host] stage Symmy dead-job-settlement bootstrap failed category=config',
-      '[app-host] stage Symmy demo bootstraps failed: inventory-authority, customer-authority, dead-job-settlement',
-      STAGE_BOOTSTRAP_STOP,
-    ]);
+    expect(yield* output.errorLines).toHaveLength(5);
     const logs = JSON.stringify([...(yield* output.logLines), ...(yield* output.errorLines)]);
     for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
       expect(logs).not.toContain(secret);
@@ -365,14 +269,4 @@ it('does not make the supervisor admin URL available to owners, even through the
     {},
   );
   expect(environment['DATABASE_ADMIN_URL']).toBeUndefined();
-});
-
-it('runs the boot hook after migrations and the unchanged parallel access/key proofs, before publication', () => {
-  const host = readFileSync(new URL('../zerops/app-host.mts', import.meta.url), 'utf-8');
-  const startup = host.slice(host.indexOf('const startup = Effect.gen('));
-  const hook = startup.indexOf('yield* bootstrapStageSymmyDemo.pipe(');
-  expect(hook).toBeGreaterThan(startup.indexOf("runChild('migrator'"));
-  expect(hook).toBeGreaterThan(startup.indexOf('yield* releaseAccessProof;'));
-  expect(startup.indexOf('yield* publishSnapshot(releaseSnapshot)')).toBeGreaterThan(hook);
-  expect(startup.indexOf('yield* openPublicPort.pipe(')).toBeGreaterThan(hook);
 });

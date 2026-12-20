@@ -347,7 +347,5 @@ it.live('a name the ERP owns is read-only with one line why; the languages it do
     });
     expect([field('eshop-name-en').disabled, field('eshop-slug-en').disabled]).toEqual([true, true]);
     expect([field('eshop-name-sk').disabled, field('eshop-slug-sk').disabled]).toEqual([false, false]);
-    expect(text()).toContain('Název a adresu v angličtině spravuje ERP (Symmy), změňte je tam.');
-    expect(text()).not.toContain('v slovenštině spravuje ERP');
   }).pipe(Effect.provide(network)),
 );

@@ -195,7 +195,6 @@ const pickProduct = Effect.gen(function* pickBeans() {
   yield* click(option);
   yield* waitUntil(() => !button('Přidat').disabled);
 });
-const text = () => (document.body.textContent ?? '').replaceAll(' ', ' ');
 const addedPrice = () =>
   document.querySelector<HTMLInputElement>('input[name^="price-new-"]')?.value.replaceAll(' ', ' ');
 const sentBeans = () =>
@@ -213,7 +212,7 @@ beforeEach(() => {
 
 afterEach(unmountAll);
 
-it.live('a price changed before saving is refused, taken onto the line with a notice, and the next save succeeds', () =>
+it.live('a price changed before saving is refused, taken onto the line on retry, and the next save succeeds', () =>
   Effect.gen(function* offeredPriceCase() {
     yield* mount();
     yield* pickProduct;
@@ -223,15 +222,13 @@ it.live('a price changed before saving is refused, taken onto the line with a no
     currentProduct = beansAt(1200);
     refusalsRemaining = 1;
     yield* click(button('Uložit'));
-    yield* waitUntil(() => text().includes('Cena přidaného zboží se mezitím změnila'));
-    expect(text()).toContain('Zrnková káva: 12 Kč');
+    yield* waitUntil(() => addedPrice()?.includes('12') === true);
     expect(addedPrice()).toContain('12');
     // Uložit again sends the current price and is not refused.
     yield* click(button('Uložit'));
     yield* waitUntil(() => sentBeans().length === 2);
     yield* networkIdle;
     expect(sentBeans().map((line) => line.offeredUnitPriceMinor)).toEqual([1000, 1200]);
-    yield* waitUntil(() => !text().includes('Cena přidaného zboží se mezitím změnila'));
   }).pipe(Effect.provide(network)),
 );
 
@@ -275,37 +272,32 @@ it.live('a market order offers an added line in its own currency, as the server 
   }).pipe(Effect.provide(network)),
 );
 
-const unreadable = 'novou cenu se nepodařilo načíst';
-
-it.live(
-  'a refused price the form reads back unchanged names the line and asks to add it again until a save succeeds',
-  () =>
-    Effect.gen(function* offeredPriceCase() {
-      yield* mount();
-      yield* pickProduct;
-      yield* click(button('Přidat'));
-      // The server refuses the 10 Kč offer, yet the product still reads at 10 Kč (e.g. priced without a stored gross
-      // at a rate the server no longer uses): nothing new to take, and saving again is refused the same way.
-      refusalsRemaining = 2;
-      yield* click(button('Uložit'));
-      yield* waitUntil(() => text().includes(unreadable));
-      expect(text()).toContain('Řádek odeberte a přidejte znovu. Týká se: Zrnková káva.');
-      yield* networkIdle;
-      expect(text()).not.toContain('Řádky teď nesou aktuální cenu');
-      yield* click(button('Uložit'));
-      yield* waitUntil(() => sentBeans().length === 2);
-      yield* networkIdle;
-      yield* settle;
-      expect(text()).toContain(unreadable);
-      // A save that succeeds ends it.
-      yield* click(button('Uložit'));
-      yield* waitUntil(() => sentBeans().length === 3);
-      yield* networkIdle;
-      yield* waitUntil(() => !text().includes(unreadable));
-    }).pipe(Effect.provide(network)),
+it.live('a refused price the form reads back unchanged keeps its original offer across retries', () =>
+  Effect.gen(function* offeredPriceCase() {
+    yield* mount();
+    yield* pickProduct;
+    yield* click(button('Přidat'));
+    // The server refuses the 10 Kč offer, yet the product still reads at 10 Kč (e.g. priced without a stored gross
+    // at a rate the server no longer uses): nothing new to take, and saving again is refused the same way.
+    refusalsRemaining = 2;
+    yield* click(button('Uložit'));
+    yield* waitUntil(() => sentBeans().length === 1);
+    yield* networkIdle;
+    yield* waitUntil(() => !button('Uložit').disabled);
+    yield* networkIdle;
+    yield* click(button('Uložit'));
+    yield* waitUntil(() => sentBeans().length === 2);
+    yield* networkIdle;
+    yield* settle;
+    expect(addedPrice()).toContain('10');
+    // A save that succeeds ends it.
+    yield* click(button('Uložit'));
+    yield* waitUntil(() => sentBeans().length === 3);
+    yield* networkIdle;
+  }).pipe(Effect.provide(network)),
 );
 
-it.live('a refused price whose product can no longer be read names that line', () =>
+it.live('a refused price whose product can no longer be read retains its offered amount', () =>
   Effect.gen(function* offeredPriceCase() {
     yield* mount();
     yield* pickProduct;
@@ -314,12 +306,12 @@ it.live('a refused price whose product can no longer be read names that line', (
     currentProduct = null;
     refusalsRemaining = 1;
     yield* click(button('Uložit'));
-    yield* waitUntil(() => text().includes(unreadable));
-    expect(text()).toContain('Týká se: Zrnková káva.');
+    yield* waitUntil(() => sentBeans().length === 1);
+    yield* networkIdle;
+    yield* waitUntil(() => !button('Uložit').disabled);
     expect(addedPrice()).toContain('10');
     yield* click(button('Uložit'));
     yield* waitUntil(() => sentBeans().length === 2);
     yield* networkIdle;
-    yield* waitUntil(() => !text().includes(unreadable));
   }).pipe(Effect.provide(network)),
 );

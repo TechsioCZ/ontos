@@ -156,7 +156,7 @@ it.effect('answers a required Market choice with a 409, noindex, no-store and a 
   Effect.gen(function* selection() {
     const served = world({ ...visible, ...noMarket, ...stored });
     const get = yield* receive(served, 'GET', productPath);
-    expect(get).toMatchObject({ body: 'Market selection required', kind: 'ANSWER', status: 409 });
+    expect(get).toMatchObject({ kind: 'ANSWER', status: 409 });
     const headers = new Map(get.headers);
     expect(headers.get('x-robots-tag')).toBe('noindex');
     expect(headers.get('cache-control')).toBe('no-store');

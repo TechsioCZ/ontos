@@ -88,21 +88,13 @@ describe('MCP read shaping', () => {
     expect(selectPath({ nullable: null }, 'nullable')).toEqual(Result.succeed(null));
   });
 
-  it('returns a Czech missing-path error with the parent and available keys or indexes', () => {
-    expect(selectPath({ orders: [{ title: 'První' }] }, 'orders[0].missing')).toEqual(
-      Result.fail(
-        new ReadPathError({
-          message:
-            'Cesta „orders[0].missing“ ve výsledku neexistuje (chybí „missing“ pod „orders.0“). Dostupné: title.',
-        }),
-      ),
-    );
-    expect(selectPath({ orders: ['První'] }, 'orders[2]')).toEqual(
-      Result.fail(
-        new ReadPathError({
-          message: 'Cesta „orders[2]“ ve výsledku neexistuje (chybí „2“ pod „orders“). Dostupné: indexy 0–0.',
-        }),
-      ),
-    );
+  it('rejects missing object keys and out-of-range indexes', () => {
+    for (const path of ['orders[0].missing', 'orders[2]']) {
+      const result = selectPath({ orders: [{ title: 'První' }] }, path);
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure).toBeInstanceOf(ReadPathError);
+      }
+    }
   });
 });

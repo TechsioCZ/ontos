@@ -7,7 +7,7 @@ import { expect, test } from '../lib/fixtures.ts';
 import { netFirstTotals } from '../lib/money.ts';
 import { Shop } from '../lib/shop.ts';
 
-test('a new customer registers, and cannot sign in until the e-mail is verified', async ({ shop, screen, me }) => {
+test('a new customer registers, and cannot sign in until the e-mail is verified', async ({ shop, browser, me }) => {
   await shop.register({
     firstName: `AKROS-E2E-${me.token}`,
     lastName: 'Registrace',
@@ -15,7 +15,7 @@ test('a new customer registers, and cannot sign in until the e-mail is verified'
     phone: me.billing.phone,
     password: me.password,
   });
-  await expect(screen.getByRole('main').getByRole('status')).toBeVisible({ timeout: 30_000 });
+  await expect(browser.locator('form:has(#register-email) output')).toBeVisible({ timeout: 30_000 });
 
   // The account exists but its e-mail is unconfirmed: the sign-in is refused and says why.
   const refused = await shop.signIn(me.email, me.password);
@@ -78,18 +78,24 @@ async function withDraft(shop: Shop, browser: Browser, token: string, run: (name
   }
 }
 
-async function signInVerified(shop: Shop) {
-  const login = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
-  expect(login.status).toBe(200);
-  await shop.waitForSignInDone();
+async function signInVerified(shop: Shop, options?: { afterHeaderRead?: boolean }) {
+  const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'), options);
+  expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
+    status: 200,
+    outcome: 'SESSION_CREATED',
+  });
+  await shop.waitForReturningAccount();
 }
 
 const next = { tags: ['akros-next'], timeout: 180_000 };
 
-test('a verified customer can open invoices', next, async ({ shop, screen }) => {
+test('a verified customer can open invoices', next, async ({ shop, browser }) => {
   await signInVerified(shop);
   await shop.open('/cs/muj-ucet/faktury');
-  await expect(screen.getByRole('heading', 'Přehled faktur')).toBeVisible({ timeout: 30_000 });
+  await expect(
+    browser.locator('[data-account-navigation] a[aria-current="page"][href$="/muj-ucet/faktury"]'),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(browser.locator('[data-sf-account-body] h1')).toBeVisible();
 });
 
 test('a named cart survives a reload in a fresh customer session', next, async ({ shop, browser, me }) => {
@@ -117,24 +123,7 @@ test('a named cart survives a reload in a fresh customer session', next, async (
 });
 
 test('a verified customer signs in, and the cart is kept across reloads and pages', async ({ shop, browser, me }) => {
-  const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
-  expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
-    status: 200,
-    outcome: 'SESSION_CREATED',
-  });
-  await shop.waitForSignInDone();
-
-  // Creating a session does not prove that Commerce can admit this customer on the next request.
-  const account = await browser.evaluate(async () => {
-    const response = await fetch('/api/ontos/account', { cache: 'no-store' });
-    const body = response.ok ? await response.json() : null;
-    return { status: response.status, state: body?.state, hasAccount: Boolean(body?.account?.id) };
-  });
-  expect(account, 'the verified customer can read the account after sign-in').toEqual({
-    status: 200,
-    state: 'authenticated',
-    hasAccount: true,
-  });
+  await signInVerified(shop);
 
   await withDraft(shop, browser, me.token, async () => {
     await shop.openProduct(CATALOG.product.slug);
@@ -149,15 +138,16 @@ test('a verified customer signs in, and the cart is kept across reloads and page
     await shop.expectSummaryTotal(goods);
 
     await shop.reload();
+    expect(linesOf(await shop.storedCart()), 'saved account cart after a reload').toEqual([
+      { sku: CATALOG.product.variantCode, quantity: 2 },
+    ]);
     expect(await shop.cartQuantity(variant.label), 'signed-in cart quantity after a reload').toBe(2);
     await shop.expectSummaryTotal(goods);
   });
 });
 
 test('a guest keeps the cart when signing in, and it survives a reload', async ({ shop, browser, me }) => {
-  const setup = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
-  expect(setup.status).toBe(200);
-  await shop.waitForSignInDone();
+  await signInVerified(shop);
   await withDraft(shop, browser, me.token, async () => {
     await shop.signOut();
     const code = CATALOG.product.variantCode;
@@ -167,14 +157,7 @@ test('a guest keeps the cart when signing in, and it survives a reload', async (
     const guestLines = linesOf(await shop.storedCart());
     expect(guestLines, 'the guest cart before signing in').toEqual([{ sku: code, quantity: 2 }]);
 
-    const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'), {
-      afterHeaderRead: true,
-    });
-    expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
-      status: 200,
-      outcome: 'SESSION_CREATED',
-    });
-    await shop.waitForSignInDone();
+    await signInVerified(shop, { afterHeaderRead: true });
     await expect
       .poll(async () => linesOf(await shop.storedCart()), {
         timeout: 30_000,

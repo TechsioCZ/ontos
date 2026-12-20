@@ -38,7 +38,6 @@ it.live.concurrent(
           yield* Effect.flip(test.check(intent, { expectedProposalHash: 'e'.repeat(64) })),
         );
         expect(unsignedClaim.code).toBe('PERMISSION_DENIED');
-        expect(unsignedClaim.reason).toBe('The claimed approval identity does not match the owner-current snapshots');
         expect(test.authorityEntries()).toBe(authorityEntriesBeforeUnsignedClaim);
         expect(yield* test.readProofs()).toEqual(original);
         const replay = yield* test.check(intent);

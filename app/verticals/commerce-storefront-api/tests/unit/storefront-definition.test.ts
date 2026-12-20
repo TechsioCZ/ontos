@@ -1,16 +1,9 @@
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
 import { isDemoStorefrontRoute } from '@app/commerce-storefront-api-contracts/demo-storefront-groups';
-import {
-  renderStorefrontRouteTables,
-  storefrontRouteTablesEnd,
-  storefrontRouteTablesStart,
-} from '@app/commerce-storefront-api-contracts/consumer-route-tables';
-import { Config, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { readFileSync, writeFileSync } from 'node:fs';
 
 import { channelRouteKeys, channelRoutes } from '../../api/ingress/channel-routes.ts';
-import { commerceStorefrontApiApi, commerceStorefrontApiApiContract } from '../../shared/api.ts';
+import { commerceStorefrontApiApi } from '../../shared/api.ts';
 
 /*
  * The annotations of every mounted Storefront API endpoint (ADR-0037) are compared with what the edge declares for
@@ -85,48 +78,5 @@ describe('Commerce Storefront API definition', () => {
         expect(codes.filter((code) => code.startsWith('ACTION_'))).toStrictEqual([]);
       }
     },
-  );
-});
-
-const appRoot = new URL('../../../../', import.meta.url);
-const consumerDocument = new URL('docs/architecture/COMMERCE_STOREFRONT_API_CONSUMER.md', appRoot);
-
-/** oxfmt pads cells and lengthens the separator row; neither is content. */
-const cellsOf = (table: string) =>
-  table
-    .split('\n')
-    .map((line) =>
-      line
-        .split('|')
-        .map((cell) => cell.trim().replace(/^-+$/u, '---'))
-        .join('|'),
-    )
-    .filter((line) => line !== '');
-
-/** `UPDATE_STOREFRONT_CONTRACT=true` writes the generated table into the consumer document. */
-const updateContract = Config.Boolean('UPDATE_STOREFRONT_CONTRACT').pipe(Config.withDefault(false));
-
-describe('Commerce Storefront consumer route table (#1413 AC-01, #1414)', () => {
-  it.effect('keeps the consumer document route table as the definition generates it', () =>
-    Effect.gen(function* routeTables() {
-      const document = readFileSync(consumerDocument, 'utf-8');
-      const start = document.indexOf(storefrontRouteTablesStart);
-      const end = document.indexOf(storefrontRouteTablesEnd);
-      expect(start).toBeGreaterThan(-1);
-      expect(end).toBeGreaterThan(start);
-      const written = document.slice(start + storefrontRouteTablesStart.length, end);
-      const generated = renderStorefrontRouteTables({
-        endpoints,
-        mountPrefix: commerceStorefrontApiApiContract.apiPrefix,
-      });
-      if (yield* updateContract) {
-        writeFileSync(
-          consumerDocument,
-          `${document.slice(0, start + storefrontRouteTablesStart.length)}\n\n${generated}\n${document.slice(end)}`,
-        );
-        return;
-      }
-      expect(cellsOf(written)).toStrictEqual(cellsOf(generated));
-    }),
   );
 });

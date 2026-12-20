@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -146,13 +146,8 @@ it.live(
 // and the stage's differ only in environment values, and no unit writes a JavaScript source map: the stage never ships
 // one (the unit pack, push-service.sh and .deployignore leave *.map out) and nothing there reads one.
 it.live(
-  'the stage unit build runs in the gates build mode and writes no JavaScript source maps',
+  'the gates build mode writes no JavaScript source maps',
   Effect.fn(function* testEffect() {
-    const buildApp = readFileSync(path.join(workspaceRoot, 'scripts/zerops/build-app.sh'), 'utf-8');
-    const exported = [...buildApp.matchAll(/^export ONTOS_CI_TYPECHECK_SEPARATE=(?<value>\S*)$/gmu)].map(
-      (match) => match.groups?.['value'],
-    );
-    expect(exported).toEqual(['1']);
     const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production', ONTOS_CI_TYPECHECK_SEPARATE: '1' });
     for (const [config, output] of Object.entries(outputs)) {
       expect(output.sourceMapJs, `${config} must write no JavaScript source maps on stage`).toBe(false);

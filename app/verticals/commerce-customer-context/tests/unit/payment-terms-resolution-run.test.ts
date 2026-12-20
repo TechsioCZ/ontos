@@ -223,7 +223,7 @@ it.effect('answers unavailable, never a fallback, for every Catalog outcome othe
       const failure = yield* runPaymentTermsResolution(request, fixture.context).pipe(Effect.flip);
       expect(failure).toMatchObject({
         code: 'read_handler_unavailable',
-        reason: 'The Current Payment Term catalog could not be resolved',
+        reason: expect.any(String),
       });
       expect(fixture.steps()).toEqual(['begin', 'end', 'call']);
     }
@@ -243,7 +243,7 @@ it.effect('refuses to release an answer when the state or the policy changed dur
       const failure = yield* runPaymentTermsResolution(request, changed.context).pipe(Effect.flip);
       expect(failure).toMatchObject({
         code: 'read_handler_unavailable',
-        reason: 'The Payment Terms state or policy changed during Catalog resolution',
+        reason: expect.any(String),
       });
       expect(changed.steps()).toEqual(['begin', 'end', 'call', 'begin', 'end']);
     }

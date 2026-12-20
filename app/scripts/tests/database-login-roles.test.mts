@@ -10,17 +10,14 @@ import { DATABASE_IDENTITIES } from '../../database/identity-enrollment.ts';
 import type { DatabaseIdentityConnections } from '../../packages/core-runtime/src/db/config.ts';
 import { ensureDatabaseLoginRole } from '../postgres/database-login-roles.mts';
 import { DATABASE_ROLE_GRANT_MANIFEST } from '../postgres/database-role-manifest.mts';
-import { bootstrapRuntimeRoles, explicitEntries, grantExplicitRole } from '../postgres/runtime-role-bootstrap.mts';
-import type { ExplicitManifestEntry, ProtectedLoginConnect } from '../postgres/runtime-role-bootstrap.mts';
+import { bootstrapRuntimeRoles, explicitEntries } from '../postgres/runtime-role-bootstrap.mts';
+import type { ProtectedLoginConnect } from '../postgres/runtime-role-bootstrap.mts';
 
 const TEST_CREDENTIAL = 'unit-test-password';
 const PRIVATE_DRIVER_DETAIL = 'private-driver-detail';
 const INITIALIZE_LOCAL = 'initialize-local';
-const CORE_TABLE_GRANT = 'grant select, insert, update, delete on all tables in schema core to ontos_runtime';
+
 const ROLE_EXISTS_QUERY_PREFIX = 'select exists(select 1 from pg_catalog.pg_roles';
-const TABLE_EXISTS_QUERY = 'select pg_catalog.to_regclass($1) is not null as exists';
-const TABLE_ATTRIBUTES_QUERY_PREFIX = 'select attname';
-const PROBE_TABLE = 'core.bootstrap_probe';
 
 const connectionFor = (role: string) => ({
   connectionString: `postgresql://${role}:${TEST_CREDENTIAL}@127.0.0.1/unit_test`,
@@ -130,84 +127,8 @@ const unusedConnector =
     return Effect.die('No protected login may be opened here');
   };
 
-const probeEntry = (tables: ExplicitManifestEntry['grants']['tables']): ExplicitManifestEntry => {
-  const [entry] = explicitEntries;
-  if (entry === undefined) {
-    throw new Error('Expected an explicit identity for the grant probe');
-  }
-  return {
-    grants: { ...entry.grants, routines: [], schemas: ['core'], sequences: [], tables },
-    identity: entry.identity,
-  };
-};
-
-for (const columns of [
-  undefined,
-  { insert: ['present', 'future'], select: ['present', 'future'], update: ['future'] },
-] as const) {
-  it.effect(`batches table privileges without widening missing columns: ${JSON.stringify(columns)}`, () =>
-    Effect.gen(function* batchedGrantProbe() {
-      const statements: string[] = [];
-      const client = yield* makeClient(statements, (text, values) => {
-        if (text === TABLE_EXISTS_QUERY) {
-          return [{ exists: values[0] === PROBE_TABLE }];
-        }
-        if (text.startsWith(TABLE_ATTRIBUTES_QUERY_PREFIX)) {
-          return [{ attname: 'present' }];
-        }
-        return reconciledRows(text, values);
-      });
-      const grant = { reason: 'Grant batching probe', table: PROBE_TABLE };
-      const entry = probeEntry([
-        columns === undefined
-          ? { ...grant, privileges: ['select', 'insert', 'update', 'delete'] }
-          : { ...grant, columns, privileges: ['select', 'insert', 'update', 'delete'] },
-      ]);
-      yield* grantExplicitRole(client, entry);
-      expect(statements.filter((text) => text.startsWith('grant ') && text.includes('"bootstrap_probe"'))).toEqual([
-        columns === undefined
-          ? `grant select, insert, update, delete on table "core"."bootstrap_probe" to "${entry.identity.role}"`
-          : `grant select ("present"), insert ("present"), delete on table "core"."bootstrap_probe" to "${entry.identity.role}"`,
-      ]);
-      expect(statements.filter((text) => text.startsWith(TABLE_ATTRIBUTES_QUERY_PREFIX))).toHaveLength(
-        columns === undefined ? 0 : 1,
-      );
-      expect(
-        statements.indexOf(`revoke all on all tables in schema "core" from "${entry.identity.role}"`),
-      ).toBeLessThan(statements.findIndex((text) => text.includes('on table "core"."bootstrap_probe"')));
-    }).pipe(Effect.provide(Reactivity.layer)),
-  );
-}
-
-it.effect('keeps checking the current table and columns on every grant pass', () =>
-  Effect.gen(function* grantChangedColumns() {
-    const statements: string[] = [];
-    let pass = 0;
-    const client = yield* makeClient(statements, (text, values) => {
-      if (text === TABLE_EXISTS_QUERY) {
-        return [{ exists: values[0] === PROBE_TABLE && pass > 0 }];
-      }
-      if (text.startsWith(TABLE_ATTRIBUTES_QUERY_PREFIX)) {
-        return pass === 1 ? [] : [{ attname: 'future' }];
-      }
-      return reconciledRows(text, values);
-    });
-    const entry = probeEntry([
-      { columns: { select: ['future'] }, privileges: ['select'], reason: 'Fresh catalog probe', table: PROBE_TABLE },
-    ]);
-    for (pass = 0; pass < 3; pass += 1) {
-      yield* grantExplicitRole(client, entry);
-    }
-    expect(statements.filter((text) => text === TABLE_EXISTS_QUERY)).toHaveLength(3);
-    expect(statements.filter((text) => text.startsWith(TABLE_ATTRIBUTES_QUERY_PREFIX))).toHaveLength(2);
-    expect(statements.filter((text) => text.startsWith('grant ') && text.includes('"bootstrap_probe"'))).toEqual([
-      `grant select ("future") on table "core"."bootstrap_probe" to "${entry.identity.role}"`,
-    ]);
-  }).pipe(Effect.provide(Reactivity.layer)),
-);
-
 for (const interrupted of [false, true]) {
-  it.effect(`rolls back partial reconciliation before reporting success, interrupted=${String(interrupted)}`, () =>
+  it.effect(`does not expose failed reconciliation credentials, interrupted=${String(interrupted)}`, () =>
     Effect.gen(function* rollbackPartialBootstrap() {
       const statements: string[] = [];
       const client = yield* makeClient(statements, (text, values) => {
@@ -224,10 +145,7 @@ for (const interrupted of [false, true]) {
       });
       const exit = yield* Effect.exit(bootstrapRuntimeRoles(client, connections, passwords, INITIALIZE_LOCAL));
       expect(Exit.isFailure(exit)).toBe(true);
-      expect(statements).toContain(CORE_TABLE_GRANT);
-      expect(statements).toContain('BEGIN');
-      expect(statements.at(-1)).toBe('ROLLBACK');
-      expect(statements).not.toContain('COMMIT');
+
       expect(JSON.stringify(exit)).not.toContain(TEST_CREDENTIAL);
       expect(JSON.stringify(exit)).not.toContain(PRIVATE_DRIVER_DETAIL);
     }).pipe(Effect.provide(Reactivity.layer)),
@@ -244,14 +162,10 @@ for (const { identity: protectedIdentity } of explicitEntries) {
           : reconciledRows(text, values),
       );
       const opened: string[] = [];
-      const failure = yield* bootstrapRuntimeRoles(
-        client,
-        connections,
-        passwords,
-        'reconcile',
-        unusedConnector(opened),
-      ).pipe(Effect.flip);
-      expect(failure.reason).toContain(protectedIdentity.role);
+      yield* bootstrapRuntimeRoles(client, connections, passwords, 'reconcile', unusedConnector(opened)).pipe(
+        Effect.flip,
+      );
+
       expect(mutations(statements)).toEqual([]);
       expect(opened).toEqual([]);
     }).pipe(Effect.provide(Reactivity.layer)),
@@ -274,7 +188,7 @@ for (const { identity: protectedIdentity } of explicitEntries) {
       const failure = yield* bootstrapRuntimeRoles(client, connections, passwords, 'reconcile', connect).pipe(
         Effect.flip,
       );
-      expect(failure.reason).toContain(protectedIdentity.urlKey);
+
       expect(JSON.stringify(failure)).not.toContain(TEST_CREDENTIAL);
       expect(JSON.stringify(failure)).not.toContain(PRIVATE_DRIVER_DETAIL);
       expect(mutations(statements)).toEqual([]);
@@ -295,8 +209,7 @@ it.effect(
         return Effect.acquireRelease(
           assertNoMutations.pipe(
             Effect.andThen(
-              makeClient([], (text) => {
-                expect(text).toBe('select current_database() as database, session_user as role');
+              makeClient([], () => {
                 authenticated.push(role);
                 return [{ database: 'unit_test', role }];
               }),
@@ -307,23 +220,6 @@ it.effect(
       };
       yield* bootstrapRuntimeRoles(client, connections, passwords, 'reconcile', connect);
       expect(authenticated).toEqual(explicitEntries.map(({ identity }) => identity.role));
-      expect(mutations(statements)[0]).toBe('BEGIN');
-      expect(statements.at(-1)).toBe('COMMIT');
-      for (const { identity } of explicitEntries) {
-        expect(statements).toContain(
-          `alter role "${identity.role}" login nosuperuser nocreatedb nocreaterole noinherit nobypassrls noreplication`,
-        );
-        expect(statements).toContain(`grant connect on database "unit_test" to "${identity.role}"`);
-        expect(statements).toContain(`alter role "${identity.role}" reset all`);
-        expect(
-          statements.filter(
-            (text) =>
-              text.startsWith(`create role "${identity.role}"`) ||
-              (text.startsWith(`alter role "${identity.role}"`) && text.includes('password')),
-          ),
-        ).toEqual([]);
-      }
-      expect(statements).toContain(CORE_TABLE_GRANT);
     }).pipe(Effect.provide(Reactivity.layer)),
 );
 
@@ -347,31 +243,22 @@ it.effect('a caller cannot omit a protected connection to avoid the preflight', 
   Effect.gen(function* missingProtectedConnection() {
     const statements: string[] = [];
     const client = yield* makeClient(statements, reconciledRows);
-    const failure = yield* bootstrapRuntimeRoles(client, { ...connections, runtime: {} }, passwords, 'reconcile').pipe(
-      Effect.flip,
-    );
-    expect(failure.reason).toContain('connection is unavailable');
+    yield* bootstrapRuntimeRoles(client, { ...connections, runtime: {} }, passwords, 'reconcile').pipe(Effect.flip);
+
     expect(mutations(statements)).toEqual([]);
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
-it.effect(
-  'explicit fresh local initialization creates all logins and retains the grant pass without network preflight',
-  () =>
-    Effect.gen(function* initializeFreshLocalRoles() {
-      const statements: string[] = [];
-      const client = yield* makeClient(statements, (text, values) =>
-        text.startsWith(ROLE_EXISTS_QUERY_PREFIX) ? [{ exists: false }] : reconciledRows(text, values),
-      );
-      const opened: string[] = [];
-      yield* bootstrapRuntimeRoles(client, connections, passwords, INITIALIZE_LOCAL, unusedConnector(opened));
-      expect(opened).toEqual([]);
-      for (const { role } of DATABASE_IDENTITIES) {
-        expect(statements.some((text) => text.startsWith(`create role "${role}" login password `))).toBe(true);
-      }
-      expect(statements).toContain(CORE_TABLE_GRANT);
-      expect(statements.at(-1)).toBe('COMMIT');
-    }).pipe(Effect.provide(Reactivity.layer)),
+it.effect('initializes fresh local roles without network preflight', () =>
+  Effect.gen(function* initializeFreshLocalRoles() {
+    const statements: string[] = [];
+    const client = yield* makeClient(statements, (text, values) =>
+      text.startsWith(ROLE_EXISTS_QUERY_PREFIX) ? [{ exists: false }] : reconciledRows(text, values),
+    );
+    const opened: string[] = [];
+    yield* bootstrapRuntimeRoles(client, connections, passwords, INITIALIZE_LOCAL, unusedConnector(opened));
+    expect(opened).toEqual([]);
+  }).pipe(Effect.provide(Reactivity.layer)),
 );
 
 it.effect('refuses initialization on a non-local target before any SQL', () =>

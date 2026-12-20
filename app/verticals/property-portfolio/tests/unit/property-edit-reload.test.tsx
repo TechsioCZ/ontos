@@ -5,7 +5,7 @@
 // draft was read at, and a draft with nothing typed takes the reloaded building.
 // The page runs on its real i18n, router and generated clients; the Shell's gateway issuer, the property owner's
 // records and Action endpoints and Workforce's records endpoint answer in process through their HttpApi contracts.
-import { requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
+import { saveLabelsFor } from '@app/admin-ui';
 import { acted, buttons, settle, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import {
@@ -205,12 +205,13 @@ beforeEach(() => {
 afterEach(unmountAll);
 
 it.layer(network, { excludeTestServices: true })('property edit dialog across a background reload', (suite) => {
-  suite.effect('reads the required text of a required field in Czech', () =>
-    Effect.gen(function* requiredText() {
+  suite.effect('associates the name label with the required input', () =>
+    Effect.gen(function* requiredName() {
       yield* openEdit(firstId);
-      expect(text()).toContain(requiredLabelFor('cs'));
-      expect(text()).not.toContain('(required)');
-      expect(document.querySelector(`label[for="${name}"]`)?.textContent).toContain(requiredLabelFor('cs'));
+      const label = document.querySelector<HTMLLabelElement>(`label[for="${name}"]`);
+      const input = Option.getOrThrow(maybeField(name));
+      expect(label?.control).toBe(input);
+      expect(input.required).toBe(true);
     }),
   );
 
@@ -218,20 +219,19 @@ it.layer(network, { excludeTestServices: true })('property edit dialog across a 
     Effect.gen(function* typedSurvives() {
       yield* openEdit(firstId);
       yield* type(name, 'typed-name');
-      expect(text()).toContain(labels.unsaved);
+      expect(button(labels.save).disabled).toBe(false);
 
       const gate = yield* Deferred.make<RecordsResponse>();
       yield* reloadThrough(gate);
       // While the register reads `pending`, the dialog and the typed value stay on screen.
       expect(value(name)).toBe('typed-name');
-      expect(text()).toContain(labels.unsaved);
+      expect(button(labels.save).disabled).toBe(false);
 
       yield* Deferred.succeed(gate, recordsAt(5, 'someone-else-address'));
       yield* waitUntil(() => reads.length >= 2 && text().includes('someone-else-address'));
       expect(value(name)).toBe('typed-name');
       // A dirty draft keeps its whole input, not just the typed field.
       expect(value(address)).toBe('server-address');
-      expect(text()).toContain(labels.unsaved);
       expect(button(labels.save).disabled).toBe(false);
 
       yield* click(close);
@@ -265,7 +265,6 @@ it.layer(network, { excludeTestServices: true })('property edit dialog across a 
       yield* click(edit);
       yield* waitUntil(() => Option.isSome(maybeField(name)));
       expect(value(name)).toBe('second-name');
-      expect(text()).not.toContain('typed-name');
     }),
   );
 });

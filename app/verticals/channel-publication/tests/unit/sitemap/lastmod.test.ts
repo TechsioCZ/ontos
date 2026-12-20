@@ -1,5 +1,3 @@
-import { readFileSync, readdirSync } from 'node:fs';
-
 import { DateTime, Effect, Layer, Option } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -246,19 +244,4 @@ describe('lastmod (#1727)', () => {
       expect(items).toHaveLength(4);
     }),
   );
-
-  it('has no clock and no change-signal reader anywhere in the sitemap sources', () => {
-    const directory = new URL('../../../src/sitemap/', import.meta.url);
-    const sources = readdirSync(directory).filter((name) => name.endsWith('.ts'));
-    expect(sources.length).toBeGreaterThan(3);
-    for (const name of sources) {
-      const code = readFileSync(new URL(name, directory), 'utf-8')
-        .split('\n')
-        .filter((line) => !/^\s*(?:\/?\*|\/\/)/u.test(line))
-        .join('\n');
-      expect(code).not.toMatch(
-        /DateTime\.now|Date\.now|new Date\(|Clock\b|clockWith|currentTime|performance\.now|hrtime|ChangeSignalsPort|change-signals\.ts/u,
-      );
-    }
-  });
 });

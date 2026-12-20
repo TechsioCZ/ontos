@@ -6,7 +6,7 @@ import { createSecretStore } from './secret-store.mjs';
 
 const projectId = 't1ljmn3DRDafgi8AuPvhdQ';
 const shell = 'https://ontos-stage.web-revolution.cz';
-const storefronts = [
+const allStorefronts = [
   ['storefront', 'STOREFRONT', 'https://ontos-stage-akros.web-revolution.cz'],
   ['shop', 'SHOP', 'https://ontos-stage-shop.web-revolution.cz'],
   ['n1', 'N1', 'https://ontos-stage-n1.web-revolution.cz'],
@@ -185,11 +185,16 @@ const httpFailure = async (response, oauth = false) => {
 };
 
 export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch } = {}) => {
-  const services = {
-    storefront: env.ZEROPS_STOREFRONT_SERVICE_ID,
-    shop: env.ZEROPS_SHOP_STOREFRONT_SERVICE_ID,
-    n1: env.ZEROPS_N1_STOREFRONT_SERVICE_ID,
-  };
+  const { STAGE_DELIVERY_SCOPE: scope = 'all' } = env;
+  if (scope !== 'all' && scope !== 'app-akros') {
+    throw new Error('Invalid STABLE delivery scope');
+  }
+  const storefronts = scope === 'all' ? allStorefronts : allStorefronts.filter(([name]) => name === 'storefront');
+  const services = { storefront: env.ZEROPS_STOREFRONT_SERVICE_ID };
+  if (scope === 'all') {
+    services.shop = env.ZEROPS_SHOP_STOREFRONT_SERVICE_ID;
+    services.n1 = env.ZEROPS_N1_STOREFRONT_SERVICE_ID;
+  }
   if (
     env.ZEROPS_PROJECT_ID !== projectId ||
     env.STAGE_SHELL_URL !== shell ||
@@ -283,7 +288,7 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   verifyStageMarkets()
     .then(() => {
-      process.stdout.write('STABLE AKROS, shop and n1: OAuth, B2C markets verified\n');
+      process.stdout.write('STABLE selected storefronts: OAuth, B2C markets verified\n');
     })
     .catch((error) => {
       process.stderr.write(`${error.message}\n`);

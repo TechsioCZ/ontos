@@ -112,12 +112,6 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       if (sql.includes('from "core"."access_scopes"')) {
         scoped();
         expect(params).toEqual([tenantId]);
-        const scopeTable = '"core"."access_scopes"';
-        const tokens = '"core"."access_projection_tokens"';
-        expect(sql).toBe(
-          `select ${scopeTable}."legal_entity_id", ${scopeTable}."scope_id", ${scopeTable}."tenant_context_id", ${scopeTable}."tenant_id", ${tokens}."projection_token" ` +
-            `from ${scopeTable} left join ${tokens} on ${tokens}."tenant_id" = ${scopeTable}."tenant_id" where ${scopeTable}."tenant_id" = $1`,
-        );
         // No projection has been recorded for this tenant. All three scopes still resolve.
         return Option.some(Effect.succeed(scopes.map((row) => ({ ...row, projectionToken: null }))));
       }

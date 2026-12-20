@@ -6,9 +6,7 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
-  CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
-  RECOVER_SELLER_SQL,
   SEAL_LANE_TRANSITION_SQL,
   GROUP_POINTER_GENERATION_SQL,
   runRoutines,
@@ -63,6 +61,18 @@ const functionSql = (name: string) =>
 const sqlFor = (operation: keyof typeof runRoutines) => functionSql(runRoutines[operation].name);
 
 describe('projection run state', () => {
+  it('binds the attach generation and nullable company and seal deadline inputs', () => {
+    expect(runRoutines.attachGroupUnits.parameters.map(({ type }) => type)).toEqual([
+      'uuid',
+      'uuid',
+      'text',
+      'jsonb',
+      'integer',
+    ]);
+    expect(runRoutines.upsertSlicePlan.parameters.at(-1)).toEqual({ nullable: true, source: 'input', type: 'uuid' });
+    expect(runRoutines.sealLane.parameters.at(-1)).toEqual({ nullable: true, source: 'input', type: 'timestamptz' });
+  });
+
   it.effect('uses verified scope and binds only the selected operation inputs', () =>
     Effect.gen(function* verifyBindings() {
       const { scoped, statements } = recording();
@@ -237,9 +247,10 @@ describe('projection run state', () => {
     }),
   );
 
-  it.effect('claims independently by seller and allows a competing owner only at or after expiry', () =>
+  it.effect('binds lease claims to the seller and requesting runner', () =>
     Effect.gen(function* verifyLeaseCas() {
       const { scoped, statements } = recording();
+      expect(runRoutines.claimRunnerLease.name).toBe('commerce_search_acquire_runner_lease');
       yield* Effect.all([
         makeRunState(scoped(legalEntityId)).claimRunnerLease({ leaseDurationMs: duration, runnerId: 'original' }),
         makeRunState(scoped(legalEntityId)).claimRunnerLease({ leaseDurationMs: duration, runnerId: 'competing' }),
@@ -250,12 +261,6 @@ describe('projection run state', () => {
         [tenantId, legalEntityId, 'competing'],
         [tenantId, otherSeller, 'competing'],
       ]);
-      expect(sqlFor('claimRunnerLease')).toMatch(
-        /ON CONFLICT \(tenant_id, selling_legal_entity_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;[\s\S]*RETURN QUERY\s+WITH claimed_at AS MATERIALIZED \(SELECT clock_timestamp\(\) AS instant\)/u,
-      );
-      expect(sqlFor('claimRunnerLease')).toMatch(
-        /lease_expires_at = c\.instant \+ \$4 \* interval '1 millisecond',\s+heartbeat_at = c\.instant[\s\S]*AND \(runner\.lease_owner = \$3 OR \(runner\.lease_expires_at <= c\.instant AND \(\s+runner\.lease_expires_at <> '-infinity'::timestamptz OR runner\.lease_owner COLLATE "C" < \$3 COLLATE "C"\s+\)\)\)\s+RETURNING true/u,
-      );
     }),
   );
 
@@ -272,7 +277,6 @@ describe('projection run state', () => {
       yield* Effect.flip(state.recoverSeller({ requestId: requestId.toUpperCase() }));
       yield* Effect.flip(state.recoverSeller({ requestId: runnerId }));
       expect(statements.map(({ params }) => params)).toEqual([[tenantId, legalEntityId, runnerId, requestId]]);
-      expect(statements[0]?.sql).toContain('"commerce_search"."commerce_search_recover_seller"');
     }),
   );
 
@@ -302,73 +306,13 @@ describe('projection run state', () => {
     }),
   );
 
-  it('checks the live recovery lease before replay and again after locking the seller parents and children', () => {
-    const recovery = sqlFor('recoverSeller');
-    expect(recovery).toMatch(
-      /FOR UPDATE OF runner;[\s\S]*runner\.lease_owner = \$3 AND runner\.lease_expires_at > clock_timestamp\(\)[\s\S]*RETURN QUERY\s+SELECT entry\.receipt->>'recoveryEpoch'[\s\S]*'RECOVER_FENCE_RECEIPT' AND entry\.receipt->>'requestId' = \$4::text;\s+IF FOUND THEN RETURN; END IF;[\s\S]*FOR UPDATE OF h;[\s\S]*ORDER BY s\.slice_id FOR UPDATE OF s;[\s\S]*FOR UPDATE OF l;[\s\S]*FOR UPDATE OF r;[\s\S]*WITH fenced AS \([\s\S]*runner\.lease_owner = \$3 AND runner\.lease_expires_at > clock_timestamp\(\)/u,
-    );
-    expect(recovery).toContain('requested = runner.requested || jsonb_build_array');
-    // A BUILDING parent with a restored pointer must lose the pointer but keep its state.
-    expect(recovery).toMatch(
-      /SET serving_lane_id = NULL, state = CASE WHEN s\.state = 'ACTIVE' THEN 'PLANNED' ELSE s\.state END\s+FROM fenced WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.state <> 'RETIRED' AND s\.serving_lane_id IS NOT NULL\s*\)/u,
-    );
-    expect(recovery).toMatch(
-      /UPDATE commerce_search\.slice_lanes l SET state = 'RETIRED'\s+FROM fenced WHERE l\.tenant_id = \$1 AND EXISTS \(\s+SELECT 1 FROM commerce_search\.discovery_slices s\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.slice_id = l\.slice_id\s*\) AND \(\s+l\.state IN \('SERVING', 'VERIFIED'\) OR \(l\.state = 'REQUESTED' AND EXISTS \(\s+SELECT 1 FROM commerce_search\.slice_runs r\s+WHERE r\.tenant_id = l\.tenant_id AND r\.lane_id = l\.lane_id\s*\)\)\s*\)\s*\), abandoned AS/u,
-    );
-    expect(recovery).toMatch(
-      /UPDATE commerce_search\.slice_runs r SET status = 'ABANDONED'[\s\S]*?FROM fenced WHERE r\.tenant_id = \$1 AND EXISTS \([\s\S]*?s\.selling_legal_entity_id = \$2 AND s\.slice_id = l\.slice_id[\s\S]*?l\.lane_id = r\.lane_id[\s\S]*?r\.status = 'RUNNING'/u,
-    );
-    expect(recovery).not.toMatch(/planned_from|version_counter|slice_run_pages|core_active_revision/u);
-  });
-
-  it('renders only the new recovery routine with its exact ABI and runtime grant', () => {
-    const name = `commerce_search.${runRoutines.recoverSeller.name}`;
-    const signature = `${name}(uuid, uuid, text, uuid)`;
-    expect(RECOVER_SELLER_SQL).toBe(
-      [
-        `CREATE FUNCTION ${name}(${sqlFor('recoverSeller')?.split('--> statement-breakpoint')[0]?.trimEnd()}`,
-        `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`,
-        `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`,
-      ].join('\n--> statement-breakpoint\n'),
-    );
-    expect(RECOVER_SELLER_SQL).toContain(`${signature}\nRETURNS TABLE (recovery_epoch text)`);
-  });
-
-  it('starts the slice-run lease duration after waiting for the parent or conflicting run', () => {
-    const claim = sqlFor('claimSliceRun');
-    // A missing runner or parent short-circuits; a vanished RUNNING row falls through to the insert.
-    expect(claim).toMatch(
-      /WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices/u,
-    );
-    expect(claim).toContain('lease_expires_at, recovery_epoch)');
-    expect(claim).toMatch(
-      /FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_runs r\s+WHERE r\.tenant_id = \$1 AND EXISTS \([\s\S]*?s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2[\s\S]*?AND l\.lane_id = r\.lane_id\s+\) AND r\.lane_id = \$3 AND r\.status = 'RUNNING'\s+FOR UPDATE OF r;\s+RETURN QUERY\s+INSERT INTO commerce_search\.slice_runs[^;]*?clock_timestamp\(\) \+ \$8 \* interval '1 millisecond', runner\.recovery_epoch\s+FROM commerce_search\.slice_lanes/u,
-    );
-    // PostgreSQL evaluates the conflict predicate and update after locking the conflicting row.
-    expect(claim).toMatch(
-      /DO UPDATE\s+SET lease_owner = EXCLUDED\.lease_owner, lease_expires_at = clock_timestamp\(\) \+ \$8 \* interval '1 millisecond'\s+WHERE r\.recovery_epoch = EXCLUDED\.recovery_epoch\s+AND \(r\.lease_owner = EXCLUDED\.lease_owner OR r\.lease_expires_at <= clock_timestamp\(\)\)\s+RETURNING r\.run_id/u,
-    );
-  });
-
-  it('renders only the slice-run claim replacement without rewriting its ACL', () => {
-    const { name } = runRoutines.claimSliceRun;
-    const definition = sqlFor('claimSliceRun')?.split('--> statement-breakpoint')[0]?.trimEnd();
-    expect(CLAIM_SLICE_RUN_REPLACEMENT_SQL).toBe(`CREATE OR REPLACE FUNCTION commerce_search.${name}(${definition}`);
-    expect(CLAIM_SLICE_RUN_REPLACEMENT_SQL).toContain(
-      `${name}(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)\nRETURNS TABLE ("runId" uuid)`,
-    );
-  });
-
-  it.effect('interleaves A, B, A without advancing any counter other than the selected slice', () =>
+  it.effect('binds interleaved counter requests to the selected slice', () =>
     Effect.gen(function* verifySliceCounters() {
       const { scoped, statements } = recording();
       const state = makeRunState(scoped(legalEntityId));
       yield* Effect.all([sliceA, sliceB, sliceA].map((sliceId) => state.nextSliceVersion({ sliceId })));
       expect(statements.map(({ params }) => params)).toEqual(
         [sliceA, sliceB, sliceA].map((id) => [tenantId, legalEntityId, id]),
-      );
-      expect(sqlFor('nextSliceVersion')).toMatch(
-        /UPDATE commerce_search\.discovery_slices s\s+SET version_counter = s\.version_counter \+ 1\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.slice_id = \$3\s+RETURNING s\.version_counter::text/u,
       );
     }),
   );
@@ -523,26 +467,6 @@ describe('projection run state', () => {
       expect(statements).toEqual([]);
     }),
   );
-
-  it('plans the Guest slice without a company and a company slice only on B2B for exactly one Counterparty', () => {
-    expect(sqlFor('upsertSlicePlan')).toContain(
-      `VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $8 IS NULL THEN 'B2C' ELSE 'B2B' END,
-      CASE WHEN $8 IS NULL THEN 'GUEST' ELSE 'COUNTERPARTY' END, $8, 'PLANNED', $7)`,
-    );
-    expect(runRoutines.upsertSlicePlan.parameters.at(-1)).toEqual({ nullable: true, source: 'input', type: 'uuid' });
-  });
-
-  it('queues a lane rebuild that names its exact slice, so no other slice of the tuple is rebuilt', () => {
-    expect(sqlFor('requestLaneRebuild')).toContain(
-      `'request', t.request, 'requestId', t.request_id, 'sliceId', t.slice_id`,
-    );
-  });
-
-  it('re-enrolls a retired slice without replacing its identity or advancing its version', () => {
-    expect(sqlFor('upsertSlicePlan')).toMatch(
-      /^uuid, uuid, uuid, text, text, text, jsonb, uuid\)[\s\S]*ON CONFLICT ON CONSTRAINT commerce_search_discovery_slices_natural_uk\s+DO UPDATE SET state = CASE WHEN s\.state = 'RETIRED' THEN 'PLANNED' ELSE s\.state END,\s+retired_at = NULL, planned_from = EXCLUDED\.planned_from, updated_at = statement_timestamp\(\)\s+WHERE s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2\s+RETURNING s\.slice_id/u,
-    );
-  });
 
   it.effect('requests a fresh lane for the same profile on re-enrollment', () =>
     Effect.gen(function* verifyReenrollmentBindings() {

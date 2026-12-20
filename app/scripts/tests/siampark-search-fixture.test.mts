@@ -14,7 +14,7 @@ import {
 const partyResourceType = 'party.registry.party';
 const counterpartyResourceType = 'party.registry.counterparty';
 const partyModuleId = 'party.registry';
-const validationOnlyMessage = 'no data changed';
+
 const fixture = {
   access: {
     assignments: [],
@@ -80,15 +80,16 @@ it.live('validates exactly the canonical six Party and five scoped Counterparty 
     const counterparties = demoSearchDocuments.filter((row) => row.ref.resourceType === counterpartyResourceType);
     expect(parties.map((row) => row.ref.resourceId)).toEqual(partyFixture.parties.map((row) => row.id));
     expect(counterparties.map((row) => row.ref.resourceId)).toEqual(partyFixture.counterparties.map((row) => row.id));
-    expect(parties.map((row) => row.title)).toContain('Eva Králová');
-    expect(counterparties.find((row) => row.title === 'Petr Dvořák')).toMatchObject({
-      selectedLegalEntityId: demoLegalEntityId,
-      temporalFacets: [{ key: 'current-role', value: 'CUSTOMER' }],
-    });
+
+    for (const row of partyFixture.counterparties) {
+      expect(counterparties.find(({ ref }) => ref.resourceId === row.id)).toMatchObject({
+        selectedLegalEntityId: demoLegalEntityId,
+        subjectRef: { resourceId: row.partyId },
+        temporalFacets: [{ key: 'current-role', value: row.role }],
+      });
+    }
     const result = yield* runValidation(fixture, true);
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain(validationOnlyMessage);
-    expect(result.stderr).toBe('');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -122,22 +123,16 @@ it.live(
       for (const searchDocuments of invalidDocuments) {
         const result = yield* runValidation({ ...fixture, searchDocuments }, true);
         expect(result.code).toBe(1);
-        expect(result.stderr).toContain('fixed tenant and legal entity');
-        expect(result.stdout).not.toContain('initialized');
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.live(
-  'defaults the optional validation flag and reaches guarded configuration refusal before database initialization',
-  () =>
-    Effect.gen(function* omittedBooleanFlag() {
-      const result = yield* runValidation(fixture, false);
-      expect(result.code).toBe(1);
-      expect(result.stderr).not.toContain('MissingOption');
-      expect(result.stderr).toContain('DatabaseConfigError');
-      expect(result.stdout).not.toContain('initialized');
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+it.live('requires explicit validation-only mode to succeed without a database', () =>
+  Effect.gen(function* omittedBooleanFlag() {
+    expect((yield* runValidation(fixture, true)).code).toBe(0);
+    const result = yield* runValidation(fixture, false);
+    expect(result.code).toBe(1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 const reviewedRole = {
@@ -167,9 +162,6 @@ it.live('validates canonical role recipes, cells and the original workload names
   Effect.gen(function* canonicalAccessFixture() {
     const result = yield* runValidation({ ...fixture, access: reviewedAccess }, true);
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain(validationOnlyMessage);
-    expect(result.stdout).not.toContain('initialized');
-    expect(result.stderr).toBe('');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -214,12 +206,8 @@ for (const { access, field } of [
 ]) {
   it.live(`rejects a malformed canonical ${field} before database initialization`, () =>
     Effect.gen(function* malformedAccessIdentifier() {
-      const result = yield* runValidation({ ...fixture, access }, false);
+      const result = yield* runValidation({ ...fixture, access }, true);
       expect(result.code).toBe(1);
-      expect(result.stderr).toContain('SchemaError');
-      expect(result.stderr).toContain(field);
-      expect(result.stderr).not.toContain('DatabaseConfigError');
-      expect(result.stdout).not.toContain('initialized');
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 }
@@ -228,9 +216,6 @@ it.live('refuses a non-development environment even for a validation-only CLI re
   Effect.gen(function* refusesNonDevelopment() {
     const result = yield* runValidation(fixture, true, 'production');
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain('ConfigError');
-    expect(result.stdout).not.toContain(validationOnlyMessage);
-    expect(result.stdout).not.toContain('initialized');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

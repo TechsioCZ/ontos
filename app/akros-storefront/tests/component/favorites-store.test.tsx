@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "@rstest/core";
 import { saveProductFavorites, useFavorites } from "@/features/favorites/use-favorites";
 import { favoritesStorageKey } from "@/features/favorites/favorite-references";
@@ -8,38 +8,30 @@ import {
 } from "@/features/products/use-variant-references";
 import { productWatchStorageKey } from "@/features/products/product-watch";
 
-const Probe = () => {
-  const { favorites } = useFavorites();
-  return (
-    <output>{favorites.map((item) => `${item.productId}:${item.variantId}`).join(",")}</output>
-  );
-};
-
-const WatchProbe = () => {
-  const { references } = useVariantReferences(productWatchStorageKey);
-  return <output aria-label="Hlídání">{references.length}</output>;
-};
+const useWatch = () => useVariantReferences(productWatchStorageKey);
 afterEach(() => {
   cleanup();
   localStorage.clear();
 });
 describe("favorites browser store", () => {
   it("keeps watch and favorite subscriptions and records independent", () => {
-    render(
-      <>
-        <Probe />
-        <WatchProbe />
-      </>,
-    );
+    const watch = renderHook(useWatch);
+    const favorites = renderHook(useFavorites);
     act(() =>
       replaceStoredProductReferences(productWatchStorageKey, "p", [
         { productId: "p", productSlug: "product", variantId: "v" },
       ]),
     );
-    expect(screen.getByLabelText("Hlídání").textContent).toBe("1");
+    expect(watch.result.current.references).toEqual([
+      { productId: "p", productSlug: "product", variantId: "v" },
+    ]);
+    expect(favorites.result.current.favorites).toEqual([]);
     expect(localStorage.getItem(favoritesStorageKey)).toBeNull();
     act(() => saveProductFavorites("p", []));
-    expect(screen.getByLabelText("Hlídání").textContent).toBe("1");
+    expect(watch.result.current.references).toEqual([
+      { productId: "p", productSlug: "product", variantId: "v" },
+    ]);
+    expect(favorites.result.current.favorites).toEqual([]);
     const storedWatch = localStorage.getItem(productWatchStorageKey);
     if (storedWatch === null) {
       throw new Error("Expected persisted product watch references");
@@ -49,26 +41,17 @@ describe("favorites browser store", () => {
   it("updates all subscribers and reloads persisted state without losing other products", () => {
     const other = { productId: "q", productSlug: "other", variantId: null };
     localStorage.setItem(favoritesStorageKey, JSON.stringify([other]));
-    render(
-      <>
-        <Probe />
-        <Probe />
-      </>,
-    );
-    expect(screen.getAllByRole("status").map((output) => output.textContent)).toEqual([
-      "q:null",
-      "q:null",
-    ]);
-    act(() =>
-      saveProductFavorites("p", [{ productId: "p", productSlug: "product", variantId: "v" }]),
-    );
-    expect(screen.getAllByRole("status").map((output) => output.textContent)).toEqual([
-      "q:null,p:v",
-      "q:null,p:v",
-    ]);
+    const added = { productId: "p", productSlug: "product", variantId: "v" };
+    const subscribers = [renderHook(useFavorites), renderHook(useFavorites)];
+    for (const { result } of subscribers) {
+      expect(result.current.favorites).toEqual([other]);
+    }
+    act(() => saveProductFavorites("p", [added]));
+    for (const { result } of subscribers) {
+      expect(result.current.favorites).toEqual([other, added]);
+    }
     cleanup();
-    render(<Probe />);
-    expect(screen.getByRole("status").textContent).toBe("q:null,p:v");
+    expect(renderHook(useFavorites).result.current.favorites).toEqual([other, added]);
   });
   it("does not announce a successful change when browser storage rejects the write", () => {
     localStorage.setItem(favoritesStorageKey, "[]");
@@ -78,23 +61,24 @@ describe("favorites browser store", () => {
       fillerKey,
       "x".repeat(5_000_000 - fillerKey.length - favoritesStorageKey.length - 2),
     );
-    render(<Probe />);
+    const { result } = renderHook(useFavorites);
     expect(() =>
       saveProductFavorites("p", [{ productId: "p", productSlug: "product", variantId: "v" }]),
-    ).toThrow("quota");
-    expect(screen.getByRole("status").textContent).toBe("");
-    expect(localStorage.getItem(favoritesStorageKey)).toBe("[]");
+    ).toThrow(DOMException);
+    expect(result.current.favorites).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(favoritesStorageKey) ?? "null")).toEqual([]);
   });
   it("responds to storage clear from another tab", () => {
     localStorage.setItem(
       favoritesStorageKey,
       JSON.stringify([{ productId: "p", productSlug: "product", variantId: "v" }]),
     );
-    render(<Probe />);
+    const { result } = renderHook(useFavorites);
+    expect(result.current.favorites).toHaveLength(1);
     act(() => {
       localStorage.clear();
       window.dispatchEvent(new StorageEvent("storage", { key: null }));
     });
-    expect(screen.getByRole("status").textContent).toBe("");
+    expect(result.current.favorites).toEqual([]);
   });
 });

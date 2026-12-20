@@ -2,25 +2,9 @@ import { expect, test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { Effect, Schema } from 'effect';
 
-import { appNavigation, appSwitch, showApp } from '../support/shell-frame-page.ts';
+import { appNavigation, showApp } from '../support/shell-frame-page.ts';
 import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
-
-/*
- * P14 — the access administration surface in the browser (#1343).
- *
- * These are real browser flows against the real Shell and the real gate. They stay red until the
- * lanes that own the pieces land, and each failure names the piece:
- *
- * - P1 publishes the administration navigation and makes it reachable from a tenant context (a
- *   session with no selected company), and seeds that reach for an E2E tenant's owner;
- * - P8–P12 own the five pages, P13 owns the Czech and English copy;
- * - P5/P6 own the human approval and the "Schválit a provést mými právy" execution gate.
- *
- * The proposal these flows act on is created by calling the owner Action with `transport.intent =
- * 'propose'` (O80): this wave has no "Odeslat ke schválení" button, so the inbox only ever shows
- * proposals that an owner Action actually produced.
- */
 
 const administrationPages = {
   approvals: '/access/approvals',
@@ -40,38 +24,7 @@ const administrationPageKeys: readonly (keyof typeof administrationPages)[] = [
 
 const languages = ['cs', 'en'] as const;
 
-const copy = {
-  cs: {
-    approvalExecute: 'Schválit a provést mými právy',
-    navigation: 'Správa oprávnění',
-    pages: {
-      approvals: 'Ke schválení',
-      changes: 'Novinky v oprávněních',
-      people: 'Lidé',
-      roles: 'Role',
-      why: 'Proč?',
-    },
-    password: /^Heslo/u,
-    signIn: 'Přihlásit se',
-    subject: /^Přihlašovací jméno \(povinné\)$/u,
-  },
-  en: {
-    approvalExecute: 'Approve and execute with my authority',
-    navigation: 'Access administration',
-    pages: {
-      approvals: 'Approvals',
-      changes: 'Permission changes',
-      people: 'People',
-      roles: 'Roles',
-      why: 'Why?',
-    },
-    password: /^Password/u,
-    signIn: 'Login',
-    subject: /^Login \(required\)$/u,
-  },
-} as const;
-
-type Language = keyof typeof copy;
+type Language = (typeof languages)[number];
 
 const waitForHydratedLogin = async (page: Page, language: Language) => {
   await page.goto(`/${language}/login`);
@@ -85,14 +38,10 @@ const waitForHydratedLogin = async (page: Page, language: Language) => {
 
 const signIn = async (page: Page, language: Language, credentials: AuthenticationFixture['credentials']) => {
   await waitForHydratedLogin(page, language);
-  const labels = copy[language];
-  const form = page
-    .locator('form')
-    .filter({ has: page.getByRole('button', { name: labels.signIn }) })
-    .first();
-  await form.getByRole('textbox', { name: labels.subject }).fill(credentials.email);
-  await form.getByLabel(labels.password).fill(credentials.password);
-  await form.getByRole('button', { name: labels.signIn }).click();
+  const form = page.locator('form[data-hydrated]:has(input[name=login])');
+  await form.locator('input[name=login]').fill(credentials.email);
+  await form.locator('input[name=password]').fill(credentials.password);
+  await form.locator('button[type=submit]').click();
   await expect(page).toHaveURL(new RegExp(`/${language}/?$`, 'u'));
   // The URL changes before the client hands the login screen over to the signed-in frame ("Opening the app…").
   // That hand-off waits on the session's company, composition and context reads, which take seconds on a cold
@@ -125,11 +74,14 @@ for (const language of languages) {
   test(`shows the access administration navigation to the person (${language})`, async ({ authentication, page }) => {
     await signIn(page, language, authentication.credentials);
     // The administration surface is tenant work: its app is offered before any company is selected (O28).
-    await showApp(page, copy[language].navigation, language);
-    const navigation = appNavigation(page, language);
+    await showApp(page, 'access');
+    const navigation = appNavigation(page);
     await expect(navigation).toBeVisible();
+    await expect(navigation.getByRole('link')).toHaveCount(administrationPageKeys.length);
     await Promise.all(
-      Object.values(copy[language].pages).map((name) => expect(navigation.getByRole('link', { name })).toHaveCount(1)),
+      Object.values(administrationPages).map((path) =>
+        expect(navigation.locator(`a[href="/${language}${path}"]`)).toHaveCount(1),
+      ),
     );
   });
 }
@@ -142,51 +94,34 @@ for (const language of languages) {
     }) => {
       await signIn(page, language, authentication.credentials);
       await page.goto(`/${language}${administrationPages[pageKey]}`);
-      await expect(page.getByRole('heading', { name: copy[language].pages[pageKey] })).toBeVisible();
-      await expect(appSwitch(page, language)).toContainText(copy[language].navigation);
+      await expect(page).toHaveURL(new RegExp(`/${language}${administrationPages[pageKey]}/?$`, 'u'));
+      await expect(page.locator('select[name="app"]')).toHaveValue('access');
+      await expect(appNavigation(page).locator('a[aria-current="page"]')).toHaveAttribute(
+        'href',
+        `/${language}${administrationPages[pageKey]}`,
+      );
+      const main = page.getByRole('main');
+      await expect(main.getByRole('heading', { level: 1 })).toBeVisible();
+      // Agent editors and proposal batches belong to separate surfaces, not these tenant pages.
+      await expect(
+        main.locator(
+          'button:has([class~="icon-[mdi--robot-outline]"]), [id^="agent-"], [data-batch-key], [data-item-key], a[href$="/access/agents"]',
+        ),
+      ).toHaveCount(0);
     });
   }
 }
 
-for (const language of languages) {
-  for (const pageKey of administrationPageKeys) {
-    test(`never offers an agent management or agent proposal control on ${pageKey} (O67-Q5, ${language})`, async ({
-      authentication,
-      page,
-    }) => {
-      await signIn(page, language, authentication.credentials);
-      await page.goto(`/${language}${administrationPages[pageKey]}`);
-      const agentControls = page.getByRole('button', { name: /agent|proposal|návrh/iu });
-      await expect(agentControls).toHaveCount(0);
-    });
-  }
-}
-
-test('keeps approval and execution apart and names whose authority executes', async ({ authentication, page }) => {
-  await signIn(page, 'cs', authentication.credentials);
-  await page.goto(`/cs${administrationPages.approvals}`);
-  await expect(page.getByRole('heading', { name: copy.cs.pages.approvals })).toBeVisible();
-  // The inbox lists Core proposals only, and execution is offered only for an approved one, with the
-  // approving human's own authority named (O63): a pending proposal never offers execution.
-  const execute = page.getByRole('button', { name: copy.cs.approvalExecute });
-  const approvedRows = page.getByRole('row').filter({ hasText: /Schváleno/u });
-  const approvedCount = await approvedRows.count();
-  await (approvedCount === 0 ? expect(execute).toHaveCount(0) : expect(execute.first()).toBeVisible());
-});
-
-test('explains one decision and keeps an unavailable engine distinct from a denial', async ({
-  authentication,
-  page,
-}) => {
+test('explains one decision or offers retry when the engine is unavailable', async ({ authentication, page }) => {
   await signIn(page, 'en', authentication.credentials);
   await page.goto(`/en${administrationPages.why}`);
-  await expect(page.getByRole('heading', { name: copy.en.pages.why })).toBeVisible();
-  await page.getByRole('textbox', { name: /Capability key/u }).fill('shell-super-app.access-approvals.list');
-  await page.getByRole('button', { name: 'Get the decision' }).click();
-  // The answer is one decision with its outcome, or an unavailable engine said in its own words: an
-  // engine that cannot answer is never shown as a denial.
-  const decision = page.getByRole('region', { name: 'Outcome' });
-  const unavailable = page.getByText('Temporary unavailability is not a denial. Try again.');
+  const capability = page.locator('#why-capabilityKey');
+  await capability.fill('shell-super-app.access-approvals.list');
+  await page.locator('form').filter({ has: capability }).locator('button[type="submit"]').click();
+  const result = 'section:has(#why-capabilityKey) > [aria-live="polite"][aria-busy="false"]';
+  const decision = page.locator(`${result} > section[aria-label]:has(> dl):has(> ul[aria-label])`);
+  // Only unavailability has both a status badge and a retry button; conflict has retry alone.
+  const unavailable = page.locator(`${result} > div > button:nth-child(3)`);
   await expect(decision.or(unavailable)).toBeVisible();
-  await expect(decision.getByText(/^(?:Allowed|Denied|Waiting for approval)$/u).or(unavailable)).toBeVisible();
+  await expect(page.locator('button[aria-describedby="why-request-unavailable"]')).toBeDisabled();
 });

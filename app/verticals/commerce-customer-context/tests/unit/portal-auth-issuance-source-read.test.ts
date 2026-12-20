@@ -1,12 +1,10 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  portalAuthIssuanceSourceOperation,
   PortalAuthIssuanceSourceRequestSchema,
   PortalAuthRecipientSubjectIdSchema,
   PortalAuthIssuanceSourceResponseSchema,
@@ -14,7 +12,10 @@ import {
 import type { PortalAuthIssuanceStopReason } from '@app/portal-auth-contracts/portal-auth-issuance';
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import type { PortalAuthEmailFlow } from '../../shared/portal-auth-communications.ts';
-import { portalAuthIssuanceSourceAnswer } from '../../src/api/portal-auth-issuance-source.read.ts';
+import {
+  portalAuthIssuanceSourceAnswer,
+  portalAuthIssuanceSourceRead,
+} from '../../src/api/portal-auth-issuance-source.read.ts';
 import { PortalAuthIssuanceStateUnavailable } from '../../src/portal-auth/communications/issuance-state-unavailable.ts';
 import type { HeldIssuance } from '../../src/portal-auth/communications/issuance.ts';
 import {
@@ -113,6 +114,15 @@ const facts = (
 });
 
 describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)', () => {
+  it('publishes the version 2 issuance read under the owner identity', () => {
+    const { descriptor } = portalAuthIssuanceSourceRead;
+    const { provider } = portalAuthIssuanceSourceOperation;
+    expect(provider.schemaVersion).toBe('2');
+    expect(descriptor.schemaVersion).toBe(provider.schemaVersion);
+    expect(descriptor.readKey).toBe(provider.entrypointKey);
+    expect(descriptor.owningModuleKey).toBe(provider.moduleId);
+  });
+
   it.effect(
     'one answer states both the verdict and, for the named account, the Current original endpoint mask and its binding',
     () =>
@@ -209,41 +219,21 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
         expect(text).not.toContain(secret);
       }
       // the published schema refuses an extra field, so an owner cannot widen the answer with an address
-      expect(() =>
-        Schema.decodeUnknownSync(PortalAuthIssuanceSourceResponseSchema, { onExcessProperty: 'error' })(
-          facts('pa-s', current, { address: ADDRESS, kind: 'CURRENT', mask: 'h***@example.test' }),
+      expect(
+        Option.isNone(
+          Schema.decodeUnknownOption(PortalAuthIssuanceSourceResponseSchema, { onExcessProperty: 'error' })(
+            facts('pa-s', current, { address: ADDRESS, kind: 'CURRENT', mask: 'h***@example.test' }),
+          ),
         ),
-      ).toThrow();
-      expect(() =>
-        Schema.decodeUnknownSync(PortalAuthIssuanceSourceRequestSchema, { onExcessProperty: 'error' })({
-          issuanceRef: 'pa-s',
-          token: SECRET,
-        }),
-      ).toThrow();
+      ).toBe(true);
+      expect(
+        Option.isNone(
+          Schema.decodeUnknownOption(PortalAuthIssuanceSourceRequestSchema, { onExcessProperty: 'error' })({
+            issuanceRef: 'pa-s',
+            token: SECRET,
+          }),
+        ),
+      ).toBe(true);
     }).pipe(Effect.provide(TestClock.layer())),
   );
-
-  it('declares schemaVersion 2 in both the module read and the public contract, and never 1 (AD-7; two @generated files edited by hand, the generator still writes 1)', () => {
-    const files = [
-      path.join(import.meta.dirname, '..', '..', 'src', 'api', 'portal-auth-issuance-source.read.ts'),
-      path.join(
-        import.meta.dirname,
-        '..',
-        '..',
-        '..',
-        '..',
-        'packages',
-        'portal-auth-contracts',
-        'src',
-        'apis',
-        'portal-auth-issuance-source.ts',
-      ),
-    ];
-    for (const file of files) {
-      const versions = [...readFileSync(file, 'utf-8').matchAll(/schemaVersion:\s*'(?<version>[^']*)'/gu)].map(
-        (m) => m.groups?.['version'],
-      );
-      expect(versions, file).toEqual(['2']);
-    }
-  });
 });

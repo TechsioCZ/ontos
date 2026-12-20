@@ -2,7 +2,7 @@
 // The device card edit saves against the revision its draft was built on: a page refresh that brings someone else's
 // change never moves a dirty draft onto the newer revision, so that change is refused instead of overwritten.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { RecordsApi, RecordsResponseSchema } from '@app/property-portfolio/contracts/records';
 import {
   browserNetwork,
@@ -84,6 +84,7 @@ const agendaAt = (initialRevision: number) => {
       revision += 1;
       recordRevision = revision;
     },
+    currentRevision: () => recordRevision,
     network,
   };
 };
@@ -101,8 +102,8 @@ const click = (name: string) => acted(() => Option.getOrThrow(Option.fromUndefin
 const save = (agenda: ReturnType<typeof agendaAt>, count: number) =>
   click(labels.save).pipe(
     Effect.andThen(waitUntil(() => agenda.applied.length >= count)),
-    Effect.andThen(waitUntil(() => text().includes(labels.saved) || text().includes(labels.conflict))),
     Effect.andThen(networkIdle),
+    Effect.andThen(settle),
   );
 const mountPanel = (element: ReturnType<typeof panelOf>) =>
   mountInRoute(element, {
@@ -154,13 +155,13 @@ describe('device card save against the revision of its draft', () => {
       expect(fieldValue(supplier)).toBe('Alarm servis');
       yield* save(agenda, 1);
       expect(sentRevisions(agenda)).toEqual([3]);
-      expect(text()).toContain(labels.conflict);
+      expect(agenda.currentRevision()).toBe(4);
       yield* click(labels.reloadLatest);
       expect(fieldValue('#security-note')).toBe('Jejich poznámka');
       yield* typeInto(supplier, 'Alarm servis');
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
-      expect(text()).toContain(labels.saved);
+      expect(agenda.currentRevision()).toBe(5);
     }).pipe(Effect.provide(agenda.network));
   });
 
@@ -175,7 +176,7 @@ describe('device card save against the revision of its draft', () => {
       yield* typeInto(supplier, 'Alarm servis');
       yield* save(agenda, 1);
       expect(sentRevisions(agenda)).toEqual([4]);
-      expect(text()).toContain(labels.saved);
+      expect(agenda.currentRevision()).toBe(5);
     }).pipe(Effect.provide(agenda.network));
   });
 
@@ -193,7 +194,7 @@ describe('device card save against the revision of its draft', () => {
       yield* typeInto(supplier, 'Alarm servis Brno');
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
-      expect(text()).toContain(labels.saved);
+      expect(agenda.currentRevision()).toBe(5);
     }).pipe(Effect.provide(agenda.network));
   });
 });

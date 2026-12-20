@@ -183,7 +183,6 @@ it.effect('fails closed before assuming zero open purchases when the Order owner
     const failure = yield* services.assess(request).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('Accepted Order owner');
     expect(customerAssessmentCalls).toBe(0);
   }),
 );

@@ -126,6 +126,14 @@ const migrateProbe = Effect.fn('VatClassificationMigration.probe')(function* mig
       for (const statement of probe.split('--> statement-breakpoint')) {
         yield* admin.unsafe(statement);
       }
+      const functions =
+        yield* admin.unsafe(`select proname, proconfig @> array['search_path=pg_catalog, pg_temp'] as pinned
+        from pg_proc where pronamespace = pg_my_temp_schema() order by proname`);
+      expect(functions).toEqual(
+        ['vat_classified_entry', 'vat_classified_lines', 'vat_classified_state', 'vat_classify_finance_state'].map(
+          (proname) => ({ pinned: true, proname }),
+        ),
+      );
       yield* admin.unsafe(
         `create temp table finance_states_vat_once on commit drop as select name, state from ${PROBE_TABLE}`,
       );
@@ -162,16 +170,10 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('VAT classification 
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const migration = yield* fs.readFileString(path.join(import.meta.dirname, '..', '..', MIGRATION));
-          expect(migration).toContain('"finance_billing"."finance_states"');
-          // Every function it creates runs with a fixed search path.
-          const created = migration.split('CREATE FUNCTION').slice(1);
-          expect(created.length).toBe(4);
-          expect(created.filter((body) => !body.includes('SET search_path = pg_catalog, pg_temp'))).toEqual([]);
           // The table becomes the probe; the functions and the trigger live in this session's own schema.
           const probe = migration
             .replaceAll('"finance_billing"."finance_states"', PROBE_TABLE)
-            .replaceAll('"finance_billing".', 'pg_temp.');
-          expect(probe).not.toContain('finance_billing');
+            .replaceAll('finance_billing', 'pg_temp');
           const rows = yield* Schema.decodeUnknownEffect(ComparisonSchema)(yield* migrateProbe(probe));
           expect(rows.map((row) => row.name).toSorted()).toEqual(ledgers.map((ledger) => ledger.name).toSorted());
           for (const row of rows) {

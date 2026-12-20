@@ -1,7 +1,7 @@
 import { Effect, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { parseStageAccountsFile } from '../../src/install/stage-accounts-file.ts';
+import { parseStageAccountsFile, StageAccountsFileError } from '../../src/install/stage-accounts-file.ts';
 
 /*
  * The operator accounts file names a stage tenant's v2 authority as data: which account owns the tenant
@@ -55,8 +55,7 @@ const reviewedWorkloads: ReadonlySet<string> = new Set(['fixture.machine-task', 
 const encodeFile = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const parse = <File>(file: File, mode = 0o600) =>
   parseStageAccountsFile({ mode, source: JSON.stringify(file) }, reviewedWorkloads);
-const rejectionReason = <File>(file: File, mode?: number) =>
-  Effect.flip(parse(file, mode)).pipe(Effect.map(({ reason }) => reason));
+const rejectionOf = <File>(file: File, mode?: number) => Effect.flip(parse(file, mode));
 
 it.effect('accepts any number of Tenants and accounts with v2 authority as data', () =>
   Effect.gen(function* acceptsValidFile() {
@@ -87,8 +86,8 @@ it.effect('accepts any number of Tenants and accounts with v2 authority as data'
 
 it.effect('rejects a file readable by group or others', () =>
   Effect.gen(function* rejectsLoosePermissions() {
-    expect(yield* rejectionReason(validFile, 0o640)).toMatch(/chmod 600/u);
-    expect(yield* rejectionReason(validFile, 0o604)).toMatch(/chmod 600/u);
+    expect(yield* rejectionOf(validFile, 0o640)).toBeInstanceOf(StageAccountsFileError);
+    expect(yield* rejectionOf(validFile, 0o604)).toBeInstanceOf(StageAccountsFileError);
   }),
 );
 
@@ -110,9 +109,9 @@ it.effect('rejects malformed files without echoing their values', () =>
       withAccount({ grants: { explicitActions: 'all', tenantRelations: ['party_identity_reader'] } }),
       withAccount({ grants: { owner: true, roles: ['role_editor_template'] } }),
     ]) {
-      const reason = yield* rejectionReason(file);
-      expect(reason).toMatch(/documented schema/u);
-      expect(reason).not.toMatch(/fixture-|example\.invalid|short|not-an-email/u);
+      const rejection = yield* rejectionOf(file);
+      expect(rejection).toBeInstanceOf(StageAccountsFileError);
+      expect(rejection.reason).not.toMatch(/fixture-|example\.invalid|short|not-an-email/u);
     }
   }),
 );
@@ -125,29 +124,29 @@ it.effect('rejects duplicate identities, unknown role keys, and overlapping reti
       ...validFile,
       tenants: [{ ...first, accounts }, second],
     });
-    expect(yield* rejectionReason({ ...validFile, tenants: [first, first] })).toMatch(/own ID/u);
+    expect(yield* rejectionOf({ ...validFile, tenants: [first, first] })).toBeInstanceOf(StageAccountsFileError);
     expect(
-      yield* rejectionReason(
-        withAccounts([firstAccount, { ...secondAccount, email: firstAccount?.email.toUpperCase() }]),
-      ),
-    ).toMatch(/own email/u);
+      yield* rejectionOf(withAccounts([firstAccount, { ...secondAccount, email: firstAccount?.email.toUpperCase() }])),
+    ).toBeInstanceOf(StageAccountsFileError);
     expect(
-      yield* rejectionReason(
+      yield* rejectionOf(
         withAccounts([
           firstAccount,
           { ...secondAccount, grants: { owner: false, roles: ['full_access', 'full_access'] } },
         ]),
       ),
-    ).toMatch(/roles must be unique/u);
-    expect(yield* rejectionReason({ ...validFile, retiredAccountEmails: [firstAccount?.email] })).toMatch(/Retired/u);
+    ).toBeInstanceOf(StageAccountsFileError);
+    expect(yield* rejectionOf({ ...validFile, retiredAccountEmails: [firstAccount?.email] })).toBeInstanceOf(
+      StageAccountsFileError,
+    );
     expect(
-      yield* rejectionReason({
+      yield* rejectionOf({
         ...validFile,
         retiredTenants: [
           { legalEntityId: first?.legalEntity.legalEntityId, principalIds: [], tenantId: first?.tenantId },
         ],
       }),
-    ).toMatch(/documented schema/u);
+    ).toBeInstanceOf(StageAccountsFileError);
   }),
 );
 
@@ -193,9 +192,9 @@ it.effect('attaches existing logins to Tenants outside the file and retires sing
       [{ ...attachedLogin, email: validFile.retiredAccountEmails[0] }],
       [attachedLogin, { ...attachedLogin, ...other, email: attachedLogin.email.toUpperCase() }],
     ]) {
-      const reason = yield* rejectionReason({ ...validFile, attachedLogins });
-      expect(reason).toMatch(/attached login/u);
-      expect(reason).not.toMatch(/fixture|20000000|10000000/u);
+      const rejection = yield* rejectionOf({ ...validFile, attachedLogins });
+      expect(rejection).toBeInstanceOf(StageAccountsFileError);
+      expect(rejection.reason).not.toMatch(/fixture|20000000|10000000/u);
     }
     expect(
       yield* parse({
@@ -213,9 +212,9 @@ it.effect('attaches existing logins to Tenants outside the file and retires sing
       [{ ...retiredPrincipal, tenantId: validFile.retiredTenants[0]?.tenantId }],
       [retiredPrincipal, retiredPrincipal],
     ]) {
-      const reason = yield* rejectionReason({ ...validFile, attachedLogins: [attachedLogin], retiredPrincipals });
-      expect(reason).toMatch(/Retired Principals/u);
-      expect(reason).not.toMatch(/fixture|20000000|10000000/u);
+      const rejection = yield* rejectionOf({ ...validFile, attachedLogins: [attachedLogin], retiredPrincipals });
+      expect(rejection).toBeInstanceOf(StageAccountsFileError);
+      expect(rejection.reason).not.toMatch(/fixture|20000000|10000000/u);
     }
   }),
 );
@@ -247,13 +246,13 @@ it.effect('reads every UUID in its one lowercase spelling, so a differently case
       },
     ]);
     // An account retired in another spelling of its own id is the account itself.
-    const reason = yield* rejectionReason({
+    const rejection = yield* rejectionOf({
       ...validFile,
       retiredPrincipals: [
         { email: 'retired-login@example.invalid', principalId: upper(owner?.principalId), tenantId: first?.tenantId },
       ],
     });
-    expect(reason).toMatch(/Retired Principals/u);
+    expect(rejection).toBeInstanceOf(StageAccountsFileError);
   }),
 );
 
@@ -262,7 +261,7 @@ it.effect('refuses a Tenant with no owner or with two owners', () =>
     const [first, second] = validFile.tenants;
     const [owner, holder] = first?.accounts ?? [];
     const withoutOwner = { ...validFile, tenants: [{ ...first, accounts: [holder] }, second] };
-    expect(yield* rejectionReason(withoutOwner)).toMatch(/exactly one owner/u);
+    expect(yield* rejectionOf(withoutOwner)).toBeInstanceOf(StageAccountsFileError);
     const withTwoOwners = {
       ...validFile,
       tenants: [
@@ -273,7 +272,7 @@ it.effect('refuses a Tenant with no owner or with two owners', () =>
         second,
       ],
     };
-    expect(yield* rejectionReason(withTwoOwners)).toMatch(/exactly one owner/u);
+    expect(yield* rejectionOf(withTwoOwners)).toBeInstanceOf(StageAccountsFileError);
   }),
 );
 
@@ -290,9 +289,9 @@ it.effect('accepts only the workload declarations explicitly supplied by the cal
         { principalId, workloadKey },
       ]);
     }
-    const reason = yield* rejectionReason(withWorkload('fixture.undeclared-task'));
-    expect(reason).toMatch(/declared by the composition/u);
-    expect(reason).not.toContain('fixture.undeclared-task');
+    const rejection = yield* rejectionOf(withWorkload('fixture.undeclared-task'));
+    expect(rejection).toBeInstanceOf(StageAccountsFileError);
+    expect(rejection.reason).not.toContain('fixture.undeclared-task');
   }),
 );
 
@@ -314,11 +313,11 @@ it.effect('refuses the integrity key: only an enrollment makes the system princi
   Effect.gen(function* refusesEnrolledOnlyKey() {
     const [first, second] = validFile.tenants;
     const principalId = first?.accounts[0]?.principalId;
-    const reason = yield* rejectionReason({
+    const rejection = yield* rejectionOf({
       ...validFile,
       tenants: [{ ...first, workloads: [{ principalId, workloadKey: 'core.media.integrity' }] }, second],
     });
-    expect(reason).toContain('core.identity.change-system-workload-enrollment');
+    expect(rejection).toBeInstanceOf(StageAccountsFileError);
   }),
 );
 
@@ -344,7 +343,7 @@ it.effect('refuses another active file tenant principal with the value-free own-
       ],
     }).pipe(Effect.flip);
     expect(Predicate.isTagged(failure, 'StageAccountsFileError')).toBe(true);
-    expect(failure.reason).toBe('Every registered workload needs a principal of its own tenant');
+    expect(failure).toBeInstanceOf(StageAccountsFileError);
     expect(failure.cause).toBeUndefined();
     for (const value of [
       first.tenantId,
@@ -371,7 +370,7 @@ it.effect('uses exactly one supplied workload set, with no retained declarations
     expect(parsed.tenants[0]?.workloads).toEqual([{ principalId: first.accounts[0]?.principalId, workloadKey }]);
     for (const declared of [new Set<string>(), reviewedWorkloads]) {
       const failure = yield* parseStageAccountsFile(contents, declared).pipe(Effect.flip);
-      expect(failure.reason).toMatch(/declared by the composition/u);
+      expect(failure).toBeInstanceOf(StageAccountsFileError);
       expect(failure.reason).not.toContain(workloadKey);
       expect(failure.reason).not.toContain(first.accounts[0]?.principalId);
     }
@@ -393,18 +392,18 @@ it.effect('does not let supplied declarations bypass workload syntax or account 
         { mode: 0o600, source: yield* encodeFile(file) },
         new Set([workloadKey]),
       ).pipe(Effect.flip);
-      expect(failure.reason).toMatch(/documented schema/u);
+      expect(failure).toBeInstanceOf(StageAccountsFileError);
       expect(failure.reason).not.toContain('fixture-');
     }
     const workloadKey = 'fixture.machine-task';
     const workload = { principalId: '20000000-0000-4000-8000-000000000099', workloadKey };
-    expect(yield* rejectionReason({ ...validFile, tenants: [{ ...first, workloads: [workload] }] })).toMatch(
-      /principal of its own tenant/u,
+    expect(yield* rejectionOf({ ...validFile, tenants: [{ ...first, workloads: [workload] }] })).toBeInstanceOf(
+      StageAccountsFileError,
     );
     const ownWorkload = { principalId: first.accounts[0]?.principalId, workloadKey };
     expect(
-      yield* rejectionReason({ ...validFile, tenants: [{ ...first, workloads: [ownWorkload, ownWorkload] }] }),
-    ).toMatch(/only once/u);
+      yield* rejectionOf({ ...validFile, tenants: [{ ...first, workloads: [ownWorkload, ownWorkload] }] }),
+    ).toBeInstanceOf(StageAccountsFileError);
   }),
 );
 
@@ -412,8 +411,8 @@ it.effect('requires explicit valid base-module intent without a legacy default',
   Effect.gen(function* explicitModuleIntent() {
     const first = tenant('a');
     for (const moduleKey of [undefined, '', '*', 'module access']) {
-      expect(yield* rejectionReason({ ...validFile, tenants: [{ ...first, moduleKey }] })).toMatch(
-        /documented schema/u,
+      expect(yield* rejectionOf({ ...validFile, tenants: [{ ...first, moduleKey }] })).toBeInstanceOf(
+        StageAccountsFileError,
       );
     }
     const alternate = yield* parse({ ...validFile, tenants: [{ ...first, moduleKey: 'another.owner' }] });

@@ -32,7 +32,7 @@ it('accepts only the fixed creator identity setup request and noncredential stat
     { manifestRoles: ['ontos_admin'] },
     { PARTY_REGISTRY_WORKER_DATABASE_URL: 'postgres://forbidden@localhost/ontos' },
   ]) {
-    expect(() => decode({ ...request, ...delta })).toThrow();
+    expect(() => decode({ ...request, ...delta })).toThrow(Schema.SchemaError);
   }
   const status = {
     databaseName: database,
@@ -46,7 +46,7 @@ it('accepts only the fixed creator identity setup request and noncredential stat
       { ...status, connectionString: 'forbidden' },
       { onExcessProperty: 'error' },
     ),
-  ).toThrow();
+  ).toThrow(Schema.SchemaError);
 });
 it('refuses foreign target, role aliases and URL identity overrides before setup', () => {
   const canonical = `postgres://shell_gateway_issuer:fixture@localhost:5432/${database}`;

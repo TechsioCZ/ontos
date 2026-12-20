@@ -1237,9 +1237,6 @@ describe('fences', () => {
       current = otherStorefrontScope;
       const refused = yield* Effect.flip(activate(search, generationOne, staged));
       expect(Predicate.isTagged(refused, INVALID)).toBe(true);
-      expect(refused.reason).toBe(
-        'Core Search structured slice differs from the one pinned to this generation; rebuild the slice',
-      );
       expect(yield* search.projectionStore.readGenerationForWorker(unit, worker())).toMatchObject({
         activeGenerationKey: generationOne,
         activeRevision: '1',

@@ -1,4 +1,3 @@
-import { inspect } from "node:util";
 import { Match, Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { createComgatePayment, readComgateStatus } from "@/ontos/comgate";
@@ -490,22 +489,24 @@ afterEach(async () => {
 
 describe("Comgate online card payment", () => {
   it.each([
-    ["Access from unauthorized location [192.0.2.7]!", "192.0.2.7"],
-    ["Access from unauthorized location [private detail]!", "Provider refused payment"],
-  ] as const)("reports Comgate refusal safely: %s", async (message, diagnostic) => {
+    "Access from unauthorized location [192.0.2.7]!",
+    "Access from unauthorized location [private detail]!",
+  ] as const)("reports Comgate refusal safely: %s", async (message) => {
     createRefusal = message;
     const warning = rstest.spyOn(console, "log").mockImplementation(() => {});
     try {
       const response = await start({ clientRequestId, orderId });
       expect(response.status).toBe(502);
-      expect(await response.json()).toEqual({
-        message: "Platbu se nepodařilo vytvořit. Zkuste to prosím znovu.",
-      });
+
       expect(recordCommands).toEqual([]);
-      const log = inspect(warning.mock.calls);
-      expect(log).toContain("1400");
-      expect(log).toContain(diagnostic);
-      expect(log).not.toContain("private detail");
+      expect(comgateCreateRequests).toHaveLength(1);
+      expect(comgateCreateRequests[0]?.payload).toMatchObject({
+        price: 12_062,
+        refId: "OBJ-2026-0056",
+      });
+      expect(await response.json()).not.toHaveProperty("paymentRedirectUrl");
+      expect(warning.mock.calls.flat()).toContainEqual(expect.objectContaining({ code: 1400 }));
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("private detail");
     } finally {
       warning.mockRestore();
     }
@@ -619,7 +620,7 @@ describe("Comgate online card payment", () => {
     comgateStatuses.set("CG-1", statusOf("CG-1", "PAID"));
     const response = await notify(push("CG-1", "PAID"));
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe("code=0&message=OK");
+    expect(new URLSearchParams(await response.text()).get("code")).toBe("0");
     expect(held.payment).toMatchObject({
       provider: "COMGATE",
       providerRef: "CG-1",

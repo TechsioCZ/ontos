@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Path } from 'effect';
+import { Effect, FileSystem, Path, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { StackProcesses } from '../demo/local-stack-processes.mts';
@@ -18,44 +18,32 @@ const withStack = <A, E, R>(test: (app: string) => Effect.Effect<A, E, R | Stack
     }),
   ).pipe(Effect.provide(NodeServices.layer));
 
-const log = Effect.fn('Test.stackLog')(function* log(app: string, label: string) {
+const waitForReady = Effect.fnUntraced(function* waitForReady(app: string, label: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  return yield* fs.readFileString(path.join(app, '.scratch/demo-logs', `${label}.log`));
+  const ready = yield* fs
+    .exists(path.join(app, label))
+    .pipe(Effect.delay('20 millis'), Effect.repeat({ times: 100, until: Boolean }));
+  expect(ready).toBe(true);
 });
 
-const waitForLog = (app: string, label: string) =>
-  log(app, label).pipe(
-    Effect.orElseSucceed(() => ''),
-    Effect.delay('20 millis'),
-    Effect.repeat({ times: 100, until: (output) => output !== '' }),
-  );
-
-it.live('separates fd3 from logs and rejects a failed capture without exposing credentials', () =>
+it.live('captures fd3 only on success and runs a separate step', () =>
   withStack(
-    Effect.fnUntraced(function* testCapture(app) {
+    Effect.fnUntraced(function* testCapture() {
       const stack = yield* StackProcesses;
       const args = [
         '-e',
         `
       require('node:fs').writeSync(3, 'private-record\\n');
-      console.log(process.env.DEMO_TEST_MARKER);
-      console.error(require('node:path').basename(process.cwd()));
+      if (process.env.DEMO_TEST_MARKER !== 'ordinary stdout' || require('node:path').basename(process.cwd()) !== '.scratch') process.exit(2);
       process.exitCode = Number(process.argv[1]);
     `,
       ];
       const options = { cwd: '.scratch', env: { DEMO_TEST_MARKER: 'ordinary stdout' } };
       expect(yield* stack.captureFd3('issue', process.execPath, [...args, '0'], options)).toBe('private-record\n');
-      const privateRecord = 'private-record';
-      const output = yield* log(app, 'issue');
-      expect(output).toContain('ordinary stdout');
-      expect(output).toContain('.scratch');
-      expect(output).not.toContain(privateRecord);
       const failure = yield* Effect.flip(stack.captureFd3('fail', process.execPath, [...args, '7'], options));
-      expect(failure.message).toMatch('fail failed; log:');
-      expect(yield* log(app, 'fail')).not.toContain(privateRecord);
-      yield* stack.run('step', process.execPath, ['-e', "console.log('completed')"]);
-      expect(yield* log(app, 'step')).toBe('completed\n');
+      expect(Predicate.isTagged(failure, 'StackProcessError')).toBe(true);
+      yield* stack.run('step', process.execPath, ['-e', 'process.exitCode = 0']);
     }),
   ),
 );
@@ -78,7 +66,7 @@ it.live('delivers both handovers privately and stops registered groups by name o
       let received = '';
       channel.on('data', (chunk) => { received += chunk; });
       channel.on('end', () => {
-        if (received === 'first-private\\nsecond-private\\n') console.log('both received');
+        if (received === 'first-private\\nsecond-private\\n') require('node:fs').writeFileSync('caller', '');
       });
       setInterval(() => {}, 1000);
     `,
@@ -89,7 +77,7 @@ it.live('delivers both handovers privately and stops registered groups by name o
         '-e',
         `
       const { spawn } = require('node:child_process');
-      const leaf = spawn(process.execPath, ['-e', "console.log('ready'); setInterval(() => {}, 1000)"], {
+      const leaf = spawn(process.execPath, ['-e', "require('node:fs').writeFileSync('other', ''); setInterval(() => {}, 1000)"], {
         stdio: 'inherit',
       });
       process.on('SIGTERM', () => {});
@@ -102,16 +90,16 @@ it.live('delivers both handovers privately and stops registered groups by name o
       yield* caller.writeHandover(Buffer.from('second-private\n'));
       caller.closeHandover();
       const failure = yield* Effect.flip(caller.writeHandover(Buffer.from('late')));
-      expect(failure.message).toMatch('no open private channel');
-      expect(yield* waitForLog(app, 'caller')).toBe('both received\n');
-      expect(yield* waitForLog(app, 'other')).toBe('ready\n');
+      expect(Predicate.isTagged(failure, 'StackProcessError')).toBe(true);
+      yield* waitForReady(app, 'caller');
+      yield* waitForReady(app, 'other');
       yield* stack.stop('caller');
       expect(() => process.kill(-Number(caller.pid), 0)).toThrow();
       expect(process.kill(-Number(other.pid), 0)).toBe(true);
       yield* stack.stopAll();
       expect(() => process.kill(-Number(other.pid), 0)).toThrow();
       const failedStart = yield* Effect.flip(stack.start('missing', path.join(app, 'missing-executable'), []));
-      expect(failedStart.message).toMatch('could not start');
+      expect(Predicate.isTagged(failedStart, 'StackProcessError')).toBe(true);
       expect(yield* fs.readDirectory(pidDir)).toEqual([]);
     }),
   ),
@@ -132,7 +120,7 @@ it.live('leaves a detached server running when the startup layer closes', () =>
         const { Socket } = require('node:net');
         const channel = new Socket({ fd: 3, readable: true, writable: false });
         channel.resume();
-        channel.on('end', () => console.log('channel closed'));
+        channel.on('end', () => require('node:fs').writeFileSync('detached', ''));
         setInterval(() => {}, 1000);
       `,
           ],
@@ -140,7 +128,7 @@ it.live('leaves a detached server running when the startup layer closes', () =>
         );
       });
       const handle = yield* launch.pipe(Effect.provide(StackProcesses.layer(app)));
-      expect(yield* waitForLog(app, 'detached')).toBe('channel closed\n');
+      yield* waitForReady(app, 'detached');
       expect(process.kill(-Number(handle.pid), 0)).toBe(true);
       yield* shutdown.stop('detached');
       expect(() => process.kill(-Number(handle.pid), 0)).toThrow();

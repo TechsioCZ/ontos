@@ -47,7 +47,9 @@ const renderPage = (component: RouteComponent, theme: ShellTheme) =>
   );
 
 /** What a module component sees of the theme it renders in. */
-const ThemeProbe = ({ testId }: { readonly testId: string }) => <p data-testid={testId}>{useAppTheme().brand.key}</p>;
+const ThemeProbe = ({ testId }: { readonly testId: string }) => (
+  <p data-brand={useAppTheme().brand.key} data-testid={testId} />
+);
 
 /** A stand-in module page: one screen without a scope, one with a look derived from the tenant's theme. */
 const ModulePage = () => {
@@ -70,7 +72,7 @@ const FramedPage = () => {
   const controls = useShellControls(shell);
   return (
     <ShellContentLayout controls={controls} shell={shell}>
-      <p>Module content</p>
+      <ThemeProbe testId="module" />
     </ShellContentLayout>
   );
 };
@@ -82,11 +84,11 @@ it.effect('lets a module inherit the tenant theme and scope a derived one to its
     yield* renderPage(ModulePage, acmeTheme);
 
     // Without a scope the module sees the tenant's brand, which the frame applies to the whole document.
-    expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).textContent).toBe('acme');
+    expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).dataset['brand']).toBe('acme');
     expect(document.documentElement.dataset['theme']).toBe('acme');
 
     // Inside BrandScope the subtree carries the derived brand; outside it nothing changes.
-    expect(screen.getByTestId('scoped').textContent).toBe('acme-projects');
+    expect(screen.getByTestId('scoped').dataset['brand']).toBe('acme-projects');
     const scope = screen.getByTestId('scoped').closest<HTMLElement>('[data-theme]');
     expect(scope?.dataset['theme']).toBe('acme-projects');
     expect(screen.getByTestId('inherited').closest('[data-theme]')).toBe(document.documentElement);
@@ -101,10 +103,10 @@ it.effect('swaps the theme of an open Shell when the tenant theme changes, witho
     });
     yield* Effect.gen(function* changedInThisBrowser() {
       yield* renderPage(ModulePage, businessShellTheme);
-      expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).textContent).toBe('business');
+      expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).dataset['brand']).toBe('business');
 
       window.dispatchEvent(new Event(TENANT_THEME_CHANGED_EVENT));
-      yield* Effect.promise(() => waitFor(() => expect(screen.getByTestId('inherited').textContent).toBe('acme')));
+      yield* Effect.promise(() => waitFor(() => expect(screen.getByTestId('inherited').dataset['brand']).toBe('acme')));
       expect(document.documentElement.dataset['theme']).toBe('acme');
     }).pipe(Effect.provide(bff.browser));
     expect(bff.requests.map((received) => received.endpoint)).toEqual(['executeTenantTheme']);
@@ -127,16 +129,16 @@ it.live('keeps the newest theme when an older read of it answers late', () =>
     });
     yield* Effect.gen(function* twoReads() {
       yield* renderPage(ModulePage, businessShellTheme);
-      expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).textContent).toBe('business');
+      expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).dataset['brand']).toBe('business');
 
       window.dispatchEvent(new Event(TENANT_THEME_CHANGED_EVENT));
       yield* Effect.promise(() => waitFor(() => expect(bff.requests).toHaveLength(1)));
       window.dispatchEvent(new Event(TENANT_THEME_CHANGED_EVENT));
-      yield* Effect.promise(() => waitFor(() => expect(screen.getByTestId('inherited').textContent).toBe('acme')));
+      yield* Effect.promise(() => waitFor(() => expect(screen.getByTestId('inherited').dataset['brand']).toBe('acme')));
 
       yield* Deferred.succeed(staleAnswer, null);
       yield* Effect.sleep('50 millis');
-      expect(screen.getByTestId('inherited').textContent).toBe('acme');
+      expect(screen.getByTestId('inherited').dataset['brand']).toBe('acme');
       expect(document.documentElement.dataset['theme']).toBe('acme');
     }).pipe(Effect.provide(bff.browser));
     expect(reads).toBe(2);
@@ -146,7 +148,7 @@ it.live('keeps the newest theme when an older read of it answers late', () =>
 it.effect('offers the light/dark switch only for a theme that ships both modes', () =>
   Effect.gen(function* modeSwitch() {
     yield* renderPage(FramedPage, businessShellTheme);
-    yield* Effect.promise(() => screen.findByText('Module content'));
+    yield* Effect.promise(() => screen.findByTestId('module'));
     expect(screen.queryByRole('button', { name: 'Appearance' })).toBeNull();
     cleanup();
 

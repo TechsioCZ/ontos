@@ -20,8 +20,9 @@ afterEach(() => {
 });
 
 const sharedRead = createSharedReader<string>();
+const ownerFailure = new Error("Owner unavailable");
 const down = async () => {
-  throw new Error("owner down");
+  throw ownerFailure;
 };
 
 it("with waitMs, serves the replaced generation's answer while the new generation's first read is slow", async () => {
@@ -160,9 +161,9 @@ it("evicts rejected loads and disposes their owner even when a loader throws syn
   const ownerOperations: Operation[] = [];
   const throwsSynchronously = (operation: Operation): Promise<string> => {
     ownerOperations.push(operation);
-    throw new Error("owner down");
+    throw ownerFailure;
   };
-  await expect(sharedRead("k", 15_000, throwsSynchronously)).rejects.toThrow("owner down");
+  await expect(sharedRead("k", 15_000, throwsSynchronously)).rejects.toBe(ownerFailure);
   expect(ownerOperations[0]?.signal.aborted).toBe(true);
   expect(await sharedRead("k", 15_000, async () => "recovered")).toBe("recovered");
 });
@@ -204,9 +205,9 @@ it("never serves a ten-minute-old value through stale reads or generation waitMs
   expect(await sharedRead("stale", 100, async () => "old")).toBe("old");
   expect(await sharedRead("generation", 100, async () => "old", { generation: 1 })).toBe("old");
   rstest.advanceTimersByTime(MAX_STALE_MS);
-  await expect(sharedRead("stale", 100, down, { stale: true })).rejects.toThrow("owner down");
-  await expect(sharedRead("generation", 100, down, { generation: 2, waitMs: 0 })).rejects.toThrow(
-    "owner down",
+  await expect(sharedRead("stale", 100, down, { stale: true })).rejects.toBe(ownerFailure);
+  await expect(sharedRead("generation", 100, down, { generation: 2, waitMs: 0 })).rejects.toBe(
+    ownerFailure,
   );
 });
 

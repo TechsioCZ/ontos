@@ -11,6 +11,7 @@ import {
   SPICEDB_ENDPOINT_VARIABLE,
   SYMMY_INGRESS_VARIABLE,
   SYMMY_SOURCE_SYNC_PROCESSING_VARIABLE,
+  ZeropsEnvironmentMaterializationError,
 } from '../materialize-zerops-environment.mts';
 import { DEMO_FIXTURES_ENABLED_VARIABLE, N1_STOREFRONT_ORIGIN_VARIABLE } from '../zerops/deployment-profile.mts';
 import { readZeropsDeploymentYaml } from './zerops-deployment.fixture.mts';
@@ -211,11 +212,11 @@ it.effect('materializes every Zerops setup with the deploying environment named 
     const missing = yield* Effect.flip(
       materializeZeropsEnvironment('zerops:\n  - setup: api\n', { environment: 'stage' }),
     );
-    expect(missing.message).toContain(DEPLOYMENT_ENVIRONMENT_VARIABLE);
+    expect(Schema.is(ZeropsEnvironmentMaterializationError)(missing)).toBe(true);
     const schemeEndpoint = yield* Effect.flip(
       materializeZeropsEnvironment(zeropsYaml, { environment: 'production', spiceDbEndpoint: 'https://spicedb:443' }),
     );
-    expect(schemeEndpoint.message).toContain('host:port');
+    expect(Schema.is(ZeropsEnvironmentMaterializationError)(schemeEndpoint)).toBe(true);
   }),
 );
 
@@ -285,7 +286,12 @@ it('declares no project-level variable that could carry a database credential', 
   // Every service inherits project variables, so identity passwords stay secrets of the app service.
   expect(Object.keys(deployment)).toStrictEqual(['zerops']);
   expect(Object.keys(imports)).toStrictEqual(['services']);
-  expect(readFileSync(zeropsImportPath, 'utf-8')).not.toMatch(/envVariables|DB_PASSWORD|DATABASE_URL/u);
+  const services = Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Unknown)))(
+    imports['services'],
+  );
+  for (const service of services) {
+    expect(service).not.toHaveProperty('envVariables');
+  }
 });
 
 it('counts a module as a caller by its declared requirement callers or registered-workload calls', () => {

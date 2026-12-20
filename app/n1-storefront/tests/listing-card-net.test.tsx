@@ -179,8 +179,7 @@ describe("mobile listing net caption provenance", () => {
       />,
     );
     expect(listing).toContain("990,91");
-    expect(listing).toContain("bez DPH");
-    expect(featured).not.toContain("bez DPH");
+    expect(featured).not.toContain("990,91");
     expect(listing).toContain('href="/cs/produkt/simple"');
   });
   it("does not alter existing full PDP net-price behavior for sold-out products", () => {

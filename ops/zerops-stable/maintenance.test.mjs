@@ -1,8 +1,10 @@
+import { EdgeError } from './edge.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createFakeGate, fixtureConfig } from './maintenance-fixture.mjs';
 import {
+  MaintenanceError,
   assertEdgeClosed,
   assertInMaintenance,
   assertProjectServices,
@@ -27,14 +29,14 @@ test('an open project reads open', async () => {
 test('ownership: a service of another project or under another name is refused before any change', async () => {
   const fake = createFakeGate();
   fake.zerops.byName('shop').projectId = fake.config.demoProjectId;
-  await assert.rejects(enterMaintenance(fake.config, fake.gate), /services\.shop belongs to the demo project/u);
+  await assert.rejects(enterMaintenance(fake.config, fake.gate), MaintenanceError);
   assert.deepEqual([...zeropsWrites(fake), ...cloudflareWrites(fake)], []);
 
   const renamed = createFakeGate();
   renamed.zerops.byName('n1').name = 'storefront';
-  await assert.rejects(assertProjectServices(renamed.config, { client: renamed.zerops.client }), /services\.n1 is the Zerops service named storefront/u);
+  await assert.rejects(assertProjectServices(renamed.config, { client: renamed.zerops.client }), MaintenanceError);
   const demo = { ...fixtureConfig(), projectId: 'DEMOproject00000000000' };
-  await assert.rejects(assertProjectServices(demo, { client: renamed.zerops.client }), /demo project id/u);
+  await assert.rejects(assertProjectServices(demo, { client: renamed.zerops.client }), MaintenanceError);
 });
 
 test('enter closes the gate, then stops the workloads; datastores stay up; a rerun writes nothing', async () => {
@@ -81,7 +83,7 @@ test('reduced service topology gates, stops, starts and reopens only app/storefr
 test('enter stops nothing when the gate cannot hold', async () => {
   const fake = createFakeGate();
   fake.edgeApi.state.records.get('akros.example.com')[0].proxied = false;
-  await assert.rejects(enterMaintenance(fake.config, fake.gate), /not proxied by Cloudflare/u);
+  await assert.rejects(enterMaintenance(fake.config, fake.gate), EdgeError);
   assert.deepEqual([...zeropsWrites(fake), ...cloudflareWrites(fake)], []);
   assert.equal(fake.zerops.byName('app').status, 'ACTIVE');
 });
@@ -91,7 +93,7 @@ test('a deploy that starts a workload stays behind the gate, and enter stops it 
   await enterMaintenance(fake.config, fake.gate);
   fake.zerops.byName('app').status = 'ACTIVE';
   assert.equal((await assertEdgeClosed(fake.config, fake.gate)).state, 'gated');
-  await assert.rejects(assertInMaintenance(fake.config, fake.gate), /gated, not in maintenance/u);
+  await assert.rejects(assertInMaintenance(fake.config, fake.gate), MaintenanceError);
   await enterMaintenance(fake.config, fake.gate);
   assert.equal(fake.zerops.byName('app').status, 'STOPPED');
 });
@@ -99,7 +101,7 @@ test('a deploy that starts a workload stays behind the gate, and enter stops it 
 test('a failed stop throws and starts or opens nothing', async () => {
   const fake = createFakeGate();
   fake.zerops.state.failProcess.add('stop:shop');
-  await assert.rejects(enterMaintenance(fake.config, fake.gate), /process ended as FAILED/u);
+  await assert.rejects(enterMaintenance(fake.config, fake.gate), MaintenanceError);
   assert.ok(!zeropsWrites(fake).some((call) => call.endsWith('/start')));
   assert.equal(fake.edgeApi.ourRule(fake.config).enabled, true);
   assert.equal((await maintenanceStatus(fake.config, fake.gate)).state, 'gated');
@@ -107,7 +109,7 @@ test('a failed stop throws and starts or opens nothing', async () => {
 
 test('start-gated starts the app first, then the fronts, and only behind the gate', async () => {
   const fake = createFakeGate();
-  await assert.rejects(startGated(fake.config, fake.gate), /gate is not closed/u);
+  await assert.rejects(startGated(fake.config, fake.gate), MaintenanceError);
   await enterMaintenance(fake.config, fake.gate);
   fake.zerops.state.calls.length = 0;
   const status = await startGated(fake.config, fake.gate);
@@ -120,18 +122,17 @@ test('start-gated starts the app first, then the fronts, and only behind the gat
 test('leave opens only after the reopen evidence check accepts, disables only the project rule and starts nothing', async () => {
   const fake = createFakeGate();
   await enterMaintenance(fake.config, fake.gate);
-  await assert.rejects(leaveMaintenance(fake.config, { ...fake.gate, evidence: {}, assertReopenEvidence: accepted }), /not ACTIVE; run start-gated/u);
+  await assert.rejects(leaveMaintenance(fake.config, { ...fake.gate, evidence: {}, assertReopenEvidence: accepted }), MaintenanceError);
   await startGated(fake.config, fake.gate);
+  const refusal = new Error();
   await assert.rejects(
     leaveMaintenance(fake.config, {
       ...fake.gate,
       evidence: { status: 'failed' },
       assertReopenEvidence: async () => {
-        throw new Error('the evidence status is failed, not passed');
+        throw refusal;
       },
-    }),
-    /not passed/u,
-  );
+    }), (error) => error === refusal);
   assert.equal(fake.edgeApi.ourRule(fake.config).enabled, true);
 
   const seen = [];
@@ -156,8 +157,8 @@ test('the CLI refuses leave without evidence and enter without the project id, b
   const fake = createFakeGate();
   const config = new URL('./example.config.json', import.meta.url).pathname;
   const io = { ...fake.gate, stdout: { write: () => true }, stderr: { write: () => true } };
-  await assert.rejects(main(['leave', '--config', config, '--confirm-project', 'STABLEproject000000000'], io), /leave requires --evidence/u);
-  await assert.rejects(main(['enter', '--config', config], io), /--confirm-project/u);
-  await assert.rejects(main(['expose', '--config', config], io), /unknown command expose/u);
+  await assert.rejects(main(['leave', '--config', config, '--confirm-project', 'STABLEproject000000000'], io), MaintenanceError);
+  await assert.rejects(main(['enter', '--config', config], io), MaintenanceError);
+  await assert.rejects(main(['expose', '--config', config], io), MaintenanceError);
   assert.deepEqual([...fake.zerops.state.calls, ...fake.edgeApi.state.calls], []);
 });

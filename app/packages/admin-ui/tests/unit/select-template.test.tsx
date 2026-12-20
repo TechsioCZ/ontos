@@ -1,22 +1,8 @@
-import { describe, expect, it } from 'effect-rstest';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { SelectTemplate } from '../../src/select-template.tsx';
+import { expect, it } from 'effect-rstest';
+import { withNativeLabels } from '../../src/select-template.tsx';
 
-const ownerId = 'ec45f76f-2063-5946-b700-bf3ea3da3189';
-
-describe('SelectTemplate', () => {
-  it('writes the item label, not the item ID, into the hidden native option', () => {
-    const markup = renderToStaticMarkup(
-      <SelectTemplate
-        items={[
-          { label: 'Všichni', value: 'all' },
-          { label: 'Eva Nová', value: ownerId },
-        ]}
-        name="owner"
-        value={['all']}
-      />,
-    );
-    expect(markup).toContain(`<option value="${ownerId}">Eva Nová</option>`);
-    expect(markup).not.toContain(`>${ownerId}<`);
-  });
+it('separates native option labels from submitted IDs and preserves explicit display values', () => {
+  const owner = { label: 'Eva Nová', value: 'ec45f76f-2063-5946-b700-bf3ea3da3189' };
+  const other = { displayValue: 'Custom', label: 'Other', value: 'other' };
+  expect(withNativeLabels([owner, other])).toEqual([{ ...owner, displayValue: owner.label }, other]);
 });

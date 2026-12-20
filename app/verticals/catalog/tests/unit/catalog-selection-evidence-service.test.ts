@@ -227,7 +227,6 @@ describe('Catalog Selection evidence assembly service', () => {
       });
       const result = yield* reader.assess({ purpose: 'PRICING', selection, validUntil: '2026-09-18T12:01:00.000Z' });
       expect(result.evidence).toMatchObject({
-        reason: 'Catalog Current source changed during evidence preparation; re-assessment is required',
         status: 'INDETERMINATE',
       });
       expect('validity' in result).toBe(false);

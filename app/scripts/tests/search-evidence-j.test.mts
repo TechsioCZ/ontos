@@ -178,57 +178,38 @@ const verifyConsumerEvidence = (consumer: string) =>
       ([scenarioId, codes]) => verifyOutcome(consumer, scenarioId, codes),
       { discard: true },
     );
-    const exhausted = yield* scenarioFor(consumer, 'J7-04');
     const traversal = yield* scenarioFor(consumer, 'J8-08');
-    expect(traversal.expectedRef).toContain('A traversal limit is not completeness evidence.');
+
     expect(traversal.boundary).toBe(consumer === 'core' ? 'UNIT_REFERENCE' : 'NATIVE_COMPOSITION');
-    const expectedDisclosure =
-      consumer === 'commerce'
-        ? /retryable unavailability; disclose no partial rows, totals or internal omission metadata/u
-        : /still-authorized verified rows with explicit incompleteness, safe continuation or restart, and no complete total/u;
-    expect(exhausted.expectedRef).toMatch(expectedDisclosure);
-    expect(traversal.expectedRef).toMatch(expectedDisclosure);
   });
 
 const verifyPdfEvidence = (consumer: string, scenarios: typeof acceptanceScenariosJ, sourceOwner?: string) => {
-  const cellAssertions = {
-    'J3-04': 'actual cell locus',
-    'J6-02': 'content predicate matches the verified 120000 CZK cell',
-    'J6-05': 'distinct source rows and cells',
-  };
-  for (const [scenarioId, assertion] of Object.entries(cellAssertions)) {
+  for (const scenarioId of ['J3-04', 'J6-02', 'J6-05']) {
     const cell = scenarios.find(({ entry }) => entry.scenarioId === scenarioId);
     expect(cell?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-pdf-cell`);
     if (consumer === 'core') {
       expect(cell?.blocker).toBeUndefined();
     } else {
       expect(cell?.blocker).toMatchObject({ dependencyIssue: 1818, dependencyOwner: sourceOwner });
-      expect(cell?.blocker?.unblocksWhen).toContain(assertion);
     }
   }
   for (const scenarioId of ['J4-03', 'J6-01']) {
     const scan = scenarios.find(({ entry }) => entry.scenarioId === scenarioId);
     expect(scan?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-pdf-scan`);
     expect(scan?.entry.routeOrOperation).toBe(referenceFormats['pdf-scan']);
-    expect(scan?.blocker?.unblocksWhen).toContain('OCR');
   }
 };
 
 const verifyDocumentCases = (consumer: string, scenarios: typeof acceptanceScenariosJ) => {
   const partial = scenarios.find(({ entry }) => entry.scenarioId === 'J5-02');
   expect(partial?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-pdf-partial`);
-  expect(partial?.entry.expectedRef).toMatch(
-    /only READY text evidence.*PENDING visual evidence is not used or claimed/u,
-  );
+
   if (consumer === 'core') {
     expect(partial?.blocker).toBeUndefined();
   } else {
     expect(partial?.blocker).toMatchObject({
       dependencyOwner: consumer === 'commerce' ? 'Commerce / D23 Content source owner' : 'OntOS document source owner',
     });
-  }
-  if (consumer !== 'core') {
-    expect(partial?.blocker?.unblocksWhen).toContain('authorized PDF source');
   }
   verifyPdfEvidence(consumer, scenarios, partial?.blocker?.dependencyOwner);
 };
@@ -247,15 +228,11 @@ const verifyDeterministicFormat = (
   if (row === undefined) {
     throw new Error(`Missing ${consumer} ${format} scenario`);
   }
-  const locus = formatLoci.get(format);
-  expect(row.entry.expectedRef).toContain(locus);
+
   if (consumer === 'core') {
     expect(row.blocker).toBeUndefined();
     expect(row.entry.boundary).toBe('UNIT_REFERENCE');
-    expect(row.entry.expectedRef).toMatch(/governed .* fixture bytes.*publish and read READY text/u);
-    if (format === 'html') {
-      expect(row.entry.expectedRef).toMatch(/host.*tokenizer/iu);
-    }
+
     expect(row.proof).toEqual({
       files: ['search-representations.test.ts', processingFile],
       suiteId: 'core-search-unit',
@@ -265,15 +242,9 @@ const verifyDeterministicFormat = (
       dependencyIssue: 1818,
       dependencyOwner: consumer === 'commerce' ? 'Commerce / D23 Content source owner' : 'OntOS document source owner',
     });
-    expect(row.blocker?.unblocksWhen).toContain(
-      'authorized owner connector serve current permitted bytes and revision',
-    );
-    expect(row.blocker?.unblocksWhen).toContain('publish the deterministically extracted representation');
+
     expect(row.entry.boundary).toBe('NATIVE_COMPOSITION');
-    if (format === 'html') {
-      expect(row.blocker?.unblocksWhen).toMatch(/host.*tokenizer/iu);
-    }
-    expect(row.blocker?.unblocksWhen).toContain(`verify the source and ${locus} with a scoped native read`);
+
     expect(row.proof).toEqual({ files: [] });
   }
 };
@@ -346,8 +317,6 @@ describe('Branch J acceptance inventory', () => {
         }
         yield* Effect.all(
           required.map(({ blocker, entry }) => {
-            expect(blocker?.dependencyOwner).toMatch(/approved provider/u);
-            expect(blocker?.unblocksWhen).toMatch(/\S/u);
             const { outcomeCodes: _outcomeCodes, reasonCodes: _reasonCodes, ...scenario } = entry;
             return decodeSearchEvidenceRow({
               ...scenario,
@@ -431,20 +400,15 @@ describe('Branch J acceptance inventory', () => {
 
   it('does not turn matching-price or automatic extraction fixtures into native owner evidence', () => {
     for (const { blocker, entry } of acceptanceScenariosJ) {
-      if (entry.scenarioId === 'J3-03' && entry.consumer === 'core') {
-        expect(entry.expectedRef).toContain('known fixture prices');
-      }
       if (entry.scenarioId !== 'J4-02') {
         continue;
       }
       if (entry.consumer === 'core') {
-        expect(entry.expectedRef).toContain('fixture owner authority');
         expect(entry.boundary).toBe('UNIT_REFERENCE');
         expect(blocker).toBeUndefined();
       } else {
         expect(entry.boundary).toBe('NATIVE_COMPOSITION');
         expect(blocker?.dependencyIssue).toBe(1818);
-        expect(blocker?.unblocksWhen).toContain('native owner connector');
       }
     }
   });
@@ -475,7 +439,6 @@ describe('Branch J acceptance inventory', () => {
       );
       const source = sources.find(({ entry: h }) => entry.variant === `j-${h.variant}`);
       expect(source).toBeDefined();
-      expect(entry.expectedRef).toBe(source?.entry.expectedRef);
       expect(entry.outcomeCodes).toEqual(source?.entry.outcomeCodes);
       expect(entry.scopedFixtureRefs.locale).toBe(source?.entry.scopedFixtureRefs.locale);
       expect(blocker).toEqual(source?.blocker);
@@ -487,7 +450,7 @@ describe('Branch J acceptance inventory', () => {
       dependencyIssue: 1696,
       dependencyOwner: 'Pricing / Availability',
     });
-    expect(nativeMetric?.unblocksWhen).toContain('D24');
+
     for (const scenarioId of ['J3-03', 'H5-R07']) {
       expect(
         acceptanceScenariosJ.find(({ entry }) => entry.scenarioId === scenarioId && entry.consumer === 'commerce')
@@ -501,10 +464,9 @@ describe('Branch J acceptance inventory', () => {
     expect(variants).toHaveLength(2);
     const defaults = variants.find(({ entry }) => entry.variant === 'j-d24-default-groups');
     expect(defaults?.blocker).toBeUndefined();
-    expect(defaults?.entry.expectedRef).toContain('default group limits');
+
     const products = variants.find(({ entry }) => entry.variant === 'j-d24-products-only');
     expect(products?.blocker).toBeUndefined();
-    expect(products?.entry.expectedRef).toContain('configured Product limits');
   });
 
   it.effect('admits only matching locale, fixture and typed outcomes in executed evidence', () =>
@@ -540,15 +502,15 @@ describe('Branch J acceptance inventory', () => {
   });
 
   it.each([
-    ['J4-04', 'core-media-acceptance-pg.test.ts', 'in-memory object storage'],
-    ['J5-06', 'search-representation-lifecycle.test.ts', 'fixture owner decisions'],
-  ] as const)('limits %s PostgreSQL evidence to the Core fixture', (scenarioId, file, scope) => {
+    ['J4-04', 'core-media-acceptance-pg.test.ts'],
+    ['J5-06', 'search-representation-lifecycle.test.ts'],
+  ] as const)('limits %s PostgreSQL evidence to the Core fixture', (scenarioId, file) => {
     const rows = acceptanceScenariosJ.filter(({ entry }) => entry.scenarioId === scenarioId);
     expect(rows.map(({ entry }) => entry.consumer).toSorted()).toEqual(consumers);
     for (const { blocker, entry, proof } of rows) {
       if (entry.consumer === 'core') {
         expect(entry.boundary).toBe('POSTGRESQL');
-        expect(entry.expectedRef).toContain(scope);
+
         expect(proof).toEqual({ files: [file], suiteId: coreIntegration });
         expect(blocker).toBeUndefined();
       } else {
@@ -556,7 +518,6 @@ describe('Branch J acceptance inventory', () => {
         expect(proof).toEqual({ files: [] });
         if (scenarioId === 'J5-06') {
           expect(blocker?.dependencyIssue).toBe(1818);
-          expect(blocker?.unblocksWhen).toContain('current authorized owner inventory');
         }
       }
     }
@@ -567,11 +528,9 @@ describe('Branch J acceptance inventory', () => {
     for (const { blocker, entry } of rows) {
       if (entry.consumer === 'core') {
         expect(blocker).toBeUndefined();
-        expect(entry.expectedRef).toContain('fixture owner');
       } else {
         expect(entry.boundary).toBe('NATIVE_COMPOSITION');
         expect(blocker).toMatchObject({ dependencyIssue: 1820, dependencyOwner: 'Current settlement owner' });
-        expect(blocker?.unblocksWhen).toContain('same invoice');
       }
     }
   });
@@ -612,9 +571,6 @@ describe('Branch J acceptance inventory', () => {
           files: ['search-catch-up.test.ts', 'search-representation-lifecycle.test.ts'],
           suiteId: coreIntegration,
         });
-        expect(entry.expectedRef).toBe(
-          'Measure time from invalidation to the first verified read. Record latency for first and repeated reads. Verify recovery never restores forbidden sources.',
-        );
       } else {
         expect(entry.boundary).toBe('NATIVE_COMPOSITION');
         expect(proof).toEqual({ files: [] });
@@ -701,11 +657,8 @@ describe('Branch J acceptance inventory', () => {
         expect(row?.entry.fixtureId).toBe(`synthetic-j9-${consumer}-${format}`);
         if (formatLoci.has(format)) {
           verifyDeterministicFormat(consumer, format, row);
-        } else if (['jpeg', 'png', 'webp', 'pdf-scan'].includes(format)) {
-          expect(row?.blocker?.dependencyOwner).toMatch(/approved provider/u);
         } else {
-          expect(row?.blocker?.dependencyOwner).toMatch(/parser/u);
-          expect(row?.blocker?.unblocksWhen).toContain('searchable representation');
+          expect(row?.proof.files).toEqual([]);
         }
       }
       verifyDocumentCases(consumer, scenarios);

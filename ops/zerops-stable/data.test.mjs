@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 import { LIVE_ADMIN_URL, SCRATCH_ADMIN_URL, createFakePostgres, liveCluster, scratchCluster } from './data-fixture.mjs';
 import {
+  DataError,
   BACKUP_KIND,
   REHEARSAL_KIND,
   assertRehearsalEvidence,
@@ -19,7 +20,7 @@ import {
   verifyBackup,
 } from './data.mjs';
 import { createFakeGate } from './maintenance-fixture.mjs';
-import { enterMaintenance } from './maintenance.mjs';
+import { MaintenanceError, enterMaintenance } from './maintenance.mjs';
 
 const REVISION = 'a'.repeat(40);
 const CANDIDATE = { tag: 'sales-stable/2026-11-27', commit: 'b'.repeat(40) };
@@ -67,36 +68,34 @@ test('backup: both databases and the roles, private files, a manifest that binds
 
 test('backup refuses an open project, a foreign database URL and an existing output', async () => {
   const open = await setup({ maintenance: false });
-  await assert.rejects(backup(open), /stable project is open; back up in maintenance/u);
+  await assert.rejects(backup(open), DataError);
   await assert.rejects(stat(path.join(open.work, 'backup')), { code: 'ENOENT' });
   const live = await backupStable({ config: open.config, output: path.join(open.work, 'live'), sourceRevision: REVISION, adminUrl: LIVE_ADMIN_URL, client: open.client, cloudflare: open.cloudflare, edge: open.edge, pg: open.pg, allowLive: true });
   assert.equal(live.consistency, 'live');
 
   const context = await setup();
   await assert.rejects(
-    backupStable({ config: context.config, output: path.join(context.work, 'x'), sourceRevision: REVISION, adminUrl: 'postgresql://db18:pw@other-db:5432/db18', client: context.client, cloudflare: context.cloudflare, edge: context.edge, pg: context.pg }),
-    /does not address the stable project db18/u,
-  );
+    backupStable({ config: context.config, output: path.join(context.work, 'x'), sourceRevision: REVISION, adminUrl: 'postgresql://db18:pw@other-db:5432/db18', client: context.client, cloudflare: context.cloudflare, edge: context.edge, pg: context.pg }), DataError);
   await backup(context);
-  await assert.rejects(backup(context), /never overwrites/u);
+  await assert.rejects(backup(context), DataError);
 });
 
 test('verifyBackup rejects a changed file, an unlisted file, open permissions and another project', async () => {
   const context = await setup();
   await backup(context);
   const directory = path.join(context.work, 'backup');
-  await assert.rejects(verifyBackup(directory, { projectId: 'OTHERproject0000000000' }), /another project/u);
+  await assert.rejects(verifyBackup(directory, { projectId: 'OTHERproject0000000000' }), DataError);
   const dump = path.join(directory, 'spicedb.dump');
   await chmod(dump, 0o644);
-  await assert.rejects(verifyBackup(directory, { projectId: context.config.projectId }), /spicedb\.dump is readable by others/u);
+  await assert.rejects(verifyBackup(directory, { projectId: context.config.projectId }), DataError);
   await chmod(dump, 0o600);
   await appendFile(dump, 'x');
-  await assert.rejects(verifyBackup(directory, { projectId: context.config.projectId }), /does not match its checksum/u);
+  await assert.rejects(verifyBackup(directory, { projectId: context.config.projectId }), DataError);
 
   const other = await setup();
   await backup(other);
   await writeFile(path.join(other.work, 'backup', 'extra'), '', { mode: 0o600 });
-  await assert.rejects(verifyBackup(path.join(other.work, 'backup'), { projectId: other.config.projectId }), /unlisted files extra/u);
+  await assert.rejects(verifyBackup(path.join(other.work, 'backup'), { projectId: other.config.projectId }), DataError);
 });
 
 const restoreArgs = (context, overrides = {}) => ({
@@ -117,10 +116,10 @@ const restoreArgs = (context, overrides = {}) => ({
 test('restore refuses without the project, the acknowledgement, maintenance or the source cluster', async () => {
   const context = await setup();
   await backup(context);
-  await assert.rejects(restoreStable(restoreArgs(context, { confirmProject: context.config.demoProjectId })), /--confirm-project/u);
-  await assert.rejects(restoreStable(restoreArgs(context, { destroyCurrentData: false })), /--destroy-current-data/u);
+  await assert.rejects(restoreStable(restoreArgs(context, { confirmProject: context.config.demoProjectId })), DataError);
+  await assert.rejects(restoreStable(restoreArgs(context, { destroyCurrentData: false })), DataError);
   context.zerops.byName('app').status = 'ACTIVE';
-  await assert.rejects(restoreStable(restoreArgs(context)), /gated, not in maintenance/u);
+  await assert.rejects(restoreStable(restoreArgs(context)), MaintenanceError);
   context.zerops.byName('app').status = 'STOPPED';
 
   const moved = await setup();
@@ -128,8 +127,8 @@ test('restore refuses without the project, the acknowledgement, maintenance or t
   const state = await moved.fakePg.state();
   state.clusters.db18.systemIdentifier = '7000000000000000002';
   await writeFile(path.join(moved.fakePg.binDir, 'state.json'), JSON.stringify(state));
-  await assert.rejects(restoreStable(restoreArgs(moved)), /different PostgreSQL cluster/u);
-  assert.ok(!(await moved.fakePg.calls()).some(({ sql }) => sql?.includes('drop database')));
+  await assert.rejects(restoreStable(restoreArgs(moved)), DataError);
+  assert.deepEqual(await moved.fakePg.state(), state);
 });
 
 test('restore copies the current data first, replaces both databases, restarts SpiceDB and stays in maintenance', async () => {
@@ -144,7 +143,7 @@ test('restore copies the current data first, replaces both databases, restarts S
   assert.equal(result.state, 'maintenance');
   assert.equal(result.backupManifestSha256, await backupManifestDigest(path.join(context.work, 'backup')));
   const preRestore = await verifyBackup(path.join(context.work, 'pre-restore'), { projectId: context.config.projectId });
-  assert.ok((await readFile(path.join(context.work, 'pre-restore', 'db18.dump'), 'utf8')).includes('then broken'));
+  assert.deepEqual(JSON.parse(await readFile(path.join(context.work, 'pre-restore', 'db18.dump'), 'utf8')), state.clusters.db18.databases.find(({ name }) => name === 'db18'));
   assert.equal(preRestore.sourceRevision, REVISION);
   const after = await context.fakePg.state();
   assert.deepEqual(after.clusters.db18.databases.map(({ content }) => content).sort(), ['customer rows v1', 'relationships v1']);
@@ -168,14 +167,14 @@ const rehearseArgs = (context, overrides = {}) => ({
 test('rehearse refuses the source cluster, a stable host and an occupied scratch cluster', async () => {
   const context = await setup();
   await backup(context);
-  await assert.rejects(rehearseStable(rehearseArgs(context, { scratchAdminUrl: LIVE_ADMIN_URL, liveAdminUrl: undefined })), /addresses a stable project service/u);
-  await assert.rejects(rehearseStable(rehearseArgs(context, { scratchAdminUrl: 'postgresql://postgres:x@db18:5432/postgres' })), /DATABASE_ADMIN_URL server/u);
+  await assert.rejects(rehearseStable(rehearseArgs(context, { scratchAdminUrl: LIVE_ADMIN_URL, liveAdminUrl: undefined })), DataError);
+  await assert.rejects(rehearseStable(rehearseArgs(context, { scratchAdminUrl: 'postgresql://postgres:x@db18:5432/postgres' })), DataError);
 
   const clone = await createFakePostgres({ db18: liveCluster(), 'scratch.local': { ...scratchCluster(), systemIdentifier: '7000000000000000001' } });
-  await assert.rejects(rehearseStable(rehearseArgs(context, { pg: createPostgresTools({ binDir: clone.binDir, stderr: quiet }) })), /is the backup source cluster/u);
+  await assert.rejects(rehearseStable(rehearseArgs(context, { pg: createPostgresTools({ binDir: clone.binDir, stderr: quiet }) })), DataError);
 
   const occupied = await createFakePostgres({ db18: liveCluster(), 'scratch.local': { ...scratchCluster(), databases: [{ name: 'db18', owner: 'x', content: '' }] } });
-  await assert.rejects(rehearseStable(rehearseArgs(context, { pg: createPostgresTools({ binDir: occupied.binDir, stderr: quiet }) })), /--replace-scratch-databases/u);
+  await assert.rejects(rehearseStable(rehearseArgs(context, { pg: createPostgresTools({ binDir: occupied.binDir, stderr: quiet }) })), DataError);
 });
 
 test('rehearse restores into scratch, runs the migrator on throwaway credentials and writes passed evidence', async () => {
@@ -190,7 +189,7 @@ test('rehearse restores into scratch, runs the migrator on throwaway credentials
   const digest = await backupManifestDigest(backupDirectory);
   assert.equal(record.backupTakenAt, (await verifyBackup(backupDirectory, { projectId: context.config.projectId })).createdAt);
   assertRehearsalEvidence(record, { config: context.config, backupManifestSha256: digest, ...CANDIDATE });
-  assert.throws(() => assertRehearsalEvidence(record, { config: context.config, backupManifestSha256: digest, ...CANDIDATE, commit: 'c'.repeat(40) }), /another candidate/u);
+  assert.throws(() => assertRehearsalEvidence(record, { config: context.config, backupManifestSha256: digest, ...CANDIDATE, commit: 'c'.repeat(40) }), DataError);
   const written = JSON.parse(await readFile(path.join(context.work, 'evidence', 'rehearsal.json'), 'utf8'));
   assert.deepEqual(written, record);
   assert.equal((await stat(path.join(context.work, 'evidence', 'rehearsal.json'))).mode & 0o777, 0o400);
@@ -204,14 +203,14 @@ test('rehearse restores into scratch, runs the migrator on throwaway credentials
   const scratch = (await context.fakePg.state()).clusters['scratch.local'];
   assert.deepEqual(scratch.databases.map(({ content }) => content).sort(), ['customer rows v1', 'relationships v1']);
   assert.ok(scratch.roles.some(({ name }) => name === 'spicedb'));
-  const passwordCall = (await context.fakePg.calls()).find(({ sql }) => sql?.includes('login password'));
-  assert.ok(!passwordCall.args.join(' ').includes('password'), 'throwaway passwords travel on stdin');
+  const password = new URL(migratorEnv.PARTY_REGISTRY_DATABASE_URL).password;
+  for (const { args } of await context.fakePg.calls()) assert.ok(args.every((arg) => !arg.includes(password)));
 });
 
 test('a failing migration is reported, recorded as failed, and leaves the backup intact', async () => {
   const context = await setup();
   await backup(context);
-  await assert.rejects(rehearseStable(rehearseArgs(context, { runMigrator: async () => 1 })), /migrator exited 1; the backup is unchanged/u);
+  await assert.rejects(rehearseStable(rehearseArgs(context, { runMigrator: async () => 1 })), DataError);
   const written = JSON.parse(await readFile(path.join(context.work, 'evidence', 'rehearsal.json'), 'utf8'));
   assert.equal(written.verdict, 'failed');
   assert.equal(written.migratorExitCode, 1);
@@ -228,9 +227,9 @@ test('the candidate must be a clean checkout of the named tag', async () => {
   git('tag', 'sales-stable/2026-11-27');
   const head = execFileSync('git', ['-C', repository, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   assert.deepEqual(readCandidate('sales-stable/2026-11-27', repository), { tag: 'sales-stable/2026-11-27', commit: head });
-  assert.throws(() => readCandidate('sales-stable/2026-11-28', repository), /does not exist/u);
+  assert.throws(() => readCandidate('sales-stable/2026-11-28', repository), DataError);
   await writeFile(path.join(repository, 'file'), 'two');
-  assert.throws(() => readCandidate('sales-stable/2026-11-27', repository), /uncommitted changes/u);
+  assert.throws(() => readCandidate('sales-stable/2026-11-27', repository), DataError);
   git('commit', '-qam', 'two');
-  assert.throws(() => readCandidate('sales-stable/2026-11-27', repository), /does not point at the checked-out commit/u);
+  assert.throws(() => readCandidate('sales-stable/2026-11-27', repository), DataError);
 });

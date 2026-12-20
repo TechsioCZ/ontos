@@ -116,17 +116,20 @@ export const useAgreementsDataset = (input: AgreementsInput) => {
     setStandalone({ data: makeAgreementsData(), key: input.legalEntityId });
   }
   const data = pageDataScopeKey(input.context, moduleId) === undefined ? standalone.data : agreements;
-  const { legalEntityId } = input;
+  const { legalEntityId, selectorIssue } = input;
   const tenantId = input.context?.tenantId;
   const principalId = input.context?.principalId;
   const companyId = input.context?.legalEntityId;
   useEffect(() => {
+    if (selectorIssue !== undefined) {
+      return;
+    }
     const context =
       tenantId === undefined || principalId === undefined || companyId === undefined
         ? undefined
         : { legalEntityId: companyId, principalId, tenantId };
     data.ensure({ context, legalEntityId });
-  }, [data, legalEntityId, tenantId, principalId, companyId]);
+  }, [data, legalEntityId, tenantId, principalId, companyId, selectorIssue]);
   return data;
 };
 

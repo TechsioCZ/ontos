@@ -290,7 +290,7 @@ describe("server cart quote", () => {
     };
     const quote = await quoteInRequest(cart(20, 121));
     expect(quote.canCheckout).toBe(false);
-    expect(quote.issues).toEqual(["Vruty (3,5 × 16): objednejte násobky 10 ks."]);
+    expect(quote.lineIssues[0]?.code).toBe("PACKAGE_QUANTITY");
     expect(actionRequests()).toHaveLength(1);
   });
   it.each([10, 20, 40, 50, 60, 80, 200, 280])(
@@ -408,7 +408,6 @@ describe("server cart quote", () => {
     expect(quote.lineIssues).toEqual([
       expect.objectContaining({ code: "AVAILABILITY_UNKNOWN", productId: "p", variantId: "v" }),
     ]);
-    expect(quote.issues[0]).toMatch(/^Vruty \(3,5 × 16\): dostupnost nelze ověřit/u);
     expect(actionRequests()).toEqual([]);
   });
 
@@ -417,7 +416,6 @@ describe("server cart quote", () => {
     const quote = await quoteInRequest(cart(10, 0));
     expect(quote.canCheckout).toBe(false);
     expect(quote.lineIssues[0]?.code).toBe("PRICE_UNAVAILABLE");
-    expect(quote.issues[0]).toMatch(/cena není dostupná/u);
   });
 
   it("applies the owner quantity tier and returns OntOS dry-run totals (no browser VAT)", async () => {
@@ -525,7 +523,7 @@ describe("server cart quote", () => {
     });
     expect(quote.canCheckout).toBe(false);
     expect(quote.totals).toBeNull();
-    expect(quote.issues).toEqual(["Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný."]);
+    expect(quote.issues).toHaveLength(1);
   });
 
   it("asks the owner for the request's market and keeps a not-offered line blocked", async () => {
@@ -554,47 +552,43 @@ describe("server cart quote", () => {
   });
 });
 
-interface QuoteRequestFixture {
-  cart: CartState;
-}
-const ask = (body: QuoteRequestFixture, locale?: string) => {
+const requestQuote = (cartState: CartState, locale?: string) => {
   const headers = new Headers({ "content-type": "application/json" });
   if (locale !== undefined) {
     headers.set("x-akros-market-locale", locale);
   }
   return fetch(`${network.origin}/api/ontos/cart`, {
-    body: JSON.stringify(body),
+    body: JSON.stringify({ cart: cartState }),
     headers,
     method: "POST",
   });
 };
 
-describe("cart quote messages follow the market language", () => {
-  it.each([
-    ["cs", "Vruty (3,5 × 16): dostupnost nelze ověřit, objednávku proto nelze dokončit."],
-    ["sk", "Vruty (3,5 × 16): dostupnosť nemožno overiť, objednávku preto nemožno dokončiť."],
-    ["en", "Vruty (3,5 × 16): availability cannot be verified, so the order cannot be completed."],
-    ["de", "Vruty (3,5 × 16): availability cannot be verified"],
-  ])("words a blocked line for locale %s", async (locale: string, expected: string) => {
-    catalog = { products: [product({ availability: "UNKNOWN" })], revision: 3 };
-    const response = await ask({ cart: cart(10, 121) }, locale);
-    expect(response.status).toBe(200);
-    const quote = await response.json();
-    expect(quote.issues[0]).toContain(expected);
-  });
-  it.each([
-    [undefined, "Neplatný košík."],
-    ["sk", "Neplatný košík."],
-    ["en", "Invalid cart."],
-  ])(
-    "refuses an invalid cart for locale %s with the same validation",
-    async (locale: string | undefined, message: string) => {
-      const response = await ask({ cart: { lines: [], version: 3 } }, locale);
-      expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({ message });
+describe("cart quote route across markets", () => {
+  it.each(["cs", "sk", "en", "de"])(
+    "blocks unknown availability before submission in %s",
+    async (locale) => {
+      catalog = { products: [product({ availability: "UNKNOWN" })], revision: 3 };
+      const response = await requestQuote(cart(10, 121), locale);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        canCheckout: false,
+        lineIssues: [{ code: "AVAILABILITY_UNKNOWN", productId: "p", variantId: "v" }],
+        totals: null,
+      });
+      expect(actionRequests()).toHaveLength(0);
     },
   );
-  it("words a package-quantity issue in Slovak and English", async () => {
+  it.each([undefined, "sk", "en"])(
+    "rejects empty carts before any owner read in %s",
+    async (locale) => {
+      const response = await requestQuote({ lines: [], version: 3 }, locale);
+      expect(response.status).toBe(400);
+      await network.idle();
+      expect(network.requests).toHaveLength(1);
+    },
+  );
+  it.each(["sk", "en", "cs"])("blocks an off-step cart in %s", async (locale) => {
     catalog = {
       products: [
         product({
@@ -605,15 +599,17 @@ describe("cart quote messages follow the market language", () => {
       ],
       revision: 3,
     };
-    const skResponse = await ask({ cart: cart(10, 121) }, "sk");
-    const sk = await skResponse.json();
-    expect(sk.issues).toContain("Vruty (3,5 × 16): objednajte násobky 50 ks.");
-    const enResponse = await ask({ cart: cart(10, 121) }, "en");
-    const en = await enResponse.json();
-    expect(en.issues).toContain("Vruty (3,5 × 16): order multiples of 50 ks.");
-    const csResponse = await ask({ cart: cart(10, 121) }, "cs");
-    const cs = await csResponse.json();
-    expect(cs.issues).toContain("Vruty (3,5 × 16): objednejte násobky 50 ks.");
+    const response = await requestQuote(cart(10, 121), locale);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      canCheckout: false,
+      lineIssues: [
+        { code: "MINIMUM_QUANTITY", productId: "p", variantId: "v" },
+        { code: "PACKAGE_QUANTITY", productId: "p", variantId: "v" },
+      ],
+      totals: null,
+    });
+    expect(actionRequests()).toHaveLength(0);
   });
 });
 

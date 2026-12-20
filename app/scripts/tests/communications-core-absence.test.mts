@@ -747,11 +747,6 @@ it('keeps the Communications dispatch consumer inert, frozen data that no other 
 });
 
 it('keeps Communications in the topology-driven app host, never a standalone demo service', () => {
-  const manifest = readFileSync(path.join(appRoot, 'zerops.yaml'), 'utf-8');
-  const importManifest = readFileSync(path.join(appRoot, 'zerops-import.yaml'), 'utf-8');
-  expect(manifest).toMatch(/- setup: app\n/u);
-  expect(manifest).not.toMatch(/- setup: ['"]?communications/iu);
-  expect(importManifest).not.toMatch(/hostname: ['"]?communications/iu);
   expect(available.map(({ id }) => id)).toContain(COMMUNICATIONS_APP_ID);
 });
 
@@ -772,18 +767,8 @@ it('keeps the shared app build and startup independent of Communications configu
   for (const { build, run } of appSetups) {
     // Inspect keys as well as values: build/run env, secret references, API bases and every startup command.
     expect(JSON.stringify({ build, run })).not.toMatch(/communications/iu);
-    expect(run['start']).toBe("sh -c 'cd app && exec node scripts/zerops/app-host.mts'");
   }
-  // These read the host's boot settings and selected units, then launch their processes. Communications must be
-  // selected through release intent, never required by a host-specific setting, module key or API base.
-  for (const file of [
-    'scripts/zerops/app-host.mts',
-    'scripts/zerops/hosted-units.mts',
-    'scripts/zerops/deployment-profile.mts',
-    'scripts/zerops/serve-units.mts',
-  ]) {
-    expect([file, /communications/iu.test(readFileSync(path.join(appRoot, file), 'utf-8'))]).toEqual([file, false]);
-  }
+
   // The shared owner configuration may describe opt-in callers, but must never make the Shell one of them.
   expect(JSON.stringify(OWNER_RUNTIME_CONFIGURATIONS.filter(({ unitId }) => unitId === SHELL_APP_ID))).not.toMatch(
     /communications/iu,

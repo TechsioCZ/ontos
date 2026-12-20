@@ -28,27 +28,20 @@ const product = catalog.products.find(
 );
 assert.ok(product !== undefined);
 const [a, b] = product.detail.variants;
-assert.ok(a !== undefined && b !== undefined);
+assert.ok(a !== undefined);
+assert.ok(b !== undefined);
 const key = "akros-demo-favorites-v1";
 const refs = [a, b].map((v) => ({
   productId: product.id,
   productSlug: product.slug,
   variantId: v.id,
 }));
-/** @param {import("playwright-core").Locator} locator The unique element whose rendered text is asserted. */
-const renderedText = async (locator) => {
-  const texts = await locator.allInnerTexts();
-  assert.equal(texts.length, 1, "Expected one rendered text element");
-  const [text] = texts;
-  assert.ok(text !== undefined);
-  return text;
-};
 const browser = await chromium.launch({ channel: "chrome" });
 try {
   const page = await browser.newPage({ reducedMotion: "reduce" });
   /** @type {string[]} */
   const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("pageerror", (e) => errors.push(e.name));
   await page.goto(base);
   /** @param {number} width The viewport exercised in sequence on the same page. */
   const checkWidth = async (width) => {
@@ -72,17 +65,13 @@ try {
         .getAttribute("href");
       assert.ok(href !== null);
       assert.equal(new URL(href, base).searchParams.get("variantIds"), variant.id);
-      assert.match(await renderedText(cards.nth(index)), new RegExp(variant.sku, "u"));
     };
     await checkCard(0, a);
     await checkCard(1, b);
     await cards.first().locator(".sf-product-card__name-link").click();
     await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
     assert.equal(await page.locator("#product-variants tbody tr").count(), 1);
-    assert.match(
-      await renderedText(page.locator("#product-variants tbody")),
-      new RegExp(a.sku, "u"),
-    );
+    await page.locator(`#product-variants [data-variant-detail-link="${a.id}"]`).waitFor();
     await page.reload();
     await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
     assert.equal(await page.locator("#product-variants tbody tr").count(), 1);
@@ -91,7 +80,7 @@ try {
     await cards.first().locator(".sf-product-card__favorite").click();
     await cards.first().waitFor();
     assert.equal(await cards.count(), 1);
-    assert.match(await renderedText(cards.first()), new RegExp(b.sku, "u"));
+    await checkCard(0, b);
     await page.reload();
     await cards.first().waitFor();
     assert.equal(await cards.count(), 1);

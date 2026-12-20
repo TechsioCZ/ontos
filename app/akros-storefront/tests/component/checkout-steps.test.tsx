@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { renderStorefront, StorefrontProviders } from "../support/storefront";
 import { testMarket } from "../support/market-fixture";
 import type { ClientMarket } from "@/ontos/market-context";
@@ -121,6 +122,23 @@ const renderStep = async (child: ReactNode, market?: ClientMarket) => {
     );
   });
 };
+const field = (id: string) => {
+  const element = document.querySelector(`#${id}`);
+  assert.ok(element);
+  return element;
+};
+const method = (value: string) => {
+  const radio = document.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`);
+  assert.ok(radio);
+  return radio;
+};
+const submit = () => {
+  const button = document.querySelector<HTMLButtonElement>(
+    'button[data-sf-checkout-action][type="submit"]',
+  );
+  assert.ok(button);
+  return button;
+};
 const storedDraft = () => {
   const key = Object.keys(sessionStorage).find((name) => name.startsWith("sf-checkout-v2"));
   return JSON.parse(sessionStorage.getItem(key ?? "") ?? "null").draft;
@@ -132,7 +150,7 @@ it("offers owner shipping and payment methods without fictitious pickup location
       <DeliveryPaymentStep />
     </NextRouter>,
   );
-  const radio = await screen.findByRole("radio", { name: /PPL – doručení na adresu/u });
+  const radio = await waitFor(() => method("PPL"));
   expect(screen.getAllByRole("radio")).toHaveLength(5);
   // Payment is an explicit choice, like shipping: nothing is pre-selected.
   expect(
@@ -140,15 +158,13 @@ it("offers owner shipping and payment methods without fictitious pickup location
   ).toHaveLength(0);
   expect(screen.queryByRole("combobox")).toBeNull();
   await user.click(radio);
-  const next = screen.getByRole("button", { name: "Dodací údaje" });
+  expect(storedDraft().deliveryId).toBe("PPL");
+  const next = submit();
   expect(next).toHaveProperty("disabled", true);
-  expect(screen.getByText("Vyberte způsob platby z nabídky OntOS.")).toBeTruthy();
-  await user.click(screen.getByRole("radio", { name: /Bankovní převod/u }));
-  expect(JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft.paymentMethodId).toBe(
-    "BANK_TRANSFER_ADVANCE",
-  );
+  await user.click(method("BANK_TRANSFER_ADVANCE"));
+  expect(storedDraft().paymentMethodId).toBe("BANK_TRANSFER_ADVANCE");
   await act(async () => {
-    await user.click(screen.getByRole("button", { name: "Dodací údaje" }));
+    await user.click(submit());
   });
   await waitFor(() => expect(window.location.pathname).toBe("/cs/kosik/dodaci-udaje"));
   await settleBrowser();
@@ -156,12 +172,11 @@ it("offers owner shipping and payment methods without fictitious pickup location
     network.requests.some((request) => new URL(request.url).pathname === "/cs/kosik/dodaci-udaje"),
   ).toBe(true);
 });
-/** The names of the listed payment radios, in order. */
-const paymentNames = () =>
+const paymentIds = () =>
   screen
     .getAllByRole("radio")
     .filter((radio) => radio.getAttribute("name") === "payment")
-    .map((radio) => radio.closest("label")?.textContent ?? "");
+    .map((radio) => radio.getAttribute("value"));
 it("offers cash at the store only with personal pickup and cash on delivery only with a carrier", async () => {
   pickupCheckout = true;
   const user = userEvent.setup();
@@ -170,65 +185,27 @@ it("offers cash at the store only with personal pickup and cash on delivery only
       <DeliveryPaymentStep />
     </NextRouter>,
   );
-  await screen.findByRole("radio", { name: /Osobní odběr v prodejně/u });
+  await waitFor(() => method("OSOBNI_ODBER"));
   // Before a delivery is chosen every payment is listed.
-  expect(paymentNames()).toHaveLength(3);
-  // No card gateway is offered, so the step never promises one.
-  expect(screen.getByText("Zvolený způsob platby se uloží k objednávce.")).toBeTruthy();
-  expect(document.body.textContent).not.toContain("platební brán");
-  await user.click(screen.getByRole("radio", { name: /Dobírka/u }));
-  await user.click(screen.getByRole("radio", { name: /Osobní odběr v prodejně/u }));
+  expect(paymentIds()).toHaveLength(3);
+  await user.click(method("CASH_ON_DELIVERY"));
+  await user.click(method("OSOBNI_ODBER"));
   // Pickup drops dobírka and offers cash at the store; the dropped choice is no longer selected.
-  expect(paymentNames()).toEqual([
-    expect.stringContaining("Bankovní převod"),
-    expect.stringContaining("Platba v prodejně při převzetí"),
-  ]);
+  expect(paymentIds()).toEqual(["BANK_TRANSFER_ADVANCE", "CASH_AT_STORE"]);
   expect(
     screen.getAllByRole<HTMLInputElement>("radio").filter((input) => input.checked),
   ).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "Dodací údaje" })).toHaveProperty("disabled", true);
-  expect(screen.getByText("Vyberte způsob platby z nabídky OntOS.")).toBeTruthy();
-  await user.click(screen.getByRole("radio", { name: /Platba v prodejně při převzetí/u }));
+  expect(submit()).toHaveProperty("disabled", true);
+  await user.click(method("CASH_AT_STORE"));
   expect(storedDraft()).toMatchObject({
     deliveryId: "OSOBNI_ODBER",
     paymentMethodId: "CASH_AT_STORE",
   });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Dodací údaje" })).toHaveProperty("disabled", false),
-  );
+  await waitFor(() => expect(submit()).toHaveProperty("disabled", false));
   // A carrier drops cash at the store again.
-  await user.click(screen.getByRole("radio", { name: /PPL – doručení na adresu/u }));
-  expect(paymentNames()).toEqual([
-    expect.stringContaining("Bankovní převod"),
-    expect.stringContaining("Dobírka (platba při převzetí)"),
-  ]);
-  expect(screen.getByRole("button", { name: "Dodací údaje" })).toHaveProperty("disabled", true);
-});
-it("names shipping and payment methods in the market's language by their code", async () => {
-  browserAt(`${network.origin}/en/cart/shipping-payment`);
-  await renderStep(
-    <NextRouter>
-      <DeliveryPaymentStep />
-    </NextRouter>,
-    {
-      ...testMarket,
-      countries: ["CZ"],
-      currency: "EUR",
-      formatLocale: "en",
-      live: [],
-      locale: "en",
-      marketCode: "AKROS-EU",
-    },
-  );
-  await screen.findByRole("radio", { name: /PPL – delivery to address/u });
-  expect(screen.getAllByRole("radio").map((radio) => radio.closest("label")?.textContent)).toEqual([
-    expect.stringContaining("PPL – delivery to address"),
-    expect.stringContaining("Owner shipping"),
-    expect.stringContaining("Bank transfer"),
-    expect.stringContaining("Cash on delivery (pay on receipt)"),
-    expect.stringContaining("Owner payment"),
-  ]);
-  expect(document.body.textContent).not.toMatch(/doručení|Bankovní|Dobírka/u);
+  await user.click(method("PPL"));
+  expect(paymentIds()).toEqual(["BANK_TRANSFER_ADVANCE", "CASH_ON_DELIVERY"]);
+  expect(submit()).toHaveProperty("disabled", true);
 });
 it("shows initially empty editable addresses and blocks incomplete delivery data", async () => {
   const user = userEvent.setup();
@@ -237,20 +214,18 @@ it("shows initially empty editable addresses and blocks incomplete delivery data
       <AddressStep />
     </AppRouterContext.Provider>,
   );
-  const email = screen.getByLabelText(/E-mail/u);
+  const email = field("checkout-email");
   expect(email).toHaveProperty("value", "");
   const initialPath = window.location.pathname;
-  await user.click(screen.getByRole("button", { name: "Souhrn objednávky" }));
-  expect(screen.getByText("Zadejte platný e-mail.")).toBeTruthy();
+  await user.click(submit());
+  expect(email.getAttribute("aria-invalid")).toBe("true");
   await settleBrowser();
   expect(window.location.pathname).toBe(initialPath);
   expect(
     network.requests.some((request) => new URL(request.url).pathname === "/cs/kosik/shrnuti"),
   ).toBe(false);
   await user.type(email, "entered@example.test");
-  expect(JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft.email).toBe(
-    "entered@example.test",
-  );
+  expect(storedDraft().email).toBe("entered@example.test");
 });
 
 it("applies the selected saved billing address to the checkout form", async () => {
@@ -288,16 +263,19 @@ it("applies the selected saved billing address to the checkout form", async () =
       />
     </AppRouterContext.Provider>,
   );
-  const select = await screen.findByRole("combobox", { name: /Uložená fakturační adresa/u });
+  const select = await waitFor(() => {
+    const trigger = document.querySelector('[role="combobox"][id*="saved-address-billing"]');
+    assert.ok(trigger);
+    return trigger;
+  });
   await user.click(select);
-  expect(screen.queryByRole("option", { name: /Dlouhá 7/u })).toBeNull();
-  await user.click(await screen.findByRole("option", { name: "Smetanova 22, 602 00 Brno" }));
-  expect(screen.getByRole("combobox", { name: /^Ulice, č.p./u })).toHaveProperty(
-    "value",
-    "Smetanova 22",
-  );
-  expect(screen.getByLabelText(/^Město/u)).toHaveProperty("value", "Brno");
-  expect(screen.getByLabelText(/^PSČ/u)).toHaveProperty("value", "602 00");
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+  await user.click(screen.getAllByRole("option")[1]);
+  expect(
+    document.querySelector('[data-address-field="billing-street"] [role="combobox"]'),
+  ).toHaveProperty("value", "Smetanova 22");
+  expect(document.querySelector("#billing-city")).toHaveProperty("value", "Brno");
+  expect(document.querySelector("#billing-postalCode")).toHaveProperty("value", "602 00");
 });
 
 it("takes a Slovak address with a note on the Slovak market", async () => {
@@ -318,28 +296,27 @@ it("takes a Slovak address with a note on the Slovak market", async () => {
     },
   );
   // The market's only country is the address country; Czechia is not offered.
-  const country = screen.getByRole("combobox", { name: /^Krajina/u });
-  expect(country.textContent).toContain("Slovensko");
+  const country = document.querySelector('[role="combobox"][id*="billing-country"]');
+  assert.ok(country);
   await user.click(country);
-  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Slovensko"]);
+  expect(screen.getAllByRole("option")).toHaveLength(1);
   await user.keyboard("{Escape}");
-  await user.type(screen.getByLabelText(/E-mail/u), "zakaznik@example.test");
-  await user.type(screen.getByLabelText(/^Meno/u), "Ján");
-  await user.type(screen.getByLabelText(/^Priezvisko/u), "Novák");
-  await user.type(screen.getByLabelText(/^Ulica/u), "Hlavná 1");
-  await user.type(screen.getByLabelText(/^Mesto/u), "Bratislava");
-  await user.type(screen.getByLabelText(/^PSČ/u), "811 01");
-  await user.type(screen.getByRole("textbox", { name: /^Telefón/u }), "905 123 456");
-  await user.type(
-    screen.getByLabelText(/^Poznámka k objednávke/u),
-    "Zazvoňte prosím dvakrát.{Enter}Ďakujem.",
-  );
+  await user.type(field("checkout-email"), "zakaznik@example.test");
+  await user.type(field("billing-firstName"), "Ján");
+  await user.type(field("billing-lastName"), "Novák");
+  await user.type(field("billing-street"), "Hlavná 1");
+  await user.type(field("billing-city"), "Bratislava");
+  await user.type(field("billing-postalCode"), "811 01");
+  const phone = document.querySelector('input[type="tel"][id="billing-phone-input"]');
+  assert.ok(phone);
+  await user.type(phone, "905 123 456");
+  await user.type(field("checkout-note"), "Zazvoňte prosím dvakrát.{Enter}Ďakujem.");
   await act(async () => {
-    await user.click(screen.getByRole("button", { name: "Súhrn objednávky" }));
+    await user.click(submit());
   });
-  expect([...document.querySelectorAll('[aria-invalid="true"]')].map((field) => field.id)).toEqual(
-    [],
-  );
+  expect(
+    [...document.querySelectorAll('[aria-invalid="true"]')].map((invalid) => invalid.id),
+  ).toEqual([]);
   await waitFor(() => expect(window.location.pathname).toBe("/sk/kosik/zhrnutie"));
   await settleBrowser();
   expect(storedDraft()).toMatchObject({

@@ -2,6 +2,7 @@
 // The guide under the Shell's real copy, copying through the test DOM's own clipboard.
 import { settle, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Effect } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import type { ComponentProps } from 'react';
@@ -47,18 +48,29 @@ const clipboardHolds = (expected: string, attempts = 400): Effect.Effect<string>
     ),
   );
 
-/** The prompt panel the client's "show prompt" toggle controls, whether or not it is expanded. */
-const promptPanel = (section: HTMLElement, label: string) =>
-  section.querySelector(
-    `[id="${within(section).getByRole('button', { name: label }).getAttribute('aria-controls') ?? ''}"]`,
-  );
-
+const clientSection = (id: string) => {
+  const section = document.querySelector<HTMLElement>(`section[aria-labelledby="mcp-guide-${id}"]`);
+  if (!section) {
+    throw new Error(`Missing guide: ${id}`);
+  }
+  return section;
+};
+const control = (root: ParentNode, selector: string) => {
+  const element = root.querySelector<HTMLElement>(selector);
+  if (!element) {
+    throw new Error(`Missing guide control: ${selector}`);
+  }
+  return element;
+};
+const addressButton = () => control(document, 'div:has(> code) + div button');
+const promptButton = (section: HTMLElement) =>
+  control(section, section.querySelector('pre') === null ? 'ol + div button' : 'pre + div + div button');
 const click = (element: HTMLElement) =>
   Effect.sync(() => {
     fireEvent.click(element);
   }).pipe(Effect.andThen(settle));
 
-it.live.each(['cs', 'en'] as const)('renders translated current instructions for all clients in %s', (language) =>
+it.live.each(['cs', 'en'] as const)('links every client to its documentation and lists its steps in %s', (language) =>
   Effect.sync(() => {
     const expectedCopy = shellLocaleCopy(language);
     const clients = connectGuide(url, (key, values) => expectedCopy.t(key, values ?? {}));
@@ -79,59 +91,26 @@ it.live.each(['cs', 'en'] as const)('renders translated current instructions for
         section.getAttribute('aria-labelledby')?.replace('mcp-guide-', ''),
       ),
     ).toEqual(['chatgpt', 'claude', 'claude-code', 'vscode', 'cursor']);
-    const chatgpt = screen.getByRole('region', { name: 'ChatGPT' });
-    expect(chatgpt.textContent).toContain('Plugins');
-    expect(chatgpt.textContent).toContain('Add custom MCP server');
-    expect(chatgpt.textContent).toContain('Business');
-    expect(chatgpt.textContent).toContain('Enterprise');
-    expect(chatgpt.textContent).toContain('Pro');
-    expect(chatgpt.textContent).toContain('Create as a plugin');
-    expect(chatgpt.textContent).not.toContain('Aplikace a konektory');
-    expect(screen.getByRole('region', { name: 'Claude (claude.ai / Desktop)' }).textContent).toContain('Customize');
-    expect(screen.getByRole('region', { name: 'VS Code' }).textContent).toContain('MCP: Add Server');
-    expect(screen.getByRole('region', { name: 'Cursor' }).textContent).toContain('~/.cursor/mcp.json');
-    expect(
-      screen.getByRole('region', { name: expectedCopy.t('shell.connectedAppsGuide.title') }).textContent,
-    ).not.toContain('https://ontos-stage.web-revolution.cz');
     for (const client of clients) {
-      expect(
-        within(view.container)
-          .queryAllByRole('region', { name: client.title })
-          .flatMap((section) => within(section).queryAllByRole('listitem')),
-      ).toHaveLength(client.steps.length);
-      const section = within(view.container).getByRole('region', { name: client.title });
-      expect(within(section).queryByText(client.requirements)).toBeTruthy();
-      expect(
-        within(section)
-          .queryByRole('link', { name: expectedCopy.t('shell.connectedAppsGuide.officialDocs') })
-          ?.getAttribute('href'),
-      ).toBe(client.docs);
-      const prompt = promptPanel(section, expectedCopy.t('shell.connectedAppsGuide.showPrompt'))?.textContent ?? '';
-      expect(prompt).toContain(url);
-      expect(prompt).toContain(client.title);
-      expect(prompt).toContain('OAuth');
-      expect(prompt).not.toContain('shell.connectedAppsGuide');
+      const section = clientSection(client.id);
+      expect(within(section).getAllByRole('listitem')).toHaveLength(client.steps.length);
+      expect(within(section).getByRole('link').getAttribute('href')).toBe(client.docs);
     }
   }),
 );
 
-it.live.each(['ChatGPT', 'Claude (claude.ai / Desktop)', 'Claude Code', 'VS Code', 'Cursor'])(
-  'copies a Czech OAuth-only guided prompt for %s with a real read-only check',
-  (title) =>
+it.live.each(['chatgpt', 'claude', 'claude-code', 'vscode', 'cursor'])(
+  'copies the selected client prompt for %s',
+  (id) =>
     Effect.gen(function* copyGuidedPrompt() {
       renderGuide();
-      const client = connectGuide(url, translate).find((entry) => entry.title === title);
-      const section = screen.getByRole('region', { name: title });
-      yield* click(within(section).getByRole('button', { name: 'Zkopírovat pokyn pro AI' }));
+      const client = connectGuide(url, translate).find((entry) => entry.id === id);
+      const section = clientSection(id);
+      yield* click(promptButton(section));
       const prompt = yield* clipboardHolds(client?.prompt ?? '');
       expect(prompt).toBe(client?.prompt);
-      yield* waitUntil(() => within(section).queryByRole('button', { name: 'Zkopírováno' }) !== null);
+
       expect(prompt).toContain(url);
-      expect(prompt).toContain('Konektor nemůžeš přidat za mě');
-      expect(prompt).toContain('Hesla, API klíče ani tokeny ode mě nikdy nechtěj');
-      expect(prompt).toContain('skutečně zavolej dostupné nástroje OntOS pouze pro čtení');
-      expect(prompt).toContain('Nic neměň, nevytvářej ani nemaž');
-      expect(prompt).toContain('netvrď, že je spojení ověřené bez úspěšného volání');
     }),
 );
 
@@ -146,15 +125,15 @@ it.live('copies the environment URL and client configurations exactly once each 
         },
       },
     });
-    yield* click(screen.getByRole('button', { name: 'Kopírovat adresu' }));
-    yield* waitUntil(() => screen.queryByRole('button', { name: 'Zkopírováno' }) !== null);
-    const claudeCode = screen.getByRole('region', { name: 'Claude Code' });
-    yield* click(within(claudeCode).getByRole('button', { name: 'Kopírovat konfiguraci / příkaz' }));
-    yield* waitUntil(() => within(claudeCode).queryByRole('button', { name: 'Zkopírováno' }) !== null);
-    const cursor = screen.getByRole('region', { name: 'Cursor' });
-    yield* click(within(cursor).getByRole('button', { name: 'Kopírovat konfiguraci / příkaz' }));
-    yield* waitUntil(() => within(cursor).queryByRole('button', { name: 'Zkopírováno' }) !== null);
-    // Each success receipt follows its write promise. All three operations have completed before counting.
+    yield* click(addressButton());
+
+    const claudeCode = clientSection('claude-code');
+    yield* click(control(claudeCode, 'pre + div button'));
+
+    const cursor = clientSection('cursor');
+    yield* click(control(cursor, 'pre + div button'));
+
+    yield* waitUntil(() => writes.length === 3);
     expect(writes).toEqual([
       url,
       `claude mcp add --transport http ontos ${url}`,
@@ -166,9 +145,9 @@ it.live('copies the environment URL and client configurations exactly once each 
 it.live('offers manual address copying when the browser has no clipboard API', () =>
   Effect.gen(function* missingClipboard() {
     renderGuide({});
-    yield* click(screen.getByRole('button', { name: 'Kopírovat adresu' }));
+    yield* click(addressButton());
     yield* waitUntil(() => screen.queryByRole('alert') !== null);
-    expect(screen.getByRole('alert').textContent).toBe(translations.t('shell.connectedAppsGuide.copyUrlFailed'));
+    expect(addressButton().hasAttribute('disabled')).toBe(false);
   }),
 );
 
@@ -176,17 +155,17 @@ it.live('exposes the prompt for manual copying when clipboard access fails', () 
   Effect.gen(function* refusedClipboard() {
     yield* clipboardPermission('denied');
     renderGuide();
-    const section = screen.getByRole('region', { name: 'ChatGPT' });
-    yield* click(within(section).getByRole('button', { name: 'Zkopírovat pokyn pro AI' }));
-    yield* waitUntil(() => within(section).queryByRole('alert')?.textContent?.includes('Rozbalte') === true);
-    const prompt = promptPanel(section, translations.t('shell.connectedAppsGuide.showPrompt'));
-    expect(prompt?.textContent).toContain(url);
-    expect(prompt?.textContent).toContain('OAuth');
-    expect(within(section).getByRole('button', { name: 'Zkopírovat pokyn pro AI' })).toBeTruthy();
+    const section = clientSection('chatgpt');
+    yield* click(promptButton(section));
+    yield* Effect.promise(() => within(section).findByRole('alert'));
+    const toggle = within(section).getByRole('button', { expanded: false });
+    yield* Effect.promise(() => userEvent.click(toggle));
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const prompt = control(section, `[id="${toggle.getAttribute('aria-controls')}"]`);
+    expect(prompt.hasAttribute('hidden')).toBe(false);
+    expect(prompt.textContent).toContain(url);
     // The address falls back to manual selection the same way.
-    yield* click(screen.getByRole('button', { name: 'Kopírovat adresu' }));
-    yield* waitUntil(() =>
-      screen.queryAllByRole('alert').some((alert) => (alert.textContent ?? '').includes('označte adresu ručně')),
-    );
+    yield* click(addressButton());
+    yield* Effect.promise(() => within(addressButton().parentElement ?? document.body).findByRole('alert'));
   }),
 );

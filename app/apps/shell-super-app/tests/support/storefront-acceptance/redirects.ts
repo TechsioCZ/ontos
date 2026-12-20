@@ -30,10 +30,22 @@ export interface Hop {
   readonly status: number;
 }
 
+const RedirectIssueSchema = Schema.Literals([
+  'chain',
+  'cross_host',
+  'cycle',
+  'invalid_location',
+  'missing_location',
+  'open_redirect',
+  'scheme',
+  'too_many_hops',
+]);
+type RedirectIssue = typeof RedirectIssueSchema.Type;
+
 export interface RedirectWalk {
   readonly hops: readonly Hop[];
   /** Why the walk is not a clean permanent chain to a 2xx, empty when it is. */
-  readonly issues: readonly string[];
+  readonly issues: readonly RedirectIssue[];
   readonly terminal: Hop;
 }
 
@@ -45,38 +57,38 @@ interface Address {
 const hostName = (hostHeader: string) => hostHeader.replace(/:\d+$/u, '').toLowerCase();
 
 interface Step {
-  readonly issues: readonly string[];
+  readonly issues: readonly RedirectIssue[];
   /** Where the walk goes on; null ends it. */
   readonly next: Address | null;
 }
 
-const stop = (...issues: readonly string[]): Step => ({ issues, next: null });
+const stop = (...issues: readonly RedirectIssue[]): Step => ({ issues, next: null });
 
 /** What a redirect hop asks the walk to do: follow it, or end with the reason it cannot be followed. */
-const stepOf = (hop: Hop, key: string, admittedHosts: readonly string[], hopCount: number, maxHops: number): Step => {
+const stepOf = (hop: Hop, admittedHosts: readonly string[], hopCount: number, maxHops: number): Step => {
   const { location } = hop;
   if (hop.kind === undefined) {
     return stop();
   }
   if (location === undefined) {
-    return stop(`${hop.status} at ${key} carries no Location`);
+    return stop('missing_location');
   }
   if (!URL.canParse(location, `http://${hop.host}`)) {
-    return stop(`Location ${location} of ${key} is not a URL`);
+    return stop('invalid_location');
   }
   const target = new URL(location, `http://${hop.host}`);
   const targetHost = target.hostname.toLowerCase();
   if (target.protocol !== 'http:' && target.protocol !== 'https:') {
-    return stop(`Location ${location} of ${key} has the scheme ${target.protocol}`);
+    return stop('scheme');
   }
   if (!admittedHosts.includes(targetHost)) {
-    return stop(`open redirect: ${key} leads to ${target.hostname}, which no deployment admits`);
+    return stop('open_redirect');
   }
   if (hopCount >= maxHops) {
-    return stop(`more than ${maxHops} hops`);
+    return stop('too_many_hops');
   }
   return {
-    issues: targetHost === hostName(hop.host) ? [] : [`cross-host hop: ${hostName(hop.host)} to ${targetHost}`],
+    issues: targetHost === hostName(hop.host) ? [] : ['cross_host'],
     next: {
       host: target.port === '' ? target.hostname : `${target.hostname}:${target.port}`,
       path: `${target.pathname}${target.search}`,
@@ -99,13 +111,13 @@ export const walkRedirects = Effect.fn('StorefrontAcceptance.walkRedirects')(fun
   const maxHops = input.maxHops ?? 8;
   const hops: Hop[] = [];
   const seen = new Set<string>();
-  const issues: string[] = [];
+  const issues: RedirectIssue[] = [];
   let current: Address | null = input.start;
   while (current !== null) {
     const here: Address = current;
     const key = `${hostName(here.host)}${here.path}`;
     if (seen.has(key)) {
-      issues.push(`cycle: ${key} was already visited`);
+      issues.push('cycle');
       current = null;
     } else {
       seen.add(key);
@@ -125,14 +137,14 @@ export const walkRedirects = Effect.fn('StorefrontAcceptance.walkRedirects')(fun
         status: response.status,
       };
       hops.push(hop);
-      const step = stepOf(hop, key, input.admittedHosts, hops.length, maxHops);
+      const step = stepOf(hop, input.admittedHosts, hops.length, maxHops);
       issues.push(...step.issues);
       current = step.next;
     }
   }
   const redirects = hops.filter(({ kind }) => kind !== undefined);
   if (redirects.length > 1) {
-    issues.push(`chain of ${redirects.length} redirects`);
+    issues.push('chain');
   }
   const terminal = hops.at(-1);
   if (terminal === undefined) {

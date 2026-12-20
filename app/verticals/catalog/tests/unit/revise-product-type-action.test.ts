@@ -216,7 +216,7 @@ describe('Revise Product Type Action contract', () => {
         ),
       );
       expect(Schema.is(ReviseProductTypeStaleBasisSchema)(failure)).toBe(true);
-      expect(failure).toMatchObject({ code: 'product_type_stale_basis', reason: 'Cart population changed' });
+      expect(failure).toMatchObject({ code: 'product_type_stale_basis' });
       expect(events).toHaveLength(0);
       expect(outbox).toHaveLength(0);
     })

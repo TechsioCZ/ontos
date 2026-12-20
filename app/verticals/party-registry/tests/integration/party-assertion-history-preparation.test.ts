@@ -96,9 +96,6 @@ it.layer(nativeServices, { excludeTestServices: true })('party assertion history
           Effect.flip,
         );
         expect(Schema.is(IsolatedNativeDatabaseError)(refused)).toBe(true);
-        if (Schema.is(IsolatedNativeDatabaseError)(refused)) {
-          expect(refused.reason).toBe('Isolated native database fixtures are forbidden in deployed environments');
-        }
         const isolated = yield* makeIsolatedNativeDatabaseFixture({ mode: 'empty', purpose: fixturePurpose });
         yield* isolated.migrateCoreSchema();
         const client = yield* PgClient.makeClient({

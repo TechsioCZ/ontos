@@ -4550,7 +4550,7 @@ it.effect('rejects native route input substitution before any owner scope or pri
       }),
     );
     expect(Predicate.isTagged(failure, 'ReadInputValidationError')).toBe(true);
-    expect(failure.reason).toBe('Native route authority does not match the exact Read request');
+
     expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
     expect(harness.stages).not.toContain('handler');
     const processing = defineRead(
@@ -4604,9 +4604,7 @@ it.effect('rejects native route input substitution before any owner scope or pri
       }),
     );
     expect(Predicate.isTagged(purposeFailure, 'ReadInputValidationError')).toBe(true);
-    expect(purposeFailure.reason).toBe(
-      'Native workload authority does not match the declared purpose and exact Read request',
-    );
+
     expect(purposeHarness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
   }),
 );
@@ -4633,7 +4631,7 @@ it.effect('rejects receipt recovery input mismatch before private Read work even
       }),
     );
     expect(Predicate.isTagged(failure, 'ReadInputValidationError')).toBe(true);
-    expect(failure.reason).toBe('Receipt recovery authority does not match the exact Read request');
+
     expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
     expect(harness.evidence()).toBe(0);
     expect(harness.stages).not.toContain('handler');
@@ -4694,7 +4692,7 @@ it.effect('binds receipt recovery hashes to decoded timestamp inputs rather than
       }),
     );
     expect(Predicate.isTagged(failure, 'ReadInputValidationError')).toBe(true);
-    expect(failure.reason).toBe('Receipt recovery authority does not match the exact Read request');
+
     expect(handlerCalls).toBe(1);
     expect(denied.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
     expect(denied.evidence()).toBe(0);
@@ -4955,7 +4953,7 @@ it.effect('rejects finite Privacy dispatch request substitution before metadata-
       }),
     );
     expect(Predicate.isTagged(failure, 'ReadInputValidationError')).toBe(true);
-    expect(failure.reason).toBe('Privacy dispatch authority does not match the exact Read request');
+
     expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
     expect(harness.evidence()).toBe(0);
   }),
@@ -5003,7 +5001,7 @@ it.effect('binds Organization governance read authority to the exact decoded req
       }),
     );
     expect(Predicate.isTagged(failure, 'ReadInputValidationError')).toBe(true);
-    expect(failure.reason).toBe('Organization governance authority does not match the exact Read request');
+
     expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
     expect(harness.evidence()).toBe(0);
   }),

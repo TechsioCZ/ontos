@@ -170,7 +170,7 @@ describe('CRM registry-link completion', () => {
       const result = yield* observeClientPartySync(reconcileClientPartyBatch(db.read, identify, noWrite));
       expect(result).toEqual({ status: 'unavailable' });
       expect(db.writes).toEqual([]);
-      expect(outcomeOf(resultOf(result))).toMatchObject({ message: 'crm.registrySync.unavailable:0:0', ok: false });
+      expect(outcomeOf(resultOf(result)).ok).toBe(false);
     }),
   );
 

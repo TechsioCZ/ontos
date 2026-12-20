@@ -1,3 +1,4 @@
+import { column, queryPlan } from '../support/query-contract.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -320,15 +321,39 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 .from(partySourceEffectReceipts)
                 .where(eq(partySourceEffectReceipts.tenantId, tenantId));
               expect(receipts).toEqual([{ result: { partyRef: created.partyRef, revision: 2 } }]);
-              for (const command of queries.filter(({ query }) => query.startsWith('select'))) {
-                for (const forbidden of ['first_name', 'last_name', 'current_display_name', 'provenance_source']) {
-                  expect(command.query).not.toContain(forbidden);
+              let sawPartyRead = false;
+              for (const command of queries) {
+                const { select, targets } = yield* queryPlan(command.query);
+                if (select === undefined) {
+                  continue;
                 }
-                // The ownership guard compares the business name ONLY inside SQL and selects no raw name fact.
-                if (command.query.includes('normalized_value')) {
-                  expect(command.query).toContain('coalesce(');
+                const columns = targets.map((target) => {
+                  const expression = 'ResTarget' in target ? target.ResTarget.val : undefined;
+                  return column(
+                    expression !== undefined && 'TypeCast' in expression ? expression.TypeCast.arg : expression,
+                  );
+                });
+                const readTable = select.fromClause?.[0];
+                if (
+                  columns.includes('business_name') ||
+                  (readTable !== undefined && 'RangeVar' in readTable && readTable.RangeVar.relname === 'parties')
+                ) {
+                  sawPartyRead = true;
+                  expect(select.fromClause).toMatchObject([{ RangeVar: { schemaname: 'party', relname: 'parties' } }]);
+                  expect(select.lockingClause).toMatchObject([{ LockingClause: { strength: 'LCS_FORUPDATE' } }]);
+                  expect(columns).toEqual(['party_id', 'current_type', 'business_name', 'revision', 'archived_at']);
+                }
+                for (const forbidden of [
+                  'first_name',
+                  'last_name',
+                  'current_display_name',
+                  'provenance_source',
+                  'normalized_value',
+                ]) {
+                  expect(columns).not.toContain(forbidden);
                 }
               }
+              expect(sawPartyRead).toBe(true);
               const exposed = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
                 updated,
                 replay,

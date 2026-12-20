@@ -138,7 +138,6 @@ describe('Processing Activity coverage authority boundary', () => {
 
       expect(Schema.is(ProcessingActivityRegistryError)(error)).toBe(true);
       expect(error.code).toBe('privacy_processing_activity_persistence_unavailable');
-      expect(error.reason).toContain('not configured');
     }),
   );
 

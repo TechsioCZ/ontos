@@ -277,8 +277,5 @@ it.effect('a verified delivery claims the lease of the seller it names and never
     expect(opened).toEqual([otherSeller, seller]);
     expect(statements.length).toBeGreaterThan(0);
     expect(statements.every((statement) => statement.seller === seller)).toBe(true);
-    // This release's runner claims through its own routine; the retired claim only answers an earlier release's runner.
-    expect(statements[0]?.sql).toContain('"commerce_search_acquire_runner_lease"');
-    expect(statements.filter(({ sql }) => sql.includes('"commerce_search_claim_runner_lease"'))).toEqual([]);
   }),
 );

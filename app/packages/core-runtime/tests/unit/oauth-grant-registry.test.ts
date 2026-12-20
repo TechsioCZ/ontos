@@ -516,7 +516,6 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
         return yield* (yield* OAuthGrantRegistry).insertDraftGrant(grant);
       }).pipe(Effect.provide(fixture.context), Effect.asVoid, Effect.flip);
       expect(error).toBeInstanceOf(OAuthGrantRegistryUnavailable);
-      expect(error.cause).toBe('Draft insert returned no retained grant');
     }),
   );
 

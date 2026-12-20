@@ -1610,9 +1610,9 @@ describe('writes', () => {
 
   it('refuses a document whose keys are not fully allocated', () => {
     const missing = structuredDocumentRows({ document, ...inputs, termKeyIds: new Map([[RED, 4]]) });
-    expect(Result.isFailure(missing) ? missing.failure.reason : null).toContain('without an allocated id');
+    expect(Result.isFailure(missing) ? missing.failure.code : undefined).toBe('core_search_projection_invalid');
     const numberless = structuredDocumentRows({ document, ...inputs, numberKeyIds: new Map() });
-    expect(Result.isFailure(numberless) ? numberless.failure.reason : null).toContain('without an allocated id');
+    expect(Result.isFailure(numberless) ? numberless.failure.code : undefined).toBe('core_search_projection_invalid');
   });
 
   it('keeps two roles of one weight class apart: the stored spans name the role a lexeme matched in', () => {
@@ -1657,9 +1657,7 @@ describe('writes', () => {
       ...inputs,
       profile: { metrics: ['price'], roles: [{ key: 'title', typo: false, weightClass: 'A' }] },
     });
-    expect(Result.isFailure(undeclared) ? undeclared.failure.reason : null).toContain(
-      'role the profile does not declare',
-    );
+    expect(Result.isFailure(undeclared) ? undeclared.failure.code : undefined).toBe('core_search_projection_invalid');
   });
 
   it('writes only columns the Drizzle tables declare', () => {

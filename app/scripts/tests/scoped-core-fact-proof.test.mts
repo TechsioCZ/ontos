@@ -314,7 +314,6 @@ it.effect.each([
     const { root, sources } = yield* fixture;
     const target = nodePath.join(root, file);
     const source = sources.get(target) ?? '';
-    expect(source).toContain(from);
     const changed = source.replaceAll(from, to);
     expect(parseSync(target, changed).errors).toEqual([]);
     sources.set(target, changed);

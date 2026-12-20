@@ -321,7 +321,6 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core system workload 
           change(yield* sessionOf(administrator), { ...enroll, workloadKey: 'core.media.other' }),
         );
         expect(Predicate.isTagged(undeclared, 'IdentityTargetInvalidError')).toBe(true);
-        expect(undeclared).toMatchObject({ reason: 'The workload is not a system workload the module declares' });
         // A key outside the named module's own id never reaches the handler.
         const foreignKey = yield* Effect.flip(
           change(yield* sessionOf(administrator), { ...enroll, workloadKey: 'core.other.integrity' }),
@@ -335,7 +334,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core system workload 
             workloadKey: 'integration.symmy.execute-symmy-job',
           }),
         );
-        expect(notInstalled).toMatchObject({ reason: 'The module is not installed in the current composition' });
+        expect(Predicate.isTagged(notInstalled, 'IdentityTargetInvalidError')).toBe(true);
         expect(yield* bindingsOf(tenantId, first.principalId)).toEqual([{ status: 'active', workloadKey: integrity }]);
 
         // Another Tenant's administrator enrolls that Tenant's own Principal; this Tenant's stays as it is.

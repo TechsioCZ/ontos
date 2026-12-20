@@ -331,7 +331,7 @@ describe('a refused call says why, in one closed line (#1656 L3)', () => {
       const failure = yield* seen.capture(
         Effect.flip(stepOf(world, handoff, intentId, { scoped: diesBefore(world, PERMIT) })),
       );
-      expect(failure).toEqual(new HandoffStoreUnavailable({ reason: 'injected crash' }));
+      expect(failure).toBeInstanceOf(HandoffStoreUnavailable);
       expect(linesOf(seen.logs, 'CALL_REFUSAL_NOT_SAVED')).toHaveLength(1);
       expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
       expect(yield* deliveryAfter(yield* stepOf(world, handoff, intentId))).toBe('OutboxWorkerDeferred');

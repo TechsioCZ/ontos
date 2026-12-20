@@ -17,7 +17,7 @@ import {
   TenantIdSchema,
 } from '@app/core-runtime/access/ids';
 import { AccessPeopleDirectory } from '@app/core-runtime/access/intent/people-directory';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AccessApprovalsCommands } from '../../api/access-admin/approvals-commands.ts';
@@ -195,7 +195,7 @@ it.effect('answers "no amount" only when the published declaration governs none'
 it.effect('is unavailable, never "no amount", for an amount whose owner Action this process lacks', () =>
   Effect.gen(function* unregisteredAmount() {
     const failure = yield* Effect.flip(amountOf(frozenOf('finance.invoice.settle-action', DERIVED)));
-    expect(failure.reason).toContain('is not registered here');
+    expect(Predicate.isTagged(failure, 'ApprovalPortUnavailable')).toBe(true);
   }),
 );
 

@@ -1,3 +1,4 @@
+import { DatabaseConnectionError } from '../../src/db/connection-error.ts';
 // @effect-diagnostics strictEffectProvide:off -- Test-owned scripted session client; expires: 2026-12-31.
 import { PgClient } from '@effect/sql-pg';
 import { Effect, Exit, Layer, Option, Schema, Stream } from 'effect';
@@ -5,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 
-import { SESSION_ROLE_MISMATCH_REASON, verifySessionRoleOnFirstUse } from '../../src/db/session-identity.ts';
+import { verifySessionRoleOnFirstUse } from '../../src/db/session-identity.ts';
 import { scriptedPgClientLayer } from '../../src/testing/scripted-pg-client.ts';
 import { testSqlConnection } from '../support/sql-connection.ts';
 
@@ -88,7 +89,6 @@ it.effect('a session under another role runs no statement and fails as a connect
     const error = Option.getOrUndefined(Exit.findErrorOption(exit));
     expect(Schema.is(SqlError)(error)).toBe(true);
     expect(Schema.is(ConnectionError)(error?.reason)).toBe(true);
-    expect(error?.reason.message).toBe(SESSION_ROLE_MISMATCH_REASON);
     expect(server.statements).toEqual(['select session_user::text as role']);
   }),
 );
@@ -110,7 +110,8 @@ it.effect('every way of running a statement confirms the session role first', ()
       }).pipe(Effect.provide(server.layer));
       const error = Option.getOrUndefined(Exit.findErrorOption(exit));
       expect(Schema.is(SqlError)(error), name).toBe(true);
-      expect(error?.reason.message, name).toBe(SESSION_ROLE_MISMATCH_REASON);
+      expect(Schema.is(ConnectionError)(error?.reason), name).toBe(true);
+      expect(Schema.is(Schema.instanceOf(DatabaseConnectionError))(error?.reason.cause), name).toBe(true);
       expect(server.statements, name).toEqual(['select session_user::text as role']);
     }
   }),

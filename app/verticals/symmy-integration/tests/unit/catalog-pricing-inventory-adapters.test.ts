@@ -1,3 +1,4 @@
+import { SYMMY_PRODUCT_REASON } from '../../shared/domain/symmy-product-batch.ts';
 import { SourceStockItemProvisioningReceiptRequestSchema } from '@app/inventory/api/source-stock-item-provisioning-receipt';
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { executeProvisionSourceStockItemWithAuthorization } from '@app/inventory/api/client';
@@ -2430,7 +2431,7 @@ const updateEffectOf = () =>
   dependentEffect(
     {
       _tag: 'UpdateProduct',
-      payload: { expectedRevision: 1, reason: 'Symmy product import', targetLifecycle: 'ACTIVE' },
+      payload: { expectedRevision: 1, reason: SYMMY_PRODUCT_REASON, targetLifecycle: 'ACTIVE' },
     },
     updateOperation,
   );
@@ -2442,7 +2443,7 @@ const factsEffectOf = (named: readonly (typeof productParent)[] = []) =>
         evidenceRefs: ['symmy-product:key:0'],
         facts: { name: 'Chair' },
         locale: 'en',
-        reason: 'Symmy product import',
+        reason: SYMMY_PRODUCT_REASON,
       },
     },
     factsOperation,
@@ -2458,7 +2459,7 @@ const productTextRequest = {
   evidenceRefs: ['symmy-product:key:0'],
   facts: { description: 'Ocelové kladivo', name: 'Kladivo 500 g' },
   locale: 'cs-CZ',
-  reason: 'Symmy product import',
+  reason: SYMMY_PRODUCT_REASON,
 };
 const productFactsEffectOf = () =>
   dependentEffect({ _tag: 'SetProductLocalizedFacts', payload: productTextRequest }, productFactsOperation);
@@ -2467,7 +2468,7 @@ const skuEffectOf = (code: string, named: readonly (typeof productParent)[] = []
   dependentEffect(
     {
       _tag: 'AssignVariantSku',
-      payload: { code, evidenceRefs: ['symmy-product:key:0'], reason: 'Symmy product import' },
+      payload: { code, evidenceRefs: ['symmy-product:key:0'], reason: SYMMY_PRODUCT_REASON },
     },
     skuOperation,
     named,
@@ -2561,7 +2562,7 @@ const gtinEffectOf = (code = '4006381333931') => {
         attributionEvidenceRef: 'symmy-product:key:0',
         candidateJson: JSON.stringify(code),
         effectiveAt: '2026-01-01T00:00:00.000Z',
-        reason: 'Symmy product import',
+        reason: SYMMY_PRODUCT_REASON,
       },
     },
     { entrypointKey: 'commerce.catalog.confirm-gtin', moduleId: 'commerce.catalog', schemaVersion: '1' },
@@ -3005,7 +3006,7 @@ describe('Symmy commands on the Product the same job creates', () => {
     const retirement = dependentEffect(
       {
         _tag: 'UpdateProduct',
-        payload: { expectedRevision: 1, reason: 'Symmy product import', targetLifecycle: 'RETIRED' },
+        payload: { expectedRevision: 1, reason: SYMMY_PRODUCT_REASON, targetLifecycle: 'RETIRED' },
       },
       updateOperation,
     );
@@ -3250,7 +3251,7 @@ describe('Symmy commands on the Product the same job creates', () => {
           code: 'DIN933-M8x40-A2',
           evidenceRefs: ['symmy-product:key:0'],
           expectedRevision: 0,
-          reason: 'Symmy product import',
+          reason: SYMMY_PRODUCT_REASON,
           sourceCorrelation: variantSourceOf('initial-variant-1'),
           target: { kind: 'VARIANT', tenantId, variantId },
         },
@@ -3426,7 +3427,7 @@ describe('Symmy source-supplied Category assignment', () => {
     const selected = dependentEffect(
       {
         _tag: 'AddProductCategoryAssignment',
-        payload: { categoryRef, reason: 'Symmy product import' },
+        payload: { categoryRef, reason: SYMMY_PRODUCT_REASON },
       },
       operation,
     );
@@ -3461,7 +3462,7 @@ describe('Symmy source-supplied Category assignment', () => {
           assert.isDefined(resolved);
           expect(Schema.is(Schema.TaggedStruct('CatalogAddProductCategoryAssignment', {}))(resolved.intent)).toBe(true);
           expect(resolved.intent).toMatchObject({
-            payload: { categoryRef, productRef, reason: 'Symmy product import' },
+            payload: { categoryRef, productRef, reason: SYMMY_PRODUCT_REASON },
           });
           const proof = yield* originalProof({ ...input, effect: resolved });
           expect(
@@ -3480,7 +3481,7 @@ describe('Symmy source-supplied Category assignment', () => {
               payload: {
                 categoryRef: { ...categoryRef, resourceId: productId },
                 productRef,
-                reason: 'Symmy product import',
+                reason: SYMMY_PRODUCT_REASON,
               },
             },
           });
@@ -3501,7 +3502,7 @@ describe('Symmy source-supplied Category assignment', () => {
           parent: productParent,
           request: {
             _tag: 'AddProductCategoryAssignment',
-            payload: { categoryRef: { ...categoryRef, tenantId: productId }, reason: 'Symmy product import' },
+            payload: { categoryRef: { ...categoryRef, tenantId: productId }, reason: SYMMY_PRODUCT_REASON },
           },
         },
       });
@@ -4140,7 +4141,7 @@ const draftReplayFixture = Effect.fn('CpiAdapterFixture.draftReplay')(function* 
     classification: { kind: 'INDEPENDENT_PRODUCT' },
     description: 'Nový popis z ABRY',
     name: 'Přejmenovaný vrut z ABRY',
-    reason: 'Symmy product import',
+    reason: SYMMY_PRODUCT_REASON,
     sourceCorrelation: { ...sourceCorrelation, sourceOccurrenceId: 'draft-reimport-occurrence' },
     variantId,
   };

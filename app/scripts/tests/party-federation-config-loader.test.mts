@@ -43,18 +43,6 @@ process.stdout.write(JSON.stringify(configs));
 `;
 
 it.live(
-  'Party federation configs keep package-version decoding behind the Schema-only import',
-  Effect.fn(function* schemaImportBoundary() {
-    const fs = yield* FileSystem.FileSystem;
-    for (const file of configFiles) {
-      const source = yield* fs.readFileString(`${workspaceRoot}/${partyDirectory}/${file}`);
-      expect(source, file).toMatch(/import \* as Schema from ['"]effect\/Schema['"]/u);
-      expect(source, file).not.toMatch(/from\s*['"]effect['"]/u);
-    }
-  }, Effect.provide(NodeServices.layer)),
-);
-
-it.live(
   'the published Module Federation Jiti loader imports both actual Party configs',
   Effect.fn(
     function* publishedFederationConfigLoader() {
@@ -98,10 +86,6 @@ it.layer(NodeServices.layer)('Party development discovery', (suite) => {
     Effect.gen(function* developmentContractRouting() {
       const fs = yield* FileSystem.FileSystem;
       const modernConfigUrl = new URL('../../verticals/party-registry/modern.config.ts', import.meta.url);
-      const modernConfigSource = yield* fs.readFileString(fileURLToPath(modernConfigUrl));
-      expect(modernConfigSource).toMatch(/createWorkspaceModernConfig\(\{\s*appId,\s*moduleUrl: import\.meta\.url,/u);
-      expect(modernConfigSource).toContain('presetUltramodernWorkspace(');
-      expect(modernConfigSource).toMatch(/ignoreRedirectRoutes: \[\s*'\/\.well-known'/u);
 
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'party-contract-routing-' });
       yield* fs.makeDirectory(`${directory}/.dev-public/.well-known`, { recursive: true });

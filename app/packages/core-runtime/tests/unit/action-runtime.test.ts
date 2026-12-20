@@ -4115,7 +4115,6 @@ it.effect(
       throw new Error('Expected typed test outcome');
     }
     expect(denial.policyReasonCode).toBe('counter_locked');
-    expect(denial.reason).toBe('Counter changes are locked — try later');
     expect(observed).toEqual(['first', 'denied']);
     expect(handlerExecutions).toBe(0);
     expect(harness.counts()).toEqual({

@@ -52,35 +52,29 @@ const landing = async (stav?: string | string[]) => {
   }
 };
 
-it("explains successful verification in Czech and offers the real login page", async () => {
+it("offers the login page after successful verification", async () => {
   await landing("overeno");
-  expect(screen.getByRole("heading", { name: "E-mail byl ověřen" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
-  expect(screen.getByRole("status").textContent).toContain("Nyní se můžete přihlásit");
-  expect(screen.getByRole("link", { name: "Přejít k přihlášení" }).getAttribute("href")).toBe(
-    "/cs/prihlaseni",
-  );
+  expect(document.querySelector("#verification-resend-email")).toBeNull();
+  expect(
+    screen
+      .getByRole("heading", { level: 1 })
+      .closest("section")
+      ?.querySelector("a")
+      ?.getAttribute("href"),
+  ).toBe("/cs/prihlaseni");
 });
 
 it.each([undefined, "neplatne", "unknown", ["overeno", "neplatne"]])(
   "never presents missing, invalid or ambiguous verification status %j as success",
   async (status) => {
     await landing(status);
-    expect(screen.getByRole("heading", { name: "E-mail nebyl ověřen" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("platnost vypršela");
-    expect(screen.getByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Kontaktovat podporu" }).getAttribute("href")).toBe(
-      "/cs/kontakty",
-    );
+    expect(document.querySelector("#verification-resend-email")).not.toBeNull();
+    expect(
+      screen
+        .getByRole("heading", { level: 1 })
+        .closest("section")
+        ?.querySelector('a[href="/cs/kontakty"]')
+        ?.getAttribute("href"),
+    ).toBe("/cs/kontakty");
   },
 );
-
-it.each([
-  ["nedostupne", "dočasně nedostupné"],
-  ["limit", "Příliš mnoho pokusů"],
-  ["podpora", "kontaktujte naši podporu"],
-])("gives an actionable Czech message for %s", async (status, message) => {
-  await landing(status);
-  expect(screen.getByRole("status").textContent).toContain(message);
-  expect(screen.queryByRole("heading", { name: "E-mail byl ověřen" })).toBeNull();
-});

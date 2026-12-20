@@ -1,3 +1,4 @@
+import { HandoffStoreUnavailable } from '../../src/handoff/process-intent-handoff.ts';
 import type { MessageTransport } from '@app/communications-contracts/prepared-submission';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
@@ -284,7 +285,7 @@ describe('a binding that is not the published shape (#1656 M3)', () => {
       const handoff = handoffDouble();
       const { intentId } = yield* decideOne(world);
       const failure = yield* Effect.flip(stepOf(world, excessBinding(handoff), intentId));
-      expect(failure).toMatchObject({ reason: 'The prepared message could not be bound' });
+      expect(failure).toBeInstanceOf(HandoffStoreUnavailable);
       expect(yield* statesOf(world, intentId)).toEqual([]);
       expect(handoff.calls).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),

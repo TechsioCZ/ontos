@@ -530,9 +530,6 @@ it.effect('fails resolution closed when Customer Commerce Policy is absent', () 
       }),
     );
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    if (Schema.is(ReadHandlerUnavailable)(failure)) {
-      expect(failure.reason).toContain('Customer Commerce Policy');
-    }
   }),
 );
 

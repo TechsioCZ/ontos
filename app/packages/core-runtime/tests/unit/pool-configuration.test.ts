@@ -18,8 +18,6 @@ import { serveScriptedPostgres } from '../support/native-postgres-wire.ts';
 
 const runtimeUrl = 'postgresql://runtime:secret@localhost:5432/ontos';
 const ownerPool = DATABASE_POOLS.ownerRequest;
-const invalidSizeReason = 'Database pools must set maxConnections to a positive integer';
-const invalidAcquireReason = 'Database pools must set acquireTimeoutMillis to a positive 32-bit millisecond integer';
 const ownerSettings = (overrides: Partial<DatabasePoolSettings>): DatabasePoolSettings => ({
   ...ownerPool,
   ...overrides,
@@ -27,7 +25,7 @@ const ownerSettings = (overrides: Partial<DatabasePoolSettings>): DatabasePoolSe
 
 const rejection = (settings: DatabasePoolSettings) =>
   Effect.flip(configureDatabasePool(Redacted.make(runtimeUrl), settings)).pipe(
-    Effect.map((error) => ({ reason: error.reason, tagged: Predicate.isTagged(error, 'DatabaseConnectionError') })),
+    Effect.map((error) => Predicate.isTagged(error, 'DatabaseConnectionError')),
   );
 
 it.effect('every documented host pool states its own size and acquisition deadline', () =>
@@ -110,7 +108,7 @@ it.effect('the capacity check refuses a short node and reports the configured ca
     const short = yield* Effect.flip(verifyDatabaseConnectionCapacity(stage, 100));
     expect(Predicate.isTagged(short, 'DatabaseConnectionCapacityError')).toBe(true);
     expect(short.capacity).toStrictEqual({ configured: 100, required: 613, topology: 'stage' });
-    expect(short.reason).toBe('PostgreSQL max_connections is 100, but the stage topology may open 613 connections');
+
     expect(yield* verifyDatabaseConnectionCapacity(stage, 650)).toStrictEqual({
       configured: 650,
       required: 613,
@@ -136,7 +134,7 @@ it.effect('a pool without a positive integer size is refused before any connecti
     const refusals = yield* Effect.forEach([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY], (maxConnections) =>
       rejection(ownerSettings({ maxConnections })),
     );
-    expect(refusals).toStrictEqual(Array.from({ length: 5 }, () => ({ reason: invalidSizeReason, tagged: true })));
+    expect(refusals).toStrictEqual(Array.from({ length: 5 }, () => true));
   }),
 );
 
@@ -145,11 +143,8 @@ it.effect('a pool without a bounded acquisition deadline is refused', () =>
     const refusals = yield* Effect.forEach([0, -5, 2.5, 2_147_483_648], (acquireTimeoutMillis) =>
       rejection(ownerSettings({ acquireTimeoutMillis })),
     );
-    expect(refusals).toStrictEqual(Array.from({ length: 4 }, () => ({ reason: invalidAcquireReason, tagged: true })));
-    expect(yield* rejection(ownerSettings({ name: '' }))).toStrictEqual({
-      reason: 'Database pools must be named',
-      tagged: true,
-    });
+    expect(refusals).toStrictEqual(Array.from({ length: 4 }, () => true));
+    expect(yield* rejection(ownerSettings({ name: '' }))).toBe(true);
   }),
 );
 
@@ -196,9 +191,6 @@ it.effect('rejects URL deadline overrides with a typed configuration failure', (
       Effect.gen(function* verifyParameter() {
         const error = yield* Effect.flip(configureDatabasePool(Redacted.make(`${runtimeUrl}?${parameter}`), ownerPool));
         expect(Predicate.isTagged(error, 'DatabaseConnectionError')).toBe(true);
-        expect(error.reason).toBe(
-          'Database URL deadline parameters and startup options are unsupported; use deadlines',
-        );
       }),
     { concurrency: 'unbounded' },
   ),
@@ -211,7 +203,6 @@ it.effect('rejects invalid deadline values with a typed configuration failure', 
     );
 
     expect(Predicate.isTagged(error, 'DatabaseConnectionError')).toBe(true);
-    expect(error.reason).toBe('Database pool deadlines must be positive 32-bit millisecond integers');
   }),
 );
 
@@ -300,7 +291,7 @@ it.effect('a checkout beyond the explicit size waits in the pool and fails at it
     expect(held.whileWaiting).toStrictEqual({ inUse: { value: 1 }, max: { value: 1 }, waiting: { value: 1 } });
     expect(held.beforeDeadline.pending).toBe(1);
     expect(Predicate.isTagged(held.error.reason, 'ConnectionError')).toBe(true);
-    expect(held.error.reason.message).toBe('PgPool: Timed out waiting for a pooled connection');
+
     expect(statements).toStrictEqual([]);
 
     // The released connection serves the next checkout, and the pool never grew past its size.

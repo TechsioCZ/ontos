@@ -283,7 +283,8 @@ it.effect('binds OAuth consent to the dispatched Better Auth session without res
     expect(Exit.isFailure(result)).toBe(true);
     if (Exit.isFailure(result)) {
       expect(Cause.hasDies(result.cause)).toBe(true);
-      expect(Cause.pretty(result.cause)).toContain('Better Auth session lookup failed');
+      const defect = Result.getOrThrow(Cause.findDefect(result.cause));
+      expect(Cause.isUnknownError(defect) && defect.cause).toBe(failure);
     }
     expect(consentReads).toHaveLength(1);
     return yield* Effect.void;

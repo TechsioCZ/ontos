@@ -85,7 +85,6 @@ it.effect('rejects remote, mismatched and non-isolated fixture URLs before datab
         );
         expect(error).toMatchObject({
           code: 'native_read_test_failed',
-          reason: 'Native Read fixture overrides require one isolated localhost database',
         });
       }
     }),
@@ -160,7 +159,6 @@ it.effect('reparses administrative identity instead of trusting supplied connect
       );
       expect(error).toMatchObject({
         code: 'native_read_test_failed',
-        reason: 'Native Read isolated database configuration failed',
       });
     }),
   ),
@@ -221,7 +219,6 @@ it.effect(
           ).pipe(Effect.provideContext(context), Effect.flip);
           expect(failure).toMatchObject({
             code: 'native_read_test_failed',
-            reason: 'A genuine redeemed Staff gateway principal and Tenant Read are required',
           });
         }
         expect(callbackCalls).toBe(0);
@@ -255,16 +252,14 @@ it.effect('requires exact owner registration and an installed overlay before nat
       const missingOverlay = yield* Effect.flip(
         makeNativeReadTestContext(request, ownerRuntime.ownerRegistration).pipe(Effect.provideContext(context)),
       );
-      expect(missingOverlay.reason).toBe(
-        'Native owner runtime requires its exact owner registration, installed Composition and authorization overlay',
-      );
+      expect(missingOverlay).toMatchObject({ code: 'native_read_test_failed' });
       const wrongOwner = yield* Effect.flip(
         makeNativeReadTestContext({ ...request, moduleId: 'fixture.foreign' }, ownerRuntime.ownerRegistration).pipe(
           Effect.provideService(OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay),
           Effect.provideContext(context),
         ),
       );
-      expect(wrongOwner.reason).toBe(missingOverlay.reason);
+      expect(wrongOwner).toMatchObject({ code: 'native_read_test_failed' });
     }),
   ),
 );

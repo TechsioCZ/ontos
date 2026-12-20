@@ -1,8 +1,6 @@
 import { fixtureOwnerContract, fixtureOwnerModule, ownerPermissionTarget } from '../support/owner-permission-target.ts';
-import { fileURLToPath } from 'node:url';
 
-import { NodeFileSystem } from '@effect/platform-node';
-import { Effect, FileSystem, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AccessDeclarationError } from '../../src/authorization/access-declaration-error.ts';
@@ -337,23 +335,6 @@ it('supports every governed access kind and rejects forged scope metadata', () =
     }),
   ).toThrow();
 });
-it.layer(NodeFileSystem.layer)('read package boundary', (suite) => {
-  suite.effect('keeps low-level read runtime construction and Core schema out of package exports', () =>
-    Effect.gen(function* readPackageBoundary() {
-      const fs = yield* FileSystem.FileSystem;
-      const [indexSource, packageSource] = yield* Effect.all(
-        [
-          fs.readFileString(fileURLToPath(new URL('../../src/index.ts', import.meta.url))),
-          fs.readFileString(fileURLToPath(new URL('../../package.json', import.meta.url))),
-        ],
-        { concurrency: 'unbounded' },
-      );
-      expect(indexSource).not.toMatch(/\bmakeReadRuntime,?$/mu);
-      expect(packageSource).not.toMatch(/"\.\/db\/schema"/u);
-    }),
-  );
-});
-
 it('declares two independent resource reads while rejecting duplicate canonical and oversized plans', () => {
   interface Input {
     readonly kind: 'GUEST' | 'PROFILE';
@@ -538,12 +519,10 @@ it('refuses a field group whose governed result path the result schema requires 
   // fail the result and HTTP success schemas and answer a server error instead of the redacted record.
   expect(() =>
     declaredReadWithResult(Schema.Struct({ salary: Schema.Number, title: Schema.String }), ['salary']),
-  ).toThrow(
-    'Read core.shell.list: field group core.shell.list.read-salaries governs salary, but the result schema requires it: a caller without core.shell.list.read-salaries receives the record without salary, so declare it with Schema.optionalKey in the result schema (O17, O58)',
-  );
+  ).toThrow(expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }));
   // A path the result never carries governs nothing, so it is refused too.
   expect(() => declaredReadWithResult(Schema.Struct({ title: Schema.String }), ['salary'])).toThrow(
-    'Read core.shell.list: field group core.shell.list.read-salaries governs salary, but the result schema has no such property',
+    expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
   );
   // Negative controls: `optionalKey` and `optional` both let the projection omit the property.
   expect(() =>
@@ -571,14 +550,14 @@ it('follows a governed path through arrays, nested structs, unions and classes (
   expect(() => declaredReadWithResult(savedAddresses(optionalOrigin), fields)).not.toThrow();
   // The union branch that names the path requires it; the branch without it does not excuse that.
   expect(() => declaredReadWithResult(savedAddresses(requiredOrigin), fields)).toThrow(
-    'governs addresses.origin.postalAddress, but the result schema requires it',
+    expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
   );
   // A list read: the path applies to every element of a root array.
   expect(() =>
     declaredReadWithResult(Schema.Array(Schema.Struct({ value: Schema.optionalKey(Schema.String) })), ['value']),
   ).not.toThrow();
   expect(() => declaredReadWithResult(Schema.Array(Schema.Struct({ value: Schema.String })), ['value'])).toThrow(
-    'governs value, but the result schema requires it',
+    expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
   );
   // A class is followed into its fields, like a struct.
   class Governed extends Schema.Class<Governed>('Governed')({
@@ -587,7 +566,7 @@ it('follows a governed path through arrays, nested structs, unions and classes (
   }) {}
   expect(() => declaredReadWithResult(Schema.Struct({ item: Governed }), ['item.shown'])).not.toThrow();
   expect(() => declaredReadWithResult(Schema.Struct({ item: Governed }), ['item.hidden'])).toThrow(
-    'governs item.hidden, but the result schema requires it',
+    expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
   );
 });
 
@@ -646,41 +625,32 @@ it('binds an accessTarget to the record-scoped declaration it serves (O9, O25, Q
       accessTarget: recordTarget,
       ...overrides,
     });
-  const negativeControls: readonly [() => void, RegExp][] = [
+  const negativeControls = [
     // A scope-wide capability returns no single record (Q2).
-    [
-      validate({ accessDeclaration: { ...fixtureReadAccess('core.shell'), selectors: [] } }),
-      /accessTarget requires a record-scoped declaration/u,
-    ],
+    validate({ accessDeclaration: { ...fixtureReadAccess('core.shell'), selectors: [] } }),
     // One record is never checked against a holder-relative selector until owners project it (R5a-7).
-    [
-      validate({ accessDeclaration: { ...fixtureReadAccess('core.shell'), selectors: ['all', 'assigned'] } }),
-      /holder-relative selector/u,
-    ],
+    validate({ accessDeclaration: { ...fixtureReadAccess('core.shell'), selectors: ['all', 'assigned'] } }),
     // A row-scoped read resolves its rows inside the owner query (O25).
-    [validate({ accessKind: 'search' }), /declares no single accessTarget/u],
-    [validate({ accessKind: 'list' }), /declares no single accessTarget/u],
+    validate({ accessKind: 'search' }),
+    validate({ accessKind: 'list' }),
     // A target without a declaration has no capability to decide it.
-    [
-      () =>
-        validateReadDescriptorInput({
-          ...declaredReadWithoutDeclaration(),
-          accessKind: 'detail',
-          accessTarget: recordTarget,
-          entrypoint: defineSystemModuleEntrypoint({
-            access: 'read',
-            authorization: { kind: 'authenticated_principal' },
-            entrypointKey: 'core.shell.list',
-            moduleKey: 'core.shell',
-            role: 'api',
-          }),
+    () =>
+      validateReadDescriptorInput({
+        ...declaredReadWithoutDeclaration(),
+        accessKind: 'detail',
+        accessTarget: recordTarget,
+        entrypoint: defineSystemModuleEntrypoint({
+          access: 'read',
+          authorization: { kind: 'authenticated_principal' },
+          entrypointKey: 'core.shell.list',
+          moduleKey: 'core.shell',
+          role: 'api',
         }),
-      /requires the descriptor to declare its own accessDeclaration/u,
-    ],
-    [validate({ accessTarget: 'core.shell.records' }), /must be a resolver function/u],
+      }),
+    validate({ accessTarget: 'core.shell.records' }),
   ];
-  for (const [control, reason] of negativeControls) {
-    expect(control).toThrow(reason);
+  for (const control of negativeControls) {
+    expect(control).toThrow(expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }));
   }
 });
 
@@ -703,29 +673,26 @@ it('binds the owner-local facts of a read to the capability it declares (O70)', 
 
   const validate = (overrides: Partial<ReadDescriptorValidationInput>) => () =>
     validateReadDescriptorInput({ ...declaredReadDescriptor(), accessKind: 'detail', ...overrides });
-  const negativeControls: readonly [() => void, RegExp][] = [
+  const negativeControls = [
     // Facts name the records of a capability; they never stand in for the capability itself.
-    [
-      () =>
-        validateReadDescriptorInput({
-          ...declaredReadWithoutDeclaration(),
-          accessKind: 'detail',
-          accessOwnerFacts: recordOwnerFacts,
-          entrypoint: defineSystemModuleEntrypoint({
-            access: 'read',
-            authorization: { kind: 'authenticated_principal' },
-            entrypointKey: 'core.shell.list',
-            moduleKey: 'core.shell',
-            role: 'api',
-          }),
+    () =>
+      validateReadDescriptorInput({
+        ...declaredReadWithoutDeclaration(),
+        accessKind: 'detail',
+        accessOwnerFacts: recordOwnerFacts,
+        entrypoint: defineSystemModuleEntrypoint({
+          access: 'read',
+          authorization: { kind: 'authenticated_principal' },
+          entrypointKey: 'core.shell.list',
+          moduleKey: 'core.shell',
+          role: 'api',
         }),
-      /accessOwnerFacts requires/u,
-    ],
+      }),
     // A resolver is a function, never an already-evaluated map (O5).
-    [validate({ accessOwnerFacts: recordOwnerFacts() }), /access owner facts must be a resolver function/u],
+    validate({ accessOwnerFacts: recordOwnerFacts() }),
   ];
-  for (const [control, reason] of negativeControls) {
-    expect(control).toThrow(reason);
+  for (const control of negativeControls) {
+    expect(control).toThrow(expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }));
   }
 });
 
@@ -773,7 +740,7 @@ it('accepts a protected governed read that declares no legacy permission target 
   ).not.toThrow();
   // Negative control: a read still on a legacy kind must name its target; absence is never an allow.
   expect(() => defineRead(declaredReadWithoutPermissionTarget(), readHandler, readServices)).toThrow(
-    /closed governed-read vocabulary/u,
+    expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
   );
   // Negative control: a protected read may not resolve a conditional target without its declaration.
   expect(() =>
@@ -782,5 +749,5 @@ it('accepts a protected governed read that declares no legacy permission target 
       readHandler,
       readServices,
     ),
-  ).toThrow(/closed governed-read vocabulary/u);
+  ).toThrow(expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }));
 });

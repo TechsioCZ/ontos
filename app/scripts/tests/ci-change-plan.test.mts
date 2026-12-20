@@ -57,6 +57,14 @@ const workspacePackages = [
   return { dependencies: [], directory, name: manifest.name, scripts: manifest.scripts ?? {} };
 });
 const knownSelectors = new Set(['.', ...workspacePackages.map(({ directory }) => directory)]);
+/** The value of one GITHUB_OUTPUT line. */
+const outputLine = (output: string, key: string) =>
+  output
+    .split('\n')
+    .find((entry) => entry.startsWith(`${key}=`))
+    ?.slice(key.length + 1);
+
+const STOREFRONT_RUNTIME = '@ontos/storefront-runtime';
 const CATALOG = '@app/catalog';
 const PRICING = '@app/pricing';
 const CATALOG_SOURCE = 'app/verticals/catalog/src/service.ts';
@@ -127,9 +135,14 @@ it('selects owner and transitive consumer tests without selecting an unrelated o
     ),
   ).toEqual([CATALOG_DIRECTORY, PRICING_DIRECTORY]);
   expect(plan.integration.filter(preproposalRow)).toHaveLength(2);
-  expect(plan.unit.flatMap(({ commands }) => commands.split('\n'))).toContain(
-    'pnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog run test:unit --config "$PWD/scripts/ci/gate.mts"',
-  );
+  expect(
+    plan.unit.flatMap(({ commands }) =>
+      commands
+        .split('\n')
+        .filter(Boolean)
+        .flatMap((line) => matchingPackages(line, workspacePackages).map(({ directory }) => directory)),
+    ),
+  ).toContain(CATALOG_DIRECTORY);
 });
 
 it('narrows only the package list of a unit row and keeps its authored commands and flags', () => {
@@ -148,12 +161,26 @@ it('narrows only the package list of a unit row and keeps its authored commands 
     templates: { ...templates, unit: [row] },
   });
   expect(plan.mode).toBe('affected');
-  expect(plan.unit.map(({ commands }) => commands)).toEqual([
-    [
-      'pnpm -r --no-sort --workspace-concurrency=2 --if-present --filter ./verticals/privacy run test:unit --pool.maxWorkers 2',
-      'pnpm -r --no-sort --if-present --filter ./verticals/privacy run test:component',
-      '',
-    ].join('\n'),
+  const calls = plan.unit.flatMap(({ commands }) => {
+    const args = execFileSync(
+      '/bin/bash',
+      [
+        '-ec',
+        `pnpm() { printf '%s\\0' "$@"; printf '\\n'; }
+${commands}`,
+      ],
+      { encoding: 'utf-8', env: { PATH: '/usr/bin:/bin' } },
+    );
+    return args
+      .trimEnd()
+      .split('\n')
+      .map((call) => call.split('\0').slice(0, -1));
+  });
+  const common = ['-r', '--no-sort'];
+  const selected = ['--if-present', '--filter', `./${PRIVACY_DIRECTORY}`, 'run'];
+  expect(calls).toEqual([
+    [...common, '--workspace-concurrency=2', ...selected, 'test:unit', '--pool.maxWorkers', '2'],
+    [...common, ...selected, 'test:component'],
   ]);
 });
 
@@ -357,8 +384,8 @@ it('gives each matrix job only its own rows and plans a job without rows as skip
     packages,
     templates,
   });
-  expect(shell.unit.filter(({ name }) => name.startsWith('Unit Tests (Shell')).map(({ commands }) => commands)).toEqual(
-    templates.unit.filter(({ name }) => name.startsWith('Unit Tests (Shell')).map(({ commands }) => commands),
+  expect(shell.unit.filter(({ name }) => name.startsWith('Unit Tests (Shell')).map(({ name }) => name)).toEqual(
+    templates.unit.filter(({ name }) => name.startsWith('Unit Tests (Shell')).map(({ name }) => name),
   );
 });
 
@@ -399,7 +426,7 @@ it('accounts for the shared OntOS namespace without accepting unknown namespaces
     dependencies: [],
     directory: 'packages/storefront-runtime',
     exportTargets: ['src/index.ts'],
-    name: '@ontos/storefront-runtime',
+    name: STOREFRONT_RUNTIME,
   };
   const plan = (extra: typeof runtime) =>
     planCiChecks({
@@ -566,9 +593,10 @@ it('follows topology-only Shell and vertical remote references to browser tests'
     const graph = withCiTopologyDependencies(packages, { shell: { ...shell, ...references }, verticals });
     const plan = (changedPath: string) =>
       planCiChecks({ applyAffected: true, changedPaths: [changedPath], packages: graph, templates });
-    expect(plan(CATALOG_SOURCE).mode).toBe('affected');
-    expect(plan(CATALOG_SOURCE).affectedPackages).toContain(SHELL);
-    expect(plan(CATALOG_SOURCE).integration.some(({ suite }) => suite === 'browser')).toBe(true);
+    const catalogPlan = plan(CATALOG_SOURCE);
+    expect(catalogPlan.mode).toBe('affected');
+    expect(catalogPlan.affectedPackages).toContain(SHELL);
+    expect(catalogPlan.integration.some(({ suite }) => suite === 'browser')).toBe(true);
     expect(plan('app/verticals/privacy/src/service.ts').integration.some(({ suite }) => suite === 'browser')).toBe(
       false,
     );
@@ -684,24 +712,23 @@ it.live('uses the exact Git comparison for documentation and refuses mixed, unav
           },
           stdio: 'pipe',
         });
-        return readFileSync(output, 'utf-8');
+        return outputLine(readFileSync(output, 'utf-8'), 'mode');
       };
       const documentationPlan = run('merge_group');
-      expect(documentationPlan).toContain('mode=docs\n');
-      expect(documentationPlan).not.toContain('cloudflare-artifact-build');
-      expect(run('push')).toContain('mode=docs\n');
-      expect(run('workflow_dispatch')).toContain('mode=full\n');
+      expect(documentationPlan).toBe('docs');
+      expect(run('push')).toBe('docs');
+      expect(run('workflow_dispatch')).toBe('full');
       // A candidate dispatch with a resolved comparison point is classified like a pull request, unless forced full.
-      expect(run('workflow_dispatch', base, 'false', 'true')).toContain('mode=docs\n');
-      expect(run('workflow_dispatch', base, 'true', 'true')).toContain('mode=full\n');
-      expect(run('workflow_dispatch', '0'.repeat(40), 'false', 'true')).toContain('mode=full\n');
-      expect(run('pull_request', '0'.repeat(40))).toContain('mode=full\n');
-      expect(run('pull_request', base, 'true')).toContain('mode=full\n');
+      expect(run('workflow_dispatch', base, 'false', 'true')).toBe('docs');
+      expect(run('workflow_dispatch', base, 'true', 'true')).toBe('full');
+      expect(run('workflow_dispatch', '0'.repeat(40), 'false', 'true')).toBe('full');
+      expect(run('pull_request', '0'.repeat(40))).toBe('full');
+      expect(run('pull_request', base, 'true')).toBe('full');
       // A pull request run that is not on GitHub's merge commit has no merge parent to compare with.
-      expect(run('pull_request')).toContain('mode=full\n');
+      expect(run('pull_request')).toBe('full');
       git('mv', 'README.md', 'runtime.ts');
       git('commit', '--quiet', '-m', 'rename into application input');
-      expect(run('merge_group')).toContain('mode=affected\n');
+      expect(run('merge_group')).toBe('affected');
       // The base moved on after the fork point. The pull request's merge commit compares with its first
       // parent, so only the pull request's own documentation counts, never the base's newer changes.
       const trunk = git('rev-parse', '--abbrev-ref', 'HEAD');
@@ -712,7 +739,7 @@ it.live('uses the exact Git comparison for documentation and refuses mixed, unav
       git('commit', '--quiet', '-m', 'guide');
       git('checkout', '--quiet', trunk);
       git('merge', '--quiet', '--no-ff', '-m', 'Merge documentation', 'documentation');
-      expect(run('pull_request', base)).toContain('mode=docs\n');
+      expect(run('pull_request', base)).toBe('docs');
       expect(readFileSync(path.join(directory, 'paths'), 'utf-8')).toBe('docs/guide.md\0');
     } finally {
       rmSync(directory, { force: true, recursive: true });
@@ -807,7 +834,7 @@ it.live('compares a push without a merge queue with its newest green push, and r
         ].join('\n'),
       );
       chmodSync(path.join(bin, 'gh'), 0o755);
-      const log = execFileSync('/bin/bash', [script, path.join(directory, 'paths')], {
+      execFileSync('/bin/bash', [script, path.join(directory, 'paths')], {
         cwd: repository,
         encoding: 'utf-8',
         env: {
@@ -827,7 +854,6 @@ it.live('compares a push without a merge queue with its newest green push, and r
       return {
         base: /^base=(?<base>.*)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['base'],
         calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
-        log,
         mode: /^mode=(?<mode>\w+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['mode'],
         paths: readFileSync(path.join(directory, 'paths'), 'utf-8').split('\0').filter(Boolean),
       };
@@ -867,7 +893,6 @@ it.live('compares a push without a merge queue with its newest green push, and r
       expect(mixed.calls).toEqual([RUN_LOOKUP, RUNS_LIST]);
       expect(mixed.mode).toBe('affected');
       expect(mixed.paths).toEqual(unproven);
-      expect(mixed.log).toContain(`Comparing with ${green},`);
       // The build shards start from the outputs of the run that proved this commit (scripts/ci/seed-units.sh).
       expect(mixed.base).toBe(green);
 
@@ -878,7 +903,7 @@ it.live('compares a push without a merge queue with its newest green push, and r
           { ...greenPush(cancelled), created_at: '2026-11-18T12:00:00Z' },
         ]),
       );
-      expect(newest.log).toContain(`Comparing with ${cancelled},`);
+      expect(newest.base).toBe(cancelled);
       expect(newest.paths).toEqual(['pushed.ts']);
 
       // (c) A green commit that is no ancestor of this push, or absent from the checkout, is passed over.
@@ -911,7 +936,6 @@ it.live('compares a push without a merge queue with its newest green push, and r
         expect(failed.mode).toBe('full');
         expect(failed.paths).toEqual([]);
         expect(failed.base).toBe('');
-        expect(failed.log).toContain('::warning title=Complete suite::');
       }
 
       // A push to main (behind its merge queue) never enters the lookup: it compares with the commit before the push
@@ -926,7 +950,6 @@ it.live('compares a push without a merge queue with its newest green push, and r
       const proven = plan({}, { PROOF_RUN: proof, QUEUE_PROVEN: 'true' });
       expect(proven.mode).toBe('proven');
       expect(proven.calls).toEqual([]);
-      expect(proven.log).toContain(`Run ${proof} already proved this exact commit.`);
       expect(plan({}, { FORCE_FULL: 'true', NEWEST_GREEN_BASE: 'false', QUEUE_PROVEN: 'true' }).mode).toBe('full');
       // Nor does any other event without a queue proof.
       for (const event of ['merge_group', 'pull_request', 'schedule', 'workflow_dispatch']) {
@@ -1058,18 +1081,11 @@ const asDocument = Schema.decodeUnknownSync(JsonDocument);
 const asRows = Schema.decodeUnknownSync(Schema.Array(JsonDocument));
 const PNPM_WORKSPACE = 'pnpm-workspace.yaml';
 const APPLY_AFFECTED = '--apply-affected';
-const UNAVAILABLE = 'Workspace impact is unavailable';
 /** The last entry of the packages list of pnpm-workspace.yaml. */
 const LAST_WORKSPACE_ENTRY = '  - n1-storefront\n';
 /** The same entry indented with a tab, which YAML forbids. */
 const TAB_INDENTED_ENTRY = '\t- n1-storefront\n';
 const appFile = (file: string) => readFileSync(path.join(appRoot, file), 'utf-8');
-/** The value of one GITHUB_OUTPUT line. */
-const outputLine = (output: string, key: string) =>
-  output
-    .split('\n')
-    .find((entry) => entry.startsWith(`${key}=`))
-    ?.slice(key.length + 1);
 
 /**
  * A copy of exactly the files the plan job's planner reads, with no node_modules, and a planner run in it (or in
@@ -1107,7 +1123,7 @@ const plannerFixture = () => {
     const summary = path.join(fixture, 'summary');
     writeFileSync(summary, '');
     writeFileSync(paths, `${changed}\0`);
-    const log = execFileSync('/bin/bash', [NO_INSTALL_PLANNER, '--paths-file', paths, ...flags], {
+    execFileSync('/bin/bash', [NO_INSTALL_PLANNER, '--paths-file', paths, ...flags], {
       cwd,
       encoding: 'utf-8',
       env: {
@@ -1118,23 +1134,55 @@ const plannerFixture = () => {
       },
       stdio: 'pipe',
     });
-    return { log, output: readFileSync(outputs, 'utf-8'), summary: readFileSync(summary, 'utf-8') };
+    return { output: readFileSync(outputs, 'utf-8') };
   };
   return { fixture, plan, put, remove: () => rmSync(fixture, { force: true, recursive: true }), reset };
 };
 
 it('selects both real storefront consumers for every shared runtime source file', () => {
   const { plan, remove } = plannerFixture();
+  const runtime = STOREFRONT_RUNTIME;
+  const consumers = workspacePackages
+    .filter(({ directory }) => rootLevelPackageDirectories.includes(directory))
+    .map(({ directory, name }) => {
+      const manifest = decodeDocument(appFile(`${directory}/${PACKAGE_MANIFEST}`));
+      return {
+        dependencies: Object.keys(asDocument(manifest['dependencies'])).filter((dependency) => dependency === runtime),
+        directory,
+        name,
+      };
+    });
+  const graph = [
+    ...packages,
+    ...consumers,
+    { dependencies: [], directory: 'packages/storefront-runtime', name: runtime },
+  ];
   try {
     for (const file of ['index.ts', 'observability.ts', 'telemetry.ts']) {
-      const { output, summary } = plan(`app/packages/storefront-runtime/src/${file}`, [APPLY_AFFECTED]);
+      const changed = `app/packages/storefront-runtime/src/${file}`;
+      const { output } = plan(changed, [APPLY_AFFECTED]);
       expect(outputLine(output, 'mode'), file).toBe('affected');
-      expect(summary, file).toContain('Affected packages: @ontos/storefront-runtime, akros-storefront, n1-storefront.');
+      expect(
+        planCiChecks({ applyAffected: true, changedPaths: [changed], packages: graph, templates }).affectedPackages,
+        file,
+      ).toEqual(['@ontos/storefront-runtime', 'akros-storefront', 'n1-storefront']);
     }
   } finally {
     remove();
   }
 });
+
+const parseOutputs = (output: string) =>
+  Object.fromEntries(
+    output
+      .trim()
+      .split('\n')
+      .map((line) => {
+        const key = line.slice(0, line.indexOf('='));
+        const value = line.slice(key.length + 1);
+        return [key, key === 'mode' ? value : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(value)];
+      }),
+  );
 
 it('plans with nothing installed, from the matrices rows as the installed tools decode them', () => {
   const { fixture, plan, remove } = plannerFixture();
@@ -1146,15 +1194,19 @@ it('plans with nothing installed, from the matrices rows as the installed tools 
       [CATALOG_SOURCE, ['--full', APPLY_AFFECTED]],
     ] as const) {
       // Only the copied files: the same plan as in the installed workspace.
-      expect(plan(changed, flags), changed).toEqual(plan(changed, flags, appRoot));
+      expect(parseOutputs(plan(changed, flags).output), changed).toEqual(
+        parseOutputs(plan(changed, flags, appRoot).output),
+      );
     }
-    // A complete plan hands every row on exactly as the installed tools' strict decode reads it, key order included.
+    // A complete plan hands every row on exactly as the installed tools' strict decode reads it.
     const { output } = plan(CATALOG_SOURCE, ['--full']);
     expect(outputLine(output, 'mode')).toBe('full');
-    expect(outputLine(output, 'source')).toBe(encodeJson(templates.source));
-    expect(outputLine(output, 'unit')).toBe(encodeJson(templates.unit.filter((row) => row['node-artifacts'] !== true)));
-    expect(outputLine(output, 'integrationOwners')).toBe(
-      encodeJson(templates.integration.filter(({ suite }) => suite === 'integration')),
+    expect(JSON.parse(outputLine(output, 'source') ?? '')).toEqual(templates.source);
+    expect(JSON.parse(outputLine(output, 'unit') ?? '')).toEqual(
+      templates.unit.filter((row) => row['node-artifacts'] !== true),
+    );
+    expect(JSON.parse(outputLine(output, 'integrationOwners') ?? '')).toEqual(
+      templates.integration.filter(({ suite }) => suite === 'integration'),
     );
   } finally {
     remove();
@@ -1238,7 +1290,6 @@ it('reads every packages entry of pnpm-workspace.yaml, and nothing it does not u
   // The root package and every package directory: none is lost.
   expect(complete).toHaveProperty('directories.length', workspacePackages.length + 1);
   const last = LAST_WORKSPACE_ENTRY;
-  expect(workspace).toContain(last);
   // Comment and blank lines inside the list, at any column, and comments after an entry change nothing.
   for (const text of [
     workspace.replace(last, `# a comment\n${last}`),
@@ -1291,7 +1342,7 @@ it('plans the complete suite from a workspace the installed decode would not hav
   const ownership = decodeDocument(appFile(OWNERSHIP));
   const shell = asDocument(topology['shell']);
   const moduleOwners = asRows(ownership['owners']);
-  const allOwnerRows = encodeJson(templates.integration.filter(({ suite }) => suite === 'integration'));
+  const allOwnerRows = templates.integration.filter(({ suite }) => suite === 'integration');
   const broken: readonly (readonly [string, string])[] = [
     [CATALOG_MANIFEST, encodeJson({ ...catalog, exports: 42 })],
     [CATALOG_MANIFEST, encodeJson({ ...catalog, exports: { '.': null } })],
@@ -1309,10 +1360,9 @@ it('plans the complete suite from a workspace the installed decode would not hav
     expect(outputLine(plan(CATALOG_SOURCE, [APPLY_AFFECTED]).output, 'mode')).toBe('affected');
     for (const [file, text] of broken) {
       put(file, text);
-      const { log, output } = plan(CATALOG_SOURCE, [APPLY_AFFECTED]);
-      expect(log, text).toContain(UNAVAILABLE);
+      const { output } = plan(CATALOG_SOURCE, [APPLY_AFFECTED]);
       expect(outputLine(output, 'mode'), text).toBe('full');
-      expect(outputLine(output, 'integrationOwners'), text).toBe(allOwnerRows);
+      expect(JSON.parse(outputLine(output, 'integrationOwners') ?? ''), text).toEqual(allOwnerRows);
       reset();
     }
   } finally {

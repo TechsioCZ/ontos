@@ -1,3 +1,4 @@
+import { loadModule, parseSync } from 'libpg-query';
 import {
   extractVerticalRuntimeSafeDescriptors,
   OntosMcpTextSchema,
@@ -141,11 +142,17 @@ const stockedCategoryPaths = [
   { categoryId: null, path: ['a-root'] },
   { categoryId: 'hidden-child', path: null },
 ];
+const catalogSelect = (sql: string) => {
+  const statement = parseSync(sql).stmts?.[0]?.stmt;
+  expect(statement).toHaveProperty('SelectStmt');
+  return statement && 'SelectStmt' in statement ? statement.SelectStmt : undefined;
+};
+const catalogSource = (sql: string) => {
+  const source = catalogSelect(sql)?.fromClause?.[0];
+  return source && 'RangeVar' in source ? source.RangeVar.relname : undefined;
+};
 const isStockedPathsQuery = (sql: string) =>
-  sql.includes('from "demo_merchandise"."products"') &&
-  sql.includes(
-    'group by "demo_merchandise"."products"."category_id", "demo_merchandise"."products"."category_path_ids"',
-  );
+  catalogSource(sql) === 'products' && catalogSelect(sql)?.groupClause?.length === 2;
 const catalogInvocation = (query: StorefrontCatalogQueryInput) => ({
   input: { view: { storefront: true, storefrontCatalog: Schema.decodeSync(StorefrontCatalogQuerySchema)(query) } },
   principal: catalogScope,
@@ -166,6 +173,7 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
   suite.effect('category-only reads return published stocked paths in order without paging products', () =>
     Effect.gen(function* categoryOnlyRead() {
       const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
+      yield* Effect.promise(() => loadModule());
       const harness = yield* makeReadTestHarness({
         accessDecision: gate.bound,
         executeOwnerQuery: ({ params, scope, sql }) => {
@@ -175,7 +183,7 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
           if (isStockedPathsQuery(sql)) {
             return Effect.succeed(stockedCategoryPaths);
           }
-          if (sql.includes('from "demo_merchandise"."catalog_heads"')) {
+          if (catalogSource(sql) === 'catalog_heads') {
             return Effect.succeed([
               {
                 aiChanges: null,
@@ -187,8 +195,13 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
               },
             ]);
           }
-          if (sql.includes('from "demo_merchandise"."categories"')) {
-            expect(sql).toContain('order by "demo_merchandise"."categories"."ordinal" asc');
+          if (catalogSource(sql) === 'categories') {
+            expect(catalogSelect(sql)?.sortClause?.[0]).toMatchObject({
+              SortBy: {
+                node: { ColumnRef: { fields: expect.arrayContaining([{ String: { sval: 'ordinal' } }]) } },
+                sortby_dir: 'SORTBY_ASC',
+              },
+            });
             return Effect.succeed(catalogCategoryRows);
           }
           return Effect.die(`Unexpected owner SQL: ${sql}`);
@@ -214,7 +227,11 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
       const { evidenceWrites, ownerQueries, stages } = harness.snapshot();
       expect(ownerQueries).toHaveLength(3);
       expect(ownerQueries.filter(({ sql }) => isStockedPathsQuery(sql))).toHaveLength(1);
-      expect(ownerQueries.every(({ sql }) => !sql.includes('count(*)::int'))).toBe(true);
+      expect(
+        ownerQueries
+          .map(({ sql }) => catalogSource(sql))
+          .toSorted((left, right) => (left ?? '').localeCompare(right ?? '')),
+      ).toEqual(['catalog_heads', 'categories', 'products']);
       expect(evidenceWrites).toBe(1);
       expect(stages).toContain('result_decoded');
     }),
@@ -223,15 +240,25 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
   suite.effect('ordinary catalog modes still count/page products and return the identical visible category tree', () =>
     Effect.gen(function* ordinaryCatalogRead() {
       const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
+      yield* Effect.promise(() => loadModule());
       const harness = yield* makeReadTestHarness({
         accessDecision: gate.bound,
         executeOwnerQuery: ({ sql }) => {
           if (isStockedPathsQuery(sql)) {
             return Effect.succeed(stockedCategoryPaths);
           }
-          if (sql.includes('from "demo_merchandise"."products"')) {
-            expect(sql).toContain('count(*)::int');
-            expect(sql).toContain('"demo_merchandise"."price_tiers"');
+          const source = catalogSelect(sql)?.fromClause?.[0];
+          if (source && 'JoinExpr' in source && source.JoinExpr.jointype === 'JOIN_LEFT') {
+            expect(source.JoinExpr.rarg).toMatchObject({
+              RangeSubselect: {
+                subquery: {
+                  SelectStmt: {
+                    fromClause: [{ RangeVar: { relname: 'products', schemaname: 'demo_merchandise' } }],
+                    limitCount: expect.anything(),
+                  },
+                },
+              },
+            });
             // The left-joined page is empty; Drizzle still maps its head and total.
             return Effect.succeed([
               [
@@ -254,7 +281,7 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
               ],
             ]);
           }
-          if (sql.includes('from "demo_merchandise"."categories"')) {
+          if (catalogSource(sql) === 'categories') {
             return Effect.succeed(catalogCategoryRows);
           }
           return Effect.die(`Unexpected owner SQL: ${sql}`);
@@ -290,6 +317,7 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
   suite.effect('category-only reads reject a cross-tenant principal before owner SQL', () =>
     Effect.gen(function* crossTenantCategories() {
       const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
+      yield* Effect.promise(() => loadModule());
       const harness = yield* makeReadTestHarness({
         accessDecision: gate.bound,
         executeOwnerQuery: () => Effect.die('Cross-tenant owner SQL must not run'),
@@ -317,11 +345,11 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
     Effect.gen(function* missingCategoryHead() {
       const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
       const tables: string[] = [];
+      yield* Effect.promise(() => loadModule());
       const harness = yield* makeReadTestHarness({
         accessDecision: gate.bound,
         executeOwnerQuery: ({ sql }) => {
-          tables.push(sql.includes('"demo_merchandise"."catalog_heads"') ? 'head' : 'other');
-          expect(sql.startsWith('select') || sql.startsWith('with')).toBe(true);
+          tables.push(catalogSource(sql) ?? 'other');
           return Effect.succeed([]);
         },
         operationTime,
@@ -334,16 +362,17 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         .pipe(Effect.provide(harness.layer), Effect.provideService(AccessDecisionGate, gate.accessDecision));
       expect(result).toMatchObject({ products: [], revision: 0 });
       // The head is read, never written: a read creates no catalog row.
-      expect(tables[0]).toBe('head');
+      expect(tables[0]).toBe('catalog_heads');
     }),
   );
   suite.effect('unfinished bootstrap rejects category reads before any partial category data escapes', () =>
     Effect.gen(function* unfinishedBootstrap() {
       const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
+      yield* Effect.promise(() => loadModule());
       const harness = yield* makeReadTestHarness({
         accessDecision: gate.bound,
         executeOwnerQuery: ({ sql }) => {
-          expect(sql).toContain('from "demo_merchandise"."catalog_heads"');
+          expect(catalogSource(sql)).toBe('catalog_heads');
           return Effect.succeed([
             {
               aiChanges: null,

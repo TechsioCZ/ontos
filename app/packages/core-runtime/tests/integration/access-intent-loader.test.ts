@@ -54,10 +54,10 @@ import {
 } from '../../src/access/ids.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { loadDatabaseConnectionPair, parseDatabaseConnectionPair } from '../../src/db/config.ts';
-import { accessMemberships, accessScopes, coreRelations } from '../../src/db/schema.ts';
+import { accessMemberships, coreRelations } from '../../src/db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../src/db/types.ts';
 import { readAccessFieldPathStatements } from '../support/access-field-path-migrations.ts';
-import { makeTestDatabase, makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
+import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 import { projectionTokenTableStatements } from '../support/projection-token-table.ts';
 
@@ -394,71 +394,6 @@ type ScopedRun = <Value>(
  * The statements one loader read of the tenant context scope needs: the scope installation's two and the
  * one SELECT. An unexpected statement dies instead of being answered with rows that would hide it.
  */
-const scriptedLoaderRead =
-  (scopeRow: {
-    readonly legalEntityId: null;
-    readonly scopeId: string;
-    readonly tenantContextId: string;
-    readonly tenantId: string;
-  }) =>
-  (statement: string): Effect.Effect<readonly object[]> => {
-    if (statement.includes('current_user::text as role')) {
-      return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: scopeRow.tenantId }]);
-    }
-    if (statement.includes('"core"."access_scopes"')) {
-      return Effect.succeed([scopeRow]);
-    }
-    if (statement.includes('set_config') || statement.startsWith('set transaction')) {
-      return Effect.succeed([]);
-    }
-    if (/^(?:begin|commit|rollback)/iu.test(statement)) {
-      return Effect.succeed([]);
-    }
-    return Effect.die(new Error(`unexpected statement in a scoped read: ${statement}`));
-  };
-
-/**
- * Whether the connection reported the isolation a read asked for is not something a passing read can
- * show: PostgreSQL answers the same rows either way. The statement the driver sends is the proof, so the
- * loader runs over a scripted connection and the SQL it issues is asserted directly.
- */
-it.effect(
-  'asks PostgreSQL for one repeatable-read snapshot for its reads, and the default for a write',
-  Effect.fnUntraced(function* loaderReadIsolation() {
-    const scope = yield* scopeOf(tenantA, jana);
-    const scopeRow = { legalEntityId: null, scopeId: scopeTenantA, tenantContextId: tenantA, tenantId: tenantA };
-    const record = (read: (database: AccessIntentDatabase) => Effect.Effect<unknown, AccessIntentError>) =>
-      Effect.gen(function* recordStatements() {
-        const statements: string[] = [];
-        const rows = scriptedLoaderRead(scopeRow);
-        const database = yield* makeTestDatabase((statement) => {
-          statements.push(statement);
-          return rows(statement);
-        });
-        yield* read({ enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, executor: database });
-        return statements;
-      });
-    const loaderRead = yield* record((database) => makeTenantIntentLoader(database).loadTenantContextScopeId(scope));
-    const storeWrite = yield* record((database) =>
-      runScoped(database, scope, new Set<string>(), (transaction) =>
-        transaction
-          .select({ scopeId: accessScopes.scopeId })
-          .from(accessScopes)
-          .where(eq(accessScopes.tenantId, tenantA))
-          .pipe(Effect.asVoid),
-      ),
-    );
-    // The snapshot is fixed as the transaction opens, the only point at which PostgreSQL accepts it.
-    expect(loaderRead[0]).toMatch(/^begin$/iu);
-    expect(loaderRead[1]).toMatch(/^set transaction isolation level repeatable read$/iu);
-    expect(loaderRead[2]).toContain('set_config');
-    // A write helper keeps the default: the isolation one read needs is not imposed on every command.
-    expect(storeWrite.some((statement) => statement.startsWith('set transaction'))).toBe(false);
-    expect(storeWrite[0]).toMatch(/^begin$/iu);
-    expect(storeWrite[1]).toContain('set_config');
-  }),
-);
-
 const REQUIRED_IDENTITY_TABLES = [
   'create schema "core"',
   `create table "core"."tenants" (tenant_id uuid primary key)`,

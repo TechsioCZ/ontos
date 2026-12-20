@@ -838,11 +838,10 @@ describe('stage-accounts-bootstrap', () => {
             const grantsBefore = (yield* grantRows).toSorted(byGrant);
             const refused = yield* run(retirement).pipe(Effect.flip);
             expect(refused.code).toBe('stage_connected_app_not_administered');
-            expect(refused.reason).toContain(`${apps.foreign.name} (${clientId})`);
-            expect(refused.reason).toContain(`company ${unadministered}`);
-            expect(stageAccountsFailureLine(refused)).toBe(
-              `Stage accounts bootstrap failed (stage_connected_app_not_administered): ${refused.reason}`,
-            );
+            const line = stageAccountsFailureLine(refused);
+            for (const identity of [refused.code, apps.foreign.name, clientId, unadministered]) {
+              expect(line).toContain(identity);
+            }
             expect((yield* grantRows).toSorted(byGrant)).toEqual(grantsBefore);
             expect(yield* revocationEvents).toEqual([]);
             for (const grantId of [...leaverGrants, survivingGrant]) {

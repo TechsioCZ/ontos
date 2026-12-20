@@ -4,16 +4,8 @@ import { FormInput, FormTextarea } from "@/components/form-controls";
 import { MarketProvider } from "@/ontos/market-context";
 
 afterEach(cleanup);
-
-describe.each([
-  ["cs", "(povinné)"],
-  ["sk", "(povinné)"],
-  ["en", "(required)"],
-])("required labels in the %s market", (locale, requiredLabel) => {
-  const requiredName = (label: string) => (name: string) =>
-    name.replaceAll(/\s/gu, "") === `${label}${requiredLabel}`;
-
-  it("announces a required field in the market language but not an optional field", () => {
+describe.each(["cs", "sk", "en"] as const)("required fields in %s", (locale) => {
+  it("marks only mandatory fields as required", () => {
     render(
       <MarketProvider
         market={{
@@ -31,8 +23,19 @@ describe.each([
         <FormInput id="optional" label="Optional" />
       </MarketProvider>,
     );
-    expect(screen.getByRole("textbox", { name: requiredName("Name") })).toBeTruthy();
-    expect(screen.getByRole("textbox", { name: requiredName("Message") })).toBeTruthy();
-    expect(screen.getByRole("textbox", { name: "Optional" })).toBeTruthy();
+    const fields = screen.getAllByRole<HTMLInputElement | HTMLTextAreaElement>("textbox");
+    expect(fields).toHaveLength(3);
+    for (const field of fields) {
+      const label = field.labels?.item(0);
+      expect(label).toBeTruthy();
+      expect(Boolean(label?.querySelector('[aria-hidden="true"]'))).toBe(field.required);
+      expect(Boolean(label?.querySelector(".sr-only"))).toBe(field.required);
+    }
+    expect(
+      fields
+        .filter((field) => field.required)
+        .map((field) => field.id)
+        .toSorted(),
+    ).toEqual(["message", "name"]);
   });
 });

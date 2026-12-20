@@ -2,7 +2,7 @@ import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Cause, Effect, Exit, Layer, Redacted, Schema, Stream } from 'effect';
+import { Effect, Exit, Layer, Redacted, Schema, Stream } from 'effect';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -57,7 +57,7 @@ const clientId = '33333333-3333-4333-8333-333333333333';
 const secondClientId = '44444444-4444-4444-8444-444444444444';
 const entityId = '55555555-5555-4555-8555-555555555555';
 const otherEntityId = '66666666-6666-4666-8666-666666666666';
-const failureText = (failure: Error) => Cause.pretty(Cause.fail(failure));
+
 const JsonRecordSchema = Schema.Record(Schema.String, Schema.Json);
 type RoutinePayload = typeof JsonRecordSchema.Type;
 const toJson = Schema.encodeSync(Schema.fromJsonString(JsonRecordSchema));
@@ -325,15 +325,15 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry client bi
               }),
             )
             .pipe(Effect.flip);
-          expect(failureText(crossTenant)).toContain('Tenant scope mismatch');
+          expect(crossTenant.reason.cause).toMatchObject({ code: 'P0001' });
           const rawRead = yield* runtime
             .unsafe('select * from storefront_registry.storefront_client_bindings')
             .pipe(Effect.flip);
-          expect(failureText(rawRead)).toContain('permission denied');
+          expect(rawRead.reason.cause).toMatchObject({ code: '42501' });
           const mutation = yield* admin
             .unsafe('update storefront_registry.storefront_client_binding_revisions set reason = $1', ['rewritten'])
             .pipe(Effect.flip);
-          expect(failureText(mutation)).toContain('append-only');
+          expect(mutation.reason.cause).toMatchObject({ code: 'P0001' });
         }),
       ),
       Effect.scoped,

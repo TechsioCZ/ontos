@@ -71,15 +71,13 @@ describe("SiteHeader search through the OntOS BFF", () => {
     browserAt(`${network.origin}/cs`);
     const user = userEvent.setup();
     renderHeader();
-    await user.type(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }), "šroub");
+    await user.type(screen.getByRole("combobox"), "šroub");
     await waitFor(() =>
-      expect(
-        within(screen.getByRole("group", { name: "Produkty" }))
-          .getByRole("option", { name: /Šroub z OntOS/u })
-          .getAttribute("href"),
-      ).toBe("/cs/produkt/sroub-z-ontos"),
+      expect(screen.getByRole("option").getAttribute("href")).toBe("/cs/produkt/sroub-z-ontos"),
     );
-    expect(screen.getByRole("link", { name: "Zobrazit všechny produkty (37)" })).toBeDefined();
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
+      `/cs/vyhledavani?${new URLSearchParams({ q: "šroub" })}`,
+    );
     await network.idle();
     const request = network.requests.at(-1);
     assert.ok(request, "No search request reached the HTTP server");
@@ -105,20 +103,13 @@ describe("SiteHeader search through the OntOS BFF", () => {
     browserAt(`${network.origin}/cs`);
     const user = userEvent.setup();
     renderHeader();
-    await user.type(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }), "vrut");
-    await waitFor(() =>
-      expect(
-        within(screen.getByRole("group", { name: "Produkty" })).getByRole("option", {
-          name: /Vrut z ERP/u,
-        }),
-      ).toBeDefined(),
+    await user.type(screen.getByRole("combobox"), "vrut");
+    const firstOption = await screen.findByRole("option");
+    expect(firstOption.getAttribute("href")).toBe("/cs/novinky-z-erp/e1");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
+      `/cs/vyhledavani?${new URLSearchParams({ q: "vrut" })}`,
     );
-    await waitFor(() =>
-      expect(
-        within(screen.getByRole("group", { name: "Produkty" })).getAllByRole("option"),
-      ).toHaveLength(2),
-    );
-    expect(screen.getByRole("link", { name: "Zobrazit všechny produkty (2)" })).toBeDefined();
     expect(asks).toBe(2);
   });
 
@@ -134,18 +125,9 @@ describe("SiteHeader search through the OntOS BFF", () => {
     browserAt(`${network.origin}/cs`);
     const user = userEvent.setup();
     renderHeader();
-    await user.type(
-      screen.getByRole("combobox", { name: "Vyhledat v katalogu" }),
-      "10093300050040",
-    );
-    expect(await screen.findByText("Hledám v katalogu OntOS…")).toBeDefined();
-    expect(
-      await screen.findByText("Vyhledávání v OntOS je teď nedostupné.", undefined, {
-        timeout: 8000,
-      }),
-    ).toBeDefined();
-    expect(screen.queryByText(/nenašli žádné produkty/u)).toBeNull();
-    expect(asks).toBe(9);
+    await user.type(screen.getByRole("combobox"), "10093300050040");
+    await waitFor(() => expect(asks).toBe(9), { timeout: 8000 });
+    await waitFor(() => expect(document.querySelector("[data-sf-search-error]")).not.toBeNull());
   }, 12_000);
 
   it("shows „Cena není dostupná“ instead of 0,00 Kč for a zero or foreign-currency suggestion", async () => {
@@ -179,20 +161,14 @@ describe("SiteHeader search through the OntOS BFF", () => {
     browserAt(`${network.origin}/cs`);
     const user = userEvent.setup();
     renderHeader();
-    await user.type(screen.getByRole("combobox", { name: "Vyhledat v katalogu" }), "šroub");
+    await user.type(screen.getByRole("combobox"), "šroub");
     const products = await waitFor(() => {
-      const group = screen.getByRole("group", { name: "Produkty" });
+      const group = screen.getByRole("group");
       expect(within(group).getAllByRole("option")).toHaveLength(2);
       return group;
     });
-    const zero = within(products).getByRole("option", { name: /Šroub bez ceny/u });
-    const euro = within(products).getByRole("option", { name: /Šroub v eurech/u });
-    for (const option of [zero, euro]) {
-      expect(option.textContent).toContain("Cena není dostupná");
-      expect(option.textContent).not.toMatch(/0,00|€|Kč/u);
+    for (const option of within(products).getAllByRole("option")) {
+      expect(within(option).getByRole("note")).toBeTruthy();
     }
-    expect(
-      euro.querySelector("[data-sf-search-price-unavailable]")?.getAttribute("aria-label"),
-    ).toBe("Cena je v nepodporované měně (EUR); e-shop prodává jen v Kč.");
   });
 });

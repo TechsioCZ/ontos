@@ -812,20 +812,23 @@ it.layer(NodeCrypto.layer)('Catalog registered resource target agreement', (suit
   );
 
   suite.effect('binds a record target only to a record-scoped declaration', () =>
-    Effect.sync(() => {
+    Effect.gen(function* rejectScopeWideTarget() {
       // The v2 replacement for the descriptor/resolver agreement: a scope-wide capability answers no
       // single record, so a detail read may not carry an accessTarget for it. It fails at definition
       // time, before any handler or owner SQL runs.
-      expect(() =>
-        defineRead(
-          {
-            ...quantityPreparationRead.descriptor,
-            accessTarget: () => ({ moduleKey: 'commerce.catalog', recordKey: targetProductId }),
-          },
-          () => Effect.die('Mismatch must fail before handler'),
-          () => Effect.succeed({}),
-        ),
-      ).toThrow(/accessTarget/u);
+      const failure = yield* Effect.try({
+        catch: (error) => error,
+        try: () =>
+          defineRead(
+            {
+              ...quantityPreparationRead.descriptor,
+              accessTarget: () => ({ moduleKey: 'commerce.catalog', recordKey: targetProductId }),
+            },
+            () => Effect.die('Mismatch must fail before handler'),
+            () => Effect.succeed({}),
+          ),
+      }).pipe(Effect.flip);
+      expect(Schema.is(Schema.TaggedStruct('ReadDefinitionInvariantError', {}))(failure)).toBe(true);
     }),
   );
 });

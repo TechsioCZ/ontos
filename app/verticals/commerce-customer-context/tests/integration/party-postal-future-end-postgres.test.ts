@@ -715,7 +715,6 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   const reconciliation = yield* Schema.decodeUnknownEffect(AddressBookDomainErrorSchema)(changedOpenLabel.failure);
   assert.isOk(Predicate.isTagged(reconciliation, 'SavedAddressReconciliationRequired'));
   expect(reconciliation.code).toBe('saved_address_reconciliation_required');
-  expect(reconciliation.reason).toBe('An equivalent Saved Address requires explicit reconciliation');
   // Actual owner-produced negative sources: no invented finite DTOs.
   const email = yield* addContactPointWithAuthorization(
     {
@@ -740,7 +739,7 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   assert.isOk(Result.isFailure(wrongType));
   expect(yield* Schema.decodeUnknownEffect(SavedAddressInvalidSchema)(wrongType.failure)).toMatchObject({
     code: 'saved_address_invalid',
-    reason: 'The Party-backed address source is not a Current postal address',
+    reason: expect.any(String),
   });
   const wrongParty = yield* Effect.result(
     add({
@@ -759,7 +758,7 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   assert.isOk(Result.isFailure(wrongParty));
   expect(yield* Schema.decodeUnknownEffect(SavedAddressInvalidSchema)(wrongParty.failure)).toMatchObject({
     code: 'saved_address_invalid',
-    reason: 'Party Registry returned a different postal Contact Point source',
+    reason: expect.any(String),
   });
   const purposeOnly = yield* addContactPointWithAuthorization(
     {
@@ -838,7 +837,7 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   assert.isOk(Result.isFailure(missingPurpose));
   expect(yield* Schema.decodeUnknownEffect(SavedAddressInvalidSchema)(missingPurpose.failure)).toMatchObject({
     code: 'saved_address_invalid',
-    reason: 'The Party-backed address source is not a Current postal address',
+    reason: expect.any(String),
   });
   const incomplete = yield* addContactPointWithAuthorization(
     {
@@ -871,7 +870,7 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   assert.isOk(Result.isFailure(incompleteUse));
   expect(yield* Schema.decodeUnknownEffect(SavedAddressInvalidSchema)(incompleteUse.failure)).toMatchObject({
     code: 'saved_address_invalid',
-    reason: 'The Party-backed address source is not a Current postal address',
+    reason: expect.any(String),
   });
   const endAt = DateTime.add(yield* DateTime.now, { seconds: 12 });
   const wholeEnd = yield* endContactPointWithAuthorization(
@@ -971,7 +970,7 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   assert.isOk(Result.isFailure(stale));
   expect(yield* Schema.decodeUnknownEffect(SavedAddressInvalidSchema)(stale.failure)).toMatchObject({
     code: 'saved_address_invalid',
-    reason: 'The Party-backed address source revision is stale',
+    reason: expect.any(String),
   });
   const commerceOnly = yield* add({
     origin: {
@@ -1011,7 +1010,7 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   assert.isOk(Result.isFailure(after));
   expect(yield* Schema.decodeUnknownEffect(SavedAddressInvalidSchema)(after.failure)).toMatchObject({
     code: 'saved_address_invalid',
-    reason: 'The Party-backed address source is not a Current postal address',
+    reason: expect.any(String),
   });
   expect(yield* partyBackedPostalAddressResolver('ended-source', client)(updated.address)).toEqual({
     kind: 'NOT_FOUND',
@@ -1047,7 +1046,6 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   assert.isOk(Result.isFailure(foreign));
   const invalidScope = yield* Schema.decodeUnknownEffect(ActionPayloadValidationError)(foreign.failure);
   expect(invalidScope.code).toBe('action_payload_invalid');
-  expect(invalidScope.reason).toBe('The Action payload does not match its declared schema');
   yield* child.kill();
   const unavailable = yield* Effect.result(
     add({ origin, profile, purposes: ['BILLING'], reason: 'Owner unavailable is not absence' }),

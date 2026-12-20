@@ -110,7 +110,7 @@ it.live('does not use fake data or fall back to old account reads when governed 
     const bff = makePeopleBff({ list: () => Effect.fail(forbiddenProblem) });
     yield* Effect.gen(function* checkDeniedRead() {
       const outcome = yield* loadPeople('company', { limit: 50, offset: 0 });
-      expect(outcome).toEqual({ message: 'K této správě nemáte oprávnění.', status: 'failed' });
+      expect(outcome.status).toBe('failed');
       expect(bff.requests).toHaveLength(1);
       expect(bff.requests[0]?.pathname).toBe('/shell-super-app-api/auth/identity/people/list');
     }).pipe(Effect.provide(bff.layer));

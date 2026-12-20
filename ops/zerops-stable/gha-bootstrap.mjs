@@ -67,7 +67,7 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 import {
   ensureStorefrontKeys,
@@ -920,14 +920,46 @@ const accessCheckCommands = () => {
   ];
 };
 
+// The deployed publisher alone decides whether this evidence matches the live transition.
+export const catalogPublication = (review) => {
+  if (!review) return 'node scripts/authorization-catalog-publish.mts --keep-superseded --application-live';
+  let evidence;
+  try {
+    evidence = JSON.parse(review);
+  } catch {
+    fail('Invalid reviewed transition JSON');
+  }
+  const nonempty = (value) => typeof value === 'string' && value.trim() !== '';
+  if (!nonempty(evidence?.approvedRevision) || !nonempty(evidence.predecessorDigest) ||
+      !nonempty(evidence.successorDigest) || !Array.isArray(evidence.missingFromBuild) ||
+      !evidence.missingFromBuild.length || !evidence.missingFromBuild.every(nonempty) || Object.keys(evidence).length !== 4) {
+    fail('Invalid reviewed transition evidence');
+  }
+  return [
+    `review="$(printf %s ${quoted(base64(review))} | base64 -d)"`,
+    'node scripts/authorization-catalog-publish.mts --application-live --reviewed-transition "$review"',
+  ].join('\n');
+};
+
+// Reviewed evidence authorizes catalog publication, not additional grant writes.
+const verifyEditorGrants = [
+  'grants="$(node scripts/demo/erp-editor-grants.mts --dry-run)"',
+  'case "$grants" in',
+  `  *'[erp-editor-grants] would '*) echo 'ERP editor grants require reconciliation; reviewed publication cannot apply them' >&2; exit 1 ;;`,
+  `  *'[erp-editor-grants] dry run: nothing is written'*'[erp-editor-grants] done') ;;`,
+  `  *) echo 'Incomplete ERP editor grant dry run' >&2; exit 1 ;;`,
+  'esac',
+];
+
 /**
  * The access catalog step on the app container, with the container's own administrative database identity and the
  * app host's active composition. Applied: the publication (`--application-live`: every workload already runs this
- * release), then the ERP editor grants against the published release. Otherwise the publication check and the grants'
+ * release), then reconcile ERP editor grants (verify only for reviewed publication). Otherwise the publication check and the grants'
  * dry run; the check exits non-zero while the build still has to be published.
  */
-export const accessReleaseScript = (apply) =>
-  [
+export const accessReleaseScript = (apply, review) => {
+  if (review && !apply) fail('Reviewed publication cannot run as a check');
+  return [
     'set -eu',
     'umask 077',
     `cd ${REMOTE_APP_ROOT}`,
@@ -936,16 +968,17 @@ export const accessReleaseScript = (apply) =>
     // Finite commands own their pools, as the app host runs its one-shot children (finiteProcessEnvironment).
     'export ONTOS_DATABASE_POOL_SHARED=false',
     ...(apply
-      ? ['node scripts/authorization-catalog-publish.mts --keep-superseded --application-live', 'node scripts/demo/erp-editor-grants.mts']
+      ? [catalogPublication(review), ...(review ? verifyEditorGrants : ['node scripts/demo/erp-editor-grants.mts'])]
       : accessCheckCommands()),
   ].join('\n');
+};
 
 /** Proves the project and that the app runs, then the access catalog step on the app container. */
-export const publishAccessRelease = async ({ apply, config, deps, log }) => {
+export const publishAccessRelease = async ({ apply, config, deps, log, review }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail('the app must be active before its access catalog is published');
-  log(`access release: ${apply ? 'publish the access catalog, then the ERP editor grants' : 'check only'}`);
-  deps.remote(accessReleaseScript(apply));
+  log(`access release: ${review ? 'publish reviewed catalog, then verify ERP editor grants' : apply ? 'publish the access catalog, then the ERP editor grants' : 'check only'}`);
+  await deps.remote(accessReleaseScript(apply, review));
   return { applied: apply };
 };
 
@@ -1036,13 +1069,42 @@ export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 *
   }
 };
 
+// Each setting is replaced as one JSON string. Keep the shared attester and every other tenant's grants.
+const scopedPortalSettings = (live, desired, tenantId) => {
+  const changes = {};
+  for (const [owner, settings] of Object.entries(desired)) {
+    for (const [key, value] of Object.entries(settings)) {
+      if (key === 'COMMERCE_TENANT_CREDENTIALS') continue;
+      let held;
+      try {
+        held = JSON.parse(live[owner]?.[key]);
+      } catch {
+        fail(`Scoped delivery requires existing ${key}`);
+      }
+      const next = JSON.parse(value);
+      if (!Array.isArray(held?.grants) || held.grants.some((grant) => !grant?.tenantId) ||
+          held.providerEndpointAudience !== next.providerEndpointAudience ||
+          held.authenticationNamespaceId !== next.authenticationNamespaceId) {
+        fail(`Incompatible scoped portal setting ${key}`);
+      }
+      const selected = (grant) => grant.tenantId === tenantId;
+      if (isDeepStrictEqual(held.grants.filter(selected), next.grants)) continue;
+      const index = held.grants.findIndex(selected);
+      const grants = held.grants.filter((grant) => !selected(grant));
+      grants.splice(index < 0 ? grants.length : index, 0, ...next.grants);
+      (changes[owner] ??= {})[key] = JSON.stringify({ ...held, grants });
+    }
+  }
+  return changes;
+};
+
 /**
  * ensureCommercePortal with each key stored as it is issued, then the portal's whole owner secrets (credentials,
  * verification grants, the Shell's identity deployment). Merged per owner (secrets.mjs mergeOwnerSecrets): the stored
  * auth secrets and every other setting stay. Returns ensureCommercePortal's answer, `changed` also when only the
  * derived secrets changed.
  */
-const storeCommercePortal = async ({ resume, bundle, config, deps, log }) => {
+const storeCommercePortal = async ({ resume, bundle, config, deps, log, scoped }) => {
   const storeOwnerSecrets = (owners, provisionStorefrontKeys = false) =>
     deps.applySecrets({
       apply: true,
@@ -1063,6 +1125,11 @@ const storeCommercePortal = async ({ resume, bundle, config, deps, log }) => {
   });
   // Plan against the live map in the same guarded write that determines whether to restart.
   const owners = portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads));
+  if (scoped) {
+    const changes = scopedPortalSettings(await readOwnerSecrets(deps.store, config), owners, portal.workloads[0].tenantId);
+    if (resume !== 'check' && Object.keys(changes).length) await storeOwnerSecrets(changes);
+    return { ...portal, changed: Object.keys(changes).length > 0 };
+  }
   if (resume === 'check') return portal;
   if (resume) delete owners['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS;
   const stored = await storeOwnerSecrets(owners, !resume);
@@ -1076,10 +1143,19 @@ const storeCommercePortal = async ({ resume, bundle, config, deps, log }) => {
  * project completes registrations again without an operator. The app restarts only when something changed, and the
  * legacy keys are revoked last.
  */
-export const commercePortal = async ({ resume, bundle, config, deps, log }) => {
+export const commercePortal = async ({ resume, bundle, config, deps, log, scope = 'all' }) => {
+  if (scope !== 'all' && scope !== 'app-akros') fail('Invalid portal delivery scope');
+  const scoped = scope === 'app-akros';
+  if (scoped) {
+    const tenants = bundle.spec.tenants.filter(({ slug }) => slug === 'akros');
+    if (tenants.length !== 1 || !tenants[0].storefronts.some(({ service }) => service === 'storefront') || !config.services.storefront) {
+      fail('Scoped portal requires the AKROS storefront');
+    }
+    bundle = { ...bundle, spec: { ...bundle.spec, tenants } };
+  }
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; deploy the app before the Commerce portal`);
-  const portal = await storeCommercePortal({ resume, bundle, config, deps, log });
+  const portal = await storeCommercePortal({ resume: resume || scoped, bundle, config, deps, log, scoped });
   if (resume === 'check') return { changed: false };
   const registrations = {
     schemaVersion: 1,
@@ -1442,6 +1518,12 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   });
   if (!values.config || UNTAGGED_PHASES.includes(phase) === Boolean(values.tag)) fail(USAGE);
   if ((phase === 'access-history') !== Boolean(values.catalogs)) fail(USAGE);
+  const review = env.DEV_REVIEWED_TRANSITION;
+  if (review) {
+    if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.DEV_RESUME !== 'apply' || !values.apply ||
+        !['access-history', 'access-release'].includes(phase)) fail('Reviewed publication requires a verified DEV resume');
+    if (phase === 'access-history') catalogPublication(review);
+  }
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
@@ -1456,7 +1538,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     });
   }
   if (phase === 'access-release') {
-    return publishAccessRelease({ apply: values.apply, config, deps: { assertServices, remote: (script) => runRemote(script) }, log });
+    return publishAccessRelease({ apply: values.apply, review, config, deps: { assertServices, remote: (script) => runRemote(script) }, log });
   }
   if (phase === 'access-history') {
     return recordAccessHistory({

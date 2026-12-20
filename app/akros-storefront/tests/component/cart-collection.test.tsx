@@ -34,25 +34,38 @@ const Probe = () => {
   const { accountReady, draft, methods, ready, updateDraft } = useCheckout();
   return (
     <>
-      <output aria-label="Active">{activeCartId}</output>
-      <output aria-label="Quantity">{cart.lines[0]?.quantity ?? 0}</output>
-      <output aria-label="Email">{ready ? draft.email : "loading"}</output>
-      <output aria-label="Cart count">{carts.length}</output>
-      <output aria-label="Checkout reads">
-        {accountReady && methods.length > 0 ? "complete" : "loading"}
-      </output>
+      <input data-testid="Active" readOnly type="hidden" value={activeCartId} />
+      <input data-testid="Quantity" readOnly type="hidden" value={cart.lines[0]?.quantity ?? 0} />
+      <input data-testid="Email" readOnly type="hidden" value={ready ? draft.email : "loading"} />
+      <input data-testid="cart-count" readOnly type="hidden" value={carts.length} />
+      <input
+        data-testid="Checkout reads"
+        readOnly
+        type="hidden"
+        value={accountReady && methods.length > 0 ? "complete" : "loading"}
+      />
       {carts.map((entry) => (
-        <button key={entry.id} onClick={() => selectCart(entry.id)} type="button">
+        <button
+          data-testid={`cart-${entry.id}`}
+          key={entry.id}
+          onClick={() => selectCart(entry.id)}
+          type="button"
+        >
           {entry.name}
         </button>
       ))}
-      <button onClick={() => dispatch({ item, quantity: 2, type: "add" })} type="button">
+      <button
+        data-testid="add-item"
+        onClick={() => dispatch({ item, quantity: 2, type: "add" })}
+        type="button"
+      >
         Add item
       </button>
-      <button onClick={() => renameCart("commission", "Stavba")} type="button">
+      <button data-testid="rename" onClick={() => renameCart("commission", "Stavba")} type="button">
         Rename
       </button>
       <button
+        data-testid="copy"
         onClick={() => {
           transfer(cart.lines[0], "commission", false);
         }}
@@ -61,6 +74,7 @@ const Probe = () => {
         Copy
       </button>
       <button
+        data-testid="move"
         onClick={() => {
           transfer(cart.lines[0], "commission", true);
         }}
@@ -68,13 +82,14 @@ const Probe = () => {
       >
         Move
       </button>
-      <button onClick={() => addCart("Third")} type="button">
+      <button data-testid="create-cart" onClick={() => addCart("Third")} type="button">
         Create cart
       </button>
-      <button onClick={() => removeCart(activeCartId)} type="button">
+      <button data-testid="delete-active" onClick={() => removeCart(activeCartId)} type="button">
         Delete active
       </button>
       <button
+        data-testid="change-email"
         onClick={() => updateDraft((value) => ({ ...value, email: "changed@example.com" }))}
         type="button"
       >
@@ -84,7 +99,9 @@ const Probe = () => {
   );
 };
 const waitForCheckoutReads = () =>
-  waitFor(() => expect(screen.getByLabelText("Checkout reads").textContent).toBe("complete"));
+  waitFor(() =>
+    expect(screen.getByTestId<HTMLInputElement>("Checkout reads").value).toBe("complete"),
+  );
 
 const renderCarts = async () => {
   const view = renderStorefront(
@@ -159,16 +176,16 @@ describe("named demo carts", () => {
   it("migrates the existing cart, isolates contents and restores the active cart after remount", async () => {
     const user = userEvent.setup();
     const view = await renderCarts();
-    await waitFor(() => expect(screen.getByLabelText("Quantity").textContent).toBe("5"));
-    await user.click(screen.getByRole("button", { name: "Komisní košík" }));
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5"));
+    await user.click(screen.getByTestId("cart-commission"));
     await waitForCheckoutReads();
-    expect(screen.getByLabelText("Quantity").textContent).toBe("0");
-    await user.click(screen.getByText("Add item"));
-    await waitFor(() => expect(screen.getByLabelText("Quantity").textContent).toBe("2"));
-    await user.click(screen.getByRole("button", { name: "Výchozí košík" }));
+    expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("0");
+    await user.click(screen.getByTestId("add-item"));
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("2"));
+    await user.click(screen.getByTestId("cart-default"));
     await waitForCheckoutReads();
-    expect(screen.getByLabelText("Quantity").textContent).toBe("5");
-    await user.click(screen.getByRole("button", { name: "Komisní košík" }));
+    expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5");
+    await user.click(screen.getByTestId("cart-commission"));
     await waitForCheckoutReads();
     await waitFor(() => {
       expect(persisted?.activeCartId).toBe("commission");
@@ -177,36 +194,38 @@ describe("named demo carts", () => {
     localStorage.clear();
     view.unmount();
     await renderCarts();
-    await waitFor(() => expect(screen.getByLabelText("Active").textContent).toBe("commission"));
-    expect(screen.getByLabelText("Quantity").textContent).toBe("2");
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>("Active").value).toBe("commission"),
+    );
+    expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("2");
   });
 
   it("creates an empty cart, restores a surviving cart when deleting and keeps the last cart", async () => {
     const user = userEvent.setup();
     await renderCarts();
-    await screen.findByText("Výchozí košík");
-    await user.click(screen.getByText("Create cart"));
+    await screen.findByTestId("cart-default");
+    await user.click(screen.getByTestId("create-cart"));
     await waitForCheckoutReads();
-    expect(screen.getByLabelText("Quantity").textContent).toBe("0");
-    expect(screen.getByLabelText("Cart count").textContent).toBe("3");
-    await user.click(screen.getByText("Delete active"));
+    expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("0");
+    expect(screen.getByTestId<HTMLInputElement>("cart-count").value).toBe("3");
+    await user.click(screen.getByTestId("delete-active"));
     await waitForCheckoutReads();
-    expect(screen.getByLabelText("Quantity").textContent).toBe("5");
-    await user.click(screen.getByText("Delete active"));
+    expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5");
+    await user.click(screen.getByTestId("delete-active"));
     await waitForCheckoutReads();
-    expect(screen.getByLabelText("Active").textContent).toBe("commission");
-    await user.click(screen.getByText("Delete active"));
-    expect(screen.getByLabelText("Cart count").textContent).toBe("1");
+    expect(screen.getByTestId<HTMLInputElement>("Active").value).toBe("commission");
+    await user.click(screen.getByTestId("delete-active"));
+    expect(screen.getByTestId<HTMLInputElement>("cart-count").value).toBe("1");
   });
 
   it("persists a rename and moves the original into a copy without clearing another cart", async () => {
     const user = userEvent.setup();
     await renderCarts();
-    await screen.findByText("Komisní košík");
-    await user.click(screen.getByText("Rename"));
-    await user.click(screen.getByText("Copy"));
-    expect(screen.getByLabelText("Quantity").textContent).toBe("5");
-    await user.click(screen.getByText("Move"));
+    await screen.findByTestId("cart-commission");
+    await user.click(screen.getByTestId("rename"));
+    await user.click(screen.getByTestId("copy"));
+    expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5");
+    await user.click(screen.getByTestId("move"));
     await waitFor(() => expect(persisted?.carts[0].cart.lines).toEqual([]));
     expect(persisted?.carts[1].name).toBe("Stavba");
     expect(persisted?.carts[1].cart.lines[0].quantity).toBe(10);
@@ -215,19 +234,21 @@ describe("named demo carts", () => {
   it("keeps the checkout draft separate for each cart", async () => {
     const user = userEvent.setup();
     await renderCarts();
-    await waitFor(() => expect(screen.getByLabelText("Email").textContent).not.toBe("loading"));
-    const original = screen.getByLabelText("Email").textContent;
-    await user.click(screen.getByText("Change email"));
     await waitFor(() =>
-      expect(screen.getByLabelText("Email").textContent).toBe("changed@example.com"),
+      expect(screen.getByTestId<HTMLInputElement>("Email").value).not.toBe("loading"),
     );
-    await user.click(screen.getByRole("button", { name: "Komisní košík" }));
+    const original = screen.getByTestId<HTMLInputElement>("Email").value;
+    await user.click(screen.getByTestId("change-email"));
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>("Email").value).toBe("changed@example.com"),
+    );
+    await user.click(screen.getByTestId("cart-commission"));
     await waitForCheckoutReads();
-    await waitFor(() => expect(screen.getByLabelText("Email").textContent).toBe(original));
-    await user.click(screen.getByRole("button", { name: "Výchozí košík" }));
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Email").value).toBe(original));
+    await user.click(screen.getByTestId("cart-default"));
     await waitForCheckoutReads();
     await waitFor(() =>
-      expect(screen.getByLabelText("Email").textContent).toBe("changed@example.com"),
+      expect(screen.getByTestId<HTMLInputElement>("Email").value).toBe("changed@example.com"),
     );
   });
 
@@ -241,11 +262,11 @@ describe("named demo carts", () => {
       ],
     };
     const view = await renderCarts();
-    await waitFor(() => expect(screen.getByLabelText("Quantity").textContent).toBe("7"));
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("7"));
     expect(persisted.carts[0].cart.lines[0].quantity).toBe(2);
     view.unmount();
     await renderCarts();
-    await waitFor(() => expect(screen.getByLabelText("Quantity").textContent).toBe("7"));
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("7"));
     expect(revision).toBe(1);
   });
 });

@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -48,29 +49,29 @@ test('both missing keys get independent values; malformed existing values are ne
   assert.notEqual(owners[customer][seal], owners[edge][cursor]);
   verifyStageOwners(installed(original), text);
   verifyStageOwners(installed(owners), text);
-  assert.throws(() => verifyStageOwners(installed(original), JSON.stringify(original)), /Missing/);
-  assert.throws(() => verifyStageOwners([], text), /one installed/);
-  assert.throws(() => verifyStageOwners([...installed(original), ...installed(original)], text), /one installed/);
+  assert.throws(() => verifyStageOwners(installed(original), JSON.stringify(original)), operationalError);
+  assert.throws(() => verifyStageOwners([], text), operationalError);
+  assert.throws(() => verifyStageOwners([...installed(original), ...installed(original)], text), operationalError);
   for (const [owner, key] of [[customer, seal], [edge, cursor]]) {
     const direct = { key, content: owners[owner][key] };
     verifyStageOwners([...installed(original), direct], text);
-    assert.throws(() => verifyStageOwners([...installed(original), direct, direct], text), /Conflicting direct/);
-    assert.throws(() => verifyStageOwners([...installed(original), { key, content: 'other' }], text), /Conflicting direct/);
+    assert.throws(() => verifyStageOwners([...installed(original), direct, direct], text), operationalError);
+    assert.throws(() => verifyStageOwners([...installed(original), { key, content: 'other' }], text), operationalError);
   }
   for (const invalid of ['bad', owners[edge][cursor], owners[customer][seal] + '=']) {
     const broken = JSON.stringify({ ...owners, [customer]: { OTHER: 'held', [seal]: invalid } });
     await writeFile(input, broken);
-    await assert.rejects(extendStageOwners(input, join(dir, 'bad')), /malformed or reused/);
-    assert.throws(() => verifyStageOwners(installed(original), broken), /malformed or reused/);
+    await assert.rejects(extendStageOwners(input, join(dir, 'bad')), operationalError);
+    assert.throws(() => verifyStageOwners(installed(original), broken), operationalError);
   }
   for (const other of [{ EXTRA: 'held' }, { OTHER: 'changed' }]) {
-    assert.throws(() => verifyStageOwners(installed({ ...original, [customer]: other }), text), /Preserve/);
+    assert.throws(() => verifyStageOwners(installed({ ...original, [customer]: other }), text), operationalError);
   }
   for (const patch of [
     { 'shell-super-app': undefined },
     { [customer]: { [seal]: owners[customer][seal] } },
     { [edge]: { [cursor]: Buffer.alloc(32, 3).toString('base64') } },
   ]) {
-    assert.throws(() => verifyStageOwners(installed(owners), JSON.stringify({ ...owners, ...patch })), /Preserve/);
+    assert.throws(() => verifyStageOwners(installed(owners), JSON.stringify({ ...owners, ...patch })), operationalError);
   }
 });

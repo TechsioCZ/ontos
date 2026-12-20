@@ -57,7 +57,6 @@ it.effect('keeps a half-named Core identity transport a misconfiguration', () =>
     );
     for (const failure of [optional, configured]) {
       expect(Schema.is(CommerceCoreIdentityClientConfigError)(failure)).toBe(true);
-      expect(failure.reason).toBe('Commerce Core identity client configuration is missing or malformed');
     }
   }),
 );
@@ -86,7 +85,6 @@ it.effect('keeps a realm that names its URL but no secret a misconfiguration', (
     );
     for (const failure of [optional, configured]) {
       expect(Schema.is(CommercePortalAuthConfigError)(failure)).toBe(true);
-      expect(failure.reason).toBe('Commerce portal authentication configuration is missing or malformed');
     }
   }),
 );

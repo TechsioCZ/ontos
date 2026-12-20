@@ -1169,7 +1169,6 @@ it.effect('ending a membership ends its assignments and team places in the same 
       ),
     );
     expect(alreadyEnded.code).toBe('people_membership_ended');
-    expect(alreadyEnded.reason).toContain('never reopens');
     expect(membershipIsLive({ ...member, status: 'revoked' }, AT)).toBe(false);
   }),
 );

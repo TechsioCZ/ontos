@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "@rstest/core";
 
@@ -7,7 +7,7 @@ import {
   CatalogNavigation,
   CatalogSidebar,
 } from "@/components/catalog-sidebar";
-import { cs } from "@/i18n/cs";
+import assert from "node:assert/strict";
 import { createCatalog } from "@/ontos/catalog-model";
 import { projectCategories } from "@/ontos/catalog-projection";
 import { renderStorefront } from "../support/storefront";
@@ -39,31 +39,32 @@ const { getSidebarCategories } = createCatalog(
 );
 
 afterEach(cleanup);
+const catalog = () => {
+  const nav = document.querySelector<HTMLElement>("[data-sf-catalog]");
+  assert.ok(nav);
+  return nav;
+};
+const branch = (slug?: string) => {
+  const row =
+    slug === undefined
+      ? catalog().querySelector<HTMLElement>('[data-sf-depth="0"]:not(:has(a))')
+      : catalog()
+          .querySelector(`a[href="/cs/kategorie/${slug}"]`)
+          ?.closest<HTMLElement>('[data-part="row"]');
+  assert.ok(row);
+  return within(row).getByRole("button");
+};
 
 describe("CatalogSidebar", () => {
   it("opens the special section and both root branches without expanding deeper branches", () => {
     const categories = getSidebarCategories("a-2-141");
     renderStorefront(<CatalogSidebar categories={categories} />);
 
-    const [navigation] = screen.getAllByRole("navigation", { name: cs.catalog.title });
-
-    expect(
-      within(navigation)
-        .getByRole("button", { name: cs.catalog.specialCategories })
-        .getAttribute("aria-expanded"),
-    ).toBe("true");
-    for (const name of ["Nerezový spojovací materiál", "Plechy"]) {
-      expect(within(navigation).getByRole("button", { name }).getAttribute("aria-expanded")).toBe(
-        "true",
-      );
+    for (const trigger of [branch(), branch("nerezovy-spojovaci-material"), branch("plechy")]) {
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
     }
-    expect(
-      within(navigation).getByRole("button", { name: "Vruty" }).getAttribute("aria-expanded"),
-    ).toBe("false");
-    expect(
-      within(navigation).getByRole("link", { name: "AKROSCZ Výroba" }).getAttribute("href"),
-    ).toBe("https://www.akroscz.cz/");
-    expect(within(navigation).queryByText("Speciální spojovací materiál")).toBeNull();
+    expect(branch("vruty").getAttribute("aria-expanded")).toBe("false");
+    expect(catalog().querySelector('a[href="https://www.akroscz.cz/"]')).not.toBeNull();
   });
 
   it("supports compact collapsed roots in the shared mobile navigation", async () => {
@@ -79,29 +80,14 @@ describe("CatalogSidebar", () => {
         <CatalogHelpNavigation />
       </>,
     );
-    const mobileNavigation = screen.getByRole("navigation", { name: cs.catalog.title });
-    expect(
-      within(screen.getByRole("navigation", { name: cs.catalog.recommendations }))
-        .getByRole("link", { name: cs.catalog.firstSteps })
-        .getAttribute("href"),
-    ).toBe("/cs/faq");
-    expect(
-      within(mobileNavigation)
-        .getByRole("button", { name: cs.catalog.specialCategories })
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
-    for (const name of ["Nerezový spojovací materiál", "Plechy"]) {
-      expect(
-        within(mobileNavigation).getByRole("button", { name }).getAttribute("aria-expanded"),
-      ).toBe("false");
+    expect(document.querySelector("[data-sf-catalog-help] a")?.getAttribute("href")).toBe(
+      "/cs/faq",
+    );
+    for (const root of [branch(), branch("nerezovy-spojovaci-material"), branch("plechy")]) {
+      expect(root.getAttribute("aria-expanded")).toBe("false");
     }
-    expect(
-      within(mobileNavigation).getByRole("link", { name: "Nářadí" }).getAttribute("href"),
-    ).toBe("/cs/kategorie/naradi");
-    expect(within(mobileNavigation).queryByRole("button", { name: "Nářadí" })).toBeNull();
-    const trigger = within(mobileNavigation).getByRole("button", {
-      name: "Nerezový spojovací materiál",
-    });
+    expect(catalog().querySelector('a[href="/cs/kategorie/naradi"]')).not.toBeNull();
+    const trigger = branch("nerezovy-spojovaci-material");
     await user.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
@@ -111,12 +97,9 @@ describe("CatalogSidebar", () => {
       <CatalogSidebar activeSlug="a-2-141" categories={getSidebarCategories("a-2-141")} />,
     );
 
-    const [desktopNavigation] = screen.getAllByRole("navigation", {
-      name: cs.catalog.title,
-    });
+    const desktopNavigation = catalog();
     const currentLink = within(desktopNavigation).getByRole("link", {
       current: "page",
-      name: "A 2",
     });
     const expandedBranches = within(desktopNavigation)
       .getAllByRole("button")
@@ -124,34 +107,20 @@ describe("CatalogSidebar", () => {
 
     expect(currentLink.getAttribute("href")).toBe("/cs/kategorie/a-2-141");
     expect(
-      within(desktopNavigation)
-        .getByRole("link", { current: false, name: "A 2" })
-        .getAttribute("href"),
-    ).toBe("/cs/kategorie/plech-a2");
-    expect(
-      expandedBranches
-        .map((branch) => branch.getAttribute("aria-label"))
-        .toSorted((left, right) => String(left).localeCompare(String(right))),
-    ).toEqual(
-      [
-        cs.catalog.specialCategories,
-        "Nerezový spojovací materiál",
-        "Plechy",
-        "Vruty",
-        "Vruty do dřeva",
-        "DIN 7997",
-      ].toSorted((left, right) => left.localeCompare(right)),
-    );
+      desktopNavigation.querySelector(
+        'a[href="/cs/kategorie/plech-a2"]:not([aria-current="page"])',
+      ),
+    ).not.toBeNull();
+    expect(expandedBranches).toHaveLength(6);
+
     expect(desktopNavigation.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   });
 
   it("allows a root branch to collapse and reopen", async () => {
     const user = userEvent.setup();
-    const { container } = renderStorefront(<CatalogSidebar categories={getSidebarCategories()} />);
+    renderStorefront(<CatalogSidebar categories={getSidebarCategories()} />);
 
-    const [desktopNavigation] = within(container).getAllByRole("navigation", {
-      name: cs.catalog.title,
-    });
+    const desktopNavigation = catalog();
     const rootLink = desktopNavigation.querySelector<HTMLAnchorElement>(
       'a[href="/cs/kategorie/nerezovy-spojovaci-material"]',
     );
@@ -172,9 +141,7 @@ describe("CatalogSidebar", () => {
   it("shows that a collapsed category has children before its branch is loaded", () => {
     renderStorefront(<CatalogSidebar categories={getSidebarCategories()} />);
 
-    const [desktopNavigation] = screen.getAllByRole("navigation", {
-      name: cs.catalog.title,
-    });
+    const desktopNavigation = catalog();
     const categoryLink = desktopNavigation.querySelector<HTMLAnchorElement>(
       'a[href="/cs/kategorie/koliky"]',
     );

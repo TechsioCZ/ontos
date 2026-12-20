@@ -1,3 +1,4 @@
+import { column, predicates, queryPlan, selectedColumn } from '../support/query-contract.ts';
 import { RecordKeySchema } from '@app/core-runtime/access/ids';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
@@ -217,6 +218,51 @@ it.effect('deduplication retains distinct requested types and one association pr
   }),
 );
 
+const labelRows = Effect.fn('PartyLabels.checkScope')(function* labelRows(sql: string, ids: readonly string[]) {
+  const { select: statement, targets } = yield* queryPlan(sql);
+  expect(targets.map(selectedColumn)).toEqual([
+    'counterparty_id',
+    'current_display_name',
+    'legal_entity_id',
+    'party_id',
+    'revision',
+    'tenant_id',
+  ]);
+  expect(statement?.limitCount).toBeUndefined();
+  expect(statement?.limitOffset).toBeUndefined();
+  const source = statement?.fromClause?.[0];
+  const join = source !== undefined && 'JoinExpr' in source ? source.JoinExpr : undefined;
+  expect(join).toMatchObject({
+    jointype: 'JOIN_INNER',
+    larg: { RangeVar: { relname: 'parties' } },
+    rarg: { RangeVar: { relname: 'counterparties' } },
+  });
+  const joined = predicates(join?.quals).flatMap((test) =>
+    'A_Expr' in test ? [[column(test.A_Expr.lexpr), column(test.A_Expr.rexpr)]] : [],
+  );
+  expect(joined).toContainEqual(['party_id', 'party_id']);
+  expect(joined).toContainEqual(['tenant_id', 'tenant_id']);
+  const where = predicates(statement?.whereClause);
+  expect(
+    where.flatMap((test) =>
+      'NullTest' in test && test.NullTest.nulltesttype === 'IS_NULL' ? [column(test.NullTest.arg)] : [],
+    ),
+  ).toEqual(['archived_at', 'archived_at']);
+  expect(
+    where.flatMap((test) => ('A_Expr' in test && test.A_Expr.kind === 'AEXPR_IN' ? [column(test.A_Expr.lexpr)] : [])),
+  ).toEqual(ids);
+  if (ids.length === 2) {
+    expect(statement?.whereClause).toMatchObject({
+      BoolExpr: {
+        args: expect.arrayContaining([
+          expect.objectContaining({ BoolExpr: expect.objectContaining({ boolop: 'OR_EXPR' }) }),
+        ]),
+      },
+    });
+  }
+  return [wireRow];
+});
+
 // Public Core test kit runs the real registration/factory, SQL mapping, scope and evidence lifecycle.
 // Its driver is scripted: these tests are not native PostgreSQL/RLS or live transport proof.
 it.layer(NodeCrypto.layer)('governed Party label runtime', (suite) => {
@@ -227,14 +273,7 @@ it.layer(NodeCrypto.layer)('governed Party label runtime', (suite) => {
         expect(query.params.filter((value) => value === partyId)).toHaveLength(1);
         expect(query.params).toContain(tenantId);
         expect(query.params).toContain(legalEntityId);
-        const sql = query.sql.replaceAll('"party".', '');
-        expect(sql).toContain('"counterparties"."party_id" = "parties"."party_id"');
-        expect(sql).toContain('"counterparties"."tenant_id" = "parties"."tenant_id"');
-        expect(sql).toContain('"parties"."party_id" in');
-        expect(sql).toContain('"parties"."archived_at" is null');
-        expect(sql).toContain('"counterparties"."archived_at" is null');
-        expect(sql).not.toMatch(/limit|offset|customer|role_period|email|contact|notes/iu);
-        return Effect.succeed([wireRow]);
+        return labelRows(query.sql, ['party_id']);
       });
       const environment = yield* Layer.build(harness.layer);
       const result = yield* harness.runtime
@@ -252,12 +291,7 @@ it.layer(NodeCrypto.layer)('governed Party label runtime', (suite) => {
     Effect.gen(function* mixedReferences() {
       const harness = yield* makeHarness((query) => {
         expect(query.params).toEqual([legalEntityId, tenantId, partyId, counterpartyId]);
-        const sql = query.sql.replaceAll('"party".', '');
-        expect(sql).toContain('"parties"."party_id" in');
-        expect(sql).toContain('"counterparties"."counterparty_id" in');
-        expect(sql).toContain(' or ');
-        expect(sql).not.toMatch(/union|limit|offset|customer|role_period/iu);
-        return Effect.succeed([wireRow]);
+        return labelRows(query.sql, ['party_id', 'counterparty_id']);
       });
       const environment = yield* Layer.build(harness.layer);
       const refs = Array.from({ length: 100 }, (_, index) => (index % 2 === 0 ? ref : counterpartyRef));
@@ -291,11 +325,8 @@ it.layer(NodeCrypto.layer)('governed Party label runtime', (suite) => {
   suite.effect('Counterparty-only requests compare only actual Counterparty IDs in the trusted company', () =>
     Effect.gen(function* counterpartyOnly() {
       const harness = yield* makeHarness((query) => {
-        const sql = query.sql.replaceAll('"party".', '');
         expect(query.params).toEqual([legalEntityId, tenantId, counterpartyId]);
-        expect(sql).toContain('"counterparties"."counterparty_id" in');
-        expect(sql).not.toContain('"parties"."party_id" in');
-        return Effect.succeed([wireRow]);
+        return labelRows(query.sql, ['counterparty_id']);
       });
       const environment = yield* Layer.build(harness.layer);
       expect(

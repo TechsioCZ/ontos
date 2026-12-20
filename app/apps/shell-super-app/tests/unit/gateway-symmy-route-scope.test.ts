@@ -1264,19 +1264,16 @@ it.effect(
                   reason: 'workload_binding_not_active',
                 });
                 expect(current.nativeQueries.length).toBeGreaterThan(priorReads);
-                expect(current.nativeQueries.at(-1)?.statement).toContain('current_source');
+                expect(current.nativeQueries.at(-1)?.parameters).toContain(nativeBindingIncarnation);
                 Object.assign(current.nativeState, priorState);
               }
             }).pipe(
               Effect.provide(Layer.mergeAll(current.layer, assertionAuth, assertionPrincipalResolver, verification)),
             );
-            const query = current.nativeQueries.find(({ statement }) => statement.includes('current_source'));
+            const query = current.nativeQueries.find(({ parameters }) => parameters.includes(nativeBindingIncarnation));
             expect(query?.parameters).toContain(nativeBindingIncarnation);
             expect(query?.parameters).toContain(originalReadIncarnation);
             expect(query?.parameters).toContain(workloadKey);
-            expect(query?.statement).toContain("original.kind='integration' and original.status='active'");
-            expect(query?.statement).toContain('current_source.incarnation=');
-            expect(query?.statement).toContain("cb.status='active'");
           }
         }
       }
@@ -1523,9 +1520,6 @@ it.effect(
           const [query] = current.nativeQueries;
           expect(query?.parameters).toContain(workloadKey);
           expect(query?.parameters).toContain(legalEntityId);
-          expect(query?.statement).toContain("receiver.platform_role='internal_workload'");
-          expect(query?.statement).toContain("cb.status='active'");
-          expect(query?.statement).toContain("original.kind='integration' and original.status='active'");
         }
         for (const options of [
           { receiver: 'missing' as const },

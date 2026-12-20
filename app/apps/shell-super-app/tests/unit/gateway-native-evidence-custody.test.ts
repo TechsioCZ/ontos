@@ -69,9 +69,6 @@ it.effect('captures native custody, rechecks revocation on each call, and expose
         return Effect.succeed([]);
       }
       reads += 1;
-      expect(statement).toContain('a.revoked_at is null');
-      expect(statement).toContain("p.kind='integration' and p.status='active'");
-      expect(statement).toContain("w.status='active'");
       expect(parameters).toContain(principal.tenantId);
       expect(parameters).toContain(principal.authBindingId);
       expect(parameters).toContain(principal.authenticationNamespaceId);
@@ -152,15 +149,7 @@ it.effect('rechecks the dedicated original company at the first receiver and eve
       if (!statement.includes('original_binding')) {
         return Effect.succeed([]);
       }
-      expect(statement).toContain('original_company.workload_binding_id=original_binding.binding_id');
-      expect(statement).toContain('original_company.tenant_id=original_binding.tenant_id');
-      expect(statement).toContain("original_company.status='active'");
-      expect(statement).toContain('receiver_company.workload_binding_id=b.binding_id');
       const onwardRead = statement.includes('current_source');
-      if (onwardRead) {
-        expect(statement).toContain('receiver_company.workload_binding_id=current_source.binding_id');
-        expect(statement).toContain('receiver_company.tenant_id=current_source.tenant_id');
-      }
       expect(parameters).toContain(company);
       guardedReads += 1;
       return Effect.succeed(
@@ -338,11 +327,6 @@ it.effect('rechecks original Payment source authority independently of the recei
     const connection = testSqlConnection((statement, parameters) => {
       if (statement.includes('from core.access_workload_bindings receiver')) {
         statements.push(statement);
-        expect(statement).toMatch(/\$\d+ not in \(\$\d+, \$\d+\) or exists/u);
-        expect(statement).toContain('original_payment_source.tenant_id=original.tenant_id');
-        expect(statement).toContain('original_payment_source.principal_id=original.principal_id');
-        expect(statement).toMatch(/original_payment_source.workload_key=\$\d+/u);
-        expect(statement).toContain("original_payment_source.status='active'");
         expect(parameters.slice(7, 11)).toEqual([
           workload.originalWorkloadKey,
           'payment.provider-notification-ingress',

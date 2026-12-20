@@ -1225,7 +1225,7 @@ it.effect('returns no token when the scope grant registration fails', () =>
     expect(attempts).toBe(1);
     expect(error.code).toBe('gateway_issuer_unavailable');
     expect(error.stage).toBe('scope_grant');
-    expect(error.reason).toBe('The gateway assertion issuer is unavailable');
+    expect(error.reason).not.toContain('22023');
     // The refusal names the scope step, and the operator log names the database's answer, never its message.
     expect(gatewayIssuerRefusalReason(error)).toBe('scope_unavailable');
     expect(gatewayIssuerFailureClass(error)).toBe('GatewayScopeGrantUnavailableError[22023]');

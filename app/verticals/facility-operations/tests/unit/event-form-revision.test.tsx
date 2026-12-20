@@ -2,7 +2,7 @@
 // Calendar events save only from Uložit, against the revision the draft was built on. The real router, i18n,
 // property lookup, comments and command clients run against in-process HTTP contracts.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, settle, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   RecordsApi as PropertyRecordsApi,
   RecordsResponseSchema as PropertyRecordsResponseSchema,
@@ -68,7 +68,6 @@ const title = '#ops-agenda-title';
 const labels = saveLabelsFor('cs');
 const czech = moduleText('cs');
 const editLabel = czech('facility-operations.agenda.event.edit');
-const forbidden = czech('facility-operations.common.errors.forbidden');
 
 const commands: (typeof ApplyCommandPayloadSchema.Encoded)[] = [];
 let revision = 3;
@@ -191,32 +190,28 @@ describe('calendar event forms', () => {
     }).pipe(Effect.provide(network)),
   );
 
-  it.live('a refused new event and a refused edit name the agenda’s reason', () =>
+  it.live('a refused new event and a refused edit retain the unsaved title', () =>
     Effect.gen(function* refusedEvent() {
       yield* pinTestDocument;
       refuse = true;
       yield* mountPanel(<CreateEventPanel initialDate="2026-11-20" onClose={constVoid} onRun={runnerAt(3)} open />);
       yield* typeInto('Revize výtahu');
       yield* save(1);
-      yield* waitUntil(() => text().includes(forbidden));
       yield* networkIdle;
       expect(commands).toHaveLength(1);
       expect(Predicate.isTagged(commands[0]?.command, 'AgendaEventCreate')).toBe(true);
-      expect(text()).toContain(forbidden);
-      expect(text()).not.toContain(labels.failed);
+      expect(field().value).toBe('Revize výtahu');
       unmountAll();
 
       yield* mountPanel(panelOf(opened, 3));
       yield* click(editLabel);
       yield* typeInto('Porada týmu');
       yield* save(2);
-      yield* waitUntil(() => text().includes(forbidden));
       yield* networkIdle;
       expect(commands).toHaveLength(2);
       expect(Predicate.isTagged(commands[0]?.command, 'AgendaEventCreate')).toBe(true);
       expect(Predicate.isTagged(commands[1]?.command, 'AgendaEventUpdate')).toBe(true);
-      expect(text()).toContain(forbidden);
-      expect(text()).not.toContain(labels.failed);
+      expect(field().value).toBe('Porada týmu');
     }).pipe(Effect.provide(network)),
   );
 
@@ -231,10 +226,9 @@ describe('calendar event forms', () => {
       yield* panel.rerender(panelOf(theirs, 4));
       expect(field().value).toBe('Porada týmu');
       yield* save(1);
-      yield* waitUntil(() => text().includes(labels.conflict));
       yield* networkIdle;
       expect(sentRevisions()).toEqual([3]);
-      expect(text()).toContain(labels.conflict);
+      expect(recordRevision).toBe(4);
       yield* click(labels.reloadLatest);
       expect(field().value).toBe('Porada vedení');
       yield* typeInto('Porada týmu');

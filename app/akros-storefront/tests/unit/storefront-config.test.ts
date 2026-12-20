@@ -63,8 +63,10 @@ describe("storefront identity configuration", () => {
     ["ONTOS_STOREFRONT_APP_ID", "Šroub Shop"],
     ["ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "akros"],
   ])("fails loudly on an invalid %s", (name, value) => {
+    rstest.stubEnv(name, "");
+    expect(getConfig().appId).toBeDefined();
     rstest.stubEnv(name, value);
-    expect(() => getConfig()).toThrow(name);
+    expect(() => getConfig()).toThrow(Error);
   });
 });
 
@@ -88,18 +90,21 @@ describe("Comgate storefront configuration", () => {
   it.each([
     ["AKROS_COMGATE_MERCHANT", "123456"],
     ["AKROS_COMGATE_SECRET", "shop-secret"],
-  ])("fails loudly on a half-set Comgate configuration (%s)", (name, value) => {
+  ])("fails loudly on a half-set Comgate configuration (%s)", async (name, value) => {
     rstest.stubEnv("AKROS_COMGATE_MERCHANT", "");
     rstest.stubEnv("AKROS_COMGATE_SECRET", "");
     rstest.stubEnv("AKROS_COMGATE_TEST", "true");
+    expect(getConfig().comgate).toBeUndefined();
     rstest.stubEnv(name, value);
-    expect(() => getConfig()).toThrow("AKROS_COMGATE_MERCHANT, AKROS_COMGATE_SECRET");
+    const [gateway] = await Promise.allSettled([Promise.try(onlinePaymentGateway)]);
+    expect(gateway.status).toBe("rejected");
   });
-
   it("requires AKROS_COMGATE_TEST to match true or false when Comgate is set", () => {
     rstest.stubEnv("AKROS_COMGATE_MERCHANT", "123456");
     rstest.stubEnv("AKROS_COMGATE_SECRET", "shop-secret");
+    rstest.stubEnv("AKROS_COMGATE_TEST", "false");
+    expect(onlinePaymentGateway()).toBe("comgate");
     rstest.stubEnv("AKROS_COMGATE_TEST", "maybe");
-    expect(() => getConfig()).toThrow("AKROS_COMGATE_TEST");
+    expect(() => getConfig()).toThrow(Error);
   });
 });

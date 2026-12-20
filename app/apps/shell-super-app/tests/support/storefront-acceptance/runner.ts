@@ -54,6 +54,7 @@ export interface ScenarioResult {
 
 /** A runner that crashed: not a failed expectation, a defect of the harness or of the world to be fixed. */
 export interface RunnerDefect {
+  readonly code: 'crash' | 'missing_artifact' | 'missing_check' | 'upstream_drift';
   readonly id: string;
   readonly message: string;
 }
@@ -117,20 +118,28 @@ const execute = <Context, Failure, Requirements>(
     if (Exit.isFailure(exit)) {
       const message = Cause.pretty(exit.cause);
       return {
-        defect: Option.some<RunnerDefect>({ id: definition.id, message }),
+        defect: Option.some<RunnerDefect>({ code: 'crash', id: definition.id, message }),
         outcome: notRun(`the runner of ${definition.id} did not complete: ${message.split('\n')[0] ?? message}`),
       };
     }
     const { artifacts, checks } = exit.value;
     if (artifacts.length === 0) {
       return {
-        defect: Option.some<RunnerDefect>({ id: definition.id, message: 'the runner recorded no artifact' }),
+        defect: Option.some<RunnerDefect>({
+          code: 'missing_artifact',
+          id: definition.id,
+          message: 'the runner recorded no artifact',
+        }),
         outcome: notRun(`the runner of ${definition.id} recorded no artifact, so nothing was observed`),
       };
     }
     if (checks.length === 0) {
       return {
-        defect: Option.some<RunnerDefect>({ id: definition.id, message: 'the runner asserted nothing' }),
+        defect: Option.some<RunnerDefect>({
+          code: 'missing_check',
+          id: definition.id,
+          message: 'the runner asserted nothing',
+        }),
         outcome: notRun(`the runner of ${definition.id} recorded exchanges but made no check, so nothing was verified`),
       };
     }

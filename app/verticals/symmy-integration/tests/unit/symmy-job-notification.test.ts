@@ -92,7 +92,7 @@ it.effect('uses only the pinned HTTPS recipient and a privacy-safe notification 
     expect(request?.url).toBe(policy.recipientUrl.href);
     expect(request?.headers.get('authorization')).toBe('Bearer internal-notification-secret');
     expect(options[0]?.redirect).toBe('manual');
-    expect(yield* Effect.promise(() => request?.text() ?? Promise.resolve(''))).toBe(JSON.stringify(notification));
+    expect(yield* Effect.promise(() => request?.json() ?? Promise.resolve())).toEqual(notification);
     expect(settlements[0]).toMatchObject({ delivered: true, retryable: false, version: 1 });
   }).pipe(Effect.provide(transport));
 });

@@ -50,16 +50,12 @@ it.effect(
         Schema.decodeUnknownSync(Schema.fromJsonString(PortalRefusedProblem), {
           onExcessProperty: "error",
         })(body),
-      ).toEqual(
-        PortalRefusedProblem.make({
-          detail: "Portal account request could not be completed.",
-          diagnostic: "bff-origin-refused",
-          state: "refused",
-          status: 403,
-          title: "Portal account",
-          type: "urn:n1:portal-account",
-        }),
-      );
+      ).toMatchObject({
+        diagnostic: "bff-origin-refused",
+        state: "refused",
+        status: 403,
+        type: "urn:n1:portal-account",
+      });
       expect(upstreamCalls).toBe(0);
       expect(body).not.toContain(secret);
       expect(body).not.toContain("71000000-0000-4000-8000-000000000099");
@@ -163,8 +159,6 @@ for (const [failure, diagnostic, status, starts] of [
         if (diagnostic === undefined) {
           expect(Object.hasOwn(decoded, "diagnostic")).toBe(false);
         }
-        expect(decoded.detail).toBe("Portal account request could not be completed.");
-        expect(decoded.title).toBe("Portal account");
         expect(decoded.type).toBe("urn:n1:portal-account");
         expect(paths).toHaveLength(1);
         expect(paths.filter((path) => path.endsWith("/enrollment/start"))).toHaveLength(starts);

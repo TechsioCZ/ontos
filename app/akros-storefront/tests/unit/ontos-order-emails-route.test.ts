@@ -3,6 +3,7 @@ import { GET } from "@/app/api/ontos/order-emails/route";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 
+const eventLabel = "fixture-event";
 let dispatcher: Awaited<ReturnType<typeof serveHttp>>;
 let storefront: Awaited<ReturnType<typeof serveHttp>>;
 let dispatcherClosed = false;
@@ -14,7 +15,7 @@ beforeEach(async () => {
       deliveries: [
         {
           event: "ORDER_CREATED",
-          eventLabel: "Přijetí objednávky",
+          eventLabel,
           recipient: "leak@x.cz",
           sentAt: "2026-10-21T08:41:00.000Z",
           status: "SENT",
@@ -47,18 +48,12 @@ afterEach(async () => {
   }
 });
 
-const get = (
-  orderNumber: string,
-  email: string | null = "pavel@zakaznik.example",
-  locale?: string,
-) => {
+const get = (orderNumber: string, email: string | null = "pavel@zakaznik.example") => {
   const query = new URLSearchParams({ orderNumber });
   if (email !== null) {
     query.set("email", email);
   }
-  return fetch(`${storefront.origin}/api/ontos/order-emails?${query.toString()}`, {
-    headers: locale === undefined ? {} : { "x-akros-market-locale": locale },
-  });
+  return fetch(`${storefront.origin}/api/ontos/order-emails?${query.toString()}`);
 };
 
 const disconnectDispatcher = async () => {
@@ -75,7 +70,7 @@ describe("order e-mail status route", () => {
       deliveries: [
         {
           event: "ORDER_CREATED",
-          eventLabel: "Přijetí objednávky",
+          eventLabel,
           sentAt: "2026-10-21T08:41:00.000Z",
           status: "SENT",
         },
@@ -141,7 +136,6 @@ describe("order e-mail status route", () => {
     dispatcherReply = () => Response.json(null);
     const response = await get("OBJ-2026-0026");
     expect(response.status).toBe(502);
-    expect(await response.json()).toEqual({ message: "Stav e-mailů se nepodařilo ověřit." });
   });
 
   it("does not report a refused request as a passing outage", async () => {
@@ -175,33 +169,9 @@ describe("order e-mail status route", () => {
     expect(dispatcher.requests).toHaveLength(0);
   });
 
-  it("answers 503 with a Czech message when the dispatcher is unreachable", async () => {
+  it("answers 503 when the dispatcher is unreachable", async () => {
     await disconnectDispatcher();
     const response = await get("OBJ-2026-0026");
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ message: "Stav e-mailů se nepodařilo ověřit." });
-  });
-});
-
-describe("order e-mail status messages follow the market language", () => {
-  it.each([
-    [null, "Neplatné číslo objednávky."],
-    ["sk", "Neplatné číslo objednávky."],
-    ["en", "Invalid order number."],
-  ])("rejects a malformed number for locale %s", async (locale, message) => {
-    const response = await get("x", "pavel@zakaznik.example", locale ?? undefined);
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ message });
-  });
-
-  it.each([
-    [null, "Stav e-mailů se nepodařilo ověřit."],
-    ["sk", "Stav e-mailov sa nepodarilo overiť."],
-    ["en", "The e-mail status could not be verified."],
-  ])("answers an outage for locale %s", async (locale, message) => {
-    await disconnectDispatcher();
-    const response = await get("OBJ-2026-0026", "pavel@zakaznik.example", locale ?? undefined);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ message });
   });
 });

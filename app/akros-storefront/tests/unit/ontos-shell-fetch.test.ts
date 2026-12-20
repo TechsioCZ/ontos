@@ -25,7 +25,7 @@ describe("Shell transport", () => {
       expect(request.url).toBe(`${network.origin}/read`);
       expect(request.method).toBe("POST");
       expect(request.headers.get("x-api-key")).toBe("scoped");
-      expect(await request.text()).toBe("{}");
+      expect(await request.json()).toEqual({});
       expect(init).toEqual({ body: "{}", headers: { "x-api-key": "scoped" }, method: "POST" });
     } finally {
       await network.close();
@@ -48,7 +48,9 @@ describe("Shell transport", () => {
     try {
       const origin = await runtime.runPromise(HttpServer.addressFormattedWith(Effect.succeed));
       browserAt(origin);
-      await expect(shellFetch(`${origin}/read`, {})).rejects.toThrow("socket hang up");
+      await expect(shellFetch(`${origin}/read`, {})).rejects.toMatchObject({
+        name: "NetworkError",
+      });
       await arrived.promise;
       await setImmediate();
       await setImmediate();

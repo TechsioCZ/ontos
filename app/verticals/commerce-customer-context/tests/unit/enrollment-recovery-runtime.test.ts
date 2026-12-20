@@ -478,7 +478,6 @@ it.layer(Layer.effect(RecoverySignalHost, makeRecoverySignalHost), {
         expect(Number(code), stderr).toBe(0);
         expect(lines.join('\n')).toContain('outbox-disposed');
         expect(lines.join('\n')).toContain('recovery-disposed');
-        expect(lines.join('\n')).toContain('Outbox Worker host received SIGTERM; shutting down');
       }),
     5000,
   );

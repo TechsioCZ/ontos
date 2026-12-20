@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "effect-rstest";
 import snapshot from "../src/tokens/figma/n1.json";
 import { decodeCanonicalTheme, renderCanonicalTheme } from "../scripts/figma-theme.ts";
@@ -41,8 +41,8 @@ describe("canonical N1 theme contract", () => {
         decodeCanonicalTheme({ ...snapshot, file: "gIHtMwCCl2OXhMAW9s9LIn" }),
       );
       const overlay = yield* Effect.flip(decodeCanonicalTheme({ ...snapshot, overrides: [] }));
-      expect(wrongFile.message).toContain("file");
-      expect(overlay.message).toContain("overrides");
+      expect(Schema.isSchemaError(wrongFile)).toBe(true);
+      expect(Schema.isSchemaError(overlay)).toBe(true);
     }),
   );
   it.effect("rejects missing and cyclic aliases", () =>

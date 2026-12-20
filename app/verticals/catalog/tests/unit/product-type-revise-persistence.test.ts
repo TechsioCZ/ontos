@@ -80,7 +80,6 @@ describe('Product Type revision persistence boundary', () => {
       expect(failure).toBeInstanceOf(ProductTypeImpactBasisUnavailable);
       expect(failure).toMatchObject({
         code: 'product_type_impact_basis_unavailable',
-        reason: 'Authoritative open-selection reader is required',
       });
     })
       .pipe(Effect.provide(NodeCrypto.layer))

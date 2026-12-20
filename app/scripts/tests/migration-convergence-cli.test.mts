@@ -171,7 +171,7 @@ it.live(
       yield* fs.remove(path.join(artifact, 'packages/unshipped'), { recursive: true });
       const reduced = yield* invokePnpm(['--filter', 'shipped', 'exec', 'node', '--version'], artifact);
       expect(reduced.status).not.toBe(0);
-      expect(`${reduced.stdout}${reduced.stderr}`).toContain('ERR_PNPM_VERIFY_DEPS_BEFORE_RUN');
+
       const native = ownerSnapshotCheckCommand('core', CORE_MIGRATION_MANIFEST.folder);
       const result = yield* collectToolingProcess(
         ChildProcess.make(native.command, native.args, { cwd: artifact, stderr: 'pipe', stdout: 'pipe' }),

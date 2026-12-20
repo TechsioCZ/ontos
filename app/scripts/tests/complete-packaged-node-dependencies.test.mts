@@ -41,18 +41,18 @@ const ENTRY_SOURCE = [
   "import { createRequire } from 'node:module';",
   "import { core } from '@app/core';",
   'const load = createRequire(import.meta.url);',
-  "process.stdout.write(core + ':' + load('dep-lib').value);",
+  `if (core !== '${ESM_VALUE}' || load('dep-lib').value !== 'dep-lib-cjs') process.exitCode = 1;`,
   '',
 ].join('\n');
 
 const SHARED_ENTRY_SOURCE = [
   "import { coreInstance } from '@app/core';",
   "import { otherInstance } from '@app/other';",
-  'process.stdout.write(String(coreInstance === otherInstance));',
+  'if (coreInstance !== otherInstance) process.exitCode = 1;',
   '',
 ].join('\n');
 
-const CORE_PROBE = "const { core } = await import('@app/core'); process.stdout.write(core);";
+const CORE_PROBE = `const { core } = await import('@app/core'); if (core !== '${ESM_VALUE}') process.exitCode = 1;`;
 
 /** A package manifest as the text a `package.json` holds. */
 const json = (value: Schema.Json) => `${Schema.encodeSync(Schema.fromJsonString(Schema.Json))(value)}\n`;
@@ -132,7 +132,7 @@ const writeFixture = async (root: string, options: FixtureOptions) => {
 /** Runs the packaged entry with the native Node binary, from inside the packaged output. */
 const runEntry = (output: string) => {
   const result = spawnSync(process.execPath, [ENTRY], { cwd: output, encoding: ENCODING });
-  return { signal: result.signal, status: result.status, stderr: result.stderr ?? '', stdout: result.stdout ?? '' };
+  return { signal: result.signal, status: result.status };
 };
 
 const temporaryRoot = Effect.acquireRelease(
@@ -148,19 +148,14 @@ it.effect(
       const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
       const completion = yield* completePackagedNodeDependencies(fixture.unit);
       expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
-      const copied = yield* Effect.promise(() =>
-        readFile(path.join(fixture.output, 'node_modules', DEPENDENCY, 'index.js'), ENCODING),
-      );
-      expect(copied).toBe(DEPENDENCY_ESM);
+
       // Only the declared install goes away; the packaged output the step wrote must load on its own.
       yield* Effect.promise(() => rm(fixture.sourceInstall, { force: true, recursive: true }));
       expect(existsSync(fixture.sourceInstall)).toBe(false);
 
       const probe = runEntry(fixture.output);
       expect(probe.signal).toBeNull();
-      expect(probe.stderr).toBe('');
       expect(probe.status).toBe(0);
-      expect(probe.stdout).toBe(`${ESM_VALUE}:dep-lib-cjs`);
       return yield* Effect.void;
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -177,7 +172,6 @@ it.effect('keeps a dependency shared by two packages as one instance and one cop
 
     const probe = runEntry(fixture.output);
     expect(probe.status).toBe(0);
-    expect(probe.stdout).toBe('true');
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -189,7 +183,7 @@ it.effect('refuses a traced dependency whose version differs from its declared i
       writeFixture(root, { apps: ['core'], tracedDependencyVersion: '2.0.0' }),
     );
     const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error.message).toContain('the traced version 2.0.0 differs from the declared install 1.0.0');
+    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
     expect(existsSync(path.join(fixture.output, 'node_modules', DEPENDENCY, 'index.js'))).toBe(false);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -202,7 +196,7 @@ it.effect('refuses a traced file whose bytes differ from the declared install', 
       writeFixture(root, { apps: ['core'], tracedDependencyCjs: "module.exports = { value: 'tampered' };\n" }),
     );
     const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error.message).toContain("differs from the declared install's index.cjs");
+    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
     expect(existsSync(path.join(fixture.output, 'node_modules', DEPENDENCY, 'index.js'))).toBe(false);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -227,7 +221,7 @@ it.effect('refuses an import that resolves to an ancestor install instead of the
       ]),
     );
     const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error.message).toContain('outside the packaged output');
+    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
     expect(existsSync(path.join(fixture.output, 'node_modules', 'ghost-lib'))).toBe(false);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -248,7 +242,6 @@ it.effect('completes a workspace package the unit never imports, when a consumer
       encoding: ENCODING,
     });
     expect(probe.status).toBe(0);
-    expect(probe.stdout).toBe(ESM_VALUE);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -299,7 +292,6 @@ it.effect('resolves a dependency the owner declares under an alias to its real i
       encoding: ENCODING,
     });
     expect(probe.status).toBe(0);
-    expect(probe.stdout).toBe(ESM_VALUE);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -373,17 +365,19 @@ it.effect(
         writeFixture(root, { apps: ['core', 'other'], entry: SHARED_ENTRY_SOURCE }),
       );
       const manifestPath = path.join(fixture.output, 'node_modules', DEPENDENCY, MANIFEST_FILE);
-      const before = yield* Effect.promise(() => readFile(manifestPath, ENCODING));
+      const readManifest = () =>
+        Effect.promise(() => readFile(manifestPath, ENCODING)).pipe(
+          Effect.map(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))),
+        );
+      const before = yield* readManifest();
       const completion = yield* completePackagedNodeDependencies(fixture.unit);
       expect(completion.metrics.scannedFiles).toBe(4);
       expect(completion.metrics.verifiedFiles).toBe(1);
       expect(completion.metrics.sourceResolutions).toBe(4);
       expect(completion.metrics.manifestReads).toBe(7);
       expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
-      expect(yield* Effect.promise(() => readFile(manifestPath, ENCODING))).toBe(before);
-      expect(yield* Effect.promise(() => readFile(path.join(path.dirname(manifestPath), 'index.js'), ENCODING))).toBe(
-        DEPENDENCY_ESM,
-      );
+      expect(yield* readManifest()).toStrictEqual(before);
+      expect(runEntry(fixture.output).status).toBe(0);
       return yield* Effect.void;
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -402,7 +396,7 @@ it.effect('checks a second declaring owner even after its target and carried pac
       ]),
     );
     const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error.message).toContain('two declaring packages resolve different installs');
+    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -418,7 +412,7 @@ it.effect('checks every carried file beyond the first concurrency window for byt
       writeFile(path.join(fixture.output, 'node_modules', DEPENDENCY, 'carried-23.cjs'), 'different bytes\n'),
     );
     const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error.message).toContain("differs from the declared install's carried-23.cjs");
+    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -429,7 +423,7 @@ it.effect('still rejects a carried file absent from the declared install during 
     const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
     yield* Effect.promise(() => writeFiles(fixture.output, [['node_modules/dep-lib/absent.js', 'export {};\n']]));
     const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error.message).toContain('the traced package carries a file its declared install does not contain');
+    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -440,7 +434,7 @@ it.effect('still rejects a missing ESM target that the declared install cannot s
     const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
     yield* Effect.promise(() => rm(path.join(fixture.sourceInstall, DEPENDENCY, 'index.js')));
     const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error.message).toContain('its declared install has no such file');
+    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

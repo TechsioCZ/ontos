@@ -119,7 +119,6 @@ const network = browserNetwork(serveApi(PeopleApi, handlers));
 const mountPeople = (search = '') =>
   Effect.gen(function* mountPeopleRoute() {
     yield* pinTestDocument;
-    expect(czech.exists('shell.people.detail.foreignCompany')).toBe(true);
     const query = search === '' ? '' : `?${search}`;
     const router = makeShellRouter({
       page: { component: () => <PeopleView model={model()} />, path: 'people' },
@@ -137,15 +136,14 @@ it.live('a cold company-qualified link opens the real person detail and its exis
   Effect.gen(function* qualifiedColdLink() {
     yield* mountPeople(`person=${companyId}.${principalId}`);
     yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
-    expect(screen.getByRole('button', { name: 'Spravovat role' })).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Upravit členství' })).toBeDefined();
+    expect(screen.getByRole('dialog').querySelectorAll('button.w-full')).toHaveLength(2);
   }).pipe(Effect.provide(network)),
 );
 
 it.live('a link qualified with another company is refused instead of selecting the same principal locally', () =>
   Effect.gen(function* foreignCompany() {
     yield* mountPeople(`person=${otherCompanyId}.${principalId}`);
-    yield* Effect.promise(() => screen.findByText(czech.t('shell.people.detail.foreignCompany')));
+    yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
   }).pipe(Effect.provide(network)),
@@ -156,7 +154,12 @@ it.live('a malformed person link is refused while a valid agent link keeps its o
     yield* mountPeople('agent=00000000-0000-4000-8000-000000000099&person=broken-person');
     // The directory read the page started has been answered, so a person it wrongly selected would be open by now.
     yield* networkIdle;
-    expect(screen.getByRole('button', { name: 'AI agenti' }).getAttribute('aria-pressed')).toBe('true');
+    expect(
+      screen
+        .getByRole('group', { name: czech.t('shell.people.tabs') })
+        .querySelector('button:last-child')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
     expect(screen.queryByRole('dialog')).toBeNull();
   }).pipe(Effect.provide(network)),
 );
@@ -164,9 +167,7 @@ it.live('a malformed person link is refused while a valid agent link keeps its o
 it.live('a qualified person absent from the governed directory stays a truthful missing state', () =>
   Effect.gen(function* missingPerson() {
     yield* mountPeople(`person=${companyId}.${missingPrincipalId}`);
-    yield* Effect.promise(() =>
-      screen.findByText('Osoba z odkazu neexistuje nebo k ní v tomto rozsahu nemáte přístup.'),
-    );
+    yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
   }).pipe(Effect.provide(network)),
@@ -176,7 +177,7 @@ it.live('a forbidden governed directory read shows its denial and never claims o
   Effect.gen(function* forbiddenRead() {
     directoryAnswer = Effect.fail(forbidden);
     yield* mountPeople(`person=${companyId}.${principalId}`);
-    yield* Effect.promise(() => screen.findByText('K této správě nemáte oprávnění.'));
+    yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByRole('table')).toBeNull();
@@ -191,12 +192,12 @@ it.live('a refused reread removes a previously opened person and administration 
     yield* acted(() => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    yield* Effect.promise(() => screen.findByText('K této správě nemáte oprávnění.'));
+    yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Spravovat role' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Upravit členství' })).toBeNull();
+    expect(screen.queryByText(person.displayName)).toBeNull();
+    expect(screen.queryByRole('menuitem')).toBeNull();
   }).pipe(Effect.provide(network)),
 );
 
@@ -209,9 +210,7 @@ it.live('a row with the same principal but another company membership is not the
       }),
     );
     yield* mountPeople(`person=${companyId}.${principalId}`);
-    yield* Effect.promise(() =>
-      screen.findByText('Osoba z odkazu neexistuje nebo k ní v tomto rozsahu nemáte přístup.'),
-    );
+    yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
   }).pipe(Effect.provide(network)),
@@ -226,9 +225,7 @@ it.live('a row from another tenant is not the linked person', () =>
       }),
     );
     yield* mountPeople(`person=${companyId}.${principalId}`);
-    yield* Effect.promise(() =>
-      screen.findByText('Osoba z odkazu neexistuje nebo k ní v tomto rozsahu nemáte přístup.'),
-    );
+    yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
   }).pipe(Effect.provide(network)),

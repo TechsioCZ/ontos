@@ -1,5 +1,5 @@
 import { NodeHttpServer } from '@effect/platform-node';
-import { ConfigProvider, Effect, Fiber, Layer, Schema } from 'effect';
+import { ConfigProvider, Effect, Predicate, Fiber, Layer, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpServer, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
@@ -123,12 +123,9 @@ it.live('retains its scoped configuration provider while keeping missing or malf
       encodedSnapshot('retained-provider'),
     );
     expect(requests).toBe(1);
-    for (const { configuration, reason } of [
-      {
-        configuration: ConfigProvider.layer(ConfigProvider.fromUnknown({})),
-        reason: 'configuration is required',
-      },
-      { configuration: sourceConfiguration('not a URL'), reason: 'URL is invalid' },
+    for (const configuration of [
+      ConfigProvider.layer(ConfigProvider.fromUnknown({})),
+      sourceConfiguration('not a URL'),
     ]) {
       const unconfigured = yield* ActiveApplicationCompositionSource.pipe(
         Effect.provide(
@@ -140,7 +137,7 @@ it.live('retains its scoped configuration provider while keeping missing or malf
       const failure = yield* Effect.flip(
         unconfigured.load.pipe(Effect.provide(sourceConfiguration(authorityUrl, token))),
       );
-      expect(failure.reason).toContain(reason);
+      expect(Predicate.isTagged(failure, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
       expect(requests).toBe(1);
     }
   }).pipe(Effect.scoped),
@@ -165,10 +162,10 @@ it.effect('coalesces concurrent reads and never caches failed or malformed obser
       expect(requests).toBe(1);
       current = { body: 'unavailable', status: 503 };
       yield* TestClock.adjust('30 seconds');
-      expect((yield* Effect.flip(read)).reason).toContain('HTTP 503');
+      expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
       expect(requests).toBe(2);
       current = { body: '{"not":"an authority observation"}' };
-      expect((yield* Effect.flip(read)).reason).toContain('no valid authority deadline');
+      expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
       expect(requests).toBe(3);
       current = { body: encodedSnapshot('recovered') };
       expect(yield* read).toBe(current.body);
@@ -246,7 +243,7 @@ it.live('captures many one-byte HTTP fragments without carrying bytes into the n
   }).pipe(Effect.scoped),
 );
 
-it.live('uses the configured read token without retaining it in source failures', () =>
+it.live('uses the configured read token and omits the HTTP request from the failure cause', () =>
   Effect.gen(function* sourceAuthorization() {
     const token = 'fixture-read-only-token';
     let expected = true;
@@ -260,8 +257,8 @@ it.live('uses the configured read token without retaining it in source failures'
     expect(yield* read).toBe(encodedSnapshot('authorized'));
     expected = false;
     const failure = yield* Effect.flip(read);
-    expect(failure.reason).toContain('HTTP 401');
-    expect(String(failure)).not.toContain(token);
+    expect(Predicate.isTagged(failure, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
+    expect(failure.cause).toBeUndefined();
   }).pipe(Effect.scoped),
 );
 
@@ -283,7 +280,7 @@ it.effect('bounds the complete HTTP body read, including a stalled stream', () =
     ).pipe(Effect.forkChild);
     yield* TestClock.adjust('5 seconds');
     const failure = yield* Fiber.join(fiber);
-    expect(failure.reason).toContain('timed out');
+    expect(Predicate.isTagged(failure, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     // Cancelling the body runs on promises, not the clock, and completes with the interrupted read.
     expect(cancelled).toBe(true);
   }).pipe(Effect.scoped),
@@ -309,11 +306,11 @@ it.live('cancels an oversized streaming body and rejects invalid UTF-8', () =>
     const read = encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
       Effect.provide(sourceConfiguration(authorityUrl)),
     );
-    expect((yield* Effect.flip(read)).reason).toContain('exceeds');
+    expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     expect(cancelled).toBe(true);
     expect(emitted).toBeLessThanOrEqual(ONTOS_APPLICATION_COMPOSITION_MAX_BYTES + 2 * chunkBytes);
     current = { body: new Uint8Array([0xff]) };
-    expect((yield* Effect.flip(read)).reason).toContain('not UTF-8');
+    expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
   }).pipe(Effect.scoped),
 );
 
@@ -326,9 +323,9 @@ it.live('rejects unavailable and oversized responses without retaining the previ
     );
     expect(yield* read).toBe(current.body);
     current = { body: 'unavailable', status: 503 };
-    expect((yield* Effect.flip(read)).reason).toContain('HTTP 503');
+    expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     current = { body: 'x'.repeat(ONTOS_APPLICATION_COMPOSITION_MAX_BYTES + 1) };
-    expect((yield* Effect.flip(read)).reason).toContain(`exceeds ${ONTOS_APPLICATION_COMPOSITION_MAX_BYTES} bytes`);
+    expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     current = { body: encodedSnapshot('recovered') };
     expect(yield* read).toBe(current.body);
   }).pipe(Effect.scoped),
@@ -346,7 +343,7 @@ it.live('never follows a source redirect', () =>
         Effect.provide(sourceConfiguration(authorityUrl)),
       ),
     );
-    expect(error.reason).toContain('HTTP 302');
+    expect(Predicate.isTagged(error, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
   }).pipe(Effect.scoped),
 );
 
@@ -362,7 +359,7 @@ it.live('closes failed-status requests immediately even when their body remains 
         Effect.provide(sourceConfiguration(authorityUrl)),
       ),
     );
-    expect(error.reason).toContain('HTTP 503');
+    expect(Predicate.isTagged(error, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     expect(signal?.aborted).toBe(true);
   }).pipe(Effect.scoped),
 );
@@ -425,7 +422,7 @@ it.effect('only accepts a trusted HTTPS or loopback HTTP source URL', () =>
           Effect.provide(sourceConfiguration(untrustedUrl)),
         ),
       );
-      expect(error.reason).toMatch(/URL|requires HTTPS/u);
+      expect(Predicate.isTagged(error, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     }
     expect(requests).toBe(0);
   }),

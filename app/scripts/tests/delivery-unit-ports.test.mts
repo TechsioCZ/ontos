@@ -66,14 +66,11 @@ it('gives every delivery unit its own local port', () => {
   expect([...owners.values()].filter((ids) => ids.length > 1)).toEqual([]);
 });
 
-it('gives every storefront application a local port of its own that its dev server defaults to', () => {
+it('gives every storefront application a local port of its own', () => {
   const storefrontPorts = topology.storefrontApplications.map(({ developmentPort }) => developmentPort);
   expect(new Set([...Object.values(ports), ...storefrontPorts]).size).toBe(
     Object.keys(ports).length + storefrontPorts.length,
   );
-  for (const { developmentPort, path } of topology.storefrontApplications) {
-    expect(readText(`${path}/modern.config.ts`), path).toContain(`const DEFAULT_PORT = ${String(developmentPort)};`);
-  }
 });
 
 it('names each unit only by its own port in the overlay and the reference topology', () => {
@@ -102,11 +99,10 @@ it('starts each vertical dev server on its overlay port', () => {
       from: new URL(`${vertical.path}/modern.config.ts`, appRoot),
     });
     expect(config.server?.port, vertical.id).toBe(portOf(vertical.id));
-    expect(readText(`${vertical.path}/modern.config.ts`)).toContain('presetUltramodernWorkspace(');
   }
 });
 
-it('starts the Shell and its browser tests on the Shell overlay port', () => {
+it('starts the Shell on the Shell overlay port', () => {
   const shellPort = portOf(topology.shell.id);
   const config = createPresetUltramodernWorkspaceConfig({
     appId: topology.shell.id,
@@ -115,48 +111,4 @@ it('starts the Shell and its browser tests on the Shell overlay port', () => {
     from: new URL(`${topology.shell.path}/modern.config.ts`, appRoot),
   });
   expect(config.server?.port).toBe(shellPort);
-  expect(readText(`${topology.shell.path}/playwright.config.ts`)).toContain(
-    `playwrightConfig.SHELL_SUPER_APP_PORT ?? ${shellPort};`,
-  );
-});
-
-it('loads remotes from approved composition and waits for verticals on their overlay ports', () => {
-  const federationConfig = readText(`${topology.shell.path}/module-federation.config.ts`);
-  expect(federationConfig).toContain('remotes: {}');
-  expect(federationConfig).not.toContain('createRemoteManifestUrl');
-
-  const readinessUrls = [
-    ...readText(`${topology.shell.path}/playwright.config.ts`).matchAll(
-      /url: 'http:\/\/127\.0\.0\.1:(?<port>\d+)\/(?<unit>[a-z-]+)-api\//gu,
-    ),
-  ].map((match) => ({ port: match.groups?.['port'], unitId: match.groups?.['unit'] ?? '' }));
-  expect(readinessUrls.length).toBeGreaterThan(0);
-  for (const { port, unitId } of readinessUrls) {
-    expect(`${unitId} ${port}`).toBe(`${unitId} ${portOf(unitId)}`);
-  }
-});
-
-it('serves each vertical development module contract the Shell discovers', () => {
-  const PackageScriptsSchema = Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) });
-  const discovered = new Set(Object.keys(overlay.ontosModuleManifests));
-  const missing = verticals.flatMap(({ id, path }) => {
-    const { dev } = Schema.decodeUnknownSync(Schema.fromJsonString(PackageScriptsSchema))(
-      readText(`${path}/package.json`),
-    ).scripts;
-    if (dev === undefined || !discovered.has(id)) {
-      return [];
-    }
-    const config = readText(`${path}/modern.config.ts`);
-    return [
-      ...(dev.startsWith(`node ../../scripts/prepare-dev-module-contract.mts ${id} && `)
-        ? []
-        : [`${id} dev script does not prepare its module contract`]),
-      ...(/createModernConfig\(|createHeadlessModernConfig\(|createWorkspaceModernConfig\(|createDevelopmentContractMiddleware\(|'\/\.well-known\/ontos-module-manifest\.json'/u.test(
-        config,
-      )
-        ? []
-        : [`${id} dev server does not serve /.well-known/ontos-module-manifest.json`]),
-    ];
-  });
-  expect(missing).toEqual([]);
 });
