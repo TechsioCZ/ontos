@@ -10,6 +10,7 @@ import { Cause, Config, Console, Duration, Effect, Layer, Option } from 'effect'
 import { Reactivity } from 'effect/reactivity';
 
 import { OwnerMigrationPlanner, OwnerMigrationPlannerLive } from './application-migration-pending.mts';
+import { assertMigrationVerificationOnly, prepareApplicationMigrationPlan } from './application-migration-runtime.mts';
 import { timedBootStage } from './zerops/boot-stage-timing.mts';
 import { loadOptionalCommercePortalAuthDatabaseConfig } from '../verticals/commerce-customer-context/scripts/portal-auth-database-config.mts';
 
@@ -19,6 +20,7 @@ const migratorPort = Config.Int('MIGRATOR_PORT').pipe(Config.withDefault(8080));
 /** How long the read-only access catalog check may take before the release goes on without its verdict. */
 const ACCESS_CATALOG_CHECK_BUDGET = Duration.minutes(5);
 // The app host runs the same chain once before it publishes; the standalone migrator stays up for readiness.
+const verifyOnly = Config.Boolean('MIGRATOR_VERIFY_ONLY').pipe(Config.withDefault(false));
 const migrateOnce = Config.Boolean('MIGRATOR_ONCE').pipe(Config.withDefault(false));
 
 class MigratorError extends Error {
@@ -279,8 +281,26 @@ const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
   return yield* Effect.void;
 });
 
+// A same-revision restart has no replacement to publish. Prove the native journals instead of running any DDL.
+const verifyJournals = Effect.gen(function* verifyJournalsEffect() {
+  const portal = yield* loadOptionalCommercePortalAuthDatabaseConfig();
+  const { plan } = yield* prepareApplicationMigrationPlan({
+    mode: 'all',
+    owners: Option.isSome(portal)
+      ? [{ migrate: true, ownerId: 'commerce-customer-context-portal-auth', verify: true }]
+      : [],
+  });
+  yield* assertMigrationVerificationOnly(plan);
+  if (Option.isSome(portal)) {
+    yield* runAppScript('verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts');
+  }
+});
+
 /** Role bootstrap, every owner's migrations, the role bootstrap again and the optional portal-auth database. */
 const migrations = Effect.gen(function* migrationsEffect() {
+  if (yield* verifyOnly) {
+    return yield* verifyJournals;
+  }
   // Validate the optional owner's complete configuration before any migration writes.
   const portalAuthDatabase = yield* loadOptionalCommercePortalAuthDatabaseConfig();
   yield* runAppScript('scripts/postgres/bootstrap-spicedb-database.mts').pipe(
@@ -317,6 +337,9 @@ const verificationAndReleaseCheck = Effect.gen(function* verificationAndReleaseC
     '--concurrency',
     String(OWNER_VERIFIER_CONCURRENCY),
   ]).pipe(timedBootStage('migrator.schema-verification'));
+  if (yield* verifyOnly) {
+    return yield* Effect.void;
+  }
   // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its owners
   // take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled. Access follows only after
   // live publication.
@@ -338,7 +361,7 @@ const main = Effect.scoped(
  * the platform services, so they are provided to it and kept for the migrator's own child processes.
  */
 const MigratorLive = OwnerMigrationPlannerLive(appDirectory).pipe(
-  Layer.provide(Reactivity.layer),
+  Layer.provideMerge(Reactivity.layer),
   Layer.provideMerge(NodeServices.layer),
 );
 

@@ -12,6 +12,8 @@ import { ApplicationCompositionValidationError } from '../../packages/core-runti
 
 import {
   AppHostError,
+  migrateHostRelease,
+  requirePublishedRelease,
   compositionFailureReasons,
   BOOT_COMPILE_CACHE,
   containerCompileCache,
@@ -806,3 +808,98 @@ it('holds the dead Outbox gate and the release access proof instead of exiting o
   const step = host.slice(host.indexOf('const verifyReleaseAccessIntent'), host.indexOf('// ONTOS_APP_HOST_PUBLISH'));
   expect(step).toContain('new AppHostBootRefused({ detail: problem.reason, reason: RELEASE_ACCESS_REFUSED })');
 });
+
+const migrationFixture = (phase: string, revision = 'old') => {
+  const events: string[] = [];
+  const record = (event: string) =>
+    Effect.sync(() => {
+      events.push(event);
+    });
+  const holder = { activatedAtMicros: '2000', activatedAtMillis: 2, phase, revision };
+  const input = {
+    boot: Option.some({ firstBootMillis: 1, restart: false }),
+    read: Effect.sync(() => (phase === 'absent' ? undefined : { ...holder })),
+    revision: 'new',
+    seal: (
+      operation: Effect.Effect<void, AppHostError>,
+      guard: Effect.Effect<void, AppHostError>,
+      resume: string | undefined,
+    ) =>
+      Effect.gen(function* sealed() {
+        yield* guard;
+        holder.phase = 'sealed';
+        yield* record(resume ?? 'cutover');
+        yield* operation;
+        holder.phase = 'migrated';
+        yield* record('completed');
+      }),
+    sql: record('sql').pipe(Effect.andThen(record('verify'))),
+    verify: record('verify-only'),
+  };
+  return { events, holder, input, record };
+};
+
+it.effect('checks initial cutover or seals the predecessor before SQL and verification', () =>
+  Effect.gen(function* test() {
+    for (const phase of ['absent', 'active', 'sealed', 'migrated']) {
+      const { events, input } = migrationFixture(phase);
+      yield* migrateHostRelease(input);
+      expect(events).toEqual([phase === 'migrated' ? 'old' : 'cutover', 'sql', 'verify', 'completed']);
+    }
+  }),
+);
+
+it.effect('only verifies an active renewal and refuses a retired or superseded restart before mutation', () =>
+  Effect.gen(function* test() {
+    const same = migrationFixture('active', 'new');
+    yield* migrateHostRelease(same.input);
+    expect(same.events).toEqual(['verify-only']);
+    for (const phase of ['draining', 'sealed', 'migrated', 'active']) {
+      const { events, input } = migrationFixture(phase, phase === 'active' ? 'other' : 'new');
+      expect(
+        yield* Effect.isFailure(
+          migrateHostRelease({ ...input, boot: Option.some({ firstBootMillis: 1, restart: true }) }),
+        ),
+      ).toBe(true);
+      expect(events).toEqual([]);
+    }
+  }),
+);
+
+it.effect('a changed activation or failed upgrade never completes migration or reaches publication', () =>
+  Effect.gen(function* test() {
+    const { events, holder, input, record } = migrationFixture('active');
+    const run = migrateHostRelease({
+      ...input,
+      sql: record('sql').pipe(Effect.andThen(Effect.fail(new AppHostError({ reason: 'failed verification' })))),
+    });
+    expect(yield* Effect.isFailure(run.pipe(Effect.andThen(record('publish'))))).toBe(true);
+    expect(events).toEqual(['cutover', 'sql']);
+    expect(holder.phase).toBe('sealed');
+    const reads = yield* Ref.make(0);
+    const read = Ref.getAndUpdate(reads, (n) => n + 1).pipe(
+      Effect.map((n) => (n === 0 ? holder : { ...holder, activatedAtMicros: '3000' })),
+    );
+    expect(yield* Effect.isFailure(migrateHostRelease({ ...input, read }))).toBe(true);
+    expect(events).toEqual(['cutover', 'sql']);
+  }),
+);
+
+it.effect('migration completion alone never opens the public port', () =>
+  Effect.gen(function* test() {
+    const { events, record } = migrationFixture('active');
+    const open = (row?: { readonly phase: string; readonly revision: string }) =>
+      requirePublishedRelease('new', row).pipe(Effect.andThen(record('ready')));
+    for (const row of [
+      undefined,
+      { phase: 'active', revision: 'old' },
+      { phase: 'sealed', revision: 'new' },
+      { phase: 'migrated', revision: 'new' },
+    ]) {
+      expect(yield* Effect.isFailure(open(row))).toBe(true);
+    }
+    expect(events).toEqual([]);
+    yield* open({ phase: 'active', revision: 'new' });
+    expect(events).toEqual(['ready']);
+  }),
+);

@@ -96,7 +96,7 @@ import { authenticationQueryRedactions, credentialSubmissionRedirect } from '@ap
  *   assets and deployment contract) and every other request to the Shell. The Shell reaches owner APIs through
  *   their loopback `node-http` backend origins, exactly as it would reach a separately hosted owner, so an owner
  *   can move to its own service (or a hot-swapped remote) by changing only its published composition entry.
- * - Startup runs the owner migrations (scripts/run-zerops-migrator.mjs with MIGRATOR_ONCE), starts every owner,
+ * - Startup starts every owner, observes its contracts, runs owner migrations under the composition seal,
  *   observes the running artifacts and publishes their Application Composition: the PostgreSQL authority row plus
  *   the exact snapshot bytes this host serves on its loopback composition source. The host renews the lease itself.
  * - Each owner process inherits the container environment minus supervisor-only credentials and database identities
@@ -160,6 +160,7 @@ import { isLoopbackHostname } from '../../packages/core-runtime/src/modules/appl
 import { ActiveApplicationCompositionUnavailableError } from '../../packages/core-runtime/src/modules/active-application-composition-errors.ts';
 import {
   ApplicationCompositionAuthorityError,
+  releaseOutboxSubscriptions,
   revisionActivatedAtMicros,
 } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import type { ApplicationCompositionHold } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
@@ -181,6 +182,7 @@ import {
   isDrainNotStartedRefusal,
   publishApplicationCompositionAuthoritySnapshot,
   renewApplicationCompositionAuthoritySnapshot,
+  runApplicationCompositionMigration,
 } from '../application-composition-authority-publication.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
 import {
@@ -2201,6 +2203,71 @@ const withLatestFirst =
   (current: readonly ApprovedCompositionObservation[]): readonly ApprovedCompositionObservation[] =>
     [observation, ...current.filter(({ encoded }) => encoded !== observation.encoded)].slice(0, 2);
 
+export const requirePublishedRelease = (
+  revision: string,
+  published: { readonly phase: string; readonly revision: string } | undefined,
+) =>
+  published?.revision === revision && published.phase === 'active'
+    ? Effect.void
+    : Effect.fail(failure(HOST_SUPERSEDED));
+
+interface MigrationHolder {
+  readonly activatedAtMicros: string;
+  readonly activatedAtMillis: number;
+  readonly phase: string;
+  readonly revision: string;
+}
+
+/** A renewal cannot replace a sealed revision. Only a different, observed release can finish that cutover. */
+export const migrateHostRelease = <E, R, F, S, V, W>(input: {
+  readonly boot: Parameters<typeof restartMayPublish>[0]['boot'];
+  readonly read: Effect.Effect<MigrationHolder | undefined, E, R>;
+  readonly revision: string;
+  readonly seal: (
+    operation: Effect.Effect<void, E | AppHostError | V, R | W>,
+    guard: Effect.Effect<void, E | AppHostError, R>,
+    resume: string | undefined,
+  ) => Effect.Effect<void, F, S>;
+  readonly sql: Effect.Effect<void, V, W>;
+  readonly verify: Effect.Effect<void, V, W>;
+}) =>
+  Effect.gen(function* migrateObservedRelease() {
+    const baseline = yield* input.read;
+    if (
+      !restartMayPublish({ boot: input.boot, holder: Option.fromUndefinedOr(baseline), ownRevision: input.revision })
+    ) {
+      return yield* failure(HOST_SUPERSEDED);
+    }
+    const requireActivation = (phase?: string) =>
+      Effect.gen(function* requireSameActivation() {
+        const current = yield* input.read;
+        if (
+          current?.revision !== baseline?.revision ||
+          current?.activatedAtMicros !== baseline?.activatedAtMicros ||
+          (current !== undefined && phase !== undefined && current.phase !== phase)
+        ) {
+          return yield* failure(HOST_SUPERSEDED);
+        }
+        return yield* Effect.void;
+      });
+    const guard = requireActivation();
+    if (baseline?.revision === input.revision) {
+      if (baseline.phase !== 'active') {
+        return yield* failure(HOST_SUPERSEDED);
+      }
+      yield* input.verify;
+    } else {
+      yield* input.seal(
+        requireActivation('sealed').pipe(Effect.andThen(input.sql)),
+        guard,
+        baseline?.phase === 'migrated' ? baseline.revision : undefined,
+      );
+    }
+    const completed = requireActivation(baseline?.revision === input.revision ? 'active' : 'migrated');
+    yield* completed;
+    return completed;
+  });
+
 interface CompositionPointerAuthority {
   /** `revisionActivatedAtMicros`: the exact moment the row's revision took it, as the writer returns it. */
   readonly activatedAtMicros: string;
@@ -2687,7 +2754,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const activeRevision = readAuthority.pipe(
     Effect.map((rows) => Option.map(EffectArray.head(rows), ({ revision }) => revision)),
   );
-  const publishSnapshot = (snapshot: ActiveApplicationCompositionSnapshot) =>
+  const publishSnapshot = <E, Requirements>(
+    snapshot: ActiveApplicationCompositionSnapshot,
+    guard: Effect.Effect<void, E, Requirements>,
+  ) =>
     Effect.gen(function* publishObservedComposition() {
       const allowed = yield* publicationAllowed({
         activeRevision,
@@ -2698,7 +2768,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         return yield* failure(HOST_SUPERSEDED);
       }
       yield* writeAndHold(pointer, snapshot, (journal) =>
-        publishApplicationCompositionAuthoritySnapshot(snapshot, journal, Effect.void),
+        publishApplicationCompositionAuthoritySnapshot(snapshot, journal, guard),
       );
       yield* Ref.set(ownRevision, Option.some(snapshot.composition.revision));
       yield* Console.log(
@@ -2834,27 +2904,48 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       timedBootStage('host.dead-outbox-gate'),
       untilBootAccepted,
     );
-    yield* Effect.all(
-      [
-        runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
-          MIGRATOR_ONCE: 'true',
-        }).pipe(timedBootStage('host.migrator')),
-        waitForUnits(units).pipe(timedBootStage('host.units-serving')),
-      ],
-      { concurrency: 'unbounded' },
-    );
+    // The loopback servers expose built contracts before credentials, public traffic or owner SQL.
+    yield* waitForUnits(units).pipe(timedBootStage('host.units-serving'));
     const releaseSnapshot = yield* observeOwners(units, publicOrigin).pipe(timedBootStage('host.observe-owners'));
-    // A process restarted inside a container that a newer release superseded never publishes its old release again.
-    const holder = Option.map(EffectArray.head(yield* readAuthority), ({ activatedAtMillis, revision }) => ({
-      activatedAtMillis,
-      revision,
-    }));
-    if (!restartMayPublish({ boot, holder, ownRevision: releaseSnapshot.composition.revision })) {
-      yield* Console.error(
-        `[app-host] WARN restarted in a superseded container: composition ${Option.match(holder, { onNone: () => 'none', onSome: ({ revision }) => revision })} took the authority after this container first booted; composition ${releaseSnapshot.composition.revision} is not published and the public port stays closed`,
+    const successor = yield* releaseOutboxSubscriptions(
+      yield* validateActiveApplicationCompositionSnapshot(releaseSnapshot),
+    );
+    const read = Effect.gen(function* readMigrationHolder() {
+      const [catalog] = yield* database.executor.execute<{ initialized: boolean }>(
+        sql`select to_regclass('core.application_composition_authority') is not null as initialized`,
+        'objects',
       );
-      return yield* Effect.never;
-    }
+      if (catalog === undefined) {
+        return yield* failure('Unable to inspect the composition authority');
+      }
+      return catalog.initialized ? (yield* readAuthority)[0] : undefined;
+    });
+    const migrator = (verifyOnly: boolean) =>
+      runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
+        MIGRATOR_ONCE: 'true',
+        MIGRATOR_VERIFY_ONLY: String(verifyOnly),
+      });
+    const guard = yield* migrateHostRelease({
+      boot,
+      read,
+      revision: releaseSnapshot.composition.revision,
+      seal: (operation, check, resume) => {
+        // Retry only a refusal before the drain. Never replay a child whose SQL may have started.
+        const attempt = check.pipe(
+          Effect.andThen(runApplicationCompositionMigration(operation, check, successor, {}, resume)),
+        );
+        return attempt.pipe(
+          Effect.retry({
+            schedule: Schedule.spaced(PUBLICATION_RETRY_SPACING).pipe(
+              Schedule.upTo({ duration: PUBLICATION_RETRY_WINDOW }),
+            ),
+            while: isDrainNotStartedRefusal,
+          }),
+        );
+      },
+      sql: migrator(false),
+      verify: migrator(true),
+    }).pipe(timedBootStage('host.migrator'));
     // After migrations, the role bootstrap and schema verification (all inside the migrator) and before this host
     // serves anything: the observed release's keys are issued and handed to the owners.
     const release = hostReleaseOf(releaseSnapshot);
@@ -2899,37 +2990,15 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       yield* activeRevision.pipe(Effect.option, Effect.map(Option.flatten)),
       (active) => active !== releaseSnapshot.composition.revision,
     );
-    // A refusal before the drain started leaves the running release serving with nothing changed, so this boot tries
-    // the same publication again in place, from a fresh observation, until the retiring release's work can drain.
-    // Exiting instead re-ran the whole two-minute boot (migrator and access catalog check against the live
-    // database included) on every refusal until the readiness limit failed the deploy (stage 2026-11-27: a Symmy
-    // delivery backed off past the drain budget refused four boots in a row).
     const publishedAtFirst = yield* Clock.currentTimeMillis;
-    const publishAgain = observeOwners(units, publicOrigin).pipe(
+    const publishObserved = observeOwners(units, publicOrigin).pipe(
       Effect.flatMap((snapshot) =>
         snapshot.composition.revision === releaseSnapshot.composition.revision
-          ? publishSnapshot(snapshot)
+          ? guard.pipe(Effect.andThen(publishSnapshot(snapshot, guard)))
           : Effect.fail(failure('the observed composition changed while its publication waited for the drain')),
       ),
     );
-    const revision = yield* publishSnapshot(releaseSnapshot).pipe(
-      Effect.catchIf(isDrainNotStartedRefusal, (refusal) =>
-        Console.error('[app-host] composition publication refused before its drain; retrying in place').pipe(
-          Effect.andThen(Effect.sleep(PUBLICATION_RETRY_SPACING)),
-          Effect.andThen(
-            publishAgain.pipe(
-              Effect.retry({
-                schedule: Schedule.spaced(PUBLICATION_RETRY_SPACING),
-                while: (problem) => isDrainNotStartedRefusal(problem),
-              }),
-              Effect.timeoutOrElse({
-                duration: PUBLICATION_RETRY_WINDOW,
-                orElse: () => Effect.fail(refusal),
-              }),
-            ),
-          ),
-        ),
-      ),
+    const revision = yield* publishObserved.pipe(
       Effect.tap(() =>
         Clock.currentTimeMillis.pipe(
           Effect.flatMap((now) =>
@@ -2945,6 +3014,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     // traffic here until the balancer moved (supersede-drain.mts); this one serves at once. It reports ready at once
     // too, unless it took over from a running release: then once it settled, so that Zerops stops the old container
     // (cutting what it still relays) while this one answers fast.
+    const [published] = yield* readAuthority;
+    yield* requirePublishedRelease(revision, published);
     yield* openPublicPort.pipe(timedBootStage('host.open-public-port'));
     const reportReady = takesOver
       ? reportReadyOnceSettled(drain.waits, ready).pipe(
