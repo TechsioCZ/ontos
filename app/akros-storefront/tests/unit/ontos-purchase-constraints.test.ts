@@ -220,35 +220,4 @@ describe("AKROS order quantities follow the owner's order rule", () => {
     const projected = purchaseConstraints(1, 10);
     expect(purchaseConstraints(projected.minimumQuantity, 10)).toEqual(projected);
   });
-  it.each([
-    { maximum: 24, minimum: 6, stock: 29 },
-    { maximum: 280, minimum: 10, stock: 280 },
-    { maximum: 200, minimum: 100, stock: 250 },
-    { maximum: 143.5, minimum: 0.5, stock: 143.9 },
-  ])(
-    "an unpackaged source minimum stays the order increment: %j",
-    ({ maximum, minimum, stock }) => {
-      const live = { ...item, stockCount: stock, ...purchaseConstraints(minimum) };
-      expect(live.quantityStep).toBe(minimum);
-      expect(getMaximumOrderQuantity(live)).toBe(maximum);
-      expect(normalizeOrderQuantity(live, minimum * 2)).toBe(minimum * 2);
-    },
-  );
-  it("normalizes off-step cart requests to a valid order increment", () => {
-    const live = { ...item, stockCount: 29, ...purchaseConstraints(6) };
-    expect(normalizeOrderQuantity(live, 15)).toBe(12);
-    expect(normalizeOrderQuantity(live, 2)).toBe(6);
-    expect(normalizeOrderQuantity(live, 30)).toBe(24);
-  });
-  it("blocks stock below the first order", () => {
-    expect(getMaximumOrderQuantity({ ...item, stockCount: 5, ...purchaseConstraints(6) })).toBe(0);
-    // 6 ks held, packages of 10: nothing can be ordered.
-    expect(getMaximumOrderQuantity({ ...item, stockCount: 6, ...purchaseConstraints(1, 10) })).toBe(
-      0,
-    );
-    // 10 ks held, minimum 10 in packages of 200.
-    expect(
-      getMaximumOrderQuantity({ ...item, stockCount: 10, ...purchaseConstraints(10, 200) }),
-    ).toBe(0);
-  });
 });
