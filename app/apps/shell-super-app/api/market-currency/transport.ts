@@ -82,7 +82,7 @@ const authority = Effect.fn('CurrencyTransportLive.authority')(
 const eligible = Effect.fn('CurrencyTransportLive.eligible')(function* eligible(
   request: HttpServerRequest.HttpServerRequest,
 ) {
-  return yield* Effect.gen(function*  eligible() {
+  return yield* Effect.gen(function* checkEligibility() {
     const session = yield* currencySession(request);
     if (Option.isNone(session)) {
       return refuse(403);
