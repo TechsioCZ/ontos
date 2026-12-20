@@ -1,13 +1,8 @@
 /**
  * The ONE place that knows how Better Auth's two-factor plugin names and stores a one-time code (E-08). Better Auth does not
  * export these facts, so Auth's one-time-code delivery and its recovery store would otherwise each hard-code them and break
- * silently on a Better Auth upgrade. Everything below is verified against {@link VERIFIED_BETTER_AUTH_VERSION}; the canary
- * `tests/unit/portal-auth-better-auth-two-factor.test.ts` reads the installed plugin and fails when its version or any of
- * these facts changes, so an upgrade is a deliberate re-verification here and never a silent break.
+ * silently on a Better Auth upgrade. These formats match Better Auth 1.7.23.
  */
-
-/** The `better-auth` release whose two-factor plugin these facts were read from (`src/plugins/two-factor`). */
-export const VERIFIED_BETTER_AUTH_VERSION = '1.7.23';
 
 /** The name of the signed cookie that names a pending two-factor sign-in challenge (`constant.ts`: `TWO_FACTOR_COOKIE_NAME`). */
 export const TWO_FACTOR_COOKIE_NAME = 'two_factor';
@@ -16,7 +11,7 @@ export const TWO_FACTOR_COOKIE_NAME = 'two_factor';
  * The prefix of the verification identifier a one-time code is stored under: `2fa-otp-<key>` (`otp/index.ts`). The realm hashes
  * every verification identifier at rest, so the stored identifier is the digest of this text (see the recovery store).
  */
-export const OTP_STORAGE_IDENTIFIER_PREFIX = '2fa-otp-';
+const OTP_STORAGE_IDENTIFIER_PREFIX = '2fa-otp-';
 
 /** The text a one-time code's challenge key is stored under, before the realm hashes it. */
 export const otpStorageIdentifierOf = (challengeKey: string): string =>
