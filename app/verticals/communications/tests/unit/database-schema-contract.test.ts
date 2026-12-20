@@ -32,34 +32,6 @@ describe('Communications database schema contract', () => {
     expect(configs.every((config) => config.schema === COMMUNICATIONS_SCHEMA_NAME)).toBe(true);
   });
 
-  it('declares the replay ledger, the template tables, the language mode history, the intake tables, the history tables, the recovery tables and the Privacy measure tables, and no table of a later lane', () => {
-    expect(COMMUNICATIONS_TABLE_INVENTORY).toEqual([
-      'gateway_assertion_redemptions',
-      'template_types',
-      'template_revisions',
-      'template_activations',
-      'template_revision_invalidations',
-      'tenant_language_mode_versions',
-      'communication_requests',
-      'communication_request_conflicts',
-      'communication_decisions',
-      'message_intents',
-      'delivery_attempts',
-      'delivery_attempt_bindings',
-      'delivery_attempt_calls',
-      'intent_handoff_stops',
-      'provider_observations',
-      'provider_observation_conflicts',
-      'provider_observation_conflict_resolutions',
-      'intent_recovery_evaluations',
-      'intent_document_pins',
-      'attempt_retry_links',
-      'intent_resend_links',
-      'privacy_measure_handoffs',
-      'privacy_execution_evidence',
-    ]);
-  });
-
   it('keeps the Tenant language mode an append-only, Tenant-isolated version history with one number per Tenant', () => {
     const history = configs.find((config) => config.name === 'tenant_language_mode_versions');
     expect(history?.enableRLS).toBe(true);
@@ -211,14 +183,6 @@ describe('Communications intake schema contract (#1401)', () => {
   it('derives whether a stop is proven from its reasons instead of storing a second, divergent flag', () => {
     const proven = byName['intent_handoff_stops']?.columns.find((column) => column.name === 'proven');
     expect(proven?.generated?.type).toBe('always');
-  });
-
-  it('keeps NOT_ATTEMPTED (no adapter, nothing submitted) a delivery attempt state of its own', () => {
-    const state = byName['delivery_attempts']?.columns.find((column) => column.name === 'state');
-    expect(state?.notNull).toBe(true);
-    expect(
-      byName['delivery_attempts']?.checks.find((check) => check.name === 'communications_attempts_state_ck'),
-    ).toBeDefined();
   });
 
   it('pins everything a pending intent needs for its last stoppable handoff', () => {

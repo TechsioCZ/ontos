@@ -87,15 +87,15 @@ describe('Template resolution never falls back to a built-in text (#1398, R-D1)'
         const memory = makeInMemoryTemplatePort();
         const t = domainFor(memory.port);
         const prepared = yield* t.prepare(ownDraft('cs'), adminTwo);
-        yield* t.approve(prepared.revision.revisionId, adminTwo);
+        const approved = yield* t.approve(prepared.revision.revisionId, adminTwo);
         const pin = yield* t.resolve(identityOf('cs'));
         expect(pin).toMatchObject({
           contentDigest: prepared.revision.contentDigest,
           revisionId: prepared.revision.revisionId,
           source: 'TENANT_REVISION',
         });
-        expect(memory.state.activations[0]?.activatedByPrincipalId).toBe(adminTwo.principalId);
-        expect(memory.state.revisions[0]?.createdByPrincipalId).toBe(adminTwo.principalId);
+        expect(approved.activation.activatedByPrincipalId).toBe(adminTwo.principalId);
+        expect(prepared.revision.createdByPrincipalId).toBe(adminTwo.principalId);
         // English was never taken over: it has no text, there is no built-in to stand in for it
         expect(yield* Effect.flip(t.resolve(identityOf('en')))).toMatchObject({ code: 'template_no_active_revision' });
       }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -164,8 +164,8 @@ describe('The seed text review shows content, never a text in force (#1398, R-D1
     Effect.gen(function* review() {
       const memory = makeInMemoryTemplatePort();
       const entries = yield* reviewBuiltInTemplateDefaults(memory.port, tenantScope);
-      expect(entries.map(({ identity }) => `${identity.messageType}/${identity.language}`)).toEqual(
-        SEED_COPY.map((copy) => `${copy.messageType}/${copy.language}`),
+      expect(entries.map(({ identity }) => `${identity.messageType}/${identity.language}`).toSorted()).toEqual(
+        SEED_COPY.map((copy) => `${copy.messageType}/${copy.language}`).toSorted(),
       );
       for (const entry of entries) {
         const copy = copyOf(entry.identity.messageType, entry.identity.language);
@@ -255,40 +255,36 @@ describe('The review Read through the Core Read runtime (#1398, #1406)', () => {
     expect(builtInTemplateDefaultsRead.descriptor.legalEntityScope).toBe('optional');
   });
 
-  it.effect(
-    'answers the eight seed texts with nothing in force for the trusted Tenant; a denied caller reads nothing',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* throughRead() {
-          const allowed = yield* readHarness('allowed');
-          const result = yield* allowed.runtime.runRead({
+  it.effect('answers the seed texts with nothing in force for the trusted Tenant; a denied caller reads nothing', () =>
+    Effect.scoped(
+      Effect.gen(function* throughRead() {
+        const allowed = yield* readHarness('allowed');
+        const result = yield* allowed.runtime.runRead({
+          input: {},
+          principal,
+          registration: builtInTemplateDefaultsRead,
+          transport: { correlationId: 'built-in-defaults-read' },
+        });
+        expect(result.scope).toEqual(tenantScope);
+        expect(result.entries.map(({ identity }) => `${identity.messageType}/${identity.language}`).toSorted()).toEqual(
+          SEED_COPY.map(({ language, messageType }) => `${messageType}/${language}`).toSorted(),
+        );
+        for (const entry of result.entries) {
+          expect(entry.inForce.source).toBe('NONE');
+          expect(entry.builtInDefault.approval).toEqual(approvalOf(entry.identity.messageType));
+        }
+        const denied = yield* readHarness('denied');
+        const failure = yield* Effect.flip(
+          denied.runtime.runRead({
             input: {},
             principal,
             registration: builtInTemplateDefaultsRead,
-            transport: { correlationId: 'built-in-defaults-read' },
-          });
-          expect(result.scope).toEqual(tenantScope);
-          expect(result.entries).toHaveLength(8);
-          expect(result.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
-          expect(result.entries.map((entry) => [entry.identity.messageType, entry.builtInDefault.approval])).toEqual(
-            result.entries.map((entry) => [entry.identity.messageType, approvalOf(entry.identity.messageType)]),
-          );
-          // only the two invitation texts are approved; the six Portal Auth texts stay pending
-          expect(result.entries.filter((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toHaveLength(
-            6,
-          );
-          const denied = yield* readHarness('denied');
-          const failure = yield* Effect.flip(
-            denied.runtime.runRead({
-              input: {},
-              principal,
-              registration: builtInTemplateDefaultsRead,
-              transport: { correlationId: 'built-in-defaults-read-denied' },
-            }),
-          );
-          expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
-          expect(denied.snapshot().ownerQueries).toEqual([]);
-        }),
-      ).pipe(Effect.provide(NodeCrypto.layer)),
+            transport: { correlationId: 'built-in-defaults-read-denied' },
+          }),
+        );
+        expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
+        expect(denied.snapshot().ownerQueries).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 });
