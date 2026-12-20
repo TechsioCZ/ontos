@@ -1388,7 +1388,7 @@ export const withApplicationCompositionRelease =
       publicationBackend.pipe(Effect.flatMap((holder) => operation({ [releaseSession]: holder, revision }))),
     );
 
-const serializeReleaseStep = <A, E, R>(
+export const serializeReleaseStep = <A, E, R>(
   session: ApplicationCompositionReleaseSession | undefined,
   operation: Effect.Effect<A, E, R>,
 ) =>

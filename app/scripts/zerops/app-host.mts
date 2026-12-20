@@ -184,6 +184,7 @@ import {
   renewApplicationCompositionAuthoritySnapshot,
   runApplicationCompositionMigration,
   runPublicationMigrator,
+  serializeReleaseStep,
   withApplicationCompositionRelease,
 } from '../application-composition-authority-publication.mts';
 import type { ApplicationCompositionReleaseSession } from '../application-composition-authority-publication.mts';
@@ -2246,6 +2247,13 @@ export const admitLegacyExpansion = <E, R>(
   return expand;
 };
 
+/** Override even an inherited writer attempt when the host only verifies an active revision. */
+export const migratorEnvironment = (attempt?: string): ChildEnvironment => ({
+  MIGRATOR_ONCE: 'true',
+  MIGRATOR_VERIFY_ONLY: String(attempt === undefined),
+  ONTOS_MIGRATION_ATTEMPT: attempt,
+});
+
 /** A renewal cannot replace a sealed revision. Only a different, observed release can finish that cutover. */
 export const migrateHostRelease = <E, R, F, S, V, W>(input: {
   readonly boot: Parameters<typeof restartMayPublish>[0]['boot'];
@@ -2957,14 +2965,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const successor = yield* releaseOutboxSubscriptions(
       yield* validateActiveApplicationCompositionSnapshot(releaseSnapshot),
     );
-    const migrator = (session: ApplicationCompositionReleaseSession, verifyOnly: boolean) =>
-      runPublicationMigrator(session, (attempt) =>
-        runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
-          MIGRATOR_ONCE: 'true',
-          MIGRATOR_VERIFY_ONLY: String(verifyOnly),
-          ONTOS_MIGRATION_ATTEMPT: attempt,
-        }),
-      );
+    const migrator = (attempt?: string) =>
+      runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, migratorEnvironment(attempt));
     const migrateRelease = Effect.fn('AppHost.migrateRelease')(function* migrateRelease(
       session: ApplicationCompositionReleaseSession,
     ) {
@@ -3015,8 +3017,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
             }),
           );
         },
-        sql: migrator(session, false),
-        verify: migrator(session, true),
+        sql: runPublicationMigrator(session, migrator),
+        verify: serializeReleaseStep(session, migrator()),
       }).pipe(timedBootStage('host.migrator'));
     });
     const publishRelease = Effect.fn('AppHost.publishRelease')(function* publishRelease(

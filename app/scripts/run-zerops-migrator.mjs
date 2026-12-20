@@ -6,11 +6,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Cause, Config, Console, Duration, Effect, Layer, Option, Redacted } from 'effect';
+import { Cause, Config, Console, Duration, Effect, FileSystem, Layer, Option, Redacted } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { assertPortalWriter, migrateNativeOwner } from './application-migration-native-owner.mts';
-import { OwnerMigrationPlanner, OwnerMigrationPlannerLive } from './application-migration-pending.mts';
+import {
+  checkOwnerMigrationFolder,
+  OwnerMigrationPlanner,
+  OwnerMigrationPlannerLive,
+} from './application-migration-pending.mts';
 import { assertMigrationVerificationOnly, prepareApplicationMigrationPlan } from './application-migration-runtime.mts';
 import { timedBootStage } from './zerops/boot-stage-timing.mts';
 import { loadOptionalCommercePortalAuthDatabaseConfig } from '../verticals/commerce-customer-context/scripts/portal-auth-database-config.mts';
@@ -279,21 +283,36 @@ const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
 // A same-revision restart has no replacement to publish. Prove the native journals instead of running any DDL.
 const verifyJournals = Effect.gen(function* verifyJournalsEffect() {
   const portal = yield* loadOptionalCommercePortalAuthDatabaseConfig();
-  const { plan } = yield* prepareApplicationMigrationPlan({
+  const { plan, streams } = yield* prepareApplicationMigrationPlan({
     mode: 'all',
     owners: Option.isSome(portal)
       ? [{ migrate: true, ownerId: 'commerce-customer-context-portal-auth', verify: true }]
       : [],
   });
   yield* assertMigrationVerificationOnly(plan);
+  const fs = yield* FileSystem.FileSystem;
+  for (const stream of streams) {
+    const refusal = yield* checkOwnerMigrationFolder(
+      fs,
+      path.join(appDirectory, stream.directory),
+      path.join(appDirectory, stream.migrationDirectory),
+    );
+    if (Option.isSome(refusal)) {
+      return yield* Effect.fail(new MigratorError(`${stream.ownerId}: ${refusal.value}`));
+    }
+  }
   if (Option.isSome(portal)) {
     yield* runAppScript('verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts');
   }
+  return yield* Effect.void;
 });
 
 /** Role bootstrap, every owner's migrations, the role bootstrap again on the application database. */
 const migrations = Effect.gen(function* migrationsEffect() {
   if (yield* verifyOnly) {
+    if (Option.isSome(yield* Config.option(Config.Redacted('ONTOS_MIGRATION_ATTEMPT')))) {
+      return yield* Effect.fail(new MigratorError('Verification refuses a migration writer attempt'));
+    }
     return yield* verifyJournals;
   }
   // Validate the optional owner's complete configuration before any migration writes.

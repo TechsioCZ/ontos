@@ -9,7 +9,8 @@ import { ChildProcess } from 'effect/process';
 import { loadApplicationMigrationInventory } from '../application-migration-inventory.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
-const migrator = readFileSync(new URL('../run-zerops-migrator.mjs', import.meta.url), 'utf-8');
+const migratorUrl = new URL('../run-zerops-migrator.mjs', import.meta.url);
+const migrator = readFileSync(migratorUrl, 'utf-8');
 /** The app container's runtime tree, which the Zerops build packs into its release archive. */
 const appRuntimePaths = readFileSync(new URL('../zerops/app-runtime-paths.txt', import.meta.url), 'utf-8').split('\n');
 
@@ -110,7 +111,7 @@ it.effect('the migrator builds its services and reports the first failed boot st
   Effect.gen(function* migratorWithoutDatabase() {
     // No database configuration: the services still build, the first boot stage runs and its failure is reported.
     const result = yield* collectToolingProcess(
-      ChildProcess.make(process.execPath, [fileURLToPath(new URL('../run-zerops-migrator.mjs', import.meta.url))], {
+      ChildProcess.make(process.execPath, [fileURLToPath(migratorUrl)], {
         env: { MIGRATOR_ONCE: 'true', ONTOS_MIGRATION_ATTEMPT: 'a'.repeat(32) },
         extendEnv: false,
       }),
@@ -119,5 +120,20 @@ it.effect('the migrator builds its services and reports the first failed boot st
     const output = `${result.stdout}${result.stderr}`;
     expect(output).toContain('[boot-timing] stage=migrator.spicedb-database-bootstrap');
     expect(output).toContain('MigratorError');
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('verification refuses an inherited migration attempt before bootstrapping', () =>
+  Effect.gen(function* verificationWithWriter() {
+    const result = yield* collectToolingProcess(
+      ChildProcess.make(process.execPath, [fileURLToPath(migratorUrl)], {
+        env: { MIGRATOR_ONCE: 'true', MIGRATOR_VERIFY_ONLY: 'true', ONTOS_MIGRATION_ATTEMPT: 'a'.repeat(32) },
+        extendEnv: false,
+      }),
+    );
+    expect(result.status).toBe(1);
+    const output = `${result.stdout}${result.stderr}`;
+    expect(output).toContain('Verification refuses a migration writer attempt');
+    expect(output).not.toContain('migrator.spicedb-database-bootstrap');
   }).pipe(Effect.provide(NodeServices.layer)),
 );

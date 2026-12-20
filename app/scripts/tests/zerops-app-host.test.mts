@@ -15,6 +15,7 @@ import {
   admitLegacyExpansion,
   hostReleaseOperation,
   migrateHostRelease,
+  migratorEnvironment,
   requirePublishedRelease,
   compositionFailureReasons,
   BOOT_COMPILE_CACHE,
@@ -365,6 +366,21 @@ describe('finiteProcessEnvironment', () => {
     const host = readFileSync(new URL('../zerops/app-host.mts', import.meta.url), 'utf-8');
     expect(host.split('finiteProcessEnvironment(env, yield* containerCompileCache)').length).toBe(3);
     expect(host).not.toContain('finiteProcessEnvironment(env)');
+  });
+});
+
+it('removes inherited writer authority only for the verification child', () => {
+  const attempt = 'a'.repeat(32);
+  const verification = { ONTOS_MIGRATION_ATTEMPT: attempt, ...migratorEnvironment() };
+  expect(verification.ONTOS_MIGRATION_ATTEMPT).toBeUndefined();
+  expect(verification).toMatchObject({
+    MIGRATOR_ONCE: 'true',
+    MIGRATOR_VERIFY_ONLY: 'true',
+  });
+  expect(migratorEnvironment(attempt)).toStrictEqual({
+    MIGRATOR_ONCE: 'true',
+    MIGRATOR_VERIFY_ONLY: 'false',
+    ONTOS_MIGRATION_ATTEMPT: attempt,
   });
 });
 
