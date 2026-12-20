@@ -765,7 +765,7 @@ describe("compact owner search evidence", () => {
     ["singleton array", () => ({ kind: "single", variant: [offer()] })],
     ["empty identity", () => ({ kind: "single", variant: { ...offer(), id: "" } })],
     ["wrong currency", () => ({ kind: "single", variant: { ...offer(), currency: "EUR" } })],
-    ["unsupported currency", () => ({ kind: "single", variant: { ...offer(), currency: "USD" } })],
+    ["unsupported currency", () => ({ kind: "single", variant: { ...offer(), currency: "ZZZ" } })],
     ["missing net", () => ({ kind: "single", variant: offerWithoutNet })],
     ["negative gross", () => ({ kind: "single", variant: { ...offer(), grossPriceMinor: -1 } })],
     ["fractional money", () => ({ kind: "single", variant: { ...offer(), priceMinor: 1.5 } })],
@@ -796,7 +796,7 @@ describe("compact owner search evidence", () => {
     );
   });
   it("does not treat an invalid catalog market as a historical unmarketed page", () => {
-    for (const market of [null, { marketId: "m" }, { currency: "USD", marketId: "m" }]) {
+    for (const market of [null, { marketId: "m" }, { currency: "ZZZ", marketId: "m" }]) {
       expect(() => projectProducts({ market, products: [card()] })).toThrow(
         "Invalid catalog market snapshot",
       );
@@ -804,7 +804,7 @@ describe("compact owner search evidence", () => {
   });
   it("rejects malformed/unconfigured market evidence rather than falling back to CZK", () => {
     for (const market of [
-      { currency: "USD", marketId: "m" },
+      { currency: "ZZZ", marketId: "m" },
       { configured: false, currency: "CZK", marketId: "m" },
     ]) {
       expect(() =>

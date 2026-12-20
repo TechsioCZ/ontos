@@ -71,7 +71,7 @@ const offerWithoutGrossPrice: Omit<ReturnType<typeof exactOffer>, "grossPriceMin
 delete offerWithoutGrossPrice.grossPriceMinor;
 const malformedEvidence = [
   { kind: "single", variant: { ...exactOffer(), currency: "EUR" } },
-  { kind: "single", variant: { ...exactOffer(), currency: "USD" } },
+  { kind: "single", variant: { ...exactOffer(), currency: "ZZZ" } },
   { kind: "single", variant: { ...exactOffer(), id: "" } },
   { kind: "single", variant: offerWithoutGrossPrice },
   { count: 1, kind: "multiple" },

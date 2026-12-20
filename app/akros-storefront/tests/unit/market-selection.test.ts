@@ -812,7 +812,7 @@ describe("market resolution", () => {
     ).toThrow(/no market/u);
     expect(() => market$.marketOfferOf({ products: [] }, "m-sk")).toThrow(/no market/u);
     expect(() =>
-      market$.marketOfferOf({ market: { currency: "USD", marketId: "m-sk" } }, "m-sk"),
+      market$.marketOfferOf({ market: { currency: "ZZZ", marketId: "m-sk" } }, "m-sk"),
     ).toThrow(/no market/u);
   });
 });
