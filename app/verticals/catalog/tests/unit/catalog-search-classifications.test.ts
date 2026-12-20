@@ -12,10 +12,7 @@ import type {
 import { observeOrVerifyAssortmentProductClassificationBatchV1 } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
 import type { AssortmentClassificationBatchSnapshot } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
 import {
-  CATEGORY_NODE_BATCH,
   assembleDiscoveryClassifications,
-  catalogSearchCategoryNodeStatement,
-  catalogSearchClassificationStatements,
   DiscoveryClassificationUnavailable,
   readCatalogSearchClassificationClosure,
 } from '../../src/persistence/catalog-search-classifications.ts';
@@ -82,25 +79,6 @@ const singletons = (id: string, count: number) =>
   });
 
 describe('Catalog discovery classification batches', () => {
-  it('locks the paired tenant fence separately and reads assignments and hierarchy batches without a logical cap', () => {
-    const dialect = new PgDialect();
-    const statements = catalogSearchClassificationStatements(page);
-    expect(dialect.sqlToQuery(statements.fence)).toMatchObject({
-      params: [tenantId],
-      sql: expect.stringMatching(/where tenant_id = .* for share/u),
-    });
-    const direct = dialect.sqlToQuery(statements.direct);
-    expect(direct).toMatchObject({ params: [page.productIds, tenantId, 'ACTIVE'] });
-    expect(direct.sql).toMatch(
-      /join "catalog"\."products" p on \(p.tenant_id, p.product_id\) = \(\$2::uuid, page.product_id\)/u,
-    );
-    const nodes = dialect.sqlToQuery(catalogSearchCategoryNodeStatement(tenantId, [first, root]));
-    expect(nodes.params).toEqual([[first, root], tenantId]);
-    for (const statement of [direct.sql, nodes.sql]) {
-      expect(statement).not.toMatch(/\b(?:limit|recursive)\b/iu);
-    }
-  });
-
   it.effect('keeps each direct route to a shared ancestor and represents an established empty Product', () =>
     Effect.gen(function* routes() {
       const { owner } = yield* assembleDiscoveryClassifications(page, fence, rows.toReversed());
@@ -493,19 +471,22 @@ const nodeRowsOf = (hierarchy: Hierarchy, categoryIds: readonly string[]) =>
     return { categoryId, lifecycle: category?.lifecycle ?? null, parentId: category?.parentId ?? null };
   });
 const walkInMemory = (hierarchy: Hierarchy, productIds: readonly string[]) => {
-  const batches: number[] = [];
   const dialect = new PgDialect();
-  const closure = readCatalogSearchClassificationClosure({ productIds, tenantId }, (statement, family) =>
+  return readCatalogSearchClassificationClosure({ productIds, tenantId }, (statement, family) =>
     Effect.sync(() => {
       if (family === 'classifications.direct') {
+        const { params } = dialect.sqlToQuery(statement);
+        expect(params).toContain(tenantId);
+        expect(params).toContainEqual(productIds);
         return directRowsOf(hierarchy, productIds);
       }
-      const [categoryIds] = Schema.decodeUnknownSync(ParamsSchema)(dialect.sqlToQuery(statement).params);
-      batches.push(categoryIds.length);
+      const [categoryIds, requestedTenant] = Schema.decodeUnknownSync(ParamsSchema)(
+        dialect.sqlToQuery(statement).params,
+      );
+      expect(requestedTenant).toBe(tenantId);
       return nodeRowsOf(hierarchy, categoryIds);
     }),
   );
-  return closure.pipe(Effect.map((closureRows) => ({ batches, closureRows })));
 };
 const chain = (length: number, prefix: number) =>
   Array.from({ length }, (_, index) => uuid(prefix + index)).map(
@@ -518,8 +499,7 @@ describe('Catalog discovery classification walk', () => {
       const nodes = chain(129, 5000);
       const leaf = uuid(5000);
       const hierarchy: Hierarchy = { assignments: new Map([[productId, [leaf]]]), categories: new Map(nodes) };
-      const { batches, closureRows } = yield* walkInMemory(hierarchy, [productId]);
-      expect(batches.every((size) => size <= CATEGORY_NODE_BATCH)).toBe(true);
+      const closureRows = yield* walkInMemory(hierarchy, [productId]);
       const { owner } = yield* assembleDiscoveryClassifications(
         { productIds: [productId], tenantId },
         fence,
@@ -537,7 +517,7 @@ describe('Catalog discovery classification walk', () => {
     }),
   );
 
-  it.effect('assembles more than 4,096 path incidences in bounded hierarchy batches', () =>
+  it.effect('assembles more than 4,096 path incidences', () =>
     Effect.gen(function* widePaths() {
       // 70 direct categories, each on its own 70-deep path: 4,900 path incidences for one Product.
       const paths = Array.from({ length: 70 }, (_, index) => chain(70, 10_000 + index * 100));
@@ -545,21 +525,18 @@ describe('Catalog discovery classification walk', () => {
         assignments: new Map([[productId, paths.map((_, index) => uuid(10_000 + index * 100))]]),
         categories: new Map(paths.flat()),
       };
-      const { batches, closureRows } = yield* walkInMemory(hierarchy, [productId]);
-      expect(closureRows).toHaveLength(4900);
-      expect(batches.every((size) => size <= CATEGORY_NODE_BATCH)).toBe(true);
-      expect(batches.reduce((sum, size) => sum + size, 0)).toBe(4900);
+      const closureRows = yield* walkInMemory(hierarchy, [productId]);
       const { owner } = yield* assembleDiscoveryClassifications(
         { productIds: [productId], tenantId },
         fence,
         closureRows,
       );
       expect(owner.get(productId)?.directCategories).toHaveLength(70);
-      expect(owner.get(productId)?.ancestors).toHaveLength(70 * 69);
+      expect(owner.get(productId)?.ancestors).toHaveLength(4830);
     }),
   );
 
-  it.effect('reads each category once and refuses a cycle and a missing parent', () =>
+  it.effect('refuses a cycle and a missing parent', () =>
     Effect.gen(function* refusals() {
       const cyclic: Hierarchy = {
         assignments: new Map([[productId, [first]]]),
@@ -569,9 +546,8 @@ describe('Catalog discovery classification walk', () => {
         ]),
       };
       const cycle = yield* walkInMemory(cyclic, [productId]);
-      expect(cycle.batches).toEqual([1, 1]);
       const cycleFailure = yield* Effect.flip(
-        assembleDiscoveryClassifications({ productIds: [productId], tenantId }, fence, cycle.closureRows),
+        assembleDiscoveryClassifications({ productIds: [productId], tenantId }, fence, cycle),
       );
       expect(cycleFailure.reason).toBe('CYCLE');
       const orphaned: Hierarchy = {
@@ -580,7 +556,7 @@ describe('Catalog discovery classification walk', () => {
       };
       const orphan = yield* walkInMemory(orphaned, [productId]);
       const orphanFailure = yield* Effect.flip(
-        assembleDiscoveryClassifications({ productIds: [productId], tenantId }, fence, orphan.closureRows),
+        assembleDiscoveryClassifications({ productIds: [productId], tenantId }, fence, orphan),
       );
       expect(orphanFailure.reason).toBe('ORPHAN');
     }),

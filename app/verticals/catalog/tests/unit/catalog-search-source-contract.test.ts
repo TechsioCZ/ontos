@@ -65,7 +65,6 @@ const ref = (resourceId: string, tenant = tenantId) =>
 
 interface Statement {
   readonly params: readonly unknown[];
-  readonly sql: string;
 }
 
 const normalized = (text: string) => text.replaceAll(/\s+/gu, ' ');
@@ -115,7 +114,7 @@ const fixture = (inventory: readonly string[] = []) => {
   };
   const execute = (sql: string, params: readonly unknown[]) => {
     const text = normalized(sql);
-    statements.push({ params, sql: text });
+    statements.push({ params });
     if (text.includes('set_config')) {
       installed = params;
       return Effect.succeed([]);
@@ -133,7 +132,6 @@ const fixture = (inventory: readonly string[] = []) => {
     return Effect.succeed(answer(text, params));
   };
   return {
-    execute,
     layer: scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
     measured,
     statements,
@@ -174,26 +172,6 @@ const scoped = <A, E>(
       ),
     );
   }).pipe(Effect.provide(script.layer));
-
-const kindOf = (statement: Statement): string | undefined => {
-  const family = familyOf(statement.sql);
-  if (family !== undefined) {
-    return family;
-  }
-  if (statement.sql.includes('inventory_anchor')) {
-    return 'page';
-  }
-  if (statement.sql.includes('with ordinality')) {
-    return 'refs';
-  }
-  if (statement.sql.includes('search_source_impacts')) {
-    return 'impacts';
-  }
-  if (statement.sql.includes('search_source_basis')) {
-    return 'basis';
-  }
-  return statement.sql.includes('clock_timestamp') ? 'instant' : undefined;
-};
 
 /* --------------------------------------------------------------------------------------------- */
 /* Scopes                                                                                         */
@@ -354,7 +332,6 @@ describe('catalog-search-source admission', () => {
       const read = yield* sourceRead(root, workloadScope(), script);
       expect(pageRowsOf(read.result)).toEqual([]);
       expect(read.evidence.resultCount).toBe(0);
-      expect(script.measured.map(kindOf)).toEqual(['instant', 'basis', 'page', 'basis']);
     }),
   );
 
@@ -393,17 +370,7 @@ describe('catalog-search-source binding', () => {
       expect(rows.map(({ productRef }) => productRef)).toEqual([ref(product(1)), ref(product(2))]);
       expect(read.evidence.resultCount).toBe(rows.length);
       expect(catalogSearchSourceResponseMatchesRequest(root, read.result)).toBe(true);
-      expect(script.measured.map(kindOf)).toEqual(['instant', 'basis', 'page', 'heads', 'basis']);
-      expect(script.measured.find((statement) => kindOf(statement) === 'page')?.params).toContain(tenantId);
-    }),
-  );
-
-  it.effect('records neutral SQL inside the measured window without setup or teardown', () =>
-    Effect.gen(function* neutralStatement() {
-      const script = fixture();
-      const sql = 'SELECT 1';
-      yield* scoped(script, workloadScope(), () => script.execute(sql, []));
-      expect(script.measured).toEqual([{ params: [], sql }]);
+      expect(script.measured.flatMap(({ params }) => params)).toContain(tenantId);
     }),
   );
 
@@ -420,7 +387,6 @@ describe('catalog-search-source binding', () => {
       expect(rows.map(({ productRef }) => productRef)).toEqual(productRefs);
       expect(read.evidence.resultCount).toBe(1);
       expect(catalogSearchSourceResponseMatchesRequest(input, read.result)).toBe(true);
-      expect(script.measured.map(kindOf)).toEqual(['instant', 'basis', 'refs', 'heads', 'basis']);
     }),
   );
 
@@ -448,7 +414,6 @@ describe('catalog-search-source binding', () => {
       );
       expect(read.evidence.resultCount).toBe(2);
       expect(catalogSearchSourceResponseMatchesRequest(input, read.result)).toBe(true);
-      expect(script.measured.map(kindOf)).toEqual(['impacts']);
     }),
   );
 

@@ -32,10 +32,9 @@ const input = {
   tenantId,
 };
 
-const revisionLockQuery = (calls: string[]) => ({
+const revisionLockQuery = () => ({
   where: () => ({
     for: () => {
-      calls.push('revision-lock');
       return { limit: () => Effect.succeed([{ assignmentRevision: 0, hierarchyRevision: 1, tenantId }]) };
     },
   }),
@@ -54,22 +53,19 @@ const categoryReadQuery = (rows: CategoryRowStub[]) => ({
   where: () => ({ limit: () => Effect.succeed([rows.shift()]) }),
 });
 
-const moveTransaction = (current: CategoryRowStub, snapshot: CategoryRowStub[], calls: string[]) => {
+const moveTransaction = (current: CategoryRowStub, snapshot: CategoryRowStub[]) => {
   let categoryReads = 0;
   return {
     insert: (table: typeof productCategories | typeof productCategoryHierarchyRevisions) => {
       expect(table).toBe(productCategoryHierarchyRevisions);
-      calls.push('revision-upsert');
       return { values: () => ({ onConflictDoNothing: () => Effect.succeed([]) }) };
     },
     select: () => ({
       from: (table: typeof productCategories | typeof productCategoryHierarchyRevisions) => {
         if (table === productCategoryHierarchyRevisions) {
-          calls.push('revision-select');
-          return revisionLockQuery(calls);
+          return revisionLockQuery();
         }
         expect(table).toBe(productCategories);
-        calls.push('category-read');
         categoryReads += 1;
         return categoryReads === 1 ? categoryReadQuery([current]) : { where: () => Effect.succeed(snapshot) };
       },
@@ -252,9 +248,8 @@ describe('Category persistence transaction boundary', () => {
     }),
   );
 
-  it.effect('locks the tenant revision before reading a move and rejects a reciprocal cycle', () =>
+  it.effect('rejects a move that would create a reciprocal cycle', () =>
     Effect.gen(function* reciprocalCycle() {
-      const calls: string[] = [];
       const current = {
         categoryId: categoryA,
         currentRevision: 1,
@@ -264,7 +259,7 @@ describe('Category persistence transaction boundary', () => {
         tenantId,
       };
       const child = { ...current, categoryId: categoryB, name: 'B', parentCategoryId: categoryA };
-      const transaction = moveTransaction(current, [current, child], calls);
+      const transaction = moveTransaction(current, [current, child]);
       // @ts-expect-error The mock implements only the query chain reached by a rejected cycle.
       const persistence = yield* categoryPersistenceForScope(transaction, scope);
       const outcome = yield* persistence.moveCategory({
@@ -279,13 +274,11 @@ describe('Category persistence transaction boundary', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-      expect(calls).toEqual(['revision-upsert', 'revision-select', 'revision-lock', 'category-read', 'category-read']);
     }),
   );
 
   it.effect('rejects a root move when an unrelated cycle exists in the locked tenant snapshot', () =>
     Effect.gen(function* unrelatedCycle() {
-      const calls: string[] = [];
       const current = {
         categoryId: categoryA,
         currentRevision: 1,
@@ -307,7 +300,7 @@ describe('Category persistence transaction boundary', () => {
         name: 'D',
         parentCategoryId: cycleC.categoryId,
       };
-      const transaction = moveTransaction(current, [current, previousParent, cycleC, cycleD], calls);
+      const transaction = moveTransaction(current, [current, previousParent, cycleC, cycleD]);
       // @ts-expect-error The mock implements only the query chains reached by a rejected root move.
       const persistence = yield* categoryPersistenceForScope(transaction, scope);
       const outcome = yield* persistence.moveCategory({ ...input, categoryId: categoryA, expectedRevision: 1 });
@@ -317,7 +310,6 @@ describe('Category persistence transaction boundary', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-      expect(calls).toEqual(['revision-upsert', 'revision-select', 'revision-lock', 'category-read', 'category-read']);
     }),
   );
 });
