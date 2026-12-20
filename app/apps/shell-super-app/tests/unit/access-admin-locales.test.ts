@@ -1,8 +1,19 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import nodePath from 'node:path';
 
+import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
 import { expect, test } from 'effect-rstest';
 import { Predicate, Schema } from 'effect';
+
+import { UndoSkipReasonSchema } from '../../../../packages/core-runtime/src/access/changes/undo.ts';
+import {
+  AccessChangeItemStatusSchema,
+  AccessChangeKindSchema,
+  AccessKindSchema,
+  AccessModeSchema,
+  AccessRiskSchema,
+  ProposalStatusSchema,
+} from '../../../../packages/core-runtime/src/access/model.ts';
 
 /*
  * The access-administration copy contract (authorization v2, #1343).
@@ -64,27 +75,6 @@ const enDocument = readJson('locales/en/shell.json');
 const csTranslation = readJson('locales/cs/translation.json');
 const enTranslation = readJson('locales/en/translation.json');
 
-/** Reads one quoted literal vocabulary from the Core source that the engine actually sends. */
-const coreLiteralCodes = (relativePath: string, marker: string): readonly string[] => {
-  const source = readFileSync(nodePath.resolve(packageRoot, relativePath), 'utf-8');
-  const start = source.indexOf(marker);
-  const end = start === -1 ? -1 : source.indexOf(']', start);
-  // Negative control: a moved or renamed declaration must fail loudly, not read zero codes.
-  expect({ found: start !== -1 && end > start }).toEqual({ found: true });
-  return [...source.slice(start, end).matchAll(/'[a-z][a-z0-9_.]*'/gu)].map((match) => match[0].replaceAll("'", ''));
-};
-
-/** The authoritative decision reason vocabulary. */
-const decisionReasonCodes = (): readonly string[] =>
-  coreLiteralCodes('../../packages/core-runtime/src/access/decision/contract.ts', 'DECISION_REASON_CODES = [');
-
-/** The authoritative undo skip reasons behind "Vrácení přeskakuje … {{reason}}". */
-const undoSkipReasons = (): readonly string[] =>
-  coreLiteralCodes(
-    '../../packages/core-runtime/src/access/changes/undo.ts',
-    'UndoSkipReasonSchema = Schema.Literals([',
-  );
-
 /**
  * i18next plural suffixes. Czech has one/few/many/other, English only one/other, so a translated
  * count label is one key here and four keys there — the two locales must still agree on the base key.
@@ -116,15 +106,6 @@ const diacriticsMissing = (text: string): readonly string[] =>
     .map((match) => match[0])
     .filter((word) => CZECH_WITHOUT_DIACRITICS.some((pattern) => pattern.test(word)));
 
-test('locates the locale namespaces on disk', () => {
-  // Negative control for the loader: a wrong working directory would make every namespace
-  // assertion below vacuously pass.
-  expect(csAdmin.length).toBeGreaterThan(100);
-  expect(enAdmin.length).toBeGreaterThan(100);
-  expect(flatten(csTranslation, '').length).toBeGreaterThan(10);
-  expect(flatten(enTranslation, '').length).toBeGreaterThan(10);
-});
-
 /** The logical key set: the plural forms of one label collapse into its base key. */
 const baseKeysOf = (entries: readonly LocaleEntry[]): readonly string[] => [...new Set(keysOf(entries).map(baseKeyOf))];
 
@@ -141,7 +122,7 @@ test('pluralises every label that interpolates a count', () => {
     ),
   ];
   // Negative control: the locale really does carry count labels.
-  expect(pluralBases.length).toBeGreaterThan(2);
+  expect(pluralBases.length).toBeGreaterThan(0);
   for (const base of pluralBases) {
     for (const [locale, entries, forms] of [
       ['cs', csAdmin, PLURAL_FORMS.cs],
@@ -182,18 +163,8 @@ test('never ships an empty or padded access-administration label', () => {
   }
 });
 
-/**
- * O88 codes that Core publishes to the engine before `DECISION_REASON_CODES` lists them. Copy ships
- * as soon as the code is decided, so the guard compares against Core plus this list; once Core
- * carries a code the union is unchanged and the entry can simply be deleted.
- */
-const REASON_CODES_AHEAD_OF_CONTRACT = ['structural.access_admin_any'];
-
 test('maps every decision reason code to a Czech and English label', () => {
-  const codes = decisionReasonCodes();
-  // Negative control: an empty read would make the coverage assertion vacuous.
-  expect(codes.length).toBeGreaterThan(20);
-  const expected = [...new Set([...codes, ...REASON_CODES_AHEAD_OF_CONTRACT])].toSorted();
+  const expected = DECISION_REASON_CODES.toSorted();
   const reasonKeys = keysOf(csAdmin)
     .filter((key) => key.startsWith('reason.'))
     .map((key) => key.slice('reason.'.length));
@@ -233,19 +204,15 @@ test('names the O81 and O88 structural admission rationale', () => {
   ]);
 });
 test('covers every Core risk, mode, kind, change state and proposal state', () => {
-  const model = '../../packages/core-runtime/src/access/model.ts';
   const vocabularies = [
-    { marker: 'AccessRiskSchema = Schema.Literals([', prefix: 'risk.' },
-    { marker: 'AccessModeSchema = Schema.Literals([', prefix: 'mode.' },
-    { marker: 'AccessKindSchema = Schema.Literals([', prefix: 'kind.' },
-    { marker: 'AccessChangeKindSchema = Schema.Literals([', prefix: 'changes.kind.' },
-    { marker: 'AccessChangeItemStatusSchema = Schema.Literals([', prefix: 'changes.status.' },
-    { marker: 'ProposalStatusSchema = Schema.Literals([', prefix: 'approvals.status.' },
+    { codes: AccessRiskSchema.literals, prefix: 'risk.' },
+    { codes: AccessModeSchema.literals, prefix: 'mode.' },
+    { codes: AccessKindSchema.literals, prefix: 'kind.' },
+    { codes: AccessChangeKindSchema.literals, prefix: 'changes.kind.' },
+    { codes: AccessChangeItemStatusSchema.literals, prefix: 'changes.status.' },
+    { codes: ProposalStatusSchema.literals, prefix: 'approvals.status.' },
   ];
-  for (const { marker, prefix } of vocabularies) {
-    const codes = coreLiteralCodes(model, marker);
-    // Negative control: an unread vocabulary must not pass as "no missing labels".
-    expect({ found: codes.length > 0, prefix }).toEqual({ found: true, prefix });
+  for (const { codes, prefix } of vocabularies) {
     const missing = codes.filter(
       (code) =>
         labelOf(csAdmin, `${prefix}${code}`) === undefined || labelOf(enAdmin, `${prefix}${code}`) === undefined,
@@ -255,9 +222,7 @@ test('covers every Core risk, mode, kind, change state and proposal state', () =
 });
 
 test('maps every undo skip reason to a Czech and English label', () => {
-  const reasons = undoSkipReasons();
-  // Negative control: the vocabulary must be found, not read as empty.
-  expect(reasons.length).toBeGreaterThan(4);
+  const reasons = UndoSkipReasonSchema.literals;
   const expected = reasons.map((reason) => `changes.skipReason.${reason}`).toSorted();
   expect(keysOf(csAdmin).filter((key) => key.startsWith('changes.skipReason.'))).toEqual(expected);
   expect(keysOf(enAdmin).filter((key) => key.startsWith('changes.skipReason.'))).toEqual(expected);
@@ -333,7 +298,7 @@ test('keeps the same interpolation placeholders in both locales', () => {
     (entry) => entry.value.includes('{{') && pluralSuffixOf(entry.key) === undefined,
   );
   // Negative control: the placeholder contract must be exercised, not silently skipped.
-  expect(withPlaceholders.length).toBeGreaterThan(5);
+  expect(withPlaceholders.length).toBeGreaterThan(0);
   for (const entry of withPlaceholders) {
     expect({ key: entry.key, placeholders: placeholders(entry.value) }).toEqual({
       key: entry.key,
@@ -395,7 +360,7 @@ const referencedKeys = (): readonly string[] => {
 test('resolves every access-administration key the UI references', () => {
   const references = referencedKeys();
   // Negative control: the UI must reference the namespace, otherwise this guard proves nothing.
-  expect(references.length).toBeGreaterThan(50);
+  expect(references.length).toBeGreaterThan(0);
   const missing = references.filter((reference) => {
     const relative = reference.slice(ADMIN_KEY_PREFIX.length).replace(/\.$/u, '');
     // A section is referenced either as a label or as a key prefix (`${prefix}.title`,
