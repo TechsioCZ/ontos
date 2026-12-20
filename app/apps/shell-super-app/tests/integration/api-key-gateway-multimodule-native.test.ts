@@ -305,7 +305,10 @@ it.live(
           },
         ).pipe(Effect.flip);
         const problem = yield* Schema.decodeUnknownEffect(ShellNativeGatewayProblemSchema)(declined);
-        expect(yield* shell.gatewayDiagnostics()).toEqual([{ problem: problem._tag, status: problem.status }]);
+        // A source assertion addressed to another module is not authenticated: the Shell states exactly that refusal.
+        expect(yield* shell.gatewayDiagnostics()).toEqual([
+          { problem: problem._tag, reason: 'subject_assertion_unverified', status: problem.status },
+        ]);
         // A module's credential is provisioned once: asking again mints no second key.
         const before = yield* admin`select count(*)::integer as count from auth.apikey`;
         for (const again of [shell.provisionRelaySource(), shell.provisionModuleSource('privacy')]) {
