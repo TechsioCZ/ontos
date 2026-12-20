@@ -12,6 +12,8 @@ const TEST_SOURCE = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 const TEST_DIRECTORY = /(?:^|[/\\])(?:tests?|__tests__)[/\\]/u;
 // These are dependency, VCS, and emitted-artifact boundaries, not source ownership exemptions.
 const ARTIFACT_DIRECTORIES = new Set(['node_modules', '.git', '.codex', '.output', '.cache', 'dist', 'coverage']);
+// The contract bundler's working directory: it appears and disappears while other checks run beside the lint.
+const CONTRACT_BUILD_DIRECTORY = '.ontos-contract-';
 const NODE_ENTRY = /^node (?<entry>\.\/[A-Za-z0-9_./-]+\.[cm]?[jt]s)$/u;
 
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -569,7 +571,7 @@ function sourceFiles(owner: string): string[] | null {
     if (directory === undefined || visited.has(directory)) continue;
     visited.add(directory);
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (ARTIFACT_DIRECTORIES.has(entry.name)) continue;
+      if (ARTIFACT_DIRECTORIES.has(entry.name) || entry.name.startsWith(CONTRACT_BUILD_DIRECTORY)) continue;
       const filename = path.join(directory, entry.name);
       const information = lstatSync(filename);
       const canonical = realpathSync(filename);
