@@ -280,6 +280,8 @@ test('logs a user in without any server-error response', async ({ authentication
 });
 
 test('loads localized English and Czech Contacts pages only after login', async ({ authentication, page }) => {
+  // Login, navigation, the 15 s sidebar-read poll and a script-blocked reload: the 30 s default is too short in CI.
+  test.setTimeout(90_000);
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
