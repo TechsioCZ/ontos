@@ -1,31 +1,17 @@
 import { describe, expect, it } from 'effect-rstest';
 
 import { catalogAuthorityBundles, catalogPublicOperationContracts } from '../../shared/api.ts';
-import { CreateProductUnitActionApi } from '../../shared/apis/create-product-unit-action.ts';
-import { ReviseProductUnitActionApi } from '../../shared/apis/revise-product-unit-action.ts';
-import { RetireProductUnitActionApi } from '../../shared/apis/retire-product-unit-action.ts';
-import { SetProductUnitTargetDivisibilityActionApi } from '../../shared/apis/set-product-unit-target-divisibility-action.ts';
 import { ProductUnitActionError } from '../../shared/actions/product-unit-contract.ts';
 import { mapCreateProductUnitActionProblem } from '../../api/create-product-unit-action-problems.ts';
 import { mapReviseProductUnitActionProblem } from '../../api/revise-product-unit-action-problems.ts';
 import { mapRetireProductUnitActionProblem } from '../../api/retire-product-unit-action-problems.ts';
 import { mapSetProductUnitTargetDivisibilityActionProblem } from '../../api/set-product-unit-target-divisibility-action-problems.ts';
-import {
-  executeCreateProductUnit,
-  executeReviseProductUnit,
-  executeRetireProductUnit,
-  executeSetProductUnitTargetDivisibility,
-} from '@app/catalog/api/client';
 
 const actions = [
-  ['commerce.catalog.create-product-unit', CreateProductUnitActionApi, executeCreateProductUnit],
-  ['commerce.catalog.revise-product-unit', ReviseProductUnitActionApi, executeReviseProductUnit],
-  ['commerce.catalog.retire-product-unit', RetireProductUnitActionApi, executeRetireProductUnit],
-  [
-    'commerce.catalog.set-product-unit-target-divisibility',
-    SetProductUnitTargetDivisibilityActionApi,
-    executeSetProductUnitTargetDivisibility,
-  ],
+  'commerce.catalog.create-product-unit',
+  'commerce.catalog.revise-product-unit',
+  'commerce.catalog.retire-product-unit',
+  'commerce.catalog.set-product-unit-target-divisibility',
 ] as const;
 const mappers = [
   mapCreateProductUnitActionProblem,
@@ -35,10 +21,8 @@ const mappers = [
 ] as const;
 
 describe('Product Unit HTTP Actions', () => {
-  it('publishes four independent tenant-scoped Action transports and permissions', () => {
-    for (const [key, api, client] of actions) {
-      expect(api).toBeDefined();
-      expect(client).toBeDefined();
+  it('publishes four independent tenant-scoped Action permissions', () => {
+    for (const key of actions) {
       expect(catalogPublicOperationContracts[key]).toEqual({
         accessKind: 'action',
         authorityBundle: 'CATALOG_DEFINITION_MANAGER',

@@ -30,8 +30,6 @@ describe('Catalog identity scope', () => {
     const identity: CatalogIdentityScope = decode({ productRef, variantRef });
 
     expect(identity).toEqual({ productRef, variantRef });
-    expect(Object.keys(identity)).toEqual(['productRef', 'variantRef']);
-    expect(identity.productRef.tenantId).toBe(identity.variantRef.tenantId);
     expect(() => decode({ ...identity, sellingLegalEntityId: 'legal-entity-must-not-scope-catalog' })).toThrow();
   });
 

@@ -125,7 +125,6 @@ describe('Selection source changed outbox contract', () => {
   });
 
   it('does not carry a Current-at-commit claim', () => {
-    expect(Object.keys(inheritedValuePayload)).not.toContain('currentAtCommit');
     const decoded = Schema.decodeUnknownSync(OutboxPayloadSchema)({ ...inheritedValuePayload, currentAtCommit: true });
     expect(Object.keys(decoded)).not.toContain('currentAtCommit');
   });

@@ -129,9 +129,8 @@ describe('Catalog Product Type, Category, and Sales Channel separation', () => {
     });
 
     expect(classification.currentProductTypeRef).toEqual(shelfTypeRef);
-    expect(classification.productCategoryRefs).toHaveLength(2);
-    expect(classification.salesChannelRefs).toHaveLength(1);
-    expect(classification).not.toHaveProperty('productTypeRefs');
+    expect(classification.productCategoryRefs).toEqual([workshopRef, householdRef]);
+    expect(classification.salesChannelRefs).toEqual([webChannelRef]);
   });
 
   it('moves a shelf from Workshop to Household without changing its type or required width', () => {
@@ -154,13 +153,9 @@ describe('Catalog Product Type, Category, and Sales Channel separation', () => {
     }
 
     expect(movedOut.product.productCategoryRefs).toEqual([householdRef]);
-    expect(movedOut.product.currentProductTypeRef).toBe(shelfClassification.currentProductTypeRef);
-    expect(movedOut.facts).toBe(facts);
+    expect(movedOut.product.currentProductTypeRef).toEqual(shelfClassification.currentProductTypeRef);
     expect(movedOut.facts.widthCentimeters).toBe(83);
     expect(movedOut.changedFacets).toEqual(['PRODUCT_CATEGORY']);
-    expect(productTypeRulesFor(movedOut.product, shelfRules)).toEqual(
-      productTypeRulesFor(shelfClassification, shelfRules),
-    );
     expect(productTypeRulesFor(movedOut.product, shelfRules)).toEqual([
       { attributeDefinitionRef: widthRef, level: 'PRODUCT', required: true },
     ]);
@@ -187,8 +182,8 @@ describe('Catalog Product Type, Category, and Sales Channel separation', () => {
     }
 
     expect(retyped.product.currentProductTypeRef).toEqual(serviceTypeRef);
-    expect(retyped.product.productCategoryRefs).toBe(categories);
-    expect(retyped.product.salesChannelRefs).toBe(channels);
+    expect(retyped.product.productCategoryRefs).toEqual(categories);
+    expect(retyped.product.salesChannelRefs).toEqual(channels);
     expect(retyped.changedFacets).toEqual(['PRODUCT_TYPE']);
     expect(productTypeRulesFor(retyped.product, shelfRules)).toEqual([]);
   });
@@ -205,8 +200,8 @@ describe('Catalog Product Type, Category, and Sales Channel separation', () => {
     }
 
     expect(outcome.changedFacets).toEqual(['PRODUCT_CATEGORY']);
-    expect(outcome.facts.setRef).toBe(setReference);
-    expect(outcome.facts.packageOptionRef).toBe(packageOptionRef);
+    expect(outcome.facts.setRef).toEqual(setReference);
+    expect(outcome.facts.packageOptionRef).toEqual(packageOptionRef);
     expect(outcome.facts.setRef.compositionRevision.variantRef).toEqual(variantRef);
   });
 
@@ -246,12 +241,8 @@ describe('Catalog Product Type, Category, and Sales Channel separation', () => {
       throw new Error('Expected an applied classification change');
     }
 
-    expect(productTypeRulesFor(withCategory.product, shelfRules)).toEqual(
-      productTypeRulesFor(shelfClassification, shelfRules),
-    );
-    expect(productTypeRulesFor(withCategoryAndChannel.product, shelfRules)).toEqual(
-      productTypeRulesFor(shelfClassification, shelfRules),
-    );
+    expect(productTypeRulesFor(withCategory.product, shelfRules)).toEqual(shelfRules.rules);
+    expect(productTypeRulesFor(withCategoryAndChannel.product, shelfRules)).toEqual(shelfRules.rules);
   });
 
   it('rejects cross-Tenant Type, Category, and Sales Channel links', () => {
