@@ -1,36 +1,23 @@
 import { describe, expect, it } from 'effect-rstest';
 
-import {
-  ROUTE_ENROLLMENT_RECORD_CHECKS,
-  normalizeConstraintDefinition,
-} from '../../scripts/route-enrollment-record-checks.mts';
-
-const [[, changeCheck], [, textCheck]] = ROUTE_ENROLLMENT_RECORD_CHECKS;
+import { normalizeConstraintDefinition } from '../../scripts/route-enrollment-record-checks.mts';
 
 describe('route enrollment record check definitions', () => {
-  it('match themselves as PostgreSQL prints them', () => {
-    expect(normalizeConstraintDefinition(changeCheck)).toBe(normalizeConstraintDefinition(changeCheck));
-    expect(normalizeConstraintDefinition(textCheck)).toBe(normalizeConstraintDefinition(textCheck));
-  });
-
-  it('leave only whitespace free', () => {
-    const reflowed = changeCheck.replaceAll(' AND ', '\n    AND ');
-    expect(reflowed).not.toBe(changeCheck);
-    expect(normalizeConstraintDefinition(reflowed)).toBe(normalizeConstraintDefinition(changeCheck));
-  });
-
-  it('refuse the change check once a literal holds another character', () => {
-    const altered = changeCheck.replace("'enroll'::text, 'replace'", `'en"roll'::text, 'replace'`);
-    expect(altered).not.toBe(changeCheck);
-    expect(normalizeConstraintDefinition(altered)).not.toBe(normalizeConstraintDefinition(changeCheck));
-  });
-
-  it('refuse the change check once its final OR loses its grouping', () => {
-    const ungrouped = changeCheck.replace(
-      " AND ((change <> 'deactivate'::text) OR (previous_revision = route_revision))))",
-      " AND (change <> 'deactivate'::text) OR (previous_revision = route_revision)))",
+  it('ignores surrounding whitespace and collapses whitespace between terms', () => {
+    expect(normalizeConstraintDefinition('  CHECK (change_token >= 1\n    AND reason IS NOT NULL)  ')).toBe(
+      'CHECK (change_token >= 1 AND reason IS NOT NULL)',
     );
-    expect(ungrouped).not.toBe(changeCheck);
-    expect(normalizeConstraintDefinition(ungrouped)).not.toBe(normalizeConstraintDefinition(changeCheck));
+  });
+
+  it('distinguishes a changed character in a literal', () => {
+    expect(normalizeConstraintDefinition(`CHECK (change = 'en"roll'::text)`)).not.toBe(
+      normalizeConstraintDefinition("CHECK (change = 'enroll'::text)"),
+    );
+  });
+
+  it('distinguishes a change in predicate grouping', () => {
+    expect(normalizeConstraintDefinition('CHECK (a AND (b OR c))')).not.toBe(
+      normalizeConstraintDefinition('CHECK (a AND b OR c)'),
+    );
   });
 });
