@@ -176,6 +176,7 @@ import {
 import type { ObservedArtifact, ObservedModuleDeployment } from '../active-application-composition.mts';
 import {
   ApplicationCompositionAuthorityAdminDatabaseLive,
+  ApplicationCompositionPublicationTimeout,
   isDrainNotStartedRefusal,
   publishApplicationCompositionAuthoritySnapshot,
   renewApplicationCompositionAuthoritySnapshot,
@@ -2706,7 +2707,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       Effect.tapError((problem) =>
         Console.error(
           `[app-host] composition publication failed: ${Option.match(decodeCompositionFailure(problem), {
-            onNone: () => 'unclassified',
+            onNone: () =>
+              problem instanceof ApplicationCompositionPublicationTimeout
+                ? `timeout phase=${problem.phase} authority=${problem.authorityPhase} budgetMs=${String(problem.budgetMs)}`
+                : 'unclassified',
             onSome: compositionFailureReasons,
           })}`,
         ),
