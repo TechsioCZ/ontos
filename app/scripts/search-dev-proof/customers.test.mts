@@ -17,17 +17,12 @@ import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
 const directory = mkdtempSync(path.join(tmpdir(), 'search-dev-proof-customers-'));
 const password = 'portal-secret-password';
-const person = (name: string, principalId: string) => ({
-  email: `${name}@example.invalid`,
-  password,
-  principalId,
-});
 const retailOnly = {
   portal: { authBaseUrl: 'https://portal.invalid/api/portal-auth', trustedOrigin: 'https://shop.invalid' },
   retail: {
     pricedQuery: 'orchidej',
     retailProfileId: 'f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b',
-    shopper: person('shopper', 'c2e1d3a6-55a0-4cf6-a6b3-6c1fbf8d0d0e'),
+    shopper: { email: 'shopper@example.invalid', password },
   },
   schemaVersion: 1,
 };

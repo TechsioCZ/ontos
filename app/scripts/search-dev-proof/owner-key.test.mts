@@ -35,6 +35,7 @@ const Scenario = Schema.Literals([
   typedFailure,
   'interrupt',
   'pending',
+  'both',
   lostReply,
   issueTimeout,
   publishTimeout,
@@ -77,7 +78,11 @@ const exercise = (scenario: typeof Scenario.Type) =>
           return Effect.succeed(
             HttpClientResponse.fromWeb(
               request,
-              Response.json({ ...lifecycle, cleanupPending: scenario === 'pending', enabled: false }),
+              Response.json({
+                ...lifecycle,
+                cleanupPending: scenario === 'pending' || scenario === 'both',
+                enabled: false,
+              }),
             ),
           );
         }
@@ -117,7 +122,7 @@ const exercise = (scenario: typeof Scenario.Type) =>
             if (scenario === 'interrupt' || scenario === publishTimeout) {
               return Effect.never;
             }
-            if (scenario === typedFailure) {
+            if (scenario === typedFailure || scenario === 'both') {
               return Effect.fail(defect);
             }
             return scenario === 'defect' ? Effect.die(defect) : Effect.succeed('published');
@@ -184,7 +189,7 @@ it.effect('preserves typed publication failures without recording a defect', () 
 it.effect('records failed cleanup when publication succeeds but revocation is pending', () =>
   Effect.gen(function* rejectPendingCleanup() {
     const { calls, checks, exit, keys } = yield* exercise('pending');
-    expect(exit).toEqual(Exit.succeed('published'));
+    expect(Exit.isFailure(exit)).toBe(true);
     expectWiped(keys);
     expect(calls).toEqual([issue, revoke]);
     expect(checks).toMatchObject([{ phase: 'cleanup', step: revokeStep, verdict: 'FAIL' }]);
@@ -239,9 +244,23 @@ it.effect('times out a stalled issue or revoke inside the masked bracket and rec
         expect(Exit.isFailure(exit)).toBe(true);
       } else {
         expect(calls).toEqual([issue, revoke]);
-        expect(exit).toEqual(Exit.succeed('published'));
+        expect(Exit.isFailure(exit)).toBe(true);
         expectWiped(keys);
       }
     }
+  }),
+);
+
+it.effect('retains the primary failure alongside a redacted cleanup failure', () =>
+  Effect.gen(function* bothFailures() {
+    const { checks, exit, keys } = yield* exercise('both');
+    if (Exit.isSuccess(exit)) {
+      throw new Error('unexpected success');
+    }
+    expect(exit.cause.reasons).toHaveLength(2);
+    expect(Cause.squash(exit.cause)).toBe(defect);
+    expect(JSON.stringify(checks)).not.toContain('offline-only');
+    expect(checks).toMatchObject([{ phase: 'cleanup', step: revokeStep, verdict: 'FAIL' }]);
+    expectWiped(keys);
   }),
 );

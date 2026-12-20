@@ -50,9 +50,11 @@ import {
   exitCodeOf,
   record,
 } from './report.mts';
+import { liveSettingsOwner } from './settings.mts';
 import { runSettingsProof } from './settings-proof.mts';
 import { runStaffProof, signInAll, staffSearchRequest } from './staff.mts';
 import type { StaffProofInput, StaffProofResult, StaffSearchMode } from './staff.mts';
+import { accountForPreviews } from './preview.mts';
 import { runRetailProof } from './retail.mts';
 import { openGuestReader, questionOf, runStorefrontProof, withGuestReader } from './storefront.mts';
 import { runStockChecks } from './stock.mts';
@@ -77,6 +79,7 @@ interface ProofOptions {
   readonly dryRun: boolean;
   readonly existingQueries: readonly string[];
   readonly freshnessTimeoutSeconds: number;
+  readonly isolationClients: readonly string[];
   readonly out: string;
   readonly projectionKey: string;
   readonly samples: number;
@@ -208,15 +211,34 @@ const measuredProof = (
     });
     // Signed-in customers: their seeds and sessions never run under a timed read or a configuration change.
     enter('storefront');
-    yield* runRetailProof({ config, customers });
+    const client = config.storefrontClient;
+    const retailReader =
+      Option.isSome(client) && Option.isSome(staff) && Option.getOrUndefined(customers)?.retail
+        ? yield* openGuestReader(config, client.value)
+        : Option.none();
+    const policy =
+      Option.isSome(client) && Option.isSome(staff) && Option.isSome(retailReader)
+        ? {
+            owner: liveSettingsOwner(staff.value.actor, runId, client.value),
+            queries: options.existingQueries,
+            read: retailReader.value,
+            storefrontAppId: client.value.storefrontAppId,
+            tenantId: staff.value.actor.tenantId,
+            timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+            token,
+          }
+        : undefined;
+    yield* runRetailProof({ config, customers, policy, queries: options.existingQueries });
     yield* runBusinessProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
       customers,
+      groupQueries: options.existingQueries,
       projectionKey,
       timeout: Duration.seconds(options.companyTimeoutSeconds),
       token,
     });
+    yield* accountForPreviews();
     // After the configuration lifecycle restored the storefront, so the groups are judged on its own configuration.
     enter('storefront');
     yield* runSuggestionGroupsProof({
@@ -352,6 +374,7 @@ const prove = (options: ProofOptions) =>
     const config = yield* loadConfig({
       accounts: options.accounts,
       devConfig: options.devConfig,
+      isolationClients: options.isolationClients,
       outPath: options.out,
       storefrontApi: options.storefrontApi,
       storefrontClient: options.storefrontClient,
@@ -448,7 +471,7 @@ const cli = Command.make(
     ),
     customers: Flag.String('customers').pipe(
       Flag.withDescription(
-        'DEV storefront customers (default ~/.config/ontos-dev/storefront-customers.json); read, never printed',
+        'DEV Retail and isolated B2B buyer pair with company IDs and existing Assortment key (default ~/.config/ontos-dev/storefront-customers.json); read, never printed',
       ),
       Flag.optional,
     ),
@@ -471,6 +494,10 @@ const cli = Command.make(
     freshnessTimeoutSeconds: Flag.Int('freshness-timeout-seconds').pipe(
       Flag.withDescription('How long the storefront may take to serve the run Product and its rename'),
       Flag.withDefault(120),
+    ),
+    isolationClients: Flag.String('isolation-client').pipe(
+      Flag.withDescription('Other Tenant Storefront Client file for buyer isolation'),
+      Flag.atLeast(0),
     ),
     out: Flag.String('out').pipe(Flag.withDescription('A new file for the private JSON report (mode 0600)')),
     projectionKey: Flag.String('projection-key').pipe(
@@ -517,6 +544,7 @@ const cli = Command.make(
         dryRun: flags.dryRun,
         existingQueries: flags.existingQueries,
         freshnessTimeoutSeconds: Math.max(1, flags.freshnessTimeoutSeconds),
+        isolationClients: flags.isolationClients,
         out: flags.out,
         projectionKey: yield* orHome(flags.projectionKey, '.config/ontos-dev/search-projection-key.json'),
         samples: Math.max(1, flags.samples),

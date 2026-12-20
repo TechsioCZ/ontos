@@ -19,7 +19,13 @@ import { StorefrontClientTokenResponseSchema } from '../../packages/shared-contr
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
+  EndApplicabilityBindingPayloadSchema,
+  RetireRulePayloadSchema,
 } from '../../verticals/assortment/shared/actions/policy-administration.ts';
+import type { CreateRuleResultSchema } from '../../verticals/assortment/shared/actions/policy-administration.ts';
+import { assortmentMeaningFingerprint } from '../../verticals/assortment/shared/domain/policy-fingerprint.ts';
+import { executeEndApplicabilityBindingWithAuthorization } from '../../verticals/assortment/src/api/end-applicability-binding-action-client.ts';
+import { executeRetireRuleWithAuthorization } from '../../verticals/assortment/src/api/retire-rule-action-client.ts';
 import { executeCreateApplicabilityBindingWithAuthorization } from '../../verticals/assortment/src/api/create-applicability-binding-action-client.ts';
 import { executeCreateRuleWithAuthorization } from '../../verticals/assortment/src/api/create-rule-action-client.ts';
 import { AssignSkuPayloadSchema } from '../../verticals/catalog/shared/actions/assign-sku.ts';
@@ -93,8 +99,7 @@ const PHASE = 'storefront';
 const ASSORTMENT = 'assortment';
 const CATALOG_MODULE = 'commerce.catalog';
 const CATALOG_PRODUCT = 'commerce.catalog.product';
-const RULE_STEP = 'storefront rule';
-const BINDING_STEP = 'storefront binding';
+const revokeStep = 'owner api key revoke';
 const CATALOG = 'catalog';
 const isoNow = Clock.currentTimeMillis.pipe(Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))));
 const POLL_INTERVAL = Duration.seconds(1);
@@ -497,51 +502,168 @@ export const publishAssortment = <Rule, E, R, A, E2, R2>(
     ),
   );
 
-/**
- * Assortment: one VISIBILITY ALLOW rule for the Product, in the Tenant context of demo-owner's API key, and one shared
- * Binding over the storefront's scope from demo-owner's signed-in session in the selling company, as a staff member
- * creates it: Storefront Registry admits a staff Binding proof only relayed from a session.
- */
+interface RetirementGuard {
+  readonly productId: string;
+  readonly retired: ReadonlySet<string>;
+}
+
+/** Register each receipt immediately. Scope closes newest first, so even a failed binding leaves a rule retirement. */
+const trackRemoval = <E, R>(
+  created: boolean,
+  step: string,
+  remove: Effect.Effect<boolean, E, R>,
+  guard?: RetirementGuard,
+) =>
+  created
+    ? Effect.addFinalizer(() =>
+        Effect.gen(function* cleanup() {
+          // A finalizer cannot be interrupted, so an owner that never answers must not hold the run open.
+          const result = yield* Effect.exit(
+            (guard && !guard.retired.has(guard.productId) ? Effect.succeed(false) : remove).pipe(
+              Effect.timeout(Duration.seconds(60)),
+            ),
+          );
+          yield* record(
+            check(
+              'cleanup',
+              `run's Assortment rules removed: ${step}`,
+              Exit.isSuccess(result) && result.value ? 'PASS' : 'FAIL',
+            ),
+          );
+        }),
+      )
+    : Effect.void;
+
+const defaultPublication = { channel: 'B2C', label: 'storefront' } as const;
+const trackRule = (
+  runId: string,
+  session: StaffSession,
+  stableCode: string,
+  rule: typeof CreateRuleResultSchema.Type,
+  businessKey: Redacted.Redacted,
+  guard?: RetirementGuard,
+) =>
+  Effect.gen(function* register() {
+    const run = { runId };
+    const { initialRuleRevisionRef: revision, stableRuleRef } = rule;
+    const expectedBasisFingerprint = assortmentMeaningFingerprint({
+      latestRevisionId: revision.sourceRef.resourceId,
+      latestRevisionNumber: Number(revision.revision),
+      retired: false,
+      stableCode,
+    });
+    const step = `retire ${stableRuleRef.resourceId}`;
+    const retireRule = (key: Redacted.Redacted) =>
+      Effect.gen(function* retire() {
+        const receipt = yield* governedAction({
+          audience: ASSORTMENT,
+          candidate: {
+            effectiveAt: yield* isoNow,
+            expectedBasisFingerprint,
+            provenanceRef: `${OWNER_ACTOR}:${runId}`,
+            reason: reason(run),
+            stableRuleRef,
+          },
+          context: tenantContext(session, key, ASSORTMENT, step),
+          execute: executeRetireRuleWithAuthorization,
+          idempotencyKey: idempotencyKey(run, step),
+          phase: PHASE,
+          schema: RetireRulePayloadSchema,
+          session,
+          step,
+        });
+        return receipt.retired && receipt.stableRuleRef.resourceId === stableRuleRef.resourceId;
+      });
+    yield* trackRemoval(rule.created, step, retireRule(businessKey), guard);
+  });
+/** Every publication uses the same governed lifecycle. Fingerprints describe only the original create basis. */
 export const publishOnStorefront = (
   runId: string,
   session: StaffSession,
   apiKey: Redacted.Redacted,
   client: StorefrontClient,
   productId: string,
+  scope:
+    | { readonly channel: 'B2C'; readonly effect?: 'ALLOW'; readonly label: string }
+    | {
+        readonly channel: 'B2C' | 'B2B';
+        readonly counterpartyId?: never;
+        readonly effect: 'ALLOW' | 'DENY';
+        readonly label: string;
+        readonly retired: ReadonlySet<string>;
+      }
+    | {
+        readonly channel: 'B2B';
+        readonly counterpartyId?: string | undefined;
+        readonly effect?: 'ALLOW';
+        readonly label: string;
+      } = defaultPublication,
+  issued?: OwnerCallContext,
 ) => {
+  const ruleStep = `${scope.label} rule`;
+  const bindingStep = `${scope.label} binding`;
+  const { effect } = scope;
+  const guard = 'retired' in scope ? { productId, retired: scope.retired } : undefined;
+  const counterpartyId = scope.channel === 'B2B' ? scope.counterpartyId : undefined;
+  const prefix = scope.channel === 'B2B' ? 'b2b-' : '';
+  const stableCode =
+    effect === undefined
+      ? `${OWNER_ACTOR}-${productId}`
+      : `${OWNER_ACTOR}-${prefix}${effect.toLowerCase()}-${productId}`;
+
   const run = { runId };
   return publishAssortment(
     () =>
-      governedAction({
-        audience: ASSORTMENT,
-        candidate: {
-          effect: 'ALLOW',
-          provenanceRef: `${OWNER_ACTOR}:${runId}`,
-          purpose: 'VISIBILITY',
-          reason: reason(run),
-          selector: {
-            kind: 'PRODUCT',
-            productRef: tenantRef(session, CATALOG_MODULE, CATALOG_PRODUCT, productId),
+      Effect.gen(function* createRule() {
+        const rule = yield* governedAction({
+          audience: ASSORTMENT,
+          candidate: {
+            effect: effect ?? 'ALLOW',
+            provenanceRef: `${OWNER_ACTOR}:${runId}`,
+            purpose: 'VISIBILITY',
+            reason: reason(run),
+            selector: {
+              kind: 'PRODUCT',
+              productRef: tenantRef(session, CATALOG_MODULE, CATALOG_PRODUCT, productId),
+            },
+            stableCode,
           },
-          stableCode: `${OWNER_ACTOR}-${productId}`,
-        },
-        context: tenantContext(session, apiKey, ASSORTMENT, RULE_STEP),
-        execute: executeCreateRuleWithAuthorization,
-        idempotencyKey: idempotencyKey(run, RULE_STEP),
-        phase: PHASE,
-        schema: CreateRulePayloadSchema,
-        session,
-        step: RULE_STEP,
+          context: issued === undefined ? tenantContext(session, apiKey, ASSORTMENT, ruleStep) : Effect.succeed(issued),
+          execute: executeCreateRuleWithAuthorization,
+          idempotencyKey: idempotencyKey(run, ruleStep),
+          phase: PHASE,
+          schema: CreateRulePayloadSchema,
+          session,
+          step: ruleStep,
+        });
+        if (scope.channel === 'B2B') {
+          yield* trackRule(runId, session, stableCode, rule, apiKey, guard);
+        }
+        return rule;
       }),
     (rule) =>
       Effect.gen(function* createBinding() {
         const effectiveFrom = yield* isoNow;
-        return yield* governedAction({
+        const binding = yield* governedAction({
           audience: ASSORTMENT,
           candidate: {
-            audience: { kind: 'SHARED' },
+            audience:
+              counterpartyId === undefined
+                ? { kind: 'SHARED' }
+                : {
+                    kind: 'SUBJECT',
+                    subject: {
+                      counterpartyRef: tenantRef(
+                        session,
+                        'party.registry',
+                        'party.registry.counterparty',
+                        counterpartyId,
+                      ),
+                      kind: 'COUNTERPARTY',
+                    },
+                  },
             commercialScope: {
-              channelRef: tenantRef(session, 'commerce.channel', 'commerce.channel.channel', 'B2C'),
+              channelRef: tenantRef(session, 'commerce.channel', 'commerce.channel.channel', scope.channel),
               commerceMarketRef: tenantRef(
                 session,
                 'commerce.market-catalog',
@@ -566,14 +688,56 @@ export const publishOnStorefront = (
             reason: reason(run),
             ruleRevisionRef: rule.initialRuleRevisionRef,
           },
-          context: ownerCallContext(session, PHASE, BINDING_STEP, ASSORTMENT),
+          context: ownerCallContext(session, PHASE, bindingStep, ASSORTMENT),
           execute: executeCreateApplicabilityBindingWithAuthorization,
-          idempotencyKey: idempotencyKey(run, BINDING_STEP),
+          idempotencyKey: idempotencyKey(run, bindingStep),
           phase: PHASE,
           schema: CreateApplicabilityBindingPayloadSchema,
           session,
-          step: BINDING_STEP,
+          step: bindingStep,
         });
+        if (scope.channel === 'B2C') {
+          return binding;
+        }
+        const { applicabilityBindingRef } = binding;
+        const expectedBasisFingerprint = assortmentMeaningFingerprint({
+          bindingKind: counterpartyId === undefined ? 'SHARED' : 'SUBJECT',
+          channelResourceId: scope.channel,
+          customerGroupResourceId: null,
+          effectiveFrom,
+          marketResourceId: client.marketId,
+          ruleRevisionId: rule.initialRuleRevisionRef.sourceRef.resourceId,
+          storefrontResourceId: client.storefrontApplicationId,
+          subjectKind: counterpartyId === undefined ? null : 'COUNTERPARTY',
+          subjectResourceId: counterpartyId ?? null,
+        });
+        const step = `end ${applicabilityBindingRef.resourceId}`;
+        yield* trackRemoval(
+          binding.created,
+          step,
+          Effect.gen(function* end() {
+            const receipt = yield* governedAction({
+              audience: ASSORTMENT,
+              candidate: {
+                applicabilityBindingRef,
+                effectiveAt: yield* isoNow,
+                expectedBasisFingerprint,
+                provenanceRef: `${OWNER_ACTOR}:${runId}`,
+                reason: reason(run),
+              },
+              context: ownerCallContext(session, PHASE, step, ASSORTMENT),
+              execute: executeEndApplicabilityBindingWithAuthorization,
+              idempotencyKey: idempotencyKey(run, step),
+              phase: PHASE,
+              schema: EndApplicabilityBindingPayloadSchema,
+              session,
+              step,
+            });
+            return receipt.ended && receipt.applicabilityBindingRef.resourceId === applicabilityBindingRef.resourceId;
+          }),
+          guard,
+        );
+        return binding;
       }),
   );
 };
@@ -584,7 +748,7 @@ const ownerKeyCall = <A, E, R>(request: () => Effect.Effect<A, E, R>) =>
 
 const cleanupUnconfirmed = (problem: string) =>
   record(
-    check('cleanup', 'owner api key revoke', 'FAIL', {
+    check('cleanup', revokeStep, 'FAIL', {
       expected: 'the issued binding disabled with no cleanup pending',
       fields: { problem: `cleanup unconfirmed: ${problem}` },
     }),
@@ -621,7 +785,7 @@ export const withOwnerApiKey = <A, E, R>(
       Effect.gen(function* revokeOwnerKey() {
         const revoked = yield* ownerKeyCall(() =>
           session.client.identity.setSelfApiKeyStatus({
-            headers: { 'idempotency-key': idempotencyKey(run, 'owner api key revoke') },
+            headers: { 'idempotency-key': idempotencyKey(run, revokeStep) },
             payload: { authBindingId, expectedStatus: 'active', newStatus: 'revoked', reason: reason(run) },
           }),
         );
@@ -632,6 +796,7 @@ export const withOwnerApiKey = <A, E, R>(
           revoked.value.cleanupPending
         ) {
           yield* cleanupUnconfirmed('revocation did not confirm the disabled binding');
+          yield* ownerRefused(PHASE, revokeStep, SHELL, 'cleanup unconfirmed');
         }
       }).pipe(Effect.ensuring(Effect.sync(() => Redacted.wipeUnsafe(secret)))),
   );

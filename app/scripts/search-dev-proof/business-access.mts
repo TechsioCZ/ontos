@@ -1,0 +1,278 @@
+import type { StorefrontCounterpartyAccessGrant } from '../../packages/commerce-storefront-api-contracts/src/counterparty-access-grant.ts';
+import { randomUUID } from 'node:crypto';
+import { Clock, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { HttpClient, HttpClientRequest } from 'effect/http';
+import { StorefrontCounterpartyAccessListResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/counterparty-access.ts';
+import { StorefrontCounterpartyAccessChangeGrantResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/counterparty-access-change.ts';
+import { StorefrontMeReadResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/me.ts';
+import { GatewayContextV2ClaimsSchema } from '../../packages/shared-contracts/src/gateway-context.ts';
+import {
+  CounterpartyRefSchema,
+  PrincipalRefSchema,
+} from '../../verticals/commerce-customer-context/shared/domain/access-contract.ts';
+import type {
+  CounterpartyRef,
+  PrincipalRef,
+} from '../../verticals/commerce-customer-context/shared/domain/access-contract.ts';
+import { stepFailed } from '../search-local/outcomes.mts';
+import type { StorefrontClient } from './config.mts';
+import type { PortalEndpoint, PortalPerson } from './customers.mts';
+import { matchesBinding, matchesMarket } from './business-pair.mts';
+import { decodeAnswer, exchange } from './http.mts';
+import type { Exchange } from './http.mts';
+import { askEdge, signedOut, signInPerson, signOutPerson } from './portal.mts';
+import type { EdgeCaller } from './portal.mts';
+
+interface Binding {
+  readonly counterpartyRef: CounterpartyRef;
+  readonly recipient: PrincipalRef;
+  readonly sellingLegalEntityId: string;
+  readonly subject: Redacted.Redacted;
+}
+interface Access {
+  readonly administrator: PortalPerson;
+  readonly administratorSubject: Redacted.Redacted;
+  readonly bearer: Redacted.Redacted;
+  readonly client: StorefrontClient;
+  readonly compositionRevision: string;
+  readonly pair: readonly [Binding, Binding];
+  readonly portal: PortalEndpoint;
+  readonly runId: string;
+  readonly storefrontApi: string;
+  readonly tenantId: string;
+}
+const failure = (step: string) =>
+  stepFailed('storefront', step, 'owner-confirmed buyer access in this storefront', 'access not confirmed');
+const permission = 'counterparty.profile.read';
+const required = ['counterparty.access.read', 'counterparty.access.manage'] as const;
+const path = (b: Binding) => `/storefront/v1/counterparties/${b.counterpartyRef.resourceId}/access-grants`;
+const privateAnswer = (a: Exchange) =>
+  a.headers?.some(([name, value]) => name === 'cache-control' && value === 'no-store') === true;
+const uuid = Schema.is(Schema.String.check(Schema.isUUID()));
+const valid = (
+  { administrator, administratorSubject, bearer, client, compositionRevision, pair, runId, tenantId }: Access,
+  now: number,
+) => {
+  const token = Redacted.value(bearer);
+  const [, payload] = token.split('.');
+  if (payload === undefined || !matchesBinding(token, client, tenantId)) {
+    return false;
+  }
+  const claims = Schema.decodeUnknownOption(Schema.fromJsonString(GatewayContextV2ClaimsSchema))(
+    Buffer.from(payload, 'base64url').toString(),
+  );
+  return (
+    Option.exists(
+      claims,
+      (c) =>
+        c.iat <= now &&
+        now < c.exp &&
+        c.aud === 'commerce-storefront-api' &&
+        c.compositionRevision === compositionRevision &&
+        c.principal.authMethod === 'api_key' &&
+        c.principal.impersonatedByPrincipalId === undefined &&
+        c.routeScope === undefined &&
+        c.operation === undefined,
+    ) &&
+    uuid(runId) &&
+    uuid(client.sellingLegalEntityId) &&
+    !!client.storefrontAppId.trim() &&
+    client.storefrontAppId.length <= 200 &&
+    uuid(administrator.principalId) &&
+    new Set([administrator.principalId, ...pair.map((b) => b.recipient.principalId)].map((id) => id.toLowerCase()))
+      .size === 3 &&
+    new Set([administratorSubject, ...pair.map((b) => b.subject)].map((s) => Redacted.value(s))).size === 3 &&
+    new Set(pair.map((b) => b.counterpartyRef.resourceId.toLowerCase())).size === 2 &&
+    pair.every(
+      (b) =>
+        b.sellingLegalEntityId === client.sellingLegalEntityId &&
+        Schema.is(CounterpartyRefSchema)(b.counterpartyRef) &&
+        Schema.is(PrincipalRefSchema)(b.recipient) &&
+        b.counterpartyRef.tenantId === tenantId &&
+        b.recipient.tenantId === tenantId,
+    )
+  );
+};
+interface Owned {
+  readonly binding: Binding;
+  readonly grantId: string;
+}
+const matches = (row: StorefrontCounterpartyAccessGrant, binding: Binding, created: readonly Owned[]) =>
+  row.state === 'ACTIVE' &&
+  row.permission === permission &&
+  row.scope === 'STOREFRONT' &&
+  row.principalId === binding.recipient.principalId &&
+  uuid(row.grantId) &&
+  !created.some((o) => o.grantId === row.grantId);
+const hasAdmin = (rows: readonly StorefrontCounterpartyAccessGrant[], id: string) =>
+  required.every((p) => rows.some((g) => g.principalId === id && g.permission === p && g.state === 'ACTIVE'));
+const operations = (
+  { administrator, client, pair, runId }: Access,
+  caller: EdgeCaller,
+  session: Redacted.Redacted,
+  created: Owned[],
+) => {
+  const verify = Effect.gen(function* verifyAdministrator() {
+    const query = new URLSearchParams({ marketId: client.marketId, sellingLegalEntityId: client.sellingLegalEntityId });
+    const context = yield* askEdge({ ...caller, session: Option.none() }, `/storefront/v1/context?${query}`);
+    if (!matchesMarket(context, client)) {
+      return yield* failure('administrator market');
+    }
+    const answer = yield* askEdge(caller, '/storefront/v1/me');
+    const me = Option.getOrUndefined(decodeAnswer(StorefrontMeReadResponseSchema, answer));
+    if (
+      answer.status !== 200 ||
+      !privateAnswer(answer) ||
+      !me ||
+      !('counterparties' in me) ||
+      !pair.every((b) =>
+        me.counterparties.some(
+          (c) =>
+            c.counterpartyId === b.counterpartyRef.resourceId &&
+            (c.state === undefined || c.state === 'ACTIVE') &&
+            c.permissions.includes(required[0]) &&
+            c.permissions.includes(required[1]),
+        ),
+      )
+    ) {
+      return yield* failure('administrator memberships');
+    }
+    return yield* Effect.void;
+  });
+  // The admitted list covers this storefront and enclosing COUNTERPARTY grants, not other storefronts.
+  const inspect = (active: boolean) =>
+    Effect.gen(function* inspectPair() {
+      for (const company of pair) {
+        const answer = yield* askEdge(caller, path(company));
+        const list = Option.getOrUndefined(decodeAnswer(StorefrontCounterpartyAccessListResponseSchema, answer));
+        if (
+          answer.status !== 200 ||
+          !privateAnswer(answer) ||
+          !list ||
+          !hasAdmin(list.grants, administrator.principalId)
+        ) {
+          return yield* failure('read buyer access');
+        }
+        for (const buyer of pair) {
+          const rows = list.grants.filter(
+            (g) => g.state === 'ACTIVE' && g.principalId.toLowerCase() === buyer.recipient.principalId.toLowerCase(),
+          );
+          const owned = created[pair.indexOf(company)];
+          if (
+            active && buyer === company
+              ? rows.length !== 1 ||
+                !rows.some(
+                  (g) => g.grantId === owned?.grantId && g.scope === 'STOREFRONT' && g.permission === permission,
+                )
+              : rows.length !== 0
+          ) {
+            return yield* failure('buyer isolation');
+          }
+        }
+      }
+      return yield* Effect.void;
+    });
+  const change = (binding: Binding, grantId?: string) =>
+    Effect.gen(function* mutate() {
+      const http = yield* HttpClient.HttpClient;
+      const url = caller.storefrontApi + path(binding);
+      const request = (
+        grantId === undefined
+          ? HttpClientRequest.post(url).pipe(
+              HttpClientRequest.bodyJsonUnsafe({
+                permission,
+                principalId: binding.recipient.principalId,
+                scope: 'STOREFRONT',
+              }),
+            )
+          : HttpClientRequest.delete(`${url}/${grantId}`)
+      ).pipe(
+        HttpClientRequest.bearerToken(caller.bearer),
+        HttpClientRequest.setHeaders({
+          'idempotency-key': `search-dev.${grantId === undefined ? 'grant' : 'revoke'}.${runId}.${binding.counterpartyRef.resourceId}`,
+          'ontos-channel': 'B2B',
+          'ontos-customer-session': Redacted.value(session),
+          'x-correlation-id': randomUUID(),
+        }),
+      );
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const answer = yield* exchange(http, request);
+        if (answer.status !== null && answer.status >= 400 && answer.status < 500 && answer.status !== 408) {
+          return yield* failure('access change refused');
+        }
+        if (privateAnswer(answer) && grantId !== undefined && answer.status === 204 && answer.body === '') {
+          return yield* Effect.void;
+        }
+        if (grantId === undefined && answer.status === 201 && privateAnswer(answer)) {
+          const receipt = Option.getOrUndefined(
+            decodeAnswer(StorefrontCounterpartyAccessChangeGrantResponseSchema, answer),
+          );
+          if (!receipt) {
+            continue;
+          }
+          if (receipt.outcome !== 'APPLIED') {
+            return yield* failure('grant not applied');
+          }
+          if (matches(receipt.grant, binding, created)) {
+            created.push({ binding, grantId: receipt.grant.grantId });
+            return yield* Effect.void;
+          }
+        }
+      }
+      return yield* failure('buyer access cleanup unresolved');
+    });
+  return { change, inspect, verify };
+};
+export const withBusinessAccess = <A, E, R>(access: Access, use: Effect.Effect<A, E, R>) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* runWithPair() {
+      if (!valid(access, Math.floor((yield* Clock.currentTimeMillis) / 1000))) {
+        return yield* failure('buyer bindings');
+      }
+      const { administrator, administratorSubject, bearer, pair, portal, storefrontApi } = access;
+      const login = yield* signInPerson(portal, administrator);
+      if (Option.isNone(login.session)) {
+        return yield* failure('administrator sign-in');
+      }
+      const session = login.session.value;
+      const created: Owned[] = [];
+      const { change, inspect, verify } = operations(
+        access,
+        { bearer, channel: 'B2B', session: login.session, storefrontApi },
+        session,
+        created,
+      );
+      let started = false;
+      const result = yield* Effect.exit(
+        Effect.gen(function* installPair() {
+          if (
+            Option.isNone(login.subject) ||
+            Redacted.value(login.subject.value) !== Redacted.value(administratorSubject)
+          ) {
+            return yield* failure('administrator subject');
+          }
+          yield* verify;
+          yield* inspect(false);
+          started = true;
+          for (const binding of pair) {
+            yield* change(binding);
+          }
+          yield* inspect(true);
+          return yield* restore(use);
+        }),
+      );
+      let failed = false;
+      for (const row of created.toReversed()) {
+        if (Exit.isFailure(yield* Effect.exit(change(row.binding, row.grantId)))) {
+          failed = true;
+        }
+      }
+      if (started && Exit.isFailure(yield* Effect.exit(inspect(false)))) {
+        failed = true;
+      }
+      if (!signedOut(yield* signOutPerson(portal, session)) || failed) {
+        return yield* failure('buyer access cleanup unresolved');
+      }
+      return yield* result;
+    }),
+  ).pipe(Effect.withTracerEnabled(false));

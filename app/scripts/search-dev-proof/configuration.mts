@@ -1,3 +1,4 @@
+import { sellerContext } from './business-authority.mts';
 import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
@@ -37,7 +38,7 @@ import type { StaffSession } from '../search-local/session.mts';
 import { newTally, noResultsWord, readAnswered } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
 import { check, record } from './report.mts';
-import type { ProofFields, ProofVerdict } from './report.mts';
+import type { ProofFields, ProofRecorder, ProofVerdict } from './report.mts';
 import { STOREFRONT_LOCALE, idempotencyKey, refusalFields } from './seed.mts';
 import { withGuestReader } from './storefront.mts';
 import type { PinnedConfig } from './storefront.mts';
@@ -198,6 +199,16 @@ const GROUP_GENERATION_REQUIRED = 'GROUP_GENERATION_REQUIRED';
 const awaitsGroupUnits = ({ outcome, problems }: ValidationResult) =>
   outcome === 'BLOCKED' && problems.length > 0 && problems.every((problem) => problem === GROUP_GENERATION_REQUIRED);
 
+export interface PreviewDraft {
+  readonly authorize: (candidate: PreviewCandidate, legalEntityId: string) => OwnerCall<Redacted.Redacted>;
+  readonly live: readonly string[];
+  /** The active revision the draft was saved over: a receipt for the draft must not preview it. */
+  readonly liveRevisionId: string;
+  readonly proposed: readonly string[];
+  readonly revisionId: string;
+  readonly sellingLegalEntityId: string;
+  readonly storefrontAppId: string;
+}
 export interface LifecycleInput {
   readonly owner: ConfigurationOwner;
   readonly query: string;
@@ -217,12 +228,14 @@ const attempt = <A,>(step: string, expected: string, call: OwnerCall<A>) =>
     onSuccess: (value) => Effect.succeed(Option.some(value)),
   });
 
+type DraftInput = Pick<LifecycleInput, 'owner' | 'storefrontAppId' | 'tenantId' | 'timeout'>;
+
 /**
  * Validates, and validates again while the only blocking reason is a group unit that does not serve yet (the runner
  * builds it), until it serves or the run's timeout passes. A refusal is the step's FAIL and answers none.
  */
 const validateWhileUnitsBuild = (
-  input: LifecycleInput,
+  input: DraftInput,
   verdict: { readonly expected: string; readonly step: string },
   candidate: ValidateCandidate,
   callStep = verdict.step,
@@ -258,7 +271,11 @@ interface Baseline {
   readonly view: ActiveView;
 }
 
-const readBaseline = (input: LifecycleInput) =>
+type DraftScope = Pick<LifecycleInput, 'storefrontAppId' | 'tenantId' | 'timeout'> & {
+  readonly owner: ConfigurationOwner & { readonly authorizeBuyer: PreviewDraft['authorize'] };
+  readonly sellingLegalEntityId: string;
+};
+const readBaseline = (input: DraftInput, reverted = false) =>
   Effect.gen(function* baseline() {
     const step = 'read and reproduce the active storefront configuration';
     const expected =
@@ -283,7 +300,7 @@ const readBaseline = (input: LifecycleInput) =>
       return Option.none<Baseline>();
     }
     const fields = { draftVersion: active.draftVersion, generation: active.generation };
-    if (Option.isNone(head.value) || head.value.value.revisionId !== active.revisionId) {
+    if (Option.isNone(head.value) || (!reverted && head.value.value.revisionId !== active.revisionId)) {
       // Someone's pending draft: replacing it would lose their work. Nothing is changed.
       yield* note(step, 'BLOCKED', expected, { ...fields, pendingDraft: true });
       return Option.none<Baseline>();
@@ -319,7 +336,7 @@ const observed = (
   );
 
 const layerCandidate = (
-  input: LifecycleInput,
+  input: DraftInput,
   expectedDraftVersion: number,
   options: SearchOptionsPatch,
 ): SaveCandidate => ({
@@ -327,6 +344,166 @@ const layerCandidate = (
   options: [{ kind: STOREFRONT, options, storefrontAppId: input.storefrontAppId }],
   target: { kind: STOREFRONT, storefrontAppId: input.storefrontAppId },
 });
+
+export interface ProofWrites {
+  activated?: ActivationResult;
+  saved?: SaveResult;
+}
+
+export const ownedHead = (
+  owner: Pick<ConfigurationOwner, 'current' | 'revision'>,
+  step: string,
+  view: ActiveView,
+  writes: ProofWrites,
+) =>
+  Effect.gen(function* verifyOwnership() {
+    const expected = 'the acknowledged draft head and activation have not moved';
+    const now = yield* attempt(step, expected, owner.current);
+    if (Option.isNone(now)) {
+      return Option.none<ActiveView>();
+    }
+    const current = now.value;
+    const active = writes.activated ?? view;
+    const sameActivation =
+      'activationId' in current &&
+      current.activationId === active.activationId &&
+      current.generation === active.generation &&
+      current.revisionId === active.revisionId;
+    const { saved } = writes;
+    if (!saved && sameActivation && current.draftVersion === view.draftVersion) {
+      yield* note(step, 'PASS', expected, { changed: false });
+      return Option.none<ActiveView>();
+    }
+    if (
+      saved &&
+      sameActivation &&
+      current.draftVersion === saved.draftVersion &&
+      saved.draftVersion === view.draftVersion + 1 &&
+      saved.revisionId !== view.revisionId
+    ) {
+      const head = yield* attempt(step, expected, owner.revision(saved.draftVersion));
+      if (
+        Option.exists(
+          Option.flatten(head),
+          (item) => item.revisionNumber === saved.draftVersion && item.revisionId === saved.revisionId,
+        )
+      ) {
+        return Option.some(current);
+      }
+    }
+    yield* note(step, 'FAIL', expected, { ownershipConfirmed: false });
+    return Option.none<ActiveView>();
+  });
+
+const buyerRestore = 'preview: B2B draft reverted and live answer unchanged';
+const restoreBuyer = (
+  input: DraftScope,
+  { head, layer, view }: Baseline,
+  receipt: Option.Option<SaveResult>,
+  unchanged: Effect.Effect<boolean, never, HttpClient.HttpClient>,
+) =>
+  Effect.gen(function* revert() {
+    const expected = 'original draft fingerprint, unchanged activation, generation, options and buyer answer';
+    const step = 'restore: save original B2B layer';
+    const owned = yield* ownedHead(
+      input.owner,
+      buyerRestore,
+      view,
+      Option.isSome(receipt) ? { saved: receipt.value } : {},
+    );
+    if (Option.isNone(owned)) {
+      return;
+    }
+    // Compare-and-swap only the version we saved, never a later editor's work.
+    const saved = yield* attempt(
+      step,
+      expected,
+      input.owner.save(layerCandidate(input, view.draftVersion + 1, layer), step),
+    );
+    const after = yield* attempt(buyerRestore, expected, input.owner.current);
+    const revision = yield* attempt(buyerRestore, expected, input.owner.revision(view.draftVersion + 2));
+    const live = yield* unchanged;
+    const exact =
+      Option.isSome(saved) &&
+      saved.value.draftVersion === view.draftVersion + 2 &&
+      Option.isSome(after) &&
+      'activationId' in after.value &&
+      after.value.activationId === view.activationId &&
+      after.value.generation === view.generation &&
+      after.value.revisionId === view.revisionId &&
+      after.value.draftVersion === saved.value.draftVersion &&
+      sameOptions(after.value.options, view.options) &&
+      Option.exists(
+        Option.flatten(revision),
+        (item) => item.revisionId === saved.value.revisionId && item.fingerprint === head.fingerprint,
+      );
+    yield* note(buyerRestore, exact && live ? 'PASS' : 'FAIL', expected, { live });
+  });
+
+/** A save advances the append-only head. Reproduce the original fingerprint without an activation. */
+export const withBuyerDraft = (
+  input: DraftScope,
+  unchanged: Effect.Effect<boolean, never, HttpClient.HttpClient>,
+  compare: (
+    draft: PreviewDraft,
+  ) => Effect.Effect<boolean, never, HttpClient.HttpClient | SecureRandom.SecureRandom | ProofRecorder>,
+) =>
+  Effect.gen(function* buyerDraft() {
+    const baseline = yield* readBaseline(input, true);
+    if (Option.isNone(baseline)) {
+      return Option.none<PreviewDraft>();
+    }
+    const { layer, view } = baseline.value;
+    const proposed = view.options.groupOrder.toReversed();
+    const step = 'preview: save reversed B2B group order';
+    return yield* Effect.acquireUseRelease(
+      attempt(
+        step,
+        'new B2B draft',
+        input.owner.save(layerCandidate(input, view.draftVersion, { ...layer, groupOrder: proposed }), step),
+      ),
+      (saved) =>
+        Effect.gen(function* compareBuyer() {
+          if (Option.isNone(saved)) {
+            return Option.none<PreviewDraft>();
+          }
+          const { draftVersion, revisionId } = saved.value;
+          const validation = 'preview: validate B2B draft';
+          const expected = 'READY for the new B2B revision at the live generation';
+          const result = yield* validateWhileUnitsBuild(
+            input,
+            { expected, step: validation },
+            {
+              expectedGeneration: view.generation,
+              revisionId,
+              target: { kind: STOREFRONT, storefrontAppId: input.storefrontAppId },
+            },
+          );
+          const ready =
+            draftVersion === view.draftVersion + 1 &&
+            revisionId !== view.revisionId &&
+            Option.isSome(result) &&
+            result.value.outcome === 'READY' &&
+            result.value.revisionId === revisionId &&
+            result.value.observedGeneration === view.generation;
+          yield* note(validation, ready ? 'PASS' : 'FAIL', expected);
+          if (!ready) {
+            return Option.none<PreviewDraft>();
+          }
+          const draft = {
+            authorize: input.owner.authorizeBuyer,
+            live: view.options.groupOrder,
+            liveRevisionId: view.revisionId,
+            proposed,
+            revisionId,
+            sellingLegalEntityId: input.sellingLegalEntityId,
+            storefrontAppId: input.storefrontAppId,
+          };
+          return (yield* compare(draft)) ? Option.some(draft) : Option.none<PreviewDraft>();
+        }),
+      (saved) => restoreBuyer(input, baseline.value, saved, unchanged),
+    );
+  });
 
 /** Save → (unchanged) → validate → preview → (unchanged) → activate → (changed). Stops at the first refusal. */
 const change = (input: LifecycleInput, { layer, view }: Baseline) =>
@@ -550,7 +727,8 @@ export const liveConfigurationOwner = (
   session: StaffSession,
   runId: string,
   storefrontAppId: string,
-): ConfigurationOwner => {
+  languageTag: string = STOREFRONT_LOCALE,
+): ConfigurationOwner & { readonly authorizeBuyer: PreviewDraft['authorize'] } => {
   const target = { kind: STOREFRONT, storefrontAppId } as const;
   const read = <A,>(
     step: string,
@@ -593,6 +771,22 @@ export const liveConfigurationOwner = (
         execute: executeActivateStorefrontSearchConfigurationWithAuthorization,
         schema: ActivateStorefrontSearchConfigurationPayloadSchema,
       }),
+    authorizeBuyer: (candidate, legalEntityId) =>
+      Effect.gen(function* authorize() {
+        const step = 'authorize preview';
+        const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(candidate).pipe(
+          Effect.mapError(() =>
+            ownerRefused(OWNER_PHASE, 'preview request', AUDIENCE, 'request refused by its schema'),
+          ),
+        );
+        const context = yield* sellerContext(session, OWNER_PHASE, step, AUDIENCE, legalEntityId);
+        return yield* executeStaffPreviewAuthorizeWithAuthorization(
+          request,
+          Redacted.value(context.credential),
+          yield* newId,
+          { baseUrl: context.baseUrl, compositionRevision: context.compositionRevision },
+        ).pipe(Effect.mapError((error) => ownerRefused(OWNER_PHASE, step, AUDIENCE, describeFailure(error))));
+      }),
     authorizePreview: (candidate) =>
       Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(candidate).pipe(
         Effect.mapError(() => ownerRefused(OWNER_PHASE, 'preview request', AUDIENCE, 'request refused by its schema')),
@@ -605,7 +799,7 @@ export const liveConfigurationOwner = (
       ),
     current: read('current search configuration', (bearer, correlation, options) =>
       executeSearchConfigurationCurrentWithAuthorization(
-        { languageTag: STOREFRONT_LOCALE, target },
+        { languageTag, target },
         Redacted.value(bearer),
         correlation,
         options,

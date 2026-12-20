@@ -236,30 +236,40 @@ so only the newest artifact holds a working key.
 9. **Signed-in customers** (`retail.mts`, `business.mts`, `business-seed.mts`), after the filters and before the
    outage. Commerce Portal people cannot be created through an owner, so the operator provisions them once and lists
    them in `--customers` (`customers.mts`: `schemaVersion: 1`, `portal {authBaseUrl, trustedOrigin}`, optional
-   `retail {shopper, retailProfileId, pricedQuery}` and `b2b {client, languageTag, administrator, buyerA, buyerB}`, each
-   person `{email, password, principalId}`); a missing part is `MISSING` with what DEV lacks.
+   `retail {shopper, retailProfileId, pricedQuery}` and `b2b {client, languageTag, buyerA, buyerB, companyA, companyB, assortmentKey}`).
+   The shopper and buyers supply `{email, password}` only. `companyA` and `companyB` are distinct Counterparty UUIDs. Supply the
+   existing demo-owner Tenant Assortment API key as `assortmentKey` in this private file. The business journey
+   issues no API key. Missing buyers are MISSING; incomplete inputs block preview and fixture writes.
    - **Retail** (#1626, #1696, #1705), on the Storefront Client's B2C storefront: a Retail listing without the
      shopper's session must answer 401 `CUSTOMER_SESSION_REQUIRED`; signed in, the `pricing: "one_unit"` listing for
      `pricedQuery` must give every Product its one-unit prices (an empty list when Pricing holds none) and at least one
-     priced Product, or the check is BLOCKED; the Guest's same listing carries no price; the signed-in listing
-     continues to its next page; no answer names the shopper. After the portal's sign-out the stored next page and a
+     priced Product, or the check is BLOCKED. The Guest sees no price. Pricing must preserve the signed-in
+     Product order; Full Search must keep the Guest Category and Content identities. Price orders use exact minima,
+     unpriced last and Product ID for ties. The inclusive range at the highest minimum must return the exact total;
+     the Price facet spans the shown minima. A broad unpriced control must page without price orders and the same
+     priced question must return 413 `REQUEST_TOO_LARGE`. Only **unpriced** listings continue to the next page.
+     `retail-policy.mts` temporarily activates each Variant × price policy pair using the settings lifecycle,
+     verifies old cursor restart, repeats order and range, checks exact SKU pricing, and compares real stock lines
+     and the stock-filtered range to the unfiltered answer. It replays a positive counted facet where available.
+     Each activation restores the original settings even on failure or interruption. Before the first, the
+     unconfigured storefront must use both default policies; a policy found on a layer, such as the pair a killed
+     run leaves, is BLOCKED and named, never removed. The run does not keep prices or stock amounts;
+     no answer names the shopper. After the portal's sign-out the stored next page and a
      priced listing must answer 401 `CUSTOMER_SESSION_INVALID` or `_EXPIRED`, never a Guest answer. The session is
      signed out on every path.
-   - **Business buyers** (#1626, #1645, #1691, #1705), on the B2B storefront of `b2b.client`, as demo-owner through the
-     owners' Actions with the check's own run id: companies A and B (a Party, a CUSTOMER Counterparty of the
-     storefront's seller, an ACTIVE purchasing profile, the provisioned administrator as access administrator).
-     NOTICES (b), before any run Product exists: Search's next periodic reconciliation of the seller is read from its
-     projection status (as demo-owner through the projection operator, so only with `--projection-key`; a due time
-     less than 302 s ahead, one already past included, is read again until it lies that far ahead or
-     `--company-timeout-seconds` passes); the administrator grants buyer A and buyer B on the storefront API; then,
-     with no reconcile request, A's listing of the run word is polled until A's own index answers it (a complete,
-     empty listing) or until 30 s before that reconciliation falls due, whatever `--company-timeout-seconds` says (the
-     30 s cover a workstation clock behind DEV's). PASS when A is answered before then; FAIL when it is not and the
-     due time lay at least 300 s after the grant (below Search's 900 s interval, so a default run can fail); BLOCKED,
-     naming what is missing, without `--projection-key`, without a due time, or with no answer and a due time under
-     300 s after the grant. A PASS shows that a notice made Search serve A, not that it was A's enrolment notice: a
-     reconciliation that another notice woke after the grant (an earlier stage's Catalog or Assortment write, or
-     another DEV writer) serves A too, and the projection status cannot tell them apart. Then a shared Product and a
+   - **Business boundaries**: supply a distinct B2C `--storefront-client` and `--existing-query` matching public
+     Categories and Content in B2B. Their IDs must be equal for A, B and Guest; a word whose groups are empty for all
+     three compares nothing and is BLOCKED. B, the B2B shop's Guest, the foreign Tenant Guest and the B2C Guest must get
+     exactly the answer of a nonexistent word on all routes (body, counts and headers, minus date, correlation and
+     trace ids; a Guest refused the Channel for both words passes); private markers in headers fail too. B cannot reuse A’s cursor, nor its own session after sign-out. The extra
+     `tenantId` check proves strict body validation only, not foreign-Tenant isolation.
+   - **Business buyers** (#1626, #1645, #1691, #1705): provision two isolated accounts outside the proof.
+     Customer setup alone cannot establish this pair. No administrator or supplied buyer Principal is used.
+     Before business fixture writes, the proof compares the token's Demo tenant, seller, client and both app IDs,
+     asks the edge to resolve the explicit B2B seller and market, then uses that token with two fresh portal sessions
+     on `GET /storefront/v1/me`. Each must list only its own ACTIVE company with `counterparty.profile.read`;
+     emails, cookies and purchasing profiles must differ. Each buyer must be refused the opposite company exactly
+     like an unknown company on all three Search routes. Only then does demo-owner create a shared Product and a
      private Product of A, ACTIVE in Catalog and published by Assortment
      on B2B (SHARED, and A as SUBJECT); with the projection integration key (BLOCKED without it, FAIL when Search
      refuses it) Search is asked to reconcile the
@@ -268,10 +278,10 @@ so only the newest artifact holds a working key.
      the route limits, 3 owner attempts, in `needsOnDev`); B lists exactly the shared Product; B and a Guest asking for
      the private word get no hit, no word, a complete listing and no facet count above it (a Guest may instead be
      refused the Channel); A naming B is refused 403 `PROFILE_ACCESS_DENIED` identically to naming an unknown company
-     on every route; after the administrator revokes A's grant, A's next request on every route and its stored cursor
-     answer 403 `PROFILE_ACCESS_DENIED`, never a Guest answer. Cleanup, on every path: the remaining grants are
-     revoked, both Products retired, both purchasing profiles archived and every portal session signed out; the
-     Parties and Counterparties stay as inert records under the run word.
+     on every route. Cleanup retires run Products, removes run publications and signs out fresh sessions. No company,
+     purchasing profile or grant is changed. NOTICES (b), post-revocation Search including stored cursor and revoked
+     preview remain BLOCKED: they require a separate disposable grant and authorized controller to observe fresh
+     enrolment and confirmed revocation without ending the buyer session. Sign-out is not that evidence.
 
 10. **Suggestion groups and their limits** (`suggestion-groups.mts`, #1644), after the configuration lifecycle, on the
     Storefront Client's storefront: demo-owner's effective autocomplete configuration is read first (limits and order

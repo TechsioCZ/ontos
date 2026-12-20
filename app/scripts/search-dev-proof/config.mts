@@ -64,6 +64,35 @@ export const StorefrontClientFileSchema = Schema.Struct({
 });
 export type StorefrontClient = typeof StorefrontClientFileSchema.Type;
 
+/** Where a peer Storefront Client's storefront stands relative to the run's: another Demo storefront, or the other Tenant's. */
+export const PeerScopeSchema = Schema.Literals(['storefront', 'tenant']);
+export type PeerScope = typeof PeerScopeSchema.Type;
+export const PEER_NEED = {
+  storefront:
+    '--isolation-client of another Demo storefront (its own client, app id and Storefront Registry application)',
+  tenant: "--isolation-client of a storefront of the other Tenant's legal entity",
+} as const satisfies Record<PeerScope, string>;
+/**
+ * The peer a check needs, picked from the repeatable `--isolation-client`: the first file of that scope. A Demo peer
+ * must differ from the run's Storefront Client in client, app id and Storefront Registry application. None: the check
+ * reports BLOCKED with `PEER_NEED[scope]`.
+ */
+export const isolationPeer = (
+  config: Pick<DevProofConfig, 'demoTenant' | 'isolationClients' | 'otherTenant'>,
+  client: StorefrontClient,
+  scope: PeerScope,
+) =>
+  Option.fromUndefinedOr(
+    config.isolationClients?.find((peer) =>
+      scope === 'tenant'
+        ? peer.sellingLegalEntityId === config.otherTenant.legalEntityId
+        : peer.sellingLegalEntityId === config.demoTenant.legalEntityId &&
+          peer.clientId !== client.clientId &&
+          peer.storefrontAppId !== client.storefrontAppId &&
+          peer.storefrontApplicationId !== client.storefrontApplicationId,
+    ),
+  );
+
 const DEMO_TENANT = 'ontos-demo';
 const OTHER_TENANT = 'ontos-platform-admin';
 const AUTHENTICATED = 'authenticated';
@@ -107,6 +136,7 @@ export interface ProofTenant {
 export interface DevProofConfig {
   readonly accounts: Readonly<Record<ProofAccountKey, ProofAccount>>;
   readonly demoTenant: ProofTenant;
+  readonly isolationClients?: readonly StorefrontClient[];
   readonly otherTenant: ProofTenant;
   readonly shellOrigin: string;
   /** The Commerce Storefront API edge's base URL on DEV; the search routes are below `/storefront/v1`. */
@@ -117,6 +147,7 @@ export interface DevProofConfig {
 export interface ConfigPaths {
   readonly accounts: string;
   readonly devConfig: string;
+  readonly isolationClients?: readonly string[];
   readonly outPath: string;
   readonly storefrontApi: Option.Option<string>;
   readonly storefrontClient: string;
@@ -313,9 +344,8 @@ export const STOREFRONT_CLIENT_NEED =
   'to ~/.config/ontos-dev/storefront-search-client.json (600: clientId, secret, storefrontAppId, ' +
   'storefrontApplicationId, marketId, sellingLegalEntityId).';
 
-const readStorefrontClient = (path: string) =>
+const readStorefrontClient = (path: string, step = 'storefront client') =>
   Effect.gen(function* storefrontClient() {
-    const step = 'storefront client';
     const read = yield* readJson(step, path, StorefrontClientFileSchema, true);
     if (read.reason === 'absent') {
       yield* record(
@@ -385,7 +415,15 @@ export const loadConfig = (paths: ConfigPaths) =>
       return Option.none<DevProofConfig>();
     }
     const storefrontClient = yield* readStorefrontClient(paths.storefrontClient);
+    const isolationClients = [];
+    for (const path of paths.isolationClients ?? []) {
+      const peer = yield* readStorefrontClient(path, 'isolation client');
+      if (Option.isSome(peer)) {
+        isolationClients.push(peer.value);
+      }
+    }
     return Option.some<DevProofConfig>({
+      isolationClients,
       ...accounts.value,
       shellOrigin: shellOrigin.value,
       storefrontApi: storefrontApi.value,

@@ -1,3 +1,4 @@
+import { CommercePortalAuthProviderSubjectIdSchema } from '../../verticals/commerce-customer-context/api/portal-auth/session/contracts.ts';
 import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import { Cookies, HttpClient, HttpClientRequest } from 'effect/http';
 
@@ -25,17 +26,30 @@ const ROUTES = {
 } as const satisfies Record<StorefrontRoute, string>;
 const SESSION_COOKIE = /^(?:__Secure-)?commerce-portal\.session_token$/u;
 const SignedInSchema = Schema.Struct({ outcome: Schema.Literal('SESSION_CREATED') });
+const LoginSubject = Schema.fromJsonString(
+  Schema.Struct({ session: Schema.Struct({ providerSubjectId: CommercePortalAuthProviderSubjectIdSchema }) }),
+);
 const SignedOutSchema = Schema.Struct({ outcome: Schema.Literal('SESSION_REVOKED') });
 
+const expiryReceipt = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      session: Schema.Struct({ expiresAt: Schema.DateTimeUtcFromString }),
+    }),
+  ),
+);
+
 export interface PortalSignIn {
+  readonly expiresAt: Option.Option<Redacted.Redacted<number>>;
   /** The one portal session cookie as a `Cookie` header value, only for a created session. */
   readonly session: Option.Option<Redacted.Redacted>;
   /** The portal's HTTP status, or null when no answer arrived. */
   readonly status: number | null;
+  readonly subject: Option.Option<Redacted.Redacted>;
 }
 
 /** One Commerce Portal email sign-in. Tracing is off: a span of the request would carry the password. */
-export const signInPerson = (portal: PortalEndpoint, person: PortalPerson) =>
+export const signInPerson = (portal: PortalEndpoint, person: Pick<PortalPerson, 'email' | 'password'>) =>
   Effect.gen(function* signIn() {
     const http = yield* HttpClient.HttpClient;
     const request = HttpClientRequest.post(`${portal.authBaseUrl}/sign-in/email`).pipe(
@@ -48,7 +62,12 @@ export const signInPerson = (portal: PortalEndpoint, person: PortalPerson) =>
         .pipe(Effect.flatMap((response) => response.text.pipe(Effect.map((body) => ({ body, response }))))),
     ).pipe(Effect.withTracerEnabled(false));
     if (Result.isFailure(answered)) {
-      return { session: Option.none(), status: null } satisfies PortalSignIn;
+      return {
+        expiresAt: Option.none(),
+        session: Option.none(),
+        status: null,
+        subject: Option.none(),
+      } satisfies PortalSignIn;
     }
     const { body, response } = answered.success;
     const [cookie, duplicate] = Object.values(response.cookies.cookies).filter(({ name }) => SESSION_COOKIE.test(name));
@@ -61,7 +80,18 @@ export const signInPerson = (portal: PortalEndpoint, person: PortalPerson) =>
       duplicate === undefined
         ? Option.some(Redacted.make(Cookies.toCookieHeader(Cookies.fromIterable([cookie]))))
         : Option.none<Redacted.Redacted>();
-    return { session, status: response.status } satisfies PortalSignIn;
+    const expiresAt = session.pipe(
+      Option.flatMap(() => expiryReceipt(body)),
+      Option.map((receipt) => Redacted.make(receipt.session.expiresAt.epochMilliseconds)),
+    );
+    const subject = session.pipe(
+      Option.flatMap(() =>
+        Schema.decodeUnknownOption(LoginSubject)(body).pipe(
+          Option.map(({ session: receipt }) => Redacted.make(String(receipt.providerSubjectId))),
+        ),
+      ),
+    );
+    return { expiresAt, session, status: response.status, subject } satisfies PortalSignIn;
   });
 
 /** The portal's sign-out of this session: it revokes the session itself, not only the browser's cookie. */
@@ -82,6 +112,25 @@ export const signedOut = (answer: Exchange) =>
   answer.status === 200 &&
   Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(SignedOutSchema))(answer.body));
 
+/**
+ * The portal's verification of an e-mail by the token of its verification e-mail (the realm's `verify-email`). Tracing
+ * is off: the token is a credential.
+ */
+export const verifyEmail = (portal: PortalEndpoint, token: Redacted.Redacted) =>
+  Effect.gen(function* verify() {
+    const http = yield* HttpClient.HttpClient;
+    return yield* exchange(
+      http,
+      HttpClientRequest.get(`${portal.authBaseUrl}/verify-email`).pipe(
+        HttpClientRequest.setUrlParam('token', Redacted.value(token)),
+        HttpClientRequest.setHeader('origin', portal.trustedOrigin),
+      ),
+    ).pipe(Effect.withTracerEnabled(false));
+  });
+
+/** Whether the portal verified the e-mail. */
+export const emailVerified = (answer: Exchange) => answer.status === 200;
+
 /** Who asks the storefront edge: the Storefront Client's token, the Channel, and a customer session when signed in. */
 export interface EdgeCaller {
   readonly bearer: Redacted.Redacted;
@@ -90,17 +139,12 @@ export interface EdgeCaller {
   readonly storefrontApi: string;
 }
 
-/** One storefront request. A change carries an Idempotency-Key; a question never does. */
-export const askEdge = (
-  caller: EdgeCaller,
-  path: string,
-  body: JsonBody | undefined,
-  change?: { readonly idempotencyKey: string; readonly method: 'DELETE' | 'POST' },
-) =>
+/** GET for published context and memberships; Search questions are POSTs. */
+export const askEdge = (caller: EdgeCaller, path: string, body?: JsonBody) =>
   Effect.gen(function* ask() {
     const http = yield* HttpClient.HttpClient;
     const url = `${caller.storefrontApi}${path}`;
-    const base = (change?.method === 'DELETE' ? HttpClientRequest.delete(url) : HttpClientRequest.post(url)).pipe(
+    const base = (body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.post(url)).pipe(
       HttpClientRequest.bearerToken(caller.bearer),
       HttpClientRequest.setHeader('ontos-channel', caller.channel),
     );
@@ -108,11 +152,7 @@ export const askEdge = (
       onNone: () => base,
       onSome: (session) => base.pipe(HttpClientRequest.setHeader('ontos-customer-session', Redacted.value(session))),
     });
-    const keyed =
-      change === undefined
-        ? withSession
-        : withSession.pipe(HttpClientRequest.setHeader('idempotency-key', change.idempotencyKey));
-    const request = body === undefined ? keyed : keyed.pipe(HttpClientRequest.bodyJsonUnsafe(body));
+    const request = body === undefined ? withSession : withSession.pipe(HttpClientRequest.bodyJsonUnsafe(body));
     return yield* exchange(http, request).pipe(Effect.withTracerEnabled(false));
   });
 
@@ -124,7 +164,7 @@ export const askSearch = (caller: EdgeCaller, route: StorefrontRoute, body: Json
 const strict = <A, I>(schema: Schema.Codec<A, I>) =>
   Schema.decodeUnknownOption(Schema.fromJsonString(schema), { onExcessProperty: 'error' });
 export const decodeListing = strict(StorefrontProductSearchResultsSchema);
-const decodeFull = strict(StorefrontSearchResultsSchema);
+export const decodeFull = strict(StorefrontSearchResultsSchema);
 const decodeSuggestions = strict(StorefrontSearchSuggestionsSchema);
 
 /** What one answered Search question says about Products, read through the route's own contract. */
@@ -186,9 +226,19 @@ export const readSearch = (route: StorefrontRoute, answer: Exchange): Option.Opt
   );
 };
 
-const comparable = (answer: Exchange) =>
+/** Headers that differ on every request by design: when it was sent and which request or trace it belongs to. */
+const PER_REQUEST_HEADER = /^(?:date|traceparent|tracestate|b3|x-b3-[a-z]+|(?:x-)?(?:correlation|request|trace)-id)$/u;
+const comparableBody = (answer: Exchange) =>
   answer.body.replaceAll(/"correlationId":"[^"]*"/gu, '"correlationId":"request"');
+const comparableHeaders = (answer: Exchange) =>
+  (answer.headers ?? [])
+    .flatMap(([name, value]) =>
+      PER_REQUEST_HEADER.test(name.toLowerCase()) ? [] : [`${name.toLowerCase()}: ${value ?? ''}`],
+    )
+    .toSorted();
 
-/** Two answers that differ only in their per-request correlation are the same answer. */
+/** Two answers that differ only in their per-request date, correlation and trace are the same answer. */
 export const sameAnswer = (left: Exchange, right: Exchange) =>
-  left.status === right.status && comparable(left) === comparable(right);
+  left.status === right.status &&
+  comparableBody(left) === comparableBody(right) &&
+  comparableHeaders(left).join('\n') === comparableHeaders(right).join('\n');

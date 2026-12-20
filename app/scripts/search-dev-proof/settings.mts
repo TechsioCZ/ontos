@@ -27,7 +27,7 @@ import type { JsonBody } from './http.mts';
 import { newTally, readAnswered } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
 import { check, record } from './report.mts';
-import type { ProofFields, ProofVerdict } from './report.mts';
+import type { ProofRecorder, ProofFields, ProofVerdict } from './report.mts';
 import { STOREFRONT_LOCALE, idempotencyKey, refusalFields } from './seed.mts';
 
 /*
@@ -94,6 +94,7 @@ export type Expected = typeof ExpectedSchema.Type;
 
 /** One change: how to save it and how to save the original back, and what the live answer must show for each. */
 export interface SettingsChange {
+  readonly afterChange?: Effect.Effect<void, never, HttpClient.HttpClient | ProofRecorder | SecureRandom.SecureRandom>;
   readonly apply: (expectedDraftVersion: number, step: string) => OwnerCall<Saved>;
   /** In step names: `save a draft that <describe>`. */
   readonly describe: string;
@@ -255,6 +256,9 @@ const applyChange = (input: SettingsInput, label: string, { view }: SettingsBase
       `the live answer ${change.describe}`,
       seen.fields,
     );
+    if (live && seen.matches && change.afterChange) {
+      yield* change.afterChange;
+    }
   });
 
 const sameOptions = Schema.toEquivalence(SearchOptionsSchema);
