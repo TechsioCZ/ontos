@@ -4,13 +4,11 @@ import type {
   MarketOffer,
   MarketReadOperation,
   createMarketReadOperation,
-  hasMarketData,
   marketOfferOf,
   resolveActiveStorefrontMarket,
   resolveStorefrontMarket,
   storefrontMarketKind,
   storefrontMarkets,
-  UNMARKETED_LOCALE,
 } from "@/ontos/market";
 
 import { createCheckoutDraft, validateAddresses } from "@/features/checkout/checkout-state";
@@ -189,13 +187,11 @@ const CatalogQuery = Schema.Struct({ at: Schema.String });
 
 let market$: {
   createMarketReadOperation: typeof createMarketReadOperation;
-  hasMarketData: typeof hasMarketData;
   marketOfferOf: typeof marketOfferOf;
   resolveActiveStorefrontMarket: typeof resolveActiveStorefrontMarket;
   resolveStorefrontMarket: typeof resolveStorefrontMarket;
   storefrontMarketKind: typeof storefrontMarketKind;
   storefrontMarkets: typeof storefrontMarkets;
-  UNMARKETED_LOCALE: typeof UNMARKETED_LOCALE;
 };
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let reads: Schema.Schema.Type<typeof GatewayRead>[];
@@ -421,19 +417,7 @@ describe("storefront market directory", () => {
     ]);
   });
 
-  it("recognizes partial owner data without requiring a selectable market", () => {
-    expect(
-      market$.hasMarketData(
-        { markets: [{ sellingLegalEntityRef: { resourceId: AKROS } }] },
-        AKROS_STOREFRONT,
-      ),
-    ).toBe(true);
-    expect(
-      market$.hasMarketData(
-        { associations: [{ storefrontRef: { appId: AKROS_STOREFRONT.appId } }] },
-        AKROS_STOREFRONT,
-      ),
-    ).toBe(true);
+  it("ignores malformed market and association rows", () => {
     expect(
       market$.storefrontMarkets(
         { associations: [null, false, []], markets: [null, false, []] },
@@ -441,7 +425,6 @@ describe("storefront market directory", () => {
         AKROS_STOREFRONT,
       ),
     ).toEqual([]);
-    expect(market$.hasMarketData([], AKROS_STOREFRONT)).toBe(false);
   });
 });
 
@@ -459,12 +442,6 @@ describe("configured storefront identity", () => {
     expect(
       market$.storefrontMarkets(catalog, NOW, { appId: "other-storefront", legalEntityId: AKROS }),
     ).toEqual([]);
-    expect(
-      market$.hasMarketData(
-        { associations: [association("m-cz")], markets: [] },
-        { appId: "other-storefront", legalEntityId: AKROS },
-      ),
-    ).toBe(false);
   });
 });
 
@@ -651,7 +628,7 @@ describe("market resolution", () => {
     const offers = new Map<string, Promise<MarketOffer>>();
     const operation: MarketReadOperation = {
       check: () => {},
-      directory: async () => ({ entries, unmarketed: false }),
+      directory: async () => ({ entries }),
       dispose: () => {},
       offer: (id) => {
         const held = offers.get(id);
@@ -841,24 +818,32 @@ describe("market resolution", () => {
 });
 
 describe("before any market exists", () => {
-  const unmarketed = {
-    kind: "live",
-    live: [{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "" }],
-    market: {
-      configured: true,
-      countries: ["CZ"],
-      currency: "CZK",
-      formatLocale: "cs-CZ",
+  const empty = { kind: "unknown", live: [], locale: "cs" };
+  it("advertises no currency or checkout until the first market is configured", async () => {
+    catalogBody = { associations: [], markets: [] };
+    expect(await market$.storefrontMarketKind("cs")).toBe("unknown");
+    expect(await market$.resolveActiveStorefrontMarket("cs")).toEqual({
+      kind: "unknown",
       locale: "cs",
-      marketCode: "",
-    },
-  };
+    });
+    expect(await market$.resolveStorefrontMarket("cs")).toEqual(empty);
+  });
+  it("uses the first configured market currency without adding CZK", async () => {
+    catalogBody = {
+      associations: [association("m-sk")],
+      markets: [market("m-sk", "AKROS-SK", ["sk"], { country: "SK" })],
+    };
+    expect(await market$.resolveStorefrontMarket("sk")).toMatchObject({
+      kind: "live",
+      market: { currency: "EUR", marketId: "m-sk" },
+    });
+  });
   it("ignores other sellers' markets and other storefronts' associations", async () => {
     catalogBody = {
       associations: [association("m-kav", { appId: "kavarna-doma-eshop", legalEntity: KAVARNA })],
       markets: [market("m-kav", "KAVARNA-CZ", ["cs"], { country: "CZ", legalEntity: KAVARNA })],
     };
-    expect(await market$.resolveStorefrontMarket("cs")).toEqual(unmarketed);
+    expect(await market$.resolveStorefrontMarket("cs")).toEqual(empty);
   });
 
   it("keeps serving the owners' markets once one exists, even if none is live", async () => {

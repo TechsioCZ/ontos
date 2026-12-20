@@ -8,8 +8,7 @@ import "server-only";
 //      „dočasně nedostupný“, a locale without an association = unknown (404). (`resolve-commerce-market` needs a
 //      trusted-storefront gateway context that the Shell gateway does not issue to the storefront service key.)
 //   3. merchandise `storefrontCatalog {marketId}` returns the market's currency and whether its offer is configured.
-// Before any market exists (no market of this seller and no association of this storefront), `/cs` serves the Czech CZK catalogue without a market filter; every other
-// locale is unknown. As soon as one market or association exists, only the owners' markets are served.
+// Only markets selected by the owners can serve a catalogue, including on an empty installation.
 // The path locale is only a selector: nothing a browser sends is used before the owners confirmed it.
 import { Option, Schema } from "effect";
 import { countriesOfRegion } from "@app/commerce-storefront-api-contracts/jurisdiction-regions";
@@ -85,7 +84,6 @@ export interface ActiveMarket {
   formatLocale: string;
   locale: string;
   marketCode: string;
-  /** Absent only before any market exists: catalog reads, quotes and orders then carry no `marketId` (CZK). */
   marketId?: string;
 }
 
@@ -201,46 +199,8 @@ export const storefrontMarkets = <Input>(
   return [...byLocale.values()].toSorted((a, b) => a.marketCode.localeCompare(b.marketCode));
 };
 
-/**
- * Whether the market catalog knows any market of `identity.legalEntityId` (any lifecycle) or any association of
- * this storefront. Without either, the storefront runs as one Czech CZK market (see UNMARKETED_MARKET).
- */
-export const hasMarketData = <Input>(
-  catalog: Input,
-  { appId, legalEntityId }: StorefrontIdentity,
-): boolean => {
-  const body = recordOf(catalog);
-  return (
-    rows(body.markets).some(
-      (market) =>
-        isOwnerRecord(market.sellingLegalEntityRef) &&
-        text(market.sellingLegalEntityRef.resourceId) === legalEntityId,
-    ) ||
-    rows(body.associations).some(
-      (association) =>
-        isOwnerRecord(association.storefrontRef) && text(association.storefrontRef.appId) === appId,
-    )
-  );
-};
-
-/** The storefront's only market before any market exists: Czech, CZK, the whole published catalogue. */
-export const UNMARKETED_LOCALE = "cs";
-const UNMARKETED_MARKET: ActiveMarket = {
-  configured: true,
-  countries: ["CZ"],
-  currency: "CZK",
-  formatLocale: "cs-CZ",
-  locale: UNMARKETED_LOCALE,
-  marketCode: "",
-};
-const UNMARKETED_LIVE: LiveMarket[] = [
-  { currency: UNMARKETED_MARKET.currency, label: "CZ", locale: UNMARKETED_LOCALE, marketCode: "" },
-];
-
-/** This storefront's markets; `unmarketed`: no market data exists yet (see hasMarketData). */
 export interface MarketDirectory {
   entries: StorefrontMarketEntry[];
-  unmarketed: boolean;
 }
 
 /** Whether one associated market is open now, from its definition in the market catalog. */
@@ -283,7 +243,6 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
   );
   return {
     entries: storefrontMarkets(body, now, identity).filter(({ locale }) => supportsMarket(locale)),
-    unmarketed: channel === "B2C" && !hasMarketData(body, identity),
   };
 };
 
@@ -410,9 +369,6 @@ export const storefrontMarketKind = async (
   const operation = createMarketReadOperation(options);
   try {
     const directory = await operation.directory();
-    if (directory.unmarketed) {
-      return locale === UNMARKETED_LOCALE ? "live" : "unknown";
-    }
     const entry = directory.entries.find((candidate) => candidate.locale === locale);
     return entry === undefined ? "unknown" : outcomeOf(entry);
   } finally {
@@ -422,14 +378,9 @@ export const storefrontMarketKind = async (
 
 const resolveMarketEntry = async (
   locale: string,
-  { entries, unmarketed }: MarketDirectory,
+  { entries }: MarketDirectory,
   operation: MarketReadOperation,
 ): Promise<ActiveMarketResolution> => {
-  if (unmarketed) {
-    return locale === UNMARKETED_LOCALE
-      ? { kind: "live", market: UNMARKETED_MARKET }
-      : { kind: "unknown", locale };
-  }
   const entry = isLocaleSegment(locale)
     ? entries.find((candidate) => candidate.locale === locale)
     : undefined;
@@ -467,8 +418,8 @@ export const resolveActiveStorefrontMarket = async (
       owned.dispose();
     }
   }
-  const { entries, unmarketed } = await operation.directory();
-  return await resolveMarketEntry(locale, { entries, unmarketed }, operation);
+  const { entries } = await operation.directory();
+  return await resolveMarketEntry(locale, { entries }, operation);
 };
 
 /** Render chrome and selected market share one directory and the same selected-offer promise. */
@@ -484,10 +435,12 @@ export const resolveStorefrontMarket = async (
       owned.dispose();
     }
   }
-  const { entries, unmarketed } = await operation.directory();
+  const { entries } = await operation.directory();
   // Required work takes precedence over optional switcher currencies.
   operation.check();
-  const resolution = await resolveMarketEntry(locale, { entries, unmarketed }, operation);
-  const live = unmarketed ? UNMARKETED_LIVE : await liveMarkets(entries, operation);
+  const [resolution, live] = await Promise.all([
+    resolveMarketEntry(locale, { entries }, operation),
+    liveMarkets(entries, operation),
+  ]);
   return { ...resolution, live };
 };

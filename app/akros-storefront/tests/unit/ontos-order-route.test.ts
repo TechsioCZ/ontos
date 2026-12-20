@@ -576,15 +576,11 @@ describe("real order boundary", () => {
     });
   });
 
-  it("places a plain CZK order without a market before any market exists", async () => {
+  it("rejects checkout before any market exists", async () => {
     unmarketed = true;
     const response = await submit();
-    expect(response.status).toBe(200);
-    expect(await actionPayload()).toMatchObject({
-      command: { _tag: "PlaceStorefrontOrder", expectedShippingPriceMinor: 12_900 },
-    });
-    expect(await actionPayload()).not.toHaveProperty("command.marketId");
-    await hasOwnerRead({ view: { storefront: true, storefrontCheckout: true } });
+    expect(response.status).toBe(404);
+    expect(await actions()).toHaveLength(0);
   });
   it.each([false, true])(
     "sends the selected delivery recipient separately from billing contact (different address: %s)",
