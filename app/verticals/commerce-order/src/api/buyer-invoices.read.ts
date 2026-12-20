@@ -23,18 +23,28 @@ const buyerInvoicesServices = (transaction: ScopedTransactionExecutor, scope: Op
 
 const buyerInvoicesEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
-  authorization: { kind: 'authenticated_principal' },
+  authorization: { kind: 'protected' },
   entrypointKey: 'commerce.order.api.buyer-invoices',
   moduleKey,
   role: 'api',
 });
 
 /*
- * Any verified Principal may ask: the answer holds only invoices of Orders that Principal placed, so a Counterparty
- * buyer sees their own Orders' invoices and nothing of a colleague's.
+ * A signed-in customer asks under the Order buyer portal role (`ORDER_BUYER_PORTAL_ROLE`). The capability only opens
+ * the Read: the answer holds only invoices of Orders the asking Principal placed, so a Counterparty buyer sees their
+ * own Orders' invoices and nothing of a colleague's.
  */
 export const buyerInvoicesRead = defineRead(
   {
+    accessDeclaration: {
+      key: 'commerce.order.buyer-invoices.read',
+      kind: 'read',
+      meaningVersion: 'scope.required',
+      modes: ['run'],
+      placement: { group: 'buyer-invoices', level: 'basic' },
+      risk: 'sensitive',
+      selectors: [],
+    },
     accessKind: 'list',
     entrypoint: buyerInvoicesEntrypoint,
     evidencePolicy: {
@@ -44,7 +54,6 @@ export const buyerInvoicesRead = defineRead(
     inputSchema: BuyerInvoicesRequestSchema,
     legalEntityScope: 'required',
     owningModuleKey: moduleKey,
-    permissionTarget: 'module',
     policies: [],
     readKey: 'commerce.order.api.buyer-invoices',
     resultSchema: BuyerInvoicesResponseSchema,
@@ -55,5 +64,4 @@ export const buyerInvoicesRead = defineRead(
       .read(input)
       .pipe(Effect.map((result) => ({ evidence: { resultCount: result.invoices.length }, result }))),
   buyerInvoicesServices,
-  () => ({ kind: 'module', moduleId: moduleKey }),
 );

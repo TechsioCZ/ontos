@@ -15630,6 +15630,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.order.buyer-invoices.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "buyer-invoices",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.order.api.buyer-invoices",
+            "moduleKey": "commerce.order",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.order.commitment-binding.verify",
             "kind": "read",
             "modes": [

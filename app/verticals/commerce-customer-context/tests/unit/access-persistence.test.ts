@@ -484,6 +484,7 @@ it.effect('gives an ACTIVE grant’s grantee the Counterparty portal role, named
       expect(portal.calls).toEqual([
         `grant:commerce.customer-context.counterparty-customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
         `grant:commerce.pricing.customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
+        `grant:commerce.order.buyer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
       ]);
     }
   }),
@@ -501,6 +502,7 @@ it.effect('ends exactly the portal assignment a REVOKED grant stood for', () =>
       );
       expect((yield* port.revoke(grantInput)).outcome).toBe(outcome);
       expect(portal.calls).toEqual([
+        `revoke:commerce.order.buyer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
         `revoke:commerce.pricing.customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
         `revoke:commerce.customer-context.counterparty-customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
       ]);
@@ -754,7 +756,8 @@ it.effect('binds one consumed attestation to the exact claim and persists only i
         .every(
           (call) =>
             call.startsWith('grant:commerce.customer-context.counterparty-customer:') ||
-            call.startsWith('grant:commerce.pricing.customer:'),
+            call.startsWith('grant:commerce.pricing.customer:') ||
+            call.startsWith('grant:commerce.order.buyer:'),
         ),
     ).toBe(true);
     expect(invitationMutations[0]).toContain(claimInput.claimProofReference);

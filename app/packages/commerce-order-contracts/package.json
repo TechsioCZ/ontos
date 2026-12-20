@@ -11,6 +11,7 @@
     "./import-order-invoices/client": "./src/api/import-order-invoices-action-client.ts",
     "./buyer-invoices": "./src/apis/buyer-invoices.ts",
     "./buyer-invoices/client": "./src/api/buyer-invoices-client.ts",
+    "./portal-roles": "./src/portal-roles.ts",
     "./verify-order-commitment-binding": "./src/apis/verify-order-commitment-binding.ts",
     "./verify-order-commitment-binding/client": "./src/api/verify-order-commitment-binding-client.ts",
     "./committed-order-approval-evidence": "./src/apis/committed-order-approval-evidence.ts",

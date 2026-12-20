@@ -250,13 +250,16 @@ const accessCall = (roleKey: string, revision: number) =>
 const retailRole = 'commerce.customer-context.retail-customer';
 const pricingRole = 'commerce.pricing.customer';
 const consentRole = 'privacy.core.consent-subject';
-/** One activation stands for all three roles; a grant writes the Retail role first, a revocation ends it last. */
+const orderRole = 'commerce.order.buyer';
+/** One activation stands for all four roles; a grant writes the Retail role first, a revocation ends it last. */
 const granted = (revision: number) => [
   `grant:${accessCall(retailRole, revision)}`,
   `grant:${accessCall(pricingRole, revision)}`,
   `grant:${accessCall(consentRole, revision)}`,
+  `grant:${accessCall(orderRole, revision)}`,
 ];
 const ended = (revision: number) => [
+  `revoke:${accessCall(orderRole, revision)}`,
   `revoke:${accessCall(consentRole, revision)}`,
   `revoke:${accessCall(pricingRole, revision)}`,
   `revoke:${accessCall(retailRole, revision)}`,

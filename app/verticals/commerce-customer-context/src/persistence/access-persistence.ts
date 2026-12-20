@@ -50,6 +50,7 @@ import type {
 } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 import { counterpartyInvitationClaimServicesForTransaction } from './invitation-claim-authority-persistence.ts';
+import { ORDER_BUYER_PORTAL_ROLE } from '@app/commerce-order-contracts/portal-roles';
 import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
 import { COUNTERPARTY_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_INVITEE_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
 import { grantOwnerRole } from '../portal-access/retail-binding-portal-access.ts';
@@ -793,8 +794,9 @@ const counterpartyGrantAccess = (
 });
 
 /**
- * The grantee holds the Counterparty portal role, and Pricing's customer role where a release carries it (ADR-0036),
- * while this grant row is ACTIVE (one source per row).
+ * The grantee holds the Counterparty portal role, and where a release carries them Pricing's customer role (ADR-0036)
+ * and Commerce Order's buyer role (the invoices of their own Orders), while this grant row is ACTIVE (one source per
+ * row).
  */
 const followActiveGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
   dependencies.portalAccess
@@ -806,6 +808,9 @@ const followActiveGrant = (dependencies: CounterpartyAccessPersistenceContext, r
           counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE),
         ),
       ),
+      Effect.andThen(
+        grantOwnerRole(dependencies.portalAccess, counterpartyGrantAccess(dependencies, row, ORDER_BUYER_PORTAL_ROLE)),
+      ),
       Effect.mapError(portalAccessUnavailable),
       Effect.asVoid,
     );
@@ -813,8 +818,11 @@ const followActiveGrant = (dependencies: CounterpartyAccessPersistenceContext, r
 /** A REVOKED grant row ends exactly the portal assignments it stood for. */
 const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
   dependencies.portalAccess
-    .revoke(counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE))
+    .revoke(counterpartyGrantAccess(dependencies, row, ORDER_BUYER_PORTAL_ROLE))
     .pipe(
+      Effect.andThen(
+        dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE)),
+      ),
       Effect.andThen(
         dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, COUNTERPARTY_CUSTOMER_PORTAL_ROLE)),
       ),

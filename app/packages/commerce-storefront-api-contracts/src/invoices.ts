@@ -62,7 +62,7 @@ export const InvoicesChannelApi = HttpApi.make('InvoicesChannelApi').add(
           ownerIssues: [],
           ownerOperations: ['commerce.order.api.buyer-invoices'],
           permission:
-            'No capability: any signed-in customer. Commerce Order answers only invoices of Orders whose buyer is that customer’s Principal',
+            'As the customer: commerce.order.buyer-invoices.read (the Order buyer portal role). Commerce Order answers only invoices of Orders whose buyer is that customer’s Principal',
           positive: [edgeTest('account-invoices', 'RD-08')],
           profile: false,
           purpose:

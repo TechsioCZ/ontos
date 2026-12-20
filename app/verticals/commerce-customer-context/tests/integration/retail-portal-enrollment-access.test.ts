@@ -481,6 +481,7 @@ it.live(
             { role: 'Zákazník e-shopu', status: 'active' },
             { role: 'Zobrazení vlastních cen', status: 'active' },
             { role: 'Správa vlastních souhlasů', status: 'active' },
+            { role: 'Zobrazení vlastních faktur', status: 'active' },
           ],
           memberships: [
             { recordedBy: scenario.customerId, status: 'active' },
@@ -490,7 +491,7 @@ it.live(
         const written = { change: 'created', executor: scenario.realm.storefrontPrincipalId, kind: 'system' };
         expect(yield* customerAccessExecutors(scenario)).toStrictEqual(
           // One assignment per portal role, and the person's tenant and company memberships.
-          ['assignment', 'assignment', 'assignment', 'membership', 'membership'].map((record) => ({
+          ['assignment', 'assignment', 'assignment', 'assignment', 'membership', 'membership'].map((record) => ({
             ...written,
             record,
           })),

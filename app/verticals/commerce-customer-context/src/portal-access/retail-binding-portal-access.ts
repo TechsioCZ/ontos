@@ -1,3 +1,4 @@
+import { ORDER_BUYER_PORTAL_ROLE } from '@app/commerce-order-contracts/portal-roles';
 import type { AccessPortalError, AccessPortalGrantInput, AccessPortalWrites } from '@app/core-runtime/access/portal';
 import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
 import { PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE } from '@app/privacy-contracts/portal-roles';
@@ -8,8 +9,9 @@ import { retailPortalBindingActivationSource } from './portal-sources.ts';
 
 /*
  * The portal access one activation of a Retail Portal binding stands for: this module's Retail customer role,
- * Pricing's role for their own display price and Privacy's role for their own Consent. All share the activation as
- * their source, so a replay finds them and ending the activation ends exactly them.
+ * Pricing's role for their own display price, Privacy's role for their own Consent and Commerce Order's role for the
+ * invoices of their own Orders. All share the activation as their source, so a replay finds them and ending the
+ * activation ends exactly them.
  */
 
 export interface RetailBindingActivation {
@@ -49,19 +51,25 @@ export const grantPricingCustomerRole = (portal: AccessPortalWrites, activation:
 export const grantPrivacyConsentSubjectRole = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
   grantOwnerRole(portal, accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation));
 
+/** Commerce Order's own-invoices role; Commerce Order still answers only for the Principal of the request. */
+export const grantOrderBuyerRole = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
+  grantOwnerRole(portal, accessOf(ORDER_BUYER_PORTAL_ROLE, activation));
+
 export const grantRetailBindingPortalAccess = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
   portal
     .grant(accessOf(RETAIL_CUSTOMER_PORTAL_ROLE, activation))
     .pipe(
       Effect.andThen(grantPricingCustomerRole(portal, activation)),
       Effect.andThen(grantPrivacyConsentSubjectRole(portal, activation)),
+      Effect.andThen(grantOrderBuyerRole(portal, activation)),
       Effect.asVoid,
     );
 
 export const revokeRetailBindingPortalAccess = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
   portal
-    .revoke(accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation))
+    .revoke(accessOf(ORDER_BUYER_PORTAL_ROLE, activation))
     .pipe(
+      Effect.andThen(portal.revoke(accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation))),
       Effect.andThen(portal.revoke(accessOf(PRICING_CUSTOMER_PORTAL_ROLE, activation))),
       Effect.andThen(portal.revoke(accessOf(RETAIL_CUSTOMER_PORTAL_ROLE, activation))),
       Effect.asVoid,
