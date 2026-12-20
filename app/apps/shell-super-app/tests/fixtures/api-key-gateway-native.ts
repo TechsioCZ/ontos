@@ -216,6 +216,7 @@ export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
       'privacy',
       'party-registry',
       customerContextAppId,
+      'commerce-order',
     ]),
     legalEntityId: SwitchLegalEntityPayloadSchema.fields.legalEntityId,
   }),

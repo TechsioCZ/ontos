@@ -98,6 +98,7 @@ const serve = Effect.scoped(
       Schema.Literals([
         '/catalog-api',
         '/commerce-search-api',
+        '/commerce-order-api',
         '/symmy-integration-api',
         '/pricing-api',
         '/party-registry-api',
