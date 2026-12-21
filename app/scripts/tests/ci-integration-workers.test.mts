@@ -655,6 +655,47 @@ it('refuses a missing database archive before writing into any worker cluster', 
   }
 });
 
+it('runs the reviewed role file exclusively before launching the numbered Shell lanes', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'ontos-reviewed-role-lane-'));
+  const commands = path.join(directory, 'commands');
+  const mise = path.join(directory, 'mise');
+  try {
+    writeFileSync(
+      mise,
+      `#!/bin/bash
+case " $* " in
+  *" tests/integration/reviewed-people-apply.test.ts --pool.maxWorkers 1 "*)
+    printf 'reviewed-start %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
+    sleep 0.05
+    printf 'reviewed-end %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
+    ;;
+  *" --exclude tests/integration/reviewed-people-apply.test.ts "*)
+    grep -qx 'reviewed-end 1' "$COMMANDS" || exit 47
+    printf 'numbered %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
+    ;;
+  *) exit 48 ;;
+esac
+`,
+    );
+    chmodSync(mise, 0o755);
+    execFileSync('/bin/bash', [integrationSuitesScript], {
+      env: {
+        COMMANDS: commands,
+        INTEGRATION_LANES: '2',
+        INTEGRATION_TASKS: JSON.stringify(['./apps/shell-super-app#20/30', 'whole:reviewed-people-apply']),
+        PATH: `${directory}:${testPath}`,
+      },
+    });
+    expect(readFileSync(commands, 'utf-8').trimEnd().split('\n')).toEqual([
+      'reviewed-start 1',
+      'reviewed-end 1',
+      'numbered 1',
+    ]);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
 it('runs the explicit measured schedule without adding implicit package or root tasks', () => {
   const rows = Schema.decodeUnknownSync(
     Schema.Struct({

@@ -174,6 +174,10 @@ if [[ "${1:-}" == --execute ]]; then
       exec mise exec -- pnpm --filter ./verticals/privacy run test:integration \
         tests/integration/privacy-composition-drain.test.ts --pool.maxWorkers 1 \
         -t '^Privacy message-bound completion recovery' "$@" ;;
+    whole:reviewed-people-apply)
+      exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
+        mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/reviewed-people-apply.test.ts --pool.maxWorkers 1 "$@" ;;
     whole:shell-agent-entities-replay)
       exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
         mise exec -- pnpm --filter ./apps/shell-super-app run test:integration:replay \
@@ -230,6 +234,7 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude tests/integration/commerce-storefront-price.test.ts \
       --exclude tests/integration/person-invitation-runtime.test.ts \
       --exclude tests/integration/agent-entities-replay.test.ts \
+      --exclude tests/integration/reviewed-people-apply.test.ts \
       --exclude tests/integration/commerce-storefront-invitations.test.ts \
       --exclude tests/integration/commerce-storefront-invitation-chain.test.ts \
       --exclude tests/integration/commerce-storefront-invitation-claim-recovery.test.ts \
@@ -276,11 +281,11 @@ status=0
 # need most of it even beside a light lane: whole Current Pricing 14-22 s, the eight Market Actions 15-25 s,
 # and the governed Party source lifecycle of reviewed-match-reuse 12-23 s, which took 27.6 s and then timed
 # out at 30.1 s beside the Privacy whole proof. Give them the runner before admitting independent lanes, so
-# no packing can pair them with a heavy proof. The reviewed people save in Shell 27/30 completed all 12 assertions,
-# but cleanup crossed its unchanged 30 s bound beside root:10/38 at 98% CPU busy; reserve the runner for that shard too.
+# no packing can pair them with a heavy proof. The reviewed people save crossed its unchanged 30 s bound
+# under load again after moving between hash shards. Isolate that file, not a mutable Shell shard number.
 # D25 runs for minutes, but each real storefront page still has an 8 s read budget. Keep it off the parallel lanes
 # regardless of Shell's file sharding. Proofs with minutes-long budgets share it with one lane.
-exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 ./apps/shell-super-app#27/30)
+exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply)
 parallel_tasks=()
 for task in "${tasks[@]}"; do
   if [[ " ${exclusive_tasks[*]} " == *" $task "* ]]; then

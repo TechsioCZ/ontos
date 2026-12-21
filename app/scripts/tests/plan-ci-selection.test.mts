@@ -268,6 +268,20 @@ it('widens nothing from a storefront while still following the edge into it', ()
   expect(plan(`app/${FINANCE_DIRECTORY}/src/worker-host/entry.ts`).affectedPackages).not.toContain(N1);
 });
 
+it('keeps the fixed reviewed role proof in affected Shell plans and full plans', () => {
+  const task = 'whole:reviewed-people-apply';
+  expect(knownTask(task)).toBe(true);
+  expect(knownTask(`${task}-unknown`)).toBe(false);
+  const path = 'app/apps/shell-super-app/tests/integration/reviewed-people-apply.test.ts';
+  const affected = plan(path);
+  expect(affected.mode).toBe('affected');
+  expect(ownerTasks(affected.integration).filter((candidate) => candidate === task)).toEqual([task]);
+  const unrelated = plan(`app/${FINANCE_DIRECTORY}/src/internal.ts`);
+  expect(ownerTasks(unrelated.integration)).not.toContain(task);
+  const full = planCiChecks({ applyAffected: true, changedPaths: [path], forceFull: true, packages, templates });
+  expect(ownerTasks(full.integration).filter((candidate) => candidate === task)).toEqual([task]);
+});
+
 it('selects the whole Shell replay exactly once whenever Shell is affected, and rejects unknown whole tasks', () => {
   const task = 'whole:shell-agent-entities-replay';
   expect(knownTask(task)).toBe(true);

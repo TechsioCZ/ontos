@@ -34,6 +34,7 @@ const app = path.resolve(import.meta.dirname, '../..');
 const read = (file: string) => readFileSync(path.join(app, file), 'utf-8');
 const packageManifest = 'package.json';
 const matrixFile = 'scripts/ci-matrices.json';
+const shellShardPrefix = './apps/shell-super-app#';
 const integrationExecutorFile = 'scripts/ci/run-integration-suites.sh';
 const poolMaxWorkersOption = '--pool.maxWorkers';
 const workflowFile = '../.github/workflows/ultramodern-workspace-gates.yml';
@@ -562,7 +563,11 @@ exec "$@"`,
       if (result.status !== 17) {
         rejectCollection('runner-status', { status: result.status, stderr: String(result.stderr), task });
       }
-      if (task.startsWith('./apps/shell-super-app#') || task === 'whole:shell-agent-entities-replay') {
+      if (
+        task.startsWith(shellShardPrefix) ||
+        task === 'whole:shell-agent-entities-replay' ||
+        task === 'whole:reviewed-people-apply'
+      ) {
         expect(readFileSync(`${output}.duration`, 'utf-8'), task).toBe('12m');
       }
       return tokens.slice(2);
@@ -1770,11 +1775,28 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
   const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
   expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
-  const shards = tasks.filter((candidate) => candidate.startsWith('./apps/shell-super-app#'));
+  const shards = tasks.filter((candidate) => candidate.startsWith(shellShardPrefix));
   expect(shards.length).toBeGreaterThan(0);
   const [replay, ...ordinary] = integrationCommands(read(integrationExecutorFile), [task, ...shards]);
   expect(replay).toContain('test:integration:replay');
   expect(replay).toContain(file);
+  for (const runner of ordinary) {
+    expect(runner.some((token, index) => token === '--exclude' && runner[index + 1] === file)).toBe(true);
+  }
+});
+
+it('selects the reviewed role file exactly once outside all thirty numbered Shell shards', () => {
+  const task = 'whole:reviewed-people-apply';
+  const file = 'tests/integration/reviewed-people-apply.test.ts';
+  const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
+  const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
+  expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
+  const shards = tasks.filter((candidate) => candidate.startsWith(shellShardPrefix));
+  expect(shards).toHaveLength(30);
+  const [whole, ...ordinary] = integrationCommands(read(integrationExecutorFile), [task, ...shards]);
+  expect(whole).toContain('test:integration');
+  expect(whole).toContain(file);
+  expect(whole).not.toContain('--shard');
   for (const runner of ordinary) {
     expect(runner.some((token, index) => token === '--exclude' && runner[index + 1] === file)).toBe(true);
   }

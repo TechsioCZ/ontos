@@ -153,6 +153,7 @@
         "./verticals/sales-pipeline",
         "root:7/47",
         "./apps/shell-super-app#20/30",
+        "whole:reviewed-people-apply",
         "root:42/47",
         "root:30/47"
       ]
