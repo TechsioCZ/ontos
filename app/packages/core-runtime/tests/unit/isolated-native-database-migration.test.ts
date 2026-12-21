@@ -22,8 +22,45 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('isolated Core migra
       ] as const) {
         const error = yield* Effect.flip(runIsolatedCoreMigration(command, timeout));
         expect(error.reason).toMatch(
-          new RegExp(`^The isolated Core migration ${expected} \\(phase=${phase}, elapsed=\\d+ms\\)$`, 'u'),
+          new RegExp(
+            `^The isolated Core migration ${expected} \\(phase=${phase}, stage=${phase === 'spawn' ? 'unknown' : 'startup-connect'}, elapsed=\\d+ms\\)$`,
+            'u',
+          ),
         );
+      }
+    }),
+  );
+
+  suite.effect(
+    'reports only the bounded stage at timeout',
+    Effect.fn(function* timeoutStage() {
+      const command = child(`
+        require('node:fs').writeSync(3, Uint8Array.of(1, 2));
+        console.error('private');
+        setInterval(() => {}, 1000);
+      `);
+      const error = yield* Effect.flip(runIsolatedCoreMigration(command, '500 millis'));
+      expect(error.reason).toMatch(
+        /^The isolated Core migration timed out \(phase=exit, stage=snapshot-check, elapsed=\d+ms\)$/u,
+      );
+    }),
+  );
+
+  suite.effect(
+    'progress never overrides the exit verdict',
+    Effect.fn(function* badMarkers() {
+      for (const write of [
+        '',
+        'fs.closeSync(3)',
+        "fs.writeSync(3, 'private')",
+        'fs.writeSync(3, Uint8Array.of(2))',
+        'fs.writeSync(3, Uint8Array.of(1, 2, 3, 4))',
+      ]) {
+        const script = `const fs = require('node:fs'); ${write};`;
+        yield* runIsolatedCoreMigration(child(script));
+        const error = yield* Effect.flip(runIsolatedCoreMigration(child(`${script} process.exitCode = 7`)));
+        expect(error.reason).toContain('exited with code 7 (phase=exit, stage=');
+        expect(error.reason).not.toContain('private');
       }
     }),
   );

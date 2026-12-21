@@ -58,14 +58,21 @@ export const checkOwnerSnapshot = Effect.fn('MigrationConvergence.checkOwnerSnap
   }
 });
 
+type CoreProgress = (stage: 1 | 2 | 3 | 4) => void;
+
 export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owner')(function* run(
   owner: typeof OwnerSchema.Type,
   release: boolean,
+  progress?: CoreProgress,
 ) {
+  // source-validation
+  progress?.(1);
   const manifests = owner === 'core' ? [CORE_MIGRATION_MANIFEST] : PARTY_MIGRATION_MANIFESTS;
   const sources = yield* Effect.forEach(manifests, (manifest) => loadConvergentMigrationSource(manifest), {
     concurrency: 1,
   });
+  // snapshot-check
+  progress?.(2);
   for (const { manifest } of sources) {
     yield* checkOwnerSnapshot(owner, manifest.history, ownerSnapshotCheckCommand(owner, manifest.folder));
   }
@@ -91,7 +98,11 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
     yield* Effect.logInfo(`Party structured names preparation: ${structuredNames}`);
   });
   const prepare = owner === 'core' ? Effect.void : preparePartyOwners;
+  // transaction
+  progress?.(3);
   yield* convergeMigrationHistories(sources, prepare, release ? 'release' : 'independent');
+  // teardown
+  progress?.(4);
   return yield* Effect.logInfo('Owner migration histories converged through native Drizzle');
 });
 
@@ -100,14 +111,16 @@ export const migrationConvergenceCommand = Command.make('migration-convergence',
   release: Flag.Boolean('release').pipe(Flag.withDefault(false)),
 });
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+export const migrationCliProgram = (progress?: CoreProgress) => {
   const cli = migrationConvergenceCommand.pipe(
-    Command.withHandler(({ owner, release }) => runOwnerMigrationConvergence(owner, release)),
+    Command.withHandler(({ owner, release }) => runOwnerMigrationConvergence(owner, release, progress)),
     Command.provide(({ owner }) => migrationDatabaseLayer(owner).pipe(Layer.provide(Reactivity.layer))),
   );
-  NodeRuntime.runMain(
-    Effect.scoped(Command.run({ version: '1.0.0' })(cli)).pipe(
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    ),
+  return Effect.scoped(
+    progress ? Command.runWith(cli, { version: '1.0.0' })(['core']) : Command.run({ version: '1.0.0' })(cli),
   );
+};
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  NodeRuntime.runMain(migrationCliProgram().pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))));
 }

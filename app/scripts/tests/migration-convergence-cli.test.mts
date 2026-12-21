@@ -17,6 +17,25 @@ import {
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 it.live(
+  'rejects the former progress argument even for a matching symlink basename',
+  Effect.fn(
+    function* progressMarkers() {
+      const fs = yield* FileSystem.FileSystem;
+      const target = yield* fs.makeTempDirectoryScoped();
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-core-' });
+      yield* fs.remove(directory, { recursive: true });
+      yield* fs.symlink(target, directory);
+      const command = migrationConvergenceCommand.pipe(Command.withHandler(() => Effect.void));
+      const run = Command.runWith(command, { renderErrors: false, version: '1.0.0' });
+      yield* Effect.flip(run(['core', '--isolated-core-progress', path.basename(directory)]));
+      expect(yield* fs.readDirectory(target)).toEqual([]);
+    },
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+  ),
+);
+
+it.live(
   'defaults ordinary migrations to independent mode and preserves explicit release mode',
   Effect.fn(function* migrationModes() {
     const calls: { owner: string; release: boolean }[] = [];

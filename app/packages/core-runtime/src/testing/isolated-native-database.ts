@@ -54,15 +54,34 @@ export const runIsolatedCoreMigration = Effect.fn('IsolatedNativeDatabase.runCor
   command: ChildProcess.StandardCommand,
   timeout: Duration.Input = '30 seconds',
 ) {
+  const stages = ['startup-connect', 'source-validation', 'snapshot-check', 'transaction', 'teardown'];
+  let index = 0;
   let phase = 'spawn';
-  const [elapsed, failure] = yield* Effect.gen(function* waitForMigration() {
+  const [elapsed, failure, stage] = yield* Effect.gen(function* waitForMigration() {
     const child = yield* ChildProcess.make(command.command, command.args, {
       ...command.options,
+      additionalFds: { fd3: { type: 'output' } },
       forceKillAfter: '2 seconds',
       stderr: 'ignore',
       stdin: 'ignore',
       stdout: 'ignore',
     });
+    // Only exitCode determines completion. Drain fd 3 independently, retaining no child output.
+    yield* child.getOutputFd(3).pipe(
+      Stream.runForEach((bytes) =>
+        Effect.sync(() => {
+          for (const byte of bytes) {
+            if (index < 0 || byte !== index + 1 || byte >= stages.length) {
+              index = -1;
+              break;
+            }
+            index = byte;
+          }
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
     phase = 'exit';
     return yield* child.exitCode;
   }).pipe(
@@ -72,11 +91,14 @@ export const runIsolatedCoreMigration = Effect.fn('IsolatedNativeDatabase.runCor
       onSuccess: (code) => (code === 0 ? undefined : `exited with code ${code}`),
     }),
     Effect.timed,
+    Effect.map(
+      ([duration, result]) => [duration, result, phase === 'spawn' ? 'unknown' : (stages[index] ?? 'unknown')] as const,
+    ),
     Effect.scoped,
   );
   if (failure !== undefined) {
     return yield* unavailable(
-      `The isolated Core migration ${failure} (phase=${phase}, elapsed=${Math.round(Duration.toMillis(elapsed))}ms)`,
+      `The isolated Core migration ${failure} (phase=${phase}, stage=${stage}, elapsed=${Math.round(Duration.toMillis(elapsed))}ms)`,
     );
   }
   return yield* Effect.void;
@@ -772,14 +794,31 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
       // Core's own `db:migrate`: its main and demo migration lineages converge through the reviewed equivalence
       // plan, which a plain `drizzle-kit migrate` would replay twice.
       yield* runIsolatedCoreMigration(
-        ChildProcess.make(process.execPath, ['../../scripts/migration-convergence-cli.mts', 'core'], {
-          cwd: new URL('../../', import.meta.url).pathname,
-          env: {
-            DATABASE_ADMIN_URL: connections.admin.connectionString,
-            DATABASE_URL: connections.runtime.connectionString,
+        ChildProcess.make(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `
+            import { writeSync } from 'node:fs';
+            import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
+            import { Effect, Layer } from 'effect';
+            import { migrationCliProgram } from '../../scripts/migration-convergence-cli.mts';
+            const program = migrationCliProgram((stage) => {
+              try { writeSync(3, Uint8Array.of(stage)); } catch { /* Diagnostics are optional. */ }
+            });
+            NodeRuntime.runMain(program.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))));
+          `,
+          ],
+          {
+            cwd: new URL('../../', import.meta.url).pathname,
+            env: {
+              DATABASE_ADMIN_URL: connections.admin.connectionString,
+              DATABASE_URL: connections.runtime.connectionString,
+            },
+            extendEnv: true,
           },
-          extendEnv: true,
-        }),
+        ),
       );
       // Match the Core-only portion of the repository runtime bootstrap. No role flags,
       // passwords, source database privileges or other owner's schema are changed.
