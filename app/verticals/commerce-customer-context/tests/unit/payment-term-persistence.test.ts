@@ -2,7 +2,8 @@ import type { OperationalScope } from '@app/core-runtime';
 import { paymentTermCatalogPort } from '../../src/integrations/payment-term-catalog.ts';
 import { ScopedRoutineInvocationError, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { CurrentPaymentTermsResponse } from '@app/payment-term-catalog-contracts/current-payment-terms';
-import { Array as EffectArray, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import type { CustomerPaymentTermsState } from '../../shared/domain/payment-term-contracts.ts';
@@ -881,6 +882,69 @@ it.effect('customer and retail unchanged preferences commit without a Catalog re
     expect(
       retailChangeDefinitionRequests({ ...retailState, preferences: [] }, retailPayload.expectedRevision, change),
     ).toHaveLength(1);
+  }),
+);
+
+it.effect('matches the prepared retail selector but writes and checks expiry 500ms later', () =>
+  Effect.gen(function* retailCommit() {
+    yield* TestClock.setTime(Date.parse('2026-10-01T00:00:00.000Z'));
+    const selectorAt = DateTime.formatIso(yield* DateTime.now);
+    const committedAt = '2026-10-01T00:00:00.500Z';
+    const retailRef = { ...profileRef, resourceType: 'commerce.customer-context.retail-customer-profile' as const };
+    const before: CustomerPaymentTermsState = {
+      ...state(),
+      entitlements: [
+        { effectiveFrom: selectorAt, entitlementRef, paymentTermRef, semanticRevisionId, status: 'ACTIVE' },
+      ],
+      profileRef: retailRef,
+    };
+    const after = { ...before, preferences: [{ effectiveFrom: committedAt, paymentTermRef }], revision: 2 };
+    const payload = {
+      change: { _tag: 'SET_PREFERENCE', paymentTermRef },
+      expectedRevision: 1,
+      profileRef: retailRef,
+    } as const;
+    const writes: unknown[] = [];
+    const prepare = (definition: PaymentTermDefinition) => {
+      const transaction = transactionReturning([row('PRESENT', before, 1)], [row('APPLIED', after, 2)]);
+      const invoker: CustomerPaymentTermsScopedRoutineInvoker = {
+        invoke: (routine, values) => {
+          if (routine.routineKey === 'payment-terms.persist-state') {
+            writes.push(values[0]);
+          }
+          return transaction.invoke(routine, values);
+        },
+      };
+      const catalog = bindPreparedPaymentTermCatalog(
+        [{ at: selectorAt, paymentTermRef }],
+        Result.succeed([definition]),
+      );
+      return paymentTermsPersistenceForTransaction(persistenceContext(invoker), { catalog }).retailPreference;
+    };
+    const valid = prepare(currentDefinition());
+    const expired = ['2026-10-01T00:00:00.250Z', committedAt].map((effectiveTo) =>
+      prepare({
+        ...currentDefinition(),
+        lifecycle: { effectiveFrom: selectorAt, effectiveTo, state: 'RETIRED' },
+        retired: provenance,
+      }),
+    );
+    yield* TestClock.adjust('500 millis');
+    const attribution = {
+      actionInvocationId,
+      committedAt: DateTime.formatIso(yield* DateTime.now),
+      legalEntityId,
+      principalId,
+      selectorAt,
+      tenantId,
+    };
+    expect(yield* valid.changePreference(payload, attribution)).toEqual({ changed: true, state: after });
+    expect(writes).toMatchObject([{ actionInvocationId, expectedRevision: 1, principalId, state: after }]);
+    for (const service of expired) {
+      const failure = yield* Effect.flip(service.changePreference(payload, attribution));
+      expect(failure.code).toBe('PAYMENT_TERM_NOT_CURRENT');
+    }
+    expect(writes).toHaveLength(1);
   }),
 );
 

@@ -262,6 +262,7 @@ const preparePaymentTermsServices = Effect.fn('RetailPaymentTermPreferenceAction
   context: ActionServicePreparationContext,
 ) {
   const selector = structuredClone(payload);
+  const selectorAt = DateTime.formatIso(yield* DateTime.now);
   const bindCatalog = yield* preparePaymentTermsChangeCatalog(
     context,
     (transaction, scope) => loadRetailChangeSnapshot(transaction, scope, selector),
@@ -270,7 +271,7 @@ const preparePaymentTermsServices = Effect.fn('RetailPaymentTermPreferenceAction
       retailChangeDefinitionRequests(
         state,
         selector.expectedRevision,
-        settlePreferenceChange(selector.change, '1970-01-01T00:00:00.000Z', state.preferences),
+        settlePreferenceChange(selector.change, selectorAt, state.preferences),
       ),
   );
   const samePayload = Schema.toEquivalence(Schema.toType(ChangeRetailPaymentTermPreferencePayloadSchema));
@@ -301,7 +302,7 @@ const preparePaymentTermsServices = Effect.fn('RetailPaymentTermPreferenceAction
             actionContext.principalId === context.scope.principalId &&
             actionContext.tenantId === context.scope.tenantId &&
             actionContext.legalEntityId === context.scope.legalEntityId
-              ? services.changePreference(candidate, actionContext)
+              ? services.changePreference(candidate, { ...actionContext, selectorAt })
               : Effect.fail(
                   new RetailPaymentTermPreferenceRejected({
                     code: 'SCOPE_MISMATCH',

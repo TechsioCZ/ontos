@@ -253,6 +253,7 @@ export interface RetailPaymentTermPreferenceActionServices {
       readonly committedAt: string;
       readonly legalEntityId: string;
       readonly principalId: string;
+      readonly selectorAt?: string;
       readonly tenantId: string;
     },
   ) => Effect.Effect<ChangeRetailPaymentTermPreferenceResult, RetailPaymentTermPreferenceRejectedError>;
@@ -1452,13 +1453,28 @@ const makeRetailPaymentTermPreferenceServices = (
       );
       const change = settlePreferenceChange(payload.change, attribution.committedAt, state.preferences);
       const requests = retailChangeDefinitionRequests(state, payload.expectedRevision, change);
+      // Bind only the implicit lookup to preflight. The same definition must still cover the write instant.
+      const selectorAt =
+        payload.change._tag === 'SET_PREFERENCE' && payload.change.effectiveFrom === undefined
+          ? attribution.selectorAt
+          : undefined;
+      const selectors =
+        selectorAt === undefined ? requests : requests.map((request) => ({ ...request, at: selectorAt }));
       const definitions =
-        requests.length === 0
+        selectors.length === 0
           ? []
           : yield* catalog
-              .resolveDefinitions(requests)
+              .resolveDefinitions(selectors)
               .pipe(Effect.mapError((failure) => retailFailure('PERSISTENCE_UNAVAILABLE', failure.reason, true)));
-      if (!catalogResolvedEveryRequest(requests, definitions)) {
+      if (
+        !requests.every((request) =>
+          definitions.some(
+            (definition) =>
+              catalogDefinitionIsCurrentFor(definition, request) &&
+              (selectorAt === undefined || catalogDefinitionIsCurrentFor(definition, { ...request, at: selectorAt })),
+          ),
+        )
+      ) {
         return yield* retailFailure(
           'PAYMENT_TERM_NOT_CURRENT',
           'The selected Payment Term is not currently available from its owner',

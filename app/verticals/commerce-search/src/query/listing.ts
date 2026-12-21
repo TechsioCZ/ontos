@@ -637,7 +637,7 @@ export const retailPriceCohorts = <Product extends Ref, Selection extends Priced
   }[],
   hits: readonly {
     readonly exactTarget?: ExactSelection;
-    readonly identity: { readonly productRef: { readonly resourceId: string } };
+    readonly identity: { readonly productRef: Ref };
   }[],
   roster: readonly {
     readonly productRef: Product;
@@ -676,18 +676,25 @@ export const listingStockRoster = (
   pageHits: Parameters<typeof retailPriceCohorts>[1],
   hits: Parameters<typeof retailPriceCohorts>[2],
   roster: StockRosterProducts,
-) =>
-  retailPriceCohorts(
+) => {
+  // Catalog prices in inventory order. Stock belongs to the public page, in Core hit order.
+  const positions = new Map(hits.map(({ identity }, index) => [catalogSearchRefKey(identity.productRef), index]));
+  const position = ({ productRef }: StockRosterProducts[number]) =>
+    positions.get(catalogSearchRefKey(productRef)) ?? hits.length;
+  return retailPriceCohorts(
     options,
     pageHits,
     hits,
-    roster.map(({ productRef, selections }) => ({
-      productRef,
-      selections: selections.flatMap(({ quantityBasis: { unitRef }, selection: { packageOption, variantRef } }) =>
-        packageOption === undefined && isProductUnitRef(unitRef) ? [{ selection: { unitRef, variantRef } }] : [],
-      ),
-    })),
+    roster
+      .toSorted((left, right) => position(left) - position(right))
+      .map(({ productRef, selections }) => ({
+        productRef,
+        selections: selections.flatMap(({ quantityBasis: { unitRef }, selection: { packageOption, variantRef } }) =>
+          packageOption === undefined && isProductUnitRef(unitRef) ? [{ selection: { unitRef, variantRef } }] : [],
+        ),
+      })),
   ).map(({ productRef, selections }) => ({ productRef, variants: selections }));
+};
 
 type AssembledHits = Effect.Success<ReturnType<typeof assembleProducts>>;
 

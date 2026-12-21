@@ -30,10 +30,6 @@ import { acceptanceWorldOptions, seedAcceptanceWorld } from '../support/storefro
  * BLOCKED_UPSTREAM with its reason.
  */
 
-/** The defects the run observes today. A row leaves this list when its defect is fixed, never to make the run green. */
-// E1-15 demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)
-const KNOWN_FAILURES: readonly string[] = ['E1-15'];
-
 /**
  * The rows the composed run proves today; a row that stops passing fails this test. The rows only a browser answers
  * (`BROWSER_ROWS`) are required too when the run has a browser.
@@ -56,6 +52,7 @@ const PROVEN = [
   'E1-12.alias',
   'E1-13.guest',
   'E1-14',
+  'E1-15',
   'E1-16',
   'E1-17',
   'E1-18',
@@ -99,7 +96,7 @@ const composedRun = withAccessAdminCase((accessCase) =>
       expect(
         failures.map(({ id }) => id),
         JSON.stringify(failures.map(({ outcome }) => outcome)),
-      ).toEqual(KNOWN_FAILURES);
+      ).toEqual([]);
       const browsing = (yield* browserMode) === 'on';
       for (const id of browsing ? [...PROVEN, ...BROWSER_ROWS] : PROVEN) {
         expect(report.rows.find((row) => row.id === id)?.outcome.status, id).toBe('PASS');
@@ -107,7 +104,7 @@ const composedRun = withAccessAdminCase((accessCase) =>
       // The Category half of H-01 cannot be observed: no response of the Storefront API carries a Category.
       expect(report.rows.find((row) => row.id === 'H-01.categories')?.outcome.status).toBe('BLOCKED_UPSTREAM');
       for (const row of report.rows) {
-        if (row.family !== 'H' && !KNOWN_FAILURES.includes(row.id)) {
+        if (row.family !== 'H') {
           expect(['NOT_RUN', 'BLOCKED_UPSTREAM', 'PASS'], row.id).toContain(row.outcome.status);
         }
       }

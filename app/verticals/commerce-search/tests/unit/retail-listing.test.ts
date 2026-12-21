@@ -10,7 +10,10 @@ import type { ProductRef } from '@app/catalog-selection-contracts/resources/prod
 import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { StorefrontMetricFacetSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { StorefrontMetricFacet } from '@app/commerce-search-contracts/domain/storefront-search';
-import { RetailListingPricingSchema } from '@app/commerce-search-contracts/storefront-product-search';
+import {
+  RetailListingPricingSchema,
+  StorefrontProductSearchResponseSchema,
+} from '@app/commerce-search-contracts/storefront-product-search';
 import {
   CoreSearchProjectionStore,
   ReadPermissionDenied,
@@ -32,7 +35,7 @@ import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema 
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { storefrontListingQueryOptions } from '../../api/query-live.ts';
+import { answerStorefrontQuery, storefrontListingQueryOptions } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
 import { validateMerchandising } from '../../src/configuration/merchandising/rules.ts';
@@ -55,7 +58,7 @@ import type { EffectiveSearchConfiguration } from '../../src/query/configuration
 import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
-import { runProductListing } from '../../src/query/listing.ts';
+import { listingStockRoster, runProductListing } from '../../src/query/listing.ts';
 import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
 import { unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
@@ -1613,3 +1616,68 @@ it.effect('a Pin and Boost reorder a priced page but change no facet hypothesis 
     expect(promoted).toMatchObject({ metricScope: 'MATCHING_SELECTIONS', products: { total: { value: 2 } } });
   }),
 );
+
+it.effect('keeps stock in hit order when a price-sorted page differs from Catalog inventory order', () =>
+  Effect.gen(function* pricedStockOrder() {
+    const population = Array.from({ length: 7 }, (_, index) => product(wire.id(100 + index)));
+    const visible = population.slice(0, -1);
+    const pricing = visible.filter((_, index) => index !== 2);
+    const promoted = product(wire.id(105));
+    const allowedSorts = ['RELEVANCE', 'PRICE_ASC', 'PRICE_DESC'] as const;
+    const attempt = yield* fixture(promoted, { allowedSorts }, population);
+    for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
+      const page = yield* attempt({
+        approved: visible.map(({ resourceId }) => resourceId),
+        filters: {},
+        metricFacets: true,
+        pageSize: 24,
+        pricing,
+        sort,
+        stock: 'named',
+      }).result;
+      expect(page).toMatchObject({
+        appliedSort: sort,
+        products: { hits: [{ identity: { productRef: promoted } }, {}, {}, {}, {}], stock: { state: 'named' } },
+        retailPricing: { priceCohorts: pricing.map((productRef) => ({ productRef })) },
+      });
+      yield* answerStorefrontQuery(Effect.succeed(page), StorefrontProductSearchResponseSchema);
+      const valid = Schema.is(StorefrontProductSearchResponseSchema);
+      if (!valid(page) || !('products' in page) || page.products.stock?.state !== 'named') {
+        throw new Error('Expected a released page with named stock');
+      }
+      const hiddenProduct = product(wire.id(106));
+      const mismatched = page.products.stock.products.map((entry, index) =>
+        index === 0 ? { ...entry, productRef: hiddenProduct } : entry,
+      );
+      expect(valid({ ...page, products: { ...page.products, stock: { products: mismatched, state: 'named' } } })).toBe(
+        false,
+      );
+    }
+  }),
+);
+
+it('keeps a stocked selection with its Product when the other hit has no variants', () => {
+  const stocked = product(wire.productRef.resourceId);
+  const empty = product(wire.id(1));
+  const catalog = pricedCatalog([stocked], 'current', assessedAt);
+  if (catalog === null) {
+    throw new Error('Expected priced selections');
+  }
+  const roster = [...catalog.selections.products, { productRef: empty, selections: [] }];
+  const named = { productRef: stocked, variants: [{ unitRef: wire.unitRef, variantRef: wire.variantRef }] };
+  const other = { productRef: empty, variants: [] };
+  for (const expected of [
+    [other, named],
+    [named, other],
+  ]) {
+    const hits = expected.map(({ productRef }) => ({ identity: { productRef } }));
+    expect(
+      listingStockRoster(
+        { priceAvailabilityPolicy: 'PRODUCT_LEVEL', variantPolicy: 'BROAD_PRODUCT' },
+        expected.map(({ productRef }) => ({ document: { ref: productRef }, matchedMembers: [] })),
+        hits,
+        roster,
+      ),
+    ).toEqual(expected);
+  }
+});
