@@ -45,7 +45,7 @@ case "$mode" in
 esac
 while IFS= read -r -d '' path; do
   case "$path" in
-    app/apps/shell-super-app/*|app/packages/*|app/verticals/*|app/package.json|app/pnpm-lock.yaml|app/pnpm-workspace.yaml|app/tsconfig*|app/scripts/ci/*|.github/*|lefthook.yml)
+    app/apps/shell-super-app/*|app/packages/*|app/verticals/*|app/package.json|app/pnpm-lock.yaml|app/pnpm-workspace.yaml|app/tsconfig*|app/scripts/ci/*|.github/actions/lint-app/*|.github/workflows/ultramodern-workspace-gates.yml|lefthook.yml)
       run_shell=true ;;
   esac
   case "$path" in

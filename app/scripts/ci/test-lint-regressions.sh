@@ -24,6 +24,8 @@ git -c user.name='Lint fixture' -c user.email='lint@example.invalid' commit --qu
 ln -s "$hook" app/node_modules/.bin/lefthook
 local_skip() {
   cp "$root/lefthook.yml" lefthook.yml
+  mkdir -p app/scripts/ci
+  cp "$root/app/scripts/ci/pre-push-fast-checks.sh" app/scripts/ci/
   mkdir -p .github
   printf 'workflow\n' >.github/a
   git add .github/a
