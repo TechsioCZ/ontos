@@ -1099,6 +1099,7 @@ it.live('rejects an approved remote name that collides with the native Shell hos
 
 /** The props a page and its `preloadPage` both receive for `model` under the authenticated shell fixture. */
 const expectedPageProps = (model: ResolvedPageModel): ModulePageProps => ({
+  compositionRevision: model.target.compositionRevision,
   context: {
     displayName: 'Ada Lovelace',
     legalEntityId: '20000000-0000-4000-8000-000000000001',

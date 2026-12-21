@@ -442,11 +442,15 @@ it.live.each(disabledMediaCases)(
       const runs = yield* renderResourcePage(readyModel(resourceFixture({ media: { enabled: false, reason } })));
 
       expect(attachButton().hasAttribute('disabled')).toBe(true);
+      // The authorized Billing menu prepares in the background independently of the disabled action.
+      const endpoints = () => bff.requests.map(({ endpoint }) => endpoint);
+      yield* Effect.promise(() => waitFor(() => expect(endpoints()).toEqual(['currentSession'])));
 
       yield* Effect.promise(() => user.click(attachButton()));
 
       expect(runs).not.toHaveBeenCalled();
-      expect(bff.requests).toEqual([]);
+      expect(attachments(bff)).toEqual([]);
+      expect(endpoints()).toEqual(['currentSession']);
     }).pipe(Effect.provide(bff.browser));
   },
 );
