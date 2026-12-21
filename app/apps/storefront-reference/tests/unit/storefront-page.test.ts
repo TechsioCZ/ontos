@@ -154,3 +154,23 @@ it('shows a delivered image at its address with its alt, and only the words of a
   expect(html.match(/<img /gu)).toHaveLength(1);
   expect(html).toContain('Kufr');
 });
+
+it('shows a delivered decorative image with an empty alt, and nothing of a blocked one', () => {
+  const src = 'https://api.example.test/core/media/public/public-2';
+  const placement = { decorative: true, kind: 'mediaPlacement' as const };
+  const html = render(
+    productView({
+      contents: [
+        {
+          blocks: [
+            { ...placement, id: 'a', media: { kind: 'DELIVERED', src } },
+            { ...placement, id: 'b', media: { kind: 'BLOCKED_UPSTREAM' } },
+          ],
+          title: 'Ozdoby',
+        },
+      ],
+    }),
+  );
+  expect(html).toContain(`<img alt="" src="${src}"/>`);
+  expect(html.match(/<img /gu)).toHaveLength(1);
+});
