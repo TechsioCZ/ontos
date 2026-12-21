@@ -159,7 +159,7 @@ it.effect('blocks a stocked 503 on each route with that route and its stocked ow
     const checks = yield* recorder.checks;
     expect(checks.map(({ verdict }) => verdict)).toEqual(['BLOCKED', 'BLOCKED', 'BLOCKED', 'PASS']);
     expect(checks[0]).toMatchObject({ fields: { code: CONFIGURATION_UNAVAILABLE, route: 'listing' }, httpStatus: 503 });
-    expect(checks[0]?.expected).toContain('search.list with 8 owner attempts');
+    expect(checks[0]?.expected).toContain('search.list with 9 owner attempts');
     expect(checks[1]?.expected).toContain('search.full with 5 owner attempts');
     expect(yield* recorder.needsOnDev).toEqual([checks[0]?.expected, checks[1]?.expected]);
   }).pipe(Effect.provide(ProofRecorderLive)),

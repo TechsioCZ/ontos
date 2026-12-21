@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
+import { Config, ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { parse } from 'yaml';
 
@@ -11,7 +11,7 @@ import {
   localStorefrontValues,
 } from './local-environment-values.mts';
 import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
-import { ChannelRouteLimitsSchema } from '@app/commerce-storefront-api-contracts/deployment';
+import { ChannelRouteLimitsSchema, channelRouteOwnerAttempts } from '@app/commerce-storefront-api-contracts/deployment';
 
 const spiceDbGrpcPort = '50052';
 const spiceDbHttpPort = '8444';
@@ -226,13 +226,21 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
   }),
 );
 
+const decodeStorefrontLimits = Schema.decodeUnknownSync(Schema.fromJsonString(ChannelRouteLimitsSchema));
+const expectStorefrontLimits = (limits: typeof ChannelRouteLimitsSchema.Type) => {
+  // The schema accepts deployments without prices or stock; these environments serve both.
+  for (const route of ['search.preview', 'search.full', 'search.list'] as const) {
+    expect(limits[route].maxOwnerAttempts).toBe(channelRouteOwnerAttempts(route));
+  }
+};
+
 it('keeps the route limits of the environment template complete, because a missing key stops every route', () => {
   const line = readFileSync(new URL('../.env.example', import.meta.url), 'utf-8')
     .split('\n')
     .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
   expect(line).toBeDefined();
   const value = line?.slice('ONTOS_STOREFRONT_ROUTE_LIMITS='.length) ?? '';
-  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
+  expectStorefrontLimits(decodeStorefrontLimits(value));
 });
 
 it('keeps the deployed Zerops app route limits sufficient for every storefront route', () => {
@@ -248,5 +256,5 @@ it('keeps the deployed Zerops app route limits sufficient for every storefront r
   const { zerops } = Schema.decodeUnknownSync(deployment)(parse(contents));
   const app = zerops.find(({ setup }) => setup === 'app');
   const value = app?.run.envVariables['ONTOS_STOREFRONT_ROUTE_LIMITS'];
-  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
+  expectStorefrontLimits(decodeStorefrontLimits(value));
 });

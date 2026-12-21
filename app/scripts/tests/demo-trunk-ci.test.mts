@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { parse } from 'yaml';
+import { isMap, isScalar, isSeq, parse, parseDocument } from 'yaml';
 
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import type { CiScope } from '../plan-ci-checks.mts';
@@ -182,6 +182,39 @@ const DEPLOY_GATE_READS = new Set([
   'app/scripts/zerops/reuse-shard-units.sh',
 ]);
 
+const DEV_REFERENCE = 'ops/zerops-dev/reference_artifact.py';
+// Demo candidates run stage-runtime independently of the scoped matrices. Exclude only its exact proof command,
+// keeping even a second use of the same script in a skipped job visible to the path scanner.
+const matrixReaderText = (referrer: string, text: string) => {
+  if (referrer !== GATES_WORKFLOW_FILE) {
+    return text;
+  }
+  const workflow = parseDocument(text);
+  const steps = workflow.getIn(['jobs', 'stage-runtime', 'steps']);
+  if (isSeq(steps)) {
+    for (const step of steps.items) {
+      if (!isMap(step)) {
+        continue;
+      }
+      const run = step.get('run', true);
+      if (isScalar(run) && run.value === `python3 ${DEV_REFERENCE}` && run.range) {
+        return text.slice(0, run.range[0]) + text.slice(run.range[1]);
+      }
+    }
+  }
+  return text;
+};
+
+it('allows the DEV reference proof only in stage-runtime, not also in a scoped matrix job', () => {
+  const proof = `jobs:\n  stage-runtime:\n    steps:\n      - run: python3 ${DEV_REFERENCE}`;
+  const matrix = `\n  source:\n    steps:\n      - run: python3 ${DEV_REFERENCE}`;
+  const reads = (text: string) =>
+    names(GATES_WORKFLOW_FILE, matrixReaderText(GATES_WORKFLOW_FILE, text), DEV_REFERENCE);
+  expect(inScope(STAGE, DEV_REFERENCE)).toBe(true);
+  expect(reads(proof)).toBe(false);
+  expect(reads(proof + matrix)).toBe(true);
+});
+
 /** The referrers that name a scoped file without reading it in any skipped row. */
 const exempt = (referrer: string, file: string) =>
   toolingTest(referrer) ||
@@ -223,7 +256,7 @@ it('keeps every stage-delivery file out of everything a scoped plan skips', () =
     if (scopedSet.has(referrer)) {
       return [];
     }
-    const named = namedPaths(referrer, text);
+    const named = namedPaths(referrer, matrixReaderText(referrer, text));
     return scoped
       .filter((file) => referrer !== file && !exempt(referrer, file) && namesFile(named, file))
       .map((file) => `${referrer} names ${file}`);

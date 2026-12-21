@@ -6,7 +6,7 @@
   "description": "Server-rendered reference Storefront Application.",
   "scripts": {
     "dev": "modern dev",
-    "build": "export ONTOS_STOREFRONT_CLIENT_ID=\"${ONTOS_STOREFRONT_CLIENT_ID:-build-canary-client-id}\" ONTOS_STOREFRONT_CLIENT_SECRET=\"${ONTOS_STOREFRONT_CLIENT_SECRET:-build-canary-client-secret}\" && modern build --deploy-target node && modern deploy --skip-build --deploy-target node && pnpm scan:client-bundle && pnpm test:served",
+    "build": "export ONTOS_STOREFRONT_CLIENT_ID=\"${ONTOS_STOREFRONT_CLIENT_ID:-build-canary-client-id}\" ONTOS_STOREFRONT_CLIENT_SECRET=\"${ONTOS_STOREFRONT_CLIENT_SECRET:-build-canary-client-secret}\" && tsrs -b ../../packages/storefront-url-contracts ../../packages/storefront-foundation && modern build --deploy-target node && modern deploy --skip-build --deploy-target node && pnpm scan:client-bundle && pnpm test:served",
     "scan:client-bundle": "node ./scripts/scan-client-bundle.mts",
     "serve": "modern serve",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",

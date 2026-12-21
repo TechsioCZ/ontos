@@ -442,7 +442,9 @@ test.describe('interactive search', () => {
     const stock = page.locator('main input[type=checkbox][id$="-stock"]');
     await stock.click();
     await expect(page).toHaveURL(/stock/u);
-    await expect(page.locator('main aside > p:not(:empty)')).toBeVisible();
+    await expect(
+      page.locator('main aside').getByText('Počty u filtrů nyní nelze určit', { exact: true }),
+    ).toBeVisible();
     await expect(page.locator('main aside fieldset')).toHaveCount(0);
     await expect(stock).toBeChecked();
     await stock.click();

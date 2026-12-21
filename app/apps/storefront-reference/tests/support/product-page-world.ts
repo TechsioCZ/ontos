@@ -24,6 +24,7 @@ import { HostResolutionSchema } from '@app/storefront-url-contracts';
 import { Duration, Layer, Redacted, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 
+import { PortalChanges } from '../../src/bff/portal-session.ts';
 import { StorefrontSecurity } from '../../src/bff/storefront-security.ts';
 
 export const host = 'shop.example.test';
@@ -460,12 +461,13 @@ export const productWorld = ({
     Digest.layerWebCrypto,
     Layer.succeed(StorefrontSecurity, { notFoundFloor: Duration.millis(floorMillis) }),
   );
+  const services = PortalChanges.layer(StorefrontConnection).pipe(Layer.provideMerge(base));
   const owners = CsrfTokens.layer.pipe(
     Layer.provideMerge(StorefrontOwnerFacts.layer),
     Layer.provideMerge(D24Reader.layer),
     Layer.provideMerge(CallLimits.layer),
     Layer.provideMerge(StorefrontTokenProvider.layer),
-    Layer.provideMerge(base),
+    Layer.provideMerge(services),
   );
   const layer = Layer.mergeAll(
     registryPageLayer.pipe(Layer.orDie),
@@ -496,7 +498,7 @@ export const productWorld = ({
     server: D24Reader.connectionLayer.pipe(
       Layer.provideMerge(CallLimits.layer),
       Layer.provideMerge(StorefrontTokenProvider.connectionLayer),
-      Layer.provideMerge(base),
+      Layer.provideMerge(services),
     ),
     /** From now on the Storefront API answers the page's own Product with this status. */
     refuseProduct: (status: 404 | 503) => {
