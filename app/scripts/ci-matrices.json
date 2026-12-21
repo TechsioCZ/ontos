@@ -178,7 +178,6 @@
         "root:25/47",
         "root:22/47",
         "root:37/47",
-        "./apps/shell-super-app#14/30",
         "./apps/shell-super-app#29/30"
       ]
     },
@@ -423,7 +422,8 @@
         "./verticals/payment-term-catalog#3/3",
         "./verticals/price-group-catalog#1/4",
         "./apps/shell-super-app#2/30",
-        "./apps/shell-super-app#26/30"
+        "./apps/shell-super-app#26/30",
+        "./apps/shell-super-app#14/30"
       ],
       "proof-packages": [
         "@app/shell-super-app",
