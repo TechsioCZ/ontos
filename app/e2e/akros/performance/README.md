@@ -39,17 +39,17 @@ network region, time, build SHA and sample count for comparisons.
 
 ## Coverage backlog; no blanket claim
 
-| Surface / role | Scenario to add and demonstrate | Side-effect policy |
-|---|---|---|
-| Guest AKROS / N1 | Public home, category, product detail, search, blog, information pages, feeds; local cart + checkout recap | Public read and browser-local only, stop before place order |
-| Verified retail | Registration, verified login, guest cart carry-over, saved carts, order history and documents | Dedicated synthetic fixtures; signup/e-mail and saved-cart writes only in isolated environment |
-| B2B buyer | Company admission, effective market, price group, stock, price/units, order recap | Dedicated synthetic company and customer; no order submission on live/STABLE |
-| AKROS staff | Shell Home/menu/tenant, Products and product detail; Orders and chosen order detail; Customers and selected detail; Pages, Articles, Feeds | Current baseline adds six list routes; extend by exact synthetic detail IDs and approved role |
-| Staff cross-cutting | Permission denial for a genuine dispatch role fixture, switching permitted seller/tenant, exact route correctness on back/refresh, Shell search | No ACL manipulation, compare safely configured roles |
-| Stock, assortment, pricing, integrations | Catalog/SKU mapping, stock movement and availability, price lists, quantity breaks, promotions/tax, symmetry of ABRA export/receipt | Stage bounded isolated fixtures; no production ABRA, checkout, bank, mail or payment calls |
-| CRM, projects, work tasks, workforce | Pipeline/leads, permitted contacts, activities/tasks, project overview, workforce roster | Confirm deployment and roles; writes only on dedicated isolated fixture |
-| Finance, property, facility, privacy and agreements | Billing/payment views, property/lease/facility views, agreement/privacy read paths | Confirm manifest and actually enabled tenant/role; no real records |
-| Operations / administrator | Enabled integrations and services, explicit error rendering and cross-tenant separation | Read-only test roles; no elevated production sessions or changes |
+| Surface / role                                      | Scenario to add and demonstrate                                                                                                                 | Side-effect policy                                                                             |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Guest AKROS / N1                                    | Public home, category, product detail, search, blog, information pages, feeds; local cart + checkout recap                                      | Public read and browser-local only, stop before place order                                    |
+| Verified retail                                     | Registration, verified login, guest cart carry-over, saved carts, order history and documents                                                   | Dedicated synthetic fixtures; signup/e-mail and saved-cart writes only in isolated environment |
+| B2B buyer                                           | Company admission, effective market, price group, stock, price/units, order recap                                                               | Dedicated synthetic company and customer; no order submission on live/STABLE                   |
+| AKROS staff                                         | Shell Home/menu/tenant, Products and product detail; Orders and chosen order detail; Customers and selected detail; Pages, Articles, Feeds      | Current baseline adds six list routes; extend by exact synthetic detail IDs and approved role  |
+| Staff cross-cutting                                 | Permission denial for a genuine dispatch role fixture, switching permitted seller/tenant, exact route correctness on back/refresh, Shell search | No ACL manipulation, compare safely configured roles                                           |
+| Stock, assortment, pricing, integrations            | Catalog/SKU mapping, stock movement and availability, price lists, quantity breaks, promotions/tax, symmetry of ABRA export/receipt             | Stage bounded isolated fixtures; no production ABRA, checkout, bank, mail or payment calls     |
+| CRM, projects, work tasks, workforce                | Pipeline/leads, permitted contacts, activities/tasks, project overview, workforce roster                                                        | Confirm deployment and roles; writes only on dedicated isolated fixture                        |
+| Finance, property, facility, privacy and agreements | Billing/payment views, property/lease/facility views, agreement/privacy read paths                                                              | Confirm manifest and actually enabled tenant/role; no real records                             |
+| Operations / administrator                          | Enabled integrations and services, explicit error rendering and cross-tenant separation                                                         | Read-only test roles; no elevated production sessions or changes                               |
 
 The role-specific manifest and safe dataset determine the exact active pages.
 Enumerate each permitted surface with the loaded Shell menu under each fixture;

@@ -1820,7 +1820,9 @@ const withOwnerPage = (catalog: ShellInstalledCatalog, target: ResolvedModuleTar
 export const resolveModuleTargetHandler = Effect.fn('shell.composition.resolveModuleTarget')(
   function* resolveModuleTargetHandlerEffect(request: RequestWithHeaders, payload: ResolveModuleTargetPayload) {
     yield* noStore;
-    const session = yield* requireShellSession(request.headers).pipe(observeGatewayPhase('module-target-authentication'));
+    const session = yield* requireShellSession(request.headers).pipe(
+      observeGatewayPhase('module-target-authentication'),
+    );
     if (session.state !== 'authenticated' && session.state !== 'tenant_authenticated') {
       return yield* failShellProblem(shellSelectionRequiredProblem());
     }
