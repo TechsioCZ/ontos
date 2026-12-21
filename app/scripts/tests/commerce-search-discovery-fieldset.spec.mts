@@ -44,8 +44,14 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
   const refusedValidationId = randomUUID();
   const revisionId = randomUUID();
   const validationId = randomUUID();
-  const titleOff = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] };
-  // Content title off with the Content group on is refused first. Only the draft that also disables the group activates.
+  // A new Tenant's current defaults search the Content title and text: only both off leave the group unmatchable.
+  const contentFieldsOff = {
+    fields: [
+      { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+      { enabled: false, key: { kind: 'CONTENT_TEXT' } },
+    ],
+  };
+  // The first draft leaves the group on and must be refused. The second also disables the group.
   const receipts = [
     { draftVersion: 1, revisionId: refusedRevisionId },
     {
@@ -69,7 +75,7 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
     { activationId: randomUUID(), generation: 1, revisionId },
   ];
   const bodies = [
-    { expectedDraftVersion: 0, options: [{ ...target, options: titleOff }], target },
+    { expectedDraftVersion: 0, options: [{ ...target, options: contentFieldsOff }], target },
     { expectedGeneration: 0, revisionId: refusedRevisionId, target },
     {
       expectedGeneration: 0,
@@ -81,7 +87,7 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
       options: [
         {
           ...target,
-          options: { ...titleOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
+          options: { ...contentFieldsOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
         },
       ],
       target,

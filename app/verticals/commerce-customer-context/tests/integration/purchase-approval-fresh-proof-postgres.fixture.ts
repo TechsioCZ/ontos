@@ -259,18 +259,46 @@ const runApprovalFreshMigrationCommand = Effect.fn('ApprovalFreshProofTests.migr
     stdin: 'ignore',
     stdout: 'pipe',
   });
-  const [status, stderr] = yield* Effect.all(
-    [child.exitCode, child.stderr.pipe(Stream.decodeText(), Stream.mkString), Stream.runDrain(child.stdout)],
+  const [status, stdout, stderr] = yield* Effect.all(
+    [
+      child.exitCode,
+      child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+    ],
     {
       concurrency: 3,
     },
   );
   if (Number(status) !== 0) {
+    // Effect may report CLI failures on stdout. Never forward command output or migration identifiers.
+    const output = `${stdout}\n${stderr}`;
+    const evidence = [
+      ['connection', 'CONNECTION_FAILED', /Migration database connection failed/u],
+      ['source', 'SNAPSHOT_UNAVAILABLE', /Pinned snapshot is unavailable/u],
+      ['source', 'SNAPSHOT_CHANGED', /Pinned snapshot bytes changed/u],
+      ['source', 'HISTORY_UNREADABLE', /Unable to read native migration history/u],
+      ['snapshot', 'TIMEOUT', /Native snapshot check timed out/u],
+      ['snapshot', 'PLATFORM_FAILURE', /Native snapshot check platform failure/u],
+      ['snapshot', 'NONZERO_EXIT', /Native snapshot check exited with code/u],
+      ['journal', 'UNKNOWN_IDENTITY', /Applied migration identity, timestamp or content hash is not recognized/u],
+      ['journal', 'UPGRADE_REQUIRED', /Existing journal requires a separate version upgrade/u],
+      ['journal', 'UNREADABLE', /Journal existence is unknown|Applied journal rows are malformed/u],
+      [
+        'plan',
+        'EQUIVALENCE_REJECTED',
+        /Duplicate local migration identity|Historical equivalent migration|Snapshot convergence checkpoint|Both equivalent naming lineages|An equivalent migration has no applied predecessor|Convergence checkpoint has incomplete historical evidence/u,
+      ],
+      ['admission', 'FENCE_REJECTED', /MigrationFenceError/u],
+      ['convergence', 'TRANSACTION_FAILED', /Native migration convergence failed/u],
+    ] as const;
+    const match = evidence.find((entry) => entry[2].test(output));
     yield* Effect.logError({
-      diagnostic: stderr.slice(-2500),
+      causeClass: match?.[1] ?? 'UNKNOWN',
+      exitCode: Number(status),
       failureClass: 'OWNED_MIGRATION_COMMAND_FAILED',
       operation: command,
       owner,
+      phase: match?.[0] ?? 'unknown',
     });
   }
   expect(Number(status)).toBe(0);

@@ -179,7 +179,7 @@ export const verifyDiscoveryFieldset = Effect.fn('Discovery.verifyFieldset')(fun
       const items = visible
         ? [{ contentId: own.contentId, language, link: discoveryUnavailableLink, name: title, useKey }]
         : [];
-      // Without its title field the Content group is switched off, never an empty group that looks searched.
+      // Without either searchable field the Content group is switched off, never an empty group that looks searched.
       const full = yield* exchange(token, 'searches', visible);
       if (
         !isDeepStrictEqual(full, {

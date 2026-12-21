@@ -920,7 +920,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     storefront: other.storefront,
   });
   yield* other.verify;
-  // B keeps the PAGE published. Disable title matching before either tenant opens a cursor.
+  // B keeps the PAGE published. Disable Content title and text matching before either tenant opens a cursor.
   const fieldsetProof = yield* verifyDiscoveryFieldset({
     ...client,
     activate: other.activate,

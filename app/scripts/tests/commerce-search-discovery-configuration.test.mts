@@ -387,9 +387,9 @@ const exerciseContent = (override?: { at: number; patch: object; status?: number
   return { calls, run };
 };
 
-describe('Content title discovery configuration', () => {
+describe('Content fieldset discovery configuration', () => {
   it.effect(
-    'refuses Content title off with the Content group on, then disables both and binds the activation to one deployment and storefront',
+    'refuses Content title and text off with the Content group on, then disables both and binds the activation to one deployment and storefront',
     () =>
       Effect.gen(function* verifyContent() {
         const { calls, run } = exerciseContent();
@@ -409,9 +409,15 @@ describe('Content title discovery configuration', () => {
           expect(request.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
         }
         const bodies = yield* Effect.promise(() => Promise.all(calls.map((request) => request.json())));
-        const titleOff = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] };
+        // A new Tenant's current defaults search the Content title and text: only both off leave the group unmatchable.
+        const contentFieldsOff = {
+          fields: [
+            { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+            { enabled: false, key: { kind: 'CONTENT_TEXT' } },
+          ],
+        };
         expect(bodies).toStrictEqual([
-          { expectedDraftVersion: 0, options: [{ ...target, options: titleOff }], target },
+          { expectedDraftVersion: 0, options: [{ ...target, options: contentFieldsOff }], target },
           { expectedGeneration: 0, revisionId: refusedRevisionId, target },
           {
             expectedGeneration: 0,
@@ -423,7 +429,7 @@ describe('Content title discovery configuration', () => {
             options: [
               {
                 ...target,
-                options: { ...titleOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
+                options: { ...contentFieldsOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
               },
             ],
             target,

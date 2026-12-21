@@ -163,9 +163,14 @@ const lexicalDefaults = {
   variantPolicy: 'STRICT_COMPATIBILITY',
   wordPrefixEnabled: true,
 } as const;
-// Content title is the only Content field the shipped v1 defaults turn on. With it off, the Content group must be
-// off too unless Content text is enabled.
-const unmatchableContent = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } as const;
+// A new Tenant starts on the current business defaults (v2), which search the Content title and the published Content
+// text. With both off, the Content group must be off too.
+const unmatchableContent = {
+  fields: [
+    { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+    { enabled: false, key: { kind: 'CONTENT_TEXT' } },
+  ],
+} as const;
 const relevanceOrder = { ...productsOnly, defaultSort: 'RELEVANCE' } as const;
 const policies = {
   afterHidden: relevanceOrder,
@@ -410,7 +415,7 @@ const activateReady = (input: ActivationAccess, draft: Exclude<ReadyDraft, { rea
 export const activateDiscoveryContentField = Effect.fn('Discovery.activateContentField')(function* activateContent(
   input: ActivationAccess,
 ) {
-  // Content title off with the Content group still on could only ever answer empty: validation must refuse it.
+  // Content title and text off with the Content group still on could only ever answer empty: validation must refuse it.
   const refused = yield* prepareDraft(input, { policy: 'unmatchableContent' });
   if (
     refused.validation.outcome !== 'BLOCKED' ||

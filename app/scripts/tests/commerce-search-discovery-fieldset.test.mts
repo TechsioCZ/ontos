@@ -25,7 +25,7 @@ const fixture = Effect.gen(function* fixture() {
   };
 });
 
-describe('Tenant B Content title field activation', () => {
+describe('Tenant B Content fieldset activation', () => {
   it.effect('binds the opaque revision to the deployment, groups, tenants and projection lanes', () =>
     Effect.gen(function* binding() {
       const input = yield* fixture;
