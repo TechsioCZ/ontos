@@ -144,10 +144,18 @@ export const getDeliveryLocation = (draft: CheckoutDraft): string => {
   return `${address.street}, ${address.postalCode} ${address.city}`;
 };
 
-export const selectDelivery = (draft: CheckoutDraft, deliveryId: string): CheckoutDraft => ({
-  ...draft,
-  deliveryId,
-});
+export const PICKUP_SHIPPING_METHOD = "OSOBNI_ODBER";
+export const isPickupDelivery = (deliveryId: string | undefined): boolean =>
+  deliveryId === PICKUP_SHIPPING_METHOD;
+
+export const selectDelivery = (draft: CheckoutDraft, deliveryId: string): CheckoutDraft => {
+  const next = { ...draft, deliveryId };
+  // Personal pickup has no delivery address; switching to it returns the order to the billing address.
+  if (isPickupDelivery(deliveryId)) {
+    next.differentDeliveryAddress = false;
+  }
+  return next;
+};
 export const selectPayment = (draft: CheckoutDraft, paymentMethodId: string): CheckoutDraft => ({
   ...draft,
   paymentMethodId,

@@ -13,8 +13,17 @@ import { AddressFields } from "./address-fields";
 import { formatCountry } from "./checkout-format";
 import { SavedCheckoutAddress } from "./saved-checkout-address";
 import type { CheckoutSavedAddress } from "@/ontos/address-book";
-import { ORDER_NOTE_MAX_LENGTH, validateAddresses } from "@/features/checkout/checkout-state";
-import type { CheckoutAddress } from "@/features/checkout/checkout-state";
+import {
+  getDelivery,
+  isPickupDelivery,
+  ORDER_NOTE_MAX_LENGTH,
+  validateAddresses,
+} from "@/features/checkout/checkout-state";
+import type {
+  CheckoutAddress,
+  CheckoutDraft,
+  CheckoutErrors,
+} from "@/features/checkout/checkout-state";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 
 /** A market that sells to one country leaves nothing to choose: both addresses are in it. */
@@ -87,13 +96,81 @@ const VatIdField = ({ error: formatError }: { error: string | undefined }) => {
   );
 };
 
+const NoCountriesNotice = () => {
+  const countries = useMarketCountries();
+  const copy = useDictionary().checkout.address;
+  if (countries.length !== 0) {
+    return null;
+  }
+  return (
+    <StatusText role="alert" size="sm" status="error">
+      {copy.noCountries}
+    </StatusText>
+  );
+};
+
+const DeliveryAddressSection = ({
+  accountEmail,
+  addressBook,
+  draft,
+  errors,
+  pickup,
+  updateDraft,
+}: {
+  accountEmail: string | null;
+  addressBook: readonly CheckoutSavedAddress[] | undefined;
+  draft: CheckoutDraft;
+  errors: CheckoutErrors;
+  pickup: boolean;
+  updateDraft: ReturnType<typeof useCheckout>["updateDraft"];
+}) => {
+  const copy = useDictionary().checkout.address;
+  if (pickup) {
+    return null;
+  }
+  return (
+    <div className="sf-checkout-address-section">
+      <h2 className="text-(length:--sf-checkout-choice-size) leading-(--sf-checkout-heading-leading) font-bold">
+        {copy.deliveryAddress}
+      </h2>
+      <FormCheckbox
+        checked={draft.differentDeliveryAddress}
+        id="different-delivery-address"
+        label={copy.differentDelivery}
+        onCheckedChange={(differentDeliveryAddress) =>
+          updateDraft((current) => ({ ...current, differentDeliveryAddress }))
+        }
+        size="sm"
+      />
+      {draft.differentDeliveryAddress && (
+        <SavedCheckoutAddress
+          addresses={addressBook}
+          draft={draft.delivery}
+          key={accountEmail}
+          onChange={(delivery) => updateDraft((current) => ({ ...current, delivery }))}
+          purpose="DELIVERY"
+        >
+          <AddressFields
+            address={draft.delivery}
+            errors={errors}
+            onChange={(delivery) => updateDraft((current) => ({ ...current, delivery }))}
+            prefix="delivery"
+          />
+        </SavedCheckoutAddress>
+      )}
+    </div>
+  );
+};
+
 export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedAddress[] }) => {
-  const { accountEmail, draft, updateDraft, vatIdError } = useCheckout();
+  const { accountEmail, draft, methods, updateDraft, vatIdError } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const { checkout } = useDictionary();
   const copy = checkout.address;
   const countries = useMarketCountries();
+  const pickup = isPickupDelivery(getDelivery(draft, methods)?.id);
+  const validationDraft = pickup ? { ...draft, differentDeliveryAddress: false } : draft;
   const signedIn = (accountEmail ?? "") !== "";
   const addressBook = signedIn ? addresses : undefined;
   const formRef = useRef<HTMLFormElement>(null);
@@ -112,7 +189,9 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
   const [attempted, setAttempted] = useState(false);
   const quote = useCartQuote();
   const blocked = quote ? !quote.canContinue : false;
-  const errors = attempted ? validateAddresses(draft, countries, checkout.validation) : {};
+  const errors = attempted
+    ? validateAddresses(validationDraft, countries, checkout.validation)
+    : {};
   useOnlyMarketCountry(countries);
   const focusError = () =>
     requestAnimationFrame(() =>
@@ -143,7 +222,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
           return;
         }
         setAttempted(true);
-        const invalid = validateAddresses(draft, countries, checkout.validation);
+        const invalid = validateAddresses(validationDraft, countries, checkout.validation);
         if (vatIdError !== undefined || Object.keys(invalid).length) {
           if (Object.keys(invalid).some((key) => !key.startsWith("delivery."))) {
             setEditing(true);
@@ -254,42 +333,16 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
             {editing ? copy.save : copy.edit}
           </Button>
         </div>
-        <div className="sf-checkout-address-section">
-          <h2 className="text-(length:--sf-checkout-choice-size) leading-(--sf-checkout-heading-leading) font-bold">
-            {copy.deliveryAddress}
-          </h2>
-          <FormCheckbox
-            checked={draft.differentDeliveryAddress}
-            id="different-delivery-address"
-            label={copy.differentDelivery}
-            onCheckedChange={(differentDeliveryAddress) =>
-              updateDraft((current) => ({ ...current, differentDeliveryAddress }))
-            }
-            size="sm"
-          />
-          {draft.differentDeliveryAddress && (
-            <SavedCheckoutAddress
-              addresses={addressBook}
-              draft={draft.delivery}
-              key={accountEmail}
-              onChange={(delivery) => updateDraft((current) => ({ ...current, delivery }))}
-              purpose="DELIVERY"
-            >
-              <AddressFields
-                address={draft.delivery}
-                errors={errors}
-                onChange={(delivery) => updateDraft((current) => ({ ...current, delivery }))}
-                prefix="delivery"
-              />
-            </SavedCheckoutAddress>
-          )}
-        </div>
+        <DeliveryAddressSection
+          accountEmail={accountEmail}
+          addressBook={addressBook}
+          draft={draft}
+          errors={errors}
+          pickup={pickup}
+          updateDraft={updateDraft}
+        />
         <OrderNoteField error={errors.note} />
-        {countries.length === 0 && (
-          <StatusText role="alert" size="sm" status="error">
-            {copy.noCountries}
-          </StatusText>
-        )}
+        <NoCountriesNotice />
       </section>
       <div className="sf-checkout-actions">
         <LinkButton

@@ -70,5 +70,11 @@ describe("storefront brand resolution", () => {
       externalUrl: "https://www.akroscz.cz/",
       path: "/kategorie/akroscz-vyroba",
     });
+    expect(chrome.pickupLocations).toHaveLength(3);
+    expect(chrome.pickupLocations[0]).toMatchObject({
+      city: "Praha 8 – Ďáblice",
+      postalCode: "182 00",
+      street: "Chřibská 207/41",
+    });
   });
 });

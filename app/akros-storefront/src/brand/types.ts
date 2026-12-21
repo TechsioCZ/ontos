@@ -40,6 +40,14 @@ interface BrandCarouselSlide extends Omit<CarouselSlide, "alt"> {
   alt: PerLocale<string>;
 }
 
+/** One pickup point the brand lets a shopper collect an order at. */
+export interface PickupLocation {
+  city: string;
+  name: string;
+  postalCode: string;
+  street: string;
+}
+
 /** One storefront brand: everything the shop shows that is not OntOS data or generic shop copy. */
 export interface Brand {
   carousel: readonly BrandCarouselSlide[];
@@ -71,6 +79,8 @@ export interface Brand {
     /** `/novinky-a-akce` hero image. */
     newsHero: string;
   };
+  /** Stores the brand offers personal pickup at; absent means the shop names no pickup point. */
+  pickupLocations?: readonly PickupLocation[];
   /** The brand's manufacturing page (`/kategorie/akroscz-vyroba`) and external site; null hides both. */
   production: {
     externalUrl: string;
@@ -85,6 +95,7 @@ export interface ClientBrand {
   copyright: string;
   logo: Brand["logo"];
   name: string;
+  pickupLocations: readonly PickupLocation[];
   production: {
     externalUrl: string;
     headerLabel: string;

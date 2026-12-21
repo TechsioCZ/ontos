@@ -106,6 +106,9 @@ describe("checkout state with owner-supplied methods", () => {
       validateMethods({ ...validDraft(), deliveryId: "zasilkovna" }, methods, paymentMethods),
     ).toHaveProperty("deliveryId");
     expect(selectDelivery(validDraft(), "CESKA_POSTA").deliveryId).toBe("CESKA_POSTA");
+    const withDelivery = { ...validDraft(), differentDeliveryAddress: true };
+    expect(selectDelivery(withDelivery, "OSOBNI_ODBER").differentDeliveryAddress).toBe(false);
+    expect(selectDelivery(withDelivery, "PPL").differentDeliveryAddress).toBe(true);
   });
   it("keeps a payment valid only with the deliveries the owner pairs it with", () => {
     const online = [
