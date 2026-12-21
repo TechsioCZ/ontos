@@ -18,6 +18,8 @@
 #        succeeded (its own gates, or a proof by these same rules). Red, unfinished or no run at all: the gates run,
 #        because the next planner would compare with the last green push and re-test the unfixed part.
 #   Every failed lookup is no proof: the gates run, and this step never fails the job.
+#   find-demo-full In a demo push only, reuse a completed full demo/candidate dispatch of this exact SHA with all STABLE shards.
+#                  Wait only for an executing full plan; a missing/non-executing run gets bounded discovery grace.
 #   require-full   Before stage delivery: require a successful demo trunk or candidate dispatch of the canonical workspace gates
 #                  workflow on RELEASE_SHA and its full plan record. A full plan proves the whole commit regardless
 #                  of the base, so no previous push is consulted. While the newest eligible run of the commit is
@@ -144,6 +146,71 @@ find_proof() {
   unproven "No candidate run of $head compared with $branch at $before."
 }
 
+# Demo dispatches receive a separate concurrency group only when forced full. Never
+# wait the long interval for a queued dispatch (it may share our own group), or for
+# an executing dispatch until its own exact full comparison record shows real progress.
+find_demo_full() {
+  : "${GITHUB_OUTPUT:?Actions output file is required}"
+  local repository="${GITHUB_REPOSITORY:-}" head="${GITHUB_SHA:-}" before="${BEFORE_SHA:-}"
+  [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == demo/sales-crm ]] ||
+    unproven 'Full demo dispatch reuse is only for pushes to demo/sales-crm.'
+  # Unlike a narrowed candidate proof, a complete same-SHA full run covers
+  # all changes since the last green push even if the immediate parent is red.
+  [[ "$head" =~ ^[0-9a-f]{40}$ && "$before" =~ ^[0-9a-f]{40}$ &&
+      "$before" != "$(printf '0%.0s' {1..40})" ]] ||
+    unproven 'The demo push has no earlier commit to start from.'
+  local workflow_id
+  workflow_id="$(gh api "repos/$repository/actions/runs/${GITHUB_RUN_ID:-}" --jq '.workflow_id')" ||
+    unproven 'The workflow of this run is unreadable.'
+  [[ "$workflow_id" =~ ^[0-9]+$ ]] || unproven 'The workflow of this run is unreadable.'
+  local grace="${DEMO_PROOF_GRACE_SECONDS:-120}" wait="${DEMO_PROOF_WAIT_SECONDS:-1920}" poll="${DEMO_PROOF_POLL_SECONDS:-20}"
+  [[ "$grace" =~ ^[0-9]+$ && "$wait" =~ ^[0-9]+$ && "$poll" =~ ^[1-9][0-9]*$ ]] ||
+    unproven 'The demo proof polling settings are invalid.'
+  local discovery_deadline=$((SECONDS + grace)) finish_deadline=$((SECONDS + wait))
+  local proven_plan='' runs run_id url status conclusion artifacts record
+  scratch="$(mktemp -d)"
+  trap 'rm -rf "$scratch"' EXIT
+  while :; do
+    runs="$(candidate_runs "$repository" "$workflow_id" "$head" all)" ||
+      unproven "The demo dispatches of $head are unreadable."
+    IFS=$'\t' read -r run_id url status conclusion <<<"${runs%%$'\n'*}"
+    if [[ "$status" == completed && "$conclusion" != success ]]; then
+      unproven "The newest release dispatch of $head ended in $conclusion."
+    fi
+    if [[ "$status" == completed || "$status" == in_progress ]]; then
+      if [[ "$proven_plan" != "$run_id" || "$status" == completed ]]; then
+        proven_plan=''
+        if record="$(candidate_record "$repository" "$head" "$run_id" "$url")" &&
+          jq -es --arg sha "$head" 'length == 1 and (.[0] | .head == $sha
+            and ."base-ref" == "demo/sales-crm" and .base == "" and .mode == "full")' <<<"$record" >/dev/null 2>&1; then
+          proven_plan="$run_id"
+        fi
+      fi
+      if [[ "$status" == completed ]]; then
+        [[ "$proven_plan" == "$run_id" ]] || unproven "$url has no valid full demo plan."
+        artifacts="$(gh api --method GET "repos/$repository/actions/runs/$run_id/artifacts" -f per_page=100)" ||
+          unproven "The build artifacts of $url are unreadable."
+        jq -es --arg sha "$head" --argjson run "$run_id" 'length == 1 and (.[0].artifacts
+          | map(select(.expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha))
+          | map(.name) as $names | all(range(0; 7); ("zerops-units-" + tostring) as $name
+            | ($names | map(select(. == $name)) | length) == 1))' <<<"$artifacts" >/dev/null 2>&1 ||
+          unproven "$url does not have all seven current STABLE shards."
+        echo "$url passed full workspace gates and produced all STABLE shards for $head."
+        printf 'proven=true\nrun=%s\n' "$url" >>"$GITHUB_OUTPUT"
+        return 0
+      fi
+    else
+      proven_plan=''
+    fi
+    (( SECONDS < finish_deadline )) || unproven 'The full demo dispatch did not finish in time.'
+    if [[ -z "$proven_plan" ]] && (( SECONDS >= discovery_deadline )); then
+      unproven 'No independently executing full demo plan was found.'
+    fi
+    echo "Waiting for full demo proof on $head (run ${run_id:-not yet visible})."
+    sleep "$poll"
+  done
+}
+
 full_proof_missing() {
   echo "::error title=Stage delivery blocked::$1 Require a successful full $GATES_WORKFLOW dispatch on demo/sales-crm or candidate/* for the exact delivery commit." >&2
   exit 1
@@ -200,9 +267,10 @@ require_full_proof() {
 case "${1:-}" in
   record) record "${2:-}" ;;
   find) find_proof ;;
+  find-demo-full) find_demo_full ;;
   require-full) require_full_proof ;;
   *)
-    echo 'Usage: commit-proof.sh record <file> | find | require-full' >&2
+    echo 'Usage: commit-proof.sh record <file> | find | find-demo-full | require-full' >&2
     exit 2
     ;;
 esac

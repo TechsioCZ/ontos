@@ -160,7 +160,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       [artifactZip(7)]: { stdout: record },
     });
     const check = (
-      mode: 'find' | 'require-full',
+      mode: 'find' | 'find-demo-full' | 'require-full',
       routes: Readonly<Record<string, Route>>,
       environment: Readonly<Record<string, string>> = {},
     ) => {
@@ -422,6 +422,63 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         },
         'newer trunk failure supersedes candidate success',
       );
+      // Only a full exact proof with every live STABLE shard can suppress a duplicate demo push. The previous push
+      // need not be green because this proof covers the complete same commit, rather than a diff from its parent.
+      const allArtifacts = `api --method GET repos/${REPOSITORY}/actions/runs/${CANDIDATE_RUN}/artifacts -f per_page=100`;
+      const shards = Array.from({ length: 7 }, (_, index) => ({
+        expired: false,
+        name: `zerops-units-${index}`,
+        workflow_run: { head_sha: HEAD, id: CANDIDATE_RUN },
+      }));
+      const withShards = (artifacts = shards) => ({ [allArtifacts]: { stdout: JSON.stringify({ artifacts }) } });
+      const fullDemo = {
+        ...sound(recorded({ BASE_SHA: '', PLAN_MODE: 'full' })),
+        ...trunkRuns,
+        ...withShards(),
+      };
+      const demoPush = (routes: Readonly<Record<string, Route>>, environment: Readonly<Record<string, string>> = {}) =>
+        check('find-demo-full', routes, {
+          DEMO_PROOF_GRACE_SECONDS: '0',
+          DEMO_PROOF_POLL_SECONDS: '1',
+          DEMO_PROOF_WAIT_SECONDS: '0',
+          GITHUB_EVENT_NAME: 'push',
+          ...environment,
+        });
+
+      expect(demoPush(fullDemo).proven).toBe('true');
+      expect(demoPush(fullDemo).calls).not.toContain(PREVIOUS_LIST);
+      expect(demoPush({ ...fullDemo, [DISPATCH_LIST]: { stdout: runs([candidate()]) } }).proven).toBe('true');
+      for (const [label, routes] of [
+        ['missing shard', { ...fullDemo, ...withShards(shards.slice(1)) }],
+        [
+          'expired shard',
+          {
+            ...fullDemo,
+            ...withShards(shards.map((shard, index) => (index === 0 ? { ...shard, expired: true } : shard))),
+          },
+        ],
+        ['wrong SHA', { ...fullDemo, [DISPATCH_LIST]: { stdout: runs([{ ...trunk, head_sha: OLDER }]) } }],
+        ['failed run', { ...fullDemo, [DISPATCH_LIST]: { stdout: runs([{ ...trunk, conclusion: 'failure' }]) } }],
+        ['no plan', { ...fullDemo, [artifactList(CANDIDATE_RUN)]: { stdout: '{"artifacts":[]}' } }],
+        ['narrow plan', { ...fullDemo, [artifactZip(7)]: { stdout: recorded() } }],
+        [
+          'queued, possibly waiting for the push',
+          { ...fullDemo, [DISPATCH_LIST]: { stdout: runs([{ ...trunk, conclusion: null, status: 'queued' }]) } },
+        ],
+      ] as const) {
+        expect(demoPush(routes).proven, label).toBe('false');
+      }
+      expect(demoPush(fullDemo, { GITHUB_REF_NAME: 'main' }).calls).toEqual([]);
+      expect(demoPush(fullDemo, { GITHUB_EVENT_NAME: 'workflow_dispatch' }).calls).toEqual([]);
+      const activeFullDemo = {
+        ...fullDemo,
+        [DISPATCH_LIST]: {
+          later: runs([trunk]),
+          stdout: runs([{ ...trunk, conclusion: null, status: 'in_progress' }]),
+        },
+      };
+      expect(demoPush(activeFullDemo, { DEMO_PROOF_WAIT_SECONDS: '15' }).proven).toBe('true');
+      expect(demoPush(activeFullDemo).proven).toBe('false');
       // Unlike find, even a narrowed proof against the immediately previous commit cannot release stage.
       for (const mode of ['affected', 'scoped', 'docs', 'proven', 'unknown']) {
         blocked(fullProof(recorded({ PLAN_MODE: mode })), `plan mode ${mode}`);

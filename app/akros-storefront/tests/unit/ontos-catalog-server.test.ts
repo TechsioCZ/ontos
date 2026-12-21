@@ -16,7 +16,7 @@ import type {
   readProducts,
 } from "@/ontos/catalog-server";
 import type { CatalogCategory } from "@/ontos/catalog-types";
-import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import type { nextRequest } from "../support/next-request";
 import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
@@ -173,7 +173,9 @@ const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
 
 // Next request stores supply headers/after, not React's render dispatcher. A native RSC
 // render in a server-conditioned Node realm proves request memoization without replacing React.
-const renderConcurrentCatalog = async () => {
+const RSC_WORKER_TIMEOUT_MS = 10_000;
+
+const buildConcurrentCatalog = async () => {
   const require = createRequire(import.meta.url);
   const storefront = fileURLToPath(new NodeURL("../../", import.meta.url));
   const bundle = await build({
@@ -240,6 +242,12 @@ const renderConcurrentCatalog = async () => {
   if (output === undefined) {
     throw new Error("Missing catalog RSC entry bundle");
   }
+  return output.text;
+};
+
+const renderConcurrentCatalog = async (entry: string) => {
+  const require = createRequire(import.meta.url);
+  const storefront = fileURLToPath(new NodeURL("../../", import.meta.url));
   const { promise, reject, resolve } = Promise.withResolvers<readonly number[]>();
   const child = spawn(
     process.execPath,
@@ -252,7 +260,7 @@ const renderConcurrentCatalog = async () => {
     {
       cwd: storefront,
       env: process.env,
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(RSC_WORKER_TIMEOUT_MS),
       stdio: ["pipe", "pipe", "pipe", "ipc"],
     },
   );
@@ -281,7 +289,7 @@ const renderConcurrentCatalog = async () => {
       resolve(result);
     }
   });
-  stdin.end(output.text);
+  stdin.end(entry);
   return await promise;
 };
 
@@ -563,12 +571,24 @@ describe("OntOS catalog server reads", () => {
       expect.objectContaining({ ...detail, fields: "full", marketId: skMarketId }),
     ]);
   });
-  it("joins layout and page tree reads with omitted, undefined and empty arguments", async () => {
-    expect(await renderConcurrentCatalog()).toEqual([1, 1]);
-    await network.idle();
-    const queries = calls.map(catalogOf);
-    expect(queries.filter((call) => call.includeCategories === true)).toHaveLength(1);
-    expect(queries).toHaveLength(3);
+  describe("with a native React server render", () => {
+    let entry: string;
+    beforeAll(async () => {
+      entry = await buildConcurrentCatalog();
+    }, RSC_WORKER_TIMEOUT_MS);
+
+    it(
+      "joins layout and page tree reads with omitted, undefined and empty arguments",
+      async () => {
+        expect(await renderConcurrentCatalog(entry)).toEqual([1, 1]);
+        await network.idle();
+        const queries = calls.map(catalogOf);
+        expect(queries.filter((call) => call.includeCategories === true)).toHaveLength(1);
+        expect(queries).toHaveLength(3);
+        // Let the child watchdog report a genuine hang before the test runner interrupts it.
+      },
+      RSC_WORKER_TIMEOUT_MS + 5000,
+    );
   });
   it("adds the content of the requested category from its own detail read", async () => {
     const model = await inRequest(() => server.getCatalog("srouby"));

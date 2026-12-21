@@ -78,7 +78,7 @@ jobs:
   # merge_group run of this workflow ran every gate on this exact commit and succeeded. Such a commit skips
   # the gates and deploys. Any other commit (pushed before the queue, or by a ruleset bypass) runs them.
   # This workflow runs on main pushes, pull requests toward main, the merge queue, the nightly schedule and manual
-  # dispatch. A push to the demo trunk does not trigger it.
+  # dispatch, and demo trunk pushes.
   queue-proof:
     name: Find an earlier proof of this commit
     if: >-
@@ -86,13 +86,13 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' ||
       github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 38
     permissions:
       actions: read
       contents: read
     outputs:
-      proven: ${{ steps.proof.outputs.proven || steps.candidate-proof.outputs.proven }}
-      run: ${{ steps.proof.outputs.run || steps.candidate-proof.outputs.run }}
+      proven: ${{ steps.proof.outputs.proven || (steps.candidate-proof.outputs.proven == 'true' && 'true') || steps.demo-proof.outputs.proven }}
+      run: ${{ steps.proof.outputs.run || steps.candidate-proof.outputs.run || steps.demo-proof.outputs.run }}
     steps:
       - name: Look up a successful merge group run of this workflow on this commit
         id: proof
@@ -112,8 +112,7 @@ jobs:
             echo 'proven=false' >>"$GITHUB_OUTPUT"
           fi
       # A proof only saves work: a checkout or lookup that fails or stalls leaves no proof and the gates run, it
-      # never fails the push (Workspace gates fails on a failed queue-proof job). Both steps together end well
-      # inside the job's five minutes.
+      # never fails the push (Workspace gates fails on a failed queue-proof job).
       - name: Checkout the candidate proof finder
         if: github.ref == 'refs/heads/demo/sales-crm'
         continue-on-error: true
@@ -132,6 +131,15 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: bash app/scripts/ci/commit-proof.sh find
+      - name: Reuse an independently running full demo dispatch only after exact proof
+        id: demo-proof
+        if: github.ref == 'refs/heads/demo/sales-crm' && steps.candidate-proof.outputs.proven != 'true'
+        continue-on-error: true
+        timeout-minutes: 33
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash app/scripts/ci/commit-proof.sh find-demo-full
 
   ci-plan:
     name: Select required checks from changed inputs

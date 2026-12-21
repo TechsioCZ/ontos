@@ -649,6 +649,8 @@ const verifyFallowCounts = (results: readonly AuditResult[]) => {
     : Effect.void;
 };
 
+const isAsset = (file: string) => file.endsWith('.css') || file.endsWith('.html');
+
 const reconcileFallowCoverage = Effect.fn('qualityAudit.reconcileFallowCoverage')(
   function* reconcileFallowCoverageEffect(
     directory: string,
@@ -664,8 +666,8 @@ const reconcileFallowCoverage = Effect.fn('qualityAudit.reconcileFallowCoverage'
         FallowFilesSchema,
         yield* fs.readFileString(path.join(fallow.directory, 'report.json')),
       );
-      const assetFiles = report.files.filter((file) => file.endsWith('.css'));
-      const sourceFiles = report.files.filter((file) => !file.endsWith('.css'));
+      const assetFiles = report.files.filter(isAsset);
+      const sourceFiles = report.files.filter((file) => !isAsset(file));
       const discovered = new Set(sourceFiles);
       const intended = new Set(files);
       const missing = files.filter((file) => !discovered.has(file));
@@ -676,7 +678,7 @@ const reconcileFallowCoverage = Effect.fn('qualityAudit.reconcileFallowCoverage'
         extra,
         intendedSources: files.length,
         missing,
-        note: 'Fallow CSS assets are listed separately; source coverage compares JS/TS files and clone statistics count only token-eligible files.',
+        note: 'Fallow CSS and HTML assets are listed separately; source coverage compares JS/TS files and clone statistics count only token-eligible files.',
       });
       const counts = yield* verifyFallowCounts(results).pipe(Effect.result);
       if (missing.length > 0 || extra.length > 0) {
@@ -946,10 +948,12 @@ const writeSummary = Effect.fn('qualityAudit.writeSummary')(function* writeSumma
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const rows = results.map(
-    (result) =>
-      `| ${result.name} | ${result.status} | ${result.findings} | ${reportMeaning(result.name)?.unit ?? 'diagnostic'} | ${result.files} |`,
-  );
+  const qualityRows = results
+    .filter((result) => result.name !== FALLOW_FILES && reportMeaning(result.name) !== undefined)
+    .map(
+      (result) => `| ${result.name} | ${result.status} | ${result.findings} | ${reportMeaning(result.name)?.unit} |`,
+    );
+  const integrityRows = results.map((result) => `| ${result.name} | ${result.status} | ${result.files} |`);
   const errors = results.filter((result) => result.status === 'error');
   yield* writeJson(path.join(output, 'summary.json'), {
     expectedToolVersions: TOOL_VERSIONS,
@@ -968,12 +972,15 @@ const writeSummary = Effect.fn('qualityAudit.writeSummary')(function* writeSumma
     [
       '# Code quality audit (report only)',
       '',
-      '| Analysis | Status | Count | Unit | Files |',
-      '| --- | --- | ---: | --- | ---: |',
-      ...rows,
+      '## Code-quality evidence',
+      '',
+      '| Analysis | Status | Findings | What to inspect |',
+      '| --- | --- | ---: | --- |',
+      ...qualityRows,
       '',
       'Findings are audit evidence, not accepted debt or a delivery threshold.',
-      'These counts overlap and have different units; do not add them into an error total.',
+      'Start with verified implementation clones, unused implementation candidates, and high control-flow complexity.',
+      'Inspect the raw evidence in the run directory before deleting or combining code; these findings overlap and must not be summed.',
       'Knip counts below exclude only proven modeled consumers. Raw category counts and every corrected issue are retained in report.ndjson and modeled-usages.json.',
       ...results.flatMap((result) =>
         result.name === 'knip'
@@ -1000,6 +1007,14 @@ const writeSummary = Effect.fn('qualityAudit.writeSummary')(function* writeSumma
             ]
           : [],
       ),
+      '',
+      '## Report integrity (not a quality score)',
+      '',
+      '| Analysis | Status | Files observed |',
+      '| --- | --- | ---: |',
+      ...integrityRows,
+      '',
+      'Missing required reports or source-inventory drift still fail this audit. File counts diagnose coverage only.',
       'Source inventory and raw reports live in the run directory. Clone file counts include only token-eligible files; discovery and complexity counts cover the wider source corpus.',
       'Analyzer discovery is not proof of successful parsing: these tools can silently accept malformed source. Existing lint and compiler checks remain authoritative.',
       '',
