@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Layer, Schema } from 'effect';
+import { Cause, Duration, Effect, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { Argument, Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -18,6 +18,7 @@ import {
   migrationDatabaseLayer,
 } from './migration-convergence.mts';
 import { MigrationEquivalenceError } from './migration-equivalence.mts';
+import type { MigrationHistory } from './migration-equivalence.mts';
 
 const OwnerSchema = Schema.Literals(['core', 'party']);
 
@@ -29,9 +30,32 @@ export const ownerSnapshotCheckCommand = (owner: typeof OwnerSchema.Type, folder
   return ChildProcess.make(
     path.join(directory, 'node_modules/.bin/drizzle-kit'),
     ['check', '--dialect', 'postgresql', '--out', folder],
-    { cwd: directory, stderr: 'inherit', stdout: 'inherit' },
+    { cwd: directory, stderr: 'ignore', stdout: 'ignore' },
   );
 };
+
+export const checkOwnerSnapshot = Effect.fn('MigrationConvergence.checkOwnerSnapshot')(function* check(
+  owner: typeof OwnerSchema.Type,
+  history: MigrationHistory,
+  command: ChildProcess.StandardCommand,
+  timeout: Duration.Input = '60 seconds',
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const [elapsed, failure] = yield* spawner.exitCode(command).pipe(
+    Effect.timeout(timeout),
+    Effect.match({
+      onFailure: (error) => (Cause.isTimeoutError(error) ? 'timed out' : 'platform failure'),
+      onSuccess: (code) => (code === 0 ? undefined : `exited with code ${code}`),
+    }),
+    Effect.timed,
+  );
+  if (failure !== undefined) {
+    yield* new MigrationEquivalenceError({
+      history,
+      reason: `Native snapshot check ${failure} (owner=${owner}, elapsed=${Math.round(Duration.toMillis(elapsed))}ms)`,
+    });
+  }
+});
 
 export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owner')(function* run(
   owner: typeof OwnerSchema.Type,
@@ -41,24 +65,8 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
   const sources = yield* Effect.forEach(manifests, (manifest) => loadConvergentMigrationSource(manifest), {
     concurrency: 1,
   });
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   for (const { manifest } of sources) {
-    const code = yield* spawner.exitCode(ownerSnapshotCheckCommand(owner, manifest.folder)).pipe(
-      Effect.timeout('60 seconds'),
-      Effect.mapError(
-        () =>
-          new MigrationEquivalenceError({
-            history: manifest.history,
-            reason: 'Native snapshot check failed or timed out',
-          }),
-      ),
-    );
-    if (code !== 0) {
-      return yield* new MigrationEquivalenceError({
-        history: manifest.history,
-        reason: 'Native snapshot history is not converged',
-      });
-    }
+    yield* checkOwnerSnapshot(owner, manifest.history, ownerSnapshotCheckCommand(owner, manifest.folder));
   }
   // Both Party preparations run inside the same advisory-serialized convergence transaction, before any
   // plan is read or native migration applied.

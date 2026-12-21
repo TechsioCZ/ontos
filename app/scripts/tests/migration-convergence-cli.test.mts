@@ -9,7 +9,11 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { CORE_MIGRATION_MANIFEST } from '../../packages/core-runtime/scripts/migration-equivalence.mts';
 import { PARTY_MIGRATION_MANIFESTS } from '../../verticals/party-registry/scripts/migration-equivalence.mts';
-import { migrationConvergenceCommand, ownerSnapshotCheckCommand } from '../migration-convergence-cli.mts';
+import {
+  checkOwnerSnapshot,
+  migrationConvergenceCommand,
+  ownerSnapshotCheckCommand,
+} from '../migration-convergence-cli.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 it.live(
@@ -34,6 +38,27 @@ it.live(
       { owner: 'party', release: false },
       { owner: 'party', release: true },
     ]);
+  }, Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  'classifies native snapshot check exits, platform failures and timeouts without exposing child arguments',
+  Effect.fn(function* snapshotOutcomes() {
+    const { stderr, stdout } = ownerSnapshotCheckCommand('party', 'contacts').options;
+    expect({ stderr, stdout }).toEqual({ stderr: 'ignore', stdout: 'ignore' });
+    const child = (script: string) => ChildProcess.make(process.execPath, ['-e', script], { stderr, stdout });
+    yield* checkOwnerSnapshot('party', 'contacts', child('process.exit(0)'));
+    for (const [command, timeout, expected] of [
+      [child('process.exit(7)'), '5 seconds', 'exited with code 7'],
+      [ChildProcess.make(`${process.execPath}.missing-native-snapshot-check`), '5 seconds', 'platform failure'],
+      [child('setInterval(() => {}, 1000)'), '100 millis', 'timed out'],
+    ] as const) {
+      const error = yield* Effect.flip(checkOwnerSnapshot('party', 'contacts', command, timeout));
+      expect(error.history).toBe('contacts');
+      expect(error.reason).toMatch(
+        new RegExp(`^Native snapshot check ${expected} \\(owner=party, elapsed=\\d+ms\\)$`, 'u'),
+      );
+    }
   }, Effect.provide(NodeServices.layer)),
 );
 
