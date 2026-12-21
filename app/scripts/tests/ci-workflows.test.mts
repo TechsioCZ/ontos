@@ -856,23 +856,29 @@ it('fails a background integration preparation when its download, image pull or 
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-integration-preparation-'));
   try {
-    for (const command of ['gh', 'docker', 'bash']) {
-      const executable = path.join(directory, command);
-      writeFileSync(executable, `#!/bin/sh\ntouch "$RUNNER_TEMP/${command}.called"\nexit "$PREP_${command}"\n`);
-      chmodSync(executable, 0o755);
-    }
-    // The download's bound only runs the command it bounds here.
-    writeFileSync(path.join(directory, 'timeout'), '#!/bin/sh\nshift\nexec "$@"\n');
-    chmodSync(path.join(directory, 'timeout'), 0o755);
-    // Run the real background shell bodies with failing external commands: neither a failed download,
-    // image pull nor unpack may become a successful step for the native wait to join.
-    for (const [id, gh, docker, unpack, status, invoked] of [
-      [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'gh'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, 'bash'],
+    const dockerCommand = path.join(directory, 'docker');
+    writeFileSync(dockerCommand, '#!/bin/sh\ntouch "$RUNNER_TEMP/docker.called"\nexit "$PREP_docker"\n');
+    chmodSync(dockerCommand, 0o755);
+    const bashCommand = path.join(directory, 'bash');
+    writeFileSync(
+      bashCommand,
+      `#!/bin/sh
+case "$1" in
+  scripts/ci/restore-node-unit-artifacts.sh) touch "$RUNNER_TEMP/restore.called"; exit "$PREP_restore" ;;
+  scripts/unpack-unit-build-outputs.sh) touch "$RUNNER_TEMP/unpack.called"; exit "$PREP_unpack" ;;
+  *) exit 99 ;;
+esac
+`,
+    );
+    chmodSync(bashCommand, 0o755);
+    // Outer step bodies still fail closed before unpack; the restore's real retry loop has a separate fixture.
+    for (const [id, restore, docker, unpack, status, invoked] of [
+      [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'restore'],
+      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, 'unpack'],
       ['integration-images', '0', '29', '0', 29, 'docker'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, 'bash'],
+      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, 'unpack'],
     ] as const) {
-      for (const tool of ['bash', 'docker', 'gh']) {
+      for (const tool of ['restore', 'docker', 'unpack']) {
         rmSync(path.join(directory, `${tool}.called`), { force: true });
       }
       const step = steps.find((candidate) => candidate.id === id);
@@ -883,16 +889,16 @@ it('fails a background integration preparation when its download, image pull or 
           GITHUB_REPOSITORY: GATE_REPOSITORY,
           GITHUB_RUN_ID: '123',
           PATH: `${directory}:${STEP_PATH}`,
-          PREP_bash: unpack,
           PREP_docker: docker,
-          PREP_gh: gh,
+          PREP_restore: restore,
+          PREP_unpack: unpack,
           RUNNER_TEMP: directory,
         },
       });
       expect(result.status).toBe(status);
       expect(existsSync(path.join(directory, `${invoked}.called`))).toBe(true);
-      if (gh !== '0') {
-        expect(existsSync(path.join(directory, 'bash.called'))).toBe(false);
+      if (restore !== '0') {
+        expect(existsSync(path.join(directory, 'unpack.called'))).toBe(false);
       }
     }
   } finally {
@@ -1049,6 +1055,15 @@ it('names every package integration suite and runs no two native topology proofs
     const native = (row.tasks ?? []).filter((task) => NATIVE_TOPOLOGY_PROOFS.some((proof) => proof === task));
     expect(native.length, row.name).toBeLessThanOrEqual(1);
   }
+});
+
+it('restores exact-run Node shards without losing successful siblings on retry', () => {
+  const producer = readArtifactBuildJobs()[NODE_ARTIFACT_BUILD_JOB].strategy.matrix.shard;
+  expect(producer).toEqual([1, 2, 3, 4, 5, 6]);
+  execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/test-restore-node-unit-artifacts.sh', import.meta.url))], {
+    encoding: 'utf-8',
+    timeout: 60_000,
+  });
 });
 
 it('prints all failing hook chunks and later fixes without changing the index', () => {

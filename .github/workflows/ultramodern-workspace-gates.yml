@@ -1100,8 +1100,8 @@ jobs:
       # unpack writes unit build outputs, while install-app restores only node_modules. The bootstrap row unpacks
       # too: the demo trunk's app artifact ships the Outbox Worker host materialized from the built units
       # (scripts/zerops/app-runtime-paths.txt), so its migrator proof reads them.
-      # A healthy download takes 55-105 s; one stalled for 1784 s until the job timeout (run 50169067525). Each
-      # attempt is bounded and starts from an empty directory; the unpack and the wait below check the result as before.
+      # A wildcard download restarted every shard when any one stalled (run 50848740516). Keep completed
+      # exact-run shards, retry incomplete ones individually, and unpack only a complete validated set.
       - name: Download and unpack the same-run Node artifacts for native owner fixtures
         id: native-artifacts
         if: matrix.suite == 'bootstrap' || matrix.suite == 'integration'
@@ -1111,14 +1111,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for attempt in 1 2 3; do
-            rm -rf "$RUNNER_TEMP/native-composition-units"
-            status=0
-            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'node-units-*' --dir "$RUNNER_TEMP/native-composition-units" || status=$?
-            if [ "$status" = 0 ]; then break; fi
-            if [ "$attempt" = 3 ]; then exit "$status"; fi
-            echo "::warning::the Node artifact download attempt $attempt ended with status $status; retrying"
-          done
+          bash scripts/ci/restore-node-unit-artifacts.sh "$RUNNER_TEMP/native-composition-units"
           bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
 
       - name: Pull integration service images
