@@ -2,7 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { Schema } from 'effect';
 
-import { discoveryLimitCorpus, discoveryUnavailableLink } from './commerce-search-discovery-expected.mts';
+import {
+  discoveryLimitCorpus,
+  discoveryOfferedSorts,
+  discoveryUnavailableLink,
+} from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 
 const canonical = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
@@ -99,6 +103,7 @@ export const axisQuestions = (axis: DiscoveryAxis) => {
           ? []
           : [{ link: discoveryUnavailableLink, matches: [], name: discoveryLimitCorpus.products[5], productId }],
       sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total,
     },

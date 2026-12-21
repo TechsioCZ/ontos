@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import type { DiscoveryConfigurationProof } from '../../integration/support/commerce-search-discovery-configuration.mts';
 import {
@@ -33,6 +34,7 @@ const page = (offset: number, suffix: string) => ({
   items: limitHits.products.slice(offset, offset + 2),
   nextCursor: `v1.fixture.0123456789abcdef.Abcd-ef_g${suffix}`,
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: 6,
 });
@@ -41,6 +43,7 @@ const orderedProducts = [0, 2, 5, 1, 3, 4].map((index) => limitHits.products[ind
 const orderPage = (offset: number) => ({
   items: orderedProducts.slice(offset, offset + 2),
   sort: 'TITLE_ASC',
+  sorts: discoveryOfferedSorts,
   state: 'results',
 });
 const healthyOrder = {
@@ -111,7 +114,7 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
     replies(() => 'REQUEST_INVALID'),
   );
   const restart = 'SEARCH_RESTART_REQUIRED';
-  const denied = { items: [], sort: 'RELEVANCE', state: 'results' };
+  const denied = { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' };
   const pages = [
     page(0, 'h'),
     page(2, '1'),

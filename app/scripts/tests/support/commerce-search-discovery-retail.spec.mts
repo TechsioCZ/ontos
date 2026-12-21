@@ -12,6 +12,7 @@ import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api
 import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
 } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-code-evidence.mts';
 import { startDiscoveryGuest } from '../../integration/support/commerce-search-discovery-guest.mts';
@@ -69,7 +70,12 @@ export const exactSku = {
   matches: [{ code: 'SKU', historical: false, kind: 'code' }],
 };
 const packageGtin = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
-export const page = (item: Schema.JsonObject) => ({ items: [item], sort: 'RELEVANCE', state: 'results' });
+export const page = (item: Schema.JsonObject) => ({
+  items: [item],
+  sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
+  state: 'results',
+});
 const subjectNames = [
   'Kameninová sada bílá',
   'Kameninová sada modrá',
@@ -83,6 +89,7 @@ export const subjectPage = (signed: boolean) => {
   return {
     items: order.map((index) => ({ ...title, name: subjectNames[index], productId: limitProductIds[index] })),
     sort: 'TITLE_ASC',
+    sorts: discoveryOfferedSorts,
     state: 'results',
     total: signed ? 5 : 6,
   };

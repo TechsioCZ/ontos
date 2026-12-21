@@ -18,6 +18,7 @@ import {
   discoveryAxisSku,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
@@ -81,7 +82,7 @@ const expected = (axis: DiscoveryAxis, policy: Policy, question: Question) => {
   const hit =
     question === red ? { ...product, exactTarget: { kind: 'variant', variantId: axis.redVariantId } } : product;
   const items = policy === 'strict' && question === blue ? [] : [hit];
-  return { items, sort: 'RELEVANCE', state: 'results', total: items.length };
+  return { items, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: items.length };
 };
 const normalize = (value: string) => value.normalize('NFC').toLowerCase();
 const invalidResponse = (headers: Readonly<Record<string, string>>, status: number, refused: boolean) =>

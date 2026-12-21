@@ -15,6 +15,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
@@ -158,6 +159,7 @@ export const startDiscoveryOrder = Effect.fnUntraced(function* startDiscoveryOrd
 
 const paginationLimit = { limit: 2 };
 const opaqueCursor = /^v1\.[a-z0-9-]{1,64}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/u;
+const relevance = { sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' } as const;
 const ordered = { ...paginationLimit, facets: true, sort: 'TITLE_ASC' };
 const { products, query } = discoveryLimitCorpus;
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
@@ -316,6 +318,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
   const listing = (offset: number) => ({
     items: hits.slice(offset, offset + 2),
     sort: 'TITLE_ASC',
+    sorts: discoveryOfferedSorts,
     state: 'results',
   });
   const checkOmission = Effect.fnUntraced(function* checkOmission(omitted: Omitted) {
@@ -423,7 +426,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       const locale = discoveryEnglish.languageTag;
       yield* ask(query, 409, fresh.cursor, paginationLimit, locale);
       const empty = yield* ask(query, 200, undefined, paginationLimit, locale);
-      if (!isDeepStrictEqual(empty, { items: [], sort: 'RELEVANCE', state: 'results', total: 0 })) {
+      if (!isDeepStrictEqual(empty, { items: [], ...relevance, total: 0 })) {
         yield* Effect.fail(failure());
       }
       const { codeMatches, exactTarget, query: sku } = facts.exactSku;
@@ -435,7 +438,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
         name: discoveryEnglish.permittedTitle,
         productId: catalog.permitted,
       };
-      if (!isDeepStrictEqual(localized, { items: [item], sort: 'RELEVANCE', state: 'results', total: 1 })) {
+      if (!isDeepStrictEqual(localized, { items: [item], ...relevance, total: 1 })) {
         yield* Effect.fail(failure());
       }
     });
@@ -448,7 +451,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       yield* ask(query, 409, revocationCursor, ordered);
       for (const text of [facts.title.query, facts.exactSku.query]) {
         const body = yield* ask(text, 200, undefined, {});
-        if (!isDeepStrictEqual(body, { items: [], sort: 'RELEVANCE', state: 'results' })) {
+        if (!isDeepStrictEqual(body, { items: [], ...relevance })) {
           yield* Effect.fail(failure());
         }
       }

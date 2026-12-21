@@ -4,6 +4,7 @@ import { Effect, Match, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { catalog, offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
@@ -29,7 +30,7 @@ const products = {
 };
 const ready = { items: [], state: 'ready' };
 const answers: readonly Schema.JsonObject[] = [
-  { ...products, sort: 'RELEVANCE', state: 'results' },
+  { ...products, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' },
   { categories: ready, content: ready, groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'], products, state: 'results' },
   {
     groups: [

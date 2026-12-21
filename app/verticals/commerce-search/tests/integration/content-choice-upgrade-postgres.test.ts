@@ -127,7 +127,7 @@ it.live(
       }
       expect(
         yield* run(
-          db`select * from commerce_search.commerce_search_claim_runner_lease(${tenant},${seller},'old-runner',60000)`,
+          db`select * from commerce_search.commerce_search_acquire_runner_lease(${tenant},${seller},'old-runner',60000)`,
         ),
       ).toEqual(applied);
       for (const [id, kind] of [
@@ -227,7 +227,7 @@ it.live(
         ),
       ).toEqual([{ removed: true }]);
       expect(yield* pointers()).toEqual(expected(old, old));
-      const claim = db`select * from commerce_search.commerce_search_claim_runner_lease(${tenant},${seller},'runner',60000)`;
+      const claim = db`select * from commerce_search.commerce_search_acquire_runner_lease(${tenant},${seller},'runner',60000)`;
       expect(yield* run(claim)).toEqual([]);
       yield* admin`update commerce_search.projection_runners set lease_expires_at=clock_timestamp()-interval '1 second' where tenant_id=${tenant} and selling_legal_entity_id=${seller} and lease_owner='old-runner'`;
       expect(yield* run(claim)).toEqual(applied);

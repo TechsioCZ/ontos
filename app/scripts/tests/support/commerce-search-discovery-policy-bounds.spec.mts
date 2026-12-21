@@ -4,6 +4,7 @@ import { Effect, Match, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import { axis, broad } from './commerce-search-discovery-compatibility.spec.mts';
 import { rankingProductIds, groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
@@ -45,6 +46,7 @@ const descriptions = [
 const listing = (sort: 'TITLE_ASC' | 'TITLE_DESC', order: readonly number[]) => ({
   items: order.map((index) => products[index]),
   sort,
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: 6,
 });
@@ -72,10 +74,11 @@ export const boundsReplies = (mode: 'default' | 'maximum') => {
       items: eligible.slice(0, 24),
       nextCursor: `v1.test.${randomBytes(12).toString('base64url')}.${randomBytes(32).toString('base64url')}`,
       sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: 25,
     },
-    { items: eligible.slice(24), sort: 'RELEVANCE', state: 'results', total: 25 },
+    { items: eligible.slice(24), sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 25 },
     {
       groups: [
         { group: 'PRODUCTS', items: eligible.slice(0, mode === 'default' ? 5 : 24) },
@@ -87,6 +90,7 @@ export const boundsReplies = (mode: 'default' | 'maximum') => {
     {
       items: mode === 'default' ? [] : [broad],
       sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: mode === 'default' ? 0 : 1,
     },

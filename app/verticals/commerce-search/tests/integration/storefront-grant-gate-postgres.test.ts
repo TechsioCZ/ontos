@@ -427,6 +427,15 @@ const executed = (evidence: ExpectedEvidence, target: string | null) => ({
   target,
 });
 
+const refused = (actionKey: string, target: string | null) => ({
+  eventType: 'action.rejected',
+  evidence: { actionKey, reasonCodes: ['deny.insufficient_grant'] },
+  outcome: 'denied',
+  outcomeCode: 'spicedb_permission_denied',
+  outcomeStage: 'authz',
+  target,
+});
+
 const searchNodeLayer = Layer.merge(NodeChildProcessSpawner.layer, CommerceSearchCapabilitiesLive).pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layerSecureRandom),
@@ -486,19 +495,13 @@ it.live(
         // Event and writes nothing; the allowed per-shop save is one `action.executed` Audit Event naming its Storefront
         // and the revision it wrote, with no previous revision for the Tenant's first draft.
         const [savedRevisionId] = yield* scenario.revisionIds;
-        const refused = {
-          eventType: 'action.rejected',
-          outcome: 'denied',
-          outcomeCode: 'spicedb_permission_denied',
-          outcomeStage: 'authz',
-        };
         const audit = yield* scenario.auditOf(restrictedId);
         expect(audit).toHaveLength(4);
         expect(audit).toEqual(
           expect.arrayContaining([
-            { ...refused, evidence: { actionKey: storefrontActionKey }, target: 'shop-b' },
-            { ...refused, evidence: { actionKey: storefrontActionKey }, target: 'shop-missing' },
-            { ...refused, evidence: { actionKey: tenantActionKey }, target: null },
+            refused(storefrontActionKey, 'shop-b'),
+            refused(storefrontActionKey, 'shop-missing'),
+            refused(tenantActionKey, null),
             {
               eventType: 'action.executed',
               evidence: {

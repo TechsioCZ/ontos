@@ -14,6 +14,7 @@ import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
   discoveryMaximumCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
   discoveryUnavailableLink,
@@ -44,6 +45,7 @@ export const policyBoundsExchangeCount = 8;
 const limit = STOREFRONT_SEARCH_PAGE_MAXIMUM;
 const decodeListing = Schema.decodeUnknownOption(StorefrontProductSearchResponseSchema, { onExcessProperty: 'error' });
 const issued = new WeakMap<Input, Set<string>>();
+const relevance = { sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' } as const;
 const listingRoute = 'product-searches';
 const description = (name: string, productId: string) => ({
   link: discoveryUnavailableLink,
@@ -76,7 +78,13 @@ const questions = (input: Input, mode: Mode) => {
   const body = { locale, query };
   const total = products.length;
   const listing = (sort: 'TITLE_ASC' | 'TITLE_DESC') => ({
-    answer: { items: sort === 'TITLE_ASC' ? ascending : ascending.toReversed(), sort, state: 'results', total },
+    answer: {
+      items: sort === 'TITLE_ASC' ? ascending : ascending.toReversed(),
+      sort,
+      sorts: discoveryOfferedSorts,
+      state: 'results',
+      total,
+    },
     body: { ...body, sort },
     route: listingRoute,
   });
@@ -131,13 +139,13 @@ const questions = (input: Input, mode: Mode) => {
       route: 'search-suggestions',
     },
     {
-      answer: { items: eligible.slice(0, limit), sort: 'RELEVANCE', state: 'results', total: 25 },
+      answer: { items: eligible.slice(0, limit), ...relevance, total: 25 },
       body: { ...maximumBody, limit },
       page: 'first',
       route: listingRoute,
     },
     {
-      answer: { items: eligible.slice(limit), sort: 'RELEVANCE', state: 'results', total: 25 },
+      answer: { items: eligible.slice(limit), ...relevance, total: 25 },
       body: { ...maximumBody, limit },
       page: 'last',
       route: listingRoute,
@@ -155,7 +163,7 @@ const questions = (input: Input, mode: Mode) => {
       route: 'search-suggestions',
     },
     {
-      answer: { items: conflicting, sort: 'RELEVANCE', state: 'results', total: conflicting.length },
+      answer: { items: conflicting, ...relevance, total: conflicting.length },
       body: {
         filters: { attributes: [attributeFilter(input.axis.attributeId, [input.axis.blueId])] },
         locale,

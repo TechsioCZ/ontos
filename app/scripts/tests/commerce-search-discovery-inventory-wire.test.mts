@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { verifyDiscoveryInventoryWire } from '../integration/support/commerce-search-discovery-loss-wire.mts';
 import { lossInput } from './support/commerce-search-discovery-loss-wire.spec.mts';
@@ -24,6 +25,7 @@ const newItem = hit(inventory.inventoryProductId, inventory.inventoryVariantId, 
 const results = (...items: Schema.JsonObject[]) => ({
   items,
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: items.length,
 });

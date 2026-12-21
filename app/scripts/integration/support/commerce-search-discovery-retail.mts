@@ -16,6 +16,7 @@ import {
   discoveryEnglish,
   discoveryLimitCorpus,
   discoveryExpectedFacts,
+  discoveryOfferedSorts,
   discoveryUnavailableLink,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
@@ -333,7 +334,13 @@ const subjectListing = Effect.fnUntraced(function* subjectListing(
     productId: limitProductIds[index],
   }));
   const fields = Object.entries(headers).flat().map(normalize);
-  const listingResult = { items, sort: 'TITLE_ASC', state: 'results', total: items.length };
+  const listingResult = {
+    items,
+    sort: 'TITLE_ASC',
+    sorts: discoveryOfferedSorts,
+    state: 'results',
+    total: items.length,
+  };
   let expected: typeof listingResult & { nextCursor?: string | undefined } = listingResult;
   if (page !== undefined) {
     expected = first

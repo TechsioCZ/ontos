@@ -145,6 +145,12 @@ describe('D24 ranking discovery across storefront routes', () => {
       ] as const) {
         yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, sort } }));
       }
+      for (const sorts of [
+        ['TITLE_ASC', 'RELEVANCE', 'TITLE_DESC'],
+        ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC', 'PRICE_ASC'],
+      ]) {
+        yield* reject(input, 0, (reply) => ({ ...reply, body: { ...reply.body, sorts } }));
+      }
       yield* reject(input, 0, (reply) => ({ ...reply, body: { ...reply.body, total: 5 } }));
       yield* reject(input, 1, (reply) => ({
         ...reply,

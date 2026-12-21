@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 import {
   isDiscoveryRetailProof,
   isDiscoverySubjectProof,
@@ -520,7 +521,7 @@ describe('Guest discovery across search enrollment', () => {
       const changes: readonly ((reply: Reply) => Reply | 'offline')[] = [
         () => 'offline',
         () => ({
-          body: { items: [], sort: 'RELEVANCE', state: 'results' },
+          body: { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' },
           headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
           status: 200,
         }),

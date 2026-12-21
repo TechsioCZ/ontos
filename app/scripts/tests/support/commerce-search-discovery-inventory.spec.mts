@@ -7,6 +7,7 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { Statement } from 'effect/sql';
 import { expect } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { startDiscoveryInventory } from '../../integration/support/commerce-search-discovery-inventory.mts';
 import { rankingProductIds, groupFixture } from './commerce-search-discovery-groups.spec.mts';
@@ -36,7 +37,7 @@ export const inventoryFaults = [
 const [knownProductId] = rankingProductIds;
 const { bearer, d24BaseUrl, limitProductIds } = groupFixture;
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
-const empty = { items: [], sort: 'RELEVANCE', state: 'results', total: 0 };
+const empty = { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 };
 const hit = (productId: string, variantId: string, name: string) => ({
   ...empty,
   items: [

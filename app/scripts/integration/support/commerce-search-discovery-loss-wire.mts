@@ -9,6 +9,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryInventory,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
   discoveryUnavailableLink,
@@ -40,7 +41,7 @@ const ready = (catalog: LossInput['catalog']) => {
     },
   ];
   return {
-    'product-searches': { items, sort: 'RELEVANCE', state: 'results', total: 1 },
+    'product-searches': { items, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 1 },
     'search-suggestions': {
       groups: [
         { group: 'PRODUCTS', items },
@@ -171,10 +172,11 @@ const currentSku = (productId: string, variantId: string, name: string) => ({
     },
   ],
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: 1,
 });
-const empty = { items: [], sort: 'RELEVANCE', state: 'results', total: 0 };
+const empty = { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 };
 
 export const verifyDiscoveryInventoryWire = Effect.fnUntraced(function* verifyDiscoveryInventoryWire(
   input: InventoryInput,

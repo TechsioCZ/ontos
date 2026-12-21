@@ -31,7 +31,7 @@ import {
   seedDiscoveryCompanyProducts,
   typeMug,
 } from './commerce-search-discovery-catalog.mts';
-import { discoveryUnavailableLink } from './commerce-search-discovery-expected.mts';
+import { discoveryOfferedSorts, discoveryUnavailableLink } from './commerce-search-discovery-expected.mts';
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import { discoveryUnavailable } from './commerce-search-discovery-host-assertions.mts';
 import {
@@ -365,6 +365,7 @@ const listing = (shop: Shop, amounts: readonly string[]) => {
         ? []
         : [{ link: discoveryUnavailableLink, matches: [], name: shop.name, productId: shop.productId }],
     sort: 'RELEVANCE',
+    sorts: discoveryOfferedSorts,
     state: 'results',
     total: amounts.length === 0 ? 0 : 1,
   };

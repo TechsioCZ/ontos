@@ -4,6 +4,7 @@ import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { allAxisGroups } from '../../integration/support/commerce-search-discovery-axis.mts';
 import type { DiscoveryAxis } from '../../integration/support/commerce-search-discovery-expected.mts';
@@ -117,6 +118,7 @@ export const hiddenPairClient = (
       facets: { items: active === 'facets' ? [] : buckets, state: 'ready' },
       items: active === 'empty' || fault === 'both-empty' ? [] : ordered,
       sort: 'TITLE_ASC',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: active === 'total' ? 5 : 6,
     };

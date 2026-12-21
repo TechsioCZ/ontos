@@ -9,6 +9,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
@@ -116,7 +117,7 @@ const expected = (
     groups.push({ group: 'CATEGORIES', items: [] }, { group: 'CONTENT', items: [] });
   }
   return {
-    'product-searches': { ...products, sort: 'RELEVANCE', state: 'results' },
+    'product-searches': { ...products, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' },
     'search-suggestions': { groups, state: 'suggestions' },
     searches: {
       categories: section,

@@ -4,6 +4,7 @@ import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import type { DiscoveryMaximumActivation } from '../../integration/support/commerce-search-discovery-configuration.mts';
 import {
@@ -78,7 +79,7 @@ const ready = { items: [], state: 'ready' };
 export const productReply = (route: string, items: Schema.JsonObject[], total?: number): Schema.JsonObject => {
   const products = total === undefined ? { items } : { items, total };
   if (route === routes[0]) {
-    return { ...products, sort: 'RELEVANCE', state: 'results' };
+    return { ...products, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' };
   }
   if (route === 'searches') {
     return {
@@ -121,6 +122,7 @@ const answer = (route: string, query: string | undefined, child: string): Schema
       facets: browseFacets(child),
       items: [{ ...title, matches: [] }],
       sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: 1,
     };

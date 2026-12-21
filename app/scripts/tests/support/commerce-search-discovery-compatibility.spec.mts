@@ -4,6 +4,7 @@ import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { startDiscoveryCompatibility } from '../../integration/support/commerce-search-discovery-compatibility.mts';
 import type { DiscoveryConfigurationProof } from '../../integration/support/commerce-search-discovery-configuration.mts';
@@ -140,6 +141,7 @@ export const runCompatibility = Effect.fnUntraced(function* runCompatibility(
                 ...answer.extra,
                 items: answer.items,
                 sort: 'RELEVANCE',
+                sorts: discoveryOfferedSorts,
                 state: 'results',
                 total: answer.items.length,
               },

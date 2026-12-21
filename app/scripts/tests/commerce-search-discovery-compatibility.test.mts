@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { isDiscoveryCompatibilityProof } from '../integration/support/commerce-search-discovery-compatibility.mts';
 import {
   axis,
@@ -135,7 +136,7 @@ describe('D24 variant compatibility across policy activation', () => {
         yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, items: [browse], total: 1 } }));
         yield* reject(input, at, (reply) => ({
           ...reply,
-          body: { items: [], sort: 'RELEVANCE', state: 'results', total: 0 },
+          body: { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 },
         }));
         for (const field of ['sort', 'state', 'variantId']) {
           yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, [field]: axis.blueVariantId } }));

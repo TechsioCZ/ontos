@@ -13,6 +13,7 @@ import {
   discoveryDefaultGroupOrder,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
@@ -178,6 +179,7 @@ const observe = Effect.fnUntraced(function* observe(input: Input) {
       facets: { items: allAxisGroups(axis), state: 'ready' },
       items: hits.slice(offset, offset + 2),
       sort: ordered.sort,
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: hits.length,
     };

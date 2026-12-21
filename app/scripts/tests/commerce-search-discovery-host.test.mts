@@ -7,6 +7,7 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   discoveryEnglish,
   discoveryExpectedFacts,
+  discoveryOfferedSorts,
 } from '../integration/support/commerce-search-discovery-expected.mts';
 import {
   discoveryCatalogBasis,
@@ -38,7 +39,7 @@ const sku = {
 const gtinReason = { code: 'GTIN', historical: false, kind: 'code' };
 const packaging = { ...title, matches: [gtinReason] };
 const page = (item: Schema.Json, extra: Readonly<Record<string, Schema.Json>> = {}) =>
-  JSON.stringify({ items: [item], sort: 'RELEVANCE', state: 'results', ...extra });
+  JSON.stringify({ items: [item], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', ...extra });
 
 describe('D24 Guest listing against independently issued identities', () => {
   it.effect('accepts one exact Current SKU and a title match without a target', () =>

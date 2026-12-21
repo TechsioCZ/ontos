@@ -14,6 +14,7 @@ import {
   discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
   discoveryUnavailableLink,
@@ -87,7 +88,7 @@ const questions = (ids: typeof RankingIds.Type) => {
     sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'RELEVANCE',
     applied = sort ?? 'RELEVANCE',
   ) => ({
-    answer: { items: ordered, sort: applied, state: 'results', total },
+    answer: { items: ordered, sort: applied, sorts: discoveryOfferedSorts, state: 'results', total },
     body: sort === undefined ? body : { ...body, sort },
     route: 'product-searches',
   });

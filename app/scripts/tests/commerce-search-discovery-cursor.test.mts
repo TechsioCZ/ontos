@@ -4,6 +4,7 @@ import { Effect, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import {
   isDiscoveryCursorProof,
@@ -57,6 +58,7 @@ const page = (index: number) => ({
   items: limitHits.products.slice(index === 1 ? 2 : 0, index === 1 ? 4 : 2),
   nextCursor: index === 0 ? cursor : `${cursor.slice(0, -1)}${index}`,
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: 6,
 });
@@ -71,8 +73,8 @@ const localizedRequests = [
 const localeResponses: readonly (Schema.JsonObject | undefined)[] = [
   { ...page(6), items: page(1).items },
   undefined,
-  { items: [], sort: 'RELEVANCE', state: 'results', total: 0 },
-  { items: [englishItem], sort: 'RELEVANCE', state: 'results', total: 1 },
+  { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 },
+  { items: [englishItem], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 1 },
 ];
 const orderedQuestion = { ...question, facets: true, sort: 'TITLE_ASC' };
 const firstToken = 'v1.fixture.0123456789abcdef.orderOne';
@@ -93,6 +95,7 @@ const orderedHits = limitHits.products.toSorted((left, right) => left.name.local
 const orderedPage = (offset: number) => ({
   items: orderedHits.slice(offset, offset + 2),
   sort: 'TITLE_ASC',
+  sorts: discoveryOfferedSorts,
   state: 'results',
 });
 const bucket = (valueId: string) => ({ count: 1, value: { kind: 'controlled', valueId } });
@@ -178,7 +181,7 @@ const journey = (
       const success =
         (ordered ? orderedResponses.get(index) : undefined) ??
         (localized === true ? localeResponses[index - 6] : undefined) ??
-        (index > 6 ? { items: [], sort: 'RELEVANCE', state: 'results' } : page(index));
+        (index > 6 ? { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' } : page(index));
       const body = refusal ? yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, id) : success;
       const status = refusal ? 409 : 200;
       return HttpClientResponse.fromWeb(

@@ -11,6 +11,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoverySecondCorpus,
   discoveryUnavailableLink,
@@ -133,12 +134,14 @@ const sku = (name: string, productId: string | undefined, variantId: string | un
 const listing = (item?: ReturnType<typeof title> | ReturnType<typeof sku>) => ({
   items: item === undefined ? [] : [item],
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: item === undefined ? 0 : 1,
 });
 const page = (item: ReturnType<typeof title>, total: number) => ({
   items: [item],
   sort: 'TITLE_ASC',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total,
 });
@@ -240,7 +243,13 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
   // Both direct title hits have equal field scores; the complete title breaks the tie.
   const items = discoverySecondCorpus.products.map((name, index) => title(name, second.productIds[index]));
   const relevance = Effect.asVoid(
-    ask('second', relevanceRequest, { items, sort: 'RELEVANCE', state: 'results', total: 2 }),
+    ask('second', relevanceRequest, {
+      items,
+      sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
+      state: 'results',
+      total: 2,
+    }),
   );
   const observe = Effect.fnUntraced(function* observe(active: boolean) {
     const code = { locale: intent.languageTag, query: intent.permittedSku };
