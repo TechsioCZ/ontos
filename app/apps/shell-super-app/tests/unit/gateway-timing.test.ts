@@ -65,6 +65,23 @@ describe('Shell gateway phase timing', () => {
     }).pipe(Effect.provide(capturedLogs(entries)));
   });
 
+  it.effect('records the aggregate menu request and its individual phases with fixed labels', () => {
+    const entries: unknown[] = [];
+    return Effect.gen(function* measuredNavigation() {
+      yield* Effect.gen(function* nestedPhases() {
+        yield* TestClock.adjust(40).pipe(observeGatewayPhase('module-target-authentication'));
+        yield* TestClock.adjust(150).pipe(observeGatewayPhase('module-governed-target'));
+        yield* TestClock.adjust(250).pipe(observeGatewayPhase('owner-page-render'));
+      }).pipe(observeGatewayPhase('module-targets-request'), withGatewayTimings);
+      expect(entries).toMatchObject([
+        { annotations: { durationMs: 40, gatewayPhase: 'module-target-authentication' } },
+        { annotations: { durationMs: 150, gatewayPhase: 'module-governed-target' } },
+        { annotations: { durationMs: 250, gatewayPhase: 'owner-page-render' } },
+        { annotations: { durationMs: 440, gatewayPhase: 'module-targets-request' } },
+      ]);
+    }).pipe(Effect.provide(capturedLogs(entries)));
+  });
+
   it.effect('logs a failed phase as a warning without its private cause, and keeps the failure', () => {
     const entries: unknown[] = [];
     return Effect.gen(function* failedGateway() {

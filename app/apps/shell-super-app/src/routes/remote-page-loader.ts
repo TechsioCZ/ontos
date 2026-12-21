@@ -133,9 +133,11 @@ export const modulePageProps = (
   if (shell.state !== 'authenticated') {
     return { routeParams, search };
   }
+  const revision = shell.compositionRevision === undefined ? {} : { compositionRevision: shell.compositionRevision };
   if (shell.contextState === 'authenticated' && shell.selectedLegalEntityId !== undefined) {
     const { displayName, principalId, tenantId } = shell.identity;
     return {
+      ...revision,
       context: { displayName, legalEntityId: shell.selectedLegalEntityId, principalId, tenantId },
       routeParams,
       search,
@@ -143,7 +145,7 @@ export const modulePageProps = (
   }
   if (shell.contextState === 'tenant_authenticated') {
     const { displayName, principalId, tenantId } = shell.identity;
-    return { routeParams, search, tenantContext: { displayName, principalId, tenantId } };
+    return { ...revision, routeParams, search, tenantContext: { displayName, principalId, tenantId } };
   }
   return { routeParams, search };
 };

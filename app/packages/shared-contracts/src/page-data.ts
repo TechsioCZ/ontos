@@ -83,6 +83,8 @@ declare global {
 
 /** Props the Shell passes to every exposed page/component and to its preloadPage. */
 export interface ModulePageProps {
+  /** The resolved Shell composition; optional on standalone owner documents. */
+  readonly compositionRevision?: string;
   /** The company-scoped context; absent whenever the session has no selected company. */
   readonly context?: ModulePageContext;
   readonly routeParams: Readonly<Record<string, string>>;

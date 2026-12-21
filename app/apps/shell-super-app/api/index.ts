@@ -1807,6 +1807,7 @@ const withOwnerPage = (catalog: ShellInstalledCatalog, target: ResolvedModuleTar
   loadOwnerPage(catalog, target, language).pipe(
     Effect.provideService(FetchHttpClient.RequestInit, { credentials: 'omit', redirect: 'error' }),
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+    observeGatewayPhase('owner-page-render'),
     Effect.map((initialPage): ResolvedModuleTarget => ({ ...target, initialPage })),
   );
 
@@ -1819,7 +1820,7 @@ const withOwnerPage = (catalog: ShellInstalledCatalog, target: ResolvedModuleTar
 export const resolveModuleTargetHandler = Effect.fn('shell.composition.resolveModuleTarget')(
   function* resolveModuleTargetHandlerEffect(request: RequestWithHeaders, payload: ResolveModuleTargetPayload) {
     yield* noStore;
-    const session = yield* requireShellSession(request.headers);
+    const session = yield* requireShellSession(request.headers).pipe(observeGatewayPhase('module-target-authentication'));
     if (session.state !== 'authenticated' && session.state !== 'tenant_authenticated') {
       return yield* failShellProblem(shellSelectionRequiredProblem());
     }
@@ -1862,6 +1863,7 @@ export const resolveModuleTargetHandler = Effect.fn('shell.composition.resolveMo
       // module.access permission allowed it; a company module decision is never consulted.
       const outcome = yield* governedReads.tenantModuleTarget(selector).pipe(
         Effect.provideService(CapturedShellCompositionCatalog, catalog),
+        observeGatewayPhase('module-governed-target'),
         Effect.tapError(logTargetFailure),
         Effect.catch((error) => pipe(error, shellReadProblem, failShellProblem)),
       );
@@ -1872,6 +1874,7 @@ export const resolveModuleTargetHandler = Effect.fn('shell.composition.resolveMo
     }
     const response = yield* governedReads.moduleTarget(selector).pipe(
       Effect.provideService(CapturedShellCompositionCatalog, catalog),
+      observeGatewayPhase('module-governed-target'),
       Effect.tapError(logTargetFailure),
       Effect.catch((error) => pipe(error, shellReadProblem, failShellProblem)),
     );
@@ -1889,7 +1892,9 @@ export const moduleTargetsHandler = Effect.fn('shell.composition.moduleTargets')
   request: RequestWithHeaders,
   payload: ResolveModuleTargetsPayload,
 ) {
-  const session = yield* requireAuthenticatedShellContext(request.headers);
+  const session = yield* requireAuthenticatedShellContext(request.headers).pipe(
+    observeGatewayPhase('module-target-authentication'),
+  );
   const catalog = yield* captureShellRelease(payload.compositionRevision);
   const governedReads = yield* ShellGovernedReads;
   const correlationId = correlationFromRequest(request);
@@ -1905,6 +1910,7 @@ export const moduleTargetsHandler = Effect.fn('shell.composition.moduleTargets')
         })
         .pipe(
           Effect.provideService(CapturedShellCompositionCatalog, catalog),
+          observeGatewayPhase('module-governed-target'),
           Effect.map((target) => ({ state: 'resolved' as const, target })),
           Effect.tapError((error) =>
             logShellReadFailure(
@@ -1951,6 +1957,7 @@ const documentTarget = Effect.fn('shell.composition.documentTarget')(function* d
       : governedReads.moduleTarget(input).pipe(Effect.map((target) => ({ state: 'resolved' as const, target })));
   return yield* read.pipe(
     Effect.provideService(CapturedShellCompositionCatalog, catalog),
+    observeGatewayPhase('document-governed-target'),
     Effect.tapError((error) =>
       logShellReadFailure(
         'module_target',
@@ -2258,6 +2265,8 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
     )
     .handle('resolveModuleTarget', ({ payload, request }) =>
       resolveModuleTargetHandler(request, payload).pipe(
+        observeGatewayPhase('module-target-request'),
+        withGatewayTimings,
         recoverUnexpectedDefect(request, 'Unexpected module target defect', () =>
           failShellProblem(shellInternalProblem()),
         ),
@@ -2265,6 +2274,8 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
     )
     .handle('resolveModuleTargets', ({ payload, request }) =>
       moduleTargetsHandler(request, payload).pipe(
+        observeGatewayPhase('module-targets-request'),
+        withGatewayTimings,
         recoverUnexpectedDefect(request, 'Unexpected module targets defect', () =>
           failShellProblem(shellInternalProblem()),
         ),

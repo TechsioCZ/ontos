@@ -1,5 +1,5 @@
 import { NewSystemPage } from '../../src/routes/[lang]/obsah/stranky/nova/page.tsx';
-import { SystemPage } from '../../src/routes/[lang]/obsah/stranky/page.tsx';
+import { preloadPage as preloadSystemPages, SystemPage } from '../../src/routes/[lang]/obsah/stranky/page.tsx';
 // @rstest-environment happy-dom
 // The staff article pages ("Články") run under the module's real i18n and router. Their clients reach the owner
 // contracts through in-process HTTP, so what is asserted is what Content's own Actions and reads receive.
@@ -57,7 +57,7 @@ import type { SaveRevisionPayloadSchema } from '../../shared/actions/save-revisi
 import type { WithdrawPublicationPayloadSchema } from '../../shared/actions/withdraw-publication.ts';
 import { ArticleEditorPage, ArticleEditorRouteParams } from '../../src/routes/[lang]/obsah/clanky/[id]/page.tsx';
 import { NewArticlePage } from '../../src/routes/[lang]/obsah/clanky/novy/page.tsx';
-import { ArticlesPage } from '../../src/routes/[lang]/obsah/clanky/page.tsx';
+import { ArticlesPage, preloadPage as preloadArticles } from '../../src/routes/[lang]/obsah/clanky/page.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 
 const t = moduleText('cs');
@@ -490,6 +490,47 @@ it.live('the list shows the tenant articles with status, address and last change
     expect(rowButton('Jak vybrat správný šroub', list('unpublish')).disabled).toBe(false);
     expect(rowButton('Nerez A2, nebo A4?', list('publish')).disabled).toBe(false);
     expect(buttons(list('newArticle'))).not.toHaveLength(0);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('Articles renders data already prepared for that tenant, principal and composition', () =>
+  Effect.gen(function* warmEditorialList() {
+    const props = {
+      compositionRevision: 'article-list-warm-revision',
+      routeParams: {},
+      search: '',
+      tenantContext: { principalId: 'article-list-warm-staff', tenantId: 'article-list-warm-tenant' },
+    };
+    yield* pinTestDocument;
+    yield* Effect.promise(() => preloadArticles(props));
+    // A cold read would be rejected. The mounted list must reuse its prepared, same-scope result.
+    listRefused = true;
+    yield* mountInRoute(<ArticlesPage {...props} />, { language: 'cs', path: 'obsah/clanky', url: '/cs/obsah/clanky' });
+    yield* networkIdle;
+    expect(text()).toContain('Jak vybrat správný šroub');
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(2);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('a prepared Pages result cannot appear under a different revision', () =>
+  Effect.gen(function* obsoleteEditorialList() {
+    const props = {
+      compositionRevision: 'system-pages-old-revision',
+      routeParams: {},
+      search: '',
+      tenantContext: { principalId: 'system-pages-staff', tenantId: 'system-pages-tenant' },
+    };
+    yield* pinTestDocument;
+    yield* Effect.promise(() => preloadSystemPages(props));
+    listRefused = true;
+    yield* mountInRoute(<SystemPage {...props} compositionRevision="system-pages-new-revision" />, {
+      language: 'cs',
+      path: 'obsah/stranky',
+      url: '/cs/obsah/stranky',
+    });
+    yield* networkIdle;
+    expect(text()).not.toContain('Obchodní podmínky');
+    expect(document.querySelector('table')).toBeNull();
   }).pipe(Effect.provide(network)),
 );
 

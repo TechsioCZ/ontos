@@ -7,7 +7,6 @@ import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
 import type { IconType } from '@techsio/ui-kit/atoms/icon';
-import { NavigationProgress } from '@techsio/ui-kit/atoms/navigation-progress';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
 import { Breadcrumb } from '@techsio/ui-kit/molecules/breadcrumb';
@@ -21,19 +20,19 @@ import type { SidebarExpandedChangeDetails, SidebarSide } from '@techsio/ui-kit/
 import { useAppTheme } from '@techsio/ui-kit/theme/theme-provider';
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import { Effect, Fiber, Schema, Semaphore } from 'effect';
+import { Effect, Fiber, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
+import { prepareCanonicalTargets } from './[lang]/modules/[moduleId]/module-page-model.ts';
 import { withoutRecordedPageReads } from './browser-request-cache.ts';
-import { loadRemotePage } from './remote-page-loader.ts';
 import { staffRoutePreloads } from './route-preload-scheduler.ts';
 import type { RoutePreloadPriority } from './route-preload-scheduler.ts';
 
 import { AccessAdministrationPageSchema } from '../../shared/access-admin-api.ts';
 import type { AccessAdministrationPage } from '../../shared/access-admin-api.ts';
-import { ResolvedModuleTargetSchema } from '../../shared/browser-api.ts';
 import type { ShellLabel, ShellUnavailableDeployment } from '../../shared/browser-api.ts';
+import { isModuleDestination } from '../../shared/shell-platform-navigation.ts';
 import { useAccessAdministrationPages } from './access-administration-pages.ts';
 import { DemoGuidePanel, DemoGuideToggleButton, demoGuidePageAttribute } from '../demo-guide/demo-guide-panel.tsx';
 import { demoGuideFor } from '../demo-guide/demo-guide-registry.ts';
@@ -1088,18 +1087,17 @@ const usePendingNavigationHref = (language: string): string | undefined => {
 const moduleDestination = (module: DashboardNavigationItem) =>
   module.enabled && !module.unavailable ? module.href : undefined;
 
-// Pages remount the frame. A router preload already in flight keeps the single background
-// slot until it settles; link intent and navigation never wait for that slot.
-const resolvedPage = Schema.is(
-  Schema.Struct({ state: Schema.Literal('resolved'), target: ResolvedModuleTargetSchema }),
-);
-const backgroundPreload = Semaphore.makeUnsafe(1);
-
 /**
- * Prepares every authorized menu destination in the background, one at a time, once the page's own reads are done
- * (main's sidebar preload, fed by the app switch's destinations and the access pages the person may open).
+ * One queue owns speculative route work: a hover promotes the menu entry rather than starting it again.
+ * The queue counts detached page-data work after the router's reveal budget ends.
  */
-const SidebarPreload = ({ hrefs }: { readonly hrefs: readonly string[] }) => {
+const SidebarPreload = ({
+  hrefs,
+  moduleHrefs,
+}: {
+  readonly hrefs: readonly string[];
+  readonly moduleHrefs: readonly string[];
+}) => {
   const router = useRouter();
   const current = useRouterState({
     select: ({ location, status }) => (status === 'idle' ? location.pathname : undefined),
@@ -1109,40 +1107,47 @@ const SidebarPreload = ({ hrefs }: { readonly hrefs: readonly string[] }) => {
   // Demo's staff preparation gate: open only once the current page has settled and its primary reads are done.
   const { enabled } = useContext(StaffRoutePreloadContext);
   const destinationKey = hrefs.join('\n');
+  const moduleKey = moduleHrefs.join('\n');
 
   useEffect(() => {
-    if (current === undefined || !enabled) {
+    if (current === undefined || !enabled || language === undefined) {
       return constVoid;
     }
-    const destinations = new Set([localizePath('/', language)]);
-    for (const href of destinationKey.split('\n')) {
-      if (href !== '') {
-        destinations.add(localizePath(href, language));
-      }
-    }
-    destinations.delete(current.replace(/\/$/u, ''));
-
+    const currentPath = current.replace(/\/$/u, '');
+    const destinations = new Set(
+      destinationKey
+        .split('\n')
+        .filter((href) => href !== '')
+        .map((href) => localizePath(href, language))
+        .filter((path) => path !== currentPath),
+    );
+    const canonicalPaths =
+      moduleKey === '' ? [] : moduleKey.split('\n').filter((href) => localizePath(href, language) !== currentPath);
+    // Warm target decisions with a brief, best-effort batch. Each normal loader still owns its own result.
+    const batch = prepareCanonicalTargets(new Request(globalThis.location.href), canonicalPaths).pipe(
+      Effect.timeout('750 millis'),
+      Effect.ignore,
+    );
     const preload = browserRuntime.runFork(
-      Effect.forEach(
-        destinations,
-        (to) =>
-          withoutRecordedPageReads(() => router.preloadRoute({ to })).pipe(
-            Effect.flatMap((matches) => {
-              const model: unknown = matches?.at(-1)?.loaderData;
-              return resolvedPage(model) ? Effect.asVoid(loadRemotePage(model.target)) : Effect.void;
-            }),
-            Effect.timeout('30 seconds'),
-            Effect.ignore({ log: 'Debug', message: `Sidebar preload failed: ${to}` }),
-            Effect.uninterruptible,
-            Effect.when(Effect.sync(() => router.state.status === 'idle')),
+      batch.pipe(
+        Effect.andThen(
+          Effect.forEach(
+            destinations,
+            (to) =>
+              staffRoutePreloads.schedule(
+                to,
+                'background',
+                withoutRecordedPageReads(() => router.preloadRoute({ to })).pipe(Effect.asVoid, Effect.ignore),
+              ),
+            { concurrency: 32, discard: true },
           ),
-        { concurrency: 1, discard: true },
-      ).pipe(Semaphore.withPermit(backgroundPreload)),
+        ),
+      ),
     );
     return () => {
       void browserRuntime.runPromise(Fiber.interrupt(preload));
     };
-  }, [current, destinationKey, enabled, language, localizePath, router]);
+  }, [current, destinationKey, enabled, language, localizePath, moduleKey, router]);
 
   return null;
 };
@@ -1166,9 +1171,13 @@ const sidebarPreloadHrefs = (
 const useDashboardRoutePreload = (props: AuthenticatedDashboardLayoutProps) =>
   useIdleRoutePreload(
     props.navigation,
-    [props.currentTenantId, props.currentLegalEntityId, props.tenantContextActive, props.compositionRevision].join(
-      '\n',
-    ),
+    [
+      props.identity.principalId,
+      props.currentTenantId,
+      props.currentLegalEntityId,
+      props.tenantContextActive,
+      props.compositionRevision,
+    ].join('\n'),
     props.logoutPending || props.tenantSwitchPending || props.legalEntitySwitchPending,
   );
 
@@ -1215,6 +1224,10 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
   const preload = useDashboardRoutePreload(props);
   const switching = isSwitchingSession(props);
   const preloadHrefs = sidebarPreloadHrefs(props.navigation, accessPages);
+  const modulePreloadHrefs = props.navigation.flatMap((item) => {
+    const href = moduleDestination(item);
+    return href !== undefined && isModuleDestination(item) ? [href] : [];
+  });
 
   // Back after sign-out or a tenant switch can restore this page from the back/forward cache with the old session's
   // navigation on screen. Hide it before the browser paints and load the document again, so the server decides.
@@ -1263,7 +1276,7 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
 
   return (
     <StaffRoutePreloadContext value={preload}>
-      {switching ? null : <SidebarPreload hrefs={preloadHrefs} />}
+      {switching ? null : <SidebarPreload hrefs={preloadHrefs} moduleHrefs={modulePreloadHrefs} />}
       <Helmet>
         <title>{`${recordTitle ?? frameTitle(props.title, model, t)} | OntOS`}</title>
       </Helmet>
@@ -1374,9 +1387,6 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
           >
             {/* The router keeps the previous page visible until the next one is prepared (code and data); a thin bar
                 shows a navigation that takes longer than a moment. */}
-            {pendingHref === undefined ? null : (
-              <NavigationProgress aria-label={t('shell.dashboard.navigation.pending')} />
-            )}
             <div aria-busy={pendingHref !== undefined} className="isolate flex min-w-0 flex-1 flex-col gap-250 p-250">
               <ContextSwitchFailure
                 legalEntitySwitchFailed={props.legalEntitySwitchFailed}

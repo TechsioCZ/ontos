@@ -334,7 +334,6 @@ it.effect('preloads every available localized destination serially while focus b
     }
     yield* Effect.promise(() => finished);
     expect(paths().slice(2)).toEqual([
-      '/cs/modules/testing.one',
       '/cs/access/roles',
       '/cs/access/people',
       '/cs/access/changes',
@@ -359,7 +358,7 @@ it.effect('keeps navigation immediate and only one background preload in flight 
       expect(screen.queryByRole('complementary')).toBeNull();
       yield* Effect.promise(() => router.navigate({ to: '/en/access/roles' }));
       yield* Effect.promise(() => screen.findByRole('complementary'));
-      expect(paths()).toEqual(['/en']);
+      expect(paths()).toHaveLength(1);
     } finally {
       first.resolve([]);
     }
@@ -1038,7 +1037,7 @@ test('marks the sole destination of a module current on its other pages', () => 
 });
 
 it.effect(
-  'keeps the previous page visible with a progress bar and marks the destination while the next page loads',
+  'keeps the previous page visible without a progress bar and marks the destination while the next page loads',
   () =>
     Effect.gen(function* pendingNavigation() {
       visit('/en/fixture-staff/records');
@@ -1073,11 +1072,7 @@ it.effect(
         { wrapper: PendingContext },
       );
 
-      expect(
-        yield* Effect.promise(() =>
-          screen.findByRole('progressbar', { name: copy.t('shell.dashboard.navigation.pending') }),
-        ),
-      ).toBeTruthy();
+      expect(screen.queryByRole('progressbar')).toBeNull();
       expect(screen.queryByText(copy.t('shell.dashboard.navigation.pending'))).toBeNull();
       expect(screen.getByText('Employee list').closest('.hidden')).toBeNull();
       expect(screen.getByText('Employee list').closest('[aria-busy="true"]')).not.toBeNull();

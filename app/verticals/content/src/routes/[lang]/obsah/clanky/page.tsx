@@ -1,14 +1,22 @@
 import { EmptyState, PageHeader } from '@app/admin-ui';
+import {
+  definePageData,
+  modulePagePreload,
+  pageDataPending,
+  pageDataScopeKey,
+  pageDataTenantScopeKey,
+} from '@app/shared-contracts/page-data';
+import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Table } from '@techsio/ui-kit/organisms/table';
-import { Effect, Fiber, Option } from 'effect';
-import { useEffect, useState } from 'react';
+import { Effect, Option, Schema } from 'effect';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 
 import { listArticles, toggleArticlePublication } from '../../../../cms/article-client.ts';
-import type { ArticleFailure, ArticleSummary } from '../../../../cms/article-client.ts';
+import type { ArticleSummary } from '../../../../cms/article-client.ts';
 import { failureKey, listKey } from '../../../../cms/article-copy.ts';
 import { formatContentDate, publicPath } from '../../../../cms/article-model.ts';
 import { ArticleStatusBadge } from '../../../../cms/article-status-badge.tsx';
@@ -16,10 +24,39 @@ import { contentI18nResources } from '../../../../i18n/resources';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 
-type LoadState =
-  | { readonly articles: readonly ArticleSummary[]; readonly status: 'ready' }
-  | { readonly failure: ArticleFailure; readonly status: 'failed' }
-  | { readonly status: 'loading' };
+const encodeEditorialScope = Schema.encodeSync(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])));
+const encodeEditorialReadKey = Schema.encodeSync(Schema.fromJsonString(Schema.Tuple([Schema.Boolean, Schema.String])));
+
+const editorialScope = (props: Partial<ModulePageProps>): string | undefined => {
+  const identity =
+    pageDataScopeKey(props.context, 'commerce.content') ??
+    pageDataTenantScopeKey(props.tenantContext, 'commerce.content');
+  return identity === undefined || props.compositionRevision === undefined
+    ? undefined
+    : encodeEditorialScope([identity, props.compositionRevision]);
+};
+
+interface EditorialRead {
+  readonly pages: boolean;
+  readonly scope: string;
+}
+
+const editorialListData = definePageData({
+  changesFrom: ['content'],
+  key: ({ pages, scope }: EditorialRead) => encodeEditorialReadKey([pages, scope]),
+  load: ({ pages }: EditorialRead) => listArticles(pages),
+  maxEntries: 12,
+  retainStale: false,
+  runtime: browserRuntime,
+});
+
+export const prepareEditorialList = (pages: boolean) =>
+  modulePagePreload((props) => {
+    const scope = editorialScope(props);
+    return scope === undefined ? Effect.void : editorialListData.preload({ pages, scope });
+  });
+
+export const preloadPage = prepareEditorialList(false);
 
 interface Notice {
   readonly kind: 'error' | 'success';
@@ -121,32 +158,32 @@ const ArticleTable = ({
 
 const ArticleList = ({
   onNotice,
-  onSettled,
   pages,
+  scope,
 }: {
   readonly onNotice: (notice: Notice) => void;
-  /** The list changed under the staff's hands, so the page reads it again. */
-  readonly onSettled: () => void;
   readonly pages: boolean;
+  readonly scope: string | undefined;
 }) => {
   const { language, t } = useModernI18n();
   const navigate = useNavigate();
-  const [load, setLoad] = useState<LoadState>({ status: 'loading' });
+  const standaloneScope = useId();
+  const readScope = scope ?? standaloneScope;
+  const input = { pages, scope: readScope };
+  const load = useSyncExternalStore(
+    (listener) => editorialListData.subscribe(listener, input),
+    () => editorialListData.snapshot(input),
+    () => pageDataPending,
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    const fiber = browserRuntime.runFork(
-      listArticles(pages).pipe(
-        Effect.match({
-          onFailure: (failure) => setLoad({ failure, status: 'failed' }),
-          onSuccess: (articles) => setLoad({ articles, status: 'ready' }),
-        }),
-      ),
-    );
-    return () => {
-      browserRuntime.runFork(Fiber.interrupt(fiber));
-    };
-  }, [pages]);
+    editorialListData.ensure({ pages, scope: readScope });
+  }, [pages, readScope]);
+
+  const refresh = () => {
+    browserRuntime.runFork(editorialListData.refresh(input));
+  };
 
   const toggle = (article: ArticleSummary) => {
     if (busyId !== null) {
@@ -167,23 +204,24 @@ const ArticleList = ({
                 ? `content.pages.system.actions.${article.status === 'published' ? 'withdrawn' : 'published'}`
                 : listKey(article.status === 'published' ? 'withdrawn' : 'published'),
             });
-            onSettled();
+            setBusyId(null);
+            refresh();
           },
         }),
       ),
     );
   };
 
-  if (load.status === 'loading') {
+  if (load.state === 'pending') {
     return <StatusText aria-live="polite">{t(pages ? 'content.pages.system.loading' : listKey('loading'))}</StatusText>;
   }
-  if (load.status === 'failed') {
-    return load.failure === 'forbidden' ? (
+  if (load.state === 'failed') {
+    return load.error === 'forbidden' ? (
       <EmptyState title={t(pages ? 'content.pages.system.forbidden' : listKey('forbidden'))} />
     ) : (
       <EmptyState
         action={
-          <Button appearance="outline" onClick={onSettled} severity="secondary" size="sm" type="button">
+          <Button appearance="outline" onClick={refresh} severity="secondary" size="sm" type="button">
             {t(listKey('retry'))}
           </Button>
         }
@@ -191,7 +229,7 @@ const ArticleList = ({
       />
     );
   }
-  if (load.articles.length === 0) {
+  if (load.value.length === 0) {
     return (
       <EmptyState
         description={t(pages ? 'content.pages.system.emptyDescription' : listKey('emptyDescription'))}
@@ -201,7 +239,7 @@ const ArticleList = ({
   }
   return (
     <ArticleTable
-      articles={load.articles}
+      articles={load.value}
       busyId={busyId}
       onEdit={(article) => {
         void navigate({ to: `/${language}/obsah/${pages ? 'stranky' : 'clanky'}/${article.contentId}` });
@@ -211,10 +249,9 @@ const ArticleList = ({
   );
 };
 
-const ArticlesScreen = ({ pages }: { readonly pages: boolean }) => {
+const ArticlesScreen = ({ pages, scope }: { readonly pages: boolean; readonly scope: string | undefined }) => {
   const { language, t } = useModernI18n();
   const navigate = useNavigate();
-  const [generation, setGeneration] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-250 px-200 py-400 sm:px-400 lg:px-550">
@@ -240,17 +277,12 @@ const ArticlesScreen = ({ pages }: { readonly pages: boolean }) => {
           {t(notice.messageKey)}
         </StatusText>
       )}
-      <ArticleList
-        key={generation}
-        onNotice={setNotice}
-        onSettled={() => setGeneration((value) => value + 1)}
-        pages={pages}
-      />
+      <ArticleList onNotice={setNotice} pages={pages} scope={scope} />
     </div>
   );
 };
 
-export const EditorialList = ({ pages }: { readonly pages: boolean }) => (
+export const EditorialList = ({ pages, ...props }: { readonly pages: boolean } & Partial<ModulePageProps>) => (
   <FederatedI18nBoundary
     defaultNamespace="content"
     fallbackLanguage="en"
@@ -258,9 +290,9 @@ export const EditorialList = ({ pages }: { readonly pages: boolean }) => (
     supportedLanguages={['en', 'cs']}
   >
     <UltramodernRouteHead />
-    <ArticlesScreen pages={pages} />
+    <ArticlesScreen pages={pages} scope={editorialScope(props)} />
   </FederatedI18nBoundary>
 );
 
-export const ArticlesPage = () => <EditorialList pages={false} />;
+export const ArticlesPage = (props: Partial<ModulePageProps>) => <EditorialList {...props} pages={false} />;
 export default ArticlesPage;
