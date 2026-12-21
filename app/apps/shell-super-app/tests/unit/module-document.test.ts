@@ -4,7 +4,7 @@ import { renderToString } from 'react-dom/server';
 import { renderElement } from '../../src/routes/module-document.ts';
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { readOwnerPage, readRendererBuild } from '../../api/modules/module-document.ts';
+import { readOwnerPage, readRendererBuild, withOptionalOwnerPage } from '../../api/modules/module-document.ts';
 
 const documentOf = (content: string) =>
   `<html><head><script>owner()</script></head><body><div data-app-id="owner" data-build-marker="release"><!--$1--><section data-modern-mf-expose="./Page">${content}</section><!--/$--></div></body></html>`;
@@ -50,5 +50,26 @@ it.effect('binds SSR to the approved UI build, not the backend marker or another
     yield* Effect.flip(readOwnerPage(html, 'owner', 'backend', './Page'));
     yield* Effect.flip(readRendererBuild(manifest, 'another', digest));
     yield* Effect.flip(readRendererBuild(manifest.subarray(1), 'owner', digest));
+  }),
+);
+
+it.effect('uses browser rendering of the already admitted target only when the owner omitted a fragment', () =>
+  Effect.gen(function* optionalOwnerPage() {
+    const admitted = { entrypointKey: 'records', pinnedBuild: 'release' };
+    const prepare = (html: string) =>
+      withOptionalOwnerPage(
+        readOwnerPage(html, 'owner', 'release', './Page').pipe(
+          Effect.map((initialPage) => ({ ...admitted, initialPage })),
+        ),
+        admitted,
+      );
+    const ordinary = '<main data-app-id="owner"><h1>Records</h1></main>';
+    expect(yield* prepare(ordinary)).toBe(admitted);
+    expect(yield* prepare(documentOf('<h1>Records</h1>'))).toHaveProperty('initialPage');
+    yield* Effect.flip(prepare('<main data-app-id="owner" data-build-marker="stale">Records</main>'));
+    yield* Effect.flip(prepare('<main data-app-id="other">Records</main>'));
+    yield* Effect.flip(prepare(documentOf('<h1>Records</h1>').replace('./Page', './Other')));
+    const denied = new Error('test authorization denial');
+    expect(yield* Effect.flip(withOptionalOwnerPage(Effect.fail(denied), admitted))).toBe(denied);
   }),
 );
