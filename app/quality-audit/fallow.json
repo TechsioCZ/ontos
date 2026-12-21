@@ -16,6 +16,7 @@
     "repos/**",
     "vendor/**",
     "docs/**",
+    "e2e/akros/**",
     "specs/**",
     ".agents/**",
     ".codex/**",

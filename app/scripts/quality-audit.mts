@@ -664,8 +664,9 @@ const reconcileFallowCoverage = Effect.fn('qualityAudit.reconcileFallowCoverage'
         FallowFilesSchema,
         yield* fs.readFileString(path.join(fallow.directory, 'report.json')),
       );
-      const assetFiles = report.files.filter((file) => file.endsWith('.css'));
-      const sourceFiles = report.files.filter((file) => !file.endsWith('.css'));
+      const isAsset = (file: string) => file.endsWith('.css') || file.endsWith('.html');
+      const assetFiles = report.files.filter(isAsset);
+      const sourceFiles = report.files.filter((file) => !isAsset(file));
       const discovered = new Set(sourceFiles);
       const intended = new Set(files);
       const missing = files.filter((file) => !discovered.has(file));
@@ -676,7 +677,7 @@ const reconcileFallowCoverage = Effect.fn('qualityAudit.reconcileFallowCoverage'
         extra,
         intendedSources: files.length,
         missing,
-        note: 'Fallow CSS assets are listed separately; source coverage compares JS/TS files and clone statistics count only token-eligible files.',
+        note: 'Fallow CSS and HTML assets are listed separately; source coverage compares JS/TS files and clone statistics count only token-eligible files.',
       });
       const counts = yield* verifyFallowCounts(results).pipe(Effect.result);
       if (missing.length > 0 || extra.length > 0) {

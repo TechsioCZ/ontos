@@ -310,7 +310,7 @@ const summary = (output: string) =>
   );
 
 it.live(
-  'native Fallow covers standalone storefront and database sources while CSS remains an allowed extra',
+  'native Fallow covers storefront and database sources, reports assets, and respects the standalone E2E boundary',
   Effect.fn(function* standaloneSourceCoverage() {
     const root = yield* createFixture();
     const output = path.join(root, REPORT_DIRECTORY);
@@ -326,6 +326,12 @@ it.live(
     }
     const css = 'akros-storefront/src/globals.css';
     writeFileSync(path.join(root, css), 'body { color: red; }\n');
+    const html = 'scripts/demo/fixtures/example.html';
+    mkdirSync(path.dirname(path.join(root, html)), { recursive: true });
+    writeFileSync(path.join(root, html), '<main>Fixture</main>\n');
+    mkdirSync(path.join(root, 'e2e/akros'), { recursive: true });
+    writeFileSync(path.join(root, 'e2e/akros/package.json'), '{"name":"akros-e2e","private":true}\n');
+    writeFileSync(path.join(root, 'e2e/akros/example.e2e.ts'), 'export const standaloneFixture = true;\n');
     yield* runFixture(root, output, 'fallow');
     const result = yield* summary(output);
     const inventory = yield* Schema.decodeUnknownEffect(
@@ -342,10 +348,10 @@ it.live(
         }),
       ),
     )(readFileSync(path.join(result.runDirectory, COVERAGE_REPORT), 'utf-8'));
-    expect(coverage).toEqual({ assetFiles: [css], extra: [], intendedSources: 7, missing: [] });
+    expect(coverage).toEqual({ assetFiles: [css, html], extra: [], intendedSources: 7, missing: [] });
     expect(result.results.every((row) => row.status === 'reported')).toBe(true);
 
-    // An unmodeled source root must still fail, rather than treating all extras like CSS.
+    // An unmodeled source root must still fail, rather than treating all extras as assets.
     mkdirSync(path.join(root, 'unmodeled'));
     writeFileSync(path.join(root, 'unmodeled/source.ts'), 'export const outsideInventory = 1;\n');
     const issue = yield* Effect.flip(runFixture(root, output, 'fallow'));
