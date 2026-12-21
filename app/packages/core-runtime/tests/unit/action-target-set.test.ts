@@ -13,6 +13,7 @@ import { freezeActionCommandV2, resolveActionCommandV2 } from '../../src/access/
 import { defineActionGoverningRead } from '../../src/actions/governing-read.ts';
 import type { AccessIntentSource } from '../../src/access/decision/authority.ts';
 import type { GateInput } from '../../src/access/enforcement/contract.ts';
+import { ACTION_AUTHORITY_READY_WAIT } from '../../src/access/enforcement/currentness.ts';
 import type { AccessAuthorityCurrentness } from '../../src/access/enforcement/currentness.ts';
 import type { AccessDecisionLogEntry } from '../../src/access/enforcement/decision-log.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
@@ -413,9 +414,12 @@ const harnessWithFence = Effect.fnUntraced(function* harnessWithFence(
 });
 
 // Advance virtual time when the runtime actually requests its backoff, not while it prepares an attempt.
-const withRetryClock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+const withRetryClock = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  advance: (duration: Duration.Duration) => Duration.Duration = (duration) => duration,
+) =>
   TestClock.testClockWith((clock) =>
-    Effect.provideService(effect, Clock.Clock, { ...clock, sleep: (duration) => clock.adjust(duration) }),
+    Effect.provideService(effect, Clock.Clock, { ...clock, sleep: (duration) => clock.adjust(advance(duration)) }),
   );
 
 it.effect(
@@ -504,9 +508,12 @@ it.effect('a writer that keeps the fence past the wait still fails closed with t
     const heldSubject = fixture();
     const heldHarness = yield* harnessWithFence(
       heldSubject,
-      canonicalGate({ prepared: true, readyWait: Duration.seconds(20) }).bound,
+      canonicalGate({ prepared: true, readyWait: ACTION_AUTHORITY_READY_WAIT }).bound,
       held,
     );
+    const started = yield* Clock.currentTimeMillis;
+    const budget = Duration.toMillis(ACTION_AUTHORITY_READY_WAIT);
+    const backoffMs = 250;
     const heldExit = yield* withRetryClock(
       heldHarness.runtime.runAction({
         payload,
@@ -514,7 +521,11 @@ it.effect('a writer that keeps the fence past the wait still fails closed with t
         registration: heldSubject.action,
         transport: { correlationId: 'fence-held', idempotencyKey: 'fence-held' },
       }),
+      // After ten ordinary retries, skip to one backoff before expiry and exercise the final interval.
+      (duration) => (held.locks() === 11 ? Duration.millis(budget - 11 * backoffMs) : duration),
     ).pipe(Effect.exit);
+    // Schedule.upTo includes the deadline itself, so the next refusal ends the wait.
+    expect((yield* Clock.currentTimeMillis) - started).toBe(budget + backoffMs);
     expect(Schema.is(ActionPermissionCheckError)(failureOf(heldExit))).toBe(true);
     expect(held.locks()).toBeGreaterThan(10);
     expect(heldSubject.writes).toEqual([]);
