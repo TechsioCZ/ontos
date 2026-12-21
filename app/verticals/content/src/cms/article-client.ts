@@ -7,6 +7,7 @@ import { executeContentManagementDetail } from '@app/content-contracts/content-m
 import type { ContentManagementDetailResponse } from '@app/content-contracts/content-management-detail';
 import { executeContentManagementList } from '@app/content-contracts/content-management-list/client';
 import type { ContentManagementListResponse } from '@app/content-contracts/content-management-list';
+import { FIRST_CONTENT_REVISION_SEQUENCE } from '@app/content-contracts/content-revision-preview';
 import { executeContentRevisionPreview } from '@app/content-contracts/content-revision-preview/client';
 import { executeContentSelectionList } from '@app/content-contracts/content-selection-list/client';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
@@ -135,7 +136,10 @@ const loadPreview = Effect.fn('ArticleClient.loadPreview')(function* loadPreview
   revisionId: string,
 ) {
   const requestCorrelation = yield* token('content:article-preview');
-  return yield* executeContentRevisionPreview({ contentId, revisionId, variantId }, requestCorrelation);
+  return yield* executeContentRevisionPreview(
+    { contentId, revisionId, revisionsBeforeSequence: FIRST_CONTENT_REVISION_SEQUENCE, variantId },
+    requestCorrelation,
+  );
 });
 
 /** One article's saved texts: the head revision of each Tenant variant that has one, with its activity. */

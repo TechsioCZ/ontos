@@ -1,4 +1,5 @@
 import { savedRevision, contentModel, draftPayload } from '../support/model.fixture.ts';
+import { FIRST_CONTENT_REVISION_SEQUENCE } from '@app/content-contracts/content-revision-preview';
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
 import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
@@ -87,6 +88,10 @@ describe('exact revision preview on native PostgreSQL', () => {
       ]);
       expect(DateTime.isDateTime(draft.revision.createdAt)).toBe(true);
       expect(draft.nextRevisionsBeforeSequence).toBeUndefined();
+      expect(yield* preview(model, variant, second.revisionId, FIRST_CONTENT_REVISION_SEQUENCE)).toEqual({
+        ...draft,
+        revisions: [],
+      });
 
       // The Current revision previewed is still a preview, and a withdrawn one stays readable to staff only.
       expect((yield* preview(model, variant, first.revisionId)).status).toBe('PREVIEW');

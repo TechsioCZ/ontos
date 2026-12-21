@@ -21,6 +21,7 @@ import {
 import {
   ContentRevisionPreviewApi,
   ContentRevisionPreviewResponseSchema,
+  FIRST_CONTENT_REVISION_SEQUENCE,
 } from '@app/content-contracts/content-revision-preview';
 import {
   ContentSelectionListApi,
@@ -285,7 +286,12 @@ const network = browserNetwork(
   serveApi(
     PreviewApi,
     HttpApiBuilder.group(PreviewApi, 'contentRevisionPreview', (group) =>
-      group.handle('execute', ({ payload }) => Effect.sync(() => previewResponse(payload.contentId))),
+      group.handle('execute', ({ payload }) =>
+        Effect.sync(() => {
+          expect(payload.revisionsBeforeSequence).toBe(FIRST_CONTENT_REVISION_SEQUENCE);
+          return previewResponse(payload.contentId);
+        }),
+      ),
     ),
   ),
   serveApi(

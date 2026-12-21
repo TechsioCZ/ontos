@@ -14,7 +14,10 @@ import { ProductSubjectSchema } from '../domain/subject.ts';
 /** Revision summaries per page of the revision list. */
 export const REVISION_PAGE_SIZE = 100;
 
-const sequence = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+/** The first saved revision. Passing it as the exclusive cursor selects no revision summaries. */
+export const FIRST_CONTENT_REVISION_SEQUENCE = 1;
+
+const sequence = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(FIRST_CONTENT_REVISION_SEQUENCE));
 const count = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
 
 /** One exact revision of one variant of one Content. A preview never stands for "the latest" or "the Current" one. */

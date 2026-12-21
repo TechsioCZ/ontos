@@ -2,6 +2,7 @@
 import {
   ContentRevisionPreviewRequestSchema,
   ContentRevisionPreviewResponseSchema,
+  FIRST_CONTENT_REVISION_SEQUENCE,
   REVISION_PAGE_SIZE,
 } from '@app/content-contracts/content-revision-preview';
 import type { ContentRevisionPreviewRequest } from '@app/content-contracts/content-revision-preview';
@@ -69,9 +70,12 @@ const previewOf = Effect.fnUntraced(function* previewOf(
     return yield* contentReadUnavailable();
   }
   // One row more than a page tells whether older revisions remain.
-  const summaries = yield* answerableOrUnavailable(
-    services.revisionSummaries(variantId, revisionsBeforeSequence, REVISION_PAGE_SIZE + 1),
-  );
+  const summaries =
+    revisionsBeforeSequence === FIRST_CONTENT_REVISION_SEQUENCE
+      ? []
+      : yield* answerableOrUnavailable(
+          services.revisionSummaries(variantId, revisionsBeforeSequence, REVISION_PAGE_SIZE + 1),
+        );
   const revisions = summaries.slice(0, REVISION_PAGE_SIZE);
   const { headRevisionId, kind, language, publicationState, publicationVersion, publishedRevisionId, scope, subject } =
     variant.value;
