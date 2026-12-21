@@ -226,6 +226,49 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
   return nextApplicabilityBoundary === undefined ? price : { ...price, nextApplicabilityBoundary };
 });
 
+const sameValidity = (
+  a: CurrentPricingDecisionSubjectAuthorityVerified,
+  b: CurrentPricingDecisionSubjectAuthorityVerified,
+) =>
+  a.evidence.currentness.validFrom === b.evidence.currentness.validFrom &&
+  a.evidence.currentness.validTo === b.evidence.currentness.validTo;
+
+const confirmationTargets = (
+  purchases: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
+  absent: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
+) => {
+  const [first] = absent;
+  return first !== undefined && purchases.every((purchase) => sameValidity(first, purchase)) ? [first] : absent;
+};
+
+const purchaseVerifier = Effect.fnUntraced(function* purchaseVerifier(
+  scope: OperationalScope,
+  compositionRevision: string,
+  readClock: ReturnType<typeof guardedClock>,
+) {
+  const trusted = yield* resolveCurrentPricingDecisionTrustedScope(scope);
+  const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
+    yield* CurrentPricingDecisionCustomerContextGatewayIssuer,
+    scope.correlationId,
+    compositionRevision,
+  );
+  // Core checks the exact receiving scope against the active Read lease. The CCC adapter issues
+  // a fresh assertion on every verification, even when two purchases name the same context.
+  return Effect.fn('Pricing.verifyAlternativePurchase')(function* verifyPurchase(
+    request: CurrentPricingDecisionRequest,
+  ) {
+    yield* readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope);
+    const dispatchedAt = yield* readClock();
+    const purchase = yield* verifyCurrentPricingDecisionSubject(request, trusted, authority.verify);
+    const returnedAt = yield* readClock();
+    const { observedAt } = purchase.evidence.currentness;
+    if (observedAt < dispatchedAt || observedAt > returnedAt) {
+      return yield* Effect.fail(unavailable);
+    }
+    return purchase;
+  });
+});
+
 export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurrentAlternatives')(
   function* prepareAlternatives(
     inputRequests: readonly CurrentPricingDecisionRequest[],
@@ -245,29 +288,8 @@ export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurre
     if (makeScoped === undefined) {
       return unavailable;
     }
-    const trusted = yield* resolveCurrentPricingDecisionTrustedScope(scope);
-    const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
-      yield* CurrentPricingDecisionCustomerContextGatewayIssuer,
-      scope.correlationId,
-      compositionRevision,
-    );
-    // Core checks the exact receiving scope against the active Read lease. The CCC adapter issues
-    // a fresh assertion on every verification, even when two purchases name the same context.
-    const purchases = yield* Effect.forEach(
-      requests.value,
-      Effect.fn('Pricing.verifyAlternativePurchase')(function* verifyPurchase(request) {
-        yield* readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope);
-        const dispatchedAt = yield* readClock();
-        const purchase = yield* verifyCurrentPricingDecisionSubject(request, trusted, authority.verify);
-        const returnedAt = yield* readClock();
-        const { observedAt } = purchase.evidence.currentness;
-        if (observedAt < dispatchedAt || observedAt > returnedAt) {
-          return yield* Effect.fail(unavailable);
-        }
-        return purchase;
-      }),
-      { concurrency: 1 },
-    );
+    const verifyPurchase = yield* purchaseVerifier(scope, compositionRevision, readClock);
+    const purchases = yield* Effect.forEach(requests.value, verifyPurchase, { concurrency: 1 });
     const preparedAt = yield* readClock();
     if (!currentForSameSubject(purchases, scope, preparedAt)) {
       return incomplete;
@@ -447,6 +469,32 @@ export const makeCurrentPricingAlternativesEvaluator = (
       const noApplicablePrice = yield* Effect.forEach(absences, confirmAbsence, { concurrency: 1 });
       if (!prices.every((price) => price !== null) || !noApplicablePrice.every((absent) => absent !== null)) {
         return unavailable;
+      }
+      // An absence proves no price, not continued CCC rights. Comparable decisions and the
+      // verified subject bind every CCC request field; only the validity window can differ.
+      if (absences.length > 0) {
+        const verifyPurchase = yield* purchaseVerifier(scope, compositionRevision, readClock);
+        const confirmSubject = Effect.fn('Pricing.confirmAbsentPurchaseSubject')(function* confirmSubject(
+          purchase: CurrentPricingDecisionSubjectAuthorityVerified,
+        ) {
+          const fresh = yield* verifyPurchase(purchase.input.request);
+          if (
+            fresh.evidence.currentness.observedAt < cut ||
+            !sameValidity(purchase, fresh) ||
+            !currentForSameSubject([purchase, fresh], scope, yield* readClock())
+          ) {
+            return yield* Effect.fail(unavailable);
+          }
+          return fresh;
+        });
+        yield* Effect.forEach(
+          confirmationTargets(
+            purchases,
+            absences.map(([, original]) => original),
+          ),
+          confirmSubject,
+          { concurrency: 1, discard: true },
+        );
       }
       const now = yield* readClock();
       const ended =
