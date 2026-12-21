@@ -661,7 +661,7 @@ it.effect('routes the production deployment client to the verification path the 
         makeExternalIdentityProviderDeployment(rawConfiguration).externalIdentityDeploymentLayer,
         ExternalIdentityProviderNamespaceRegistryLive.pipe(Layer.provide(providerBase(catalog))),
       ).pipe(Layer.provide(Layer.succeed(ShellInstalledModuleCatalog, catalog))),
-    );
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch));
     const run = Effect.gen(function* runProductionDeployment() {
       const service = yield* TrustedExternalSubjectAdmissionService;
       return yield* provideExternalIdentityHttpWorkload(
@@ -680,7 +680,6 @@ it.effect('routes the production deployment client to the verification path the 
       Effect.provideService(ExternalIdentityWorkloadAuthorization, workloadAuthorization),
       Effect.provideService(GatewayIssuer, issuer),
       Effect.provideService(Clock.Clock, fixedClock),
-      Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
     );
     yield* run;
 

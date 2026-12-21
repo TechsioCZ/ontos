@@ -592,6 +592,8 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       verifiedProviderKeyId: `${caller}-module-key`,
     })
       .pipe(
+        // The gateway group installs a Symmy-only relay, not the provider deployment transport.
+        Effect.provideService(FetchHttpClient.Fetch, () => Promise.reject(new Error('Not a Symmy read'))),
         Effect.provide(
           input.authorityAbsent === true
             ? withoutAuthority

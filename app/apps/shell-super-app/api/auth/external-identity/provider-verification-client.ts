@@ -15,7 +15,7 @@ import type {
 } from '@app/core-runtime/auth/external-identity-provider';
 import { Context, Effect, Layer, Redacted } from 'effect';
 import type { Option } from 'effect';
-import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 import { ExternalIdentityProviderConfigurationService } from '../external-identity-provider.ts';
 import type {
@@ -138,6 +138,9 @@ export const ExternalIdentityVerificationClientLive = Layer.effect(
   Effect.gen(function* makeExternalIdentityVerificationClient() {
     const configuration = yield* ExternalIdentityProviderConfigurationService;
     const httpClient = yield* HttpClient.HttpClient;
+    // The gateway handler's Symmy-only relay cannot carry a provider POST. Bind the deployment's
+    // transport here, while keeping workload authorization and assertion issuance request-scoped.
+    const transport = Context.make(FetchHttpClient.Fetch, yield* FetchHttpClient.Fetch);
     const verify = Effect.fn('ExternalIdentityVerificationClient.verify')(function* verify(
       installed: InstalledExternalIdentityProvider,
       request: ExternalIdentityVerificationRequest,
@@ -159,6 +162,7 @@ export const ExternalIdentityVerificationClientLive = Layer.effect(
         request,
       ).pipe(
         Effect.flatMap(httpClient.execute),
+        Effect.provideContext(transport),
         Effect.flatMap(HttpClientResponse.filterStatusOk),
         Effect.flatMap(HttpClientResponse.schemaBodyJson(ExternalIdentityVerificationResultSchema)),
         Effect.mapError((cause) => providerUnavailable('Provider verification transport failed', cause)),
