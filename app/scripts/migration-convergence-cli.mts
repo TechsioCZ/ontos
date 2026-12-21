@@ -30,7 +30,8 @@ export const ownerSnapshotCheckCommand = (owner: typeof OwnerSchema.Type, folder
   return ChildProcess.make(
     path.join(directory, 'node_modules/.bin/drizzle-kit'),
     ['check', '--dialect', 'postgresql', '--out', folder],
-    { cwd: directory, stderr: 'ignore', stdout: 'ignore' },
+    // Keep the checker in the migration group so fixture cancellation reaches both processes.
+    { cwd: directory, detached: false, forceKillAfter: '2 seconds', stderr: 'ignore', stdout: 'ignore' },
   );
 };
 

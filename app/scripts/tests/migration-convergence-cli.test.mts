@@ -44,9 +44,10 @@ it.live(
 it.live(
   'classifies native snapshot check exits, platform failures and timeouts without exposing child arguments',
   Effect.fn(function* snapshotOutcomes() {
-    const { stderr, stdout } = ownerSnapshotCheckCommand('party', 'contacts').options;
+    const { options } = ownerSnapshotCheckCommand('party', 'contacts');
+    const { stderr, stdout } = options;
     expect({ stderr, stdout }).toEqual({ stderr: 'ignore', stdout: 'ignore' });
-    const child = (script: string) => ChildProcess.make(process.execPath, ['-e', script], { stderr, stdout });
+    const child = (script: string) => ChildProcess.make(process.execPath, ['-e', script], options);
     yield* checkOwnerSnapshot('party', 'contacts', child('process.exit(0)'));
     for (const [command, timeout, expected] of [
       [child('process.exit(7)'), '5 seconds', 'exited with code 7'],

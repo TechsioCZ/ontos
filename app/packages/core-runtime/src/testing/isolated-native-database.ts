@@ -1,10 +1,12 @@
 import { asc, eq, sql } from 'drizzle-orm';
 import {
   Array as EffectArray,
+  Cause,
   Clock,
   Config,
   Console,
   DateTime,
+  Duration,
   Effect,
   Exit,
   Option,
@@ -46,6 +48,40 @@ export class IsolatedNativeDatabaseError extends Schema.TaggedError<IsolatedNati
 
 const unavailable = (reason = 'The isolated native test database is unavailable', cause?: unknown) =>
   new IsolatedNativeDatabaseError({ cause: Redacted.make(cause), reason });
+// The migration has no output protocol. Wait for the leader, not EOF on inherited pipes,
+// and release its process group before returning control to the database fixture.
+export const runIsolatedCoreMigration = Effect.fn('IsolatedNativeDatabase.runCoreMigration')(function* run(
+  command: ChildProcess.StandardCommand,
+  timeout: Duration.Input = '30 seconds',
+) {
+  let phase = 'spawn';
+  const [elapsed, failure] = yield* Effect.gen(function* waitForMigration() {
+    const child = yield* ChildProcess.make(command.command, command.args, {
+      ...command.options,
+      forceKillAfter: '2 seconds',
+      stderr: 'ignore',
+      stdin: 'ignore',
+      stdout: 'ignore',
+    });
+    phase = 'exit';
+    return yield* child.exitCode;
+  }).pipe(
+    Effect.timeout(timeout),
+    Effect.match({
+      onFailure: (error) => (Cause.isTimeoutError(error) ? 'timed out' : 'platform failure'),
+      onSuccess: (code) => (code === 0 ? undefined : `exited with code ${code}`),
+    }),
+    Effect.timed,
+    Effect.scoped,
+  );
+  if (failure !== undefined) {
+    return yield* unavailable(
+      `The isolated Core migration ${failure} (phase=${phase}, elapsed=${Math.round(Duration.toMillis(elapsed))}ms)`,
+    );
+  }
+  return yield* Effect.void;
+});
+
 const dumpFailed = (cause?: unknown) => unavailable('Schema-only dump failed', cause);
 const restoreFailed = (cause?: unknown) => unavailable('Schema-only restore failed', cause);
 const prefix = 'ontos_test_party_gateway_';
@@ -735,33 +771,16 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
       }
       // Core's own `db:migrate`: its main and demo migration lineages converge through the reviewed equivalence
       // plan, which a plain `drizzle-kit migrate` would replay twice.
-      const migration = yield* ChildProcess.make(
-        process.execPath,
-        ['../../scripts/migration-convergence-cli.mts', 'core'],
-        {
+      yield* runIsolatedCoreMigration(
+        ChildProcess.make(process.execPath, ['../../scripts/migration-convergence-cli.mts', 'core'], {
           cwd: new URL('../../', import.meta.url).pathname,
           env: {
             DATABASE_ADMIN_URL: connections.admin.connectionString,
             DATABASE_URL: connections.runtime.connectionString,
           },
           extendEnv: true,
-          stderr: 'pipe',
-          stdout: 'pipe',
-        },
-      ).pipe(Effect.mapError((cause) => unavailable('Unable to start the isolated Core migration', cause)));
-      const [migrationExit] = yield* Effect.all(
-        [migration.exitCode, Stream.runDrain(migration.stdout), Stream.runDrain(migration.stderr)],
-        { concurrency: 3 },
-      ).pipe(
-        Effect.mapError((cause) => unavailable('Unable to migrate the isolated Core schema', cause)),
-        Effect.timeoutOrElse({
-          duration: '30 seconds',
-          orElse: () => Effect.fail(unavailable('The isolated Core migration timed out')),
         }),
       );
-      if (migrationExit !== 0) {
-        return yield* unavailable('The isolated Core migration failed');
-      }
       // Match the Core-only portion of the repository runtime bootstrap. No role flags,
       // passwords, source database privileges or other owner's schema are changed.
       const roleIdentifier = sql.identifier(connections.runtime.user);
