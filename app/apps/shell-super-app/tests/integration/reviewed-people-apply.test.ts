@@ -33,8 +33,8 @@ import {
   SaveAccessRoleEditResponseSchema,
 } from '../../shared/access-admin-api.ts';
 import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
-import { accessAdminTemplateLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
-import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { accessAdminTemplateLayer, withAccessOwnerCase } from '../support/access-admin-real-gate-fixture.ts';
+import type { AccessOwnerCase } from '../support/access-admin-real-gate-fixture.ts';
 
 /*
  * The stage apply script's role phase through the production Shell API runtime, against one real-gate
@@ -90,7 +90,7 @@ const ownerAuthentication = (owner: TrustedPrincipalContext) => {
   return Layer.succeed(AuthenticationService, service);
 };
 
-const shellHandlerFor = Effect.fn('ReviewedApply.handler')(function* shellHandler(accessCase: AccessAdminCase) {
+const shellHandlerFor = Effect.fn('ReviewedApply.handler')(function* shellHandler(accessCase: AccessOwnerCase) {
   const scope = yield* accessCase.scopeFor(OWNER);
   const owner = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(scope).pipe(Effect.orDie);
   const [, issuer, moduleStates] = shellProductionRuntimeArguments;
@@ -182,7 +182,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 se
     suite.effect(
       'saves a reviewed role only with every confirmation the script computes, as the preview names them',
       () =>
-        withAccessAdminCase((accessCase) =>
+        withAccessOwnerCase((accessCase) =>
           Effect.scoped(
             Effect.gen(function* reviewedRoleSave() {
               const handler = yield* shellHandlerFor(accessCase);

@@ -1249,8 +1249,6 @@ const seedPeopleIntent = (
     const crypto = yield* SecureRandom.SecureRandom;
     const { companyA, companyB, holderOf, tenantId } = input;
     const directory: readonly (readonly [Persona, string, 'active' | 'departed'])[] = [
-      ['owner', companyA, 'active'],
-      ['owner', companyB, 'active'],
       ['companyAdmin', companyA, 'active'],
       ['delegate', companyA, 'active'],
       ['member', companyA, 'active'],
@@ -1378,16 +1376,11 @@ interface AccessAdminCaseOptions {
   readonly extraCompanies?: number;
 }
 
-/**
- * One case, acquired into the caller's scope: its own cloned database, its own tenant, the real bootstrap, the seeded
- * personas and the real gate — asked here, and by nothing in this fixture, with a scripted answer. Everything it
- * opened is released when that scope closes.
- */
-const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
-  Effect.gen(function* accessAdminCase() {
+/** Both owners get the real catalog, memberships, grants and projection from tenant bootstrap. */
+const acquireOwnerTenants = (options: AccessAdminCaseOptions) =>
+  Effect.gen(function* ownerTenants() {
     const crypto = yield* SecureRandom.SecureRandom;
     const catalog = yield* loadCatalog;
-    const declarations = yield* declarationsOf(catalog);
     const bootstrapCatalog = options.bootstrapCatalog?.(catalog) ?? catalog;
     const seedSuffix = (yield* crypto.uuidV4()).replaceAll('-', '');
     const tenantId = yield* crypto.uuidV4();
@@ -1414,8 +1407,7 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
     const adminUrl = yield* serverAdminUrl;
     yield* requireTemplate;
     const server = yield* openPgPool(adminUrl, 1);
-    yield* cloneDatabase(server, caseDatabase);
-    yield* Effect.addFinalizer(() =>
+    yield* Effect.acquireRelease(cloneDatabase(server, caseDatabase), () =>
       finalizing(`case-database-drop:${caseDatabase}`, dropDatabase(server, caseDatabase)),
     );
     const caseAdminUrl = replacedDatabase(adminUrl, caseDatabase);
@@ -1474,6 +1466,80 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
       }),
     );
 
+    const finishForeignTenant = bootstrapForeignOwner.pipe(
+      Effect.andThen(
+        labelled(
+          'seed-foreign-directory',
+          insertDirectoryMember(admin, {
+            legalEntityId: foreignCompanies[0] ?? '',
+            principalId: foreignPersonas.get('directoryMember')?.principalId ?? '',
+            status: 'active',
+            tenantId: foreignTenantId,
+          }),
+        ),
+      ),
+    );
+    for (const legalEntityId of [companyA, companyB]) {
+      yield* insertDirectoryMember(admin, {
+        legalEntityId: legalEntityId ?? '',
+        principalId: personas.get('owner')?.principalId ?? '',
+        status: 'active',
+        tenantId,
+      });
+    }
+    return {
+      admin,
+      catalog,
+      companies,
+      companyScopeIdFor,
+      configuration,
+      databases,
+      finishForeignTenant,
+      foreignCompanies,
+      foreignPersonas,
+      foreignTenantId,
+      graph,
+      ownerBootstrap,
+      personas,
+      scopeFor,
+      tenantId,
+    };
+  });
+
+export type AccessOwnerCase = Pick<AccessAdminCase, 'companies' | 'databases' | 'scopeFor' | 'tenantId'>;
+
+/** For Shell writes by the owner: no extra persona intent to reconcile, and Shell builds its own gate. */
+export const withAccessOwnerCase = <Value, Failure>(
+  run: (accessCase: AccessOwnerCase) => Effect.Effect<Value, Failure>,
+) =>
+  Effect.gen(function* ownerCase() {
+    const { companies, databases, finishForeignTenant, scopeFor, tenantId } = yield* acquireOwnerTenants({});
+    yield* finishForeignTenant;
+    return yield* run({ companies, databases, scopeFor, tenantId });
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped);
+
+const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
+  Effect.gen(function* accessAdminCase() {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const {
+      admin,
+      catalog,
+      companies,
+      companyScopeIdFor,
+      configuration,
+      databases,
+      finishForeignTenant,
+      foreignCompanies,
+      foreignPersonas,
+      foreignTenantId,
+      graph,
+      ownerBootstrap,
+      personas,
+      scopeFor,
+      tenantId,
+    } = yield* acquireOwnerTenants(options);
+    const declarations = yield* declarationsOf(catalog);
+    const [companyA, companyB] = companies;
     const companyScopeId = yield* companyScopeIdFor(companyA);
     const secondCompanyScopeId = yield* companyScopeIdFor(companyB);
     const tenantContextScopeId = yield* companyScopeIdFor();
@@ -1598,22 +1664,7 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
     // The owner already published the shared catalog. Each writer now fences only its own tenant;
     // keep the foreign directory insert after its bootstrap, and join both before opening the gate.
     yield* Effect.all(
-      [
-        labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') })),
-        bootstrapForeignOwner.pipe(
-          Effect.andThen(
-            labelled(
-              'seed-foreign-directory',
-              insertDirectoryMember(admin, {
-                legalEntityId: foreignCompanies[0] ?? '',
-                principalId: foreignPersonas.get('directoryMember')?.principalId ?? '',
-                status: 'active',
-                tenantId: foreignTenantId,
-              }),
-            ),
-          ),
-        ),
-      ],
+      [labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') })), finishForeignTenant],
       { concurrency: 2, discard: true },
     );
 
