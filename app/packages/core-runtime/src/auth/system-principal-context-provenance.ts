@@ -668,6 +668,29 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
   return context;
 };
 
+/**
+ * The trust of a caller for a copy of it that has left its company, as a read that forbids a company runs it. A route scope
+ * and what is derived from it (a Privacy dispatch, an organization governance read) attest the receiver scope of that
+ * company, so none of them can be attached to a principal that no longer holds it: the copy keeps the verified
+ * composition revision, scope assertion, actor and workload, and claims nothing about the company it left.
+ */
+export const preserveTenantWidePrincipalContextTrust = <Source, Context extends TrustedPrincipalContext>(
+  source: Source,
+  context: Context,
+): Context => {
+  const redeemedGateway = readRedeemedGatewayProvenance(source);
+  if (redeemedGateway?.routeScope?.legalEntityId === undefined) {
+    return preserveSystemPrincipalContextTrust(source, context);
+  }
+  return trustVerifiedGatewayPrincipalContext(
+    context,
+    redeemedGateway.compositionRevision,
+    redeemedGateway.scopeAssertion,
+    redeemedGateway.actor,
+    redeemedGateway.workload,
+  );
+};
+
 export const decodeTrustedPrincipalContext = <Input>(
   input: Input,
 ): Effect.Effect<TrustedPrincipalContext, TrustedPrincipalContextDecodeError> => {
