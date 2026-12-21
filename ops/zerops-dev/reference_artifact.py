@@ -60,6 +60,15 @@ def link_modern_packages(app):
         resolved[alias] = spec
         name, version = match.groups()
         target = modules / name
+        # This release exports only .d.ts files. ndepe correctly omits it;
+        # recheck the export map before exempting any other release.
+        if alias == '@modern-js/types':
+            require(spec == 'npm:@bleedingdev/modern-js-types@3.11.3-ultramodern.18',
+                    'unexpected Modern types dependency')
+            if not target.is_symlink() and not target.exists():
+                require(not (modules / alias).is_symlink() and not (modules / alias).exists(),
+                        'unexpected Modern types link')
+                continue
         manifest = target / 'package.json'
         require(not target.is_symlink() and not manifest.is_symlink() and manifest.is_file(),
                 f'missing or linked {name}')

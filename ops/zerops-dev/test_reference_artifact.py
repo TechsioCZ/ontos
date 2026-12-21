@@ -75,11 +75,27 @@ class ReferenceArtifact(unittest.TestCase):
         utils.write_text(json.dumps({'name': '@bleedingdev/modern-js-utils', 'version': '1.0.0'}))
         with self.assertRaisesRegex(ValueError, 'wrong @bleedingdev'):
             artifact.link_modern_packages(self.app)
-        utils.write_text(json.dumps({'name': '@bleedingdev/modern-js-utils', 'version': version}))
+        types = modules / '@modern-js/types'
+        for spec in ('npm:@bleedingdev/modern-js-types@1.0.0',
+                     f'npm:@bleedingdev/modern-js-utils@{version}',
+                     f'npm:@bleedingdev/modern-js-types@{version}'):
+            utils.write_text(json.dumps({
+                'name': '@bleedingdev/modern-js-utils', 'version': version,
+                'dependencies': {'@modern-js/types': spec}}))
+            if spec == f'npm:@bleedingdev/modern-js-types@{version}':
+                types.symlink_to(tools)
+            with self.assertRaisesRegex(ValueError, 'unexpected Modern types'):
+                artifact.link_modern_packages(self.app)
+        types.unlink()
+        installed = tools.parent / 'types'
+        installed.mkdir()
+        (installed / '.npmrc').write_text('not for export')
         self.write('node_modules/@bleedingdev/modern-js-unrelated/package.json', '{}')
         artifact.link_modern_packages(self.app)
         self.pack()
         with tarfile.open(self.dest / artifact.ARCHIVE) as archive:
+            self.assertFalse(any('types' in name or '.pnpm' in name or '.npmrc' in name
+                                 for name in archive.getnames()))
             for name in ('prod-server', 'utils'):
                 item = archive.getmember(f'node_modules/@modern-js/{name}')
                 self.assertTrue(item.issym())
