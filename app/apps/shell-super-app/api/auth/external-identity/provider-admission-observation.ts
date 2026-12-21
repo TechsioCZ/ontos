@@ -341,10 +341,31 @@ export const ProviderAdmissionObservationLive = Layer.effect(
  * `delegated-session.ts`). It admits nothing here: no admission observation is made from it.
  */
 
-const sessionUnreadable = (cause?: unknown) =>
-  cause === undefined
-    ? new DelegatedSessionUnreadable({ reason: 'Provider session verification is unavailable' })
-    : new DelegatedSessionUnreadable({ cause, reason: 'Provider session verification is unavailable' });
+const sessionUnreadable = (reason: string, cause?: unknown) => new DelegatedSessionUnreadable({ cause, reason });
+
+const issuerFailure = Schema.is(Schema.Struct({ cause: Schema.TaggedStruct('GatewayIssuerError', {}) }));
+const workloadFailure = Schema.is(
+  Schema.Struct({
+    cause: Schema.Struct({
+      _tag: Schema.Literals([
+        'ExternalIdentityWorkloadForbiddenError',
+        'ExternalIdentityWorkloadUnavailableError',
+        'ExternalIdentityWorkloadAuthenticationError',
+        'ExternalIdentityWorkloadRateLimitedError',
+      ]),
+    }),
+  }),
+);
+
+const verificationFailure = (failure: ExternalIdentityFailure) => {
+  if (issuerFailure(failure)) {
+    return sessionUnreadable('issuer', failure);
+  }
+  if (workloadFailure(failure)) {
+    return sessionUnreadable('workload', failure);
+  }
+  return sessionUnreadable('provider_transport', failure);
+};
 
 /**
  * Shell receivers of this subject: the calling module only, and without operation admission, because this
@@ -367,7 +388,7 @@ const revalidatedSubjectContext = (
     Effect.map((registration) =>
       Context.make(AuthenticationNamespaceRegistry, makeAuthenticationNamespaceRegistry([registration])),
     ),
-    Effect.mapError(sessionUnreadable),
+    Effect.mapError((failure) => sessionUnreadable('provider_registration', failure)),
   );
 
 /** Asks the declared verification endpoint whether one named session is still live, before Shell delegates it. */
@@ -382,10 +403,12 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
       revalidate: Effect.fn('ProviderDelegatedSession.revalidate')(function* revalidate(
         question: DelegatedSessionQuestion,
       ) {
-        const installed = yield* resolver.resolve.pipe(Effect.mapError(sessionUnreadable));
+        const installed = yield* resolver.resolve.pipe(
+          Effect.mapError((failure) => sessionUnreadable('provider_resolution', failure)),
+        );
         const [nonce, operationRef] = yield* Effect.all([crypto.uuidV4(), Effect.suspend(() => crypto.uuidV4())], {
           concurrency: 1,
-        }).pipe(Effect.mapError(sessionUnreadable));
+        }).pipe(Effect.mapError((failure) => sessionUnreadable('provider_nonce', failure)));
         // No session credential: this proves nothing about who is asking, only whether the named session is live.
         const request = yield* Schema.decodeEffect(ExternalIdentityVerificationRequestSchema)({
           audience: configuration.providerEndpointAudience,
@@ -398,7 +421,7 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
           sessionRef: question.sessionRef,
           subjectType: 'user',
           tenantId: question.tenantId,
-        }).pipe(Effect.mapError(sessionUnreadable));
+        }).pipe(Effect.mapError((failure) => sessionUnreadable('provider_request', failure)));
         // The workload context lives for this one provider call; its grant is rechecked before anything is signed.
         const result = yield* provideExternalIdentityHttpWorkload(
           {
@@ -412,17 +435,20 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
           },
           client.verify(installed, request, { requestCorrelation: operationRef }),
         ).pipe(
-          Effect.mapError(sessionUnreadable),
+          Effect.mapError(verificationFailure),
           Effect.timeoutOrElse({
             duration: installed.declaration.admissionDeadlineMs,
-            orElse: () => Effect.fail(sessionUnreadable()),
+            orElse: () => Effect.fail(sessionUnreadable('provider_timeout')),
           }),
         );
         if (result.outcome === 'REJECTED') {
           return Option.none();
         }
-        if (result.outcome === 'UNAVAILABLE' || !matchesProviderResult(result, request)) {
-          return yield* sessionUnreadable();
+        if (result.outcome === 'UNAVAILABLE') {
+          return yield* sessionUnreadable('provider_unavailable');
+        }
+        if (!matchesProviderResult(result, request)) {
+          return yield* sessionUnreadable('provider_mismatch');
         }
         return Option.some(yield* revalidatedSubjectContext(configuration, installed, question.receivingAudience));
       }),

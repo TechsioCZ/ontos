@@ -471,6 +471,8 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
   });
 });
 
+type LearnedContext = RefusalContext & { readonly stage?: string };
+
 /**
  * A registered workload subject: a durable worker delivery, an admission invocation, a recovery of either, or a
  * verified workload assertion. Its system principal, workload and lifetime come from the Shell's own evidence.
@@ -483,7 +485,7 @@ const issueRegisteredGatewayAssertion = Effect.fn('GatewayDelegation.issueRegist
     readonly now: number;
     readonly payload: RegisteredPayload;
   },
-  learned: Ref.Ref<RefusalContext>,
+  learned: Ref.Ref<LearnedContext>,
 ) {
   const { binding, currentDate, installed, now, payload } = input;
   const sourceContract = installed.contracts.find((contract) => contract.deployment.appId === binding.sourceAppId);
@@ -645,7 +647,7 @@ const issueFinitePrivacyDispatch = Effect.fn('GatewayDelegation.issueFinitePriva
         readonly subject: typeof GatewayPrivacyDispatchSubjectSchema.Type;
       };
     },
-    learned: Ref.Ref<RefusalContext>,
+    learned: Ref.Ref<LearnedContext>,
   ) {
     const { actor, binding, installed, now, payload } = input;
     const approvedTarget = privacyDispatchOperationContract(payload.subject.operation._tag);
@@ -723,7 +725,7 @@ const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issue
         readonly subject: typeof GatewayOrganizationGovernanceReadSubjectSchema.Type;
       };
     },
-    learned: Ref.Ref<RefusalContext>,
+    learned: Ref.Ref<LearnedContext>,
   ) {
     const { actor, binding, installed, payload } = input;
     const target = organizationGovernanceReadOperationContract();
@@ -788,7 +790,7 @@ const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issue
 const issueForBinding = Effect.fn('GatewayDelegation.issueForBinding')(function* issueForBinding(
   input: GatewayDelegationIssueInput,
   binding: GatewayModuleBinding,
-  learned: Ref.Ref<RefusalContext>,
+  learned: Ref.Ref<LearnedContext>,
 ) {
   const { payload } = input;
   const principalResolver = yield* PrincipalResolver;
@@ -886,6 +888,7 @@ const issueForBinding = Effect.fn('GatewayDelegation.issueForBinding')(function*
           installed,
           legalEntityScope: payload.legalEntityScope,
           now,
+          recordStage: (stage) => Ref.update(learned, (context) => ({ ...context, stage })),
         }),
         now,
         requestedCompositionRevision: payload.compositionRevision,
@@ -932,7 +935,7 @@ const issueForBinding = Effect.fn('GatewayDelegation.issueForBinding')(function*
  */
 const issueWithin = Effect.fn('GatewayDelegation.issueWithin')(function* issueWithin(
   input: GatewayDelegationIssueInput,
-  learned: Ref.Ref<RefusalContext>,
+  learned: Ref.Ref<LearnedContext>,
 ) {
   const bound = yield* loadGatewayModuleBindingOf(input.verifiedProviderKeyId).pipe(
     Effect.mapError(bindingsUnavailable),
@@ -967,20 +970,49 @@ const addressedToOwnerRelease = Effect.fn('GatewayDelegation.addressedToOwnerRel
   },
 );
 
+// Only these internal stages can cross the warning boundary, never a provider's free-form reason.
+const isAuthenticationStage = Schema.is(
+  Schema.Literals([
+    'authority',
+    'storefront',
+    'binding',
+    'credential',
+    'workload',
+    'issuer',
+    'provider_registration',
+    'provider_resolution',
+    'provider_nonce',
+    'provider_request',
+    'provider_transport',
+    'provider_timeout',
+    'provider_unavailable',
+    'provider_mismatch',
+  ]),
+);
+
 /**
  * Module-to-module capability issuance. Every refusal writes one warning with the step that refused it and what the
  * issuer knew by then: the calling module once its key bound one, the subject's tenant once the subject was admitted.
  */
 export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegation.issue')(
   function* issueDelegatedGatewayContext(input: GatewayDelegationIssueInput) {
-    const learned = yield* Ref.make<RefusalContext>({});
+    const learned = yield* Ref.make<LearnedContext>({});
     const { audience } = input.payload;
     return yield* issueWithin(input, learned).pipe(
       Effect.flatMap(addressedToOwnerRelease),
       Effect.tapErrorTag('GatewayDelegationError', (refusal) =>
         Ref.get(learned).pipe(
           Effect.flatMap((context) =>
-            logDelegationRefusal({ audience, context, reason: refusal.reason, status: refusal.code }),
+            logDelegationRefusal({
+              audience,
+              context,
+              failureCause:
+                refusal.reason === 'subject_authentication_unavailable' && isAuthenticationStage(context.stage)
+                  ? context.stage
+                  : 'none',
+              reason: refusal.reason,
+              status: refusal.code,
+            }),
           ),
         ),
       ),

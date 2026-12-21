@@ -39,7 +39,7 @@ import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/se
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Cause, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Cause, DateTime, Effect, Exit, Layer, Logger, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
@@ -54,7 +54,10 @@ import {
   ExternalIdentityHttpConfigurationSchema,
   ExternalIdentityHttpConfigurationService,
 } from '../../api/auth/external-identity/configuration.ts';
-import { externalIdentityWorkloadAuthorizationLive } from '../../api/auth/external-identity/workload-authorization.ts';
+import {
+  ExternalIdentityWorkloadAuthorization,
+  externalIdentityWorkloadAuthorizationLive,
+} from '../../api/auth/external-identity/workload-authorization.ts';
 import { GatewayDelegationError } from '../../api/auth/gateway-delegation-errors.ts';
 import { GatewayDelegationExchangeLedger } from '../../api/auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from '../../api/auth/gateway-delegation-issuer.ts';
@@ -229,6 +232,7 @@ interface CustomerCase {
     readonly unavailable?: boolean;
     readonly workloadRevoked?: boolean;
   };
+  readonly verificationFailure?: 'workload' | 'issuer';
   readonly verifier?: {
     readonly disabledKey?: boolean;
     readonly keyUnreadable?: boolean;
@@ -517,7 +521,9 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
     }),
     loadAdmission: Effect.succeed({
       audiences: new Map(
-        [...modules.map(([appId]) => appId), 'shell-super-app'].map((appId) => [appId, `${appId}-build`] as const),
+        [...modules.map(([appId]) => appId), 'shell-super-app']
+          .filter((appId) => input.verificationFailure !== 'issuer' || appId !== customerContext)
+          .map((appId) => [appId, `${appId}-build`] as const),
       ),
       revision,
     }),
@@ -591,7 +597,17 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
             ? withoutAuthority
             : makeExternalIdentityProviderDeployment(rawDeployment).externalIdentityDeploymentLayer,
         ),
-        Effect.provide(externalIdentityWorkloadAuthorizationLive),
+        Effect.provide(
+          input.verificationFailure === 'workload'
+            ? Layer.mock(ExternalIdentityWorkloadAuthorization, {
+                authorizePrincipal: () =>
+                  Effect.fail({
+                    _tag: 'ExternalIdentityWorkloadForbiddenError' as const,
+                    reason: `Bearer ${sessionRef}`,
+                  }),
+              })
+            : externalIdentityWorkloadAuthorizationLive,
+        ),
         Effect.provide(signer),
         Effect.provide(coreDatabase),
         Effect.provide(Layer.mock(AccessDecisionGate, { decide: () => Effect.die('Unexpected access decision') })),
@@ -723,6 +739,7 @@ it.effect('relays a signed-in shop customer once, over each allowlisted owner pa
       expect(call?.body).toStrictEqual(
         expect.objectContaining({
           authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+          authenticationOperation: 'delegation-revalidate',
           providerSubjectId,
           sessionRef,
           tenantId,
@@ -1106,6 +1123,49 @@ it.effect('refuses once any Current fact behind the session no longer holds', ()
       'forbidden',
       { commerceAsked: true },
     );
+  }),
+);
+
+it.effect('logs one closed authentication stage without customer or provider data', () =>
+  Effect.gen(function* authenticationWarnings() {
+    const cases: readonly (readonly [CustomerCase, string])[] = [
+      [{ authorityAbsent: true }, 'authority'],
+      [{ storefront: { bindings: 'unreadable' } }, 'storefront'],
+      [{ customerBinding: 'unavailable' }, 'binding'],
+      [{ verifier: { unavailable: true } }, 'credential'],
+      [{ verificationFailure: 'issuer' }, 'issuer'],
+      [{ verificationFailure: 'workload' }, 'workload'],
+      [{ commerce: 'transport' }, 'provider_transport'],
+      [{ commerce: 'unavailable' }, 'provider_unavailable'],
+      [{ commerce: 'mismatch' }, 'provider_mismatch'],
+    ];
+    for (const [input, stage] of cases) {
+      const entries: string[] = [];
+      const logger = Logger.layer([
+        Logger.make((options) => {
+          entries.push(JSON.stringify(Logger.formatStructured.log(options)));
+        }),
+      ]);
+      const outcome = yield* customerCase(input).pipe(Effect.provide(logger));
+      expect(failureCode(outcome)).toBe('unavailable');
+      expect(outcome.ledgerClaims).toBe(0);
+      const warnings = entries.filter((entry) => entry.includes('gateway delegation refused'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`"failureCause":"${stage}"`);
+      expect(warnings[0]).toContain('subject_authentication_unavailable');
+      for (const sensitive of [
+        sessionRef,
+        providerSubjectId,
+        customerPrincipalId,
+        tenantId,
+        'Controlled resolver outage',
+        'Bearer',
+        'https://',
+        'revalidation-key',
+      ]) {
+        expect(warnings[0]).not.toContain(sensitive);
+      }
+    }
   }),
 );
 

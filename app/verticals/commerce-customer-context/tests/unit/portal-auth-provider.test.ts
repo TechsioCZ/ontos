@@ -266,6 +266,19 @@ const rawSessionCredential = 'commerce-portal.session_token=owner-session-creden
 const liveSessionReader: CommercePortalAuthSessionReader = {
   findBySessionId: () => Effect.succeed(Option.some(authoritativeSession)),
 };
+it.effect('revalidates delegation by reference only for a live matching customer session', () =>
+  Effect.gen(function* revalidateDelegation() {
+    const question = { ...request, authenticationOperation: 'delegation-revalidate' as const };
+    const live = yield* runVerification(question, liveSessionReader);
+    expect(live).toMatchObject({ authenticationOperation: 'delegation-revalidate', outcome: 'ALLOWED', sessionRef });
+    expect(live).not.toHaveProperty('sessionPossessionVerified');
+    const ended = yield* runVerification(question, { findBySessionId: () => Effect.succeed(Option.none()) });
+    expect(ended.outcome).toBe('REJECTED');
+    const foreign = yield* runVerification({ ...question, providerSubjectId: 'another-user' }, liveSessionReader);
+    expect(foreign.outcome).toBe('REJECTED');
+  }),
+);
+
 const runPresented = (
   possession: CommercePortalAuthSessionPossession,
   sessionReader: CommercePortalAuthSessionReader = liveSessionReader,
