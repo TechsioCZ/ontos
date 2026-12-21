@@ -1,16 +1,16 @@
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { Clock, DateTime, Effect, Option, Schema } from 'effect';
 
-import { ConsentSelfServicePayloadSchema } from '../../shared/actions/consent-self-service.ts';
-import type { ConsentSelfServicePayload } from '../../shared/actions/consent-self-service.ts';
-import { ConsentDecisionSchema } from '../../shared/domain/privacy-consent-decision.ts';
-import type { ConsentCurrentResolution } from '../../shared/domain/privacy-consent-decision.ts';
-import { ConsentScopeSchema } from '../../shared/domain/privacy-consent-scope.ts';
 import {
+  ConsentSelfServiceRequestSchema,
   ConsentSelfServiceAuthorizationError,
   resolveAndAuthorizeConsentSelfService,
 } from '../../shared/domain/privacy-consent-self-service.ts';
+import { ConsentDecisionSchema } from '../../shared/domain/privacy-consent-decision.ts';
+import type { ConsentCurrentResolution } from '../../shared/domain/privacy-consent-decision.ts';
+import { ConsentScopeSchema } from '../../shared/domain/privacy-consent-scope.ts';
 import type {
+  ConsentSelfServiceRequest,
   ConsentSelfServiceAuthorityPorts,
   TrustedConsentSelfServiceAuthorityFact,
 } from '../../shared/domain/privacy-consent-self-service.ts';
@@ -47,7 +47,7 @@ export interface PreparedConsentAuthorityObservation {
   readonly deadline: number;
   readonly fact: TrustedConsentSelfServiceAuthorityFact;
   readonly partyEvidence: readonly PrivacySubjectOwnerEvidence[];
-  readonly payload: ConsentSelfServicePayload;
+  readonly payload: ConsentSelfServiceRequest;
   readonly snapshot: ConsentSelfServiceSnapshot;
 }
 const maximumPreparationLifetimeMilliseconds = 30_000;
@@ -87,7 +87,7 @@ const conflict = () =>
 
 /** Only selected owner facts leave the short snapshot transaction, never its repository. */
 export const loadConsentSelfServiceSnapshot = Effect.fn('ConsentSelfServicePreparation.snapshot')(function* snapshot(
-  payload: ConsentSelfServicePayload,
+  payload: ConsentSelfServiceRequest,
   context: PreparationContext,
   repositories: {
     readonly operations: SubjectReaders;
@@ -121,7 +121,7 @@ export const loadConsentSelfServiceSnapshot = Effect.fn('ConsentSelfServicePrepa
 });
 
 const snapshotSubjects = (
-  payload: ConsentSelfServicePayload,
+  payload: ConsentSelfServiceRequest,
   context: PreparationContext,
   snapshot: ConsentSelfServiceSnapshot,
 ): SubjectReaders => ({
@@ -175,8 +175,8 @@ const checkPartyValidity = Effect.fn('ConsentSelfServicePreparation.checkPartyVa
 export const preparedConsentSelfServicePorts = (
   prepared: PreparedConsentAuthorityObservation,
 ): ConsentSelfServiceAuthorityPorts => {
-  const sameRequest = (request: ConsentSelfServicePayload) =>
-    Schema.toEquivalence(ConsentSelfServicePayloadSchema)(request, prepared.payload);
+  const sameRequest = (request: ConsentSelfServiceRequest) =>
+    Schema.toEquivalence(ConsentSelfServiceRequestSchema)(request, prepared.payload);
   const samePrincipal = (principal: { readonly principalId: string; readonly tenantId: string }) =>
     principal.principalId === prepared.context.scope.principalId &&
     principal.tenantId === prepared.context.scope.tenantId;
@@ -254,7 +254,7 @@ export const observeConsentSelfServicePreparation = Effect.fn('ConsentSelfServic
   function* observe(input: {
     readonly context: PreparationContext;
     readonly deadline: number;
-    readonly payload: ConsentSelfServicePayload;
+    readonly payload: ConsentSelfServiceRequest;
     readonly snapshot: ConsentSelfServiceSnapshot;
   }): Effect.fn.Return<PreparedConsentAuthorityObservation, PreparationFailure, ConsentSelfServiceAuthority> {
     const { context, deadline } = input;

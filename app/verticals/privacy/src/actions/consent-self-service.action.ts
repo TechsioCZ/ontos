@@ -8,11 +8,12 @@ import type {
   DataAccessEventInput,
 } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
-import { Clock, DateTime, Effect } from 'effect';
+import { Clock, DateTime, Effect, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import {
   ConsentSelfServicePayloadSchema,
+  isOwnConsentChange,
   ConsentSelfServiceResultSchema,
 } from '../../shared/actions/consent-self-service.ts';
 import type { ConsentSelfServicePayload } from '../../shared/actions/consent-self-service.ts';
@@ -39,9 +40,51 @@ import {
 
 import type { ConsentSelfServiceAuthority, ConsentSelfServiceServices } from './consent-self-service-authority.ts';
 
-const ConsentSelfServiceActionErrorSchema = PrivacyActionErrorSchema;
+import { OwnConsentRefused } from '../../shared/domain/own-consent-refused.ts';
+import type { OwnConsentAuthority } from '../integrations/commerce-customer-context/own-consent-authority.service.ts';
+import { ownConsentDenied } from '../integrations/commerce-customer-context/own-consent-authority.service.ts';
+import { noticeProvisionRepositoryForScope } from '../persistence/notice-provision-postgres-repository.ts';
+import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
+import {
+  isStorefrontCustomerScope,
+  prepareOwnConsentChange,
+  staleOwnConsent,
+} from '../services/own-consent.service.ts';
+import { consentSelfServiceAuthorityUnavailable } from './consent-self-service-authority.ts';
+import { prepareOwnAuthority } from './own-consent-preparation.ts';
+
+const ConsentSelfServiceActionErrorSchema = Schema.Union([...PrivacyActionErrorSchema.members, OwnConsentRefused]);
 
 const MODULE_KEY = 'privacy.core' as const;
+
+const authorizeRequest = Effect.fn('ConsentSelfServiceAction.authorizeRequest')(function* authorizeRequest(
+  payload: ConsentSelfServicePayload,
+  context: ActionHandlerContext<typeof privacyConsentDecisionDomainEvents, ConsentSelfServiceServices>,
+  now: string,
+  tenantId: string,
+) {
+  const { own } = context.services;
+  if (isOwnConsentChange(payload)) {
+    if (own === undefined) {
+      return yield* ownConsentDenied();
+    }
+    const prepared = yield* own.prepared.resolve(payload, context, own, now);
+    return { authorization: prepared.authorization, prepared, request: prepared.request };
+  }
+  if (own !== undefined || isStorefrontCustomerScope(context.scope)) {
+    return yield* new PrivacyActionRejected({
+      code: 'privacy_action_rejected',
+      reason: 'A storefront customer changes only their own Consent',
+    });
+  }
+  const authorization = yield* resolveAndAuthorizeConsentSelfService({
+    now,
+    ports: context.services.authority.ports,
+    principalRef: { principalId: context.scope.principalId, tenantId },
+    request: payload,
+  }).pipe(Effect.mapError(mapSelfServiceAuthorizationError));
+  return { authorization, prepared: null, request: payload };
+});
 
 export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.handle')(function* handle(
   payload: ConsentSelfServicePayload,
@@ -49,31 +92,27 @@ export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.hand
 ) {
   const scope = yield* requirePrivacyActionScope(context.scope);
   const now = DateTime.formatIso(yield* DateTime.now);
-  const authorization = yield* resolveAndAuthorizeConsentSelfService({
-    now,
-    ports: context.services.authority.ports,
-    principalRef: { principalId: context.scope.principalId, tenantId: scope.tenantId },
-    request: payload,
-  }).pipe(Effect.mapError(mapSelfServiceAuthorizationError));
+  const { own } = context.services;
+  const { authorization, prepared, request } = yield* authorizeRequest(payload, context, now, scope.tenantId);
   if (!authorization.allowed) {
     return yield* new PrivacyActionRejected({
       code: 'privacy_action_rejected',
       reason: `Consent self-service authorization denied: ${authorization.outcome}`,
     });
   }
-  if (payload.path.operation === 'CONSENT_READ') {
+  if (request.path.operation === 'CONSENT_READ') {
     return yield* new PrivacyActionRejected({
       code: 'privacy_action_rejected',
       reason: 'A read operation cannot record a Consent Decision',
     });
   }
-  if (payload.path.operation === 'CONSENT_WITHDRAW' && payload.decision !== 'WITHDRAWN') {
+  if (request.path.operation === 'CONSENT_WITHDRAW' && request.decision !== 'WITHDRAWN') {
     return yield* new PrivacyActionRejected({
       code: 'privacy_action_rejected',
       reason: 'A withdrawal operation must record a WITHDRAWN decision',
     });
   }
-  if (payload.path.kind === 'OPERATION_SCOPED' && authorization.decisionEffectiveAt === undefined) {
+  if (request.path.kind === 'OPERATION_SCOPED' && authorization.decisionEffectiveAt === undefined) {
     return yield* new PrivacyActionRejected({
       code: 'privacy_action_rejected',
       reason: 'An operation-scoped decision requires an authoritative receipt time',
@@ -86,16 +125,16 @@ export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.hand
       authMethod: context.scope.authMethod,
       impersonatedBy: null,
     },
-    decision: payload.decision,
-    decisionId: `consent-self-service:${payload.path.requestRef}`,
+    decision: request.decision,
+    decisionId: `consent-self-service:${request.path.requestRef}`,
     // Delivery/retry time is not the customer's legal decision time.
     effectiveAt: authorization.decisionEffectiveAt ?? now,
     flowEvidenceRefs: authorization.evidenceRefs,
     flowEvidenceTrust: 'TRUSTED_OPERATION_CONTEXT' as const,
-    noticeEvidenceRefs: payload.noticeEvidenceRefs,
-    provenanceRefs: [...new Set([...authorization.evidenceRefs, payload.path.operationRef])],
+    noticeEvidenceRefs: request.noticeEvidenceRefs,
+    provenanceRefs: [...new Set([...authorization.evidenceRefs, request.path.operationRef])],
     recordedAt: now,
-    scope: payload.scope,
+    scope: request.scope,
   };
   yield* loadAndValidateConsentPurpose(decision, scope, context.services.consentDecision.get);
   if (decision.scope.privacySubjectRef.tenantId !== scope.tenantId) {
@@ -104,13 +143,38 @@ export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.hand
       reason: 'Consent Decision must belong to the trusted Tenant',
     });
   }
+  if (prepared !== null && own !== undefined) {
+    const revision = yield* own.revisions.lockConsentScopeRevision(
+      scope.tenantId,
+      scope.legalEntityId,
+      request.scope.scopeRef,
+    );
+    if (revision !== prepared.expectedRevision) {
+      return yield* staleOwnConsent();
+    }
+    yield* own.prepared.checkTime;
+    if (prepared.provision !== undefined) {
+      yield* own.provisions
+        .record(scope.tenantId, scope.legalEntityId, context.actionInvocationId, prepared.provision)
+        .pipe(
+          Effect.mapError(
+            ({ reason }) =>
+              new PrivacyOperationPersistenceError({ code: 'privacy_operation_persistence_unavailable', reason }),
+          ),
+        );
+    }
+  }
   const result = yield* context.services.consentDecision.recordConsentDecision(
     scope.tenantId,
     scope.legalEntityId,
     context.actionInvocationId,
     decision,
   );
-  yield* Effect.forEach(context.services.accessEvidence ?? [], (read) => context.recordDataAccess(read), {
+  if (own !== undefined) {
+    yield* own.prepared.checkTime;
+  }
+  const reads = [...(context.services.accessEvidence ?? []), ...(own?.provisions.readEvidence() ?? [])];
+  yield* Effect.forEach(reads, (read) => context.recordDataAccess(read), {
     concurrency: 1,
     discard: true,
   });
@@ -124,6 +188,56 @@ const prepareConsentSelfServiceServices = Effect.fn('ConsentSelfServiceAction.pr
     const deadline = (yield* Clock.currentTimeMillis) + 30_000;
     yield* requirePrivacyActionScope(context.scope);
     const preparationReads: DataAccessEventInput[] = [];
+    if (isOwnConsentChange(capturedPayload)) {
+      const prepared = yield* prepareOwnAuthority(capturedPayload, context, (binding, now, authority) =>
+        context.transaction(
+          Effect.fn('ConsentSelfServiceAction.snapshotOwn')(function* snapshotOwn(transaction) {
+            const options = { readEvidence: preparationReads, scope: context.scope };
+            const [operations, purposes] = yield* Effect.all(
+              [
+                privacyOperationRepositoryWithReadEvidence(transaction, options),
+                processingPurposeRepositoryWithReadEvidence(transaction, options),
+              ],
+              { concurrency: 1 },
+            );
+            return yield* prepareOwnConsentChange(
+              context.scope,
+              capturedPayload,
+              binding,
+              { actionInvocationId: context.actionInvocationId, now },
+              { authority, operations, purposes },
+            );
+          }),
+        ),
+      );
+      const factory: ActionServiceFactory<ConsentSelfServiceServices, SecureRandom.SecureRandom> = Effect.fn(
+        'ConsentSelfServiceAction.commitOwn',
+      )(function* commitOwn(transaction, scope, revision) {
+        if (!prepared.matches(scope, revision)) {
+          return yield* new OperationContextUnavailable({
+            code: 'operation_context_unavailable',
+            reason: 'Prepared Consent belongs to another scope or composition',
+          });
+        }
+        const accessEvidence = structuredClone(preparationReads);
+        const options = { readEvidence: accessEvidence, scope };
+        const [operations, purposes, provisions] = yield* Effect.all(
+          [
+            privacyOperationRepositoryWithReadEvidence(transaction, options),
+            processingPurposeRepositoryWithReadEvidence(transaction, options),
+            noticeProvisionRepositoryForScope(transaction, scope),
+          ],
+          { concurrency: 1 },
+        );
+        return {
+          accessEvidence,
+          authority: consentSelfServiceAuthorityUnavailable,
+          consentDecision: { get: purposes.get, recordConsentDecision: operations.recordConsentDecision },
+          own: { operations, prepared, provisions, purposes, revisions: operations },
+        };
+      });
+      return factory;
+    }
     const snapshot = yield* context.transaction((transaction) =>
       Effect.all(
         {
@@ -175,7 +289,7 @@ const prepareConsentSelfServiceServices = Effect.fn('ConsentSelfServiceAction.pr
 
 const unpreparedConsentServices: ActionServiceFactory<
   ConsentSelfServiceServices,
-  SecureRandom.SecureRandom | ConsentSelfServiceAuthority
+  SecureRandom.SecureRandom | ConsentSelfServiceAuthority | OwnConsentAuthority
 > = () =>
   Effect.fail(
     new OperationContextUnavailable({

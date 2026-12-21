@@ -39,7 +39,6 @@ import {
   preparedConsentSelfServiceServices,
 } from '../../src/services/consent-self-service-preparation.ts';
 import { PrivacySubjectRecordSchema, PrivacySubjectOwnerEvidenceSchema } from '../../shared/domain/privacy-subject.ts';
-import type { ConsentSelfServicePayload } from '../../shared/actions/consent-self-service.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000101';
 const principalId = '00000000-0000-4000-8000-000000000102';
@@ -256,7 +255,7 @@ const portsFor = (facts: {
 });
 
 const preparedFixture = Effect.fn('ConsentSelfServiceUnit.preparedFixture')(function* preparedFixture(
-  request: ConsentSelfServicePayload = operationRequest,
+  request: typeof ConsentSelfServiceRequestSchema.Type = operationRequest,
   owner: ConsentSelfServiceAuthorityService = authority(portsFor({ operation: operationFact })),
   writeDelay = 0,
 ) {
@@ -313,7 +312,7 @@ describe('Consent self-service governed Action', () => {
     'uses an exclusive thirty-second deadline for profile and support facts, including a persistence wait',
     () =>
       Effect.gen(function* preparedCurrentnessDeadline() {
-        const supportRequest = Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)({
+        const supportRequest = Schema.decodeUnknownSync(ConsentSelfServiceRequestSchema)({
           ...portalRequest,
           path: {
             kind: 'SUPPORT_ASSISTED',
@@ -630,7 +629,7 @@ describe('Consent self-service governed Action', () => {
       yield* TestClock.setTime(new Date('2026-10-23T12:00:00.000Z').getTime());
       const recorded: ConsentDecision[] = [];
       const acknowledgedAt = DateTime.formatIso(yield* DateTime.now);
-      const grant = Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)({
+      const grant = Schema.decodeUnknownSync(ConsentSelfServiceRequestSchema)({
         ...operationRequest,
         decision: 'GRANTED',
         path: { ...operationPath, operation: 'CONSENT_WRITE', operationRef: 'grant:A', requestRef: 'grant:A' },

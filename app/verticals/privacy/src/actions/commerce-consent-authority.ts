@@ -1,3 +1,5 @@
+import { isOwnConsentChange } from '../../shared/actions/consent-self-service.ts';
+import { isStorefrontCustomerScope } from '../services/own-consent.service.ts';
 import { Base64Url } from 'effect/encoding';
 import {
   ConsentSelfServiceRequestSchema,
@@ -177,6 +179,12 @@ const permissionUnavailable = (cause: unknown) =>
   });
 
 /** A fresh instance belongs to exactly one native runAction call, never a cross-request cache. */
+const matchesOwnPrincipal = (input: ActionAuthorizationPreflightInput) =>
+  isStorefrontCustomerScope(input.scope) &&
+  input.scope.principalId === input.principal.principalId &&
+  input.scope.tenantId === input.principal.tenantId &&
+  input.scope.legalEntityId === input.principal.legalEntityId;
+
 export const preparedCommerceConsentExecution: Effect.Effect<
   PreparedCommerceConsentExecution,
   never,
@@ -272,6 +280,12 @@ export const preparedCommerceConsentExecution: Effect.Effect<
           return { outcome: 'not_applicable' } as const;
         }
         prepared = null;
+        // Own changes use the invocation-local Customer Context authority, not an operation credential.
+        if (isOwnConsentChange(input.payload)) {
+          return matchesOwnPrincipal(input)
+            ? ({ outcome: 'not_applicable' } as const)
+            : ({ outcome: 'denied' } as const);
+        }
         const request = yield* Schema.decodeUnknownEffect(ConsentSelfServiceRequestSchema, {
           onExcessProperty: 'error',
         })(input.payload).pipe(Effect.mapError(permissionUnavailable));

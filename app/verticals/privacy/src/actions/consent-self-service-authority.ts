@@ -1,3 +1,6 @@
+import type { PreparedOwnAuthority } from './own-consent-preparation.ts';
+import type { OwnConsentServices } from '../services/own-consent.service.ts';
+import type { NoticeProvisionRepositoryService } from '../persistence/notice-provision-repository.ts';
 import type { DataAccessEventInput, OperationalScope } from '@app/core-runtime';
 import { Context, Effect, Layer } from 'effect';
 
@@ -78,5 +81,12 @@ export interface ConsentSelfServiceServices {
       Effect.Success<ReturnType<PrivacyOperationRepositoryService['recordConsentDecision']>>,
       PrivacyActionRejected | PrivacyOperationPersistenceError
     >;
+  };
+  readonly own?: Omit<OwnConsentServices, 'authority'> & {
+    readonly prepared: PreparedOwnAuthority;
+    readonly provisions: Pick<NoticeProvisionRepositoryService, 'record'> & {
+      readonly readEvidence: () => readonly DataAccessEventInput[];
+    };
+    readonly revisions: Pick<PrivacyOperationRepositoryService, 'lockConsentScopeRevision'>;
   };
 }
