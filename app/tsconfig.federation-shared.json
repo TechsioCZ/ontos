@@ -10,6 +10,6 @@
     "outDir": "./node_modules/.cache/tsgo/declarations/workspace__federation-shared",
     "tsBuildInfoFile": "./node_modules/.cache/tsgo/workspace__federation-shared.tsbuildinfo"
   },
-  "files": ["module-federation.shared.ts"],
+  "files": ["module-federation.shared.ts", "module-federation.owner-ssr.ts"],
   "references": [{ "path": "./packages/core-runtime" }]
 }
