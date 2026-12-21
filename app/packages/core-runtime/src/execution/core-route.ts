@@ -8,7 +8,7 @@ import { Effect, Match, Schema, Struct } from 'effect';
 
 import { withOptional } from '../access/decision/optional.ts';
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
-import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
+import { preserveTenantWidePrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
 import { coreOperationRegistrations } from '../modules/module-operation-execution.ts';
 import type { CoreOperationRegistration } from '../modules/module-operation-execution.ts';
 import type { ReadCoreError } from '../reads/errors.ts';
@@ -64,7 +64,7 @@ const transportOf = (scope: CallRouteRequest['execution']['scope']) =>
 const tenantWidePrincipal = (principal: TrustedPrincipalContext): TrustedPrincipalContext =>
   principal.legalEntityId === undefined && principal.trustedStorefrontId === undefined
     ? principal
-    : preserveSystemPrincipalContextTrust(
+    : preserveTenantWidePrincipalContextTrust(
         principal,
         Struct.omit(principal, ['legalEntityId', 'trustedStorefrontId', 'trustedStorefrontResourceId']),
       );

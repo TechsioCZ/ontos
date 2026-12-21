@@ -388,6 +388,60 @@ it.effect('keeps the trust of a sealed principal on a read that forbids a compan
   }),
 );
 
+it.effect('runs a caller whose route scope is bound to its company on a read that forbids a company', () =>
+  Effect.gen(function* companyRouteScope() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    const route = coreCallRouteFor(runRead);
+    const revision = 'c'.repeat(64);
+    const company = legalEntityRef.resourceId;
+    const caller = trustVerifiedGatewayPrincipalContext(
+      yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+        authBindingId: '00000000-0000-4000-8000-000000000006',
+        authContextRef: 'api-key:route-scope',
+        authenticationNamespaceId: '00000000-0000-4000-8000-000000000007',
+        authMethod: 'api_key',
+        legalEntityId: company,
+        principalId,
+        tenantId,
+      }),
+      revision,
+      undefined,
+      undefined,
+      undefined,
+      {
+        legalEntityId: company,
+        operations: [coreOperations.assetPublicUse, coreOperations.outboxDeliveryState].map(({ provider }) => ({
+          entrypointKey: provider.entrypointKey,
+          schemaVersion: provider.schemaVersion,
+        })),
+        principalId,
+        routeId: '00000000-0000-4000-8000-000000000008',
+        routeKey: 'route-key',
+        routeRevision: 'route-revision',
+        sourceRouteId: '00000000-0000-4000-8000-000000000009',
+        sourceRouteRevision: 'source-revision',
+        tenantId,
+      },
+    );
+    const deliveryState = { subjectResourceIds: ['result-1'], subjectResourceType: 'commerce.pricing.price-result' };
+    for (const [operation, input] of [
+      [coreOperations.assetPublicUse, { mediaAssetRefs: [] }],
+      [coreOperations.outboxDeliveryState, deliveryState],
+    ] as const) {
+      const request = requestOf(operation, input);
+      // what the read's runtime answers is not the subject here: the route must reach it, not throw on the way
+      yield* route.send({
+        ...request,
+        execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: caller } },
+      });
+      // the read runs tenant-wide, without the company it forbids and the company-bound route scope that named it
+      expect(seen.at(-1)?.principal.legalEntityId).toBeUndefined();
+      expect(readVerifiedGatewayCompositionRevision(seen.at(-1)?.principal)).toBe(revision);
+    }
+  }),
+);
+
 it.effect('leaves every other Core operation input as the caller encoded it', () =>
   Effect.gen(function* unbound() {
     const runtime = yield* makeRuntime(allowAll());
