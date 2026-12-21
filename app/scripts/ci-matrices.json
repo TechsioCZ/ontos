@@ -163,9 +163,9 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-agent-entities-replay",
+        "whole:storefront-price-markets",
         "./verticals/privacy#6/8",
-        "root:47/47",
+        "whole:shell-agent-entities-replay",
         "root:16/47",
         "./verticals/commerce-customer-context#27/56",
         "./verticals/commerce-customer-context#28/56",
@@ -178,7 +178,6 @@
         "root:25/47",
         "root:22/47",
         "root:37/47",
-        "whole:storefront-price-markets",
         "./apps/shell-super-app#14/30",
         "./apps/shell-super-app#29/30"
       ]
@@ -250,10 +249,10 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "./apps/shell-super-app#18/30",
         "./packages/core-runtime#5/8",
         "./packages/core-runtime#2/8",
         "./verticals/commerce-order#2/2",
-        "./apps/shell-super-app#13/30",
         "root:35/47",
         "root:46/47",
         "./verticals/commerce-customer-context#4/56",
@@ -261,11 +260,9 @@
         "./verticals/assortment#3/4",
         "./verticals/facility-operations",
         "./verticals/commerce-customer-context#38/56",
-        "whole:storefront-price-availability",
         "./apps/shell-super-app#3/30",
         "./apps/shell-super-app#7/30",
         "./apps/shell-super-app#15/30",
-        "./apps/shell-super-app#18/30",
         "./apps/shell-super-app#19/30"
       ]
     },
@@ -275,6 +272,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "whole:storefront-price-availability",
         "whole:pricing-routes",
         "./verticals/commerce-customer-context#33/56",
         "./verticals/commerce-customer-context#3/56",
@@ -356,6 +354,8 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "root:47/47",
+        "./apps/shell-super-app#6/30",
         "whole:customer-readback",
         "root:10/47",
         "root:11/47",
@@ -371,7 +371,6 @@
         "./verticals/assortment#2/4",
         "./verticals/projects#1/1",
         "./verticals/commerce-market-catalog#2/4",
-        "./apps/shell-super-app#6/30",
         "./apps/shell-super-app#10/30"
       ]
     },
@@ -443,6 +442,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "./apps/shell-super-app#13/30",
         "whole:privacy-recovery",
         "./verticals/pricing#1/4",
         "./verticals/commerce-customer-context#50/56",

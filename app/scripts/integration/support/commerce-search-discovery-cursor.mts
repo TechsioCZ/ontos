@@ -322,8 +322,8 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
     state: 'results',
   });
   const checkOmission = Effect.fnUntraced(function* checkOmission(omitted: Omitted) {
-    const baseline = listing(0);
-    for (const hit of baseline.items.slice(0, omitted)) {
+    // Search refills rejected slots in title order but withholds totals and continuation while catching up.
+    for (const hit of hits.slice(0, omitted)) {
       if (hit.productId === undefined || hit.name === undefined) {
         yield* Effect.fail(failure());
       } else {
@@ -332,7 +332,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       }
     }
     const body = yield* ask(query, 200, undefined, { ...paginationLimit, sort: 'TITLE_ASC' });
-    if (!isDeepStrictEqual(body, { ...baseline, items: baseline.items.slice(omitted) })) {
+    if (!isDeepStrictEqual(body, listing(omitted))) {
       yield* Effect.fail(failure());
     }
   });

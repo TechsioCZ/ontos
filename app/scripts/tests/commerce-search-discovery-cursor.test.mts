@@ -140,8 +140,8 @@ const orderedResponses = new Map<number, Schema.JsonObject>([
   ],
   [8, { ...orderedPage(4), ...ready, facets: facets([blue, red]) }],
   [14, orderedPage(0)],
-  [15, { ...orderedPage(0), items: orderedHits.slice(1, 2) }],
-  [16, { ...orderedPage(0), items: [] }],
+  [15, orderedPage(1)],
+  [16, orderedPage(2)],
   [13, { ...orderedPage(0), facets: { state: 'unavailable' } }],
 ]);
 const journey = (
@@ -255,14 +255,16 @@ describe('Guest discovery omissions', () => {
     { patch: { items: orderedPage(0).items.toReversed() }, step: 14 },
     { patch: { facets: ready.facets }, step: 14 },
     { patch: { items: orderedPage(0).items }, step: 15 },
+    { patch: { items: orderedHits.slice(1, 2) }, step: 15 },
     { patch: { nextCursor: firstToken }, step: 15 },
+    { patch: { items: [] }, step: 16 },
     { patch: { total: 0 }, step: 16 },
     { patch: { items: orderedHits.slice(2, 3) }, step: 16 },
     { patch: { extra: true }, step: 16 },
   ] as const)('rejects wrong omission body %#', ({ patch, step }) =>
     Effect.gen(function* verify() {
       const { run } = yield* omissionJourney((index, _, body) => (index === step ? { ...body, ...patch } : body));
-      expect(yield* Effect.flip(run)).toBeInstanceOf(Error);
+      expect((yield* Effect.flip(run)).message).toBe(`D24 Guest: invalid omission stage ${step - 14}`);
     }),
   );
   it.effect.each([

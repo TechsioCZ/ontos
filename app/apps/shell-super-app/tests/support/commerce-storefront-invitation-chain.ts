@@ -29,6 +29,7 @@ import {
   INVITATION_OWNER_FICTIONS,
 } from '../../../../verticals/commerce-customer-context/tests/support/invitation-owner-reads.spec.ts';
 import type { InvitationOwnerAttachment } from '../../../../verticals/commerce-customer-context/tests/support/invitation-owner-reads.spec.ts';
+import { registerInvitationReader } from '../../../../verticals/commerce-customer-context/tests/support/invitation-reader-access.ts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
 import {
@@ -146,16 +147,13 @@ export const makeInvitationOwnerReads = Effect.fn('InvitationChain.ownerReads')(
   const { accessCase, companyA: legalEntityId, tenantA: tenantId } = world;
   const admin = yield* connect(accessCase.databases.admin.connectionString);
   const handoffSystem = readerPrincipal([INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
-  const handoffRelay = readerPrincipal(
-    [ORIGIN_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY],
-    randomUUID(),
-    randomUUID(),
-  );
+  const handoffRelay = readerPrincipal([ORIGIN_KEY], randomUUID(), randomUUID());
   const prepare = yield* Effect.gen(function* seedCaller() {
     yield* seedReaderPrincipals(tenantId, [
       { ...handoffSystem, kind: 'system', subjectType: '' },
       { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     ]);
+    yield* registerInvitationReader(tenantId, legalEntityId, handoffSystem);
     return yield* claimDelivery(tenantId, PREPARE_WORKER);
   }).pipe(Effect.provide(admin));
   const attachment: InvitationOwnerAttachment = {

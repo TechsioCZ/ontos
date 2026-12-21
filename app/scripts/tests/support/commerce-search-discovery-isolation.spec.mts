@@ -135,8 +135,8 @@ export const isolationObservations = Effect.fnUntraced(function* isolationObserv
     restart,
     { ...orderPage(0), facets: { state: 'unavailable' } },
     orderPage(0),
-    { ...orderPage(0), items: orderPage(0).items.slice(1) },
-    { ...orderPage(0), items: [] },
+    orderPage(1),
+    orderPage(2),
   ] as const;
   let index = 0;
   const cursorClient = replies(() => {
