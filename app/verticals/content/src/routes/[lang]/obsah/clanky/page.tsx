@@ -12,7 +12,7 @@ import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Table } from '@techsio/ui-kit/organisms/table';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 
 import { listArticles, toggleArticlePublication } from '../../../../cms/article-client.ts';
@@ -24,8 +24,10 @@ import { contentI18nResources } from '../../../../i18n/resources';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 
-const encodeEditorialScope = Schema.encodeSync(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])));
-const encodeEditorialReadKey = Schema.encodeSync(Schema.fromJsonString(Schema.Tuple([Schema.Boolean, Schema.String])));
+const encodeEditorialScope = Schema.encodeResult(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])));
+const encodeEditorialReadKey = Schema.encodeResult(
+  Schema.fromJsonString(Schema.Tuple([Schema.Boolean, Schema.String])),
+);
 
 const editorialScope = (props: Partial<ModulePageProps>): string | undefined => {
   const identity =
@@ -33,7 +35,7 @@ const editorialScope = (props: Partial<ModulePageProps>): string | undefined => 
     pageDataTenantScopeKey(props.tenantContext, 'commerce.content');
   return identity === undefined || props.compositionRevision === undefined
     ? undefined
-    : encodeEditorialScope([identity, props.compositionRevision]);
+    : Result.getOrThrow(encodeEditorialScope([identity, props.compositionRevision]));
 };
 
 interface EditorialRead {
@@ -43,7 +45,7 @@ interface EditorialRead {
 
 const editorialListData = definePageData({
   changesFrom: ['content'],
-  key: ({ pages, scope }: EditorialRead) => encodeEditorialReadKey([pages, scope]),
+  key: ({ pages, scope }: EditorialRead) => Result.getOrThrow(encodeEditorialReadKey([pages, scope])),
   load: ({ pages }: EditorialRead) => listArticles(pages),
   maxEntries: 12,
   retainStale: false,
