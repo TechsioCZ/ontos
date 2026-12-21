@@ -13,6 +13,7 @@ import {
   discoveryDeliveryStatement,
   discoveryNoticesStatement,
   discoverySellerWakesStatement,
+  makeDiscoveryTurns,
   observeDiscoveryIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 import { waitForDiscoveryWorker } from '../integration/support/commerce-search-discovery-worker.mts';
@@ -96,6 +97,59 @@ const deferred = {
   request_settlement: 'completed',
   request_status: 'done',
 };
+
+it.effect('separates the current holder claim from finished attempts at deadline', () =>
+  Effect.gen(function* deadline() {
+    const nextTurn = makeDiscoveryTurns();
+    let sequence = 0;
+    const active = {
+      ...deferred,
+      attempt_age_ms: 310,
+      claim_ms: 690,
+      idle: false,
+      lease_ms: 180,
+      lease_status: 'processing',
+      request_order: 'older',
+      requested_count: 2,
+    };
+    for (const [row, expected] of [
+      [
+        active,
+        'requestVsOwner=older holder=processing last=deferred attemptAgeMs=310 claimExpiryDeltaMs=690 dueDeltaMs=unknown leaseExpiryDeltaMs=180 requested=2',
+      ],
+      [{ ...active, claim_ms: -50, lease_ms: 0 }, 'claimExpiryDeltaMs=-50 dueDeltaMs=unknown leaseExpiryDeltaMs=0'],
+      [
+        { ...deferred, due_ms: 1200, idle: false, lease_released: true, request_order: 'older' },
+        'requestVsOwner=older holder=pending last=deferred attemptAgeMs=unknown claimExpiryDeltaMs=unknown dueDeltaMs=1200 leaseExpiryDeltaMs=released',
+      ],
+      [
+        {
+          ...deferred,
+          claim_ms: Number.NaN,
+          idle: false,
+          lease_settlement: 'private',
+          lease_status: 'private',
+          request_order: 'private',
+        },
+        'requestVsOwner=unknown holder=unknown last=unobserved attemptAgeMs=unknown claimExpiryDeltaMs=unknown',
+      ],
+      [undefined, 'request=unobserved last=unobserved requestVsOwner=unknown holder=unobserved'],
+    ] as const) {
+      const observer = yield* observeDiscoveryIdle(
+        Effect.succeed(row === undefined ? [] : [row]),
+        50,
+        nextTurn('RECONCILE'),
+      ).pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust(50);
+      const { message } = yield* Fiber.join(observer);
+      sequence += 1;
+      expect(message).toContain(`Discovery runner deadline: stage=RECONCILE turn=${sequence} `);
+      expect(message).toContain(expected);
+      expect(message).not.toContain('private');
+      expect(message).not.toContain(laneId);
+    }
+  }),
+);
 
 const controlledWorker = Effect.gen(function* makeWorker() {
   const stopped = yield* Deferred.make<ChildProcessSpawner.ExitCode>();

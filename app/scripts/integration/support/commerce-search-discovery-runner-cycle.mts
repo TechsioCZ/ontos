@@ -46,21 +46,29 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
   // Both the requested wake and a different, coalescing lease holder must name their own Action
   // and its seller. Only the serving slice carries the storefront, market and language.
   return input.admin<{
+    readonly attempt_age_ms?: number | null;
     readonly catalog_basis: { readonly nextBoundary?: StoredCatalogBoundary } | null;
+    readonly claim_ms?: number | null;
+    readonly due_ms?: number | null;
     readonly idle: boolean;
+    readonly last_finished_age_ms?: number | null;
     readonly lease_delivery_id: string | null;
+    readonly lease_ms?: number | null;
+    readonly lease_released?: boolean | null;
     readonly lease_settlement: string | null;
     readonly lease_status: string | null;
     readonly observed_at_ms: number;
     readonly projection_revision: string | null;
     readonly rebuild_pending: boolean;
+    readonly request_order?: string | null;
     readonly request_settlement: string | null;
     readonly request_status: string;
+    readonly requested_count?: number | null;
   }>`
     with observation as materialized (
       select clock_timestamp() as observed_at, ${watermark}::timestamptz as watermark
     ), governed_deliveries as (
-      select d.outbox_delivery_id, d.status, d.available_at, i.action_invocation_id,
+      select d.outbox_delivery_id, d.status, d.available_at, d.claimed_at, d.claim_expires_at, i.action_invocation_id,
         lpad(e.tenant_sequence_no::text, 19, '0') || ':' || d.outbox_delivery_id::text as runner_key
       from core.action_invocations i
       join core.domain_events e on e.tenant_id = i.tenant_id and e.action_invocation_id = i.action_invocation_id
@@ -94,6 +102,16 @@ export const discoveryDeliveryStatement = (input: DiscoveryDeliveryInput, waterm
     )
     select q.status as request_status, q.settlement as request_settlement,
       h.outbox_delivery_id as lease_delivery_id, h.status as lease_status, h.settlement as lease_settlement,
+      -- Core stamps the claim and attempt start with the same instant. No additional attempt lookup.
+      case when h.status = 'processing' and isfinite(h.claimed_at) then floor(extract(epoch from o.observed_at - h.claimed_at) * 1000)::float8 end as attempt_age_ms,
+      case when h.status = 'processing' and isfinite(h.claim_expires_at) then ceil(extract(epoch from h.claim_expires_at - o.observed_at) * 1000)::float8 end as claim_ms,
+      case when isfinite(h.finished_at) then floor(extract(epoch from o.observed_at - h.finished_at) * 1000)::float8 end as last_finished_age_ms,
+      case when h.status = 'pending' and isfinite(h.available_at) then ceil(extract(epoch from h.available_at - o.observed_at) * 1000)::float8 end as due_ms,
+      r.lease_expires_at = '-infinity'::timestamptz as lease_released,
+      case when isfinite(r.lease_expires_at) then ceil(extract(epoch from r.lease_expires_at - o.observed_at) * 1000)::float8 end as lease_ms,
+      case when q.runner_key = r.lease_owner then 'holder' when q.runner_key < r.lease_owner then 'older'
+           when q.runner_key > r.lease_owner then 'newer' end as request_order,
+      case when jsonb_typeof(r.requested) = 'array' then jsonb_array_length(r.requested) end as requested_count,
       lane.catalog_basis, lane.projection_revision,
       (extract(epoch from date_trunc('milliseconds', o.observed_at)) * 1000)::float8 as observed_at_ms,
       coalesce(
@@ -198,7 +216,32 @@ const boundedStatus = (status: string | null | undefined) => {
 };
 const boundedSettlement = (settlement: string | null | undefined) =>
   deliverySettlements(settlement) ? settlement : 'unobserved';
-const runnerFailure = (reason: 'deadline' | 'duplicate' | 'terminal', row?: Delivery) =>
+const stages = Schema.Literals(['ENROLL', 'RECONCILE', 'REBUILD', 'RECOVER']);
+type Stage = typeof stages.Type;
+export const makeDiscoveryTurns = () => {
+  let sequence = 0;
+  return (stage: Stage) => {
+    sequence += 1;
+    return { sequence, stage };
+  };
+};
+type Turn = ReturnType<ReturnType<typeof makeDiscoveryTurns>>;
+const isStage = Schema.is(stages);
+const isOrder = Schema.is(Schema.Literals(['older', 'holder', 'newer']));
+const metric = (value: number | null | undefined) => (Number.isSafeInteger(value) ? value : 'unknown');
+const deadlineFailure = (row?: Delivery, turn?: Turn) =>
+  new Error(
+    [
+      `Discovery runner deadline: stage=${isStage(turn?.stage) ? turn?.stage : 'unknown'} turn=${metric(turn?.sequence)}`,
+      `request=${boundedStatus(row?.request_status)} last=${boundedSettlement(row?.request_settlement)}`,
+      `requestVsOwner=${row !== undefined && isOrder(row.request_order) ? row.request_order : 'unknown'}`,
+      `holder=${boundedStatus(row?.lease_status)} last=${boundedSettlement(row?.lease_settlement)}`,
+      `attemptAgeMs=${metric(row?.attempt_age_ms)} claimExpiryDeltaMs=${metric(row?.claim_ms)}`,
+      `dueDeltaMs=${metric(row?.due_ms)} leaseExpiryDeltaMs=${row?.lease_released === true ? 'released' : metric(row?.lease_ms)}`,
+      `requested=${metric(row?.requested_count)} holderLastFinishedAgoMs=${metric(row?.last_finished_age_ms)}`,
+    ].join(' '),
+  );
+const runnerFailure = (reason: 'duplicate' | 'terminal', row?: Delivery) =>
   new Error(
     `Discovery runner ${reason}: request=${boundedStatus(row?.request_status)}/${boundedSettlement(row?.request_settlement)}, lease=${boundedStatus(row?.lease_status)}/${boundedSettlement(row?.lease_settlement)}`,
   );
@@ -207,6 +250,7 @@ const observeDelivery = <D extends Delivery, A extends object, E, R>(
   read: Effect.Effect<readonly D[], E, R>,
   waitMs: number,
   observeLane: (delivery: D, deliveryId: string) => A | null,
+  turn?: Turn,
 ) =>
   Effect.gen(function* observe() {
     let latest: Delivery | undefined;
@@ -231,14 +275,22 @@ const observeDelivery = <D extends Delivery, A extends object, E, R>(
       Effect.repeat({ until: (observation) => observation !== null }),
       Effect.timeoutOrElse({
         duration: waitMs,
-        orElse: () => Effect.fail(runnerFailure('deadline', latest)),
+        orElse: () => Effect.fail(deadlineFailure(latest, turn)),
       }),
     );
   });
 
-export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery[], E, R>, waitMs: number) =>
-  observeDelivery(read, waitMs, ({ idle, projection_revision }, deliveryId) =>
-    idle && servingRevision(projection_revision) ? { deliveryId, projectionRevision: projection_revision } : null,
+export const observeDiscoveryIdle = <E, R>(
+  read: Effect.Effect<readonly Delivery[], E, R>,
+  waitMs: number,
+  turn?: Turn,
+) =>
+  observeDelivery(
+    read,
+    waitMs,
+    ({ idle, projection_revision }, deliveryId) =>
+      idle && servingRevision(projection_revision) ? { deliveryId, projectionRevision: projection_revision } : null,
+    turn,
   );
 
 type UnservedDelivery = Delivery & { readonly catalog_basis: { readonly nextBoundary?: StoredCatalogBoundary } | null };
@@ -294,8 +346,8 @@ const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, 
   );
 }, Effect.scoped);
 
-export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput) =>
-  runCycle(input, (watermark, waitMs) => observeDiscoveryIdle(readDelivery(input, watermark), waitMs));
+export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput & { readonly turn: Turn }) =>
+  runCycle(input, (watermark, waitMs) => observeDiscoveryIdle(readDelivery(input, watermark), waitMs, input.turn));
 
 interface NoticeObservation {
   readonly awaited: number;

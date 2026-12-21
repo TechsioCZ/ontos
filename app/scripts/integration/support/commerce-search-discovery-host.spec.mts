@@ -123,6 +123,7 @@ import {
   discoveryContentUnitsCurrent,
   runDiscoveryCycleUntil,
   runDiscoveryNoticeCycle,
+  makeDiscoveryTurns,
   runDiscoveryRunnerCycle,
   runDiscoveryUnservedCycle,
 } from './commerce-search-discovery-runner-cycle.mts';
@@ -265,6 +266,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     edgeTranscript,
     /** Prints the Shell gateway's and every owner's redacted log, for a failure that only they explain. */
     logDiagnostics: logOwnerDiagnostics(authority.gatewayDiagnostics(), ownerDiagnostics).pipe(Effect.ignore),
+    nextTurn: makeDiscoveryTurns(),
     ownerBaseUrl,
     worker,
   };
@@ -356,6 +358,7 @@ export const runSlice = Effect.fnUntraced(function* runSlice(
   slice: Slice,
   expectedCatalogBasis: Effect.Success<ReturnType<typeof discoveryCatalogBasis>>,
   requestId: string,
+  turn: Parameters<typeof runDiscoveryRunnerCycle>[0]['turn'],
 ) {
   const { admin, legalEntityId, tenantId, worker } = host;
   const { projectionRevision } = yield* runDiscoveryRunnerCycle({
@@ -366,6 +369,7 @@ export const runSlice = Effect.fnUntraced(function* runSlice(
     legalEntityId,
     requestId,
     tenantId,
+    turn,
   });
   return { expectedCatalogBasis, projectionRevision };
 });
@@ -375,6 +379,7 @@ export const requestSlice = Effect.fn('Discovery.requestSlice')(function* reques
   kind: 'ENROLL' | 'RECONCILE' | 'RECOVER' | 'REBUILD',
   slice: Slice,
 ) {
+  const turn = host.nextTurn(kind);
   const { compositionRevision, ownerBaseUrl, tenantId } = host;
   const expectedCatalogBasis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), slice.languageTag);
   const payload = yield* Schema.decodeEffect(RequestSearchProjectionWorkPayloadSchema)({ kind, ...slice });
@@ -388,15 +393,15 @@ export const requestSlice = Effect.fn('Discovery.requestSlice')(function* reques
       { baseUrl: ownerBaseUrl(search), compositionRevision, idempotencyKey: randomUUID() },
     ),
   );
-  return { expectedCatalogBasis, requestId };
+  return { expectedCatalogBasis, requestId, turn };
 });
 export const publishSlice = Effect.fn('Discovery.publishSlice')(function* publishSlice(
   host: Host,
   kind: 'ENROLL' | 'RECONCILE',
   slice: Slice,
 ) {
-  const { expectedCatalogBasis, requestId } = yield* requestSlice(host, kind, slice);
-  return yield* runSlice(host, slice, expectedCatalogBasis, requestId);
+  const { expectedCatalogBasis, requestId, turn } = yield* requestSlice(host, kind, slice);
+  return yield* runSlice(host, slice, expectedCatalogBasis, requestId, turn);
 });
 
 export const initializePopulation = Effect.fn('Discovery.initializePopulation')(function* initializePopulation(
@@ -591,6 +596,7 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
             slice,
             reconciled.expectedCatalogBasis,
             reconciled.requestId,
+            reconciled.turn,
           );
           const request = yield* requestSlice(host, 'REBUILD', slice);
           return yield* holdDiscoveryReplacement(
@@ -752,6 +758,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   const expectedCatalogBasis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
   yield* other.verify;
   const verifyUnaffected = yield* startDiscoveryUnaffected({ admin, second: tenants.second });
+  const rebuildTurn = host.nextTurn('REBUILD');
   const rebuild = yield* requestDiscoveryRebuild({
     admin,
     baseUrl: ownerBaseUrl(search),
@@ -764,7 +771,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     signStaff: signBuyer(search, true),
     staffPrincipalId: host.staffPrincipalId,
   });
-  const reconciled = yield* runSlice(host, slice, expectedCatalogBasis, rebuild.requestId);
+  const reconciled = yield* runSlice(host, slice, expectedCatalogBasis, rebuild.requestId, rebuildTurn);
   const lossProof = yield* finishLoss(reconciled);
   const { projectionRevision } = reconciled;
   yield* verifyUnaffected;
@@ -1114,8 +1121,8 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     englishProjectionRevision,
     projectionRevision,
     recoverFirst: Effect.gen(function* recoverFirst() {
-      const { expectedCatalogBasis: basis, requestId } = yield* requestSlice(host, 'RECOVER', slice);
-      const recovered = yield* runSlice(host, slice, basis, requestId);
+      const { expectedCatalogBasis: basis, requestId, turn } = yield* requestSlice(host, 'RECOVER', slice);
+      const recovered = yield* runSlice(host, slice, basis, requestId, turn);
       return yield* observeDiscoveryRecovered({
         admin,
         first: tenants.first,
@@ -1206,6 +1213,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
         slice,
         request.expectedCatalogBasis,
         request.requestId,
+        request.turn,
       );
       return { ...request, projectionRevision: reconciledRevision };
     }),
