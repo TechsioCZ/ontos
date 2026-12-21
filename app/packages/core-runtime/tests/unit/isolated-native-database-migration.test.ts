@@ -34,15 +34,32 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('isolated Core migra
   suite.effect(
     'reports only the bounded stage at timeout',
     Effect.fn(function* timeoutStage() {
-      const command = child(`
-        require('node:fs').writeSync(3, Uint8Array.of(1, 2));
-        console.error('private');
-        setInterval(() => {}, 1000);
-      `);
-      const error = yield* Effect.flip(runIsolatedCoreMigration(command, '500 millis'));
-      expect(error.reason).toMatch(
-        /^The isolated Core migration timed out \(phase=exit, stage=snapshot-check, elapsed=\d+ms\)$/u,
-      );
+      const stages = [
+        'source-validation',
+        'snapshot-check-entry',
+        'checker-spawned',
+        'checker-exited-before-release',
+        'transaction',
+        'teardown',
+      ];
+      for (const count of [2, 3, 4, 6]) {
+        const command = child(`
+          require('node:fs').writeSync(3, Uint8Array.of(1, 2, 3, 4, 5, 6).slice(0, ${count}));
+          console.error('private');
+          setInterval(() => {}, 1000);
+        `);
+        const error = yield* Effect.flip(runIsolatedCoreMigration(command, '500 millis'));
+        const offsets = stages
+          .slice(0, count)
+          .map((stage) => `${stage}:\\d{1,6}ms`)
+          .join(', ');
+        expect(error.reason).toMatch(
+          new RegExp(
+            `^The isolated Core migration timed out \\(phase=exit, stage=${stages[count - 1]}, best-effort receipt offsets from launch=\\[${offsets}\\], elapsed=\\d+ms\\)$`,
+            'u',
+          ),
+        );
+      }
     }),
   );
 

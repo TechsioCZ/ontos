@@ -68,12 +68,23 @@ it.live(
     expect({ stderr, stdout }).toEqual({ stderr: 'ignore', stdout: 'ignore' });
     const child = (script: string) => ChildProcess.make(process.execPath, ['-e', script], options);
     yield* checkOwnerSnapshot('party', 'contacts', child('process.exit(0)'));
-    for (const [command, timeout, expected] of [
-      [child('process.exit(7)'), '5 seconds', 'exited with code 7'],
-      [ChildProcess.make(`${process.execPath}.missing-native-snapshot-check`), '5 seconds', 'platform failure'],
-      [child('setInterval(() => {}, 1000)'), '100 millis', 'timed out'],
+    const completed: number[] = [];
+    yield* checkOwnerSnapshot('core', 'core', child('process.exit(0)'), '5 seconds', (stage) => {
+      completed.push(stage);
+    });
+    expect(completed).toEqual([3, 4]);
+    for (const [command, timeout, expected, markers] of [
+      [child('process.exit(7)'), '5 seconds', 'exited with code 7', [3, 4]],
+      [ChildProcess.make(`${process.execPath}.missing-native-snapshot-check`), '5 seconds', 'platform failure', []],
+      [child('setInterval(() => {}, 1000)'), '100 millis', 'timed out', [3]],
     ] as const) {
-      const error = yield* Effect.flip(checkOwnerSnapshot('party', 'contacts', command, timeout));
+      const observed: number[] = [];
+      const error = yield* Effect.flip(
+        checkOwnerSnapshot('party', 'contacts', command, timeout, (stage) => {
+          observed.push(stage);
+        }),
+      );
+      expect(observed).toEqual(markers);
       expect(error.history).toBe('contacts');
       expect(error.reason).toMatch(
         new RegExp(`^Native snapshot check ${expected} \\(owner=party, elapsed=\\d+ms\\)$`, 'u'),

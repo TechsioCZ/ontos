@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Cause, Duration, Effect, Layer, Schema } from 'effect';
+import { Cause, Duration, Effect, Layer, Schema, Stream } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { Argument, Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -40,9 +40,24 @@ export const checkOwnerSnapshot = Effect.fn('MigrationConvergence.checkOwnerSnap
   history: MigrationHistory,
   command: ChildProcess.StandardCommand,
   timeout: Duration.Input = '60 seconds',
+  progress?: CoreProgress,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const [elapsed, failure] = yield* spawner.exitCode(command).pipe(
+  // Mirror spawner.exitCode only for the fixture: observe exit before scoped release, never wait for EOF.
+  const checkExit =
+    progress === undefined
+      ? spawner.exitCode(command)
+      : Effect.scoped(
+          Effect.gen(function* observeChecker() {
+            const handle = yield* spawner.spawn(command);
+            progress(3);
+            return yield* Effect.raceFirst(
+              Effect.tap(handle.exitCode, () => Effect.sync(() => progress(4))),
+              Effect.andThen(Stream.runDrain(handle.all), Effect.never),
+            );
+          }),
+        );
+  const [elapsed, failure] = yield* checkExit.pipe(
     Effect.timeout(timeout),
     Effect.match({
       onFailure: (error) => (Cause.isTimeoutError(error) ? 'timed out' : 'platform failure'),
@@ -58,7 +73,7 @@ export const checkOwnerSnapshot = Effect.fn('MigrationConvergence.checkOwnerSnap
   }
 });
 
-type CoreProgress = (stage: 1 | 2 | 3 | 4) => void;
+type CoreProgress = (stage: 1 | 2 | 3 | 4 | 5 | 6) => void;
 
 export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owner')(function* run(
   owner: typeof OwnerSchema.Type,
@@ -74,7 +89,13 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
   // snapshot-check
   progress?.(2);
   for (const { manifest } of sources) {
-    yield* checkOwnerSnapshot(owner, manifest.history, ownerSnapshotCheckCommand(owner, manifest.folder));
+    yield* checkOwnerSnapshot(
+      owner,
+      manifest.history,
+      ownerSnapshotCheckCommand(owner, manifest.folder),
+      undefined,
+      progress,
+    );
   }
   // Both Party preparations run inside the same advisory-serialized convergence transaction, before any
   // plan is read or native migration applied.
@@ -99,10 +120,10 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
   });
   const prepare = owner === 'core' ? Effect.void : preparePartyOwners;
   // transaction
-  progress?.(3);
+  progress?.(5);
   yield* convergeMigrationHistories(sources, prepare, release ? 'release' : 'independent');
   // teardown
-  progress?.(4);
+  progress?.(6);
   return yield* Effect.logInfo('Owner migration histories converged through native Drizzle');
 });
 

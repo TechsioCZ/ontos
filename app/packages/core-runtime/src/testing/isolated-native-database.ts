@@ -54,10 +54,20 @@ export const runIsolatedCoreMigration = Effect.fn('IsolatedNativeDatabase.runCor
   command: ChildProcess.StandardCommand,
   timeout: Duration.Input = '30 seconds',
 ) {
-  const stages = ['startup-connect', 'source-validation', 'snapshot-check', 'transaction', 'teardown'];
+  const stages = [
+    'startup-connect',
+    'source-validation',
+    'snapshot-check-entry',
+    'checker-spawned',
+    'checker-exited-before-release',
+    'transaction',
+    'teardown',
+  ];
+  const receipts: string[] = [];
   let index = 0;
   let phase = 'spawn';
-  const [elapsed, failure, stage] = yield* Effect.gen(function* waitForMigration() {
+  const [elapsed, failure, stage, received] = yield* Effect.gen(function* waitForMigration() {
+    const launched = yield* Clock.monotonicTimeNanos;
     const child = yield* ChildProcess.make(command.command, command.args, {
       ...command.options,
       additionalFds: { fd3: { type: 'output' } },
@@ -69,15 +79,20 @@ export const runIsolatedCoreMigration = Effect.fn('IsolatedNativeDatabase.runCor
     // Only exitCode determines completion. Drain fd 3 independently, retaining no child output.
     yield* child.getOutputFd(3).pipe(
       Stream.runForEach((bytes) =>
-        Effect.sync(() => {
-          for (const byte of bytes) {
-            if (index < 0 || byte !== index + 1 || byte >= stages.length) {
-              index = -1;
-              break;
+        Clock.monotonicTimeNanos.pipe(
+          Effect.flatMap((now) => {
+            const offset = Number((now - launched) / 1_000_000n);
+            for (const byte of bytes) {
+              if (index < 0 || byte !== index + 1 || byte >= stages.length) {
+                index = -1;
+                break;
+              }
+              index = byte;
+              receipts.push(`${stages[index]}:${offset > 999_999 ? '>999999' : offset}ms`);
             }
-            index = byte;
-          }
-        }),
+            return Effect.void;
+          }),
+        ),
       ),
       Effect.ignore,
       Effect.forkScoped,
@@ -92,13 +107,19 @@ export const runIsolatedCoreMigration = Effect.fn('IsolatedNativeDatabase.runCor
     }),
     Effect.timed,
     Effect.map(
-      ([duration, result]) => [duration, result, phase === 'spawn' ? 'unknown' : (stages[index] ?? 'unknown')] as const,
+      ([duration, result]) =>
+        [
+          duration,
+          result,
+          phase === 'spawn' ? 'unknown' : (stages[index] ?? 'unknown'),
+          result !== undefined && index > 0 ? `, best-effort receipt offsets from launch=[${receipts.join(', ')}]` : '',
+        ] as const,
     ),
     Effect.scoped,
   );
   if (failure !== undefined) {
     return yield* unavailable(
-      `The isolated Core migration ${failure} (phase=${phase}, stage=${stage}, elapsed=${Math.round(Duration.toMillis(elapsed))}ms)`,
+      `The isolated Core migration ${failure} (phase=${phase}, stage=${stage}${received}, elapsed=${Math.round(Duration.toMillis(elapsed))}ms)`,
     );
   }
   return yield* Effect.void;
