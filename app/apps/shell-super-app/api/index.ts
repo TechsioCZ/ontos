@@ -501,7 +501,7 @@ import {
   loadAgentQueue,
   submitAgentProposals,
 } from './agent-platform/service-queue.ts';
-import { loadOwnerPage } from './modules/module-document.ts';
+import { loadOwnerPage, withOptionalOwnerPage } from './modules/module-document.ts';
 import { ShellInstalledModuleCatalog, ShellInstalledModuleCatalogLive } from './modules/installed-module-catalog.ts';
 import type {
   ShellInstalledCatalog,
@@ -1967,7 +1967,7 @@ const documentTarget = Effect.fn('shell.composition.documentTarget')(function* d
     Effect.flatMap((outcome): Effect.Effect<ShellDocumentTarget, never, HttpClient.HttpClient> =>
       documentLanguage === undefined || outcome.state !== 'resolved'
         ? Effect.succeed(outcome)
-        : withOwnerPage(catalog, outcome.target, documentLanguage).pipe(
+        : withOptionalOwnerPage(withOwnerPage(catalog, outcome.target, documentLanguage), outcome.target).pipe(
             Effect.map((target) => ({ state: 'resolved' as const, target })),
             Effect.orElseSucceed(() => ({ problem: shellCapabilityUnavailableProblem(), state: 'failed' as const })),
           ),

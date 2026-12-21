@@ -15,6 +15,21 @@ class ModuleDocumentUnavailable extends Schema.TaggedError<ModuleDocumentUnavail
   {},
 ) {}
 
+/** The pinned owner returned an ordinary document instead of an optional SSR fragment. */
+const OwnerPageFragmentMissingSchema = Schema.TaggedStruct('OwnerPageFragmentMissing', {});
+type OwnerPageFragmentMissing = typeof OwnerPageFragmentMissingSchema.Type;
+
+export const withOptionalOwnerPage = <A, E, R, Target>(
+  render: Effect.Effect<A, E, R>,
+  admittedTarget: Target,
+): Effect.Effect<A | Target, E, R> =>
+  render.pipe(
+    Effect.catchIf(
+      (error): boolean => Schema.is(OwnerPageFragmentMissingSchema)(error),
+      () => Effect.succeed(admittedTarget),
+    ),
+  );
+
 type Element = NonNullable<ReturnType<typeof DomUtils.findOne>>;
 const toElement = (element: Element, depth: number): ModuleElement | undefined => {
   if (
@@ -42,17 +57,37 @@ const toElement = (element: Element, depth: number): ModuleElement | undefined =
   return { attributes: element.attribs, children, tag: element.name };
 };
 
-export const readOwnerPage = (html: string, appId: string, buildMarker: string, expose: string) => {
-  const root = DomUtils.findOne(
+export const readOwnerPage = (
+  html: string,
+  appId: string,
+  buildMarker: string,
+  expose: string,
+): Effect.Effect<ModuleElement, OwnerPageFragmentMissing | Schema.SchemaError> => {
+  const nodes = parseDocument(html).children;
+  const pinnedRoot = DomUtils.findOne(
     ({ attribs }) => attribs['data-app-id'] === appId && attribs['data-build-marker'] === buildMarker,
-    parseDocument(html).children,
+    nodes,
   );
-  const page = DomUtils.findOne(
+  const exactPage = DomUtils.findOne(
     ({ attribs, name }) => name === 'section' && attribs['data-modern-mf-expose'] === expose,
-    root?.children ?? [],
+    pinnedRoot?.children ?? [],
   );
+
+  // Some owners serve a whole ordinary document on the admitted route and do not yet emit a fragment.
+  // Never treat an explicit wrong build or fragment as an optional omission.
+  if (exactPage === null) {
+    const ownerRoot = pinnedRoot ?? DomUtils.findOne(({ attribs }) => attribs['data-app-id'] === appId, nodes);
+    const marker = ownerRoot?.attribs['data-build-marker'];
+    const otherFragment = DomUtils.findOne(
+      ({ attribs, name }) => name === 'section' && Object.hasOwn(attribs, 'data-modern-mf-expose'),
+      ownerRoot?.children ?? [],
+    );
+    if (ownerRoot !== null && otherFragment === null && (marker === undefined || marker === buildMarker)) {
+      return Effect.fail(OwnerPageFragmentMissingSchema.make({}));
+    }
+  }
   return Schema.decodeUnknownEffect(ModuleElementSchema, { onExcessProperty: 'error' })(
-    page === null ? undefined : toElement(page, 0),
+    exactPage === null ? undefined : toElement(exactPage, 0),
   );
 };
 
