@@ -165,7 +165,7 @@
       "tasks": [
         "whole:shell-agent-entities-replay",
         "./verticals/privacy#6/8",
-        "root:47/47",
+        "root:32/47",
         "root:16/47",
         "./verticals/commerce-customer-context#27/56",
         "./verticals/commerce-customer-context#28/56",
@@ -253,7 +253,7 @@
         "./packages/core-runtime#5/8",
         "./packages/core-runtime#2/8",
         "./verticals/commerce-order#2/2",
-        "./apps/shell-super-app#13/30",
+        "./apps/shell-super-app#28/30",
         "root:35/47",
         "root:46/47",
         "./verticals/commerce-customer-context#4/56",
@@ -262,7 +262,7 @@
         "./verticals/facility-operations",
         "./verticals/commerce-customer-context#38/56",
         "whole:storefront-price-availability",
-        "./apps/shell-super-app#3/30",
+        "./apps/shell-super-app#25/30",
         "./apps/shell-super-app#7/30",
         "./apps/shell-super-app#15/30",
         "./apps/shell-super-app#18/30",
@@ -290,7 +290,7 @@
         "root:14/47",
         "whole:stage-recovery",
         "whole:storefront-price-outcomes",
-        "./apps/shell-super-app#12/30",
+        "./apps/shell-super-app#16/30",
         "./apps/shell-super-app#17/30"
       ]
     },
@@ -346,7 +346,7 @@
         "./verticals/assortment#1/4",
         "./verticals/commerce-customer-context#36/56",
         "./verticals/commerce-customer-context#53/56",
-        "./apps/shell-super-app#16/30",
+        "./apps/shell-super-app#12/30",
         "./apps/shell-super-app#21/30"
       ]
     },
@@ -362,7 +362,7 @@
         "./verticals/party-registry#3/4",
         "./verticals/commerce-customer-context#7/56",
         "./verticals/commerce-customer-context#13/56",
-        "root:32/47",
+        "root:47/47",
         "./verticals/commerce-customer-context#29/56",
         "./verticals/inventory#3/4",
         "./verticals/commerce-customer-context#40/56",
@@ -398,7 +398,7 @@
         "root:18/47",
         "./verticals/commerce-customer-context#37/56",
         "./apps/shell-super-app#4/30",
-        "./apps/shell-super-app#25/30"
+        "./apps/shell-super-app#3/30"
       ]
     },
     {
@@ -486,7 +486,7 @@
         "root:17/47",
         "./apps/shell-super-app#9/30",
         "./apps/shell-super-app#22/30",
-        "./apps/shell-super-app#28/30"
+        "./apps/shell-super-app#13/30"
       ]
     },
     {

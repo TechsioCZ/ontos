@@ -16,4 +16,6 @@ runs:
     # that memory limit, but unlike Lefthook's internal chunks they all run after a failure (lint-files.sh).
     - name: Run every hook batch and require the exact commit
       shell: bash
+      env:
+        ONTOS_FAST_GATE_SHARD: ${{ inputs.shard }}
       run: mise exec --cd app -- bash scripts/ci/lint-files.sh <"$RUNNER_TEMP/hook-files"

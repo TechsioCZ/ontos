@@ -31,6 +31,18 @@ pre-commit:
         - 'app/tools/oxlint/effect-native/tests/*.test.mts'
       exclude: *lint_exclusions
       run: pnpm exec ultramodern-create ultramodern semantic-lint {staged_files}
+    # GitHub executes the same fast gate independently of installed hooks.
+    - name: fast-workspace-regressions
+      run: |
+        if [ "${GITHUB_ACTIONS:-}" = true ]; then
+          case "${ONTOS_FAST_GATE_SHARD:-}" in
+            1) bash app/scripts/ci/pre-push-fast-checks.sh ci ;;
+            2|3) : ;; # The same gate ran on the first independent lint shard.
+            *) echo 'Missing or invalid fast-gate CI shard' >&2; exit 1 ;;
+          esac
+        else
+          bash app/scripts/ci/pre-push-fast-checks.sh staged
+        fi
     # Both access artifacts are derived from production descriptors; never hand-edit them. Regenerate and stage
     # them on every production source commit so the commit cannot carry descriptors with stale artifacts. The CI
     # drift checks remain the guard for commits that bypass hooks.
@@ -53,3 +65,8 @@ pre-commit:
         app/topology/authorization-catalog.json
         app/scripts/zerops/module-credential-callers.generated.mts
         app/topology/staff-search-composition.json
+pre-push:
+  jobs:
+    - name: fast-workspace-regressions
+      run: bash app/scripts/ci/pre-push-fast-checks.sh push
+      use_stdin: true
