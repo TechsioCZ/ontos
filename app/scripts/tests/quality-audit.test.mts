@@ -355,10 +355,9 @@ it.live(
     const humanReport = readFileSync(path.join(output, 'summary.md'), 'utf-8');
     const [qualityEvidence, integrityEvidence] = humanReport.split('## Report integrity (not a quality score)');
     expect(qualityEvidence).toContain('strict clone groups');
-    expect(qualityEvidence).not.toContain('Files observed');
+    expect(humanReport).not.toMatch(/files observed|file counts/iu);
     expect(qualityEvidence).not.toContain(FALLOW_FILES);
-    expect(integrityEvidence).toContain('Files observed');
-    expect(integrityEvidence).toContain(FALLOW_FILES);
+    expect(integrityEvidence).toContain('Analysis evidence is complete.');
 
     // An unmodeled source root must still fail, rather than treating all extras as assets.
     mkdirSync(path.join(root, 'unmodeled'));
@@ -368,6 +367,9 @@ it.live(
     const rejected = yield* summary(output);
     expect(rejected.results.at(-1)?.status).toBe('error');
     expect(coverageDiff(rejected.runDirectory).extra).toContain('unmodeled/source.ts');
+    const rejectedReport = readFileSync(path.join(output, 'summary.md'), 'utf-8');
+    expect(rejectedReport).toContain('Analysis evidence is incomplete.');
+    expect(rejectedReport).toContain('Fallow discovery differs from source inventory');
   }),
 );
 

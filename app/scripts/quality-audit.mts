@@ -645,7 +645,7 @@ const verifyFallowCounts = (results: readonly AuditResult[]) => {
   const discovery = results.find((result) => result.name === FALLOW_FILES);
   const health = results.find((result) => result.name === FALLOW_HEALTH);
   return discovery?.status === 'reported' && health?.status === 'reported' && discovery.files !== health.files
-    ? Effect.fail(failure('Fallow discovery and complexity file counts disagree'))
+    ? Effect.fail(failure('Fallow discovery and complexity coverage disagree'))
     : Effect.void;
 };
 
@@ -953,7 +953,6 @@ const writeSummary = Effect.fn('qualityAudit.writeSummary')(function* writeSumma
     .map(
       (result) => `| ${result.name} | ${result.status} | ${result.findings} | ${reportMeaning(result.name)?.unit} |`,
     );
-  const integrityRows = results.map((result) => `| ${result.name} | ${result.status} | ${result.files} |`);
   const errors = results.filter((result) => result.status === 'error');
   yield* writeJson(path.join(output, 'summary.json'), {
     expectedToolVersions: TOOL_VERSIONS,
@@ -1010,12 +1009,11 @@ const writeSummary = Effect.fn('qualityAudit.writeSummary')(function* writeSumma
       '',
       '## Report integrity (not a quality score)',
       '',
-      '| Analysis | Status | Files observed |',
-      '| --- | --- | ---: |',
-      ...integrityRows,
-      '',
-      'Missing required reports or source-inventory drift still fail this audit. File counts diagnose coverage only.',
-      'Source inventory and raw reports live in the run directory. Clone file counts include only token-eligible files; discovery and complexity counts cover the wider source corpus.',
+      errors.length === 0
+        ? 'Analysis evidence is complete.'
+        : 'Analysis evidence is incomplete. See the diagnostics below.',
+      'Missing required reports or source-inventory drift still fail this audit.',
+      'The source inventory and raw reports are available in the run directory.',
       'Analyzer discovery is not proof of successful parsing: these tools can silently accept malformed source. Existing lint and compiler checks remain authoritative.',
       '',
       `Run directory: ${runDirectory}`,
