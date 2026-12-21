@@ -36,6 +36,44 @@ def entries(directory):
             yield from entries(path)
 
 
+def link_modern_packages(app):
+    # The generated entry imports app-tools-extensions' dependency. ndepe traces
+    # physical packages, so restore their declared npm aliases before sealing.
+    tools = app / 'node_modules/@modern-js/app-tools-extensions/package.json'
+    server = '@modern-js/prod-server'
+    pending = [(server, json.loads(tools.read_text())['dependencies'][server])]
+    root = app / '.output'
+    modules = root / 'node_modules'
+    scope = modules / '@modern-js'
+    for directory in (root, modules, modules / '@bleedingdev', scope):
+        require(not directory.is_symlink(), 'linked package directory')
+    scope.mkdir(exist_ok=True)
+    resolved = {}
+    while pending:
+        alias, spec = pending.pop()
+        require(re.fullmatch(r'@modern-js/[a-z0-9-]+', alias), 'invalid Modern alias')
+        match = re.fullmatch(r'npm:(@bleedingdev/[a-z0-9-]+)@([0-9][a-zA-Z0-9.-]*)', spec)
+        require(match, f'invalid alias declaration for {alias}')
+        if alias in resolved:
+            require(resolved[alias] == spec, f'conflicting versions for {alias}')
+            continue
+        resolved[alias] = spec
+        name, version = match.groups()
+        target = modules / name
+        manifest = target / 'package.json'
+        require(not target.is_symlink() and not manifest.is_symlink() and manifest.is_file(),
+                f'missing or linked {name}')
+        package = json.loads(manifest.read_text())
+        require(package.get('name') == name and package.get('version') == version, f'wrong {name}')
+        link = modules / alias
+        if link.is_symlink():
+            require(str(link.readlink()) == os.path.relpath(target, scope), f'wrong link for {alias}')
+        else:
+            link.symlink_to(os.path.relpath(target, scope))
+        pending.extend((key, value) for key, value in package.get('dependencies', {}).items()
+                       if key.startswith('@modern-js/'))
+
+
 def inventory(root):
     require(not root.is_symlink() and root.is_dir(), 'missing or linked .output')
     files = {}
@@ -122,4 +160,5 @@ if __name__ == '__main__':
     require(json.loads((APP / 'package.json').read_text())['name'] == PACKAGE, 'wrong source app')
     require(not (APP / '.output').exists() and not (APP / '.output').is_symlink(), 'clean checkout required')
     subprocess.run(['pnpm', 'run', 'build'], cwd=APP, env=ENV, check=True)
+    link_modern_packages(APP)
     package(APP, temp / 'dev-reference', revision)

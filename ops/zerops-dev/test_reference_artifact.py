@@ -50,6 +50,42 @@ class ReferenceArtifact(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'archive path'):
             artifact.verify(self.dest, self.revision, files)
 
+    def test_traced_npm_aliases(self):
+        modules = self.out / 'node_modules'
+        server = modules / '@modern-js/prod-server'
+        physical = modules / '@bleedingdev/modern-js-prod-server'
+        physical.parent.mkdir()
+        server.rename(physical)
+        version = '3.11.3-ultramodern.18'
+        tools = self.app / 'node_modules/@modern-js/app-tools-extensions'
+        tools.mkdir(parents=True)
+        (tools / 'package.json').write_text(json.dumps({'dependencies': {
+            '@modern-js/prod-server': f'npm:@bleedingdev/modern-js-prod-server@{version}'}}))
+        (physical / 'package.json').write_text(json.dumps({
+            'name': '@bleedingdev/modern-js-prod-server', 'version': version,
+            'dependencies': {'@modern-js/utils': f'npm:@bleedingdev/modern-js-utils@{version}'}}))
+        utils = modules / '@bleedingdev/modern-js-utils/package.json'
+        with self.assertRaisesRegex(ValueError, 'missing or linked'):
+            artifact.link_modern_packages(self.app)
+        utils.parent.mkdir()
+        utils.symlink_to(tools / 'package.json')
+        with self.assertRaisesRegex(ValueError, 'missing or linked'):
+            artifact.link_modern_packages(self.app)
+        utils.unlink()
+        utils.write_text(json.dumps({'name': '@bleedingdev/modern-js-utils', 'version': '1.0.0'}))
+        with self.assertRaisesRegex(ValueError, 'wrong @bleedingdev'):
+            artifact.link_modern_packages(self.app)
+        utils.write_text(json.dumps({'name': '@bleedingdev/modern-js-utils', 'version': version}))
+        self.write('node_modules/@bleedingdev/modern-js-unrelated/package.json', '{}')
+        artifact.link_modern_packages(self.app)
+        self.pack()
+        with tarfile.open(self.dest / artifact.ARCHIVE) as archive:
+            for name in ('prod-server', 'utils'):
+                item = archive.getmember(f'node_modules/@modern-js/{name}')
+                self.assertTrue(item.issym())
+                self.assertEqual(item.linkname, f'../@bleedingdev/modern-js-{name}')
+            self.assertNotIn('node_modules/@modern-js/unrelated', archive.getnames())
+
     def test_missing_and_wrong_build(self):
         for name in ('index.js', 'package.json', 'route.json', 'static/path with spaces/client.js',
                      'src/runtime/storefront-server-runtime.js', 'node_modules/@modern-js/prod-server/package.json'):
