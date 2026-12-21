@@ -2556,6 +2556,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   suite.effect(
     'a bootstrap racing a later publication pins one complete release and owes exactly what it missed',
     () =>
+      // Bootstrap can sleep between real SpiceDB projection attempts. No fiber here advances the test clock.
       withStage((stage) =>
         Effect.gen(function* bootstrapRacingPublication() {
           yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
@@ -2581,7 +2582,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           expect([holdsNote, offered]).toEqual(pinnedLater ? [true, []] : [false, [NOTE_ADD]]);
           return yield* Effect.void;
         }),
-      ),
+      ).pipe(TestClock.withLive),
     { timeout: 120_000 },
   );
 

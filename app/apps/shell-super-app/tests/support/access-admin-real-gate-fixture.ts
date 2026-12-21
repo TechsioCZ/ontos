@@ -1222,7 +1222,7 @@ const SEEDED_MEMBERS: ReadonlySet<Persona> = new Set<Persona>([
 
 /**
  * What admission and ending act on, beside the gate personas: the company directory (`core.principal_company_memberships`,
- * which nothing else here seeds), the lapsed person, a tasks role in each company, company A's team, and
+ * for the case tenant), the lapsed person, a tasks role in each company, company A's team, and
  * the manager's delegation.
  *
  * The manager's delegation names `admit-member` and `end-membership`. No command can write that:
@@ -1238,9 +1238,6 @@ const seedPeopleIntent = (
     readonly companyA: string;
     readonly companyB: string;
     readonly companyScopeId: string;
-    readonly foreignCompany: string;
-    readonly foreignHolderOf: (persona: Persona) => string;
-    readonly foreignTenantId: string;
     readonly holderOf: (persona: Persona) => string;
     readonly ownerPrincipal: string;
     readonly secondCompanyScopeId: string;
@@ -1270,12 +1267,6 @@ const seedPeopleIntent = (
     for (const [persona, legalEntityId, status] of directory) {
       yield* insertDirectoryMember(admin, { legalEntityId, principalId: holderOf(persona), status, tenantId });
     }
-    yield* insertDirectoryMember(admin, {
-      legalEntityId: input.foreignCompany,
-      principalId: input.foreignHolderOf('directoryMember'),
-      status: 'active',
-      tenantId: input.foreignTenantId,
-    });
 
     // The lapsed person: the tenant row ended an hour ago but still reads `active`; company B is live.
     yield* insertMembership(admin, {
@@ -1474,7 +1465,7 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
         scope: yield* scopeFor('owner'),
       }),
     );
-    yield* labelled(
+    const bootstrapForeignOwner = labelled(
       'bootstrap-foreign-owner',
       graph.bootstrap.bootstrapTenantAccess({
         legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
@@ -1593,9 +1584,6 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
         companyA: companyA ?? '',
         companyB: companyB ?? '',
         companyScopeId,
-        foreignCompany: foreignCompanies[0] ?? '',
-        foreignHolderOf: (persona) => foreignPersonas.get(persona)?.principalId ?? '',
-        foreignTenantId,
         holderOf,
         ownerPrincipal,
         secondCompanyScopeId,
@@ -1607,8 +1595,27 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
     if (options.changedFullAccess === true) {
       yield* labelled('change-full-access', changeFullAccess(graph, yield* scopeFor('owner')));
     }
-    // One reconcile of the tenant through the single Core writer, exactly as a command would.
-    yield* labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') }));
+    // The owner already published the shared catalog. Each writer now fences only its own tenant;
+    // keep the foreign directory insert after its bootstrap, and join both before opening the gate.
+    yield* Effect.all(
+      [
+        labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') })),
+        bootstrapForeignOwner.pipe(
+          Effect.andThen(
+            labelled(
+              'seed-foreign-directory',
+              insertDirectoryMember(admin, {
+                legalEntityId: foreignCompanies[0] ?? '',
+                principalId: foreignPersonas.get('directoryMember')?.principalId ?? '',
+                status: 'active',
+                tenantId: foreignTenantId,
+              }),
+            ),
+          ),
+        ),
+      ],
+      { concurrency: 2, discard: true },
+    );
 
     const liveContext = yield* labelled('gate', buildGateContext({ configuration, executor: graph.executor }));
     const live = Context.get(liveContext, AccessDecisionGate);

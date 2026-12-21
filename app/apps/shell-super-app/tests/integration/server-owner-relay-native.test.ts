@@ -5211,6 +5211,7 @@ it.live(
   () =>
     Effect.gen(function* realRetailEnsure() {
       const children: ChildProcessHandle[] = [];
+      const trackOwner = ({ child }: { readonly child: ChildProcessHandle }) => Effect.sync(() => children.push(child));
       const result = yield* Effect.exit(
         Effect.scoped(
           Effect.gen(function* completeRealRetailEnsure() {
@@ -5305,34 +5306,23 @@ it.live(
 
             const shell = fixture.application;
             children.push(shell.child);
-            const party = yield* startPackagedApplication({
-              appId: 'party-registry',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/party-registry',
-            });
-            children.push(party.child);
-            const customerContext = yield* startPackagedApplication({
-              appId: 'commerce-customer-context',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/commerce-customer-context',
-            });
-            children.push(customerContext.child);
-            const priceGroupCatalog = yield* startPackagedApplication({
-              appId: 'price-group-catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/price-group-catalog',
-            });
-            children.push(priceGroupCatalog.child);
-            const market = yield* startPackagedApplication({
-              appId: 'commerce-market-catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/commerce-market-catalog',
-            });
-            children.push(market.child);
+            // Before publication these owners only serve their own contracts. Track each ready child even if a peer fails.
+            const startOwner = (appId: Parameters<typeof startPackagedApplication>[0]['appId']) =>
+              startPackagedApplication({
+                appId,
+                compositionUrl,
+                gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+                relativeDirectory: `../../verticals/${appId}`,
+              }).pipe(Effect.tap(trackOwner));
+            const [party, customerContext, priceGroupCatalog, market] = yield* Effect.all(
+              [
+                startOwner('party-registry'),
+                startOwner('commerce-customer-context'),
+                startOwner('price-group-catalog'),
+                startOwner('commerce-market-catalog'),
+              ],
+              { concurrency: 2 },
+            );
             // These two owners call each other. Without ONTOS_PROCESS_REPLICA they listen only on their shared
             // ports; serve-units routes 127.0.0.1 unit calls to replica ports, but leaves localhost unchanged.
             const customerContextBackend = `http://localhost:${new URL(customerContext.origin).port}/`;
