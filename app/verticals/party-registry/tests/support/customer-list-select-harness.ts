@@ -1,6 +1,6 @@
 import type { SQL, Table } from 'drizzle-orm';
 import { getTableName } from 'drizzle-orm';
-import { Effect } from 'effect';
+import { Effect, Predicate } from 'effect';
 
 import type { listCustomerRecords } from '../../src/services/customer-list-persistence.service.ts';
 
@@ -10,15 +10,15 @@ export type CustomerListSelectTransaction = Parameters<typeof listCustomerRecord
 type HarnessRows = readonly object[];
 type HarnessEntry =
   | HarnessRows
-  | ((window: { readonly limit?: number; readonly offset?: number }) => HarnessRows);
+  | ((window: { readonly limit?: number | undefined; readonly offset?: number | undefined }) => HarnessRows);
 
 interface HarnessChain extends Effect.Effect<HarnessRows> {
   readonly from: (table: Table) => HarnessChain;
-  readonly innerJoin: (table: Table, condition?: unknown) => HarnessChain;
-  readonly leftJoin: (table: Table, condition?: unknown) => HarnessChain;
+  readonly innerJoin: (table: Table, condition?: SQL | undefined) => HarnessChain;
+  readonly leftJoin: (table: Table, condition?: SQL | undefined) => HarnessChain;
   readonly limit: (limit: number) => HarnessChain;
   readonly offset: (offset: number) => HarnessChain;
-  readonly orderBy: (...columns: unknown[]) => HarnessChain;
+  readonly orderBy: (...columns: readonly SQL[]) => HarnessChain;
   readonly where: (condition: SQL) => HarnessChain;
 }
 
@@ -55,8 +55,9 @@ export const customerListSelectHarness = (selects: readonly HarnessEntry[]) => {
       },
     };
     selectsLog.push(log);
-    const resolve = (): HarnessRows => (typeof entry === 'function' ? entry({ limit, offset }) : entry);
+    const resolve = (): HarnessRows => (Predicate.isFunction(entry) ? entry({ limit, offset }) : entry);
     const effect = Effect.suspend(() => Effect.succeed(resolve()));
+    // SAFETY: the fluent select surface only implements the exact methods customer-list persistence calls.
     const chain = Object.assign(effect, {
       from: (table: Table) => {
         selectedTables.push(getTableName(table));

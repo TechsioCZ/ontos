@@ -330,50 +330,6 @@ const harness = () => {
           ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
           : Effect.succeed(jobPresent ? Option.some(job) : Option.none());
       }),
-    readEffect: (_jobId: string, markedId: string) =>
-      Effect.suspend(() => {
-        effectReads += 1;
-        return executed.length >= outageAfterExecutions
-          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
-          : Effect.succeed(
-              jobPresent
-                ? (() => {
-                    const entry = job.effects.find((candidate) => candidate.effect.ref.effectId === markedId);
-                    return entry === undefined ? Option.none() : Option.some(entry);
-                  })()
-                : Option.none(),
-            );
-      }),
-    readEffectStates: () =>
-      Effect.suspend(() =>
-        executed.length >= outageAfterExecutions
-          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
-          : Effect.succeed(
-              jobPresent
-                ? Option.some(
-                    job.effects.map(({ effect, outcome, state, version }) => ({
-                      effectId: effect.ref.effectId,
-                      outcome,
-                      state,
-                      version,
-                    })),
-                  )
-                : Option.none(),
-            ),
-      ),
-    readStaffFacts: () =>
-      projectSymmyExecutionJob(job).pipe(
-        Effect.map((projection) =>
-          Option.some<SymmyJobStaffFacts>({
-            jobId: job.jobId,
-            legalEntityId: job.legalEntityId,
-            partnerPrincipalId: job.originalPrincipalId,
-            routeKey: job.routeKey === undefined ? Option.none() : Option.some(job.routeKey),
-            status: projection.phase,
-            version: job.effects.reduce((sum, effect) => sum + effect.version, 1),
-          }),
-        ),
-      ),
     markBlocked: (_jobId: string, markedId: string) =>
       Effect.sync(() => {
         job = {
@@ -423,6 +379,47 @@ const harness = () => {
         };
         return true;
       }),
+    readEffect: (_jobId: string, markedId: string) =>
+      Effect.suspend(() => {
+        effectReads += 1;
+        if (executed.length >= outageAfterExecutions) {
+          return Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }));
+        }
+        const entry = jobPresent
+          ? job.effects.find((candidate) => candidate.effect.ref.effectId === markedId)
+          : undefined;
+        return Effect.succeed(entry === undefined ? Option.none() : Option.some(entry));
+      }),
+    readEffectStates: () =>
+      Effect.suspend(() =>
+        executed.length >= outageAfterExecutions
+          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
+          : Effect.succeed(
+              jobPresent
+                ? Option.some(
+                    job.effects.map(({ effect, outcome, state, version }) => ({
+                      effectId: effect.ref.effectId,
+                      outcome,
+                      state,
+                      version,
+                    })),
+                  )
+                : Option.none(),
+            ),
+      ),
+    readStaffFacts: () =>
+      projectSymmyExecutionJob(job).pipe(
+        Effect.map((projection) =>
+          Option.some<SymmyJobStaffFacts>({
+            jobId: job.jobId,
+            legalEntityId: job.legalEntityId,
+            partnerPrincipalId: job.originalPrincipalId,
+            routeKey: job.routeKey === undefined ? Option.none() : Option.some(job.routeKey),
+            status: projection.phase,
+            version: job.effects.reduce((sum, effect) => sum + effect.version, 1),
+          }),
+        ),
+      ),
     recordExecutor: (_jobId: string, markedId: string, _token: string, _version: number, executorId: string) =>
       Effect.sync(() => {
         job = {
@@ -569,6 +566,25 @@ const harness = () => {
         ? Effect.fail(new SymmyJobNotificationError({ code: 'notification_retry' }))
         : Effect.succeed('delivered' as const);
     });
+  const refreshStaff = (refreshJobId: string) => {
+    if (staffEntries === undefined || refreshJobId !== job.jobId) {
+      return Effect.void;
+    }
+    const writer = staffEntries;
+    const version = job.effects.reduce((sum, effect) => sum + effect.version, 1);
+    return projectSymmyExecutionJob(job).pipe(
+      Effect.flatMap((projection) =>
+        writer({
+          jobId: job.jobId,
+          legalEntityId: job.legalEntityId,
+          partnerPrincipalId: job.originalPrincipalId,
+          routeKey: job.routeKey === undefined ? Option.none() : Option.some(job.routeKey),
+          status: projection.phase,
+          version,
+        }),
+      ),
+    );
+  };
   const makeWorker = (adapters: readonly SymmyEffectAdapter[] = [adapter, { ...adapter, operation: priceOperation }]) =>
     Effect.succeed({
       execute: (payload: { readonly jobId: string }, workerContext: OutboxWorkerHandlerContext) =>
@@ -577,25 +593,8 @@ const harness = () => {
           Effect.provideService(SymmyEffectAdapters, { adapters }),
           Effect.provideService(SymmyWorkerIdentity, identity),
           Effect.provideService(SymmyJobExecutionPersistence, {
-            refreshStaffFor: (_transaction: unknown, _tenantId: string, refreshJobId: string) =>
-              Effect.suspend(() => {
-                if (staffEntries === undefined || refreshJobId !== job.jobId) {
-                  return Effect.void;
-                }
-                const writer = staffEntries;
-                return projectSymmyExecutionJob(job).pipe(
-                  Effect.flatMap((projection) =>
-                    writer({
-                      jobId: job.jobId,
-                      legalEntityId: job.legalEntityId,
-                      partnerPrincipalId: job.originalPrincipalId,
-                      routeKey: job.routeKey === undefined ? Option.none() : Option.some(job.routeKey),
-                      status: projection.phase,
-                      version: job.effects.reduce((sum, effect) => sum + effect.version, 1),
-                    }),
-                  ),
-                );
-              }),
+            refreshStaffFor: (_transaction: ScopedRoutineInvoker, _tenantId: string, refreshJobId: string) =>
+              refreshStaff(refreshJobId),
             storeFor: () => store,
           }),
           Effect.provideService(OutboxWorkerTenantScope, tenantScope),
@@ -611,11 +610,12 @@ const harness = () => {
     });
   return {
     claimed,
+    effectReads: () => effectReads,
     execute: (value: typeof execute) => {
       execute = value;
     },
     executed,
-    effectReads: () => effectReads,
+    fullLoads: () => fullLoads,
     job: () => job,
     jobPresent: (value: boolean) => {
       jobPresent = value;
@@ -628,7 +628,6 @@ const harness = () => {
       notificationFails = value;
     },
     notified: () => notified,
-    fullLoads: () => fullLoads,
     orderReady: (value: boolean) => {
       orderReady = value;
     },
@@ -656,10 +655,10 @@ const harness = () => {
     staffEntries: (value: (facts: SymmyJobStaffFacts) => Effect.Effect<void>) => {
       staffEntries = value;
     },
+    systemEligibilityReads: () => systemEligibilityReads,
     systemEligible: (value: boolean) => {
       systemEligible = value;
     },
-    systemEligibilityReads: () => systemEligibilityReads,
   };
 };
 
@@ -1409,16 +1408,20 @@ describe('Symmy durable execution and original-effect recovery', () => {
       });
       const started = yield* Ref.make(0);
       const maxInFlight = yield* Ref.make(0);
-      const bothStarted = yield* Deferred.make<void>();
+      const bothStarted = yield* Deferred.make<null>();
       fixture.execute((effect) =>
         Effect.gen(function* overlap() {
           const inFlight = yield* Ref.updateAndGet(started, (count) => count + 1);
           yield* Ref.update(maxInFlight, (max) => Math.max(max, inFlight));
           if (inFlight === 2) {
-            yield* Deferred.succeed(bothStarted, undefined);
+            yield* Deferred.succeed(bothStarted, null);
           }
           yield* Deferred.await(bothStarted).pipe(Effect.timeoutOption(Duration.seconds(2)));
-          return { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'accepted_change' as const };
+          return {
+            effectId: effect.ref.effectId,
+            owner: effect.ref.operation.moduleId,
+            status: 'accepted_change' as const,
+          };
         }),
       );
       yield* (yield* fixture.makeWorker()).execute({ jobId }, context);

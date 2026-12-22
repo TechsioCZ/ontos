@@ -8,7 +8,7 @@ import {
   parseCustomersSearch,
   serializeCustomersSearch,
   sameCustomerListState,
-} from '../../src/routes/[lang]/prodej/zakaznici/customer-list-state.ts';
+} from '../../src/services/customer-list-state.ts';
 
 it('parses and serializes shareable page, filter and search state', () => {
   const state = parseCustomersSearch('?q=Dvo%C5%99%C3%A1k&status=archived&page=11&pageSize=100&tab=orders');

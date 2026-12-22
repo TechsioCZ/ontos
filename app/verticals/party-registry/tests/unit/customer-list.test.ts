@@ -1,15 +1,12 @@
-import { readFileSync } from 'node:fs';
-import { getTableConfig } from 'drizzle-orm/pg-core';
-import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Schema } from 'effect';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
+import { NodeServices } from '@effect/platform-node';
+import { DateTime, Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
+import { PrincipalIdSchema, RecordKeySchema } from '@app/core-runtime/access/ids';
 
-import {
-  CustomerListRequestSchema,
-  CustomerListResponseSchema,
-} from '../../shared/apis/customer-list.ts';
+import { CustomerListRequestSchema, CustomerListResponseSchema } from '../../shared/apis/customer-list.ts';
 import {
   counterparties,
   counterpartyRolePeriods,
@@ -69,6 +66,40 @@ const partyRow = {
 
 const dialect = new PgDialect();
 const sqlOf = (condition: Parameters<typeof dialect.sqlToQuery>[0]) => dialect.sqlToQuery(condition);
+const conditionAt = (conditions: readonly Parameters<typeof dialect.sqlToQuery>[0][], index: number) => {
+  const condition = conditions[index];
+  if (condition === undefined) {
+    throw new Error(`Missing SQL condition at index ${index}`);
+  }
+  return condition;
+};
+const recordKeyOf = (id: string) => Schema.decodeSync(RecordKeySchema)(id);
+const principalIdOf = (id: string) => Schema.decodeSync(PrincipalIdSchema)(id);
+
+const readScopeConditions = (tenant: string, legalEntity: string) =>
+  Effect.gen(function* read() {
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    yield* listCustomerRecords(
+      transaction,
+      { legalEntityId: legalEntity, tenantId: tenant },
+      { limit: 50, status: 'ACTIVE' },
+      identityAliases,
+    );
+    return conditions.map((condition) => sqlOf(condition));
+  });
+
+const readSearchCondition = (search: string) =>
+  Effect.gen(function* read() {
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    yield* listCustomerRecords(
+      transaction,
+      { legalEntityId, tenantId },
+      { hasCompanyId: true, limit: 50, search, status: 'ARCHIVED' },
+      identityAliases,
+    );
+    // The first condition is the whole-register stats scope; the second is the filtered list/count query.
+    return sqlOf(conditionAt(conditions, 1));
+  });
 
 it('flattens identifiers and the first current channel of each type onto the canonical Party', () => {
   const items = assembleCustomerListItems(
@@ -156,7 +187,7 @@ it.effect('reads one scoped page, resolves aliases, and loads Party facts in one
         ),
     );
 
-    expect([...new Set(selectedTables)].sort()).toEqual([
+    expect([...new Set(selectedTables)].toSorted()).toEqual([
       'counterparties',
       'customer_list_canonical_party',
       'parties',
@@ -210,10 +241,7 @@ it.effect('keeps a page bounded and uses the requested offset past the first 500
 
 it.effect('returns an empty page without loading Party facts when the filtered count is zero', () =>
   Effect.gen(function* testEmptyList() {
-    const { selectedTables, selectsLog, transaction } = harness([
-      [statsRow({ total: 0 })],
-      [{ total: 0 }],
-    ]);
+    const { selectedTables, selectsLog, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
 
     const page = yield* listCustomerRecords(
       transaction,
@@ -262,23 +290,9 @@ it.effect('keeps tenant and legal-entity isolation in every query condition', ()
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
     const otherTenantId = '10000000-0000-4000-8000-000000000009';
     const otherLegalEntityId = '20000000-0000-4000-8000-000000000009';
-    const readScope = (tenant: string, legalEntity: string) =>
-      Effect.gen(function* read() {
-        const { conditions, transaction } = harness([
-          [statsRow({ total: 0 })],
-          [{ total: 0 }],
-        ]);
-        yield* listCustomerRecords(
-          transaction,
-          { legalEntityId: legalEntity, tenantId: tenant },
-          { limit: 50, status: 'ACTIVE' },
-          identityAliases,
-        );
-        return conditions.map((condition) => sqlOf(condition));
-      });
     const [first, second] = yield* Effect.all([
-      readScope(tenantId, legalEntityId),
-      readScope(otherTenantId, otherLegalEntityId),
+      readScopeConditions(tenantId, legalEntityId),
+      readScopeConditions(otherTenantId, otherLegalEntityId),
     ]);
     expect(first.length).toBeGreaterThanOrEqual(2);
     for (const query of first) {
@@ -299,23 +313,7 @@ it.effect('keeps tenant and legal-entity isolation in every query condition', ()
 it.effect('pushes status, text search, phone digits and B2B filters into the database query', () =>
   Effect.gen(function* testFilters() {
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
-    const readConditions = (search: string) =>
-      Effect.gen(function* read() {
-        const { conditions, transaction } = harness([
-          [statsRow({ total: 0 })],
-          [{ total: 0 }],
-        ]);
-        yield* listCustomerRecords(
-          transaction,
-          { legalEntityId, tenantId },
-          { hasCompanyId: true, limit: 50, search, status: 'ARCHIVED' },
-          identityAliases,
-        );
-        // The first condition is the whole-register stats scope; the second is the filtered list/count query.
-        return sqlOf(conditions[1]!);
-      });
-
-    const text = yield* readConditions('Dvořák');
+    const text = yield* readSearchCondition('Dvořák');
     expect(text.sql).toContain('"counterparties"."archived_at" is not null');
     expect(text.sql).toContain('"customer_list_canonical_party"."archived_at" is not null');
     expect(text.sql).toContain('party.fold_search_text(');
@@ -326,13 +324,13 @@ it.effect('pushes status, text search, phone digits and B2B filters into the dat
     expect(text.params).toContain('%dvorak%');
     expect(text.params).not.toContain('%777642318%');
 
-    const phone = yield* readConditions('777 642 318');
+    const phone = yield* readSearchCondition('777 642 318');
     expect(phone.sql).toContain('party.phone_search_digits(');
     expect(phone.sql).toContain(' like $');
     expect(phone.params).toContain('%777642318%');
     // Wildcards typed by the user are escaped so the index sees a literal substring.
-    const wildcard = yield* readConditions('a%b_c');
-    expect(wildcard.params).toContain('%a\\%b\\_c%');
+    const wildcard = yield* readSearchCondition('a%b_c');
+    expect(wildcard.params).toContain(String.raw`%a\%b\_c%`);
   }),
 );
 
@@ -349,35 +347,43 @@ it('validates the paged request while keeping legacy includeArchived/limit calle
   expect(Schema.is(CustomerListResponseSchema)({ items: [] })).toBe(true);
 });
 
-it('ships the customer-list query indexes in the schema and the Drizzle migration', () => {
-  const counterpartyIndexes = getTableConfig(counterparties).indexes.map((index) => index.config.name);
-  const roleIndexes = getTableConfig(counterpartyRolePeriods).indexes.map((index) => index.config.name);
-  const identifierIndexes = getTableConfig(partyOfficialIdentifiers).indexes.map((index) => index.config.name);
-  expect(counterpartyIndexes).toContain('party_counterparties_scope_created_idx');
-  expect(roleIndexes).toContain('party_counterparty_role_periods_active_lookup_idx');
-  expect(identifierIndexes).toContain('party_official_identifiers_current_value_idx');
-  const migration = readFileSync('drizzle/20261222122325_customer-list-pagination/migration.sql', 'utf8');
-  expect(migration).toContain('CREATE INDEX "party_counterparties_scope_created_idx"');
-  expect(migration).toContain('CREATE INDEX "party_counterparty_role_periods_active_lookup_idx"');
-  expect(migration).toContain('CREATE INDEX "party_official_identifiers_current_value_idx"');
-  expect(migration).toContain('CREATE OR REPLACE FUNCTION party.fold_search_text');
-  expect(migration).toContain('CREATE OR REPLACE FUNCTION party.phone_search_digits');
-  for (const index of [
-    'party_parties_display_name_trgm_idx',
-    'party_official_identifiers_value_trgm_idx',
-    'party_contact_points_display_value_trgm_idx',
-    'party_contact_points_city_trgm_idx',
-    'party_contact_points_phone_trgm_idx',
-  ]) {
-    expect(migration).toContain(`CREATE INDEX "${index}"`);
-  }
-  expect(getTableConfig(parties).indexes.map((index) => index.config.name)).toContain('party_parties_display_name_trgm_idx');
-  expect(getTableConfig(partyContactPoints).indexes.map((index) => index.config.name)).toEqual(
-    expect.arrayContaining([
-      'party_contact_points_display_value_trgm_idx',
-      'party_contact_points_city_trgm_idx',
-      'party_contact_points_phone_trgm_idx',
-    ]),
+it.layer(NodeServices.layer)('customer list schema and migration indexes', (suite) => {
+  suite.effect('ships the customer-list query indexes in the schema and the Drizzle migration', () =>
+    Effect.gen(function* schemaAndMigrationIndexes() {
+      const counterpartyIndexes = getTableConfig(counterparties).indexes.map((index) => index.config.name);
+      const roleIndexes = getTableConfig(counterpartyRolePeriods).indexes.map((index) => index.config.name);
+      const identifierIndexes = getTableConfig(partyOfficialIdentifiers).indexes.map((index) => index.config.name);
+      expect(counterpartyIndexes).toContain('party_counterparties_scope_created_idx');
+      expect(roleIndexes).toContain('party_counterparty_role_periods_active_lookup_idx');
+      expect(identifierIndexes).toContain('party_official_identifiers_current_value_idx');
+      const migration = yield* (yield* FileSystem.FileSystem).readFileString(
+        'drizzle/20261222122325_customer-list-pagination/migration.sql',
+      );
+      expect(migration).toContain('CREATE INDEX "party_counterparties_scope_created_idx"');
+      expect(migration).toContain('CREATE INDEX "party_counterparty_role_periods_active_lookup_idx"');
+      expect(migration).toContain('CREATE INDEX "party_official_identifiers_current_value_idx"');
+      expect(migration).toContain('CREATE OR REPLACE FUNCTION party.fold_search_text');
+      expect(migration).toContain('CREATE OR REPLACE FUNCTION party.phone_search_digits');
+      for (const index of [
+        'party_parties_display_name_trgm_idx',
+        'party_official_identifiers_value_trgm_idx',
+        'party_contact_points_display_value_trgm_idx',
+        'party_contact_points_city_trgm_idx',
+        'party_contact_points_phone_trgm_idx',
+      ]) {
+        expect(migration).toContain(`CREATE INDEX "${index}"`);
+      }
+      expect(getTableConfig(parties).indexes.map((index) => index.config.name)).toContain(
+        'party_parties_display_name_trgm_idx',
+      );
+      expect(getTableConfig(partyContactPoints).indexes.map((index) => index.config.name)).toEqual(
+        expect.arrayContaining([
+          'party_contact_points_display_value_trgm_idx',
+          'party_contact_points_city_trgm_idx',
+          'party_contact_points_phone_trgm_idx',
+        ]),
+      );
+    }),
   );
 });
 
@@ -419,8 +425,19 @@ it.effect('finds an imported customer by current IČO through its stored alias, 
   }),
 );
 
-
 const accessOf = (predicate: ListAccessPredicate) => predicate;
+
+const readAccessCondition = (listAccess: ListAccessPredicate) =>
+  Effect.gen(function* read() {
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    yield* listCustomerRecords(
+      transaction,
+      { legalEntityId, tenantId },
+      { limit: 50, status: 'ACTIVE', listAccess },
+      identityAliases,
+    );
+    return conditionAt(conditions, 1);
+  });
 
 it.effect('applies list-access RecordKeyIn in SQL before stats, count and page limits', () =>
   Effect.gen(function* restrictedListAccess() {
@@ -449,7 +466,7 @@ it.effect('applies list-access RecordKeyIn in SQL before stats, count and page l
                   conditions: [
                     {
                       _tag: 'RecordKeyIn',
-                      recordKeys: [allowedId],
+                      recordKeys: [recordKeyOf(allowedId)],
                     },
                   ],
                 },
@@ -475,10 +492,7 @@ it.effect('applies list-access RecordKeyIn in SQL before stats, count and page l
 
 it.effect('fails closed when list access names a condition the customer projection cannot evaluate', () =>
   Effect.gen(function* unsupportedAccess() {
-    const { conditions, transaction } = harness([
-      [statsRow({ total: 0 })],
-      [{ total: 0 }],
-    ]);
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
     const page = yield* listCustomerRecords(
       transaction,
       { legalEntityId, tenantId },
@@ -486,7 +500,17 @@ it.effect('fails closed when list access names a condition the customer projecti
         limit: 50,
         status: 'ACTIVE',
         listAccess: {
-          groups: [{ clauses: [{ conditions: [{ _tag: 'AssignedTo', holder: { _tag: 'Principal', principalId: tenantId } }] }] }],
+          groups: [
+            {
+              clauses: [
+                {
+                  conditions: [
+                    { _tag: 'AssignedTo', holder: { _tag: 'Principal', principalId: principalIdOf(tenantId) } },
+                  ],
+                },
+              ],
+            },
+          ],
         },
       },
       identityAliases,
@@ -505,31 +529,17 @@ it.effect('fails closed when list access names a condition the customer projecti
 it.effect('keeps an unrestricted all-in-scope clause open while narrowing an AND group', () =>
   Effect.gen(function* accessGroups() {
     const allowedId = counterpartyRowOf(9).counterpartyId;
-    const readConditions = (listAccess: ListAccessPredicate) =>
-      Effect.gen(function* read() {
-        const { conditions, transaction } = harness([
-          [statsRow({ total: 0 })],
-          [{ total: 0 }],
-        ]);
-        yield* listCustomerRecords(
-          transaction,
-          { legalEntityId, tenantId },
-          { limit: 50, status: 'ACTIVE', listAccess },
-          identityAliases,
-        );
-        return conditions[1]!;
-      });
-    const unrestricted = yield* readConditions({
+    const unrestricted = yield* readAccessCondition({
       groups: [{ clauses: [{ conditions: [{ _tag: 'AllInScope' }] }] }],
     });
     expect(sqlOf(unrestricted).sql).not.toContain('"counterparties"."counterparty_id" in');
 
-    const narrowed = yield* readConditions({
+    const narrowed = yield* readAccessCondition({
       groups: [
         {
           clauses: [
             {
-              conditions: [{ _tag: 'AllInScope' }, { _tag: 'RecordKeyIn', recordKeys: [allowedId] }],
+              conditions: [{ _tag: 'AllInScope' }, { _tag: 'RecordKeyIn', recordKeys: [recordKeyOf(allowedId)] }],
             },
             { conditions: [{ _tag: 'AllInScope' }] },
           ],
@@ -539,11 +549,11 @@ it.effect('keeps an unrestricted all-in-scope clause open while narrowing an AND
     // One AllInScope clause makes the whole group open, matching evaluateListAccessPredicate.
     expect(sqlOf(narrowed).sql).not.toContain('"counterparties"."counterparty_id" in');
 
-    const openOrRestricted = yield* readConditions({
+    const openOrRestricted = yield* readAccessCondition({
       groups: [
         {
           clauses: [
-            { conditions: [{ _tag: 'RecordKeyIn', recordKeys: [allowedId] }] },
+            { conditions: [{ _tag: 'RecordKeyIn', recordKeys: [recordKeyOf(allowedId)] }] },
             { conditions: [{ _tag: 'AllInScope' }] },
           ],
         },
@@ -551,9 +561,9 @@ it.effect('keeps an unrestricted all-in-scope clause open while narrowing an AND
     });
     expect(sqlOf(openOrRestricted).sql).not.toContain('"counterparties"."counterparty_id" in');
 
-    const restricted = yield* readConditions({
+    const restricted = yield* readAccessCondition({
       groups: [
-        { clauses: [{ conditions: [{ _tag: 'RecordKeyIn', recordKeys: [allowedId] }] }] },
+        { clauses: [{ conditions: [{ _tag: 'RecordKeyIn', recordKeys: [recordKeyOf(allowedId)] }] }] },
         { clauses: [{ conditions: [{ _tag: 'AllInScope' }] }] },
       ],
     });

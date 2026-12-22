@@ -11,12 +11,7 @@
  */
 import { DateTime, Effect, Option, Random, Schema } from 'effect';
 
-import type {
-  CustomerListItem,
-  CustomerListRequest,
-  CustomerListResponse,
-  CustomerListStats,
-} from '../../shared/apis/customer-list.ts';
+import type { CustomerListItem, CustomerListRequest } from '../../shared/apis/customer-list.ts';
 import type { PartyRef } from '../../shared/resources/party.ts';
 import type { DuplicateCandidateCaseRefSchema } from '../../shared/resources/duplicate-candidate-case.ts';
 import { partySubjectKeyFromString } from '../../shared/domain/identity-contracts.ts';

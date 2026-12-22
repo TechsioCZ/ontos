@@ -751,8 +751,7 @@ const validJob = (job: SymmyExecutionJob, context: OutboxWorkerHandlerContext) =
       saved !== undefined &&
       sameEffect(saved, effect) &&
       effect.ref.occurrence.record.route.tenantId === context.tenantId &&
-      String(effect.ref.occurrence.record.route.integrationRouteId) ===
-        String(job.plan.sourceRouteId ?? job.routeId) &&
+      String(effect.ref.occurrence.record.route.integrationRouteId) === String(job.plan.sourceRouteId ?? job.routeId) &&
       effect.ref.routeRevision === (job.plan.sourceRouteRevision ?? job.routeRevision) &&
       effect.ref.mappingVersion === (job.plan.sourceMappingVersion ?? job.mappingVersion)
     );
@@ -822,21 +821,21 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     (saved) => executeReadyEffect(context, state.current, saved, readPrincipal),
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
-  const progress = results.reduce<WaveProgress>(
-    (soFar, result) => ({
-      firstFailure: Option.orElse(soFar.firstFailure, () => result.failure),
+  let progress: WaveProgress = {
+    firstFailure: state.firstFailure,
+    priceWakeAtMs: state.priceWakeAtMs,
+    waiting: state.waiting,
+  };
+  for (const result of results) {
+    progress = {
+      firstFailure: Option.orElse(progress.firstFailure, () => result.failure),
       priceWakeAtMs:
         result.priceWakeAtMs === null
-          ? soFar.priceWakeAtMs
-          : Math.min(soFar.priceWakeAtMs ?? Infinity, result.priceWakeAtMs),
-      waiting: soFar.waiting || result.waiting,
-    }),
-    {
-      firstFailure: state.firstFailure,
-      priceWakeAtMs: state.priceWakeAtMs,
-      waiting: state.waiting,
-    },
-  );
+          ? progress.priceWakeAtMs
+          : Math.min(progress.priceWakeAtMs ?? Infinity, result.priceWakeAtMs),
+      waiting: progress.waiting || result.waiting,
+    };
+  }
   const persistence = yield* SymmyJobExecutionPersistence;
   const attempted = new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]);
   const loaded = yield* Effect.result(
@@ -945,11 +944,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
   return yield* runDelivery.pipe(
     Effect.matchEffect({
-      onFailure: (failure) =>
-        refreshStaffEntry.pipe(
-          Effect.ignore,
-          Effect.andThen(Effect.fail(failure)),
-        ),
+      onFailure: (failure) => refreshStaffEntry.pipe(Effect.ignore, Effect.andThen(Effect.fail(failure))),
       onSuccess: (value) => refreshStaffEntry.pipe(Effect.as(value)),
     }),
   );

@@ -1,4 +1,4 @@
-import { CoreSearchProjectionInvalid, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CoreSearchStructuredBinding, OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import {
@@ -280,14 +280,18 @@ describe('Symmy staff search', () => {
       let version = 0;
       let fullExecutionReads = 0;
       let staffFactReads = 0;
-      const phaseOf = () =>
-        state === 'settled'
-          ? 'completed_all'
-          : state === 'planned'
-            ? 'admitted'
-            : state === 'indeterminate'
-              ? 'indeterminate'
-              : 'running';
+      const phaseOf = () => {
+        if (state === 'settled') {
+          return 'completed_all';
+        }
+        if (state === 'planned') {
+          return 'admitted';
+        }
+        if (state === 'indeterminate') {
+          return 'indeterminate';
+        }
+        return 'running';
+      };
       const routineRow = (key: string) => {
         if (key === 'symmy-job.claim-effect') {
           version += 1;

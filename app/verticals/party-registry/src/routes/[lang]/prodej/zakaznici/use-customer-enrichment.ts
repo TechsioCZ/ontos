@@ -1,4 +1,4 @@
-import type { SubjectId, Tag } from '@app/tagging/contracts/records';
+import type { SubjectId } from '@app/tagging/contracts/records';
 import { SubjectIdSchema } from '@app/tagging/contracts/records';
 import { Option, Result, Schema } from 'effect';
 

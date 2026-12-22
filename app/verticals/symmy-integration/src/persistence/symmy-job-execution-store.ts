@@ -44,6 +44,7 @@ const storeFailure = (code: SymmyJobExecutionStoreError['code'], cause?: unknown
 const unavailable = (cause?: unknown) => storeFailure('unavailable', cause);
 
 const routineBase = { ownerModuleKey: 'integration.symmy', schema: 'symmy_integration' } as const;
+const routineStateSchema = Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']);
 const readExecution = defineScopedRoutine({
   ...routineBase,
   name: 'read_symmy_job_execution',
@@ -53,7 +54,7 @@ const readExecution = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     job: Schema.toEncoded(Schema.OptionFromNullOr(SymmyExecutionJobSchema)),
-    state: Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']),
+    state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-execution',
 });
@@ -67,7 +68,7 @@ const readEffectState = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     effect_state: Schema.toEncoded(Schema.OptionFromNullOr(SymmyExecutionEffectStateSchema)),
-    state: Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']),
+    state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-effect-state',
 });
@@ -80,7 +81,7 @@ const readStaffFacts = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     facts: Schema.toEncoded(Schema.OptionFromNullOr(SymmyJobStaffFactsSchema)),
-    state: Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']),
+    state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-staff-facts',
 });
@@ -93,7 +94,7 @@ const readEffectStates = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     effects: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Array(SymmyExecutionEffectStateUpdateSchema))),
-    state: Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']),
+    state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-effect-states',
 });
@@ -335,6 +336,16 @@ interface SymmyJobExecutionStore {
     version: number,
     availability?: 'unavailable' | 'indeterminate',
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  readonly readEffect: (
+    jobId: string,
+    effectId: string,
+  ) => Effect.Effect<Option.Option<SymmyExecutionEffectState>, SymmyJobExecutionStoreError>;
+  readonly readEffectStates: (
+    jobId: string,
+  ) => Effect.Effect<Option.Option<readonly SymmyExecutionEffectStateUpdate[]>, SymmyJobExecutionStoreError>;
+  readonly readStaffFacts: (
+    jobId: string,
+  ) => Effect.Effect<Option.Option<SymmyJobStaffFacts>, SymmyJobExecutionStoreError>;
   readonly recordExecutor: (
     jobId: string,
     effectId: string,
@@ -370,16 +381,6 @@ interface SymmyJobExecutionStore {
     version: number,
     effect: SymmyPinnedEffect,
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
-  readonly readEffect: (
-    jobId: string,
-    effectId: string,
-  ) => Effect.Effect<Option.Option<SymmyExecutionEffectState>, SymmyJobExecutionStoreError>;
-  readonly readEffectStates: (
-    jobId: string,
-  ) => Effect.Effect<Option.Option<readonly SymmyExecutionEffectStateUpdate[]>, SymmyJobExecutionStoreError>;
-  readonly readStaffFacts: (
-    jobId: string,
-  ) => Effect.Effect<Option.Option<SymmyJobStaffFacts>, SymmyJobExecutionStoreError>;
   readonly settle: (
     jobId: string,
     effectId: string,
@@ -446,6 +447,41 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       ])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
+  }),
+  readEffect: Effect.fn('SymmyJobExecution.readEffect')(function* readEffectStateOf(jobId: string, effectId: string) {
+    const [row] = yield* transaction.invoke(readEffectState, [jobId, effectId]).pipe(Effect.mapError(unavailable));
+    if (row === undefined || row.state === 'UNAVAILABLE') {
+      return yield* unavailable();
+    }
+    if (row.state === 'MISSING' || row.effect_state === null) {
+      return Option.none();
+    }
+    return yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)(row.effect_state).pipe(
+      Effect.map(Option.some),
+      Effect.mapError(unavailable),
+    );
+  }),
+  readEffectStates: Effect.fn('SymmyJobExecution.readEffectStates')(function* readEffectStatesOf(jobId: string) {
+    const [row] = yield* transaction.invoke(readEffectStates, [jobId]).pipe(Effect.mapError(unavailable));
+    if (row === undefined || row.state === 'UNAVAILABLE') {
+      return yield* unavailable();
+    }
+    return yield* Schema.decodeUnknownEffect(
+      Schema.OptionFromNullOr(Schema.Array(SymmyExecutionEffectStateUpdateSchema)),
+    )(row.effects).pipe(Effect.mapError(unavailable));
+  }),
+  readStaffFacts: Effect.fn('SymmyJobExecution.readStaffFacts')(function* readStaffFactsOf(jobId: string) {
+    const [row] = yield* transaction.invoke(readStaffFacts, [jobId]).pipe(Effect.mapError(unavailable));
+    if (row === undefined || row.state === 'UNAVAILABLE') {
+      return yield* unavailable();
+    }
+    if (row.state === 'MISSING' || row.facts === null) {
+      return Option.none();
+    }
+    return yield* Schema.decodeUnknownEffect(SymmyJobStaffFactsSchema)(row.facts).pipe(
+      Effect.map(Option.some),
+      Effect.mapError(unavailable),
+    );
   }),
   recordExecutor: Effect.fn('SymmyJobExecution.recordExecutor')(function* recordOwnerExecutor(
     jobId: string,
@@ -518,45 +554,6 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       .invoke(recordResolved, [jobId, effectId, claimToken, version, encoded])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
-  }),
-  readEffect: Effect.fn('SymmyJobExecution.readEffect')(function* readEffectStateOf(jobId: string, effectId: string) {
-    const [row] = yield* transaction
-      .invoke(readEffectState, [jobId, effectId])
-      .pipe(Effect.mapError(unavailable));
-    if (row === undefined || row.state === 'UNAVAILABLE') {
-      return yield* unavailable();
-    }
-    if (row.state === 'MISSING' || row.effect_state === null) {
-      return Option.none();
-    }
-    return yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)(row.effect_state).pipe(
-      Effect.map(Option.some),
-      Effect.mapError(unavailable),
-    );
-  }),
-  readEffectStates: Effect.fn('SymmyJobExecution.readEffectStates')(function* readEffectStatesOf(jobId: string) {
-    const [row] = yield* transaction
-      .invoke(readEffectStates, [jobId])
-      .pipe(Effect.mapError(unavailable));
-    if (row === undefined || row.state === 'UNAVAILABLE') {
-      return yield* unavailable();
-    }
-    return yield* Schema.decodeUnknownEffect(
-      Schema.OptionFromNullOr(Schema.Array(SymmyExecutionEffectStateUpdateSchema)),
-    )(row.effects).pipe(Effect.mapError(unavailable));
-  }),
-  readStaffFacts: Effect.fn('SymmyJobExecution.readStaffFacts')(function* readStaffFactsOf(jobId: string) {
-    const [row] = yield* transaction.invoke(readStaffFacts, [jobId]).pipe(Effect.mapError(unavailable));
-    if (row === undefined || row.state === 'UNAVAILABLE') {
-      return yield* unavailable();
-    }
-    if (row.state === 'MISSING' || row.facts === null) {
-      return Option.none();
-    }
-    return yield* Schema.decodeUnknownEffect(SymmyJobStaffFactsSchema)(row.facts).pipe(
-      Effect.map(Option.some),
-      Effect.mapError(unavailable),
-    );
   }),
   settle: Effect.fn('SymmyJobExecution.settle')(function* settle(
     jobId: string,

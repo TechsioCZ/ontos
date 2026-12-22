@@ -85,8 +85,8 @@ import {
   customerContactRows,
   customerIdentifierRows,
   customerHistoryRows,
+  computeCustomerStats,
 } from './customers-model.ts';
-import { computeCustomerStats } from './customers-model.ts';
 import type { CreateDraft, CustomerParty } from './customers-model.ts';
 import {
   customerListRequest,
@@ -94,8 +94,8 @@ import {
   defaultCustomerListState,
   encodeCustomerListQuery,
   parseCustomersSearch,
-} from './customer-list-state.ts';
-import type { CustomerListState } from './customer-list-state.ts';
+} from '../../../../services/customer-list-state.ts';
+import type { CustomerListState } from '../../../../services/customer-list-state.ts';
 
 type DuplicateCandidateCaseRef = typeof DuplicateCandidateCaseRefSchema.Type;
 
@@ -149,11 +149,10 @@ export const allCustomers = 'all';
  */
 export const customersQuery = (
   context?: ModulePageContext,
-  input: string | Partial<CustomerListState> = defaultCustomerListState,
+  input: Partial<CustomerListState> = defaultCustomerListState,
 ): string => {
   const scope = pageDataScopeKey(context, 'party.registry') ?? allCustomers;
-  const state: CustomerListState =
-    typeof input === 'string' ? { ...defaultCustomerListState, search: input } : { ...defaultCustomerListState, ...input };
+  const state: CustomerListState = { ...defaultCustomerListState, ...input };
   return encodeCustomerListQuery(scope, state);
 };
 
@@ -195,7 +194,7 @@ export const useCustomersSnapshot = (query: string) =>
 
 /** `preloadPage` of the customers page; the URL query string selects the same first page the page renders. */
 export const preloadCustomers = modulePagePreload((props) =>
-  customersData.preload(customersQuery(props.context, parseCustomersSearch(typeof props.search === 'string' ? props.search : ''))),
+  customersData.preload(customersQuery(props.context, parseCustomersSearch(props.search))),
 );
 
 /** The client trims every field, drops empty ones and sends an address only when two of its parts are present. */

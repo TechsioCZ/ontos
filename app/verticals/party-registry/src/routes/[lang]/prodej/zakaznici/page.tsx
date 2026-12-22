@@ -38,9 +38,9 @@ import {
   useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { Effect, Match, Option, Predicate, Schema } from 'effect';
+import { Effect, Fiber, Match, Option, Predicate, Schema } from 'effect';
 import type { Cause } from 'effect';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import { partyRegistryI18nResources } from '../../../../i18n/resources.ts';
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
@@ -65,12 +65,11 @@ import type { CustomersSnapshot } from './customers-data.ts';
 import { buildCustomersCsv, orDash } from './customers-model.ts';
 import {
   customerListPageSizes,
-  defaultCustomerListState,
+  customerListSearchObject,
   parseCustomersSearch,
   sameCustomerListState,
-  serializeCustomersSearch,
-} from './customer-list-state.ts';
-import type { CustomerListState, CustomerListStatus } from './customer-list-state.ts';
+} from '../../../../services/customer-list-state.ts';
+import type { CustomerListState, CustomerListStatus } from '../../../../services/customer-list-state.ts';
 import { subjectIdOf, useCustomerEnrichment } from './use-customer-enrichment.ts';
 
 const key = 'party-registry.pages.customers';
@@ -109,6 +108,7 @@ type LoadState =
 
 /** Row selection as the ui-kit DataTable types it: selected row ids only. */
 type Selection = Record<string, true>;
+const noSelection: Selection = {};
 
 /** Column visibility as the ui-kit DataTable types it: column id to shown. */
 type ColumnVisibility = Record<string, boolean>;
@@ -173,21 +173,28 @@ const statusOptionOf = (value: string): CustomerListStatus =>
 const CustomerFilterRow = ({ onSearchChange, onStatusChange, state }: CustomerFilterRowProps) => {
   const { t } = useModernI18n();
   const [ready, setReady] = useState(false);
-  const latest = useRef({ onSearchChange, onStatusChange, state });
-  latest.current = { onSearchChange, onStatusChange, state };
   const values = Option.getOrElse(useAtomValue(customerFilterForm.values), () => ({
     search: state.search,
     status: state.status,
   }));
-  const valuesRef = useRef(values);
-  valuesRef.current = values;
   const setValues = useAtomSet(customerFilterForm.setValues);
+  const syncValues = useEffectEvent(
+    (isReady: boolean, search: string, status: CustomerListStatus, set: typeof setValues) => {
+      if (!isReady) {
+        return;
+      }
+      if (values.search.trim() !== search || values.status !== status) {
+        set({ search, status });
+      }
+    },
+  );
   const statusItems = [
     { label: t(`${key}.filters.allStatuses`), value: 'ALL' },
     { label: t(`${key}.status.ACTIVE`), value: 'ACTIVE' },
     { label: t(`${key}.filters.companies`), value: 'ACTIVE_COMPANIES' },
     { label: t(`${key}.status.ARCHIVED`), value: 'ARCHIVED' },
   ];
+  // `useAtomSubscribe` re-subscribes when the callback identity changes, so this reads the current render.
   useAtomSubscribe(
     customerFilterForm.values,
     (next) => {
@@ -195,34 +202,31 @@ const CustomerFilterRow = ({ onSearchChange, onStatusChange, state }: CustomerFi
         return;
       }
       const status = statusOptionOf(next.value.status);
-      if (status !== latest.current.state.status) {
-        latest.current.onStatusChange(status);
+      if (status !== state.status) {
+        onStatusChange(status);
       }
     },
     { immediate: false },
   );
   // Back, a shortcut or Clear filters updates the controls; typing only reaches `state.search` once settled.
   useEffect(() => {
-    if (!ready) {
-      return;
-    }
-    const current = valuesRef.current;
-    if (current.search.trim() !== state.search || current.status !== state.status) {
-      setValues({ search: state.search, status: state.status });
-    }
+    syncValues(ready, state.search, state.status, setValues);
   }, [ready, setValues, state.search, state.status]);
   // One request per settled search: a short pause after the last keystroke, or Enter at once.
   useEffect(() => {
-    if (!ready) {
-      return;
-    }
     const trimmed = values.search.trim();
-    if (trimmed === state.search) {
-      return;
-    }
-    const timer = setTimeout(() => latest.current.onSearchChange(trimmed), 250);
-    return () => clearTimeout(timer);
-  }, [ready, state.search, values.search]);
+    const scheduled =
+      ready && trimmed !== state.search
+        ? browserRuntime.runFork(
+            Effect.sleep('250 millis').pipe(Effect.andThen(Effect.sync(() => onSearchChange(trimmed)))),
+          )
+        : undefined;
+    return () => {
+      if (scheduled !== undefined) {
+        browserRuntime.runFork(Fiber.interrupt(scheduled));
+      }
+    };
+  }, [onSearchChange, ready, state.search, values.search]);
   return (
     <FormRoot
       className="flex flex-wrap items-end gap-150"
@@ -237,7 +241,7 @@ const CustomerFilterRow = ({ onSearchChange, onStatusChange, state }: CustomerFi
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               event.preventDefault();
-              latest.current.onSearchChange(valuesRef.current.search.trim());
+              onSearchChange(values.search.trim());
             }
           }}
           placeholder={t(`${key}.search.placeholder`)}
@@ -490,9 +494,11 @@ const CustomersContent = ({ context, search: initialSearch }: CustomersContentPr
       return;
     }
     setListState(next);
-    const serialized = serializeCustomersSearch(routerSearch, next);
-    const params = Object.fromEntries(new URLSearchParams(serialized.slice(1)));
-    void navigate({ replace: mode === 'replace', search: params, to: '.' });
+    void navigate({
+      replace: mode === 'replace',
+      search: customerListSearchObject(routerSearch, next),
+      to: '.',
+    });
   };
   const query = customersQuery(context, listState);
   const state = loadStateOf(useCustomersSnapshot(query));
@@ -520,15 +526,18 @@ const CustomersContent = ({ context, search: initialSearch }: CustomersContentPr
   useEffect(() => customersData.ensure(query), [query]);
 
   const data = state.status === 'ready' ? state.data : undefined;
-  const items = data?.items ?? [];
+  const items: CustomerListItem[] = data === undefined ? [] : [...data.items];
   const total = data?.total ?? items.length;
   const stats = data?.stats;
   const enrichment = useCustomerEnrichment(data);
   const { segments, tagsBySubject, tagStatus, tagsWritable } = enrichment;
 
   // A new page or filter has a different row set, so a selection from the previous page never leaks into bulk actions.
-  const [selection, setSelection] = useState<Selection>({});
-  useEffect(() => setSelection({}), [query]);
+  const [selectionState, setSelectionState] = useState<{ readonly query: string; readonly selection: Selection }>(
+    () => ({ query, selection: {} }),
+  );
+  const selection = selectionState.query === query ? selectionState.selection : noSelection;
+  const setSelection = (next: Selection) => setSelectionState({ query, selection: next });
   const selectedItems = items.filter((item) => selection[item.counterpartyId] === true);
   const selectedSubjectIds = selectedItems.map((item) => subjectIdOf(item.partyId));
   const statusLabel = (item: CustomerListItem) => t(`${key}.status.${item.status}`);
@@ -597,7 +606,7 @@ const CustomersContent = ({ context, search: initialSearch }: CustomersContentPr
     emptyTitle: t(`${key}.table.emptyTitle`),
     loadingLabel: t(`${key}.table.loadingLabel`),
     pageSizeLabel: t(`${key}.table.pageSizeLabel`),
-    rangeLabel: ({ end, start, total }) => t(`${key}.table.rangeLabel`, { end, start, total }),
+    rangeLabel: ({ end, start, total: rangeTotal }) => t(`${key}.table.rangeLabel`, { end, start, total: rangeTotal }),
     searchButtonLabel: t(`${key}.table.searchButtonLabel`),
     searchLabel: t(`${key}.table.searchLabel`),
     searchPlaceholder: t(`${key}.search.placeholder`),
@@ -623,8 +632,7 @@ const CustomersContent = ({ context, search: initialSearch }: CustomersContentPr
   };
 
   // Any narrowing filter, the default Aktivní status included, makes an empty table read "no match", not "no customers".
-  const filtered =
-    state.status === 'ready' && (listState.search.trim().length > 0 || listState.status !== 'ALL');
+  const filtered = state.status === 'ready' && (listState.search.trim().length > 0 || listState.status !== 'ALL');
   const clearFilters = () => {
     updateListState({ ...listState, page: 1, search: '', status: 'ALL' }, 'push');
   };

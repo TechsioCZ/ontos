@@ -1,14 +1,17 @@
+import { Option, Result, Schema } from 'effect';
+
 import {
   CUSTOMER_LIST_DEFAULT_PAGE,
   CUSTOMER_LIST_DEFAULT_PAGE_SIZE,
   CUSTOMER_LIST_MAX_PAGE,
   CUSTOMER_LIST_PAGE_SIZE_OPTIONS,
   CUSTOMER_LIST_SEARCH_MAX_LENGTH,
-} from '../../../../../shared/apis/customer-list.ts';
-import type { CustomerListRequest, CustomerListStatusFilter } from '../../../../../shared/apis/customer-list.ts';
+} from '../../shared/apis/customer-list.ts';
+import type { CustomerListRequest, CustomerListStatusFilter } from '../../shared/apis/customer-list.ts';
 
+const CustomerListStatusSchema = Schema.Literals(['ACTIVE', 'ARCHIVED', 'ALL', 'ACTIVE_COMPANIES']);
 /** What the customer list UI filters by; `ACTIVE_COMPANIES` is ACTIVE customers with a current IČO. */
-export type CustomerListStatus = 'ACTIVE' | 'ARCHIVED' | 'ALL' | 'ACTIVE_COMPANIES';
+export type CustomerListStatus = typeof CustomerListStatusSchema.Type;
 
 /** Complete shareable list position: every field changes the server query and cache key. */
 export interface CustomerListState {
@@ -18,7 +21,7 @@ export interface CustomerListState {
   readonly status: CustomerListStatus;
 }
 
-export const customerListPageSizes = CUSTOMER_LIST_PAGE_SIZE_OPTIONS;
+export const customerListPageSizes: readonly number[] = CUSTOMER_LIST_PAGE_SIZE_OPTIONS;
 export const defaultCustomerListState: CustomerListState = {
   page: CUSTOMER_LIST_DEFAULT_PAGE,
   pageSize: CUSTOMER_LIST_DEFAULT_PAGE_SIZE,
@@ -35,44 +38,47 @@ export const sameCustomerListState = (left: CustomerListState, right: CustomerLi
   sameStatus(left.status, right.status);
 
 const statusOf = (value: string | null): CustomerListStatus => {
-  switch (value?.trim().toLowerCase()) {
-    case 'archived':
-      return 'ARCHIVED';
-    case 'all':
-      return 'ALL';
-    case 'companies':
-    case 'active-companies':
-    case 'active_companies':
-    case 'b2b':
-      return 'ACTIVE_COMPANIES';
-    default:
-      return 'ACTIVE';
+  const normalized = value?.trim().toLowerCase() ?? '';
+  if (normalized === 'archived') {
+    return 'ARCHIVED';
   }
+  if (normalized === 'all') {
+    return 'ALL';
+  }
+  if (
+    normalized === 'companies' ||
+    normalized === 'active-companies' ||
+    normalized === 'active_companies' ||
+    normalized === 'b2b'
+  ) {
+    return 'ACTIVE_COMPANIES';
+  }
+  return 'ACTIVE';
 };
 
 const serializedStatus = (status: CustomerListStatus): string | undefined => {
-  switch (status) {
-    case 'ARCHIVED':
-      return 'archived';
-    case 'ALL':
-      return 'all';
-    case 'ACTIVE_COMPANIES':
-      return 'companies';
-    default:
-      return undefined;
+  if (status === 'ARCHIVED') {
+    return 'archived';
   }
+  if (status === 'ALL') {
+    return 'all';
+  }
+  if (status === 'ACTIVE_COMPANIES') {
+    return 'companies';
+  }
+  return undefined;
 };
 
 const positiveInt = (value: string | null, fallback: number, maximum: number): number => {
   if (value === null || !/^\d+$/u.test(value.trim())) {
     return fallback;
   }
-  const parsed = Number.parseInt(value, 10);
+  const parsed = Math.trunc(Number(value));
   return Number.isSafeInteger(parsed) && parsed >= 1 ? Math.min(parsed, maximum) : fallback;
 };
 
 const pageSizeOf = (value: string | null): number => {
-  const parsed = value === null ? Number.NaN : Number.parseInt(value, 10);
+  const parsed = value === null ? Number.NaN : Math.trunc(Number(value));
   return customerListPageSizes.some((size) => size === parsed) ? parsed : CUSTOMER_LIST_DEFAULT_PAGE_SIZE;
 };
 
@@ -112,53 +118,60 @@ export const serializeCustomersSearch = (currentSearch: string, state: CustomerL
   return query.length === 0 ? '' : `?${query}`;
 };
 
+/** TanStack Router search object for one list state, preserving unrelated query parameters. */
+export const customerListSearchObject = (
+  currentSearch: string,
+  state: CustomerListState,
+): Readonly<Record<string, string>> => {
+  const serialized = serializeCustomersSearch(currentSearch, state);
+  return Object.fromEntries(new URLSearchParams(serialized.slice(1)));
+};
+
 /** The governed list read request for one UI state. */
 export const customerListRequest = (state: CustomerListState): CustomerListRequest => {
   const search = state.search.trim();
   const status: CustomerListStatusFilter = state.status === 'ACTIVE_COMPANIES' ? 'ACTIVE' : state.status;
-  return {
-    ...(search.length === 0 ? {} : { search }),
-    ...(state.status === 'ACTIVE_COMPANIES' ? { hasCompanyId: true } : {}),
-    limit: state.pageSize,
-    page: state.page,
-    status,
-  };
+  const base = { limit: state.pageSize, page: state.page, status };
+  if (search.length === 0) {
+    return state.status === 'ACTIVE_COMPANIES' ? { ...base, hasCompanyId: true } : base;
+  }
+  return state.status === 'ACTIVE_COMPANIES' ? { ...base, hasCompanyId: true, search } : { ...base, search };
 };
 
-const encodedStatuses: readonly CustomerListStatus[] = ['ACTIVE', 'ARCHIVED', 'ALL', 'ACTIVE_COMPANIES'];
+const CustomerListQueryKeySchema = Schema.Tuple([
+  Schema.String,
+  Schema.String,
+  CustomerListStatusSchema,
+  Schema.Int,
+  Schema.Int,
+]);
+const CustomerListQueryKeyJson = Schema.fromJsonString(CustomerListQueryKeySchema);
 
 /** The component-internal query key of a page-data store: scope plus every input that changes the result. */
 export const encodeCustomerListQuery = (scope: string, state: CustomerListState): string =>
-  JSON.stringify([
-    scope,
-    state.search.trim(),
-    state.status,
-    state.page,
-    state.pageSize,
-  ] satisfies readonly [string, string, CustomerListStatus, number, number]);
+  Result.getOrElse(
+    Schema.encodeResult(CustomerListQueryKeyJson)([
+      scope,
+      state.search.trim(),
+      state.status,
+      state.page,
+      state.pageSize,
+    ]),
+    () => '',
+  );
 
 /** The state encoded in a query key; legacy or unrelated strings read as the default first page. */
 export const decodeCustomerListQuery = (query: string): CustomerListState => {
-  try {
-    const parsed: unknown = JSON.parse(query);
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 5 &&
-      typeof parsed[1] === 'string' &&
-      encodedStatuses.includes(parsed[2] as CustomerListStatus) &&
-      typeof parsed[3] === 'number' &&
-      typeof parsed[4] === 'number'
-    ) {
-      const state: CustomerListState = {
-        page: positiveInt(String(parsed[3]), CUSTOMER_LIST_DEFAULT_PAGE, CUSTOMER_LIST_MAX_PAGE),
-        pageSize: pageSizeOf(String(parsed[4])),
-        search: parsed[1].trim().slice(0, CUSTOMER_LIST_SEARCH_MAX_LENGTH),
-        status: parsed[2] as CustomerListStatus,
-      };
-      return state;
-    }
-  } catch {
+  const decoded = Schema.decodeUnknownOption(CustomerListQueryKeyJson)(query);
+  if (Option.isNone(decoded)) {
     // A legacy query string (for example a bare scope) has always meant the first default page.
+    return defaultCustomerListState;
   }
-  return defaultCustomerListState;
+  const [, search, status, page, pageSize] = decoded.value;
+  return {
+    page: Math.min(Math.max(Math.trunc(page), 1), CUSTOMER_LIST_MAX_PAGE),
+    pageSize: pageSizeOf(String(pageSize)),
+    search: search.trim().slice(0, CUSTOMER_LIST_SEARCH_MAX_LENGTH),
+    status,
+  };
 };

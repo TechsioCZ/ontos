@@ -36,11 +36,7 @@ export const CustomerListRequestSchema = Schema.Struct({
   includeArchived: Schema.optionalKey(Schema.Boolean),
   /** Page size; at most 500 so one response stays bounded, while existing callers may still ask for 500. */
   limit: Schema.optionalKey(
-    Schema.Finite.check(
-      Schema.isInt(),
-      Schema.isGreaterThan(0),
-      Schema.isLessThanOrEqualTo(CUSTOMER_LIST_MAX_LIMIT),
-    ),
+    Schema.Finite.check(Schema.isInt(), Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(CUSTOMER_LIST_MAX_LIMIT)),
   ),
   /** 1-based page number when `limit` is used as the page size; absent reads the first page. */
   page: Schema.optionalKey(
