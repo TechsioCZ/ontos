@@ -130,7 +130,7 @@ it.effect('keeps phase, revision, hold, lease and expiry checks on every fetch',
   }),
 );
 
-it.effect('retains only the candidate and preceding publication across authority commits', () =>
+it.effect('retains only the latest two committed publications across authority commits', () =>
   Effect.gen(function* boundPublicationJournal() {
     yield* TestClock.setTime(observedAt);
     const input = snapshot();
@@ -153,11 +153,13 @@ it.effect('rejects changed content and propagates authority-read failures withou
     const input = snapshot();
     const failure = new AppHostError({ reason: 'authority unavailable' });
     const pointer = yield* makeCompositionPointer(Effect.fail(failure));
-    yield* pointer.publish(input);
-    yield* pointer.hold({ activatedAtMicros: ACTIVATION, revision: input.composition.revision });
+    const publish = writeAndHold(pointer, input, (prepare) =>
+      prepare.pipe(Effect.as({ activatedAtMicros: ACTIVATION, revision: input.composition.revision })),
+    );
+    yield* publish;
     expect(yield* Effect.flip(pointer.load)).toBe(failure);
     expect(Reflect.set(input.composition.shell.deployment, 'buildMarker', 'tampered')).toBe(true);
-    expect(yield* Effect.flip(pointer.publish(input))).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
+    expect(yield* Effect.flip(publish)).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
   }),
 );
 
@@ -187,6 +189,27 @@ it.effect('serves nothing when its own publication fails or rolls back, even und
     expect(yield* host.pointer.load).toEqual(Option.none());
     yield* host.set(rowOf(input));
     expect(yield* host.pointer.load).toEqual(Option.none());
+  }),
+);
+
+it.effect('repeated rolled-back renewals neither evict the committed lease nor borrow a peer renewal', () =>
+  Effect.gen(function* failedRenewals() {
+    yield* TestClock.setTime(observedAt);
+    const input = snapshot();
+    const own = rowOf(input);
+    const host = yield* hostOver(own);
+    yield* host.commit(input, own);
+    for (const next of [validUntil + 10_000, validUntil + 20_000, validUntil + 30_000]) {
+      expect(yield* host.failWrite(leased(input, next))).toBe(host.refused);
+      expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
+    }
+    yield* host.set(rowOf(input, validUntil + 40_000));
+    expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
+    yield* TestClock.setTime(validUntil);
+    expect(yield* host.pointer.load).toEqual(Option.none());
+    const renewed = { ...leased(input, validUntil + 50_000), observedAt: DateTime.makeUnsafe(validUntil) };
+    yield* host.commit(renewed, rowOf(input, validUntil + 50_000));
+    expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil + 50_000));
   }),
 );
 
@@ -251,10 +274,14 @@ it.effect('serves the committed lease until its renewal commits, then the renewe
     // Its renewal journals the renewed snapshot first; until the write commits the row still names L1.
     const renewedLease = validUntil + 30_000;
     const renewed = leased(input, renewedLease);
-    yield* host.pointer.publish(renewed);
-    expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
-    // Committed: the same hold (a renewal never moves the activation), the renewed lease.
-    yield* host.commit(renewed, { ...own, validUntilMillis: renewedLease });
+    yield* writeAndHold(host.pointer, renewed, (prepare) =>
+      Effect.gen(function* renew() {
+        yield* prepare;
+        expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
+        yield* host.set({ ...own, validUntilMillis: renewedLease });
+        return own;
+      }),
+    );
     expect(servedLease(yield* host.pointer.load)).toEqual(lease(renewedLease));
     // A peer renews with a still later lease: this host keeps serving its own renewed bytes, not the peer's lease.
     yield* host.set({ ...own, validUntilMillis: validUntil + 90_000 });
@@ -295,7 +322,7 @@ it.effect('refuses a row lease earlier than every journaled one in its hold', ()
     yield* host.commit(input, own);
     expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
     // Its next renewal journals a later lease before its commit; until then the committed one is served.
-    yield* host.pointer.publish(leased(input, validUntil + 60_000));
+    yield* host.failWrite(leased(input, validUntil + 60_000));
     expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
     // Every journaled lease is later than the row's: nothing is served.
     yield* host.set({ ...own, validUntilMillis: validUntil - 1 });

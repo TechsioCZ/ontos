@@ -18,9 +18,8 @@
  * relayed to it, and if the publication failed and the row is active again they are served here. A safe request a
  * unit refused before the watch saw the fence is sent once more after the authority settled.
  *
- * The readiness answer stays 200: `deploy.readinessCheck` decides when a NEW container takes traffic during a deploy
- * (`failureTimeout` bounds that wait and fails the deploy), not when an old one leaves, so a 503 from the old host
- * could not move the balancer sooner and could only be read as a failing container.
+ * The old host's control port stops reporting ready once it loses authority. The public port still relays requests:
+ * `deploy.readinessCheck` decides when the NEW container takes traffic, not when the old one leaves.
  *
  * The NEW container uses exactly that: once it took the authority from a running release, it reports ready only when
  * it settled (`reportReadyOnceSettled`). From its publication on it already serves all traffic, cold, through the old
@@ -515,18 +514,25 @@ export const renewWhileHolding = <E, R>(input: {
   readonly interval: Duration.Duration;
   readonly renew: Effect.Effect<unknown, E, R>;
   readonly superseded: Deferred.Deferred<true>;
-}): Effect.Effect<never, E, R> =>
+}): Effect.Effect<never, never, R> =>
   Effect.gen(function* renewAuthority() {
+    let delay = input.interval;
     for (;;) {
       const superseded = yield* Effect.raceFirst(
-        Effect.sleep(input.interval).pipe(Effect.as(false)),
+        Effect.sleep(delay).pipe(Effect.as(false)),
         Deferred.await(input.superseded),
       );
       if (superseded) {
         yield* Console.log('[app-host] superseded: this host never renews or publishes the authority again');
         return yield* Effect.never;
       }
-      yield* input.renew;
+      // A transient failure must not cost another six hours. Check supersession before every retry.
+      delay = yield* input.renew.pipe(
+        Effect.match({
+          onFailure: () => Duration.minutes(1),
+          onSuccess: () => input.interval,
+        }),
+      );
     }
   });
 

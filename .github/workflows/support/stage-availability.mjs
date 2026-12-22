@@ -7,6 +7,7 @@ export const TARGETS = [
   { label: 'AKROS', url: 'https://ontos-stage-akros.web-revolution.cz/cs', storefront: true },
   { label: 'shop', url: 'https://ontos-stage-shop.web-revolution.cz/cs', storefront: true },
   { label: 'N1', url: 'https://ontos-stage-n1.web-revolution.cz/cs', storefront: true },
+  { label: 'STABLE shell readiness', url: 'https://ontos-stage.web-revolution.cz/_host/ready', readiness: true },
 ];
 
 // Same content contract as app/scripts/ops/stage-demo-verify.mjs, without app dependencies.
@@ -35,7 +36,9 @@ export function responseProblems(target, response, body) {
   }
   if (response.status !== 200) problems.push(`HTTP ${response.status}`);
   if (response.status === 200 && target.storefront) problems.push(...storefrontProblems(body));
-  if (response.status === 200 && !target.storefront) {
+  if (response.status === 200 && target.readiness) {
+    if (body !== 'ready\n' && body !== 'ready') problems.push('expected ready response');
+  } else if (response.status === 200 && !target.storefront) {
     try {
       const metadata = JSON.parse(body);
       const origin = new URL(target.url).origin;

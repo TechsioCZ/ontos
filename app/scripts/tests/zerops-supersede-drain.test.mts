@@ -879,6 +879,32 @@ it.live(
     }),
 );
 
+it.effect('a failed lease renewal retries promptly, resets its cadence on success and stops at takeover', () =>
+  Effect.gen(function* retryRenewal() {
+    const drain = makeSupersedeDrain();
+    const attempts = yield* Ref.make(0);
+    const console = yield* TestConsole.make;
+    yield* renewWhileHolding({
+      interval: Duration.hours(6),
+      renew: Ref.updateAndGet(attempts, (n) => n + 1).pipe(
+        Effect.flatMap((n) => (n === 2 ? Effect.void : Effect.fail('renewal unavailable'))),
+      ),
+      superseded: drain.superseded,
+    }).pipe(Effect.provideService(Console.Console, console), Effect.forkChild);
+    yield* TestClock.adjust('6 hours');
+    expect(yield* Ref.get(attempts)).toBe(1);
+    yield* TestClock.adjust('1 minute');
+    expect(yield* Ref.get(attempts)).toBe(2);
+    yield* TestClock.adjust('359 minutes');
+    expect(yield* Ref.get(attempts)).toBe(2);
+    yield* TestClock.adjust('1 minute');
+    expect(yield* Ref.get(attempts)).toBe(3);
+    yield* drain.begin([], Effect.succeed([]));
+    yield* TestClock.adjust('1 day');
+    expect(yield* Ref.get(attempts)).toBe(3);
+  }),
+);
+
 it.effect('a superseded host never writes the authority again, however long it lives', () =>
   Effect.gen(function* neverRenewsAgain() {
     const console = yield* TestConsole.make;

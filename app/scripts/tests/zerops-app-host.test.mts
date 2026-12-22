@@ -82,15 +82,24 @@ const requestAt = (path: string) =>
 
 it.effect('the control port answers probes from the start and never serves application traffic', () =>
   Effect.gen(function* controlPort() {
+    const readiness = requestAt('/_host/ready');
     const published = yield* Ref.make(false);
-    const control = hostControlApplication(published, Effect.succeed(Option.none()), makeHostRefusalLog());
+    const snapshot = yield* Ref.make(Option.some('approved'));
+    const control = hostControlApplication(published, Ref.get(snapshot), makeHostRefusalLog());
     expect((yield* control.pipe(requestAt('/_host/live'))).status).toBe(200);
-    expect((yield* control.pipe(requestAt('/_host/ready'))).status).toBe(503);
+    expect((yield* control.pipe(readiness)).status).toBe(503);
     for (const path of ['/shell-super-app-api/auth/api-key/gateway-read', '/cs', '/_m/crm/mf-manifest.json']) {
       expect((yield* control.pipe(requestAt(path))).status).toBe(404);
     }
     yield* Ref.set(published, true);
-    expect((yield* control.pipe(requestAt('/_host/ready'))).status).toBe(200);
+    expect((yield* control.pipe(readiness)).status).toBe(200);
+    yield* Ref.set(snapshot, Option.none());
+    expect((yield* control.pipe(readiness)).status).toBe(503);
+    expect((yield* control.pipe(requestAt('/_host/live'))).status).toBe(200);
+    yield* Ref.set(snapshot, Option.some('renewed'));
+    expect((yield* control.pipe(readiness)).status).toBe(200);
+    const unavailable = hostControlApplication(published, Effect.fail('authority unavailable'), makeHostRefusalLog());
+    expect((yield* unavailable.pipe(readiness)).status).toBe(503);
   }),
 );
 

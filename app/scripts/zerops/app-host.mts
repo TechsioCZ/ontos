@@ -174,7 +174,11 @@ import {
   deriveActiveApplicationCompositionSnapshot,
   encodeActiveApplicationCompositionSnapshot,
 } from '../active-application-composition.mts';
-import type { ObservedArtifact, ObservedModuleDeployment } from '../active-application-composition.mts';
+import type {
+  ActiveApplicationCompositionPublicationError,
+  ObservedArtifact,
+  ObservedModuleDeployment,
+} from '../active-application-composition.mts';
 import {
   ApplicationCompositionAuthorityAdminDatabaseLive,
   ApplicationCompositionPublicationTimeout,
@@ -1762,9 +1766,12 @@ const hostControlResponse = <Failure, Requirements>(
       return Option.some(HttpServerResponse.text('live\n', { headers: { 'cache-control': 'no-store' } }));
     }
     if (request.url === READY_PATH) {
-      // A readiness probe before publication (after a takeover: before the container settled) is expected to answer
-      // 503; the boot lines say why.
-      const isReady = yield* Ref.get(ready);
+      // Boot completion alone is not readiness: the authority can stop admitting our snapshot at any time.
+      const isReady =
+        (yield* Ref.get(ready)) &&
+        Option.isSome(
+          yield* loadComposition.pipe(Effect.timeout('3 seconds'), Effect.option, Effect.map(Option.flatten)),
+        );
       return Option.some(
         HttpServerResponse.text(isReady ? 'ready\n' : 'starting\n', {
           headers: { 'cache-control': 'no-store' },
@@ -2195,11 +2202,23 @@ interface ApprovedCompositionObservation {
   readonly snapshot: ActiveApplicationCompositionSnapshot;
 }
 
-/** The candidate first, then the previously committed value, so either side of the authority commit matches. */
+interface CommittedComposition extends ApprovedCompositionObservation {
+  readonly hold: ApplicationCompositionHold;
+}
+
+/** A read begun before the latest commit can still see the preceding lease of that hold. */
 const withLatestFirst =
-  (observation: ApprovedCompositionObservation) =>
-  (current: readonly ApprovedCompositionObservation[]): readonly ApprovedCompositionObservation[] =>
-    [observation, ...current.filter(({ encoded }) => encoded !== observation.encoded)].slice(0, 2);
+  (observation: CommittedComposition) =>
+  (current: readonly CommittedComposition[]): readonly CommittedComposition[] =>
+    [
+      observation,
+      ...current.filter(
+        ({ encoded, hold }) =>
+          hold.activatedAtMicros === observation.hold.activatedAtMicros &&
+          hold.revision === observation.hold.revision &&
+          encoded !== observation.encoded,
+      ),
+    ].slice(0, 2);
 
 interface CompositionPointerAuthority {
   /** `revisionActivatedAtMicros`: the exact moment the row's revision took it, as the writer returns it. */
@@ -2210,7 +2229,7 @@ interface CompositionPointerAuthority {
 }
 
 /**
- * The one approved snapshot this host serves. A journaled snapshot is served only while the PostgreSQL authority row
+ * The one approved snapshot this host serves. A committed snapshot is served only while the PostgreSQL authority row
  * admits work (active or draining), names the hold this host's own committed authority write left there (`hold`: its
  * revision and the exact moment that revision took the row) and a lease at least the one the snapshot claims, and the
  * snapshot's own lease has not ended. There is no other path: the hold comes from this host's write alone, never from
@@ -2222,25 +2241,17 @@ export const makeCompositionPointer = <Failure, Requirements>(
   readAuthority: Effect.Effect<readonly CompositionPointerAuthority[], Failure, Requirements>,
 ) =>
   Effect.gen(function* makePointer() {
-    const journal = yield* Ref.make<readonly ApprovedCompositionObservation[]>([]);
-    const held = yield* Ref.make(Option.none<ApplicationCompositionHold>());
+    const journal = yield* Ref.make<readonly CommittedComposition[]>([]);
     const load = Effect.gen(function* loadApprovedPointer() {
       // Mutable authority is always re-read. Only immutable content validation moves to publication.
       const [authority] = yield* readAuthority;
       if (authority === undefined || (authority.phase !== 'active' && authority.phase !== 'draining')) {
         return Option.none<string>();
       }
-      // Only the hold this host's own committed write left: its revision and the exact moment it took the row.
-      if (
-        !Option.exists(
-          yield* Ref.get(held),
-          ({ activatedAtMicros, revision }) =>
-            revision === authority.revision && activatedAtMicros === authority.activatedAtMicros,
-        )
-      ) {
-        return Option.none<string>();
-      }
-      for (const { encoded, snapshot } of yield* Ref.get(journal)) {
+      for (const { encoded, hold, snapshot } of yield* Ref.get(journal)) {
+        if (hold.revision !== authority.revision || hold.activatedAtMicros !== authority.activatedAtMicros) {
+          continue;
+        }
         const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(Effect.option);
         if (
           Option.isSome(approved) &&
@@ -2252,33 +2263,35 @@ export const makeCompositionPointer = <Failure, Requirements>(
       }
       return Option.none<string>();
     });
-    const publish = Effect.fn('AppHost.publishCompositionPointer')(function* publishPointer(
-      snapshot: ActiveApplicationCompositionSnapshot,
-    ) {
-      const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
-      const encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
-      yield* Ref.update(journal, withLatestFirst({ encoded, snapshot: approved }));
-    });
-    /** The hold this host's own committed authority write left in the row; set only after that commit. */
-    const hold = (committed: ApplicationCompositionHold) => Ref.set(held, Option.some(committed));
-    return { hold, load, publish };
+    const commit = (observation: CommittedComposition) => Ref.update(journal, withLatestFirst(observation));
+    return { commit, load };
   });
 
-/**
- * One authority write of this host's snapshot: the pointer journals it first (the write's provider pointer), and only
- * when the write returns, which is after its transaction committed, does the pointer hold what it wrote. A failed or
- * rolled-back write holds nothing.
- */
-export const writeAndHold = <JournalFailure, Failure, Requirements>(
-  pointer: {
-    readonly hold: (committed: ApplicationCompositionHold) => Effect.Effect<void>;
-    readonly publish: (snapshot: ActiveApplicationCompositionSnapshot) => Effect.Effect<void, JournalFailure>;
-  },
+/** The writer prepares bytes inside its publication protocol. Only its committed hold makes them visible. */
+export const writeAndHold = <Failure, Requirements>(
+  pointer: { readonly commit: (observation: CommittedComposition) => Effect.Effect<void> },
   snapshot: ActiveApplicationCompositionSnapshot,
   write: (
-    journal: Effect.Effect<void, JournalFailure>,
+    prepare: Effect.Effect<
+      void,
+      ActiveApplicationCompositionUnavailableError | ActiveApplicationCompositionPublicationError
+    >,
   ) => Effect.Effect<ApplicationCompositionHold, Failure, Requirements>,
-) => write(pointer.publish(snapshot)).pipe(Effect.tap(pointer.hold));
+) =>
+  Effect.gen(function* writeComposition() {
+    const candidate = yield* Ref.make(Option.none<ApprovedCompositionObservation>());
+    const prepare = Effect.gen(function* prepareSnapshot() {
+      const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
+      const encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
+      yield* Ref.set(candidate, Option.some({ encoded, snapshot: approved }));
+    });
+    const hold = yield* write(prepare);
+    const prepared = yield* Ref.get(candidate);
+    if (Option.isNone(prepared)) {
+      return yield* failure('The authority writer did not prepare a composition snapshot');
+    }
+    return yield* pointer.commit({ ...prepared.value, hold });
+  });
 
 /**
  * How often a serving host reads the authority row. From a newer release's enter-draining commit Core refuses this
@@ -3052,8 +3065,14 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const renew = renewWhileHolding({
       interval: ACTIVE_APPLICATION_COMPOSITION_POLICY.refreshInterval,
       renew: renewHeld.pipe(
-        Effect.tapError((problem) => Console.error(`[app-host] composition renewal failed: ${String(problem)}`)),
-        Effect.ignore,
+        Effect.tapError((problem) =>
+          Console.error(
+            `[app-host] composition renewal failed: ${Option.match(decodeCompositionFailure(problem), {
+              onNone: () => 'unclassified',
+              onSome: compositionFailureReasons,
+            })} sqlstate=${Option.match(findPostgresFailure(problem), { onNone: () => 'none', onSome: ({ code }) => code })}; retrying in one minute`,
+          ),
+        ),
       ),
       superseded: drain.superseded,
     });
