@@ -112,20 +112,27 @@ it.live('routes an authenticated recovery request with both governed runtimes av
       Effect.sync(() => assembled.createHandler()),
       (resource) => Effect.promise(() => resource.dispose()).pipe(Effect.orDie),
     );
-    const response = yield* Effect.promise(() =>
-      runtime.handler(
-        new Request('http://localhost/reads/create-product-recovery', {
-          body: JSON.stringify({ invocationId }),
-          headers: {
-            authorization: `Bearer ${token}`,
-            'content-type': 'application/json',
-            'x-correlation-id': 'catalog-recovery-route-proof',
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(response.status).toBe(503);
-    expect(readCalls).toBe(1);
+    const recoveryPaths = [
+      '/reads/create-product-recovery',
+      '/reads/govern-variant-axes-recovery',
+      '/reads/add-product-category-assignment-recovery',
+    ] as const;
+    for (const path of recoveryPaths) {
+      const response = yield* Effect.promise(() =>
+        runtime.handler(
+          new Request(`http://localhost${path}`, {
+            body: JSON.stringify({ invocationId }),
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              'x-correlation-id': 'catalog-recovery-route-proof',
+            },
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(response.status, path).toBe(503);
+    }
+    expect(readCalls).toBe(recoveryPaths.length);
   }),
 );

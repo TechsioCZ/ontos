@@ -48,7 +48,7 @@ const PAST_FIRST_BACKOFF = '1500 millis';
 
 const statesOf = (attempts: readonly { readonly state: string }[]) => attempts.map(({ state }) => state);
 
-describe('Core redelivery of an attempt that stays PREPARED (#1656)', () => {
+describe.concurrent('Core redelivery of an attempt that stays PREPARED (#1656)', () => {
   it.live(
     'a lost begin acknowledgement: deferred inside the window without spending the budget, closed as not attempted after it, then one call',
     () =>

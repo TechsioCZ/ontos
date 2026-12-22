@@ -181,7 +181,11 @@ if [[ "${1:-}" == --execute ]]; then
     whole:shell-agent-entities-replay)
       exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
         mise exec -- pnpm --filter ./apps/shell-super-app run test:integration:replay \
-        tests/integration/agent-entities-replay.test.ts --pool.maxWorkers 1 "$@" ;;
+        tests/integration/agent-entities-replay.test.ts \
+        tests/integration/agent-entities-replay-authority.test.ts \
+        tests/integration/agent-entities-replay-targets.test.ts \
+        tests/integration/agent-entities-replay-withdrawal.test.ts \
+        --pool.maxWorkers 3 "$@" ;;
     whole:pricing)
       exec mise exec -- pnpm --filter ./verticals/pricing run test:integration \
         tests/integration/market-revision-whole-current-pricing-postgres.test.ts --pool.maxWorkers 1 "$@" ;;
@@ -234,6 +238,9 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude tests/integration/commerce-storefront-price.test.ts \
       --exclude tests/integration/person-invitation-runtime.test.ts \
       --exclude tests/integration/agent-entities-replay.test.ts \
+      --exclude tests/integration/agent-entities-replay-authority.test.ts \
+      --exclude tests/integration/agent-entities-replay-targets.test.ts \
+      --exclude tests/integration/agent-entities-replay-withdrawal.test.ts \
       --exclude tests/integration/reviewed-people-apply.test.ts \
       --exclude tests/integration/commerce-storefront-invitations.test.ts \
       --exclude tests/integration/commerce-storefront-invitation-chain.test.ts \

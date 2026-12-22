@@ -915,6 +915,9 @@ const integrationFiles = (directory: string, suffix: string): readonly string[] 
 const WHOLE_FILES = {
   './apps/shell-super-app': [
     'apps/shell-super-app/tests/integration/agent-entities-replay.test.ts',
+    'apps/shell-super-app/tests/integration/agent-entities-replay-authority.test.ts',
+    'apps/shell-super-app/tests/integration/agent-entities-replay-targets.test.ts',
+    'apps/shell-super-app/tests/integration/agent-entities-replay-withdrawal.test.ts',
     'apps/shell-super-app/tests/integration/reviewed-people-apply.test.ts',
   ],
   './packages/core-runtime': [

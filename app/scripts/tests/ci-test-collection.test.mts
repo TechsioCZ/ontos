@@ -1757,21 +1757,28 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
   }
 };
 
-it('separates the unchanged Shell replay file into one bounded whole task, outside every ordinary shard', () => {
+it('separates the Shell replay files into one bounded whole task, outside every ordinary shard', () => {
   const task = 'whole:shell-agent-entities-replay';
-  const file = 'tests/integration/agent-entities-replay.test.ts';
+  const files = [
+    'tests/integration/agent-entities-replay.test.ts',
+    'tests/integration/agent-entities-replay-authority.test.ts',
+    'tests/integration/agent-entities-replay-targets.test.ts',
+    'tests/integration/agent-entities-replay-withdrawal.test.ts',
+  ] as const;
   const operatorFile = 'tests/integration/person-invitation-runtime.test.ts';
   const projects = configProjects('apps/shell-super-app/rstest.config.ts');
   const selects = (name: string, candidate: string) =>
     projects.some(
       (project) => project.name === name && matches(candidate, project.include) && !matches(candidate, project.exclude),
     );
-  expect(selects('integration', file)).toBe(false);
+  for (const file of files) {
+    expect(selects('integration', file), file).toBe(false);
+    expect(selects('integration-replay', file), file).toBe(true);
+    expect(selects('operator', file), file).toBe(false);
+  }
   expect(selects('integration', operatorFile)).toBe(false);
-  expect(selects('integration-replay', file)).toBe(true);
   expect(selects('integration-replay', operatorFile)).toBe(false);
   expect(selects('operator', operatorFile)).toBe(true);
-  expect(selects('operator', file)).toBe(false);
   const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
   expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
@@ -1779,9 +1786,16 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
   expect(shards.length).toBeGreaterThan(0);
   const [replay, ...ordinary] = integrationCommands(read(integrationExecutorFile), [task, ...shards]);
   expect(replay).toContain('test:integration:replay');
-  expect(replay).toContain(file);
+  for (const file of files) {
+    expect(replay).toContain(file);
+  }
   for (const runner of ordinary) {
-    expect(runner.some((token, index) => token === '--exclude' && runner[index + 1] === file)).toBe(true);
+    for (const file of files) {
+      expect(
+        runner.some((token, index) => token === '--exclude' && runner[index + 1] === file),
+        file,
+      ).toBe(true);
+    }
   }
 });
 

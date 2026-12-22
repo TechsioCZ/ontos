@@ -102,7 +102,7 @@ const expectNothingSecretAskedOf = (asked: readonly unknown[], secrets: readonly
 
 const services = worldServices;
 
-describe('#1406 D.8 positive end-to-end against the REAL Privacy owner contract (native PostgreSQL)', () => {
+describe.concurrent('#1406 D.8 positive end-to-end against the REAL Privacy owner contract (native PostgreSQL)', () => {
   it.live('verify-email: a Portal Auth issuance is bound by Privacy before the address is verified, then sent', () =>
     Effect.gen(function* verifyEmail() {
       const { asked, bindings, world } = yield* realPrivacyWorld(true);

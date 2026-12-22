@@ -58,8 +58,9 @@ import { ConnectionsUnavailable } from '../../api/oauth-connections-admin/connec
 import type { ConnectionsAdminDeps } from '../../api/oauth-connections-admin/ports.ts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { unusedAccessPeopleBff, AccessPeopleBff } from './access-people-bff-double.ts';
-import { buildAccessGraph } from './access-admin-real-gate-fixture.ts';
+import { accessAdminTemplateLayer, buildAccessGraph, withAccessAdminCase } from './access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, RoleGrant } from './access-admin-real-gate-fixture.ts';
+import { installedReleaseComposition } from './installed-release-composition.ts';
 
 export const transport = { correlationId: 'agent-replay-correlation', idempotencyKey: 'agent-replay-original-key' };
 export const readTransport = { correlationId: transport.correlationId };
@@ -512,3 +513,41 @@ export const makeAgentReplay = Effect.fn('AgentReplay.make')(function* buildRepl
     snapshot,
   };
 }, Effect.provide(NodeCrypto.layer));
+
+export const wireAgentId = '00000000-0000-4000-8000-000000000004';
+type DisableAgentRequest = Extract<ManageAgentEntityRequest, { readonly operation: 'change-status' }>;
+type ArchiveAgentRequest = Extract<ManageAgentEntityRequest, { readonly operation: 'delete' }>;
+export const disableTemplate: DisableAgentRequest = {
+  expectedStatus: 'active',
+  newStatus: 'disabled',
+  operation: 'change-status',
+  principalId: AgentPrincipalIdSchema.make(wireAgentId),
+  reason: 'Ukončení provozu',
+};
+export const archiveTemplate: ArchiveAgentRequest = {
+  expectedStatus: 'active',
+  operation: 'delete',
+  principalId: AgentPrincipalIdSchema.make(wireAgentId),
+  reason: 'Ukončení provozu',
+};
+// Deriving the release bundles every installed module. Only the release is common to the replay cases of one file.
+export const ReplayRelease = Context.Service<Effect.Success<typeof installedReleaseComposition>>('AgentReplay.Release');
+export const replayLayer = Layer.merge(
+  accessAdminTemplateLayer,
+  Layer.effect(ReplayRelease, installedReleaseComposition),
+);
+export type Replay = Effect.Success<ReturnType<typeof makeAgentReplay>>;
+export const replayCase = <A, E>(
+  options: Parameters<typeof makeAgentReplay>[1],
+  run: (test: Replay) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* runReplayCase() {
+    const release = yield* ReplayRelease;
+    return yield* withAccessAdminCase(
+      (accessCase) => Effect.scoped(makeAgentReplay(accessCase, options, release).pipe(Effect.flatMap(run))),
+      {
+        seedRoleGrants: (companyA) => [replayRoleGrant(options, companyA)],
+        withoutForeignTenant: true,
+      },
+    );
+  });

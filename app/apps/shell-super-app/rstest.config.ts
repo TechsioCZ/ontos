@@ -60,7 +60,12 @@ const swc = {
 // The person-invitation proof needs a migrated people_model_scratch_* database and a local SpiceDB whose schema it
 // rewrites; no gate provisions one. `pnpm test:operator` runs it (app/scripts/demo/README.md).
 const operatorTests = ['tests/integration/person-invitation-runtime.test.ts'];
-const replayTests = ['tests/integration/agent-entities-replay.test.ts'];
+const replayTests = [
+  'tests/integration/agent-entities-replay.test.ts',
+  'tests/integration/agent-entities-replay-authority.test.ts',
+  'tests/integration/agent-entities-replay-targets.test.ts',
+  'tests/integration/agent-entities-replay-withdrawal.test.ts',
+];
 const integration = {
   source: {
     define: {
