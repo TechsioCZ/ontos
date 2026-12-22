@@ -5,6 +5,7 @@ import type { ReadHandlerContext } from '@app/core-runtime';
 import { symmySourceOrganizationFactsServices } from '../persistence/symmy-source-organization-facts-store.ts';
 import type { SymmySourceOrganizationFactsServices } from '../persistence/symmy-source-organization-facts-store.ts';
 import {
+  symmySourceOrganizationFactsAccessDeclaration,
   SymmySourceOrganizationFactsRequestSchema,
   SymmySourceOrganizationFactsResponseSchema,
 } from '../../shared/apis/symmy-source-organization-facts.ts';
@@ -25,14 +26,7 @@ export const symmySourceOrganizationFactsRead = defineRead(
       subject: 'identity',
       subjectWorkloads: ['integration.symmy.source-organization-facts.read'],
     },
-    accessDeclaration: {
-      key: 'integration.symmy.symmy-source-organization-facts.read',
-      kind: 'read',
-      modes: ['run'],
-      placement: { group: 'symmy-source-organization-facts', level: 'basic' },
-      risk: 'sensitive',
-      selectors: [],
-    },
+    accessDeclaration: symmySourceOrganizationFactsAccessDeclaration,
     accessKind: 'detail',
     accessWorkload: {
       reason: 'Only the exact Privacy source-fact purpose may call this protected receiver.',
