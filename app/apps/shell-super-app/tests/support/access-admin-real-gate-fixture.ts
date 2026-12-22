@@ -55,7 +55,13 @@ import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projec
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '@app/core-runtime/access/intent/projection-writer';
 import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '@app/core-runtime/access/bootstrap';
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
-import { LegalEntityIdSchema, RoleRevisionIdSchema } from '@app/core-runtime/access/ids';
+import {
+  AccessOperationIdSchema,
+  AccessScopeIdSchema,
+  CommandDigestSchema,
+  LegalEntityIdSchema,
+  RoleRevisionIdSchema,
+} from '@app/core-runtime/access/ids';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
@@ -1054,7 +1060,26 @@ export const buildAccessGraph = (input: { readonly adminUrl: string; readonly co
     ).pipe(Layer.provide(platform));
     const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(stores));
     const writer = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(stores, platform)));
-    const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, platform, catalog, writer)));
+    // Bootstrap projects the owner alone; every fixture caller seeds the rest of the tenant and then
+    // reconciles it explicitly through the real writer. Defer that intermediate projection so a case
+    // writes the full graph once instead of twice; the final reconcile verifies it.
+    const deferredBootstrapWriter = Layer.succeed(AccessProjectionWriter, {
+      reconcileTenant: () =>
+        Effect.succeed({
+          deletions: 0,
+          digest: CommandDigestSchema.make('0'.repeat(64)),
+          operationId: AccessOperationIdSchema.make('00000000-0000-4000-8000-000000000000'),
+          projectionToken: 'deferred-to-caller-reconcile',
+          resumed: false,
+          scopeId: AccessScopeIdSchema.make('00000000-0000-4000-8000-000000000000'),
+          touches: 0,
+          units: [],
+          verified: false,
+        }),
+    });
+    const bootstrap = TenantAccessBootstrapLive.pipe(
+      Layer.provide(Layer.mergeAll(stores, platform, catalog, deferredBootstrapWriter)),
+    );
     const context = yield* diagnosticScope(
       'access-graph-layers',
       Layer.build(Layer.mergeAll(stores, platform, catalog, writer, bootstrap)),
@@ -1319,6 +1344,7 @@ const seedPeopleIntent = (
     readonly foreignHolderOf: (persona: Persona) => string;
     readonly foreignTenantId: string;
     readonly holderOf: (persona: Persona) => string;
+    readonly includeForeignTenant: boolean;
     readonly ownerPrincipal: string;
     readonly secondCompanyScopeId: string;
     readonly tenantContextScopeId: string;
@@ -1347,12 +1373,14 @@ const seedPeopleIntent = (
     for (const [persona, legalEntityId, status] of directory) {
       yield* insertDirectoryMember(admin, { legalEntityId, principalId: holderOf(persona), status, tenantId });
     }
-    yield* insertDirectoryMember(admin, {
-      legalEntityId: input.foreignCompany,
-      principalId: input.foreignHolderOf('directoryMember'),
-      status: 'active',
-      tenantId: input.foreignTenantId,
-    });
+    if (input.includeForeignTenant) {
+      yield* insertDirectoryMember(admin, {
+        legalEntityId: input.foreignCompany,
+        principalId: input.foreignHolderOf('directoryMember'),
+        status: 'active',
+        tenantId: input.foreignTenantId,
+      });
+    }
 
     // The lapsed person: the tenant row ended an hour ago but still reads `active`; company B is live.
     yield* insertMembership(admin, {
@@ -1467,6 +1495,11 @@ interface AccessAdminCaseOptions {
    * a role before it asks the gate therefore projects it in the case's own reconcile instead of a second one.
    */
   readonly seedRoleGrants?: (companyA: string) => readonly RoleGrant[];
+  /**
+   * Skip the foreign tenant's rows and bootstrap for scenarios that never ask a foreign scope. Its ids stay
+   * distinct and unseeded, so any accidental foreign decision fails closed.
+   */
+  readonly withoutForeignTenant?: true;
 }
 
 const scenarioRoleGrantsOf = (options: AccessAdminCaseOptions, companyA: string | undefined): readonly RoleGrant[] =>
@@ -1572,22 +1605,27 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
     // Scoped intent is persisted as the enrolled runtime identity; the CI admin login only seeds rows.
     const graph = yield* buildAccessGraph({ adminUrl: databases.runtime.connectionString, configuration });
     const moduleKeys = catalog.map((module) => module.moduleId);
+    const includeForeignTenant = options.withoutForeignTenant !== true;
     yield* Effect.all(
       [
         labelled(
           'seed-tenant',
           seedTenant(admin, { companies, moduleKeys, personas, slug: `p14-${seedSuffix}`, tenantId }),
         ),
-        labelled(
-          'seed-foreign-tenant',
-          seedTenant(admin, {
-            companies: foreignCompanies,
-            moduleKeys,
-            personas: foreignPersonas,
-            slug: `p14-foreign-${seedSuffix}`,
-            tenantId: foreignTenantId,
-          }),
-        ),
+        ...(includeForeignTenant
+          ? [
+              labelled(
+                'seed-foreign-tenant',
+                seedTenant(admin, {
+                  companies: foreignCompanies,
+                  moduleKeys,
+                  personas: foreignPersonas,
+                  slug: `p14-foreign-${seedSuffix}`,
+                  tenantId: foreignTenantId,
+                }),
+              ),
+            ]
+          : []),
       ] as const,
       { concurrency: 2 },
     );
@@ -1611,14 +1649,18 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
             scope: yield* scopeFor('owner'),
           }),
         ),
-        labelled(
-          'bootstrap-foreign-owner',
-          graph.bootstrap.bootstrapTenantAccess({
-            legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
-            modules: bootstrapCatalog,
-            scope: yield* scopeFor('foreignOwner'),
-          }),
-        ),
+        ...(includeForeignTenant
+          ? [
+              labelled(
+                'bootstrap-foreign-owner',
+                graph.bootstrap.bootstrapTenantAccess({
+                  legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
+                  modules: bootstrapCatalog,
+                  scope: yield* scopeFor('foreignOwner'),
+                }),
+              ),
+            ]
+          : []),
       ] as const,
       { concurrency: 2 },
     );
@@ -1737,6 +1779,7 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
         foreignHolderOf: (persona) => foreignPersonas.get(persona)?.principalId ?? '',
         foreignTenantId,
         holderOf,
+        includeForeignTenant,
         ownerPrincipal,
         secondCompanyScopeId,
         tenantContextScopeId,
@@ -1761,7 +1804,15 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
       yield* labelled('change-full-access', changeFullAccess(graph, yield* scopeFor('owner')));
     }
     // One reconcile of the tenant through the single Core writer, exactly as a command would.
-    yield* labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') }));
+    yield* labelled(
+      'reconcile',
+      Effect.gen(function* reconcileTenants() {
+        if (includeForeignTenant) {
+          yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('foreignOwner') });
+        }
+        yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') });
+      }),
+    );
 
     const liveContext = yield* labelled('gate', buildGateContext({ configuration, executor: graph.executor }));
     const live = Context.get(liveContext, AccessDecisionGate);

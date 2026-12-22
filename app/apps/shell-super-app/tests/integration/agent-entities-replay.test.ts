@@ -27,7 +27,10 @@ const replayCase = <A, E>(options: Parameters<typeof makeAgentReplay>[1], run: (
     const release = yield* ReplayRelease;
     return yield* withAccessAdminCase(
       (accessCase) => Effect.scoped(makeAgentReplay(accessCase, options, release).pipe(Effect.flatMap(run))),
-      { seedRoleGrants: (companyA) => [replayRoleGrant(options, companyA)] },
+      {
+        seedRoleGrants: (companyA) => [replayRoleGrant(options, companyA)],
+        withoutForeignTenant: true,
+      },
     );
   });
 const wireAgentId = '00000000-0000-4000-8000-000000000004';

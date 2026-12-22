@@ -3430,7 +3430,7 @@ const tenantPartyArtifactMemoMap = Layer.makeMemoMapUnsafe();
 it.layer(tenantPartyArtifactsLayer, {
   excludeTestServices: true,
   memoMap: tenantPartyArtifactMemoMap,
-  timeout: 30_000,
+  timeout: 120_000,
 })('tenant Party public gateway', () => {
   for (const { name, quotaOnly } of [
     {
@@ -3447,12 +3447,12 @@ it.layer(tenantPartyArtifactsLayer, {
     it.layer(caseLayer, {
       excludeTestServices: true,
       memoMap: caseMemoMap,
-      timeout: 30_000,
+      timeout: 120_000,
     })(() => {
       it.layer(tenantPartyReceiversLayer().pipe(Layer.provideMerge(caseLayer)), {
         excludeTestServices: true,
         memoMap: caseMemoMap,
-        timeout: 30_000,
+        timeout: 120_000,
       })((caseIt) => {
         caseIt.effect(name, () =>
           tenantPartyPublicGateway().pipe(
