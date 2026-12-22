@@ -26,6 +26,7 @@ import { SymmyJobNotification } from './symmy-job-notification.service.ts';
 import { SymmyJobCompletionNotificationSchema } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobNotificationStore } from './symmy-job-notification-store.ts';
 import { projectSymmyExecutionJob } from '../persistence/symmy-job-execution-store.ts';
+import type { SymmyJobExecutionStoreError } from '../persistence/symmy-job-execution-store.ts';
 
 export { SymmyEffectAdapters, SymmyEffectAdaptersLive } from './symmy-effect-adapters.service.ts';
 export type {
@@ -54,6 +55,7 @@ const submitWorkloadKey = 'integration.symmy-admit';
 const membershipOrderWaitMs = 120_000;
 /** Ready effects of one dependency wave have no order between them; a small bounded pool overlaps owner HTTP calls. */
 const READY_EFFECT_CONCURRENCY = 4;
+type SymmyJobExecutionStore = ReturnType<(typeof SymmyJobExecutionPersistence)['Service']['storeFor']>;
 // One minute inside the worker's Core maxDeferralMs, which is checked at settlement time.
 const maximumPriceWaitMs = 86_400_000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
@@ -798,6 +800,57 @@ const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(functi
     }),
   );
 });
+const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function* refreshedWave(
+  store: SymmyJobExecutionStore,
+  jobId: string,
+  current: SymmyExecutionJob,
+  refreshedIds: ReadonlySet<string>,
+): Effect.fn.Return<Option.Option<SymmyExecutionJob>, SymmyJobExecutionStoreError> {
+  const narrow = yield* store.readEffectStates(jobId);
+  if (Option.isNone(narrow) || narrow.value.length !== current.effects.length) {
+    return Option.none<SymmyExecutionJob>();
+  }
+  const updateById = new Map(narrow.value.map((update) => [String(update.effectId), update]));
+  if (updateById.size !== narrow.value.length) {
+    return Option.none<SymmyExecutionJob>();
+  }
+  const changed: SymmyExecutionJob['effects'][number][] = [];
+  for (const saved of current.effects) {
+    const effectId = String(saved.effect.ref.effectId);
+    const update = updateById.get(effectId);
+    if (update === undefined) {
+      return Option.none<SymmyExecutionJob>();
+    }
+    if (update.version !== saved.version || update.state !== saved.state || refreshedIds.has(effectId)) {
+      changed.push(saved);
+    }
+  }
+  // Owner receipts and invocation identity are written while the effect runs, so a changed effect needs its full
+  // mutable state for later waves that depend on it. Unchanged effects keep the compact refresh.
+  const full = yield* Effect.forEach(changed, (saved) => store.readEffect(jobId, saved.effect.ref.effectId), {
+    concurrency: READY_EFFECT_CONCURRENCY,
+  });
+  const fullById = new Map<string, SymmyExecutionJob['effects'][number]>();
+  for (const [index, saved] of changed.entries()) {
+    const fresh = full[index];
+    if (fresh === undefined || Option.isNone(fresh) || !sameEffect(fresh.value.effect, saved.effect)) {
+      return Option.none<SymmyExecutionJob>();
+    }
+    fullById.set(String(saved.effect.ref.effectId), fresh.value);
+  }
+  const effects = current.effects.map((saved): SymmyExecutionJob['effects'][number] => {
+    const effectId = String(saved.effect.ref.effectId);
+    const fresh = fullById.get(effectId);
+    if (fresh !== undefined) {
+      return fresh;
+    }
+    const update = updateById.get(effectId);
+    return update === undefined
+      ? saved
+      : { ...saved, outcome: update.outcome, state: update.state, version: update.version };
+  });
+  return Option.some({ ...current, effects });
+});
 const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   context: OutboxWorkerHandlerContext,
   jobId: string,
@@ -838,8 +891,11 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   }
   const persistence = yield* SymmyJobExecutionPersistence;
   const attempted = new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]);
+  const refreshedIds = new Set(ready.map(({ effect }) => String(effect.ref.effectId)));
   const loaded = yield* Effect.result(
-    inScope(context, (scope) => persistence.storeFor(scope.routineInvoker, scope.tenantId).load(jobId)),
+    inScope(context, (scope) =>
+      readRefreshedWave(persistence.storeFor(scope.routineInvoker, scope.tenantId), jobId, state.current, refreshedIds),
+    ),
   );
   if (Result.isFailure(loaded)) {
     // A membership waiting for an earlier order keeps its deferral even when the refresh fails: the job ends this
@@ -856,7 +912,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     };
   }
   const refreshed = loaded.success;
-  if (Option.isNone(refreshed) || !validJob(refreshed.value, context)) {
+  if (Option.isNone(refreshed)) {
     return yield* symmyJobWorkerInvalid();
   }
   return {
