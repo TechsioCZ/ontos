@@ -151,6 +151,15 @@ const dependenciesFor = (job: SymmyExecutionJob, effect: SymmyPinnedEffect) => {
   });
 };
 
+const settledDependencyAccepted = (saved: SymmyExecutionJob['effects'][number]): boolean => {
+  const outcome = Option.getOrUndefined(saved.outcome ?? Option.none());
+  return (
+    saved.state === 'settled' &&
+    outcome !== undefined &&
+    (outcome.status === 'accepted_change' || outcome.status === 'accepted_no_change' || outcome.status === 'duplicate')
+  );
+};
+
 interface AdapterOptionalContext {
   inventoryBackendId?: string;
   legalEntityId?: string;
@@ -280,17 +289,25 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
         context,
         Effect.fn('SymmyJobWorker.readOriginalActionInvocation')(function* readOriginal(scope) {
           const current = yield* persistence.storeFor(scope.routineInvoker, scope.tenantId).load(job.jobId);
-          const saved = Option.getOrUndefined(current)?.effects.find(
-            (entry) => entry.effect.ref.effectId === effect.ref.effectId,
-          );
-          const storedAuth = Option.getOrUndefined(saved?.ownerAuthContextRef ?? Option.none());
+          const persisted = Option.getOrUndefined(current);
+          const own = persisted?.effects.find((entry) => entry.effect.ref.effectId === effect.ref.effectId);
+          if (persisted === undefined || own === undefined || !sameEffect(own.effect, effect)) {
+            return yield* symmyJobWorkerInvalid();
+          }
+          const saved =
+            input.idempotencyKey === effect.ref.effectId
+              ? own
+              : dependenciesFor(persisted, effect).find(
+                  (entry) => entry.effect.ref.effectId === input.idempotencyKey && settledDependencyAccepted(entry),
+                );
+          if (saved === undefined || input.actionKey !== saved.effect.ref.operation.entrypointKey) {
+            return yield* symmyJobWorkerInvalid();
+          }
+          const storedAuth = Option.getOrUndefined(saved.ownerAuthContextRef ?? Option.none());
           if (
-            saved === undefined ||
             storedAuth === undefined ||
             Option.getOrUndefined(saved.ownerRequestHash ?? Option.none()) !== input.requestHash ||
-            Option.getOrUndefined(saved.ownerExecutorPrincipalId ?? Option.none()) !== input.originalPrincipalId ||
-            input.actionKey !== effect.ref.operation.entrypointKey ||
-            input.idempotencyKey !== effect.ref.effectId
+            Option.getOrUndefined(saved.ownerExecutorPrincipalId ?? Option.none()) !== input.originalPrincipalId
           ) {
             return yield* symmyJobWorkerInvalid();
           }

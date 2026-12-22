@@ -7,6 +7,7 @@ import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outb
 import { DateTime, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
+import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
 import { assert, describe, expect, it } from 'effect-rstest';
@@ -229,6 +230,8 @@ const defaultRecover = (effect: SymmyPinnedEffect): Effect.Effect<SymmyOriginalE
     outcome: { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'accepted_change' },
     status: 'settled',
   });
+type OriginalActionInvocationRead = OutboxWorkerTenantScopeView['readOriginalActionInvocation'];
+const noOriginalInvocation = (_query: Parameters<OriginalActionInvocationRead>[0]) => Effect.succeed(Option.none());
 
 const claimMode = (state: string): SymmyEffectClaim['mode'] => {
   if (state === 'planned' || state === 'blocked') {
@@ -252,16 +255,19 @@ const harness = () => {
   const claimed: string[] = [];
   const executed: SymmyPinnedEffect[] = [];
   const recovered: SymmyPinnedEffect[] = [];
+  const originalReads: Parameters<OutboxWorkerTenantScopeView['readOriginalActionInvocation']>[0][] = [];
+  let readOriginal: OriginalActionInvocationRead = noOriginalInvocation;
   let execute: (
     effect: SymmyPinnedEffect,
     pin: SymmyEffectAdapterInput['recordOwnerRequest'],
+    input: SymmyEffectAdapterInput,
   ) => ReturnType<typeof defaultExecute> = defaultExecute;
   let recover = defaultRecover;
   const adapter: SymmyEffectAdapter = {
-    execute: ({ effect, recordOwnerRequest }) =>
+    execute: (input) =>
       Effect.suspend(() => {
-        executed.push(effect);
-        return execute(effect, recordOwnerRequest);
+        executed.push(input.effect);
+        return execute(input.effect, input.recordOwnerRequest, input);
       }),
     operation,
     recover: ({ effect }) =>
@@ -481,7 +487,11 @@ const harness = () => {
     ) =>
       observe({
         completionPublisher: { publish: () => Effect.die('Completion belongs to Core delivery') },
-        readOriginalActionInvocation: () => Effect.succeed(Option.none()),
+        readOriginalActionInvocation: (query) =>
+          Effect.suspend(() => {
+            originalReads.push(query);
+            return readOriginal(query);
+          }),
         readWorkloadPrincipalEligibility: ({ kind }) =>
           Effect.sync(() => (kind === 'system' ? systemEligible : originalEligible)),
         routineInvoker: unusedInvoker,
@@ -548,12 +558,16 @@ const harness = () => {
     orderReady: (value: boolean) => {
       orderReady = value;
     },
+    originalReads,
     /** Every job load fails as unavailable once this many owner calls have run. */
     originalEligible: (value: boolean) => {
       originalEligible = value;
     },
     outageAfterExecutions: (value: number) => {
       outageAfterExecutions = value;
+    },
+    readOriginal: (value: OriginalActionInvocationRead) => {
+      readOriginal = value;
     },
     recover: (value: typeof recover) => {
       recover = value;
@@ -1495,4 +1509,180 @@ describe('Symmy durable execution and original-effect recovery', () => {
         }),
     );
   }
+
+  const originalParent = {
+    effect: {
+      ...pinned(siblingId, 'parent'),
+      ref: {
+        ...pinned(siblingId, 'parent').ref,
+        operation: {
+          ...operation,
+          entrypointKey: 'integration.symmy.fixture-parent',
+        },
+      },
+    },
+    outcome: { effectId: siblingId, owner: operation.moduleId, status: 'accepted_change' },
+    ownerAuthContextRef: 'fixture-original-parent-authorization',
+    ownerExecutorPrincipalId: systemId,
+    ownerInvocationId: '10000000-0000-4000-8000-0000000000ee',
+    ownerRequestHash: 'b'.repeat(64),
+    state: 'settled',
+    version: 2,
+  };
+  const dependentAxes = {
+    ...pinned(effectId, 'dependent-axes'),
+    dependsOn: ['parent'],
+  };
+  const parentQuery = {
+    actionKey: originalParent.effect.ref.operation.entrypointKey,
+    idempotencyKey: siblingId,
+    originalPrincipalId: systemId,
+    requestHash: originalParent.ownerRequestHash,
+  };
+  const { dependsOn: _declaredParent, ...undeclaredAxes } = dependentAxes;
+  type DependencyChild = typeof dependentAxes | typeof undeclaredAxes;
+  const dependencyJob = (
+    parent: { readonly effect: typeof originalParent.effect } = originalParent,
+    child: DependencyChild = dependentAxes,
+  ) =>
+    parseJob({
+      ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+      effects: [{ effect: child, outcome: null, state: 'planned', version: 0 }, parent],
+      plan: { items: [{ effects: [child, parent.effect], itemId, itemKey: 'item' }] },
+    });
+  const acceptedOutcome = Schema.decodeUnknownSync(SymmyEffectOutcomeSchema)({
+    effectId,
+    owner: operation.moduleId,
+    status: 'accepted_change',
+  });
+
+  it.effect('reads the original parent invocation through a declared, settled dependency', () =>
+    Effect.gen(function* readDeclaredDependency() {
+      const fixture = harness();
+      fixture.replaceJob(dependencyJob(originalParent, { ...dependentAxes }));
+      fixture.execute((_effect, _pin, input) =>
+        Effect.gen(function* executeDependentAxes() {
+          const original = yield* input.readOriginalActionInvocation(parentQuery);
+          expect(Option.getOrUndefined(original)?.status).toBe('succeeded');
+          return acceptedOutcome;
+        }),
+      );
+      fixture.readOriginal(() =>
+        Effect.succeed(Option.some({ actionInvocationId: originalParent.ownerInvocationId, status: 'succeeded' })),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.originalReads).toEqual([
+        {
+          ...parentQuery,
+          authContextRef: originalParent.ownerAuthContextRef,
+        },
+      ]);
+      expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'settled']);
+    }),
+  );
+
+  it.effect('keeps the current effect identity readable while refusing undeclared and altered owner tuples', () =>
+    Effect.gen(function* refuseOriginalInvocationBypass() {
+      const cases = [
+        {
+          child: undeclaredAxes,
+          label: 'undeclared sibling',
+          query: parentQuery,
+        },
+        {
+          child: dependentAxes,
+          label: 'wrong action key',
+          query: { ...parentQuery, actionKey: dependentAxes.ref.operation.entrypointKey },
+        },
+        {
+          child: dependentAxes,
+          label: 'wrong request hash',
+          query: { ...parentQuery, requestHash: 'c'.repeat(64) },
+        },
+        {
+          child: dependentAxes,
+          label: 'wrong original principal',
+          query: { ...parentQuery, originalPrincipalId: '10000000-0000-4000-8000-0000000000cc' },
+        },
+      ];
+      for (const { child, label, query } of cases) {
+        const fixture = harness();
+        fixture.replaceJob(dependencyJob(originalParent, child));
+        let failure: string | undefined;
+        fixture.execute((_effect, _pin, input) =>
+          Effect.gen(function* tryUndocumentedParent() {
+            const result = yield* Effect.result(input.readOriginalActionInvocation(query));
+            if (Result.isFailure(result)) {
+              failure = result.failure.code;
+            }
+            return acceptedOutcome;
+          }),
+        );
+        const result = yield* Effect.result((yield* fixture.makeWorker()).execute({ jobId }, context));
+        expect(Result.isSuccess(result), label).toBe(true);
+        expect(failure, label).toBe('symmy_job_worker_unavailable');
+        expect(fixture.originalReads, label).toEqual([]);
+      }
+
+      const unavailableParents = [
+        { ...originalParent, outcome: null, state: 'indeterminate', version: 1 },
+        { ...originalParent, outcome: { effectId: siblingId, owner: operation.moduleId, status: 'denied' } },
+      ];
+      for (const parent of unavailableParents) {
+        const fixture = harness();
+        fixture.replaceJob(dependencyJob());
+        let failure: string | undefined;
+        fixture.execute((_effect, _pin, input) =>
+          Effect.gen(function* tryUnavailableParent() {
+            fixture.replaceJob(dependencyJob(parent));
+            const result = yield* Effect.result(input.readOriginalActionInvocation(parentQuery));
+            if (Result.isFailure(result)) {
+              failure = result.failure.code;
+            }
+            return acceptedOutcome;
+          }),
+        );
+        yield* Effect.result((yield* fixture.makeWorker()).execute({ jobId }, context));
+        expect(failure).toBe('symmy_job_worker_unavailable');
+        expect(fixture.originalReads).toEqual([]);
+      }
+
+      const current = harness();
+      const currentEffect = undeclaredAxes;
+      current.replaceJob(
+        parseJob({
+          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          effects: [
+            {
+              effect: currentEffect,
+              outcome: null,
+              ownerAuthContextRef: originalParent.ownerAuthContextRef,
+              ownerExecutorPrincipalId: systemId,
+              ownerInvocationId: originalParent.ownerInvocationId,
+              ownerRequestHash: originalParent.ownerRequestHash,
+              state: 'planned',
+              version: 0,
+            },
+          ],
+          plan: { items: [{ effects: [currentEffect], itemId, itemKey: 'item' }] },
+        }),
+      );
+      current.execute((_effect, _pin, input) =>
+        Effect.gen(function* readCurrent() {
+          const original = yield* input.readOriginalActionInvocation({
+            ...parentQuery,
+            actionKey: currentEffect.ref.operation.entrypointKey,
+            idempotencyKey: effectId,
+          });
+          expect(Option.getOrUndefined(original)?.status).toBe('succeeded');
+          return acceptedOutcome;
+        }),
+      );
+      current.readOriginal(() =>
+        Effect.succeed(Option.some({ actionInvocationId: originalParent.ownerInvocationId, status: 'succeeded' })),
+      );
+      yield* (yield* current.makeWorker()).execute({ jobId }, context);
+      expect(current.originalReads).toHaveLength(1);
+    }),
+  );
 });
