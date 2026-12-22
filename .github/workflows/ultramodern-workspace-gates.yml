@@ -162,7 +162,8 @@ jobs:
       integrationBrowser: ${{ steps.selection.outputs.integrationBrowser || steps.changes.outputs.integrationBrowser }}
       integrationOwners: ${{ steps.selection.outputs.integrationOwners || steps.changes.outputs.integrationOwners }}
       integrationTopology: ${{ steps.selection.outputs.integrationTopology || steps.changes.outputs.integrationTopology }}
-      seed-run: ${{ steps.seed.outputs.run || steps.full-seed.outputs.run }}
+      seed-run: ${{ steps.seed.outputs.run }}
+      seed-artifacts: ${{ steps.seed.outputs.artifacts || '{}' }}
       stageUnits: ${{ steps.stage-units.outputs.shards }}
     steps:
       - name: Harden Runner
@@ -204,35 +205,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE_FULL: ${{ inputs.force-ci-full }}
         run: bash app/scripts/plan-ci-changes.sh "$RUNNER_TEMP/ci-changed-paths"
-      # The build shards start from the unit outputs of the run that proved the commit this plan compares with, so they
-      # build only the units whose inputs changed since. Only a successful trunk push or candidate/* dispatch of this
-      # workflow on that commit, or one of its nearest ancestors, of the trunk's history counts; why that is the only
-      # trustworthy seed is written at the lookup. No such run leaves the output empty and every unit builds.
+      # Force controls gate selection only. For a full candidate use the landed demo merge base, never
+      # an unlanded candidate parent. Full demo dispatches still accept only earlier demo pushes.
       - name: Find the run whose unit outputs the build shards start from
         id: seed
-        if: steps.changes.outputs.base != '' && steps.changes.outputs.mode != 'docs' && (steps.candidate.outputs.base != '' || (github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm'))
+        if: >-
+          (steps.changes.outputs.base != '' && steps.changes.outputs.mode != 'docs' &&
+            (steps.candidate.outputs.base != '' || (github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm'))) ||
+          (github.event_name == 'workflow_dispatch' && inputs.force-ci-full &&
+            (github.ref == 'refs/heads/demo/sales-crm' ||
+              (startsWith(github.ref, 'refs/heads/candidate/') && inputs.base-ref == 'demo/sales-crm')))
         env:
           BASE_SHA: ${{ steps.changes.outputs.base }}
           GH_TOKEN: ${{ github.token }}
+          FORCE_FULL: ${{ inputs.force-ci-full }}
         run: bash app/scripts/ci/seed-units.sh find
-      # A full dispatch has no comparison base. Search only behind this checkout, without narrowing the plan.
-      # find also accepts landed candidate runs; only publish a trunk push for a forced demo build.
-      - name: Find a trusted trunk push for the full demo Node builds
-        id: full-seed
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          base="$(git rev-parse --verify HEAD^1)" || exit 0
-          result="$(mktemp)" || exit 0
-          trap 'rm -f "$result"' EXIT
-          BASE_SHA="$base" GITHUB_OUTPUT="$result" bash app/scripts/ci/seed-units.sh find || exit 0
-          run="$(sed -n 's/^run=//p' "$result")"
-          [[ "$run" =~ ^[0-9]+$ ]] || exit 0
-          producer="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.event + ":" + .head_branch')" || exit 0
-          if [[ "$producer" == push:demo/sales-crm ]]; then
-            echo "run=$run" >>"$GITHUB_OUTPUT"
-          fi
       - name: Record the documentation or exact-commit no-op
         if: steps.changes.outputs.mode == 'docs' || steps.changes.outputs.mode == 'proven'
         env:
@@ -394,11 +381,12 @@ jobs:
       # shard deal holds only some of this shard's units: in each case the rest builds as without a seed.
       - name: Download the shard's unit outputs from the seed run
         id: seed-download
-        if: needs.ci-plan.outputs.seed-run != ''
+        if: needs.ci-plan.outputs.seed-run != '' && fromJSON(needs.ci-plan.outputs.seed-artifacts)[format('node-units-{0}', matrix.shard)] != ''
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: node-units-${{ matrix.shard }}
+          artifact-ids: ${{ fromJSON(needs.ci-plan.outputs.seed-artifacts)[format('node-units-{0}', matrix.shard)] }}
+          digest-mismatch: error
           path: ${{ runner.temp }}/seed-units
           run-id: ${{ needs.ci-plan.outputs.seed-run }}
           github-token: ${{ github.token }}
@@ -423,7 +411,10 @@ jobs:
         working-directory: app
         env:
           BUILD_UNITS: ${{ steps.cached-plan.outputs.build }}
-        run: mise exec -- bash scripts/ci/build-units.sh
+          KEPT_UNITS: ${{ steps.cached-plan.outputs.keep }}
+        run: |
+          printf 'Kept: %s\nBuilding: %s\n' "${KEPT_UNITS:-none}" "${BUILD_UNITS:-none}"
+          mise exec -- bash scripts/ci/build-units.sh
 
       - name: Verify every unit output of the shard
         working-directory: app

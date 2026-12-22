@@ -2,7 +2,8 @@
 # A build shard of the gates starts from the unit outputs of the run that proved the commit this run compares with, so
 # it builds only the units whose inputs changed since then. Two subcommands:
 #
-#   find           In ci-plan, with BASE_SHA the commit the plan compares with: run=<id> of the seed run, or nothing.
+#   find           In ci-plan, with BASE_SHA the commit the plan compares with (or, when FORCE_FULL is true, the
+#                  dispatch ref's landed base): run=<id> and immutable artifact IDs, or nothing.
 #   unpack <file>  In a build shard, with SHARD_UNITS: moves the dist/ and .output/ of each of the shard's units out of
 #                  the seed archive (node-units-<shard> of the seed run) into the checkout, both or neither.
 #                  scripts/ci/unit-output-cache.mts plan then keeps a unit only when its receipt matches this checkout,
@@ -38,6 +39,18 @@ no_seed() {
 find_seed() {
   : "${GITHUB_OUTPUT:?Actions output file is required}"
   local repository="${GITHUB_REPOSITORY:-}" base="${BASE_SHA:-}"
+  local push_only=false
+  if [[ "${FORCE_FULL:-false}" == true ]]; then
+    # Full selection may skip affected-test narrowing, but never reuses an unlanded or cross-environment build.
+    case "${GITHUB_REF:-}" in
+      refs/heads/candidate/*) base="$(git merge-base HEAD "refs/remotes/origin/$TRUNK")" || no_seed 'No landed base.' ;;
+      "refs/heads/$TRUNK")
+        push_only=true
+        base="$(git rev-parse --verify HEAD^1)" || no_seed 'No trunk parent.'
+        ;;
+      *) no_seed 'No trusted full-build base.' ;;
+    esac
+  fi
   [[ "$base" =~ ^[0-9a-f]{40}$ ]] || no_seed 'This run compares with no commit.'
   local workflow_id
   workflow_id="$(gh api "repos/$repository/actions/runs/${GITHUB_RUN_ID:-}" --jq '.workflow_id')" || workflow_id=''
@@ -46,7 +59,7 @@ find_seed() {
   commits="$(git rev-list --first-parent --max-count="$SEED_COMMITS" "$base" --)" ||
     no_seed "The history of $base is unreadable."
 
-  local sha runs seeds run_id url artifacts count
+  local sha runs seeds run_id url artifacts ids
   for sha in $commits; do
     if ! git merge-base --is-ancestor "$sha" "refs/remotes/origin/$TRUNK" 2>/dev/null; then
       echo "$sha is not in the history of $TRUNK; its runs do not count."
@@ -58,12 +71,12 @@ find_seed() {
       continue
     }
     seeds="$(jq -r --arg sha "$sha" --arg repository "$repository" --arg trunk "$TRUNK" \
-      --argjson workflow "$workflow_id" \
+      --argjson workflow "$workflow_id" --argjson pushOnly "$push_only" \
       '.workflow_runs | map(select(.workflow_id == $workflow and .head_sha == $sha
         and .repository.full_name == $repository and .head_repository.full_name == $repository
         and .status == "completed" and .conclusion == "success"
         and ((.event == "push" and .head_branch == $trunk)
-          or (.event == "workflow_dispatch" and (.head_branch | startswith("candidate/"))))))
+          or ($pushOnly == false and .event == "workflow_dispatch" and (.head_branch | startswith("candidate/"))))))
       | sort_by(.created_at) | reverse | .[] | select((.id | type) == "number") | "\(.id) \(.html_url)"' <<<"$runs")" ||
       seeds=''
     while read -r run_id url; do
@@ -73,12 +86,17 @@ find_seed() {
         echo "The artifacts of $url are unreadable; it does not count."
         continue
       }
-      count="$(jq -r --arg sha "$sha" --argjson run "$run_id" '[.artifacts[]
-        | select((.name | test("^node-units-[0-9]+$")) and .expired == false
-          and .workflow_run.id == $run and .workflow_run.head_sha == $sha)] | length' <<<"$artifacts")" || count=0
-      if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+      # Pin each download at discovery. An overwrite creates a new ID; a missing or ambiguous shard builds cold.
+      ids="$(jq -c --arg sha "$sha" --argjson run "$run_id" '[.artifacts[]
+        | select((.name | test("^node-units-[1-9][0-9]*$")) and .expired == false
+          and .workflow_run.id == $run and .workflow_run.head_sha == $sha
+          and (.id | type == "number" and . > 0 and . == floor)
+          and (.digest | strings | test("^sha256:[0-9a-f]{64}$")))]
+        | group_by(.name) | map(select(length == 1) | .[0] | {key: .name, value: (.id | tostring)})
+        | from_entries' <<<"$artifacts")" || ids='{}'
+      if [[ -n "$ids" && "$ids" != '{}' ]]; then
         echo "The build shards start from the unit outputs of $url, a successful run of this workflow on $sha."
-        printf 'run=%s\n' "$run_id" >>"$GITHUB_OUTPUT"
+        printf 'run=%s\nartifacts=%s\n' "$run_id" "$ids" >>"$GITHUB_OUTPUT"
         return 0
       fi
       echo "$url holds no unexpired unit outputs; it does not count."
