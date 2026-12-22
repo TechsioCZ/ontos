@@ -54,11 +54,7 @@ import {
 } from '../../api/modules/installed-module-catalog.ts';
 import { declaredActionAuthorities } from '../../../../packages/core-runtime/src/permissions/action-authority.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
-import {
-  buildAccessGraph,
-  replacedDatabase,
-  ACCESS_ADMIN_TEMPLATE_DATABASE as TEMPLATE_DATABASE,
-} from '../support/access-admin-real-gate-fixture.ts';
+import { buildAccessGraph, cloneDatabase, replacedDatabase } from '../support/access-admin-real-gate-fixture.ts';
 
 /*
  * The agent platform's caller authority, measured against the real stack: `callerModuleAccess` and the Action
@@ -261,7 +257,7 @@ export const withAuthorityCase = <A, E, R>(
       const server = yield* loadDatabaseConnectionPair();
       const caseDatabase = `acting_authority_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
       const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
-      yield* serverAdmin.unsafe(`create database "${caseDatabase}" template "${TEMPLATE_DATABASE}"`);
+      yield* cloneDatabase(serverAdmin, caseDatabase);
       yield* Effect.addFinalizer(() =>
         serverAdmin.unsafe(`drop database if exists "${caseDatabase}" with (force)`).pipe(Effect.orDie),
       );

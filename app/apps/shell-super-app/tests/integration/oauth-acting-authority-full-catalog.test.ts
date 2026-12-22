@@ -63,8 +63,8 @@ import { describeLiveGrant, loadActingAuthority } from '../../api/oauth-connecti
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import {
   buildAccessGraph,
+  cloneDatabase,
   replacedDatabase,
-  ACCESS_ADMIN_TEMPLATE_DATABASE as TEMPLATE_DATABASE,
   accessAdminTemplateLayer,
 } from '../support/access-admin-real-gate-fixture.ts';
 
@@ -301,7 +301,7 @@ const withAuthorityCase = <A, E, R>(
       const server = yield* loadDatabaseConnectionPair();
       const caseDatabase = `acting_authority_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
       const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
-      yield* serverAdmin.unsafe(`create database "${caseDatabase}" template "${TEMPLATE_DATABASE}"`);
+      yield* cloneDatabase(serverAdmin, caseDatabase);
       yield* Effect.addFinalizer(() =>
         serverAdmin.unsafe(`drop database if exists "${caseDatabase}" with (force)`).pipe(Effect.orDie),
       );

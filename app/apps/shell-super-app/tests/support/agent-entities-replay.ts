@@ -59,7 +59,7 @@ import type { ConnectionsAdminDeps } from '../../api/oauth-connections-admin/por
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { unusedAccessPeopleBff, AccessPeopleBff } from './access-people-bff-double.ts';
 import { buildAccessGraph } from './access-admin-real-gate-fixture.ts';
-import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
+import type { AccessAdminCase, RoleGrant } from './access-admin-real-gate-fixture.ts';
 
 export const transport = { correlationId: 'agent-replay-correlation', idempotencyKey: 'agent-replay-original-key' };
 export const readTransport = { correlationId: transport.correlationId };
@@ -74,13 +74,23 @@ interface CleanupState {
   failStep: string | null;
 }
 
-interface ReplayOptions {
+export interface ReplayOptions {
   readonly actionPermission?: 'allowed' | 'denied';
   readonly batchCount?: number;
   readonly claimedSibling?: boolean;
   readonly exists?: boolean;
   readonly member?: boolean;
 }
+
+/** The scenario role the replay grants before it asks its first gate question. */
+export const replayRoleGrant = (options: ReplayOptions, legalEntityId: string): RoleGrant => ({
+  capabilityKeys:
+    options.actionPermission === 'denied'
+      ? [AGENTS_DECLARATION, PROPOSAL_COMMAND_DECLARATION]
+      : [PROPOSAL_COMMAND_DECLARATION],
+  legalEntityId,
+  persona: options.actionPermission === 'denied' ? 'member' : 'companyAdmin',
+});
 
 /** One owned PostgreSQL case. Only the explicit cleanup ports and faulting service calls are controlled. */
 export const makeAgentReplay = Effect.fn('AgentReplay.make')(function* buildReplay(
@@ -93,15 +103,6 @@ export const makeAgentReplay = Effect.fn('AgentReplay.make')(function* buildRepl
     return yield* Effect.die('The case must seed a company');
   }
   const persona = options.actionPermission === 'denied' ? 'member' : 'companyAdmin';
-  // The seeded role holds admin keys only. Withdrawal also needs the routine proposal Action's own run cell.
-  yield* accessCase.grantRole({
-    capabilityKeys:
-      options.actionPermission === 'denied'
-        ? [AGENTS_DECLARATION, PROPOSAL_COMMAND_DECLARATION]
-        : [PROPOSAL_COMMAND_DECLARATION],
-    legalEntityId: company,
-    persona,
-  });
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(
     yield* accessCase.scopeFor(persona, company),
   );

@@ -9,7 +9,13 @@ import { ConnectionsForbidden } from '../../api/oauth-connections-admin/connecti
 import { ConnectionsGone } from '../../api/oauth-connections-admin/connections-gone.ts';
 import { ConnectionsInvalid } from '../../api/oauth-connections-admin/connections-invalid.ts';
 import { accessAdminTemplateLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
-import { firstBatchId, makeAgentReplay, readTransport, transport } from '../support/agent-entities-replay.ts';
+import {
+  firstBatchId,
+  makeAgentReplay,
+  readTransport,
+  replayRoleGrant,
+  transport,
+} from '../support/agent-entities-replay.ts';
 import { installedReleaseComposition } from '../support/installed-release-composition.ts';
 
 // Deriving the release bundles every installed module. Only the release is common to the replay cases.
@@ -19,8 +25,9 @@ type Replay = Effect.Success<ReturnType<typeof makeAgentReplay>>;
 const replayCase = <A, E>(options: Parameters<typeof makeAgentReplay>[1], run: (test: Replay) => Effect.Effect<A, E>) =>
   Effect.gen(function* runReplayCase() {
     const release = yield* ReplayRelease;
-    return yield* withAccessAdminCase((accessCase) =>
-      Effect.scoped(makeAgentReplay(accessCase, options, release).pipe(Effect.flatMap(run))),
+    return yield* withAccessAdminCase(
+      (accessCase) => Effect.scoped(makeAgentReplay(accessCase, options, release).pipe(Effect.flatMap(run))),
+      { seedRoleGrants: (companyA) => [replayRoleGrant(options, companyA)] },
     );
   });
 const wireAgentId = '00000000-0000-4000-8000-000000000004';

@@ -105,8 +105,8 @@ import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import {
   buildAccessGraph,
+  cloneDatabase,
   replacedDatabase,
-  ACCESS_ADMIN_TEMPLATE_DATABASE as TEMPLATE_DATABASE,
   accessAdminTemplateLayer,
 } from '../support/access-admin-real-gate-fixture.ts';
 
@@ -833,7 +833,7 @@ const withStageCase = <A, E, R>(run: (stageCase: StageCase) => Effect.Effect<A, 
       const server = yield* loadDatabaseConnectionPair();
       const caseDatabase = `agent_approval_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
       const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
-      yield* serverAdmin.unsafe(`create database "${caseDatabase}" template "${TEMPLATE_DATABASE}"`);
+      yield* cloneDatabase(serverAdmin, caseDatabase);
       yield* Effect.addFinalizer(() =>
         serverAdmin.unsafe(`drop database if exists "${caseDatabase}" with (force)`).pipe(Effect.orDie),
       );

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { diagnosticScope, finalizing } from './access-admin-finalizer-diagnostics.ts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
@@ -72,7 +72,20 @@ import type { CoreDatabaseExecutor } from '../../../../packages/core-runtime/src
 import { AccessChangesStore } from '../../../../packages/core-runtime/src/access/changes/persistence/store.ts';
 import { followsFullAccess } from '../../../../packages/core-runtime/src/access/changes/release-roles.ts';
 import { planRoleCellEdit } from '../../../../packages/core-runtime/src/access/changes/role-edits.ts';
-import { Cause, Context, DateTime, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
+import {
+  Cause,
+  Config,
+  Context,
+  DateTime,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Redacted,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 
@@ -116,6 +129,7 @@ const UNREACHABLE_SPICEDB_ENDPOINT = '127.0.0.1:1';
  * module instances in one worker, and the scoped layer drops only its own template.
  */
 export const ACCESS_ADMIN_TEMPLATE_DATABASE = `p14_access_admin_template_${process.pid}_${globalThis.crypto.randomUUID().slice(0, 8)}`;
+let activeTemplateDatabase = ACCESS_ADMIN_TEMPLATE_DATABASE;
 const CASE_DATABASE_PREFIX = 'p14_access_admin_';
 const LOGIN_ROLES = ['ontos_runtime', 'party_registry_runtime', 'party_registry_worker'] as const;
 
@@ -332,10 +346,14 @@ export const DECISION_AT = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00
 // ---------------------------------------------------------------------------------------------
 
 const runStatements = (client: PgClient.PgClient, statements: readonly string[]) =>
-  Effect.forEach(statements, (statement) => client.unsafe(statement).pipe(Effect.orDie), {
-    concurrency: 1,
-    discard: true,
-  });
+  client
+    .withTransaction(
+      Effect.forEach(statements, (statement) => client.unsafe(statement), {
+        concurrency: 1,
+        discard: true,
+      }),
+    )
+    .pipe(Effect.orDie);
 
 export const replacedDatabase = (connectionString: string, database: string): string => {
   const url = new URL(connectionString);
@@ -347,7 +365,7 @@ export const dropDatabase = (admin: PgClient.PgClient, database: string) =>
   admin.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie);
 
 export const cloneDatabase = (admin: PgClient.PgClient, database: string) =>
-  admin.unsafe(`create database "${database}" template "${ACCESS_ADMIN_TEMPLATE_DATABASE}"`).pipe(Effect.orDie);
+  admin.unsafe(`create database "${database}" template "${activeTemplateDatabase}"`).pipe(Effect.orDie);
 
 /** A pool the caller's own scope owns and closes; never a client whose scope already ended. */
 export const openPgPool = (connectionString: string, maxConnections: number) =>
@@ -381,21 +399,23 @@ const prepareLoginRoles = (admin: PgClient.PgClient) =>
     }),
   );
 
+const templateGrants = [
+  'grant usage on schema core to ontos_runtime',
+  'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
+  'grant usage, select on all sequences in schema core to ontos_runtime',
+  'grant execute on all functions in schema core to ontos_runtime',
+  'grant usage on schema auth to ontos_runtime',
+  'grant select, insert, update, delete on all tables in schema auth to ontos_runtime',
+  'grant usage, select on all sequences in schema auth to ontos_runtime',
+] as const;
+
 /** The suite's template: the committed core and staff-auth schemas and database-local grants. */
 const buildTemplateDatabase = (connectionString: string) =>
   Effect.gen(function* buildTemplate() {
     yield* applyMigrationDirectory(connectionString, coreMigrationDirectory.pathname, retiredCoreMigrationDirectories);
     yield* applyMigrationDirectory(connectionString, authMigrationDirectory.pathname);
     const admin = yield* openPgPool(connectionString, 1);
-    yield* runStatements(admin, [
-      'grant usage on schema core to ontos_runtime',
-      'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
-      'grant usage, select on all sequences in schema core to ontos_runtime',
-      'grant execute on all functions in schema core to ontos_runtime',
-      'grant usage on schema auth to ontos_runtime',
-      'grant select, insert, update, delete on all tables in schema auth to ontos_runtime',
-      'grant usage, select on all sequences in schema auth to ontos_runtime',
-    ]);
+    yield* runStatements(admin, templateGrants);
   }).pipe(Effect.scoped);
 
 /** The one template every case clones: built once for the suite. */
@@ -406,20 +426,90 @@ const labelled = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>): Effect
 export const serverConnections = loadDatabaseConnectionPair().pipe(Effect.orDie);
 export const serverAdminUrl = serverConnections.pipe(Effect.map((connections) => connections.admin.connectionString));
 
-const prepareTemplateDatabase = (name: string) =>
-  Effect.gen(function* prepareTemplate() {
-    const adminUrl = yield* serverAdminUrl;
-    const admin = yield* openPgPool(adminUrl, 1);
-    yield* prepareLoginRoles(admin);
-    yield* dropDatabase(admin, name);
-    yield* admin.unsafe(`create database "${name}"`).pipe(Effect.orDie);
-    yield* buildTemplateDatabase(replacedDatabase(adminUrl, name));
-  }).pipe(
-    Effect.scoped,
-    Effect.tapCause((cause) => Effect.logError('P14 template database failed', cause)),
-    Effect.provide(NodeServices.layer),
-    Effect.orDie,
-  );
+const templateDatabaseExists = (admin: PgClient.PgClient, name: string) =>
+  admin
+    .unsafe<{ readonly present: boolean }>('select exists (select 1 from pg_database where datname = $1) as present', [
+      name,
+    ])
+    .pipe(
+      Effect.map((rows) => rows[0]?.present === true),
+      Effect.orDie,
+    );
+
+/**
+ * The content address of the template on an isolated CI worker cluster: every migration file that builds it and
+ * every grant. A cluster belongs to one job, so all its test files share one build instead of repeating it in
+ * every process; another commit's content has another name and never reuses it.
+ */
+const ciTemplateDatabase = Effect.gen(function* templateDatabaseName() {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const digest = createHash('sha256').update('p14-access-admin-template-v1');
+  for (const [directory, retired] of [
+    [coreMigrationDirectory, retiredCoreMigrationDirectories],
+    [authMigrationDirectory, new Set<string>()],
+  ] as const) {
+    for (const name of (yield* fileSystem.readDirectory(directory.pathname).pipe(Effect.orDie))
+      .filter((entry) => !retired.has(entry))
+      .toSorted()) {
+      const file = path.join(directory.pathname, name, 'migration.sql');
+      if (!(yield* fileSystem.exists(file).pipe(Effect.orDie))) {
+        continue;
+      }
+      digest.update(`\0${name}\0${yield* fileSystem.readFileString(file).pipe(Effect.orDie)}`);
+    }
+  }
+  for (const grant of templateGrants) {
+    digest.update(`\0${grant}`);
+  }
+  return `p14_access_admin_tpl_${digest.digest('hex').slice(0, 24)}`;
+});
+
+let sharedTemplateActive = false;
+
+const prepareSharedTemplateDatabase = (admin: PgClient.PgClient, adminUrl: string) =>
+  Effect.gen(function* prepareSharedTemplate() {
+    const name = yield* ciTemplateDatabase;
+    if (!(yield* templateDatabaseExists(admin, name))) {
+      const building = `p14_access_admin_build_${process.pid}_${globalThis.crypto.randomUUID().slice(0, 8)}`;
+      yield* admin.unsafe(`create database "${building}"`).pipe(Effect.orDie);
+      yield* buildTemplateDatabase(replacedDatabase(adminUrl, building)).pipe(
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit) ? dropDatabase(admin, building).pipe(Effect.ignore) : Effect.void,
+        ),
+      );
+      const renamed = yield* admin.unsafe(`alter database "${building}" rename to "${name}"`).pipe(Effect.exit);
+      if (Exit.isFailure(renamed)) {
+        yield* dropDatabase(admin, building);
+        if (!(yield* templateDatabaseExists(admin, name))) {
+          yield* Effect.failCause(renamed.cause);
+        }
+      }
+    }
+    activeTemplateDatabase = name;
+  });
+
+const prepareTemplateDatabase = Effect.gen(function* prepareTemplate() {
+  const adminUrl = yield* serverAdminUrl;
+  const admin = yield* openPgPool(adminUrl, 1);
+  yield* prepareLoginRoles(admin);
+  const isolatedWorkers = yield* Config.String('ONTOS_CI_ISOLATED_WORKERS').pipe(Config.withDefault(''));
+  if (isolatedWorkers !== '') {
+    sharedTemplateActive = true;
+    yield* prepareSharedTemplateDatabase(admin, adminUrl);
+    return;
+  }
+  sharedTemplateActive = false;
+  yield* dropDatabase(admin, ACCESS_ADMIN_TEMPLATE_DATABASE);
+  yield* admin.unsafe(`create database "${ACCESS_ADMIN_TEMPLATE_DATABASE}"`).pipe(Effect.orDie);
+  yield* buildTemplateDatabase(replacedDatabase(adminUrl, ACCESS_ADMIN_TEMPLATE_DATABASE));
+  activeTemplateDatabase = ACCESS_ADMIN_TEMPLATE_DATABASE;
+}).pipe(
+  Effect.scoped,
+  Effect.tapCause((cause) => Effect.logError('P14 template database failed', cause)),
+  Effect.provide(NodeServices.layer),
+  Effect.orDie,
+);
 
 const dropTemplateDatabase = (name: string) =>
   Effect.gen(function* dropTemplate() {
@@ -435,7 +525,7 @@ let accessAdminTemplateReady = false;
  */
 export const accessAdminTemplateLayer = Layer.effectDiscard(
   Effect.acquireRelease(
-    prepareTemplateDatabase(ACCESS_ADMIN_TEMPLATE_DATABASE).pipe(
+    prepareTemplateDatabase.pipe(
       Effect.tap(() =>
         Effect.sync(() => {
           accessAdminTemplateReady = true;
@@ -445,7 +535,13 @@ export const accessAdminTemplateLayer = Layer.effectDiscard(
     () =>
       Effect.sync(() => {
         accessAdminTemplateReady = false;
-      }).pipe(Effect.andThen(finalizing('template-drop', dropTemplateDatabase(ACCESS_ADMIN_TEMPLATE_DATABASE)))),
+      }).pipe(
+        Effect.andThen(
+          sharedTemplateActive
+            ? Effect.void
+            : finalizing('template-drop', dropTemplateDatabase(ACCESS_ADMIN_TEMPLATE_DATABASE)),
+        ),
+      ),
   ),
   // Every case's identities are minted from this suite-wide secure random source.
 ).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto));
@@ -1366,7 +1462,60 @@ interface AccessAdminCaseOptions {
   readonly changedFullAccess?: true;
   /** Companies of the case tenant beyond A and B, which only the bootstrapped owner administers (stage shape). */
   readonly extraCompanies?: number;
+  /**
+   * Scenario role grants to seed before the case's one reconcile, given the primary company. A scenario that grants
+   * a role before it asks the gate therefore projects it in the case's own reconcile instead of a second one.
+   */
+  readonly seedRoleGrants?: (companyA: string) => readonly RoleGrant[];
 }
+
+const scenarioRoleGrantsOf = (options: AccessAdminCaseOptions, companyA: string | undefined): readonly RoleGrant[] =>
+  companyA === undefined ? [] : (options.seedRoleGrants?.(companyA) ?? []);
+
+const seedScenarioRoles = (input: {
+  readonly admin: PgClient.PgClient;
+  readonly catalogSnapshotId: string;
+  readonly companyScopeIdFor: (legalEntityId?: string) => Effect.Effect<string>;
+  readonly crypto: SecureRandom.SecureRandom['Service'];
+  readonly grants: readonly RoleGrant[];
+  readonly holderOf: (persona: Persona) => string;
+  readonly ownerPrincipal: string;
+  readonly tenantId: string;
+}) =>
+  Effect.gen(function* seedScenarioRoleRows() {
+    yield* Effect.forEach(
+      input.grants,
+      (grant) =>
+        Effect.gen(function* seedScenarioRoleRow() {
+          const role: SeededRole = {
+            roleId: yield* input.crypto.uuidV4(),
+            roleRevisionId: yield* input.crypto.uuidV4(),
+          };
+          const scopeId = yield* input.companyScopeIdFor(grant.legalEntityId);
+          yield* insertRole(input.admin, {
+            capabilityKeys: grant.capabilityKeys,
+            catalogSnapshotId: input.catalogSnapshotId,
+            createdBy: input.ownerPrincipal,
+            legalEntityId: grant.legalEntityId,
+            mode: 'run',
+            name: `Scenario role ${role.roleId}`,
+            ...role,
+            scopeId,
+            tenantId: input.tenantId,
+          });
+          yield* insertAssignment(input.admin, {
+            assignedBy: input.ownerPrincipal,
+            holderColumn: holderColumnOf(grant.persona),
+            incarnationId: yield* input.crypto.uuidV4(),
+            principalId: input.holderOf(grant.persona),
+            ...role,
+            scopeId,
+            tenantId: input.tenantId,
+          });
+        }),
+      { concurrency: 1, discard: true },
+    );
+  }).pipe(Effect.orDie);
 
 /**
  * One case, acquired into the caller's scope: its own cloned database, its own tenant, the real bootstrap, the seeded
@@ -1423,19 +1572,24 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
     // Scoped intent is persisted as the enrolled runtime identity; the CI admin login only seeds rows.
     const graph = yield* buildAccessGraph({ adminUrl: databases.runtime.connectionString, configuration });
     const moduleKeys = catalog.map((module) => module.moduleId);
-    yield* labelled(
-      'seed-tenant',
-      seedTenant(admin, { companies, moduleKeys, personas, slug: `p14-${seedSuffix}`, tenantId }),
-    );
-    yield* labelled(
-      'seed-foreign-tenant',
-      seedTenant(admin, {
-        companies: foreignCompanies,
-        moduleKeys,
-        personas: foreignPersonas,
-        slug: `p14-foreign-${seedSuffix}`,
-        tenantId: foreignTenantId,
-      }),
+    yield* Effect.all(
+      [
+        labelled(
+          'seed-tenant',
+          seedTenant(admin, { companies, moduleKeys, personas, slug: `p14-${seedSuffix}`, tenantId }),
+        ),
+        labelled(
+          'seed-foreign-tenant',
+          seedTenant(admin, {
+            companies: foreignCompanies,
+            moduleKeys,
+            personas: foreignPersonas,
+            slug: `p14-foreign-${seedSuffix}`,
+            tenantId: foreignTenantId,
+          }),
+        ),
+      ] as const,
+      { concurrency: 2 },
     );
 
     const scopeFor = (persona: Persona, legalEntityId?: string) =>
@@ -1447,21 +1601,26 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
       });
     const companyScopeIdFor = (legalEntityId?: string) => scopeIdOf(admin, tenantId, legalEntityId);
 
-    const ownerBootstrap = yield* labelled(
-      'bootstrap-owner',
-      graph.bootstrap.bootstrapTenantAccess({
-        legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)),
-        modules: bootstrapCatalog,
-        scope: yield* scopeFor('owner'),
-      }),
-    );
-    yield* labelled(
-      'bootstrap-foreign-owner',
-      graph.bootstrap.bootstrapTenantAccess({
-        legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
-        modules: bootstrapCatalog,
-        scope: yield* scopeFor('foreignOwner'),
-      }),
+    const [ownerBootstrap] = yield* Effect.all(
+      [
+        labelled(
+          'bootstrap-owner',
+          graph.bootstrap.bootstrapTenantAccess({
+            legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)),
+            modules: bootstrapCatalog,
+            scope: yield* scopeFor('owner'),
+          }),
+        ),
+        labelled(
+          'bootstrap-foreign-owner',
+          graph.bootstrap.bootstrapTenantAccess({
+            legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
+            modules: bootstrapCatalog,
+            scope: yield* scopeFor('foreignOwner'),
+          }),
+        ),
+      ] as const,
+      { concurrency: 2 },
     );
 
     const companyScopeId = yield* companyScopeIdFor(companyA);
@@ -1585,6 +1744,19 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
       }),
     );
 
+    yield* labelled(
+      'seed-role-grants',
+      seedScenarioRoles({
+        admin,
+        catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
+        companyScopeIdFor,
+        crypto,
+        grants: scenarioRoleGrantsOf(options, companyA),
+        holderOf,
+        ownerPrincipal,
+        tenantId,
+      }),
+    );
     if (options.changedFullAccess === true) {
       yield* labelled('change-full-access', changeFullAccess(graph, yield* scopeFor('owner')));
     }
@@ -1624,29 +1796,14 @@ const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
       }).pipe(Effect.orDie);
     const grantRole = (grant: RoleGrant) =>
       Effect.gen(function* grantScenarioRole() {
-        const role: SeededRole = {
-          roleId: yield* crypto.uuidV4(),
-          roleRevisionId: yield* crypto.uuidV4(),
-        };
-        const scopeId = yield* companyScopeIdFor(grant.legalEntityId);
-        yield* insertRole(admin, {
-          capabilityKeys: grant.capabilityKeys,
+        yield* seedScenarioRoles({
+          admin,
           catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
-          createdBy: ownerPrincipal,
-          legalEntityId: grant.legalEntityId,
-          mode: 'run',
-          name: `Scenario role ${role.roleId}`,
-          ...role,
-          scopeId,
-          tenantId,
-        });
-        yield* insertAssignment(admin, {
-          assignedBy: ownerPrincipal,
-          holderColumn: holderColumnOf(grant.persona),
-          incarnationId: yield* crypto.uuidV4(),
-          principalId: holderOf(grant.persona),
-          ...role,
-          scopeId,
+          companyScopeIdFor,
+          crypto,
+          grants: [grant],
+          holderOf,
+          ownerPrincipal,
           tenantId,
         });
         yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') });
