@@ -1747,12 +1747,34 @@ const compositionSourceResponse = <Failure, Requirements>(
     return HttpServerResponse.empty({ status: 503 });
   });
 
+/** Readiness is an admission check, not just a latched boot bit. Observe-only hosts don't publish authority. */
+export const hostReadinessResponse = <Failure, Requirements>(
+  bootReady: Effect.Effect<boolean>,
+  loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
+  requiresAuthority: boolean,
+) =>
+  Effect.gen(function* checkHostReadiness() {
+    const booted = yield* bootReady;
+    const isReady =
+      booted &&
+      (!requiresAuthority ||
+        (yield* loadComposition.pipe(
+          Effect.map(Option.isSome),
+          Effect.orElseSucceed(() => false),
+        )));
+    return HttpServerResponse.text(isReady ? 'ready\n' : 'starting\n', {
+      headers: { 'cache-control': 'no-store' },
+      status: isReady ? 200 : 503,
+    });
+  });
+
 /** Liveness, readiness and the loopback composition source; none for every application path. */
 const hostControlResponse = <Failure, Requirements>(
   request: HttpServerRequest.HttpServerRequest,
   ready: Ref.Ref<boolean>,
   loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
   refusals: HostRefusalLog,
+  requiresAuthority: boolean,
 ) =>
   Effect.gen(function* answerHostControl() {
     if (request.url === COMPOSITION_PATH) {
@@ -1762,15 +1784,7 @@ const hostControlResponse = <Failure, Requirements>(
       return Option.some(HttpServerResponse.text('live\n', { headers: { 'cache-control': 'no-store' } }));
     }
     if (request.url === READY_PATH) {
-      // A readiness probe before publication (after a takeover: before the container settled) is expected to answer
-      // 503; the boot lines say why.
-      const isReady = yield* Ref.get(ready);
-      return Option.some(
-        HttpServerResponse.text(isReady ? 'ready\n' : 'starting\n', {
-          headers: { 'cache-control': 'no-store' },
-          status: isReady ? 200 : 503,
-        }),
-      );
+      return Option.some(yield* hostReadinessResponse(Ref.get(ready), loadComposition, requiresAuthority));
     }
     return Option.none<HttpServerResponse.HttpServerResponse>();
   });
@@ -1783,10 +1797,11 @@ export const hostControlApplication = <Failure, Requirements>(
   ready: Ref.Ref<boolean>,
   loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
   refusals: HostRefusalLog,
+  requiresAuthority = true,
 ) =>
   Effect.gen(function* routeControlRequest() {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const control = yield* hostControlResponse(request, ready, loadComposition, refusals);
+    const control = yield* hostControlResponse(request, ready, loadComposition, refusals, requiresAuthority);
     if (Option.isSome(control)) {
       return control.value;
     }
@@ -2059,6 +2074,7 @@ export const hostApplication = <Failure, Requirements>(
     readonly searchPorts: ReadonlySet<number>;
     readonly shell: ProcessBalancer;
   },
+  requiresAuthority = true,
 ) => {
   const forwardDispatcher = new Agent({
     bodyTimeout: 0,
@@ -2090,7 +2106,7 @@ export const hostApplication = <Failure, Requirements>(
       }
       return fixture;
     }
-    const control = yield* hostControlResponse(request, ready, loadComposition, refusals);
+    const control = yield* hostControlResponse(request, ready, loadComposition, refusals, requiresAuthority);
     if (Option.isSome(control)) {
       return control.value;
     }
@@ -2195,11 +2211,31 @@ interface ApprovedCompositionObservation {
   readonly snapshot: ActiveApplicationCompositionSnapshot;
 }
 
-/** The candidate first, then the previously committed value, so either side of the authority commit matches. */
-const withLatestFirst =
+/** Only committed observations can occupy the two recovery slots. */
+const withLatestCommittedFirst =
   (observation: ApprovedCompositionObservation) =>
   (current: readonly ApprovedCompositionObservation[]): readonly ApprovedCompositionObservation[] =>
     [observation, ...current.filter(({ encoded }) => encoded !== observation.encoded)].slice(0, 2);
+
+interface CompositionPointerJournal {
+  readonly committed: readonly ApprovedCompositionObservation[];
+  readonly held: Option.Option<ApplicationCompositionHold>;
+  readonly pending: Option.Option<ApprovedCompositionObservation>;
+}
+
+const commitCompositionPointer =
+  (held: ApplicationCompositionHold) =>
+  (state: CompositionPointerJournal): CompositionPointerJournal => {
+    const { pending } = state;
+    if (Option.isNone(pending) || pending.value.snapshot.composition.revision !== held.revision) {
+      return state;
+    }
+    return {
+      committed: withLatestCommittedFirst(pending.value)(state.committed),
+      held: Option.some(held),
+      pending: Option.none(),
+    };
+  };
 
 interface CompositionPointerAuthority {
   /** `revisionActivatedAtMicros`: the exact moment the row's revision took it, as the writer returns it. */
@@ -2222,8 +2258,11 @@ export const makeCompositionPointer = <Failure, Requirements>(
   readAuthority: Effect.Effect<readonly CompositionPointerAuthority[], Failure, Requirements>,
 ) =>
   Effect.gen(function* makePointer() {
-    const journal = yield* Ref.make<readonly ApprovedCompositionObservation[]>([]);
-    const held = yield* Ref.make(Option.none<ApplicationCompositionHold>());
+    const journal = yield* Ref.make<CompositionPointerJournal>({
+      committed: [],
+      held: Option.none(),
+      pending: Option.none(),
+    });
     const load = Effect.gen(function* loadApprovedPointer() {
       // Mutable authority is always re-read. Only immutable content validation moves to publication.
       const [authority] = yield* readAuthority;
@@ -2231,16 +2270,17 @@ export const makeCompositionPointer = <Failure, Requirements>(
         return Option.none<string>();
       }
       // Only the hold this host's own committed write left: its revision and the exact moment it took the row.
+      const { committed, held } = yield* Ref.get(journal);
       if (
         !Option.exists(
-          yield* Ref.get(held),
+          held,
           ({ activatedAtMicros, revision }) =>
             revision === authority.revision && activatedAtMicros === authority.activatedAtMicros,
         )
       ) {
         return Option.none<string>();
       }
-      for (const { encoded, snapshot } of yield* Ref.get(journal)) {
+      for (const { encoded, snapshot } of committed) {
         const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(Effect.option);
         if (
           Option.isSome(approved) &&
@@ -2257,10 +2297,10 @@ export const makeCompositionPointer = <Failure, Requirements>(
     ) {
       const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
       const encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
-      yield* Ref.update(journal, withLatestFirst({ encoded, snapshot: approved }));
+      yield* Ref.update(journal, (state) => ({ ...state, pending: Option.some({ encoded, snapshot: approved }) }));
     });
     /** The hold this host's own committed authority write left in the row; set only after that commit. */
-    const hold = (committed: ApplicationCompositionHold) => Ref.set(held, Option.some(committed));
+    const hold = (held: ApplicationCompositionHold) => Ref.update(journal, commitCompositionPointer(held));
     return { hold, load, publish };
   });
 
@@ -2430,6 +2470,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const memoryBytes = yield* readContainerMemoryBytes;
   // Whether this host reports ready to Zerops: once published (after a takeover: once settled, reportReadyOnceSettled).
   const ready = yield* Ref.make(false);
+  const takesAuthority = yield* Config.Boolean('ONTOS_APP_HOST_PUBLISH').pipe(Config.withDefault(true));
   const database = yield* CoreDatabase;
   // The restart check compares `activatedAtMillis` with the container clock; the pointer compares the exact text.
   const readAuthority = database.executor.execute<{
@@ -2451,7 +2492,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // Superseded, this host keeps its public port open as a relay to the new release (supersede-drain.mts).
   const drain = yield* SupersedeDrains;
   yield* refusals.flush.pipe(Effect.repeat(Schedule.spaced(HOST_REFUSAL_LOG_WINDOW)), Effect.forkScoped);
-  yield* HttpServer.serveEffect(hostControlApplication(ready, pointer.load, refusals));
+  yield* HttpServer.serveEffect(hostControlApplication(ready, pointer.load, refusals, takesAuthority));
   // The owner and Shell processes for this container's cores (http-processes.mts); the public port balances the owners'.
   const cores = yield* readContainerCores;
   const httpProcesses = httpProcessesFor(cores);
@@ -2474,7 +2515,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   }).pipe(
     Effect.mapError(() => failure(`public port ${String(publicPort)} could not be opened`)),
     Effect.flatMap((server) =>
-      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, processBalancers)),
+      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, processBalancers, takesAuthority)),
     ),
     Scope.provide(publicScope),
     Effect.andThen(Console.log(`[app-host] accepting application traffic on port ${String(publicPort)}`)),
@@ -2787,7 +2828,6 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
 
   // ONTOS_APP_HOST_PUBLISH=false starts and observes every unit without migrating or taking the authority, so a new
   // environment can be checked beside the one that still holds it.
-  const takesAuthority = yield* Config.Boolean('ONTOS_APP_HOST_PUBLISH').pipe(Config.withDefault(true));
   const observeOnly = Effect.gen(function* observeWithoutAuthority() {
     yield* waitForUnits(units);
     const snapshot = yield* observeOwners(units, publicOrigin);

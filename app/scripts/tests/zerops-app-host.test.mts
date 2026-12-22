@@ -82,15 +82,22 @@ const requestAt = (path: string) =>
 
 it.effect('the control port answers probes from the start and never serves application traffic', () =>
   Effect.gen(function* controlPort() {
+    const readinessPath = '/_host/ready';
     const published = yield* Ref.make(false);
-    const control = hostControlApplication(published, Effect.succeed(Option.none()), makeHostRefusalLog());
+    const composition = yield* Ref.make<Option.Option<string>>(Option.none());
+    const control = hostControlApplication(published, Ref.get(composition), makeHostRefusalLog());
     expect((yield* control.pipe(requestAt('/_host/live'))).status).toBe(200);
-    expect((yield* control.pipe(requestAt('/_host/ready'))).status).toBe(503);
+    expect((yield* control.pipe(requestAt(readinessPath))).status).toBe(503);
     for (const path of ['/shell-super-app-api/auth/api-key/gateway-read', '/cs', '/_m/crm/mf-manifest.json']) {
       expect((yield* control.pipe(requestAt(path))).status).toBe(404);
     }
     yield* Ref.set(published, true);
-    expect((yield* control.pipe(requestAt('/_host/ready'))).status).toBe(200);
+    expect((yield* control.pipe(requestAt(readinessPath))).status).toBe(503);
+    yield* Ref.set(composition, Option.some('{}'));
+    expect((yield* control.pipe(requestAt(readinessPath))).status).toBe(200);
+    yield* Ref.set(composition, Option.none());
+    expect((yield* control.pipe(requestAt(readinessPath))).status).toBe(503);
+    expect((yield* control.pipe(requestAt('/_host/live'))).status).toBe(200);
   }),
 );
 

@@ -10,7 +10,7 @@ import {
   ONTOS_SHELL_CONTRIBUTION_ABI,
 } from '../../packages/core-runtime/src/modules/application-composition.ts';
 import { applicationCompositionRevision } from '../active-application-composition.mts';
-import { AppHostError, makeCompositionPointer, writeAndHold } from '../zerops/app-host.mts';
+import { AppHostError, hostReadinessResponse, makeCompositionPointer, writeAndHold } from '../zerops/app-host.mts';
 
 const observedAt = 1000;
 const validUntil = 100_000;
@@ -318,5 +318,40 @@ it.effect('keeps its hold across a peer publication through the real writer, to 
     expect('revisionActivatedAt' in set).toBe(false);
     yield* host.set({ ...own, validUntilMillis: DateTime.toEpochMillis(DateTime.makeUnsafe(set.validUntil)) });
     expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
+  }),
+);
+
+it.effect(
+  'keeps the last committed pointer after two failed renewals, including when a peer extends the same hold',
+  () =>
+    Effect.gen(function* preserveCommittedAcrossFailures() {
+      yield* TestClock.setTime(observedAt);
+      const input = snapshot();
+      const own = rowOf(input);
+      const host = yield* hostOver(own);
+      yield* host.commit(input, own);
+      for (const next of [validUntil + 30_000, validUntil + 60_000]) {
+        expect(yield* host.failWrite(leased(input, next))).toBe(host.refused);
+        expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
+      }
+      // A peer increasing the row lease cannot authorize this host's failed (uncommitted) observations.
+      yield* host.set(rowOf(input, validUntil + 80_000));
+      expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
+      yield* TestClock.setTime(validUntil);
+      expect(yield* host.pointer.load).toEqual(Option.none());
+    }),
+);
+
+it.effect('answers not ready after a serving host loses its admitted composition; observe-only still works', () =>
+  Effect.gen(function* readinessRequiresServingAuthority() {
+    const booted = Effect.succeed(true);
+    const unavailable = new AppHostError({ reason: 'authority unavailable' });
+    expect((yield* hostReadinessResponse(booted, Effect.succeed(Option.some('approved')), true)).status).toBe(200);
+    expect((yield* hostReadinessResponse(booted, Effect.succeed(Option.none()), true)).status).toBe(503);
+    expect((yield* hostReadinessResponse(booted, Effect.fail(unavailable), true)).status).toBe(503);
+    expect((yield* hostReadinessResponse(booted, Effect.fail(unavailable), false)).status).toBe(200);
+    expect(
+      (yield* hostReadinessResponse(Effect.succeed(false), Effect.die('boot not yet admitted'), true)).status,
+    ).toBe(503);
   }),
 );
