@@ -219,7 +219,7 @@ test('diverged candidate auto-rebases, lands before proof, and releases the new 
         tool === 'git' &&
         action === 'push' &&
         args.includes(`--force-with-lease=refs/heads/candidate/test:${sha}`) &&
-        args.includes('HEAD:refs/heads/candidate/test'),
+        args.includes('refs/heads/candidate/test:refs/heads/candidate/test'),
     ),
   );
   assert.ok(

@@ -120,7 +120,7 @@ integrate() {
     fi
     new_sha="$(git rev-parse HEAD)"
     [ "$new_sha" != "$sha" ] || stop "rebasing $branch onto $trunk produced no new commit"
-    git push --force-with-lease="refs/heads/$branch:$sha" origin "HEAD:refs/heads/$branch" ||
+    git push --force-with-lease="refs/heads/$branch:$sha" origin "refs/heads/$branch:refs/heads/$branch" ||
       stop "pushing rebased $branch ($new_sha) was rejected"
     sha="$new_sha"
     say "rebased $branch onto $trunk as $sha"
