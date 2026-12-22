@@ -248,6 +248,11 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
 
 const requestEquivalent = Schema.toEquivalence(SourceProcessingEligibilityRequestSchema);
 const customerIntakePrivacyRequirement = 'integration.symmy.requirement.customer-intake-privacy';
+/**
+ * Bounded concurrency for the independent Privacy eligibility Reads of one intake. Subject and child admissions
+ * still serialize on the route's authorization row, so overlapping them would only consume connections.
+ */
+const PRIVACY_CHECK_CONCURRENCY = 4;
 const customerIntakeAdmissionRequirement = 'integration.symmy.requirement.customer-intake-subject-admission';
 
 type Item = SymmyPinnedJobPlan['items'][number];
@@ -484,7 +489,10 @@ export const settleSymmyCustomerIntake = Effect.fn('SymmyCustomerIntakePrivacy.s
       privacy.admit({ childSources: [], source: payload.source }, `privacy-source-admission:${occurrenceId}:subject`),
     { concurrency: 1, discard: true },
   );
-  yield* Effect.forEach(intake.requests, privacy.check, { concurrency: 1, discard: true });
+  yield* Effect.forEach(intake.requests, privacy.check, {
+    concurrency: PRIVACY_CHECK_CONCURRENCY,
+    discard: true,
+  });
   const groups = yield* Effect.forEach(
     intake.admissions.filter(hasChildren),
     (group) =>
@@ -752,7 +760,7 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
         });
         return Option.some(bindingCommitment);
       }),
-      { concurrency: 1 },
+      { concurrency: PRIVACY_CHECK_CONCURRENCY },
     );
     if (new Set(EffectArray.getSomes(confirmations)).size !== childSources.length) {
       return yield* denied('intake_plan_not_classifiable');

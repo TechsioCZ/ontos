@@ -17,6 +17,8 @@ import {
   SYMMY_CUSTOMER_PERSON_STATEMENT,
   SYMMY_CUSTOMER_SOURCE_REVISION_STEM,
   SYMMY_EFFECT_ASSIGNED_AT_ADMISSION,
+  SYMMY_PERSON_COUNTERPARTY_CONTEXT_REASON,
+  SYMMY_PERSON_CUSTOMER_ROLE_REASON,
   symmyCustomerAddressRecordSeed,
   symmyCustomerContactRecordSeed,
   symmyCustomerOccurrenceSeed,
@@ -183,8 +185,32 @@ const partyCreateIntent = (facts: ItemFacts, row: SymmyCustomerRow) => {
 };
 
 const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string) => {
+  const provenance = { evidenceReference: facts.recordId, source: facts.context.routeId };
   if (row.kind === 'PERSON') {
     return [
+      {
+        dependsOn: [partyKey],
+        effectKey: onboardKey,
+        intent: {
+          _tag: 'OnboardCounterpartyCustomerFromParty',
+          fromPartyEffect: { effectKey: partyKey, itemKey },
+          payload: {
+            counterpartyProvenance: {
+              ...provenance,
+              method: SYMMY_COUNTERPARTY_PROVENANCE_METHOD,
+              reason: SYMMY_PERSON_COUNTERPARTY_CONTEXT_REASON,
+            },
+            customerEvidence: {
+              ...provenance,
+              method: SYMMY_CUSTOMER_EVIDENCE_METHOD,
+              reason: SYMMY_PERSON_CUSTOMER_ROLE_REASON,
+            },
+            sourceReference: sourceReference(facts),
+            validFrom: observedAt(facts),
+          },
+        },
+        operation: onboardOperation,
+      },
       {
         dependsOn: [partyKey],
         effectKey: retailProfileKey,
@@ -204,7 +230,6 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
       },
     ];
   }
-  const provenance = { evidenceReference: facts.recordId, source: facts.context.routeId };
   return [
     {
       dependsOn: [
@@ -496,9 +521,10 @@ const sameSource = (left: TemplateSource, right: TemplateSource) =>
 /** The owner operations the rows plan: every customer's create and profile, its name, contacts and addresses. */
 export const symmyCustomerPlannedOperations = (rows: SymmyCustomerRows) => [
   createPartyOperation,
+  onboardOperation,
   ...(rows.some(({ kind }) => kind === 'PERSON') ? [retailProfileOperation] : []),
   ...(rows.some(({ kind }) => kind === 'ORGANIZATION')
-    ? [updateOrganizationNameOperation, onboardOperation, counterpartyProfileOperation]
+    ? [updateOrganizationNameOperation, counterpartyProfileOperation]
     : []),
   ...(rows.some(({ contacts }) => contacts.length > 0) ? [addContactOperation] : []),
   ...(rows.some(({ addresses }) => addresses.length > 0) ? [addAddressOperation] : []),

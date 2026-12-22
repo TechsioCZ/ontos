@@ -746,6 +746,17 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     batchedCustomerRequest.some(({ customerId }) => customerId === sourceRecordId) ? [partyRef.resourceId] : [],
   );
   expect(new Set(batchParties).size).toBe(batchedCustomerRequest.length);
+  // Every imported customer, persons included, is a current CUSTOMER Counterparty of the company, so the staff
+  // customer list reads and paginates it.
+  const staffListed = yield* admin`select c.party_id as party_id from party.counterparties c
+    join party.counterparty_role_periods r
+      on r.tenant_id = c.tenant_id and r.legal_entity_id = c.legal_entity_id and r.counterparty_id = c.counterparty_id
+    where c.tenant_id=${tenantId} and c.legal_entity_id=${legalEntityId} and c.archived_at is null
+      and r.role_type='CUSTOMER' and r.state='ACTIVE' and r.valid_from <= now()
+      and (r.valid_to is null or r.valid_to > now())`;
+  const staffListedPartyIds = new Set(staffListed.map(({ party_id }) => party_id));
+  expect(staffListed).toHaveLength(imported.length);
+  expect(readback.customers.filter(({ partyRef }) => !staffListedPartyIds.has(partyRef.resourceId))).toEqual([]);
   // What Symmy reads of each customer: the Party type, the name it sent, its contacts and an organisation's IČO and DIČ.
   const readOf = (customerId: string) => {
     const party = readback.customers.find(({ sourceRecordId }) => sourceRecordId === customerId)?.party;

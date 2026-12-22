@@ -18,9 +18,11 @@ integration bound to it is classified as an internal workload and its tenant-iss
 
 The customers route must also enroll every owner operation the plan of each customer kind needs; a kind the route
 cannot plan is refused whole with `403 SymmyRouteDeniedProblem`, `reason: route_operation_not_enrolled`, and the
-service log names the missing operations (`missingOperations`). A person needs `party.registry.create-party` and `commerce.customer-context.ensure-retail-customer-profile`;
-an organization (also one sent with only `businessName`) additionally needs `party.registry.update-party`,
-`party.registry.counterparty-customer-onboard` and `commerce.customer-context.create-counterparty-purchasing-profile`.
+service log names the missing operations (`missingOperations`). Every customer needs `party.registry.create-party` and
+`party.registry.counterparty-customer-onboard`; a person also needs
+`commerce.customer-context.ensure-retail-customer-profile`, while an organization (also one sent with only
+`businessName`) additionally needs `party.registry.update-party` and
+`commerce.customer-context.create-counterparty-purchasing-profile`.
 The customer authority bootstrap enrolls them and, on every boot, appends to its own earlier customers route the
 operations it lacks (one `replace` enrollment record by `ontos:stage:symmy-demo-customer-authority:v1`). A customers
 route an operator enrolled is left alone: enable it again from the company's Integrace card, which enrolls the whole
