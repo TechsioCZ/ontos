@@ -26,7 +26,7 @@ export type InternalCustomerPlanInput = typeof InputSchema.Type;
 const partyEffectKey = 'party-create';
 const onboardEffectKey = 'counterparty-onboard';
 
-/** One explicit source record, with separate canonical Party and Commerce effects, as the encoded plan data. */
+/** One explicit source record, with separate canonical Party, onboarding and Commerce effects, as the encoded plan data. */
 export const symmyC14CustomerPlanData = (input: InternalCustomerPlanInput) => {
   const observedAt = DateTime.formatIso(input.observedAt);
   const source = {

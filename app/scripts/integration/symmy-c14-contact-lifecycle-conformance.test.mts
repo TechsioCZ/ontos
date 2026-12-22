@@ -107,6 +107,12 @@ const governContacts = Effect.fn('SymmyC14ContactLifecycle.govern')(function* go
       },
       { allowTargetless: true, consumerModuleId: partyModule, operation: 'CREATE', targetKinds: ['PARTY'] },
       { allowTargetless: true, consumerModuleId: partyModule, operation: 'EVIDENCE_READ', targetKinds: ['PARTY'] },
+      {
+        allowTargetless: false,
+        consumerModuleId: partyModule,
+        operation: 'ONBOARD_COUNTERPARTY_CUSTOMER',
+        targetKinds: ['PARTY'],
+      },
       ...(['ADD_CONTACT_POINT', 'UPDATE_CONTACT_POINT', 'END_CONTACT_POINT'] as const).map(
         (ownerOperation) =>
           ({
@@ -443,7 +449,7 @@ const addContact = Effect.fn('SymmyC14ContactLifecycle.add')(function* add(fixtu
     foreign ? otherKey : addKey,
     customersBody(contactCustomer(fixture, foreign)),
   );
-  const rows = yield* settle(fixture, accepted.jobId, 3);
+  const rows = yield* settle(fixture, accepted.jobId, 4);
   expect(rows.every((row) => Option.isSome(row.owner_invocation_id))).toBe(true);
   const added = rows.find(({ effect_key }) => effect_key === 'contact-add');
   assert.isDefined(added);
