@@ -107,17 +107,29 @@ jobs:
           ONTOS_CI_WORKER_SLOT: '1'
         run: |
           set -euo pipefail
-          testfile=scripts/integration/commerce-search-b2b-discovery.test.mts
+          testfile=build/b2b/commerce-search-b2b-discovery.test.mts
+          mkdir -p build/b2b/support
           trial=0
           for variant in A B B A A B B A A B; do
             trial=$((trial+1))
             rev="$BASE"
             if [[ "$variant" == B ]]; then rev="$CHANGE"; fi
             echo "TRIAL $trial $variant $rev"
-            git restore --source="$rev" -- "$testfile" scripts/integration/support/commerce-search-discovery-b2b{,-groups}.mts
+            for src in commerce-search-b2b-discovery.test.mts support/commerce-search-discovery-b2b{,-groups}.mts; do
+              git show "$rev:app/scripts/integration/$src" > "build/b2b/$src"
+            done
             python3 - <<'PY'
           from pathlib import Path
-          root=Path('scripts/integration')
+          root=Path('build/b2b')
+          for file in root.rglob('*.mts'):
+              text=file.read_text()
+              if file.parent==root:
+                  text=text.replace("from './support/commerce-search-discovery-owner-facts.mts'", "from '../../scripts/integration/support/commerce-search-discovery-owner-facts.mts'")
+              else:
+                  for name in ('answers','catalog','companies','content','expected','guest','host.spec','policy','runner-cycle'):
+                      ref='commerce-search-discovery-'+name+'.mts'
+                      text=text.replace("from './"+ref+"'", "from '../../../scripts/integration/support/"+ref+"'")
+              file.write_text(text)
           helper=root/'support/commerce-search-discovery-b2b.mts'
           test=root/'commerce-search-b2b-discovery.test.mts'
           s=helper.read_text()
@@ -137,10 +149,11 @@ jobs:
           t=test.read_text(); assert t.count('Effect.scoped(runB2bDiscovery)')==1
           test.write_text(t.replace('Effect.scoped(runB2bDiscovery)',"Effect.sync(() => console.log('B2B_MARK start', performance.now())).pipe(Effect.andThen(Effect.scoped(runB2bDiscovery)), Effect.tap(() => Effect.sync(() => console.log('B2B_MARK end', performance.now()))))"))
           PY
+            test -z "$(git status --porcelain --untracked-files=all)"
             bash scripts/ci/reset-integration-database.sh "$ONTOS_CI_WORKER_SLOT"
             export ONTOS_INTEGRATION_EVENTS="$RUNNER_TEMP/events-$trial"
             start=$(date +%s%N)
-            mise exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --config "$PWD/scripts/ci/gate.mts" "$testfile" | tee "$RUNNER_TEMP/trial-$trial.log"
+            mise exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --config "$PWD/scripts/ci/gate.mts" --include "$testfile" "$testfile" | tee "$RUNNER_TEMP/trial-$trial.log"
             echo "B2B_DRIVER_MS $trial $variant $(( ($(date +%s%N) - start) / 1000000 ))"
             grep -q 'B2B_MARK end' "$RUNNER_TEMP/trial-$trial.log"
           done
