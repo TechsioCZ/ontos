@@ -1,0 +1,146 @@
+name: B1 B2 H2 paired storefront timings
+on:
+  push:
+    branches: [t3/optimize-b2b-search-case]
+    paths: [.github/workflows/b2b-paired-trial.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      BASE: e14dda385becc9b195c3ca249a9293c763050334
+      CHANGE: d0435b293a2061c20f44beb147df4543e06f2312
+      SOURCE_RUN: '50902133915'
+      ONTOS_ACTION_TRANSACTION_IO_GUARD: 'true'
+      CI_MATRICES_OVERLAY: scripts/ci-matrices.demo.json
+      NODE_COMPILE_CACHE: /tmp/ontos-node-compile-cache
+      RAYON_NUM_THREADS: '1'
+      BETTER_AUTH_SECRET: ontos-ci-better-auth-secret-at-least-32-characters
+      BETTER_AUTH_TRUSTED_ORIGINS: http://localhost:3020,http://127.0.0.1:3020
+      BETTER_AUTH_URL: http://localhost:3020
+      DATABASE_ADMIN_URL: postgresql://ontos_ci_admin:ontos_ci_admin@localhost:5433/ontos_ci
+      DATABASE_URL: postgresql://ontos_runtime:ontos_runtime@localhost:5433/ontos_ci
+      ONTOS_GATEWAY_ISSUER: http://localhost:3020
+      ONTOS_GATEWAY_PRIVATE_JWK: '{"crv":"Ed25519","d":"UoaeSCRqtNBHKhIQ-gzuhaTWwch5wyr5JUp0NOV_zR0","x":"QnsRCV4QqDIWrlIw_7gfUmHsm_VYzkOzxkaaQllPXqg","kty":"OKP","alg":"EdDSA","use":"sig","kid":"ontos-ci"}'
+      ONTOS_GATEWAY_PUBLIC_JWKS: '{"keys":[{"crv":"Ed25519","x":"QnsRCV4QqDIWrlIw_7gfUmHsm_VYzkOzxkaaQllPXqg","kty":"OKP","alg":"EdDSA","use":"sig","kid":"ontos-ci"}]}'
+      ONTOS_RUNTIME_DB_PASSWORD: ontos_runtime
+      # One login per runtime database identity, each with its own development-only password.
+      ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:assortment_runtime@localhost:5433/ontos_ci
+      ASSORTMENT_WORKER_DATABASE_URL: postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci
+      PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:party_registry_runtime@localhost:5433/ontos_ci
+      PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:party_registry_worker@localhost:5433/ontos_ci
+      POSTGRES_DB: ontos_ci
+      POSTGRES_PASSWORD: ontos_ci_admin
+      POSTGRES_PORT: '5433'
+      POSTGRES_USER: ontos_ci_admin
+      SHELL_GATEWAY_ISSUER_DATABASE_URL: postgresql://shell_gateway_issuer:shell_gateway_issuer@localhost:5433/ontos_ci
+      SPICEDB_ENDPOINT: localhost:50051
+      SPICEDB_GRPC_PORT: '50051'
+      SPICEDB_HTTP_PORT: '8443'
+      SPICEDB_PRESHARED_KEY: ontos-ci-spicedb-key
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d0435b293a2061c20f44beb147df4543e06f2312
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Isolate public Compose pulls from runner credentials
+        run: |
+          config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
+
+      - name: Pin the green build and verify only the two helpers differ
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CHANGE"
+          test "$(git rev-parse HEAD~2)" = "$BASE"
+          git diff --name-only "$BASE" "$CHANGE" | diff -u <(printf '%s\n' app/scripts/integration/support/commerce-search-discovery-b2b{-groups,}.mts) -
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$BASE" '.head_sha == $sha and .conclusion == "success"'
+          git switch --detach "$BASE"
+          lscpu | head -25
+      - uses: ./.github/actions/install-app
+      - name: Restore pinned Node artifacts and local worker databases
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
+          ONTOS_CI_ISOLATED_WORKERS: '2'
+        run: |
+          set -euo pipefail
+          docker compose pull
+          mise exec -- pnpm spicedb:tls:local
+          {
+            echo 'SPICEDB_CA_CERT<<CERT_EOF'
+            cat .spicedb-tls/cert.pem
+            echo 'CERT_EOF'
+          } >> "$GITHUB_ENV"
+          bash scripts/ci/start-integration-workers.sh
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE"
+          GITHUB_SHA="$BASE" bash scripts/ci/restore-integration-workers.sh
+          GITHUB_RUN_ID="$SOURCE_RUN" bash scripts/ci/restore-node-unit-artifacts.sh "$RUNNER_TEMP/native-composition-units"
+          bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
+      - name: Derive the native composition
+        working-directory: app
+        env:
+          APP_ENV_PATH: /dev/null
+        run: |
+          mise exec -- node scripts/derive-built-application-composition.mts --snapshot-output "$RUNNER_TEMP/native-composition-snapshot.json"
+          echo "NATIVE_1290_COMPOSITION_SNAPSHOT_PATH=$RUNNER_TEMP/native-composition-snapshot.json" >> "$GITHUB_ENV"
+      - name: Five paired trials on the same worker, reversing order between pairs
+        working-directory: app
+        env:
+          APP_ENV_PATH: /dev/null
+          SPICEDB_DATABASE_PASSWORD: spicedb
+          ONTOS_CI_ISOLATED_WORKERS: '2'
+          ONTOS_CI_WORKER_SLOT: '1'
+        run: |
+          set -euo pipefail
+          testfile=scripts/integration/commerce-search-b2b-discovery.test.mts
+          trial=0
+          for variant in A B B A A B B A A B; do
+            trial=$((trial+1))
+            rev="$BASE"
+            if [[ "$variant" == B ]]; then rev="$CHANGE"; fi
+            echo "TRIAL $trial $variant $rev"
+            git restore --source="$rev" -- "$testfile" scripts/integration/support/commerce-search-discovery-b2b{,-groups}.mts
+            python3 - <<'PY'
+          from pathlib import Path
+          root=Path('scripts/integration')
+          helper=root/'support/commerce-search-discovery-b2b.mts'
+          test=root/'commerce-search-b2b-discovery.test.mts'
+          s=helper.read_text()
+          def before(marker,label):
+              global s
+              assert s.count(marker)==1, marker
+              s=s.replace(marker, f"console.log('B2B_MARK {label}', performance.now());\n  "+marker)
+          for marker,label in [('const host = yield* startDiscoveryHost','host'),('const journey = yield* startJourney','prepare'),('const before = yield* enrolFirstCompanies','enrol'),('const alfa = yield* privateProduct','private'),('yield* otherCompany(journey);','other'),('yield* movedPolicy(journey, alfa);','policy'),('yield* switchCompany(journey, alfa);','switch'),('yield* revokeGrant(journey,','revoke'),('const c = yield* lateCompany','late'),('yield* verifyB2bPublicGroups','groups')]: before(marker,label)
+          for label,needle in [('snapshot','const bBefore =' if 'const bBefore =' in s else 'const [bBefore,'),('isolation','const bAfter =' if 'const bAfter =' in s else 'const [bAfter,'),('switched','const asB =' if 'const asB =' in s else 'const [asB,')]: before(needle,label)
+          before('if (!succeeded(bBefore))','buyerBeforeDone')
+          before('if (\n    !isDeepStrictEqual(bAfter','isolationDone')
+          before('if (\n    switched.status','switchedDone')
+          helper.write_text(s.replace('yield* verifyB2bPublicGroups(journey, { alfa, c });',"yield* verifyB2bPublicGroups(journey, { alfa, c });\n  console.log('B2B_MARK teardown', performance.now());"))
+          groups=root/'support/commerce-search-discovery-b2b-groups.mts'
+          g=groups.read_text(); assert g.count('const answers =')==1
+          groups.write_text(g.replace('const answers =',"console.log('B2B_MARK pairStart', performance.now());\n      const answers =").replace('if (\n        !answers.every',"console.log('B2B_MARK pairEnd', performance.now());\n      if (\n        !answers.every"))
+          t=test.read_text(); assert t.count('Effect.scoped(runB2bDiscovery)')==1
+          test.write_text(t.replace('Effect.scoped(runB2bDiscovery)',"Effect.sync(() => console.log('B2B_MARK start', performance.now())).pipe(Effect.andThen(Effect.scoped(runB2bDiscovery)), Effect.tap(() => Effect.sync(() => console.log('B2B_MARK end', performance.now()))))"))
+          PY
+            bash scripts/ci/reset-integration-database.sh "$ONTOS_CI_WORKER_SLOT"
+            export ONTOS_INTEGRATION_EVENTS="$RUNNER_TEMP/events-$trial"
+            start=$(date +%s%N)
+            mise exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --config "$PWD/scripts/ci/gate.mts" "$testfile" | tee "$RUNNER_TEMP/trial-$trial.log"
+            echo "B2B_DRIVER_MS $trial $variant $(( ($(date +%s%N) - start) / 1000000 ))"
+            grep -q 'B2B_MARK end' "$RUNNER_TEMP/trial-$trial.log"
+          done
