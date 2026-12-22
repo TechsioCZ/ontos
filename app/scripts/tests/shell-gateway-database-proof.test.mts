@@ -1,4 +1,5 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import nodePath from 'node:path';
 
 import { Effect, Path } from 'effect';
@@ -163,14 +164,12 @@ it.live('needs no database exception for the current Shell issuer adapters', () 
     for (const directory of directories) {
       const absolute = nodePath.join(root, directory);
       const entries = yield* Effect.tryPromise(() => readdir(absolute, { recursive: true }));
-      yield* Effect.forEach(
-        entries.filter((entry) => /\.[cm]?tsx?$/u.test(entry)),
-        (entry) =>
-          Effect.gen(function* sourceSnapshot() {
-            const file = nodePath.join(absolute, entry);
-            sources.set(file, yield* Effect.tryPromise(() => readFile(file, 'utf-8')));
-          }),
-      );
+      for (const entry of entries) {
+        if (/\.[cm]?tsx?$/u.test(entry)) {
+          const file = nodePath.join(absolute, entry);
+          sources.set(file, readFileSync(file, 'utf-8'));
+        }
+      }
     }
     const exports = new Map([
       ['@app/shared-contracts', nodePath.join(root, 'packages/shared-contracts/src/index.ts')],
