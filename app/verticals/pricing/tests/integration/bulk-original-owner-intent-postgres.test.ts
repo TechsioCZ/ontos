@@ -1,5 +1,4 @@
 import { Hex } from 'effect/encoding';
-import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { pricingManifest } from '../../vertical.manifest.ts';
@@ -1674,9 +1673,48 @@ const makePricingSourceContract = Effect.fn('BulkOriginalIntent.sourceContract')
   });
 });
 
-const fixtureDeliveryUnitIdSchema = Schema.NonEmptyString.pipe(
-  Schema.brand('DeliveryUnitId'),
-  Schema.decodeTo(Schema.String),
+const catalogBuildIdentitySchema = Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String });
+const currentCatalogBuildIdentity = Effect.fn('BulkOriginalIntent.currentCatalogBuildIdentity')(
+  function* currentCatalogIdentity(appRoot: string) {
+    const program = `import { Effect, FileSystem, ManagedRuntime, Schema } from 'effect';
+    import { NodeServices } from '@effect/platform-node';
+    import { resolveOwnerReleaseIdentity } from './scripts/ci/kept-unit-identity.mts';
+    const runtime = ManagedRuntime.make(NodeServices.layer);
+    try { const text = await runtime.runPromise(Effect.gen(function* resolveCurrentCatalogIdentity() {
+      const fs = yield* FileSystem.FileSystem;
+      const unit = Schema.Struct({id: Schema.String,
+        deliveryUnit: Schema.Struct({buildMarker: Schema.String, unitId: Schema.String})});
+      const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({verticals: Schema.Array(unit)})))(
+        yield* fs.readFileString('./topology/reference-topology.json'));
+      const catalog = yield* Schema.decodeUnknownEffect(unit)(topology.verticals.find(entry => entry.id === 'catalog'));
+      const identity = yield* resolveOwnerReleaseIdentity({
+        generationBuildMarker: catalog.deliveryUnit.buildMarker,
+        unitDirectory: 'verticals/catalog',
+        unitId: catalog.deliveryUnit.unitId, workspaceRoot: process.cwd()
+      });
+      return JSON.stringify({buildMarker: identity.buildMarker, sourceRevision: identity.sourceRevision});
+    })); process.stdout.write(text); } finally { await runtime.dispose(); }`;
+    const child = yield* ChildProcess.make(
+      process.execPath,
+      ['--experimental-strip-types', '--input-type=module', '--eval', program],
+      {
+        cwd: appRoot,
+        stderr: 'pipe',
+        stdin: 'ignore',
+        stdout: 'pipe',
+      },
+    );
+    const [code, output] = yield* Effect.all(
+      [child.exitCode, child.stdout.pipe(Stream.decodeText(), Stream.mkString), Stream.runDrain(child.stderr)],
+      { concurrency: 3 },
+    );
+    if (Number(code) !== 0) {
+      return yield* bulkInfrastructureUnavailable('catalog-release-identity');
+    }
+    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(catalogBuildIdentitySchema))(output).pipe(
+      Effect.mapError(() => bulkInfrastructureUnavailable('catalog-release-identity')),
+    );
+  },
 );
 
 // Immutable, database-free artifacts: the Catalog receiver bundle, the contract that bundle
@@ -1689,22 +1727,7 @@ const prepareRegisteredBulkArtifacts = Effect.fn('BulkOriginalIntent.prepareRegi
     const fs = yield* FileSystem.FileSystem;
     const appRoot = new URL('../../../../', import.meta.url).pathname;
     // Resolve the real Catalog compiler identity independently from this source-loaded Pricing owner.
-    const catalogGeneration = yield* Schema.decodeUnknownEffect(
-      Schema.fromJsonString(
-        Schema.Struct({
-          deliveryUnit: Schema.Struct({ buildMarker: Schema.String, unitId: fixtureDeliveryUnitIdSchema }),
-        }),
-      ),
-    )(yield* fs.readFileString(`${appRoot}verticals/catalog/shared/ultramodern-build.json`));
-    const catalogIdentity = yield* Effect.try({
-      catch: () => bulkInfrastructureUnavailable('catalog-release-identity'),
-      try: () =>
-        resolveUltramodernReleaseIdentity({
-          generationBuildMarker: catalogGeneration.deliveryUnit.buildMarker,
-          unitId: catalogGeneration.deliveryUnit.unitId,
-          workspaceRoot: appRoot,
-        }),
-    });
+    const catalogIdentity = yield* currentCatalogBuildIdentity(appRoot);
     const directory = `${appRoot}verticals/catalog/.cache/ontos-1278/`;
     yield* fs.makeDirectory(directory, { recursive: true });
     const artifact = `${directory}${yield* nextId}.mjs`;

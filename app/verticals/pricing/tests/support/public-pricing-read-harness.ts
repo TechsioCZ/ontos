@@ -519,7 +519,7 @@ const currentCatalogBuildIdentity = Effect.fn('WholeCandidate.currentCatalogBuil
     // Resolve independently from the actual workspace and generation metadata, never from the description being checked.
     const program = `import { Effect, FileSystem, ManagedRuntime, Schema } from 'effect';
     import { NodeServices } from '@effect/platform-node';
-    import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
+    import { resolveOwnerReleaseIdentity } from './scripts/ci/kept-unit-identity.mts';
     const runtime = ManagedRuntime.make(NodeServices.layer);
     try { const text = await runtime.runPromise(Effect.gen(function* resolveCurrentCatalogIdentity() {
       const fs = yield* FileSystem.FileSystem;
@@ -528,10 +528,11 @@ const currentCatalogBuildIdentity = Effect.fn('WholeCandidate.currentCatalogBuil
       const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({verticals: Schema.Array(unit)})))(
         yield* fs.readFileString('./topology/reference-topology.json'));
       const catalog = yield* Schema.decodeUnknownEffect(unit)(topology.verticals.find(entry => entry.id === 'catalog'));
-      const identity = yield* Effect.try(() => resolveUltramodernReleaseIdentity({
+      const identity = yield* resolveOwnerReleaseIdentity({
         generationBuildMarker: catalog.deliveryUnit.buildMarker,
+        unitDirectory: 'verticals/catalog',
         unitId: catalog.deliveryUnit.unitId, workspaceRoot: process.cwd()
-      }));
+      });
       return JSON.stringify({buildMarker: identity.buildMarker, sourceRevision: identity.sourceRevision});
     })); process.stdout.write(text); } finally { await runtime.dispose(); }`;
     const child = yield* ChildProcess.make(process.execPath, [...NODE_TYPESCRIPT_MODULE, '--eval', program], {
@@ -705,7 +706,7 @@ const deriveHarnessSnapshot = Effect.fn('PublicPricingReadHarness.deriveSnapshot
   // The existing publisher derives the two actual contracts, observed MF bytes and canonical revision together.
   const program = `import { DateTime, Duration, Effect, FileSystem, ManagedRuntime, Schema } from 'effect';
     import { NodeServices } from '@effect/platform-node';
-    import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
+    import { resolveOwnerReleaseIdentity } from './scripts/ci/kept-unit-identity.mts';
     import { createShellRuntimeContract } from './scripts/generate-ontos-shell-runtime-contract.mts';
     import { deriveActiveApplicationCompositionSnapshot } from './scripts/active-application-composition.mts';
     import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -717,10 +718,11 @@ const deriveHarnessSnapshot = Effect.fn('PublicPricingReadHarness.deriveSnapshot
         deliveryUnit: Schema.Struct({buildMarker: Schema.String, unitId: Schema.String})});
       const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({shell: unit})))(
         yield* fs.readFileString('./topology/reference-topology.json'));
-      const shellIdentity = yield* Effect.try(() => resolveUltramodernReleaseIdentity({
+      const shellIdentity = yield* resolveOwnerReleaseIdentity({
         generationBuildMarker: topology.shell.deliveryUnit.buildMarker,
+        unitDirectory: 'apps/shell-super-app',
         unitId: topology.shell.deliveryUnit.unitId, workspaceRoot: process.cwd()
-      }));
+      });
       const input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
         metadata: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
         sourceDocuments: Schema.Array(Schema.String)

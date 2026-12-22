@@ -1,10 +1,10 @@
-import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import { NodeServices, NodeSocket } from '@effect/platform-node';
 import { Context, Effect, Fiber, FileSystem, Layer, Option, Path, Schema, Stream } from 'effect';
 import { Socket } from 'effect/socket';
 import { ChildProcess } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
+import { resolveOwnerReleaseIdentity } from '../../../../scripts/ci/kept-unit-identity.mts';
 import {
   bundleMarketRevisionNativeChild,
   marketRevisionNativeServices,
@@ -298,13 +298,13 @@ it.layer(marketNativeDescriptionLayer, { timeout: '120 seconds' })(
             }),
           ),
         )(yield* filesystem.readFileString(path.join(process.cwd(), 'shared/ultramodern-build.json')));
-        const expected = yield* Effect.try(() =>
-          resolveUltramodernReleaseIdentity({
-            generationBuildMarker: generated.deliveryUnit.buildMarker,
-            unitId: generated.deliveryUnit.unitId,
-            workspaceRoot: path.resolve(process.cwd(), '../..'),
-          }),
-        );
+        const workspaceRoot = path.resolve(process.cwd(), '../..');
+        const expected = yield* resolveOwnerReleaseIdentity({
+          generationBuildMarker: generated.deliveryUnit.buildMarker,
+          unitDirectory: path.relative(workspaceRoot, process.cwd()),
+          unitId: generated.deliveryUnit.unitId,
+          workspaceRoot,
+        });
         expect(response.marker).toEqual({ appId: 'commerce-market-catalog', ...expected });
         expect(response.protocolVersion).toBe(2);
         expect(response.responseTransport).toBe('private-unix-duplex');
