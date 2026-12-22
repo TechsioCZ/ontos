@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import nodePath from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 import { Effect, Path } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -150,9 +153,153 @@ it.effect.each([
   return proveFixture(sources).pipe(Effect.map((result) => expect(result).toEqual([])));
 });
 
+interface ShellIssuerProofQuery {
+  readonly id: number;
+  readonly overrides: readonly (readonly [string, string])[];
+  readonly removed: readonly string[];
+}
+
+const shellIssuerProofWorker = `
+(async () => {
+  const { parentPort, workerData } = await import('node:worker_threads');
+  const { Effect, Path } = await import('effect');
+  const { provedShellGatewayDatabaseSources } = await import(workerData.moduleUrl);
+  const purePath = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* Path.Path;
+    }).pipe(Effect.provide(Path.layer)),
+  );
+  const base = new Map(workerData.baseEntries);
+  const packageExports = new Map(workerData.exportEntries);
+  for (const query of workerData.queries) {
+    const sources = new Map(base);
+    for (const file of query.removed) {
+      sources.delete(file);
+    }
+    for (const [file, source] of query.overrides) {
+      sources.set(file, source);
+    }
+    const result = [...provedShellGatewayDatabaseSources(sources, workerData.root, purePath, packageExports)];
+    parentPort.postMessage({ id: query.id, result });
+  }
+})().catch(async (cause) => {
+  const { parentPort } = await import('node:worker_threads');
+  const detail =
+    cause !== null && typeof cause === 'object'
+      ? ('stack' in cause && cause.stack) || ('message' in cause && cause.message) || 'unknown worker error'
+      : String(cause);
+  parentPort.postMessage({
+    error: String(detail),
+  });
+});
+`;
+
+const proveShellIssuerQueries = (
+  sources: ReadonlyMap<string, string>,
+  root: string,
+  packageExports: ReadonlyMap<string, string>,
+  queries: readonly ReadonlyMap<string, string>[],
+  signal: AbortSignal,
+): Promise<readonly (readonly string[])[]> => {
+  if (queries.length === 0) {
+    return Promise.resolve([]);
+  }
+  const specs: ShellIssuerProofQuery[] = queries.map((query, id) => {
+    const overrides: [string, string][] = [];
+    const removed: string[] = [];
+    for (const file of sources.keys()) {
+      if (!query.has(file)) {
+        removed.push(file);
+      }
+    }
+    for (const [file, source] of query) {
+      if (sources.get(file) !== source) {
+        overrides.push([file, source]);
+      }
+    }
+    return { id, overrides, removed };
+  });
+  // The tooling runner has four vCPUs; cap the pool so concurrent shard files do not spawn unbounded threads.
+  const workerCount = Math.min(specs.length, availableParallelism(), 4);
+  const buckets: ShellIssuerProofQuery[][] = Array.from({ length: workerCount }, () => []);
+  for (const spec of specs) {
+    buckets[spec.id % workerCount]?.push(spec);
+  }
+  const moduleUrl = pathToFileURL(nodePath.join(root, 'scripts/shell-gateway-database-proof.mts')).href;
+  const results: (readonly string[])[] = Array.from({ length: specs.length });
+  const workers: Worker[] = [];
+  const { promise, reject, resolve } = Promise.withResolvers<readonly (readonly string[])[]>();
+  let settled = false;
+  let pending = workerCount;
+  const fail = (cause: Error) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    for (const worker of workers) {
+      void worker.terminate();
+    }
+    reject(cause);
+  };
+  const onAbort = () => {
+    fail(new Error('Shell issuer proof aborted'));
+  };
+  if (signal.aborted) {
+    onAbort();
+    return promise;
+  }
+  signal.addEventListener('abort', onAbort, { once: true });
+  const startWorker = (bucket: ShellIssuerProofQuery[]): void => {
+    const worker = new Worker(shellIssuerProofWorker, {
+      eval: true,
+      workerData: {
+        baseEntries: [...sources],
+        exportEntries: [...packageExports],
+        moduleUrl,
+        queries: bucket,
+        root,
+      },
+    });
+    workers.push(worker);
+    worker.on('message', (message: { error?: string; id?: number; result?: readonly string[] }) => {
+      if (settled) {
+        return;
+      }
+      if (message.error !== undefined) {
+        fail(new Error(message.error));
+        return;
+      }
+      if (message.id === undefined || message.result === undefined) {
+        fail(new Error('Malformed Shell issuer proof worker message'));
+        return;
+      }
+      results[message.id] = message.result;
+    });
+    worker.on('error', fail);
+    worker.on('exit', (code) => {
+      if (settled) {
+        return;
+      }
+      if (code !== 0) {
+        fail(new Error(`Shell issuer proof worker exited with code ${code}`));
+        return;
+      }
+      pending -= 1;
+      if (pending === 0) {
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(results);
+      }
+    });
+  };
+  for (const bucket of buckets) {
+    startWorker(bucket);
+  }
+  return promise;
+};
+
 it.live('needs no database exception for the current Shell issuer adapters', () =>
   Effect.gen(function* actualShellIssuerProof() {
-    const purePath = yield* Path.Path;
     const root = nodePath.resolve(import.meta.dirname, '../..');
     const sources = new Map<string, string>();
     const directories = [
@@ -176,7 +323,6 @@ it.live('needs no database exception for the current Shell issuer adapters', () 
       ['@app/shared-contracts/symmy', nodePath.join(root, 'packages/shared-contracts/src/symmy/index.ts')],
       ['@app/core-runtime/db/client', nodePath.join(root, 'packages/core-runtime/src/db/client.ts')],
     ]);
-    expect([...provedShellGatewayDatabaseSources(sources, root, purePath, exports)]).toEqual([]);
     // The route-scope adapter delegates to GatewayNativeEvidence. A database read placed in the workload check it
     // exports is proved only through the Symmy group's authentication, which admits before any request is decoded.
     const routeScope = nodePath.join(root, 'apps/shell-super-app/api/auth/gateway-symmy-route-scope.ts');
@@ -203,7 +349,6 @@ export const requireSymmyRouteWorkload = Effect.fn('SymmyRouteScope.requireWorkl
         ),
       ],
     ]);
-    expect([...provedShellGatewayDatabaseSources(routeScopeQuery, root, purePath, exports)]).toEqual([routeScope]);
     const runtime = nodePath.join(root, nativeRuntimeEntry);
     const transport = nodePath.join(root, nativeTransportEntry);
     const shellApi = nodePath.join(root, 'apps/shell-super-app/shared/api.ts');
@@ -366,13 +511,23 @@ export const requireSymmyRouteWorkload = Effect.fn('SymmyRouteScope.requireWorkl
         },
       ],
     ];
+    const proofQueries: ReadonlyMap<string, string>[] = [sources, routeScopeQuery];
     for (const mutation of symmyMutations) {
       const mutated = new Map(routeScopeQuery);
       for (const change of mutation) {
         const original = mutated.get(change.file) ?? '';
         mutated.set(change.file, original.replace(change.from, change.to));
       }
-      expect([...provedShellGatewayDatabaseSources(mutated, root, purePath, exports)]).toEqual([]);
+      proofQueries.push(mutated);
+    }
+    const proofResults = yield* Effect.tryPromise((signal) =>
+      proveShellIssuerQueries(sources, root, exports, proofQueries, signal),
+    );
+    const [initialProof, routeScopeProof, ...mutationProofs] = proofResults;
+    expect(initialProof).toEqual([]);
+    expect(routeScopeProof).toEqual([routeScope]);
+    for (const mutationProof of mutationProofs) {
+      expect(mutationProof).toEqual([]);
     }
   }).pipe(Effect.provide(Path.layer)),
 );
