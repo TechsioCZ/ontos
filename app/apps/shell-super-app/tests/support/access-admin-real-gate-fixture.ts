@@ -88,6 +88,7 @@ import { SPICEDB_CHECK_TIMEOUT_MS } from '../../../../packages/core-runtime/src/
 import { DecisionCheck } from '../../../../packages/core-runtime/src/access/decision/engine.ts';
 import { enginePortOf } from '../../../../packages/core-runtime/src/access/enforcement/enforcement-live.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../../../packages/core-runtime/src/permissions/schema.ts';
+import { applyMigrationDirectory } from './sql-migration-directory.ts';
 
 /*
  * The P14 cross-lane security fixture (#1343): the *real* Core access gate, intent, bootstrap and
@@ -330,26 +331,6 @@ export const DECISION_AT = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00
 // PostgreSQL: one template, one clone per case
 // ---------------------------------------------------------------------------------------------
 
-const migrationStatements = (directory: URL, retired: ReadonlySet<string> = new Set<string>()) =>
-  Effect.gen(function* readMigrations() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = yield* fileSystem.readDirectory(directory.pathname);
-    const statements: string[] = [];
-    for (const name of directories.filter((directoryName) => !retired.has(directoryName)).toSorted()) {
-      const path = `${directory.pathname}${name}/migration.sql`;
-      if (!(yield* fileSystem.exists(path))) {
-        continue;
-      }
-      const contents = yield* fileSystem.readFileString(path);
-      for (const statement of contents.split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    return statements;
-  }).pipe(Effect.orDie);
-
 const runStatements = (client: PgClient.PgClient, statements: readonly string[]) =>
   Effect.forEach(statements, (statement) => client.unsafe(statement).pipe(Effect.orDie), {
     concurrency: 1,
@@ -401,10 +382,11 @@ const prepareLoginRoles = (admin: PgClient.PgClient) =>
   );
 
 /** The suite's template: the committed core and staff-auth schemas and database-local grants. */
-const buildTemplateDatabase = (admin: PgClient.PgClient) =>
+const buildTemplateDatabase = (connectionString: string) =>
   Effect.gen(function* buildTemplate() {
-    yield* runStatements(admin, yield* migrationStatements(coreMigrationDirectory, retiredCoreMigrationDirectories));
-    yield* runStatements(admin, yield* migrationStatements(authMigrationDirectory));
+    yield* applyMigrationDirectory(connectionString, coreMigrationDirectory.pathname, retiredCoreMigrationDirectories);
+    yield* applyMigrationDirectory(connectionString, authMigrationDirectory.pathname);
+    const admin = yield* openPgPool(connectionString, 1);
     yield* runStatements(admin, [
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
@@ -414,7 +396,7 @@ const buildTemplateDatabase = (admin: PgClient.PgClient) =>
       'grant select, insert, update, delete on all tables in schema auth to ontos_runtime',
       'grant usage, select on all sequences in schema auth to ontos_runtime',
     ]);
-  });
+  }).pipe(Effect.scoped);
 
 /** The one template every case clones: built once for the suite. */
 const labelled = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
@@ -431,8 +413,7 @@ const prepareTemplateDatabase = (name: string) =>
     yield* prepareLoginRoles(admin);
     yield* dropDatabase(admin, name);
     yield* admin.unsafe(`create database "${name}"`).pipe(Effect.orDie);
-    const template = yield* openPgPool(replacedDatabase(adminUrl, name), 1);
-    yield* buildTemplateDatabase(template);
+    yield* buildTemplateDatabase(replacedDatabase(adminUrl, name));
   }).pipe(
     Effect.scoped,
     Effect.tapCause((cause) => Effect.logError('P14 template database failed', cause)),
