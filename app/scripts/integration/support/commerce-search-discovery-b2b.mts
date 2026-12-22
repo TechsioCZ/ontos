@@ -274,11 +274,14 @@ const enrolFirstCompanies = Effect.fnUntraced(function* enrolFirstCompanies(jour
     'an index for companies A and B',
     (current) => current.has(a.counterpartyId) && current.has(b.counterpartyId),
   );
-  const bBefore = yield* journey.buyer(sessions.buyerB, b);
+  // Read independent identities together, but finish both snapshots before changing the Catalog.
+  const [bBefore, guestBefore] = yield* Effect.all([journey.buyer(sessions.buyerB, b), asGuest(journey.prepared)], {
+    concurrency: 2,
+  });
   if (!succeeded(bBefore)) {
     return yield* Effect.fail(failure("company B's buyer is not served"));
   }
-  return { bBefore: bBefore.map(comparable), grantA, guestBefore: yield* asGuest(journey.prepared) };
+  return { bBefore: bBefore.map(comparable), grantA, guestBefore };
 });
 
 /** Scenarios 1 and 2: A finds its private Product on every route; B and a Guest answer exactly as before. */
@@ -308,8 +311,9 @@ const privateProduct = Effect.fnUntraced(function* privateProduct(
     return yield* Effect.fail(failure("A's buyer does not find A's private Product on every route"));
   }
   yield* Effect.logInfo('D26 scenario H2-03: B and a Guest cannot tell that the private Product exists');
-  const bAfter = yield* journey.buyer(sessions.buyerB, b);
-  const guestAfter = yield* asGuest(journey.prepared);
+  const [bAfter, guestAfter] = yield* Effect.all([journey.buyer(sessions.buyerB, b), asGuest(journey.prepared)], {
+    concurrency: 2,
+  });
   if (
     !isDeepStrictEqual(bAfter.map(comparable), before.bBefore) ||
     !isDeepStrictEqual(guestAfter, before.guestBefore) ||
@@ -367,8 +371,9 @@ const switchCompany = Effect.fnUntraced(function* switchCompany(journey: Journey
     people.buyerA.principalId,
   );
   const switched = yield* continueListing(yield* journey.client(), sessions.buyerA, b, slice.marketId, aCursor);
-  const asB = yield* journey.buyer(sessions.buyerA, b);
-  const bNow = yield* journey.buyer(sessions.buyerB, b);
+  const [asB, bNow] = yield* Effect.all([journey.buyer(sessions.buyerA, b), journey.buyer(sessions.buyerB, b)], {
+    concurrency: 2,
+  });
   if (
     switched.status !== 409 ||
     problemCode(switched) !== 'SEARCH_RESTART_REQUIRED' ||
