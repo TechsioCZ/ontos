@@ -11,7 +11,12 @@
  */
 import { DateTime, Effect, Option, Random, Schema } from 'effect';
 
-import type { CustomerListItem, CustomerListRequest } from '../../shared/apis/customer-list.ts';
+import type {
+  CustomerListItem,
+  CustomerListRequest,
+  CustomerListResponse,
+  CustomerListStats,
+} from '../../shared/apis/customer-list.ts';
 import type { PartyRef } from '../../shared/resources/party.ts';
 import type { DuplicateCandidateCaseRefSchema } from '../../shared/resources/duplicate-candidate-case.ts';
 import { partySubjectKeyFromString } from '../../shared/domain/identity-contracts.ts';
@@ -27,7 +32,12 @@ import {
   updateParty,
 } from './party-command-client.ts';
 
-export type { CustomerListItem, CustomerListRequest } from '../../shared/apis/customer-list.ts';
+export type {
+  CustomerListItem,
+  CustomerListRequest,
+  CustomerListResponse,
+  CustomerListStats,
+} from '../../shared/apis/customer-list.ts';
 
 const CUSTOMER_PROVENANCE_SOURCE = 'party-registry.customers';
 
@@ -36,12 +46,13 @@ const requestId = (operation: string) =>
     Effect.map(([first, second]) => `party-registry:${operation}:${first}:${second}`),
   );
 
+/** One bounded page (and the matching total + whole-register stats) of the selected Legal Entity's customers. */
+export const listCustomerPage = (request: CustomerListRequest = {}) =>
+  requestId('customer-list').pipe(Effect.flatMap((id) => executeCustomerList(request, id)));
+
 /** Current CUSTOMER Counterparties of the selected Legal Entity, oldest first. */
 export const listCustomers = (request: CustomerListRequest = {}) =>
-  requestId('customer-list').pipe(
-    Effect.flatMap((id) => executeCustomerList(request, id)),
-    Effect.map(({ items }) => items),
-  );
+  listCustomerPage(request).pipe(Effect.map(({ items }) => items));
 
 export interface CreateCustomerAddress {
   readonly city?: string;

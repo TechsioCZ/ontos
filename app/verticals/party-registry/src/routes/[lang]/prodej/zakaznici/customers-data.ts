@@ -39,8 +39,8 @@ import { ResolveDuplicateCandidateMatchPayloadSchema } from '../../../../../shar
 
 import type { CustomerSegment } from '../../../../api/customer-segments-client.ts';
 import { customerSegmentsFor } from '../../../../api/customer-segments-client.ts';
-import type { CustomerListItem } from '../../../../api/customers-client.ts';
-import { createCustomer, listCustomers, archiveCustomer } from '../../../../api/customers-client.ts';
+import type { CustomerListItem, CustomerListStats } from '../../../../api/customers-client.ts';
+import { createCustomer, listCustomerPage, archiveCustomer } from '../../../../api/customers-client.ts';
 import { PartyCommandForbiddenProblemSchema } from '../../../../../shared/command-api.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { executeCounterpartyRead } from '../../../../api/counterparty-read-client.ts';
@@ -86,7 +86,16 @@ import {
   customerIdentifierRows,
   customerHistoryRows,
 } from './customers-model.ts';
+import { computeCustomerStats } from './customers-model.ts';
 import type { CreateDraft, CustomerParty } from './customers-model.ts';
+import {
+  customerListRequest,
+  decodeCustomerListQuery,
+  defaultCustomerListState,
+  encodeCustomerListQuery,
+  parseCustomersSearch,
+} from './customer-list-state.ts';
+import type { CustomerListState } from './customer-list-state.ts';
 
 type DuplicateCandidateCaseRef = typeof DuplicateCandidateCaseRefSchema.Type;
 
@@ -95,6 +104,10 @@ export interface CustomersSnapshot {
   readonly nowMillis: number;
   /** Current segment per party id. None when the best-effort segment lookup failed, so the column is left out. */
   readonly segments: Option.Option<ReadonlyMap<string, CustomerSegment>>;
+  /** Whole-register counts from the server; falls back to the page when an older response omits them. */
+  readonly stats: CustomerListStats;
+  /** Matching customers across every page, for range and page labels. */
+  readonly total: number;
 }
 
 /** Segments are best effort: any failure, defects included, yields none instead of failing the customer list. */
@@ -104,37 +117,47 @@ const segmentsOf = Effect.fn('CustomersData.segmentsOf')(function* segmentsOf(it
   return Exit.getSuccess(exit);
 });
 
-/** An exact IČO searches the whole seller register, not just the first 500 customers. */
-const loadCustomerPage = (companyId?: string) =>
-  Effect.all(
+/** One server-paginated page (with its matching total and whole-register stats) of the selected Legal Entity. */
+const loadCustomerPage = (query: string) => {
+  const state = decodeCustomerListQuery(query);
+  return Effect.all(
     {
-      items: listCustomers(
-        companyId === undefined
-          ? { includeArchived: true, limit: 500 }
-          : { companyId, includeArchived: true, limit: 500 },
-      ),
+      page: listCustomerPage(customerListRequest(state)),
       now: DateTime.now,
     },
     { concurrency: 1 },
   ).pipe(
-    Effect.flatMap(({ items, now }) =>
-      Effect.map(segmentsOf(items), (segments): CustomersSnapshot => ({
-        items,
-        nowMillis: DateTime.toEpochMillis(now),
-        segments,
-      })),
+    Effect.flatMap(({ page, now }) =>
+      Effect.map(segmentsOf(page.items), (segments): CustomersSnapshot => {
+        const nowMillis = DateTime.toEpochMillis(now);
+        return {
+          items: page.items,
+          nowMillis,
+          segments,
+          stats: page.stats ?? computeCustomerStats(page.items, nowMillis),
+          total: page.total ?? page.items.length,
+        };
+      }),
     ),
   );
-
-export const loadCustomers = loadCustomerPage();
-const companyQuery = /:ico:(?<ico>\d{8})$/u;
-export const allCustomers = 'all';
-/** The list and its visible-row prefetch must use the same complete Shell identity. */
-export const customersQuery = (context?: ModulePageContext, search = ''): string => {
-  const scope = pageDataScopeKey(context, 'party.registry') ?? allCustomers;
-  const ico = search.trim();
-  return /^\d{8}$/u.test(ico) ? `${scope}:ico:${ico}` : scope;
 };
+
+export const allCustomers = 'all';
+/**
+ * The list and its visible-row prefetch must use the same complete Shell identity plus every list input that
+ * changes the server page (search, status, page and page size).
+ */
+export const customersQuery = (
+  context?: ModulePageContext,
+  input: string | Partial<CustomerListState> = defaultCustomerListState,
+): string => {
+  const scope = pageDataScopeKey(context, 'party.registry') ?? allCustomers;
+  const state: CustomerListState =
+    typeof input === 'string' ? { ...defaultCustomerListState, search: input } : { ...defaultCustomerListState, ...input };
+  return encodeCustomerListQuery(scope, state);
+};
+
+export const loadCustomers = loadCustomerPage(customersQuery(undefined, defaultCustomerListState));
 
 /**
  * The customer list of the signed-in principal. The Shell fills it through `preloadPage` before it reveals the
@@ -143,8 +166,8 @@ export const customersQuery = (context?: ModulePageContext, search = ''): string
 export const customersData = definePageData({
   changesFrom: ['commerce-customer-context', 'party-registry'],
   key: (query: string) => query,
-  load: (query: string) => loadCustomerPage(companyQuery.exec(query)?.groups?.['ico']),
-  maxEntries: 8,
+  load: (query: string) => loadCustomerPage(query),
+  maxEntries: 32,
   retainStale: false,
   runtime: browserRuntime,
 });
@@ -170,8 +193,10 @@ export const useCustomersSnapshot = (query: string) =>
     { memory: MutableRef.get(customersListMemory) },
   );
 
-/** `preloadPage` of the customers page. */
-export const preloadCustomers = modulePagePreload((props) => customersData.preload(customersQuery(props.context)));
+/** `preloadPage` of the customers page; the URL query string selects the same first page the page renders. */
+export const preloadCustomers = modulePagePreload((props) =>
+  customersData.preload(customersQuery(props.context, parseCustomersSearch(typeof props.search === 'string' ? props.search : ''))),
+);
 
 /** The client trims every field, drops empty ones and sends an address only when two of its parts are present. */
 export const createCustomerFromDraft = (draft: CreateDraft) =>

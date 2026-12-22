@@ -18,16 +18,14 @@ import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { DataTable } from '@techsio/ui-kit/organisms/data-table';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
-import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
+import { useNavigate, useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import type {
   CellContext,
   ColumnDef,
-  DataTableProps,
   DataTableTranslations,
   TanstackTable,
 } from '@techsio/ui-kit/organisms/data-table';
-import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { BulkTagDialog, TagCell, TagFilter } from '@app/tagging/components/tag-controls';
+import { BulkTagDialog, TagCell } from '@app/tagging/components/tag-controls';
 import type { TagsStatus } from '@app/tagging/components/tag-controls';
 import type { ModulePageContext } from '@app/shared-contracts/page-data';
 import {
@@ -37,16 +35,15 @@ import {
   FormRoot,
   TextField,
   useAtomSet,
+  useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { Effect, Match, Option, Predicate, Schema } from 'effect';
 import type { Cause } from 'effect';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { partyRegistryI18nResources } from '../../../../i18n/resources.ts';
-import type { TagId } from '@app/tagging/contracts/records';
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
-import { customerSegmentDefinitions } from '../../../../api/customer-segments-client.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 import { CustomerBulkEditDialog } from './customer-bulk-edit-dialog.tsx';
@@ -65,17 +62,19 @@ import {
   rememberCustomerWriteRefusal,
 } from './customers-data.ts';
 import type { CustomersSnapshot } from './customers-data.ts';
+import { buildCustomersCsv, orDash } from './customers-model.ts';
 import {
-  buildCustomersCsv,
-  computeCustomerStats,
-  czechCollator,
-  matchesCustomerSearch,
-  orDash,
-} from './customers-model.ts';
+  customerListPageSizes,
+  defaultCustomerListState,
+  parseCustomersSearch,
+  sameCustomerListState,
+  serializeCustomersSearch,
+} from './customer-list-state.ts';
+import type { CustomerListState, CustomerListStatus } from './customer-list-state.ts';
 import { subjectIdOf, useCustomerEnrichment } from './use-customer-enrichment.ts';
 
 const key = 'party-registry.pages.customers';
-const pageSizeOptions = [50, 100, 200];
+const pageSizeOptions = [...customerListPageSizes];
 /** The row-selection column stays first, ahead of the pinned name. */
 const pinning = { end: [], start: ['__select', 'displayName'] };
 
@@ -91,31 +90,16 @@ export const customerRowHref = (mode: DetailViewMode, language: string, counterp
  * default; when its lookup fails the column is left out entirely, so the column menu never offers a column of dashes.
  */
 const defaultColumnVisibility = { status: false, vatId: false } satisfies ColumnVisibility;
-const allSegments = 'all';
-/** Archived customers stay out of the list until the status filter asks for them. */
-const allStatuses = 'all';
-const activeCompanies = 'active-companies';
-const defaultStatusFilter = 'ACTIVE';
 
-/** The filters of the customer list: they narrow what the table shows and are never submitted. */
+/** Search and status feed the server list read directly; they are never form-submitted. */
 const customerFilterForm = FormReact.make(
-  FormBuilder.empty
-    .addField('search', Schema.String)
-    .addField('segment', Schema.String)
-    .addField('status', Schema.String),
+  FormBuilder.empty.addField('search', Schema.String).addField('status', Schema.String),
   {
-    fields: { search: TextField, segment: ChoiceField, status: ChoiceField },
+    fields: { search: TextField, status: ChoiceField },
     onSubmit: () => Effect.void,
     runtime: browserAtomRuntime,
   },
 );
-
-type CustomerFilters = typeof customerFilterForm.schema.Encoded;
-
-/** What an opened list filters by: every segment, active customers, no search. */
-const defaultFilters: CustomerFilters = { search: '', segment: allSegments, status: defaultStatusFilter };
-/** What "clear filters" leaves: nothing narrows the list. */
-const noFilters: CustomerFilters = { search: '', segment: allSegments, status: allStatuses };
 
 type LoadState =
   | { readonly status: 'loading' }
@@ -128,14 +112,6 @@ type Selection = Record<string, true>;
 
 /** Column visibility as the ui-kit DataTable types it: column id to shown. */
 type ColumnVisibility = Record<string, boolean>;
-
-/** The table's own page state, mirrored so the prefetch follows the rows actually on screen. */
-interface Pagination {
-  readonly pageIndex: number;
-  readonly pageSize: number;
-}
-
-const initialPagination: Pagination = { pageIndex: 0, pageSize: pageSizeOptions[0] ?? 50 };
 
 type CustomersDataSnapshot = ReturnType<typeof customersData.snapshot>;
 
@@ -179,70 +155,104 @@ const downloadCsv = (csv: string) => {
 };
 
 interface CustomerFilterRowProps {
-  readonly onTagChange: (tagId: TagId | null) => void;
-  /** False hides the segment select, which appears only while segments load. */
-  readonly segmentsShown: boolean;
-  readonly tagFilter: TagId | null;
-  readonly tagFilterFailed: boolean;
-  readonly tagFilterLoading: boolean;
+  readonly onSearchChange: (search: string) => void;
+  readonly onStatusChange: (status: CustomerListStatus) => void;
+  readonly state: CustomerListState;
 }
 
-/** The one filter row: search, status, tag and segment, at fixed widths. */
-const CustomerFilterRow = ({
-  onTagChange,
-  segmentsShown,
-  tagFilter,
-  tagFilterFailed,
-  tagFilterLoading,
-}: CustomerFilterRowProps) => {
+/** Rendered inside `FormRoot`, which renders its children only once this mount initialized the form. */
+const FormReady = ({ onReady }: { readonly onReady: (ready: boolean) => void }) => {
+  useEffect(() => onReady(true), [onReady]);
+  return null;
+};
+
+const statusOptionOf = (value: string): CustomerListStatus =>
+  value === 'ALL' || value === 'ARCHIVED' || value === 'ACTIVE_COMPANIES' ? value : 'ACTIVE';
+
+/** The one filter row: server-backed search and status, with the URL as the shareable list state. */
+const CustomerFilterRow = ({ onSearchChange, onStatusChange, state }: CustomerFilterRowProps) => {
   const { t } = useModernI18n();
-  const segmentItems = [
-    { label: t(`${key}.filters.allSegments`), value: allSegments },
-    ...customerSegmentDefinitions.map((definition) => ({ label: definition.name, value: definition.businessCode })),
-  ];
+  const [ready, setReady] = useState(false);
+  const latest = useRef({ onSearchChange, onStatusChange, state });
+  latest.current = { onSearchChange, onStatusChange, state };
+  const values = Option.getOrElse(useAtomValue(customerFilterForm.values), () => ({
+    search: state.search,
+    status: state.status,
+  }));
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  const setValues = useAtomSet(customerFilterForm.setValues);
   const statusItems = [
-    { label: t(`${key}.filters.allStatuses`), value: allStatuses },
+    { label: t(`${key}.filters.allStatuses`), value: 'ALL' },
     { label: t(`${key}.status.ACTIVE`), value: 'ACTIVE' },
-    { label: t(`${key}.filters.companies`), value: activeCompanies },
+    { label: t(`${key}.filters.companies`), value: 'ACTIVE_COMPANIES' },
     { label: t(`${key}.status.ARCHIVED`), value: 'ARCHIVED' },
   ];
+  useAtomSubscribe(
+    customerFilterForm.values,
+    (next) => {
+      if (!ready || Option.isNone(next)) {
+        return;
+      }
+      const status = statusOptionOf(next.value.status);
+      if (status !== latest.current.state.status) {
+        latest.current.onStatusChange(status);
+      }
+    },
+    { immediate: false },
+  );
+  // Back, a shortcut or Clear filters updates the controls; typing only reaches `state.search` once settled.
+  useEffect(() => {
+    if (!ready) {
+      return;
+    }
+    const current = valuesRef.current;
+    if (current.search.trim() !== state.search || current.status !== state.status) {
+      setValues({ search: state.search, status: state.status });
+    }
+  }, [ready, setValues, state.search, state.status]);
+  // One request per settled search: a short pause after the last keystroke, or Enter at once.
+  useEffect(() => {
+    if (!ready) {
+      return;
+    }
+    const trimmed = values.search.trim();
+    if (trimmed === state.search) {
+      return;
+    }
+    const timer = setTimeout(() => latest.current.onSearchChange(trimmed), 250);
+    return () => clearTimeout(timer);
+  }, [ready, state.search, values.search]);
   return (
-    <>
-      <FormRoot
-        className="flex flex-wrap items-end gap-150"
-        defaultValues={defaultFilters}
-        form={customerFilterForm}
-        translateMessage={(message) => t(message)}
-      >
-        <div className="w-64">
-          <customerFilterForm.search
-            label={<span className="sr-only">{t(`${key}.table.searchLabel`)}</span>}
-            placeholder={t(`${key}.search.placeholder`)}
-            size="sm"
-            type="search"
-          />
-        </div>
-        <div className="w-48">
-          <customerFilterForm.status
-            items={statusItems}
-            label={t(`${key}.columns.status`)}
-            placeholder={t('party-registry.selectPlaceholder')}
-          />
-        </div>
-        <TagFilter kind="customer" onChange={onTagChange} value={tagFilter} />
-        {segmentsShown && (
-          <div className="w-48">
-            <customerFilterForm.segment
-              items={segmentItems}
-              label={t(`${key}.columns.segment`)}
-              placeholder={t('party-registry.selectPlaceholder')}
-            />
-          </div>
-        )}
-      </FormRoot>
-      {tagFilterLoading && <p className="text-fg-secondary text-sm">{t(`${key}.tags.filtering`)}</p>}
-      {tagFilterFailed && <StatusText status="error">{t(`${key}.tags.filterFailed`)}</StatusText>}
-    </>
+    <FormRoot
+      className="flex flex-wrap items-end gap-150"
+      defaultValues={{ search: state.search, status: state.status }}
+      form={customerFilterForm}
+      translateMessage={(message) => t(message)}
+    >
+      <FormReady onReady={setReady} />
+      <div className="w-64">
+        <customerFilterForm.search
+          label={<span className="sr-only">{t(`${key}.table.searchLabel`)}</span>}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              latest.current.onSearchChange(valuesRef.current.search.trim());
+            }
+          }}
+          placeholder={t(`${key}.search.placeholder`)}
+          size="sm"
+          type="search"
+        />
+      </div>
+      <div className="w-48">
+        <customerFilterForm.status
+          items={statusItems}
+          label={t(`${key}.columns.status`)}
+          placeholder={t('party-registry.selectPlaceholder')}
+        />
+      </div>
+    </FormRoot>
   );
 };
 
@@ -354,6 +364,7 @@ const CustomersEmpty = ({ filtered, onClearFilters, onCreate, onRetry, status }:
 
 interface CustomersContentProps {
   readonly context?: ModulePageContext | undefined;
+  readonly search?: string | undefined;
 }
 
 /** The customers the table shows on this page, in its sorted, paginated row-model order. */
@@ -458,18 +469,37 @@ const useCustomerRowOpen = (
   return { detailViewMode, openCustomer, setDetailViewMode } as const;
 };
 
-const CustomersContent = ({ context }: CustomersContentProps) => {
+const CustomersContent = ({ context, search: initialSearch }: CustomersContentProps) => {
   const { t } = useModernI18n();
-  const filters = Option.getOrElse(useAtomValue(customerFilterForm.values), () => defaultFilters);
-  const query = customersQuery(context, filters.search);
+  const routerSearch = useRouterState({ select: (router) => router.location.searchStr }) ?? '';
+  const [listState, setListState] = useState<CustomerListState>(() =>
+    parseCustomersSearch(initialSearch ?? routerSearch ?? globalThis.location?.search ?? ''),
+  );
+  const navigate = useNavigate();
+  const lastRouterSearch = useRef(routerSearch);
+  useEffect(() => {
+    if (routerSearch === lastRouterSearch.current) {
+      return;
+    }
+    lastRouterSearch.current = routerSearch;
+    const next = parseCustomersSearch(routerSearch);
+    setListState((current) => (sameCustomerListState(current, next) ? current : next));
+  }, [routerSearch]);
+  const updateListState = (next: CustomerListState, mode: 'push' | 'replace') => {
+    if (sameCustomerListState(listState, next)) {
+      return;
+    }
+    setListState(next);
+    const serialized = serializeCustomersSearch(routerSearch, next);
+    const params = Object.fromEntries(new URLSearchParams(serialized.slice(1)));
+    void navigate({ replace: mode === 'replace', search: params, to: '.' });
+  };
+  const query = customersQuery(context, listState);
   const state = loadStateOf(useCustomersSnapshot(query));
   // Refresh keeps rows on screen; only a failed first load shows an error, so an error never reads as "no records".
   const reload = () => {
     browserRuntime.runFork(customersData.refresh(query));
   };
-  const setFilters = useAtomSet(customerFilterForm.setValues);
-  const { search, segment: segmentFilter, status: statusFilter } = filters;
-  const [selection, setSelection] = useState<Selection>({});
   const { closeDetail, detail, detailFailure, detailValue, leaveRunRef, openDetail, retryDetail, runAfterLeave } =
     useCustomerDetailSelection(context);
   const { detailViewMode, openCustomer, setDetailViewMode } = useCustomerRowOpen(openDetail, runAfterLeave);
@@ -478,8 +508,6 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
   const [columnVisibility, setColumnVisibility] = useState<ColumnVisibility>(defaultColumnVisibility);
   const [editOpen, setEditOpen] = useState(false);
   const [tagOpen, setTagOpen] = useState(false);
-  const [pagination, setPagination] = useState<Pagination>(initialPagination);
-  const [sorting, setSorting] = useState<NonNullable<DataTableProps<CustomerListItem>['sorting']>>([]);
   const [table, setTable] = useState<TanstackTable<CustomerListItem>>();
   const rowIntent = customerDetailIntent(context, () => tableRows(table));
   /** The owner refused a customer write for this role, so create and archive actions are hidden. */
@@ -493,21 +521,14 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
 
   const data = state.status === 'ready' ? state.data : undefined;
   const items = data?.items ?? [];
+  const total = data?.total ?? items.length;
+  const stats = data?.stats;
   const enrichment = useCustomerEnrichment(data);
-  const { segments, tagFilter, taggedIds, tagsBySubject, tagStatus } = enrichment;
+  const { segments, tagsBySubject, tagStatus, tagsWritable } = enrichment;
 
-  // The segment filter exists only while segments load, so a hidden filter never narrows the rows.
-  const segmentsShown = segments !== null && !enrichment.segmentsFailed;
-  const visible = items.filter(
-    (item) =>
-      (statusFilter === allStatuses ||
-        item.status === statusFilter ||
-        (statusFilter === activeCompanies && item.status === 'ACTIVE' && item.companyId !== null)) &&
-      matchesCustomerSearch(item, search) &&
-      (tagFilter === null || (taggedIds?.has(item.partyId) ?? false)) &&
-      (!segmentsShown || segmentFilter === allSegments || segments?.get(item.partyId)?.code === segmentFilter),
-  );
-  const stats = data === undefined ? undefined : computeCustomerStats(data.items, data.nowMillis);
+  // A new page or filter has a different row set, so a selection from the previous page never leaks into bulk actions.
+  const [selection, setSelection] = useState<Selection>({});
+  useEffect(() => setSelection({}), [query]);
   const selectedItems = items.filter((item) => selection[item.counterpartyId] === true);
   const selectedSubjectIds = selectedItems.map((item) => subjectIdOf(item.partyId));
   const statusLabel = (item: CustomerListItem) => t(`${key}.status.${item.status}`);
@@ -545,11 +566,6 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
       cell: nameCell,
       header: t(`${key}.columns.name`),
       meta: { width: 220 },
-      sortFn: (rowA, rowB, columnId) =>
-        czechCollator.compare(
-          rowA.getValue<string | null>(columnId) ?? '',
-          rowB.getValue<string | null>(columnId) ?? '',
-        ),
     },
     { accessorKey: 'companyId', cell: textCell, header: t(`${key}.columns.companyId`), meta: { width: 100 } },
     { accessorKey: 'city', cell: textCell, header: t(`${key}.columns.city`), meta: { width: 130 } },
@@ -608,14 +624,22 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
 
   // Any narrowing filter, the default Aktivní status included, makes an empty table read "no match", not "no customers".
   const filtered =
-    items.length > 0 &&
-    (search.trim().length > 0 ||
-      statusFilter !== allStatuses ||
-      tagFilter !== null ||
-      (segmentsShown && segmentFilter !== allSegments));
+    state.status === 'ready' && (listState.search.trim().length > 0 || listState.status !== 'ALL');
   const clearFilters = () => {
-    setFilters(noFilters);
-    enrichment.handleTagFilterChange(null);
+    updateListState({ ...listState, page: 1, search: '', status: 'ALL' }, 'push');
+  };
+  const changeSearch = (search: string) => {
+    updateListState({ ...listState, page: 1, search }, 'replace');
+  };
+  const changeStatus = (status: CustomerListStatus) => {
+    updateListState({ ...listState, page: 1, status }, 'push');
+  };
+
+  const pagination = { pageIndex: Math.max(0, listState.page - 1), pageSize: listState.pageSize };
+  const changePagination = (next: { readonly pageIndex: number; readonly pageSize: number }) => {
+    const page = Math.max(1, Math.trunc(next.pageIndex) + 1);
+    const pageSize = pageSizeOptions.includes(next.pageSize) ? next.pageSize : listState.pageSize;
+    updateListState({ ...listState, page, pageSize }, 'push');
   };
 
   const openCreate = () => setCreateOpen(true);
@@ -657,13 +681,7 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
           <StatCard label={t(`${key}.stats.archived`)} value={format(stats?.archived)} />
         </StatRow>
 
-        <CustomerFilterRow
-          onTagChange={enrichment.handleTagFilterChange}
-          segmentsShown={segmentsShown}
-          tagFilter={tagFilter}
-          tagFilterFailed={enrichment.tagFilterFailed}
-          tagFilterLoading={enrichment.tagFilterLoading}
-        />
+        <CustomerFilterRow onSearchChange={changeSearch} onStatusChange={changeStatus} state={listState} />
 
         <CustomerBulkBar
           onClear={() => setSelection({})}
@@ -671,38 +689,37 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
           onExport={exportSelected}
           onTags={() => setTagOpen(true)}
           selectedCount={selectedItems.length}
-          tagsWritable={enrichment.tagsWritable}
+          tagsWritable={tagsWritable}
         />
 
         <DataTable
           columnPinning={pinning}
           columns={columns}
           columnVisibility={columnVisibility}
-          data={visible}
+          data={items}
           enableColumnPinning
           enableColumnVisibility
           enablePagination
           enableRowSelection
-          enableSorting
           getRowId={(row) => row.counterpartyId}
           getRowLabel={(row) => row.original.displayName ?? t('party-registry.pages.customers.identityReview.unnamed')}
-          loading={state.status === 'loading' || enrichment.tagFilterLoading}
+          loading={state.status === 'loading'}
           loadingRowCount={12}
+          manualPagination
           maxHeight="calc(100dvh - 15rem)"
           onColumnVisibilityChange={setColumnVisibility}
-          onPaginationChange={setPagination}
+          onPaginationChange={changePagination}
           onReady={setTable}
           onRowClick={(row) => openCustomer(row.original)}
           onRowSelectionChange={setSelection}
-          onSortingChange={setSorting}
           pageSizeOptions={pageSizeOptions}
           pagination={pagination}
           paginationProps={{ translations: paginationTranslations }}
           renderEmpty={renderEmpty}
+          rowCount={total}
           rowSelection={selection}
           size="sm"
           slotProps={{ row: rowIntent }}
-          sorting={sorting}
           stickyHeader
           striped
           tableLayout="fixed"
@@ -729,7 +746,7 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
         snapshot={detailValue}
       />
       <CustomerBulkEditDialog
-        canTag={enrichment.tagsWritable}
+        canTag={tagsWritable}
         items={selectedItems}
         onArchived={reload}
         onChooseTag={() => setTagOpen(true)}
@@ -750,16 +767,18 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
 
 interface CustomersPageProps {
   readonly context?: ModulePageContext | undefined;
+  /** Raw Shell URL query string, so the pre-revealed page state matches the first server page. */
+  readonly search?: string | undefined;
 }
 
-export const CustomersPage = ({ context }: CustomersPageProps) => (
+export const CustomersPage = ({ context, search }: CustomersPageProps) => (
   <FederatedI18nBoundary
     defaultNamespace="party-registry"
     fallbackLanguage="en"
     resources={partyRegistryI18nResources}
     supportedLanguages={['en', 'cs']}
   >
-    <CustomersContent context={context} key={customersQuery(context)} />
+    <CustomersContent context={context} key={customersQuery(context)} search={search} />
   </FederatedI18nBoundary>
 );
 

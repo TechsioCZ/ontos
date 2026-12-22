@@ -8,22 +8,55 @@ import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/c
 import { PartyRefSchema } from '../resources/party.ts';
 import { PartyRegistryResourceIdJsonSchema } from '@app/party-registry-contracts/resources/resource-ref-identifiers';
 
+/** Legacy lookup callers (seeds, dropdowns) may still ask for 500 rows; the customer page asks for 50/100/200. */
 export const CUSTOMER_LIST_DEFAULT_LIMIT = 500;
+export const CUSTOMER_LIST_MAX_LIMIT = 500;
+/** Page sizes the customer list UI offers; every page response is bounded by `limit` (at most 500). */
+export const CUSTOMER_LIST_PAGE_SIZE_OPTIONS = [50, 100, 200] as const;
+export const CUSTOMER_LIST_DEFAULT_PAGE_SIZE = 50;
+export const CUSTOMER_LIST_MAX_PAGE_SIZE = 200;
+export const CUSTOMER_LIST_DEFAULT_PAGE = 1;
+export const CUSTOMER_LIST_MAX_PAGE = 1_000_000;
+export const CUSTOMER_LIST_SEARCH_MAX_LENGTH = 200;
 
 const CustomerTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500));
 const CustomerIcoSchema = Schema.String.check(Schema.isPattern(/^\d{8}$/u));
 const CustomerVatIdSchema = Schema.String.check(Schema.isPattern(/^CZ\d{8,10}$/u));
+/** Search text is trimmed by the contract; a blank value matches every customer. */
+const CustomerSearchSchema = Schema.Trim.check(Schema.isMaxLength(CUSTOMER_LIST_SEARCH_MAX_LENGTH));
+
+/** Explicit status selector; absent falls back to the legacy `includeArchived` boolean. */
+export const CustomerListStatusFilterSchema = Schema.Literals(['ACTIVE', 'ARCHIVED', 'ALL']);
+export type CustomerListStatusFilter = typeof CustomerListStatusFilterSchema.Type;
 
 export const CustomerListRequestSchema = Schema.Struct({
   companyId: Schema.optionalKey(CustomerIcoSchema),
+  /** When set, keeps only customers with (`true`) or without (`false`) a current IČO. */
+  hasCompanyId: Schema.optionalKey(Schema.Boolean),
   includeArchived: Schema.optionalKey(Schema.Boolean),
+  /** Page size; at most 500 so one response stays bounded, while existing callers may still ask for 500. */
   limit: Schema.optionalKey(
     Schema.Finite.check(
       Schema.isInt(),
       Schema.isGreaterThan(0),
-      Schema.isLessThanOrEqualTo(CUSTOMER_LIST_DEFAULT_LIMIT),
+      Schema.isLessThanOrEqualTo(CUSTOMER_LIST_MAX_LIMIT),
     ),
   ),
+  /** 1-based page number when `limit` is used as the page size; absent reads the first page. */
+  page: Schema.optionalKey(
+    Schema.Finite.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(CUSTOMER_LIST_MAX_PAGE),
+    ),
+  ),
+  /**
+   * Case- and diacritics-insensitive substring over the customer's name, IČO, DIČ, e-mail, city and phone.
+   * Phone-shaped text also matches phone digits regardless of grouping or the country prefix.
+   */
+  search: Schema.optionalKey(CustomerSearchSchema),
+  /** `ACTIVE`, `ARCHIVED` or `ALL`; when present it overrides `includeArchived`. */
+  status: Schema.optionalKey(CustomerListStatusFilterSchema),
 });
 export type CustomerListRequest = typeof CustomerListRequestSchema.Type;
 
@@ -48,8 +81,21 @@ export const CustomerListItemSchema = Schema.Struct({
 });
 export type CustomerListItem = typeof CustomerListItemSchema.Type;
 
+/** Whole-register counts for the selected Legal Entity, independent of the current page or filter. */
+export const CustomerListStatsSchema = Schema.Struct({
+  archived: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  newLast30Days: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  withEmail: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type CustomerListStats = typeof CustomerListStatsSchema.Type;
+
 export const CustomerListResponseSchema = Schema.Struct({
-  items: Schema.Array(CustomerListItemSchema),
+  items: Schema.Array(CustomerListItemSchema).check(Schema.isMaxLength(CUSTOMER_LIST_MAX_LIMIT)),
+  /** Whole-register counts; optional for older callers that only read `items`. */
+  stats: Schema.optionalKey(CustomerListStatsSchema),
+  /** Total customers matching the same filters as `items`, for offset pagination. */
+  total: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type CustomerListResponse = typeof CustomerListResponseSchema.Type;
 

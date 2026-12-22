@@ -1,7 +1,15 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import type { AnyPgColumn, SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { DateTime, Effect } from 'effect';
+import type {
+  ListAccessClause,
+  ListAccessClauseGroup,
+  ListAccessPredicate,
+} from '@app/core-runtime/access/decision/list-access';
 
-import type { CustomerListItem } from '../../shared/apis/customer-list.ts';
+import type { CustomerListItem, CustomerListStats } from '../../shared/apis/customer-list.ts';
+import { CUSTOMER_LIST_MAX_LIMIT } from '../../shared/apis/customer-list.ts';
 import { CounterpartyPersistenceUnavailable } from '../../shared/domain/counterparty-errors.ts';
 import type { PartyAliasResolutionError } from '../../shared/domain/merge-alias-resolution.ts';
 import { resolvePartyAliases } from '../merge/party-alias-resolution.service.ts';
@@ -49,10 +57,25 @@ export interface CustomerListScope {
   readonly tenantId: string;
 }
 
+export type CustomerListStatus = 'ACTIVE' | 'ARCHIVED' | 'ALL';
+
 export interface CustomerListQuery {
   readonly companyId?: string | undefined;
-  readonly includeArchived: boolean;
+  /** When set, keeps only customers with (true) or without (false) a current IČO. */
+  readonly hasCompanyId?: boolean | undefined;
   readonly limit: number;
+  /** Zero-based row offset for the page; defaults to 0. */
+  readonly offset?: number | undefined;
+  readonly search?: string | undefined;
+  readonly status: CustomerListStatus;
+  /** Row-scoped list access predicate; applied in SQL before stats, counts and pagination. */
+  readonly listAccess?: ListAccessPredicate | undefined;
+}
+
+export interface CustomerListResult {
+  readonly items: readonly CustomerListItem[];
+  readonly stats: CustomerListStats;
+  readonly total: number;
 }
 
 const unavailable = (cause?: unknown) => {
@@ -65,6 +88,121 @@ const unavailable = (cause?: unknown) => {
   }
   return error;
 };
+
+const NEW_CUSTOMER_WINDOW_MS = 30 * 86_400_000;
+
+/** Case- and diacritic-free folding, matching `party.fold_search_text` in PostgreSQL for Latin text. */
+const foldSearchNeedle = (value: string): string =>
+  value.normalize('NFD').replaceAll(/\p{M}/gu, '').toLocaleLowerCase('cs-CZ');
+
+/** Escapes `%`, `_` and `\` so the trigram GIN index can serve the LIKE pattern without wildcard injection. */
+const likePattern = (value: string): string =>
+  `%${value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
+
+const containsFolded = (column: SQL | AnyPgColumn, foldedNeedle: string) =>
+  sql<boolean>`party.fold_search_text(${column}) like ${likePattern(foldedNeedle)}`;
+
+const PHONE_QUERY = /^[\d\s()+./-]+$/u;
+const NON_DIGITS = /\D/gu;
+/** Digits of a phone number without the Czech country prefix, so `777 642 318` finds `+420 777 642 318`. */
+const phoneDigitsOf = (value: string): string =>
+  value.replaceAll(NON_DIGITS, '').replace(/^(?:00)?420(?=\d{9}$)/u, '');
+
+const phoneSearchNeedle = (search: string): string | undefined => {
+  if (!PHONE_QUERY.test(search)) {
+    return undefined;
+  }
+  const digits = phoneDigitsOf(search);
+  return digits.length >= 3 ? digits : undefined;
+};
+
+const canonicalParty = alias(parties, 'customer_list_canonical_party');
+
+const aliasJoin = and(
+  eq(partyAliases.tenantId, counterparties.tenantId),
+  eq(partyAliases.aliasPartyId, counterparties.partyId),
+);
+const canonicalPartyJoin = and(
+  eq(canonicalParty.tenantId, counterparties.tenantId),
+  sql`${canonicalParty.partyId} = coalesce(${partyAliases.canonicalPartyId}, ${counterparties.partyId})`,
+);
+
+/**
+ * Current CUSTOMER role existence. An EXISTS predicate cannot multiply rows when overlapping role periods exist,
+ * so counts, stats and page rows agree with each other even on inconsistent data.
+ */
+const currentCustomerRole = (scope: CustomerListScope, now: Date) =>
+  sql<boolean>`exists (select 1 from ${counterpartyRolePeriods} where ${counterpartyRolePeriods.tenantId} = ${counterparties.tenantId} and ${counterpartyRolePeriods.legalEntityId} = ${counterparties.legalEntityId} and ${counterpartyRolePeriods.counterpartyId} = ${counterparties.counterpartyId} and ${counterpartyRolePeriods.roleType} = 'CUSTOMER' and ${counterpartyRolePeriods.state} = 'ACTIVE' and ${counterpartyRolePeriods.validFrom} <= ${now} and (${counterpartyRolePeriods.validTo} is null or ${counterpartyRolePeriods.validTo} > ${now}))`;
+
+/**
+ * Compiles the owner's list-access predicate to SQL against the customer projection (`recordKey` is the
+ * counterparty id and the projection supplies no assignee, team, amount or entrustment). Empty groups or an
+ * all-`AllInScope` predicate mean no restriction; any condition the projection cannot evaluate fails closed,
+ * exactly like `evaluateListAccessPredicate` on the same projection. This runs before stats, counts and limits,
+ * so restricted callers never see a total or page sized from rows they cannot access.
+ */
+const customerListAccessSql = (predicate: ListAccessPredicate | undefined): SQL | undefined => {
+  if (predicate === undefined || predicate.groups.length === 0) {
+    return undefined;
+  }
+  const clauseSql = (clause: ListAccessClause): SQL | true | false => {
+    const conditions: SQL[] = [];
+    for (const condition of clause.conditions) {
+      switch (condition._tag) {
+        case 'AllInScope':
+          break;
+        case 'RecordKeyIn':
+          conditions.push(inArray(counterparties.counterpartyId, condition.recordKeys.map(String)));
+          break;
+        default:
+          return false;
+      }
+    }
+    if (conditions.length === 0) {
+      return true;
+    }
+    return conditions.length === 1 ? conditions[0]! : and(...conditions)!;
+  };
+  const groupSql = (group: ListAccessClauseGroup): SQL | true | false => {
+    const clauses = group.clauses.map(clauseSql);
+    if (clauses.includes(true)) {
+      return true;
+    }
+    const allowed = clauses.filter((clause): clause is SQL => clause !== false);
+    if (allowed.length === 0) {
+      return false;
+    }
+    return allowed.length === 1 ? allowed[0]! : or(...allowed)!;
+  };
+  const groups = predicate.groups.map(groupSql);
+  if (groups.includes(false)) {
+    return sql`false`;
+  }
+  const allowed = groups.filter((group): group is SQL => group !== true);
+  if (allowed.length === 0) {
+    return undefined;
+  }
+  return allowed.length === 1 ? allowed[0]! : and(...allowed)!;
+};
+
+const activeCustomer = () => and(isNull(counterparties.archivedAt), isNull(canonicalParty.archivedAt));
+const activeCustomerSql = sql`${isNull(counterparties.archivedAt)} and ${isNull(canonicalParty.archivedAt)}`;
+const archivedCustomer = () => or(isNotNull(counterparties.archivedAt), isNotNull(canonicalParty.archivedAt));
+const archivedCustomerSql = sql`${isNotNull(counterparties.archivedAt)} or ${isNotNull(canonicalParty.archivedAt)}`;
+
+/** Current IČO of the canonical Party, used for the B2B filter and exact company searches. */
+const currentIcoExists = (now: Date) =>
+  sql<boolean>`exists (select 1 from ${partyOfficialIdentifiers} where ${partyOfficialIdentifiers.tenantId} = ${canonicalParty.tenantId} and ${partyOfficialIdentifiers.partyId} = ${canonicalParty.partyId} and ${partyOfficialIdentifiers.identifierTypeKey} = 'ICO' and ${partyOfficialIdentifiers.state} = 'ACTIVE' and ${partyOfficialIdentifiers.isCurrent} = true and ${partyOfficialIdentifiers.validFrom} <= ${now} and (${partyOfficialIdentifiers.validTo} is null or ${partyOfficialIdentifiers.validTo} > ${now}))`;
+
+const matchesCustomerSearch = (foldedNeedle: string, phoneNeedle: string | undefined, now: Date): SQL | undefined =>
+  or(
+    containsFolded(canonicalParty.currentDisplayName, foldedNeedle),
+    sql<boolean>`exists (select 1 from ${partyOfficialIdentifiers} where ${partyOfficialIdentifiers.tenantId} = ${canonicalParty.tenantId} and ${partyOfficialIdentifiers.partyId} = ${canonicalParty.partyId} and ${partyOfficialIdentifiers.state} = 'ACTIVE' and ${partyOfficialIdentifiers.isCurrent} = true and ${partyOfficialIdentifiers.validFrom} <= ${now} and (${partyOfficialIdentifiers.validTo} is null or ${partyOfficialIdentifiers.validTo} > ${now}) and ${containsFolded(partyOfficialIdentifiers.normalizedValue, foldedNeedle)})`,
+    sql<boolean>`exists (select 1 from ${partyContactPoints} where ${partyContactPoints.tenantId} = ${canonicalParty.tenantId} and ${partyContactPoints.partyId} = ${canonicalParty.partyId} and ${partyContactPoints.privacyClassification} <> 'PERSONAL' and ${partyContactPoints.state} = 'ACTIVE' and ${partyContactPoints.isCurrent} = true and ${partyContactPoints.validFrom} <= ${now} and (${partyContactPoints.validTo} is null or ${partyContactPoints.validTo} > ${now}) and (${containsFolded(partyContactPoints.displayValue, foldedNeedle)} or ${containsFolded(partyContactPoints.city, foldedNeedle)}${phoneNeedle === undefined ? sql`` : sql` or (${partyContactPoints.contactPointType} = 'PHONE' and party.phone_search_digits(${partyContactPoints.displayValue}) like ${likePattern(phoneNeedle)})`}))`,
+  );
+
+const statusCondition = (status: CustomerListStatus) =>
+  status === 'ACTIVE' ? activeCustomer() : status === 'ARCHIVED' ? archivedCustomer() : undefined;
 
 const firstByParty = <Row extends { readonly partyId: string }>(
   rows: readonly Row[],
@@ -312,8 +450,11 @@ const companyParties = Effect.fn('CustomerListPersistenceService.companyParties'
 });
 
 /**
- * Lists Counterparties of the trusted Legal Entity that hold a CUSTOMER role period effective now,
- * resolved to their canonical Party. Contact Points classified PERSONAL never leave this read.
+ * Lists one bounded page of Counterparties of the trusted Legal Entity that hold a CUSTOMER role period
+ * effective now, resolved to their canonical Party. Search and status filters run in PostgreSQL, ordered
+ * deterministically by `(created_at, counterparty_id)`, so pages beyond row 500 are reachable without
+ * loading the register. `total` counts every row matching the filter; `stats` always describes the whole
+ * register. Contact Points classified PERSONAL never leave this read.
  */
 export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.listCustomerRecords')(
   function* listCustomers(
@@ -324,15 +465,79 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       partyIds: readonly string[],
     ) => Effect.Effect<ReadonlyMap<string, string>, PartyAliasResolutionError> = (partyIds) =>
       resolvePartyAliases(transaction, scope.tenantId, partyIds),
-  ) {
+  ): Effect.fn.Return<CustomerListResult, CounterpartyPersistenceUnavailable> {
     const now = yield* DateTime.nowAsDate;
+    const limit = Math.min(Math.max(Math.trunc(query.limit), 1), CUSTOMER_LIST_MAX_LIMIT);
+    const offset = Math.max(0, Math.trunc(query.offset ?? 0));
+    const search = query.search?.trim() ?? '';
+    const foldedNeedle = search.length === 0 ? undefined : foldSearchNeedle(search);
+    const phoneNeedle = search.length === 0 ? undefined : phoneSearchNeedle(search);
     const matching =
       query.companyId === undefined
         ? undefined
         : yield* companyParties(transaction, scope.tenantId, query.companyId, now);
-    if (matching?.length === 0) {
-      return [];
+    if (matching !== undefined && matching.length === 0) {
+      return {
+        items: [],
+        stats: { archived: 0, newLast30Days: 0, total: 0, withEmail: 0 },
+        total: 0,
+      };
     }
+
+    const accessWhere = customerListAccessSql(query.listAccess);
+    const scopeWhere = and(
+      eq(counterparties.tenantId, scope.tenantId),
+      eq(counterparties.legalEntityId, scope.legalEntityId),
+      currentCustomerRole(scope, now),
+      accessWhere,
+    );
+
+    // Whole-register tiles: independent of the current page, search and status filter, but not of list access.
+    const threshold = new Date(now.getTime() - NEW_CUSTOMER_WINDOW_MS);
+    const statsRows = yield* transaction
+      .select({
+        archived: sql<number>`count(*) filter (where ${archivedCustomerSql})::int`,
+        newLast30Days: sql<number>`count(*) filter (where ${activeCustomerSql} and ${counterparties.createdAt} >= ${threshold})::int`,
+        total: sql<number>`count(*)::int`,
+        withEmail: sql<number>`count(*) filter (where ${activeCustomerSql} and exists (select 1 from ${partyContactPoints} where ${partyContactPoints.tenantId} = ${canonicalParty.tenantId} and ${partyContactPoints.partyId} = ${canonicalParty.partyId} and ${partyContactPoints.contactPointType} = 'EMAIL' and ${partyContactPoints.privacyClassification} <> 'PERSONAL' and ${partyContactPoints.state} = 'ACTIVE' and ${partyContactPoints.isCurrent} = true and ${partyContactPoints.validFrom} <= ${now} and (${partyContactPoints.validTo} is null or ${partyContactPoints.validTo} > ${now})))::int`,
+      })
+      .from(counterparties)
+      .leftJoin(partyAliases, aliasJoin)
+      .innerJoin(canonicalParty, canonicalPartyJoin)
+      .where(scopeWhere)
+      .pipe(Effect.mapError(unavailable));
+    const statsRow = statsRows[0];
+    const stats: CustomerListStats = {
+      archived: Number(statsRow?.archived ?? 0),
+      newLast30Days: Number(statsRow?.newLast30Days ?? 0),
+      total: Number(statsRow?.total ?? 0),
+      withEmail: Number(statsRow?.withEmail ?? 0),
+    };
+
+    const filteredWhere = and(
+      scopeWhere,
+      statusCondition(query.status),
+      query.hasCompanyId === undefined
+        ? undefined
+        : query.hasCompanyId
+          ? currentIcoExists(now)
+          : sql`not (${currentIcoExists(now)})`,
+      foldedNeedle === undefined ? undefined : matchesCustomerSearch(foldedNeedle, phoneNeedle, now),
+      matching === undefined ? undefined : inArray(counterparties.partyId, [...matching]),
+    );
+
+    const totalRows = yield* transaction
+      .select({ total: sql<number>`count(*)::int` })
+      .from(counterparties)
+      .leftJoin(partyAliases, aliasJoin)
+      .innerJoin(canonicalParty, canonicalPartyJoin)
+      .where(filteredWhere)
+      .pipe(Effect.mapError(unavailable));
+    const total = Number(totalRows[0]?.total ?? 0);
+    if (total === 0 || offset >= total) {
+      return { items: [], stats, total };
+    }
+
     const joinedRows: readonly CustomerCounterpartyRow[] = yield* transaction
       .select({
         archivedAt: counterparties.archivedAt,
@@ -341,28 +546,13 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
         partyId: counterparties.partyId,
       })
       .from(counterparties)
-      .innerJoin(
-        counterpartyRolePeriods,
-        and(
-          eq(counterpartyRolePeriods.tenantId, counterparties.tenantId),
-          eq(counterpartyRolePeriods.legalEntityId, counterparties.legalEntityId),
-          eq(counterpartyRolePeriods.counterpartyId, counterparties.counterpartyId),
-        ),
-      )
-      .where(
-        and(
-          eq(counterparties.tenantId, scope.tenantId),
-          eq(counterparties.legalEntityId, scope.legalEntityId),
-          matching === undefined ? undefined : inArray(counterparties.partyId, matching),
-          query.includeArchived ? undefined : isNull(counterparties.archivedAt),
-          eq(counterpartyRolePeriods.roleType, 'CUSTOMER'),
-          eq(counterpartyRolePeriods.state, 'ACTIVE'),
-          lte(counterpartyRolePeriods.validFrom, now),
-          or(isNull(counterpartyRolePeriods.validTo), gt(counterpartyRolePeriods.validTo, now)),
-        ),
-      )
+      .leftJoin(partyAliases, aliasJoin)
+      .innerJoin(canonicalParty, canonicalPartyJoin)
+      .where(filteredWhere)
+      // `counterparty_id` breaks equal `created_at` ties (bulk imports share one timestamp) so page boundaries never overlap or skip.
       .orderBy(asc(counterparties.createdAt), asc(counterparties.counterpartyId))
-      .limit(query.limit)
+      .limit(limit)
+      .offset(offset)
       .pipe(Effect.mapError(unavailable));
     // Non-overlapping CUSTOMER periods admit one current period, but stay correct if that ever changes.
     const counterpartyRows = [...new Map(joinedRows.map((row) => [row.counterpartyId, row])).values()];
@@ -373,7 +563,7 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       now,
       resolveCanonicalPartyIds,
     );
-    return query.companyId === undefined ? items : items.filter((item) => item.companyId === query.companyId);
+    return { items, stats, total };
   },
 );
 

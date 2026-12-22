@@ -223,6 +223,11 @@ export const parties = enableGovernedRls(
     },
     (table) => [
       unique('party_parties_tenant_id_uk').on(table.tenantId, table.partyId),
+      // Diacritic/case-insensitive customer name search served by pg_trgm; expression matches party.fold_search_text.
+      index('party_parties_display_name_trgm_idx').using(
+        'gin',
+        sql`party.fold_search_text(${table.currentDisplayName}) public.gin_trgm_ops`,
+      ),
       index('party_parties_current_name_idx')
         .on(table.tenantId, table.currentDisplayName)
         .where(sql`${table.archivedAt} is null`),
@@ -417,6 +422,13 @@ export const partyOfficialIdentifiers = enableGovernedRls(
         name: 'party_official_identifiers_tenant_retracts_fk',
       }).onDelete('restrict'),
       index('party_official_identifiers_party_idx').on(table.tenantId, table.partyId, table.identifierTypeKey),
+      index('party_official_identifiers_value_trgm_idx')
+        .using('gin', sql`party.fold_search_text(${table.normalizedValue}) public.gin_trgm_ops`)
+        .where(sql`${table.state} = 'ACTIVE' and ${table.isCurrent}`),
+      // Exact current IČO lookups (create duplicate check, companyId filter) without scanning every identifier.
+      index('party_official_identifiers_current_value_idx')
+        .on(table.tenantId, table.identifierTypeKey, table.normalizedValue)
+        .where(sql`${table.state} = 'ACTIVE' and ${table.isCurrent}`),
       check('party_official_identifiers_type_ck', sql`${table.identifierTypeKey} in ('ICO', 'CZ_DIC')`),
       check(
         'party_official_identifiers_normalized_value_ck',
@@ -492,6 +504,17 @@ export const partyContactPoints = enableGovernedRls(
       index('party_contact_points_current_idx')
         .on(table.tenantId, table.partyId, table.contactPointType)
         .where(sql`${table.state} = 'ACTIVE' and ${table.isCurrent}`),
+      index('party_contact_points_display_value_trgm_idx')
+        .using('gin', sql`party.fold_search_text(${table.displayValue}) public.gin_trgm_ops`)
+        .where(sql`${table.state} = 'ACTIVE' and ${table.isCurrent} and ${table.privacyClassification} <> 'PERSONAL'`),
+      index('party_contact_points_city_trgm_idx')
+        .using('gin', sql`party.fold_search_text(${table.city}) public.gin_trgm_ops`)
+        .where(sql`${table.state} = 'ACTIVE' and ${table.isCurrent} and ${table.privacyClassification} <> 'PERSONAL'`),
+      index('party_contact_points_phone_trgm_idx')
+        .using('gin', sql`party.phone_search_digits(${table.displayValue}) public.gin_trgm_ops`)
+        .where(
+          sql`${table.state} = 'ACTIVE' and ${table.isCurrent} and ${table.privacyClassification} <> 'PERSONAL' and ${table.contactPointType} = 'PHONE'`,
+        ),
       uniqueIndex('party_contact_points_current_preferred_uk')
         .on(table.tenantId, table.partyId, table.contactPointType)
         .where(
@@ -708,6 +731,13 @@ export const counterparties = enableGovernedRls(
       index('party_counterparties_current_idx')
         .on(table.tenantId, table.legalEntityId, table.partyId)
         .where(sql`${table.archivedAt} is null`),
+      // Ordered customer-list pages (including pages past the first 500 rows) scan this index.
+      index('party_counterparties_scope_created_idx').on(
+        table.tenantId,
+        table.legalEntityId,
+        table.createdAt,
+        table.counterpartyId,
+      ),
       check(
         'party_counterparties_creation_reason_ck',
         sql`${table.creationReason} = btrim(${table.creationReason}) and length(${table.creationReason}) > 0`,
@@ -773,6 +803,10 @@ export const counterpartyRolePeriods = enableGovernedRls(
         foreignColumns: [counterparties.tenantId, counterparties.legalEntityId, counterparties.counterpartyId],
         name: 'party_role_periods_scope_counterparty_fk',
       }).onDelete('restrict'),
+      // Current CUSTOMER role lookup for each Counterparty in the ordered list page.
+      index('party_counterparty_role_periods_active_lookup_idx')
+        .on(table.tenantId, table.legalEntityId, table.counterpartyId, table.roleType)
+        .where(sql`${table.state} = 'ACTIVE'`),
       check('party_counterparty_role_periods_type_ck', sql`${table.roleType} in ('CUSTOMER', 'SUPPLIER')`),
       check(
         'party_counterparty_role_periods_interval_ck',

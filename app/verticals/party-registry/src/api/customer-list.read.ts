@@ -10,13 +10,14 @@ import { Effect } from 'effect';
 
 import {
   CUSTOMER_LIST_DEFAULT_LIMIT,
+  CUSTOMER_LIST_DEFAULT_PAGE,
   CustomerListRequestSchema,
   CustomerListResponseSchema,
 } from '../../shared/apis/customer-list.ts';
-import type { CustomerListItem, CustomerListRequest } from '../../shared/apis/customer-list.ts';
+import type { CustomerListRequest } from '../../shared/apis/customer-list.ts';
 import type { CounterpartyPersistenceUnavailable } from '../../shared/domain/counterparty-errors.ts';
-import { rowsVisibleToListAccess } from '../access/list-access-rows.ts';
 import { listCustomerRecords } from '../services/customer-list-persistence.service.ts';
+import type { CustomerListResult } from '../services/customer-list-persistence.service.ts';
 
 const customerListEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -29,7 +30,8 @@ const customerListEntrypoint = defineTenantModuleEntrypoint({
 interface CustomerListServices {
   readonly list: (
     input: CustomerListRequest,
-  ) => Effect.Effect<readonly CustomerListItem[], CounterpartyPersistenceUnavailable>;
+    listAccess: ReadHandlerContext<CustomerListServices>['listAccess'],
+  ) => Effect.Effect<CustomerListResult, CounterpartyPersistenceUnavailable>;
 }
 
 const customerListUnavailable = (cause: CounterpartyPersistenceUnavailable) =>
@@ -74,17 +76,13 @@ export const customerListRead = defineRead(
     schemaVersion: '1',
   },
   (input, context: ReadHandlerContext<CustomerListServices>) =>
-    context.services.list(input).pipe(
+    context.services.list(input, context.listAccess).pipe(
       Effect.mapError(customerListUnavailable),
-      // The gate's row filter bounds the customers this caller may see (D16, O25).
-      Effect.map((listed) => {
-        const items = rowsVisibleToListAccess({
-          filter: context.listAccess,
-          row: ({ counterpartyRef }) => ({ recordKey: counterpartyRef.resourceId }),
-          rows: listed,
-        });
-        return { evidence: { resultCount: items.length }, result: { items } };
-      }),
+      // The owner compiled `context.listAccess` into SQL before stats, totals and pagination (D16, O25).
+      Effect.map((page) => ({
+        evidence: { resultCount: page.items.length },
+        result: { items: page.items, stats: page.stats, total: page.total },
+      })),
     ),
   Effect.fn('CustomerListRead.services')(function* makeCustomerListServices(transaction, scope) {
     const { legalEntityId } = scope;
@@ -95,16 +93,23 @@ export const customerListRead = defineRead(
       });
     }
     return {
-      list: (input: CustomerListRequest) =>
-        listCustomerRecords(
+      list: (input: CustomerListRequest, listAccess) => {
+        const limit = input.limit ?? CUSTOMER_LIST_DEFAULT_LIMIT;
+        const page = input.page ?? CUSTOMER_LIST_DEFAULT_PAGE;
+        return listCustomerRecords(
           transaction,
           { legalEntityId, tenantId: scope.tenantId },
           {
             companyId: input.companyId,
-            includeArchived: input.includeArchived ?? false,
-            limit: input.limit ?? CUSTOMER_LIST_DEFAULT_LIMIT,
+            hasCompanyId: input.hasCompanyId,
+            limit,
+            listAccess,
+            offset: (page - 1) * limit,
+            search: input.search,
+            status: input.status ?? (input.includeArchived === true ? 'ALL' : 'ACTIVE'),
           },
-        ),
+        );
+      },
     };
   }),
 );
