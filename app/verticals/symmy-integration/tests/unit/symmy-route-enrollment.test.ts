@@ -246,7 +246,10 @@ const valid = {
     ...write,
     configuration: { items: [item('CUSTOMER_GROUP', [createGroup, groupDefinitionSource])] },
   }),
-  customersBatch: () => ({ ...write, configuration: { items: [item('CUSTOMER', [createParty, retailProfile])] } }),
+  customersBatch: () => ({
+    ...write,
+    configuration: { items: [item('CUSTOMER', [createParty, onboard, retailProfile])] },
+  }),
   inventoryStockBatch: () => ({
     configuration: {
       inventoryBackendId: stockBackend,
@@ -614,7 +617,7 @@ describe('Symmy route request refusals', () => {
           items: [item('CUSTOMER', [createParty]), item('PERSON', [retailProfile])],
         }),
       ),
-    ).toEqual(['operation_entity_kind_mismatch']);
+    ).toEqual(['operation_entity_kind_mismatch', 'required_operation_missing']);
   });
 
   it('refuses a route without an operation every request needs, and a write route without an owner write', () => {
@@ -720,6 +723,13 @@ describe('Symmy route request refusals', () => {
       codes(
         withConfiguration('customersBatch', {
           items: [item('CUSTOMER', [createParty, updateOrganizationNameOperation, onboard, counterpartyProfile])],
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      codes(
+        withConfiguration('customersBatch', {
+          items: [item('CUSTOMER', [createParty, onboard, retailProfile])],
         }),
       ),
     ).toEqual([]);

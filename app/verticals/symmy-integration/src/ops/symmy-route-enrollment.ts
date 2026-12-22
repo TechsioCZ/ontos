@@ -417,7 +417,7 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, Omit<SymmyRouteIn
       admissionOperations: customerIntakeOperations,
       companyRequired: true,
       completePlans: [
-        [createPartyOperation, retailProfileOperation],
+        [createPartyOperation, onboardOperation, retailProfileOperation],
         [createPartyOperation, updateOrganizationNameOperation, onboardOperation, counterpartyProfileOperation],
       ],
       family: 'customers',

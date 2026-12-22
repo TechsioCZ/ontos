@@ -187,13 +187,16 @@ describe('Symmy customer plan from the public rows', () => {
       ).toBe(true);
     }),
   );
-  it.effect('plans a person as a Party create then its retail profile, in dependency order', () =>
+  it.effect('plans a person as its Party, customer relationship and retail profile, in dependency order', () =>
     Effect.gen(function* plansPerson() {
       const plan = Option.getOrThrow(yield* build(rowsOf(person())));
-      expect(keysOf(plan)).toEqual([{ effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' }]);
+      expect(keysOf(plan)).toEqual([
+        { effects: ['party-create', 'counterparty-onboard', 'retail-profile'], itemKey: 'customer-0' },
+      ]);
       const [item] = plan.items;
-      const [create, profile] = item?.effects ?? [];
+      const [create, onboard, profile] = item?.effects ?? [];
       expect(create?.dependsOn).toBeUndefined();
+      expect(onboard?.dependsOn).toEqual(['party-create']);
       expect(profile?.dependsOn).toEqual(['party-create']);
       expect(tagOf(create)).toBe('PartyCreate');
       expect(create?.intent).toMatchObject({
@@ -222,6 +225,26 @@ describe('Symmy customer plan from the public rows', () => {
             ],
             validFrom: '2026-11-16T10:00:00.000Z',
           },
+        },
+      });
+      expect(tagOf(onboard)).toBe('OnboardCounterpartyCustomerFromParty');
+      expect(onboard?.intent).toMatchObject({
+        fromPartyEffect: { effectKey: 'party-create', itemKey: 'customer-0' },
+        payload: {
+          counterpartyProvenance: {
+            evidenceReference: 'customer-1',
+            method: 'APPROVED_COMMERCIAL_RELATIONSHIP',
+            reason: 'The explicit Symmy customer record asserts a counterparty context for this person.',
+            source: routeId,
+          },
+          customerEvidence: {
+            evidenceReference: 'customer-1',
+            method: 'APPROVED_PURCHASING_RELATIONSHIP',
+            reason: 'The explicit Symmy customer record asserts the CUSTOMER role.',
+            source: routeId,
+          },
+          sourceReference: { recordId: 'customer-1' },
+          validFrom: '2026-11-16T10:00:00.000Z',
         },
       });
       expect(tagOf(profile)).toBe('EnsureRetailProfileFromParty');
@@ -302,7 +325,7 @@ describe('Symmy customer plan from the public rows', () => {
         ),
       );
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' },
+        { effects: ['party-create', 'counterparty-onboard', 'retail-profile'], itemKey: 'customer-0' },
         { effects: ['contact-add'], itemKey: 'contact-0-0' },
         { effects: ['contact-add'], itemKey: 'contact-0-1' },
       ]);
@@ -358,7 +381,7 @@ describe('Symmy customer plan from the public rows', () => {
         ),
       );
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' },
+        { effects: ['party-create', 'counterparty-onboard', 'retail-profile'], itemKey: 'customer-0' },
         { effects: ['address-add'], itemKey: 'address-0-0' },
         { effects: ['address-add'], itemKey: 'address-0-1' },
       ]);
@@ -483,7 +506,11 @@ describe('Symmy customer plan from the public rows', () => {
       // A person's ICO is not written: a person is no company.
       const [forPerson] = Option.getOrThrow(yield* build(rowsOf(person({ officialIdentifiers: ico })))).items;
       expect(forPerson?.unsupportedBranches).toEqual(hint);
-      expect(forPerson?.effects.map(({ effectKey }) => effectKey)).toEqual(['party-create', 'retail-profile']);
+      expect(forPerson?.effects.map(({ effectKey }) => effectKey)).toEqual([
+        'party-create',
+        'counterparty-onboard',
+        'retail-profile',
+      ]);
       expect(forPerson?.effects[0]?.intent).toMatchObject({ payload: { candidate: { officialIdentifiers: [] } } });
       // Two different ICOs of one organization name no single company ICO.
       const [conflicting] = Option.getOrThrow(
@@ -564,7 +591,7 @@ describe('Symmy customer plan from the public rows', () => {
 
   it.effect('yields no plan when the route does not enroll an operation the rows need', () =>
     Effect.gen(function* refusesWithoutEnrollment() {
-      const personOnly = templateWith(operations.create, operations.retail);
+      const personOnly = templateWith(operations.create, operations.onboard, operations.retail);
       expect(Option.isSome(yield* build(rowsOf(person()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(organization()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(person({ addresses: addressesOf(1) })), { template: personOnly }))).toBe(

@@ -28,6 +28,14 @@ export const SYMMY_CONTACT_PROVENANCE = {
 } as const;
 export const SYMMY_COUNTERPARTY_PROVENANCE_METHOD = 'APPROVED_COMMERCIAL_RELATIONSHIP';
 export const SYMMY_CUSTOMER_EVIDENCE_METHOD = 'APPROVED_PURCHASING_RELATIONSHIP';
+/**
+ * A person's customer relationship is asserted by the Symmy record itself, never as organization business context.
+ * Its reasons deliberately differ from the organization-business literals in Party Registry, which route a company's
+ * onboarding through the organization-business Privacy check.
+ */
+export const SYMMY_PERSON_COUNTERPARTY_CONTEXT_REASON =
+  'The explicit Symmy customer record asserts a counterparty context for this person.';
+export const SYMMY_PERSON_CUSTOMER_ROLE_REASON = 'The explicit Symmy customer record asserts the CUSTOMER role.';
 
 /**
  * The text whose digest names the source occurrence of one plan item: one request key and one item key are one
