@@ -1,4 +1,4 @@
-import { withFixtureStaffWriters } from '../../packages/core-runtime/src/testing/staff-writers.ts';
+import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers';
 import { randomUUID } from 'node:crypto';
 
 import { bootstrapInternalC14PricingSourceAuthority } from '@app/pricing/testing/c14-source-authority-bootstrap';
@@ -208,8 +208,7 @@ const assertExistingListDoesNotBlockNewOne = Effect.fn('InternalC14PricingRoutes
       `Mixed lists starting ${startsAt}; native Group: ${yield* fixture.groupOwner.diagnostic}`,
     ).toEqual(['conflict', 'accepted_change']);
     expect((yield* groupCount)[0]?.count).toBe((before?.count ?? 0) + 1);
-    // A list is readable once its definition starts, so the projections that follow wait for it.
-    yield* waitUntil(DateTime.makeUnsafe(startsAt));
+    return DateTime.makeUnsafe(startsAt);
   },
 );
 
@@ -262,7 +261,7 @@ const assertForeignTenantPrices = Effect.fn('InternalC14PricingRoutes.foreignTen
       count: number;
     }>`select count(*)::integer as count from pricing.prices where tenant_id=${fixture.tenantId}`;
     expect(prices?.count).toBe(1);
-    yield* waitUntil(DateTime.makeUnsafe(startsAt));
+    return DateTime.makeUnsafe(startsAt);
   },
 );
 
@@ -751,8 +750,8 @@ it.live(
                 ),
               ),
             );
-          yield* assertExistingListDoesNotBlockNewOne(fixture, groupLists[0], settleLists);
-          yield* assertForeignTenantPrices(fixture, { priceFacts, settleLists });
+          const mixedListsCurrentAt = yield* assertExistingListDoesNotBlockNewOne(fixture, groupLists[0], settleLists);
+          const foreignListsCurrentAt = yield* assertForeignTenantPrices(fixture, { priceFacts, settleLists });
 
           const selectedAt = DateTime.formatIso(yield* DateTime.now);
           const batchPrice = { ...publicPrice({ ...priceFacts, at: selectedAt }), operation: 'DEFINE' };
@@ -829,6 +828,12 @@ it.live(
           const selectedResult = yield* settle(selectedJob);
           expect(selectedResult.status).toBe('completed_all');
           expect(outcomesOf(selectedResult)).toEqual(['accepted_change']);
+          // Both controls finish writing first; wait for their independent schedules only at the Current read.
+          yield* waitUntil(
+            DateTime.isGreaterThan(mixedListsCurrentAt, foreignListsCurrentAt)
+              ? mixedListsCurrentAt
+              : foreignListsCurrentAt,
+          );
           const withPricesResponse = yield* get('limit=100&offset=0&priceLimit=1&priceOffset=0');
           expect(withPricesResponse.status).toBe(200);
           const withPrices = yield* withPricesResponse.json.pipe(
