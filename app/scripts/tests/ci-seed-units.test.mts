@@ -35,8 +35,8 @@ const CANDIDATE_RUN = 44_580_000_000;
 const runUrl = (id: number) => `https://github.com/${REPOSITORY}/actions/runs/${id}`;
 
 const RUN_LOOKUP = `api repos/${REPOSITORY}/actions/runs/${RUN_ID} --jq .workflow_id`;
-const runList = (sha: string) =>
-  `api --method GET repos/${REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs -f head_sha=${sha} -f per_page=100`;
+const RUNS_LIST = `api --method GET repos/${REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs -f status=success -f per_page=100`;
+const TRUNK_RUNS_LIST = `api --method GET repos/${REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs -f branch=${TRUNK} -f event=push -f status=success -f per_page=100`;
 const artifactList = (run: number) =>
   `api --method GET repos/${REPOSITORY}/actions/runs/${run}/artifacts -f per_page=100`;
 
@@ -57,6 +57,10 @@ const runs = (list: readonly Run[]) =>
     total_count: list.length,
     workflow_runs: list.map((run) => ({ ...run, html_url: runUrl(run.id) })),
   });
+const runLists = (global: readonly Run[], trunk: readonly Run[] = global) => ({
+  [RUNS_LIST]: { stdout: runs(global) },
+  [TRUNK_RUNS_LIST]: { stdout: runs(trunk) },
+});
 const trunkPush = (sha: string, id = PUSH_RUN, created = '2026-11-19T02:00:00Z'): Run => ({
   conclusion: 'success',
   created_at: created,
@@ -179,8 +183,8 @@ it.live(
         const lookup = { [RUN_LOOKUP]: { stdout: `${WORKFLOW_ID}\n` } };
         const seeded = (list: readonly Run[], sha = base, artifacts = unitArtifacts(PUSH_RUN, sha)) => ({
           ...lookup,
+          ...runLists(list),
           [artifactList(PUSH_RUN)]: { stdout: artifacts },
-          [runList(sha)]: { stdout: runs(list) },
         });
         const unseeded = (result: ReturnType<typeof find>, label: string) => {
           expect(result.run, label).toBeUndefined();
@@ -189,7 +193,7 @@ it.live(
         // A trunk push of this workflow on the base commit that kept its unit outputs is the seed.
         const sound = find(seeded([trunkPush(base)]), base);
         expect(sound.run).toBe(String(PUSH_RUN));
-        expect(sound.calls).toEqual([RUN_LOOKUP, runList(base), artifactList(PUSH_RUN)]);
+        expect(sound.calls).toEqual([RUN_LOOKUP, RUNS_LIST, TRUNK_RUNS_LIST, artifactList(PUSH_RUN)]);
 
         expect(sound.artifacts).toBe(
           JSON.stringify(Object.fromEntries([1, 2, 3].map((n) => [`node-units-${n}`, String(PUSH_RUN + n)]))),
@@ -208,16 +212,16 @@ it.live(
           '',
           `refs/heads/${TRUNK}`,
         );
-        expect(demo.calls).toEqual([RUN_LOOKUP, runList(parent), artifactList(PUSH_RUN)]);
+        expect(demo.calls).toEqual([RUN_LOOKUP, RUNS_LIST, TRUNK_RUNS_LIST, artifactList(PUSH_RUN)]);
         expect(demo.run).toBe(String(PUSH_RUN));
 
         // A proven trunk commit: its push run built nothing, the candidate run that proved it did.
         const proven = find(
           {
             ...lookup,
+            ...runLists([trunkPush(base), candidateRun(base)]),
             [artifactList(CANDIDATE_RUN)]: { stdout: unitArtifacts(CANDIDATE_RUN, base) },
             [artifactList(PUSH_RUN)]: { stdout: JSON.stringify({ artifacts: [], total_count: 0 }) },
-            [runList(base)]: { stdout: runs([trunkPush(base), candidateRun(base)]) },
           },
           base,
         );
@@ -230,7 +234,8 @@ it.live(
           ['a failed run', { ...trunkPush(base), conclusion: 'failure' }],
           ['a cancelled run', { ...trunkPush(base), conclusion: 'cancelled' }],
           ['a running run', { ...trunkPush(base), conclusion: null, status: 'in_progress' }],
-          ['another commit', { ...trunkPush(base), head_sha: parent }],
+          ['an unlanded commit', { ...trunkPush(base), head_sha: unlanded }],
+          ['a commit missing from this checkout', { ...trunkPush(base), head_sha: 'f'.repeat(40) }],
           ['a push to main', { ...trunkPush(base), head_branch: 'main' }],
           ['a pull request run', { ...trunkPush(base), event: 'pull_request' }],
           ['a merge group run', { ...trunkPush(base), event: 'merge_group' }],
@@ -260,59 +265,94 @@ it.live(
         ] as const) {
           const result = find(seeded([trunkPush(base)], base, unitArtifacts(PUSH_RUN, base, fields)), base);
           unseeded(result, label);
-          expect(result.calls, label).toEqual([
-            RUN_LOOKUP,
-            runList(base),
-            artifactList(PUSH_RUN),
-            ...trunk.slice(-5, -1).toReversed().map(runList),
-          ]);
+          expect(result.calls, label).toEqual([RUN_LOOKUP, RUNS_LIST, TRUNK_RUNS_LIST, artifactList(PUSH_RUN)]);
         }
 
-        // No run on the base: its nearest first-parent ancestor with one is the seed, before any older one.
+        // No run on the base: its nearest landed ancestor with a run is the seed.
         const nearest = find(
           {
             ...lookup,
+            ...runLists([trunkPush(parent)]),
             [artifactList(PUSH_RUN)]: { stdout: unitArtifacts(PUSH_RUN, parent) },
-            [runList(base)]: { stdout: runs([]) },
-            [runList(parent)]: { stdout: runs([trunkPush(parent)]) },
           },
           base,
         );
         expect(nearest.run).toBe(String(PUSH_RUN));
-        expect(nearest.calls).toEqual([RUN_LOOKUP, runList(base), runList(parent), artifactList(PUSH_RUN)]);
+        expect(nearest.calls).toEqual([RUN_LOOKUP, RUNS_LIST, TRUNK_RUNS_LIST, artifactList(PUSH_RUN)]);
 
-        // Five commits at most: a seed six commits back is never looked up.
-        const sixth = trunk.at(-6) ?? '';
-        const bounded = find(
+        // When both exist, the newer landed commit is tried before an older one.
+        const closest = find(
           {
             ...lookup,
-            ...Object.fromEntries(trunk.slice(-5).map((sha) => [runList(sha), { stdout: runs([]) }])),
-            [artifactList(PUSH_RUN)]: { stdout: unitArtifacts(PUSH_RUN, sixth) },
-            [runList(sixth)]: { stdout: runs([trunkPush(sixth)]) },
+            ...runLists([
+              trunkPush(parent, PUSH_RUN - 1, '2026-11-19T01:00:00Z'),
+              trunkPush(base, PUSH_RUN, '2026-11-19T02:00:00Z'),
+            ]),
+            [artifactList(PUSH_RUN - 1)]: { stdout: unitArtifacts(PUSH_RUN - 1, parent) },
+            [artifactList(PUSH_RUN)]: { stdout: unitArtifacts(PUSH_RUN, base) },
           },
           base,
         );
-        unseeded(bounded, 'six commits back');
-        expect(bounded.calls).toEqual([RUN_LOOKUP, ...trunk.slice(-5).toReversed().map(runList)]);
+        expect(closest.run).toBe(String(PUSH_RUN));
+        expect(closest.calls).toEqual([RUN_LOOKUP, RUNS_LIST, TRUNK_RUNS_LIST, artifactList(PUSH_RUN)]);
 
-        // A commit outside the trunk's history is never a seed, even with a sound-looking run; its trunk parent may be.
+        // A successful run farther back than the old five-commit window is still found.
+        const sixth = trunk.at(-6) ?? '';
+        const older = find(
+          {
+            ...lookup,
+            ...runLists([trunkPush(sixth)]),
+            [artifactList(PUSH_RUN)]: { stdout: unitArtifacts(PUSH_RUN, sixth) },
+          },
+          base,
+        );
+        expect(older.run).toBe(String(PUSH_RUN));
+        expect(older.calls).toEqual([RUN_LOOKUP, RUNS_LIST, TRUNK_RUNS_LIST, artifactList(PUSH_RUN)]);
+
+        // A successful run on a commit outside the trunk's history never becomes a seed.
         const round = find(
           {
-            ...seeded([trunkPush(unlanded), candidateRun(unlanded)], unlanded),
-            [runList(base)]: { stdout: runs([]) },
+            ...lookup,
+            ...runLists([trunkPush(unlanded), candidateRun(unlanded)]),
           },
-          unlanded,
+          base,
         );
-        expect(round.calls).not.toContain(runList(unlanded));
-        unseeded(round, 'an unlanded fix round');
+        unseeded(round, 'runs on unlanded commits');
+        expect(round.calls).toEqual([RUN_LOOKUP, RUNS_LIST, TRUNK_RUNS_LIST]);
+
+        // Artifact lookups stay bounded: only the newest twenty eligible runs are inspected.
+        const many = Array.from({ length: 21 }, (_, index) =>
+          trunkPush(base, PUSH_RUN + index, `2026-11-19T02:${String(index).padStart(2, '0')}:00Z`),
+        );
+        const bounded = find(
+          {
+            ...lookup,
+            ...runLists(many),
+            ...Object.fromEntries(
+              many.map((run) => [artifactList(run.id), { stdout: JSON.stringify({ artifacts: [], total_count: 0 }) }]),
+            ),
+          },
+          base,
+        );
+        unseeded(bounded, 'twenty inspected runs without outputs');
+        expect(bounded.calls).toEqual([
+          RUN_LOOKUP,
+          RUNS_LIST,
+          TRUNK_RUNS_LIST,
+          ...many
+            .slice(-20)
+            .toReversed()
+            .map((run) => artifactList(run.id)),
+        ]);
 
         // Every failed lookup is no seed and never fails the step.
         unseeded(find({}, ''), 'no comparison');
         expect(find({}, '').calls).toEqual([]);
         for (const [label, routes] of [
           ['an unreadable workflow', { ...seeded([trunkPush(base)]), [RUN_LOOKUP]: { exit: 1, stderr: 'HTTP 502\n' } }],
-          ['unreadable runs', { ...seeded([trunkPush(base)]), [runList(base)]: { exit: 1, stderr: 'HTTP 403\n' } }],
-          ['unparsable runs', { ...seeded([trunkPush(base)]), [runList(base)]: { stdout: '<html>unicorn</html>' } }],
+          ['unreadable runs', { ...seeded([trunkPush(base)]), [RUNS_LIST]: { exit: 1, stderr: 'HTTP 403\n' } }],
+          ['unparsable runs', { ...seeded([trunkPush(base)]), [RUNS_LIST]: { stdout: '<html>unicorn</html>' } }],
+          ['unreadable trunk runs', { ...seeded([trunkPush(base)]), [TRUNK_RUNS_LIST]: { exit: 1 } }],
           ['unreadable artifacts', { ...seeded([trunkPush(base)]), [artifactList(PUSH_RUN)]: { exit: 1 } }],
           ['unparsable artifacts', { ...seeded([trunkPush(base)]), [artifactList(PUSH_RUN)]: { stdout: '{}' } }],
         ] as const) {
