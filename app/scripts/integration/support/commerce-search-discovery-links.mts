@@ -128,11 +128,14 @@ const seedLinkTargets = Effect.fn('Discovery.seedLinkTargets')(function* seedLin
   const { catalog } = yield* seedDiscoveryCatalog(access);
   const { deniedProductId } = yield* seedDiscoveryDeniedProduct(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
-  const { limitProductIds } = yield* seedDiscoveryLimitProducts(access, definitionRef, population.generation);
+  // Content publishes through a separate owner; keep the Catalog writes ordered within the tenant.
+  const [{ limitProductIds }, content] = yield* Effect.all(
+    [seedDiscoveryLimitProducts(access, definitionRef, population.generation), seedDiscoveryContent(access)],
+    { concurrency: 2 },
+  );
   const { rankingProductIds } = yield* seedDiscoveryRankingProducts(access);
   const { maximumProductIds } = yield* seedDiscoveryMaximumProducts(access);
   const categories = yield* seedDiscoveryCategories(access, catalog);
-  const content = yield* seedDiscoveryContent(access);
   const { marketId } = yield* seedDiscoveryPolicy({
     ...access,
     deniedProductId,
