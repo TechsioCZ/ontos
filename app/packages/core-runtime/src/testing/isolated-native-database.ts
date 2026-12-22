@@ -38,6 +38,7 @@ import {
 import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../outbox/core-system-subscriptions.ts';
 import { attachOwnedNativeFixtureLease, verifyOwnedNativeFixtureLease } from './owned-native-fixture-lease.ts';
 import type { OwnedNativeDatabaseFixtureIdentity } from './owned-native-fixture-lease.ts';
+import { coreMigrationPhaseMarker } from './native-core-migration-phase.ts';
 
 export class IsolatedNativeDatabaseError extends Schema.TaggedError<IsolatedNativeDatabaseError>()(
   'IsolatedNativeDatabaseError',
@@ -735,6 +736,8 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
       }
       // Core's own `db:migrate`: its main and demo migration lineages converge through the reviewed equivalence
       // plan, which a plain `drizzle-kit migrate` would replay twice.
+      const began = yield* Clock.currentTimeMillis;
+      const phase = yield* Ref.make({ at: began, name: 'child-startup' });
       const migration = yield* ChildProcess.make(
         process.execPath,
         ['../../scripts/migration-convergence-cli.mts', 'core'],
@@ -743,24 +746,41 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
           env: {
             DATABASE_ADMIN_URL: connections.admin.connectionString,
             DATABASE_URL: connections.runtime.connectionString,
+            ONTOS_TEST_CORE_MIGRATION_PHASES: 'true',
           },
           extendEnv: true,
           stderr: 'pipe',
           stdout: 'pipe',
         },
       ).pipe(Effect.mapError((cause) => unavailable('Unable to start the isolated Core migration', cause)));
-      const [migrationExit] = yield* Effect.all(
-        [migration.exitCode, Stream.runDrain(migration.stdout), Stream.runDrain(migration.stderr)],
-        { concurrency: 3 },
-      ).pipe(
+      const stdout = migration.stdout.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.runForEach((line) => {
+          const name = coreMigrationPhaseMarker(line);
+          return name === undefined
+            ? Effect.void
+            : Clock.currentTimeMillis.pipe(Effect.flatMap((at) => Ref.set(phase, { at, name })));
+        }),
+      );
+      const migrationDiagnostic = Effect.fn('IsolatedNativeDatabase.migrationDiagnostic')(
+        function* reportMigrationPhase(reason: string) {
+          const { at, name } = yield* Ref.get(phase);
+          const elapsed = (yield* Clock.currentTimeMillis) - at;
+          return unavailable(`${reason} (phase: ${name}, ${elapsed}ms in phase)`);
+        },
+      );
+      const [migrationExit] = yield* Effect.all([migration.exitCode, stdout, Stream.runDrain(migration.stderr)], {
+        concurrency: 3,
+      }).pipe(
         Effect.mapError((cause) => unavailable('Unable to migrate the isolated Core schema', cause)),
         Effect.timeoutOrElse({
           duration: '30 seconds',
-          orElse: () => Effect.fail(unavailable('The isolated Core migration timed out')),
+          orElse: () => migrationDiagnostic('The isolated Core migration timed out').pipe(Effect.flatMap(Effect.fail)),
         }),
       );
       if (migrationExit !== 0) {
-        return yield* unavailable('The isolated Core migration failed');
+        return yield* migrationDiagnostic('The isolated Core migration failed').pipe(Effect.flatMap(Effect.fail));
       }
       // Match the Core-only portion of the repository runtime bootstrap. No role flags,
       // passwords, source database privileges or other owner's schema are changed.

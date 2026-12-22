@@ -219,9 +219,13 @@ const singleCommandChunks = (migration: MigrationMeta): MigrationMeta => ({
   sql: migration.sql.flatMap(topLevelCommands),
 });
 
+const MigrationTransactionPhaseSchema = Schema.Literals(['lock', 'plan', 'apply', 'commit']);
+export type MigrationTransactionPhase = typeof MigrationTransactionPhaseSchema.Type;
+
 export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(function* converge(
   sources: readonly ConvergentMigrationSource[],
   preparation: Effect.Effect<void, MigrationEquivalenceError, PgClient.PgClient> = Effect.void,
+  mark?: (phase: MigrationTransactionPhase) => Effect.Effect<void>,
 ) {
   const client = yield* PgClient.PgClient;
   const database = yield* makeWithDefaults();
@@ -236,16 +240,25 @@ export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(
     .withTransaction(
       Effect.gen(function* convergenceTransaction() {
         // Also serializes fresh journals, where LOCK TABLE cannot yet be used.
+        if (mark !== undefined) {
+          yield* mark('lock');
+        }
         yield* database.execute(
           sql`select pg_advisory_xact_lock(hashtext('ontos.exact-migration-equivalence'), 1)`,
           'objects',
         );
+        if (mark !== undefined) {
+          yield* mark('plan');
+        }
         yield* preparation;
         const plans = yield* Effect.forEach(
           sources,
           (source) => readPlan(database, source).pipe(Effect.map((plan) => ({ manifest: source.manifest, plan }))),
           { concurrency: 1 },
         );
+        if (mark !== undefined) {
+          yield* mark('apply');
+        }
         for (const { manifest, plan } of plans) {
           yield* migrate(plan.migrations.map(singleCommandChunks), database._.session, {
             migrationsFolder: manifest.folder,
@@ -260,6 +273,9 @@ export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(
               ),
             ),
           );
+        }
+        if (mark !== undefined) {
+          yield* mark('commit');
         }
       }),
     )
