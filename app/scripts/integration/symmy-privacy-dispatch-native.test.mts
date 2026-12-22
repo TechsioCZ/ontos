@@ -5,6 +5,7 @@ import { executeDispatchPrivacyMeasureWithAuthorization } from '@app/privacy/api
 import { PrivacyMeasureHandoffSchema } from '@app/privacy/domain/privacy-measure-handoff';
 import { seedMeasureExecutionNativeFixture } from '@app/privacy/testing/measure-execution-native';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
+import { outboxTopic } from '@app/symmy-integration/outbox/integration-symmy-job-admitted-v1';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { matchTestCoreOutbox } from '@app/core-runtime/testing/owner-evidence';
@@ -12,6 +13,11 @@ import { assert, expect, it } from 'effect-rstest';
 import { Cause, Duration, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpBody } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
+
+import {
+  awaitEligiblePrivacyFixtureDelivery,
+  pendingPrivacyDeliveryRows,
+} from './support/pending-privacy-delivery.mts';
 
 import {
   makePrivacyDispatchNativeFixture,
@@ -526,9 +532,21 @@ it.live(
         const runtime = yield* PgClient.make({
           url: Redacted.make(fixture.isolated.connections.runtime.connectionString),
         });
-        yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
+        const match = matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
           Effect.provideService(PgClient.PgClient, runtime),
         );
+        // A 202 admits an Outbox message, not necessarily a visible delivery. The bounded production
+        // matcher can skip locked messages or a batch tail. With the worker stopped, both original
+        // rows must be eligible before the fixture faults acknowledgement or starts an adapter.
+        for (const id of [committed, unsent]) {
+          const read = fixture.admin`select m.matched_at is not null as matched,d.status as delivery_status
+            from core.outbox_messages m
+            left join core.outbox_deliveries d on d.outbox_message_id=m.outbox_message_id
+              and d.worker_key='integration.symmy.execute-symmy-job'
+            where m.tenant_id=${fixture.tenantId} and m.topic=${outboxTopic} and m.payload_json->>'jobId'=${id}
+            limit 2`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(pendingPrivacyDeliveryRows)));
+          yield* awaitEligiblePrivacyFixtureDelivery(read, match);
+        }
         const scheduleDelivery = (id: string, defer: boolean) =>
           fixture.admin`update core.outbox_deliveries d set available_at=clock_timestamp()+case when ${defer} then interval '1 hour' else interval '0' end,claim_expires_at=case when d.status='processing' then clock_timestamp()+case when ${defer} then interval '1 hour' else interval '0' end else d.claim_expires_at end from core.outbox_messages m where m.outbox_message_id=d.outbox_message_id and m.tenant_id=${fixture.tenantId} and d.worker_key='integration.symmy.execute-symmy-job' and d.status in ('pending','processing') and m.payload_json->>'jobId'=${id} returning d.outbox_delivery_id`;
         expect(yield* scheduleDelivery(unsent, true)).toHaveLength(1);
