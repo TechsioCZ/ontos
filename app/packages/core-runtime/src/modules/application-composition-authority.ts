@@ -744,6 +744,9 @@ export const countDrainBlockers = Effect.fn('ApplicationCompositionAuthority.cou
   },
 );
 
+export const OUTSTANDING_DURABLE_WORK =
+  'Outstanding durable owner workflows must finish before Application Composition can drain';
+
 const requireNoPendingDurableWork = Effect.fn('ApplicationCompositionAuthority.requireNoPendingDurableWork')(
   function* requireNoPendingDurableWorkEffect(transaction: CoreTransaction, keys: ReleaseCarryOverKeys) {
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
@@ -751,9 +754,7 @@ const requireNoPendingDurableWork = Effect.fn('ApplicationCompositionAuthority.r
       'objects',
     );
     if (work?.blocked !== false) {
-      return yield* unavailable(
-        'Outstanding durable owner workflows must finish before Application Composition can drain',
-      );
+      return yield* unavailable(OUTSTANDING_DURABLE_WORK);
     }
     return yield* Effect.void;
   },

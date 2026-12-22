@@ -33,7 +33,11 @@ import {
   tenantModuleStates,
   tenants,
 } from '../../packages/core-runtime/src/db/schema.ts';
-import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import {
+  ApplicationCompositionAuthorityError,
+  countDrainBlockers,
+  releaseOutboxSubscriptions,
+} from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
@@ -50,6 +54,7 @@ import {
 } from '../../packages/core-runtime/src/outbox/definition.ts';
 import type { AnyOutboxWorkerRegistration } from '../../packages/core-runtime/src/outbox/definition.ts';
 import { outboxDeliveryContractOf } from '../../packages/core-runtime/src/outbox/delivery-contract.ts';
+import { withWorkerRuntimeBinding } from '../../packages/core-runtime/src/outbox/worker-runtime-binding.ts';
 import { makeOutboxRepository } from '../../packages/core-runtime/src/outbox/repository.ts';
 import { defineOutboxWorkerEntry } from '../../packages/core-runtime/src/outbox/process.ts';
 import { makeOutboxRuntime, OutboxRuntime } from '../../packages/core-runtime/src/outbox/runtime.ts';
@@ -341,6 +346,64 @@ const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFix
 });
 
 it.layer(services, { excludeTestServices: true })('the STABLE Symmy release deadlock of 17 December 2026', (suite) => {
+  suite.effect('counts unrelated work even when its id resembles a transferable message', () =>
+    Effect.gen(function* distinguishOwnerWork() {
+      const f = yield* fixture('due');
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-mixed`, symmyWorker(Effect.void), 7200);
+      const successor = yield* releaseOutboxSubscriptions(next.snapshot);
+      const originalRevision = f.retiring.snapshot.composition.revision;
+      yield* f.admin.executor.insert(applicationCompositionDurableWork).values([
+        { originalRevision, ownerModuleKey: SYMMY, workId: 'outbox:not-a-uuid:integration.symmy' },
+        { originalRevision, ownerModuleKey: SYMMY, workId: `outbox:${f.messageIds[0]}:another.consumer` },
+      ]);
+      const blockers = yield* f.admin.executor.transaction((transaction) => countDrainBlockers(transaction, successor));
+      expect(blockers).toEqual({ deliveries: 0, durable: 2, unmatched: 0 });
+    }),
+  );
+
+  suite.effect('waits for Symmy claims racing both the drain fence and the final handover', () =>
+    Effect.gen(function* claimDuringHandover() {
+      const f = yield* fixture('due');
+      const worker = symmyWorker(Effect.void);
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-racing`, worker, 7200);
+      const repository = makeOutboxRepository(f.runtime, yield* SecureRandom.SecureRandom);
+      const authority = makeActiveApplicationCompositionService(Effect.succeed(f.retiring.snapshot));
+      const phases = new Set<string>();
+      // Each observation is after a successful drain poll but before the corresponding exclusive fence.
+      const claimOncePerPhase = Effect.gen(function* claimOnce() {
+        const [row] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
+        if (row === undefined || phases.has(row.phase)) {
+          return;
+        }
+        phases.add(row.phase);
+        const claim = yield* withWorkerRuntimeBinding(
+          { authority, expectedDeployment: f.retiring.contract.deployment, registrations: [worker] },
+          repository.claimNext(
+            [worker],
+            FIXTURE_NAME,
+            yield* DateTime.nowAsDate,
+            f.retiring.snapshot.composition.revision,
+          ),
+        ).pipe(Effect.provideService(ActiveApplicationCompositionService, authority));
+        const owned = Option.getOrThrow(claim);
+        yield* Effect.sleep('1 second').pipe(
+          Effect.andThen(DateTime.nowAsDate),
+          Effect.flatMap((now) => repository.complete(owned, now)),
+          Effect.forkScoped,
+        );
+      });
+      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, claimOncePerPhase).pipe(
+        Effect.provide(f.layer),
+      );
+      expect([...phases]).toEqual(['active', 'draining']);
+      const rows = yield* f.deliveries;
+      expect(rows.filter((row) => row.status === 'done')).toHaveLength(2);
+      expect(rows.filter((row) => row.status === 'pending')).toMatchObject([
+        { attemptsCount: 0, debtRevision: next.snapshot.composition.revision },
+      ]);
+    }),
+  );
+
   suite.effect('moves due Symmy jobs with their debt before their first claim', () =>
     Effect.gen(function* publishDueJobs() {
       const f = yield* fixture('due');

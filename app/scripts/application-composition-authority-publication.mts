@@ -62,6 +62,7 @@ import type { ReleaseCarryOverKeys } from '../packages/core-runtime/src/outbox/c
 import {
   abandonApplicationCompositionDrain,
   ApplicationCompositionAuthorityError,
+  OUTSTANDING_DURABLE_WORK,
   releaseCarryOverSets,
   releaseOutboxSubscriptions,
   closeApplicationCompositionDurableAdmission,
@@ -1173,21 +1174,26 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
               closeApplicationCompositionDurableAdmission(transaction, current.revision),
             ),
           );
-          progressState.phase = DURABLE_DRAIN;
-          yield* withApplicationCompositionPublicationProgress(
-            'drain durable workflows',
-            waitForDurablePublicationWork(current.revision, reported, successor),
-            logApplicationCompositionDrainBlockers,
-          );
-          progressState.phase = 'enter-draining';
+          // A worker can claim transferable debt between the durable poll and the fence. Recheck it
+          // outside the exclusive lock on each attempt, within the original drain deadline.
+          const awaitDurable = Effect.gen(function* awaitDurableWork() {
+            progressState.phase = DURABLE_DRAIN;
+            yield* withApplicationCompositionPublicationProgress(
+              'drain durable workflows',
+              waitForDurablePublicationWork(current.revision, reported, successor),
+              logApplicationCompositionDrainBlockers,
+            );
+            progressState.phase = 'enter-draining';
+          });
           // The pre-flight was a point in time: work matched since then has never been checked. Each attempt lets the
           // running matcher take what is in flight first; the fence then re-checks under the exclusive authority lock,
           // where the matcher is blocked and the answer cannot move before the phase does. The legacy observation
           // stays immediately before the fence it justifies. Writes admitted while the lock waited can leave fresh
-          // unmatched messages behind; only those are tried again, a bounded number of times, inside the budget.
+          // unmatched messages behind; those and freshly claimed debt retry within the same budget.
           // Between native releases the exclusive authority lock is the fence: every runtime operation takes its
           // shared side first. No database-wide quiet moment is asked for; live traffic never has one.
-          const enterDraining = waitForMatchedMessages.pipe(
+          const enterDraining = awaitDurable.pipe(
+            Effect.andThen(waitForMatchedMessages),
             // A provider receipt alone is insufficient: re-observe the actual retired executables.
             Effect.andThen(verifyLegacyQuiescence),
             // Owner locks remain held until the nested Core transaction actually COMMITs.
@@ -1203,7 +1209,8 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             Effect.retry({
               schedule: Schedule.recurs(FENCE_ATTEMPTS - 1),
               while: (error) =>
-                Schema.is(ApplicationCompositionAuthorityError)(error) && error.reason.includes(UNMATCHED_AT_FENCE),
+                Schema.is(ApplicationCompositionAuthorityError)(error) &&
+                (error.reason.includes(UNMATCHED_AT_FENCE) || error.reason === OUTSTANDING_DURABLE_WORK),
             }),
           );
           yield* withApplicationCompositionPublicationProgress(
@@ -1246,7 +1253,8 @@ const DRAINED_TRANSITION_RETRIES = 5;
 
 /** What the transition's own drain check says when work arrived after the poll observed the Outbox drained. */
 const FRESH_OUTBOX_WORK = 'Outstanding Outbox work';
-const isFreshOutboxWork = (reason: string) => reason.includes(FRESH_OUTBOX_WORK);
+// A newly claimed completion-bound message fails the durable check before the delivery check runs.
+const isFreshOutboxWork = (reason: string) => reason === OUTSTANDING_DURABLE_WORK || reason.includes(FRESH_OUTBOX_WORK);
 
 /**
  * Why a drained transition gave up. A promote or seal that began on an `active` or `draining` authority is followed

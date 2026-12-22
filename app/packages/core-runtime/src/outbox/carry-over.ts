@@ -230,9 +230,13 @@ export const carriedOverCompletionDebt = (keys: ReleaseCarryOverKeys): SQL | und
   }
   const completionDelivery = sql`${outboxDeliveries.outboxMessageId} = ${outboxMessages.outboxMessageId}
     and ${outboxDeliveries.consumerModuleKey} = ${outboxMessages.completionConsumerModuleKey}`;
+  // Probe the message primary key while holding the publication fence, not the whole message history
+  // for each debt. Non-Outbox work yields NULL. The full work id below still proves the consumer.
+  const messageId = sql`substring(${applicationCompositionDurableWork.workId} from '^outbox:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):')::uuid`;
   return sql`exists (
     select 1 from ${outboxMessages}
-    where ${outboxMessages.completionOriginalRevision} = ${applicationCompositionDurableWork.originalRevision}
+    where ${outboxMessages.outboxMessageId} = ${messageId}
+      and ${outboxMessages.completionOriginalRevision} = ${applicationCompositionDurableWork.originalRevision}
       and ${outboxMessages.producerModuleKey} = ${applicationCompositionDurableWork.ownerModuleKey}
       and ${applicationCompositionDurableWork.workId} = 'outbox:' || ${outboxMessages.outboxMessageId}::text || ':' || ${outboxMessages.completionConsumerModuleKey}
       and ${completionDebtCarries(keys)}
