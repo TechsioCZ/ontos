@@ -20,6 +20,7 @@ const WHOLE_TASKS = new Set([
   'privacy-recovery',
   'pricing',
   'shell-agent-entities-replay',
+  'shell-hosted-native',
   'reviewed-people-apply',
   'storefront-acceptance',
   'storefront-price-markets',

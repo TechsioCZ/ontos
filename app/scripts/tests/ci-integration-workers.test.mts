@@ -451,6 +451,21 @@ it('launches package and root suites with the assigned lane and propagates failu
         '1',
       ]);
     }
+    execFileSync('/bin/bash', [script, '--task', 'whole:shell-hosted-native'], { env: launchEnvironment });
+    expect(launch()).toEqual([
+      '2',
+      'exec',
+      '--',
+      'pnpm',
+      '--filter',
+      './apps/shell-super-app',
+      'run',
+      'test:integration',
+      'tests/integration/server-owner-relay-native.test.ts',
+      'tests/integration/crm-party-intake-workload-native.test.ts',
+      workerLimit,
+      '1',
+    ]);
     const pricePatterns = new Map<string, RegExp>();
     for (const partition of ['markets', 'availability', 'outcomes']) {
       execFileSync('/bin/bash', [script, '--task', `whole:storefront-price-${partition}`], { env: launchEnvironment });

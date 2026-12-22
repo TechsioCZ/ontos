@@ -28,7 +28,7 @@ const { discoverOntosModuleEffect } = await import(
 
 const workspaceRoot = path.resolve(import.meta.dirname, '../../..');
 const receivers = [
-  'catalog',
+  'commerce-cart',
   'commerce-market-catalog',
   'inventory',
   'price-group-catalog',

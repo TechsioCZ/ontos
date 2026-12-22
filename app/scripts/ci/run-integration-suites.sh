@@ -189,6 +189,11 @@ if [[ "${1:-}" == --execute ]]; then
         tests/integration/agent-entities-replay-targets.test.ts \
         tests/integration/agent-entities-replay-withdrawal.test.ts \
         --pool.maxWorkers 3 "$@" ;;
+    whole:shell-hosted-native)
+      exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/server-owner-relay-native.test.ts \
+        tests/integration/crm-party-intake-workload-native.test.ts \
+        --pool.maxWorkers 1 "$@" ;;
     whole:pricing)
       exec mise exec -- pnpm --filter ./verticals/pricing run test:integration \
         tests/integration/market-revision-whole-current-pricing-postgres.test.ts --pool.maxWorkers 1 "$@" ;;
@@ -245,6 +250,8 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude tests/integration/agent-entities-replay-targets.test.ts \
       --exclude tests/integration/agent-entities-replay-withdrawal.test.ts \
       --exclude tests/integration/reviewed-people-apply.test.ts \
+      --exclude tests/integration/server-owner-relay-native.test.ts \
+      --exclude tests/integration/crm-party-intake-workload-native.test.ts \
       --exclude tests/integration/commerce-storefront-invitations.test.ts \
       --exclude tests/integration/commerce-storefront-invitation-chain.test.ts \
       --exclude tests/integration/commerce-storefront-invitation-claim-recovery.test.ts \

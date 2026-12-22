@@ -20,9 +20,14 @@ const operatorTests = ['scripts/integration/siampark-demo-http.test.mts'];
 // names (MIGRATION_EQUIVALENCE_TEST_DATABASE_URL). An integration lane's cluster holds the shared baseline and no
 // such endpoint, so the deployment bootstrap row runs this project on the cluster it migrates itself.
 const ownedClusterTests = ['scripts/integration/migration-equivalence.test.mts'];
+// Local throughput benchmarks take minutes to hours at their default scale; ordinary CI rows never collect them.
+const localBenchmarkTests = [
+  'scripts/integration/symmy-customer-import-benchmark.test.mts',
+  'scripts/integration/symmy-product-import-benchmark.test.mts',
+];
 // Negated include patterns, not `exclude`: a command-line --exclude (the root tasks of
 // scripts/ci/run-integration-suites.sh) replaces a project's exclude list, so these files would rejoin the suite.
-const elsewhere = [...operatorTests, ...ownedClusterTests].map((file) => `!${file}`);
+const elsewhere = [...operatorTests, ...ownedClusterTests, ...localBenchmarkTests].map((file) => `!${file}`);
 
 // These use Node's test context (including t.mock), and run through the demo matrix's native CI row.
 export const nativeScriptTests = [
@@ -49,6 +54,12 @@ export default defineConfig({
       ...shared,
       include: ['scripts/integration/**/*.test.mts', ...elsewhere],
       name: 'integration',
+      setupFiles: ['./scripts/ci/integration-worker-setup.mts'],
+    },
+    {
+      ...shared,
+      include: localBenchmarkTests,
+      name: 'benchmarks',
       setupFiles: ['./scripts/ci/integration-worker-setup.mts'],
     },
     {

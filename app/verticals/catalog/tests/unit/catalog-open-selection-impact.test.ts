@@ -1,12 +1,17 @@
 import { OpenSelectionPopulationResponseSchema } from '@app/commerce-cart-contracts/open-selection-population';
-import { verifyCartPopulation } from '../../api/cart-open-selection-population.ts';
+import {
+  cartOpenSelectionPopulationDelegationSubject,
+  verifyCartPopulation,
+} from '../../api/cart-open-selection-population.ts';
 import { TestClock } from 'effect/testing';
 import { webCryptoDigestFixture } from '@app/core-runtime/testing/webcrypto-digest';
 import { WebCrypto } from 'effect/crypto';
 import { NodeCrypto } from '@effect/platform-node';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { preserveSystemPrincipalContextTrust } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-import { DateTime, Effect, Fiber, Option, Schema } from 'effect';
+import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
+import { DateTime, Effect, Fiber, Match, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { getActionServiceFactory } from '../../../../packages/core-runtime/src/actions/definition.ts';
 
@@ -68,8 +73,80 @@ const untouchedTransaction = {
     throw new Error('must not infer population from private rows');
   },
 };
+const assertionScope = (subject: GatewayDelegationSubject) =>
+  Match.value(subject).pipe(
+    Match.tag('Assertion', ({ scope: subjectScope }) => subjectScope),
+    Match.orElse(() => {}),
+  );
+const registeredAssertionFields = (subject: GatewayDelegationSubject) =>
+  Match.value(subject).pipe(
+    Match.tag(
+      'RegisteredAssertion',
+      ({ declarationKey, operationRequirementKey, recoveryRequestHash, scope: subjectScope }) => ({
+        declarationKey,
+        operationRequirementKey,
+        recoveryRequestHash,
+        scope: subjectScope,
+      }),
+    ),
+    Match.orElse(() => {}),
+  );
 
 describe('Catalog open-selection impact', () => {
+  it('relays human requests and forwards a registered Catalog workload under the declared Cart read', () => {
+    const humanScope = {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authBindingId: '11111111-2222-4333-8444-555555555555',
+        authContextRef: 'synthetic-session',
+        authMethod: 'session',
+        principalId: '22222222-2222-4222-8222-222222222222',
+        tenantId,
+      }),
+      correlationId: 'open-selection-test',
+    };
+    expect(assertionScope(cartOpenSelectionPopulationDelegationSubject(humanScope, { tenantId }))).toBe(humanScope);
+    const workloadPrincipal = trustVerifiedGatewayPrincipalContext(
+      Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:integration.symmy.execute-symmy-job:run:open-selection-workload',
+        authMethod: 'system',
+        principalId: '55555555-5555-4555-8555-555555555555',
+        tenantId,
+      }),
+      'a'.repeat(64),
+      { assertion: Redacted.make('signed-source-assertion'), audience: 'catalog' },
+      undefined,
+      {
+        admissionInvocationId: '66666666-6666-4666-8666-666666666666',
+        bindingIncarnation: '77777777-7777-4777-8777-777777777777',
+        declarationKey: 'commerce.catalog.variant-axes.govern',
+        entrypointKey: 'commerce.catalog.govern-variant-axes',
+        jobKey: 'integration.symmy.execute-symmy-job',
+        legalEntityScope: 'optional',
+        originalOwnerBindingIncarnation: '88888888-8888-4888-8888-888888888888',
+        originalPrincipalId: '55555555-5555-4555-8555-555555555555',
+        originalWorkloadBindingIncarnation: '99999999-9999-4999-8999-999999999999',
+        originalWorkloadKey: 'commerce.catalog.symmy-product-import',
+        runReference: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        schemaVersion: '1',
+        sourceAppId: 'symmy-integration',
+        sourceBuildMarker: 'b'.repeat(64),
+        sourceMode: 'admission',
+        workloadKey: 'commerce.catalog.symmy-product-import',
+      },
+    );
+    const workloadScope = preserveSystemPrincipalContextTrust(workloadPrincipal, {
+      ...workloadPrincipal,
+      correlationId: 'open-selection-test',
+    });
+    const forwarded = cartOpenSelectionPopulationDelegationSubject(workloadScope, { tenantId });
+    expect(registeredAssertionFields(forwarded)).toMatchObject({
+      declarationKey: 'commerce.cart.open-selection-population.read',
+      operationRequirementKey: 'commerce.catalog.requirement.govern-variant-axes-open-selection-population',
+      scope: workloadScope,
+    });
+    expect(registeredAssertionFields(forwarded)?.recoveryRequestHash).toBeUndefined();
+  });
+
   it.effect('binds the deployment-provided Cart owner to the operation scope and preserves an absent binding', () =>
     Effect.gen(function* deploymentBinding() {
       expect(Option.isNone(yield* cartOpenSelectionPopulationForScope(scope))).toBe(true);

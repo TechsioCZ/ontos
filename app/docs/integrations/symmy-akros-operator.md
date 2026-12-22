@@ -87,7 +87,8 @@ and issuer `{"backendId": "akros-erp", "backendKind": "external_business_system"
 
 Two opt-in integration benchmarks measure the real Shell ingress, governed dispatch, durable admission, worker and
 native owner path on an isolated schema-only database clone with its own loopback ports. They never contact DEV or
-any other deployment:
+any other deployment, and ordinary CI rows do not collect them. Run one from `app/` with
+`pnpm exec rstest --project benchmarks scripts/integration/<benchmark>.test.mts`:
 
 - `scripts/integration/symmy-customer-import-benchmark.test.mts` — customers through the real
   `bootstrapSymmyDemoCustomerAuthority('apply')`. Knobs: `ONTOS_BENCH_CUSTOMERS`, `ONTOS_BENCH_BATCH_SIZE`,

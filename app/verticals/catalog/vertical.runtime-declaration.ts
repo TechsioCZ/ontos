@@ -14,6 +14,11 @@ import {
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
+import {
+  catalogOpenSelectionPopulationDeclarationKey,
+  catalogOpenSelectionPopulationRequirementKey,
+  catalogRegisteredWorkloadCalls,
+} from './src/registered-workload-calls.ts';
 // <generated-module-manifest-imports>
 import { activateLocalOverrideAction } from './src/actions/activate-local-override.action.ts';
 import { ActivateLocalOverrideRecoveryApi } from './shared/apis/activate-local-override-recovery.ts';
@@ -1036,10 +1041,30 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       timelines: [],
     },
   },
+  registeredWorkloadCalls: catalogRegisteredWorkloadCalls,
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
+      {
+        callers: [
+          {
+            declarationKey: catalogOpenSelectionPopulationDeclarationKey,
+            kind: 'registered',
+            legalEntityScope: 'tenant',
+            pinPrincipal: false,
+          },
+        ],
+        condition: 'commerce.catalog.condition.govern-variant-axes-open-selection-population',
+        entrypointKey: 'commerce.catalog.govern-variant-axes',
+        evidence: ['commerce.catalog.evidence.open-selection-population-complete'],
+        key: catalogOpenSelectionPopulationRequirementKey,
+        provider: {
+          entrypointKey: 'commerce.cart.api.open-selection-population',
+          moduleId: 'commerce.cart',
+          schemaVersion: '1',
+        },
+      },
       {
         condition: 'commerce.catalog.condition.manufacturer-target-party',
         entrypointKey: setProductManufacturerAction.descriptor.entrypoint.entrypointKey,

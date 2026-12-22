@@ -88,7 +88,36 @@ describe('Catalog owner-authored dependency contracts', () => {
     expect(catalogManifest.requirements?.intrinsic).toEqual([]);
     expect(catalogManifest.requirements?.coreCapabilities).toContainEqual(ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY);
     const operations = catalogManifest.requirements?.operations ?? [];
-    expect(operations).toHaveLength(6);
+    expect(operations).toHaveLength(7);
+    expect(operations).toContainEqual({
+      callers: [
+        {
+          declarationKey: 'commerce.cart.open-selection-population.read',
+          kind: 'registered',
+          legalEntityScope: 'tenant',
+          pinPrincipal: false,
+        },
+      ],
+      condition: 'commerce.catalog.condition.govern-variant-axes-open-selection-population',
+      entrypointKey: 'commerce.catalog.govern-variant-axes',
+      evidence: ['commerce.catalog.evidence.open-selection-population-complete'],
+      key: 'commerce.catalog.requirement.govern-variant-axes-open-selection-population',
+      provider: {
+        entrypointKey: 'commerce.cart.api.open-selection-population',
+        moduleId: 'commerce.cart',
+        schemaVersion: '1',
+      },
+    });
+    expect(catalogManifest.registeredWorkloadCalls).toContainEqual({
+      audience: 'commerce-cart',
+      declarationKey: 'commerce.cart.open-selection-population.read',
+      entrypointKey: 'commerce.cart.api.open-selection-population',
+      jobKey: 'integration.symmy.execute-symmy-job',
+      legalEntityScope: 'forbidden',
+      schemaVersion: '1',
+      sourceWorkloadKey: 'commerce.catalog.symmy-product-import',
+      workloadKey: 'commerce.cart.open-selection-population-read',
+    });
     // Core's own Legal Entity detail is satisfied by Core itself, never by the composition: the one Core
     // requirement is the call the current-relation read makes for a managed Legal Entity target.
     const coreRequirements = operations.filter(({ provider }) => provider.moduleId === 'core.identity');

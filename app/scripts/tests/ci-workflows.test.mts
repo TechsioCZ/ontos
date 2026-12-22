@@ -919,6 +919,8 @@ const WHOLE_FILES = {
     'apps/shell-super-app/tests/integration/agent-entities-replay-targets.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-withdrawal.test.ts',
     'apps/shell-super-app/tests/integration/reviewed-people-apply.test.ts',
+    'apps/shell-super-app/tests/integration/server-owner-relay-native.test.ts',
+    'apps/shell-super-app/tests/integration/crm-party-intake-workload-native.test.ts',
   ],
   './packages/core-runtime': [
     'packages/core-runtime/tests/integration/action-authority-v2-migration.test.ts',
@@ -957,9 +959,15 @@ const ROOT_FILES_ELSEWHERE = [
 ];
 /**
  * Root integration files no demo row runs. The D23 Content acceptance needs the Core Media object store emulator,
- * which demo's CI does not provision (main runs it as whole:content-acceptance), and none of its cases skips.
+ * which demo's CI does not provision (main runs it as whole:content-acceptance), and none of its cases skips. The
+ * two Symmy import benchmarks are opt-in local measurements (default tens of thousands of records, hours of work),
+ * run through rstest's `benchmarks` project.
  */
-const ROOT_FILES_NOT_RUN = ['scripts/integration/content-acceptance.test.mts'];
+const ROOT_FILES_NOT_RUN = [
+  'scripts/integration/content-acceptance.test.mts',
+  'scripts/integration/symmy-customer-import-benchmark.test.mts',
+  'scripts/integration/symmy-product-import-benchmark.test.mts',
+];
 /** Integration files a sharded family runs, minus the files its whole-owner tasks run alone. */
 const familyFiles = (family: string) =>
   (family === 'root'
@@ -994,8 +1002,15 @@ const WHOLE_PROOFS = [
   ...MIGRATION_PROOFS,
   'whole:party-worker',
   'whole:shell-agent-entities-replay',
+  'whole:shell-hosted-native',
   'whole:reviewed-people-apply',
 ];
+/** These tasks start `serve-units` on the checked-in topology ports and cannot share a runner with each other. */
+const HOSTED_PORT_PROOFS = new Set([
+  ...NATIVE_TOPOLOGY_PROOFS,
+  'whole:shell-hosted-native',
+  'whole:vat-deploy-sequence',
+]);
 /** Each sharded family's `k/n` shards, keyed by `root` or the package selector. */
 const shardFamilies = (tasks: readonly string[]) => {
   const families = new Map<string, string[]>();
@@ -1061,6 +1076,8 @@ it('names every package integration suite and runs no two native topology proofs
   for (const row of rows) {
     const native = (row.tasks ?? []).filter((task) => NATIVE_TOPOLOGY_PROOFS.some((proof) => proof === task));
     expect(native.length, row.name).toBeLessThanOrEqual(1);
+    const fixedPorts = (row.tasks ?? []).filter((task) => HOSTED_PORT_PROOFS.has(task));
+    expect(fixedPorts.length, row.name).toBeLessThanOrEqual(1);
   }
 });
 

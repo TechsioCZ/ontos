@@ -25,6 +25,7 @@ import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { OpenSelectionPopulationApi } from '@app/commerce-cart-contracts/open-selection-population';
 import { PreapprovalCartObservationApi } from '@app/commerce-cart-contracts/preapproval-cart-observation';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
+import { openSelectionPopulationRead } from './src/api/open-selection-population.read.ts';
 // </generated-module-manifest-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -90,6 +91,11 @@ export const commerceCartManifest = defineOntosModuleManifest({
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
+      {
+        apiKey: 'open-selection-population',
+        operationKey: 'openSelectionPopulation.execute',
+        registration: openSelectionPopulationRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [

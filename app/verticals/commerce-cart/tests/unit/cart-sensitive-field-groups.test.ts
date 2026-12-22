@@ -89,6 +89,14 @@ describe('commerce.cart sensitive field groups', () => {
       callers: ['catalog'],
       subject: 'identity',
     });
+    expect(openSelectionPopulationRead.descriptor.accessWorkload).toEqual({
+      reason:
+        'Catalog assesses the complete open-selection population while a registered Catalog workload governs Catalog changes',
+      workloads: ['commerce.cart.open-selection-population-read'],
+    });
+    expect(openSelectionPopulationRead.descriptor.accessActor).toMatchObject({
+      subjectWorkloads: ['commerce.cart.open-selection-population-read'],
+    });
     expect(preapprovalCartObservationRead.descriptor.accessActor).toMatchObject({
       callers: ['commerce-customer-context'],
       subject: 'identity',

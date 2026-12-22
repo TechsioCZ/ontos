@@ -26,6 +26,7 @@ export const openSelectionPopulationRead = defineRead(
       reason:
         'The Catalog service reads the complete open-selection population of the Tenant to assess catalog changes',
       subject: 'identity',
+      subjectWorkloads: ['commerce.cart.open-selection-population-read'],
     },
     accessDeclaration: {
       key: 'commerce.cart.open-selection-population.read',
@@ -36,6 +37,11 @@ export const openSelectionPopulationRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason:
+        'Catalog assesses the complete open-selection population while a registered Catalog workload governs Catalog changes',
+      workloads: ['commerce.cart.open-selection-population-read'],
+    },
     entrypoint: openSelectionPopulationEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

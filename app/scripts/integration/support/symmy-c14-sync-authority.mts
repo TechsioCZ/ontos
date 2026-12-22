@@ -24,6 +24,7 @@ const productWorkloads = [
   'integration.symmy-poll',
   'commerce.catalog.symmy-product-import',
   'commerce.catalog.symmy-product-read',
+  'commerce.cart.open-selection-population-read',
   'commerce.inventory.source-provision',
   'commerce.pricing.source-write',
   'commerce.pricing.source-read',

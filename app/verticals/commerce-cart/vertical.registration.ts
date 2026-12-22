@@ -9,6 +9,7 @@ import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts
 import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candidate.action.ts';
 import { initializePopulationAuthorityAction } from './src/actions/initialize-population-authority.action.ts';
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
+import { openSelectionPopulationRead } from './src/api/open-selection-population.read.ts';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
 // </generated-module-registration-imports>
 
@@ -57,6 +58,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
   reads: [
     // <generated-module-registration-reads>
     marketAffectedUseRead,
+    openSelectionPopulationRead,
     // </generated-module-registration-reads>
   ],
 });

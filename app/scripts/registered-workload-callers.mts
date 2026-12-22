@@ -62,6 +62,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['commerce.catalog.symmy-variant-localized-facts-recovery', [symmyIntegration]],
   ['commerce.catalog.symmy-variant-sku', [symmyIntegration]],
   ['commerce.catalog.symmy-variant-sku-recovery', [symmyIntegration]],
+  ['commerce.cart.open-selection-population-read', ['catalog']],
   ['commerce.channel-publication.owner-reads', ['assortment', 'availability', channelPublication, 'content']],
   ['commerce.customer-context.communications-invitation-assessment', ['communications']],
   ['commerce.customer-context.communications-invitation-release', ['communications']],
@@ -153,6 +154,9 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"inventory","declarationKey":"commerce.inventory.stock-position.list-relevant","entrypointKey":"commerce.inventory.api.current-relevant-stock-position-set","jobKey":"commerce.channel-publication.revision-builder","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.channel-publication.owner-reads","workloadKey":"commerce.channel-publication.owner-reads"}',
     '{"audience":"inventory","declarationKey":"commerce.inventory.stock-position.read-availability-evidence","entrypointKey":"commerce.inventory.api.current-stock-evidence-for-availability","jobKey":"commerce.channel-publication.revision-builder","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.channel-publication.owner-reads","workloadKey":"commerce.channel-publication.owner-reads"}',
     '{"audience":"inventory","declarationKey":"commerce.inventory.stock-sharing-eligibility.resolve","entrypointKey":"commerce.inventory.api.stock-sharing-eligibility-resolution","jobKey":"commerce.channel-publication.revision-builder","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.channel-publication.owner-reads","workloadKey":"commerce.channel-publication.owner-reads"}',
+  ],
+  catalog: [
+    '{"audience":"commerce-cart","declarationKey":"commerce.cart.open-selection-population.read","entrypointKey":"commerce.cart.api.open-selection-population","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"forbidden","schemaVersion":"1","sourceWorkloadKey":"commerce.catalog.symmy-product-import","workloadKey":"commerce.cart.open-selection-population-read"}',
   ],
   'channel-publication': [
     '{"audience":"assortment","declarationKey":"commerce.assortment.publication-disclosure.read","entrypointKey":"commerce.assortment.api.publication-disclosure","jobKey":"commerce.channel-publication.revision-builder","legalEntityScope":"forbidden","schemaVersion":"1","workerKey":"commerce.channel-publication.build-revision","workloadKey":"commerce.channel-publication.owner-reads"}',

@@ -10,7 +10,13 @@ import {
   OpenSelectionPopulationResponseSchema,
 } from '@app/commerce-cart-contracts/open-selection-population';
 import { executeOpenSelectionPopulationWithAuthorization } from '@app/commerce-cart-contracts/open-selection-population/client';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import {
+  readVerifiedGatewayRecovery,
+  readVerifiedGatewayWorkload,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
+import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { DateTime, Effect, Layer, Schema } from 'effect';
 import { SecureRandom, WebCrypto } from 'effect/crypto';
 
@@ -19,6 +25,10 @@ import {
   CartOpenSelectionPopulationUnavailable,
 } from '../shared/domain/catalog-open-selection-population.ts';
 import { CartOpenSelectionPopulationService } from '../shared/domain/cart-open-selection-population-service.ts';
+import {
+  catalogOpenSelectionPopulationDeclarationKey,
+  catalogOpenSelectionPopulationRequirementKey,
+} from '../src/registered-workload-calls.ts';
 
 const unavailable = (reason: string) =>
   new CartOpenSelectionPopulationUnavailable({ code: 'cart_open_selection_population_unavailable', reason });
@@ -29,6 +39,28 @@ const unavailableBecause = (reason: string) => (cause: unknown) =>
 
 const hexadecimalDigest = (bytes: Uint8Array) =>
   Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+
+/**
+ * A direct human catalog change relays the verified requester as itself. A registered Catalog workload (Symmy's
+ * product import) forwards that workload assertion under the exact Cart read and conditional requirement declared by
+ * the Catalog manifest, so Shell can prove the downstream call from the installed contracts.
+ */
+export const cartOpenSelectionPopulationDelegationSubject = (
+  scope: OperationalScope,
+  request: typeof OpenSelectionPopulationRequestSchema.Type,
+): GatewayDelegationSubject => {
+  const recovery = readVerifiedGatewayRecovery(scope);
+  if (readVerifiedGatewayWorkload(scope) === undefined) {
+    return { _tag: 'Assertion', scope };
+  }
+  const subject = {
+    _tag: 'RegisteredAssertion' as const,
+    declarationKey: catalogOpenSelectionPopulationDeclarationKey,
+    operationRequirementKey: catalogOpenSelectionPopulationRequirementKey,
+    scope,
+  };
+  return recovery === undefined ? subject : { ...subject, recoveryRequestHash: computeCanonicalValueHash(request) };
+};
 
 /** Decode the owner read and verify its complete canonical material before releasing Catalog evidence. */
 export const verifyCartPopulation = Effect.fn('CatalogCartOpenSelectionPopulation.verify')(function* verify(
@@ -99,7 +131,7 @@ export const cartOpenSelectionPopulationLive = Layer.effect(
             callingAppId: 'catalog',
             legalEntityScope: 'tenant',
             requestCorrelation,
-            subject: { _tag: 'Assertion', scope: input.scope },
+            subject: cartOpenSelectionPopulationDelegationSubject(input.scope, payload),
           },
           crypto,
         ).pipe(Effect.mapError(unavailableBecause('The Cart population gateway credential could not be issued')));

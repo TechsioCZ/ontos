@@ -378,6 +378,7 @@ const packageWholeTasks = new Map([
   ['whole:privacy', 'verticals/privacy'],
   ['whole:privacy-recovery', 'verticals/privacy'],
   ['whole:shell-agent-entities-replay', shellDirectory],
+  ['whole:shell-hosted-native', shellDirectory],
   ['whole:reviewed-people-apply', shellDirectory],
   ['whole:storefront-acceptance', shellDirectory],
   ['whole:storefront-price-availability', shellDirectory],
