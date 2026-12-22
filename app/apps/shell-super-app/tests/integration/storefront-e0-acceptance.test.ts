@@ -1,5 +1,5 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer } from 'effect';
+import { Effect, Fiber, Layer } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -11,7 +11,8 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { accessAdminTemplateLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { makeWorld } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
-import { browserMode, runAcceptance } from '../support/storefront-acceptance/run.ts';
+import { buildApplication } from '../support/storefront-acceptance/deployments.ts';
+import { browserMode, runAcceptance, timePhase } from '../support/storefront-acceptance/run.ts';
 import { BROWSER_ROWS } from '../support/storefront-acceptance/withheld.ts';
 import { acceptanceWorldOptions, seedAcceptanceWorld } from '../support/storefront-acceptance/world.ts';
 
@@ -90,9 +91,12 @@ const composition = {
 const composedRun = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* composedAcceptanceRun() {
-      const world = yield* makeWorld(accessCase, composition, acceptanceWorldOptions(accessCase));
-      const acceptance = yield* seedAcceptanceWorld(accessCase, world);
-      const { defects, report } = yield* runAcceptance(acceptance);
+      // The production build uses build-only credentials, not the database or any client seeded below.
+      const building = yield* Effect.forkScoped(timePhase('build', buildApplication()));
+      const world = yield* timePhase('world', makeWorld(accessCase, composition, acceptanceWorldOptions(accessCase)));
+      const acceptance = yield* timePhase('seed', seedAcceptanceWorld(accessCase, world));
+      const build = yield* timePhase('remaining build wait', Fiber.join(building));
+      const { defects, report } = yield* timePhase('acceptance', runAcceptance(acceptance, build));
 
       expect(defects, JSON.stringify(defects)).toEqual([]);
       const failures = report.rows.filter(({ outcome }) => outcome.status === 'FAIL');
