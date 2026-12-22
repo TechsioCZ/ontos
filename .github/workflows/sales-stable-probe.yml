@@ -1,0 +1,76 @@
+name: Sales STABLE availability
+
+# Scheduled workflows run on the default branch. No checkout, credentials or deploy access.
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/sales-stable-probe.yml']
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check serving readiness, storefronts and live catalogue reads
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { setTimeout as delay } from 'node:timers/promises';
+
+          const shell = 'https://ontos-stage.web-revolution.cz';
+          const shop = (name) => `https://ontos-stage-${name}.web-revolution.cz`;
+          async function request(url, init) {
+            const response = await fetch(url, {
+              ...init, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+            });
+            if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+            return response;
+          }
+          async function readiness() {
+            const body = await (await request(`${shell}/_host/ready`)).text();
+            if (body !== 'ready\n') throw new Error('unexpected readiness response');
+          }
+          async function home(name) {
+            const html = await (await request(`${shop(name)}/cs`)).text();
+            if (!html.includes('/produkt/') || !html.includes('</html>')) throw new Error('missing catalogue');
+          }
+          async function search(name) {
+            const origin = shop(name);
+            // Same read as the storefront header. A cold response can be partial while the owner is still reading.
+            const response = await request(`${origin}/api/ontos/search`, {
+              method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-akros-market-locale': 'cs' },
+              body: JSON.stringify({ q: 'vrut' }),
+            });
+            const result = await response.json();
+            if (result.partial || !Array.isArray(result.items) || !result.items.some(item => item?.productId)) {
+              throw new Error('incomplete catalogue search');
+            }
+          }
+          async function check(label, probe) {
+            for (let attempt = 1; attempt <= 2; attempt++) {
+              try {
+                await probe();
+                console.log(`PASS ${label}`);
+                return;
+              } catch (error) {
+                const problem = error instanceof SyntaxError ? 'invalid JSON' : error.message;
+                if (attempt === 2) {
+                  console.error(`::error::${label}: ${problem}`);
+                  process.exitCode = 1;
+                } else {
+                  console.warn(`::warning::${label}: ${problem}; checking again in 10 seconds`);
+                  await delay(10_000);
+                }
+              }
+            }
+          }
+          await Promise.all([
+            check('Shell readiness', readiness),
+            ...['akros', 'n1', 'shop'].map(name => check(`${name} home`, () => home(name))),
+            ...['akros', 'shop'].map(name => check(`${name} search`, () => search(name))),
+          ]);
+          JS
