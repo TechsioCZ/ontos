@@ -1,5 +1,12 @@
 # Agent instructions
 
+- Primary checkout stays on clean, up-to-date `main`; fetch and fast-forward before tasks. If it
+  is dirty or on another branch, leave it untouched and use a fresh worktree from updated `main`.
+- Branch from updated `main` for implementation; resume existing branches only when asked.
+  Preserve local work and other sessions' worktrees. Measure from the named updated `main` commit;
+  exclude local changes unless requested.
+- `main` is engineered; `demo/sales-crm` is the vibecoded demo trunk with direct-push approval and
+  no PR. Flow `main → demo` only; never merge `demo` into `main`.
 - Application work belongs under `app/` and follows [`app/AGENTS.md`](app/AGENTS.md).
 - Repository documentation work may change `README.md`, `CONTEXT-MAP.md`, `docs/`, and tracked
   documentation-routing skills under `.agents/skills/` when the task explicitly concerns
