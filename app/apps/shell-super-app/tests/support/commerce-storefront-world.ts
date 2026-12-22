@@ -677,6 +677,9 @@ const ownerFront =
     return await HttpEffect.toWebHandler(answer)(new Request(request.url));
   };
 
+type DerivedModuleContract = Effect.Success<ReturnType<typeof deriveOntosModuleDeploymentContract>>;
+const derivedModuleContracts = new Map<string, DerivedModuleContract>();
+
 const makeCompositionFor = Effect.fn(function* makeComposition(
   ports: ReadonlyMap<string, number>,
   makeSnapshot: WorldComposition['makeCompositionSnapshot'],
@@ -684,8 +687,19 @@ const makeCompositionFor = Effect.fn(function* makeComposition(
 ) {
   const contracts = yield* Effect.forEach(
     installedApps,
-    (vertical) => deriveOntosModuleDeploymentContract({ vertical, workspaceRoot: c14AppRoot }),
-    { concurrency: 2 },
+    (vertical) => {
+      const cached = derivedModuleContracts.get(vertical);
+      return cached === undefined
+        ? deriveOntosModuleDeploymentContract({ vertical, workspaceRoot: c14AppRoot }).pipe(
+            Effect.tap((contract) =>
+              Effect.sync(() => {
+                derivedModuleContracts.set(vertical, contract);
+              }),
+            ),
+          )
+        : Effect.succeed(cached);
+    },
+    { concurrency: 4 },
   );
   // The fixture Shell offers exactly the Core capabilities the composed releases require.
   const shellDeployment = { appId: 'shell-super-app' as const, buildMarker: ultramodernDeliveryUnit.buildMarker };
@@ -1139,7 +1153,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
         startNativeHttpServer(ownerFront(appId, ports.get(appId) ?? 0, shellFault, shellTraffic)).pipe(
           Effect.map(({ origin }) => [appId, Number(new URL(origin).port)] as const),
         ),
-      { concurrency: 1 },
+      { concurrency: 'unbounded' },
     ),
   );
   const { contracts, snapshot } = yield* makeCompositionFor(fronts, composed.makeCompositionSnapshot, [
@@ -1414,24 +1428,30 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const originOf = (unit: Unit) => processes.get(unit)?.origin ?? '';
   const startedEnvironmentOf = (unit: Unit) =>
     processEnvironment(worldOptions, unit, unit === availability ? stockEnvironment() : environmentOf(unit));
-  for (const unit of [...delegation.units, ...stock.units]) {
-    const contract = contracts.find(({ deployment }) => deployment.appId === unit);
-    const port = ports.get(unit);
-    if (contract === undefined || port === undefined) {
-      return yield* new ComposedFixtureFailure({ reason: `No release contract of ${unit}` });
-    }
-    processes.set(
-      unit,
-      yield* startProductOwner({
-        artifacts: yield* buildProductOwner(contract),
-        contract,
-        environment: startedEnvironmentOf(unit),
-        moduleKey: handedKeyOf(unit),
-        port,
-        portalAuthRealm: unit === customerContext,
-        prefix: prefixes[unit],
+  const startedOwners = yield* Effect.forEach(
+    [...delegation.units, ...stock.units],
+    (unit) =>
+      Effect.gen(function* startOwner() {
+        const contract = contracts.find(({ deployment }) => deployment.appId === unit);
+        const port = ports.get(unit);
+        if (contract === undefined || port === undefined) {
+          return yield* new ComposedFixtureFailure({ reason: `No release contract of ${unit}` });
+        }
+        const owner = yield* startProductOwner({
+          artifacts: yield* buildProductOwner(contract),
+          contract,
+          environment: startedEnvironmentOf(unit),
+          moduleKey: handedKeyOf(unit),
+          port,
+          portalAuthRealm: unit === customerContext,
+          prefix: prefixes[unit],
+        });
+        return [unit, owner] as const;
       }),
-    );
+    { concurrency: 4, discard: false },
+  );
+  for (const [unit, owner] of startedOwners) {
+    processes.set(unit, owner);
   }
 
   /** `legalEntityId` names the company of a client that is configured for more than one. */
