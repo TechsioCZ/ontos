@@ -1,24 +1,20 @@
 #!/usr/bin/env node
-// Measured DEV policy, not STABLE provisioning defaults.
-// app (2026-12-11): the Shell, the owners and the host on two shared cores ran at about a third of a core each under
-// heavy host steal (host load ~90) while the Shell's event loop read 55 % busy; 50 storefront searches in flight all
-// hit the 10 s deadline. Four dedicated cores, eight under load; since the storefront fast path the host serves the
-// owners from two processes and the Shell from one (app/scripts/zerops/http-processes.mts). Memory: one process each
-// summed to about 3 GiB of RSS, two owners and one Shell about 5.1 GiB; three owners (about 7.1 GiB) were OOM-killed
-// at 5.9 GiB granted, so a third needs a memory floor near the 8 GiB ceiling. For current testing (owner approval
-// 2026-12-12; revert when the capacity work ends) the floor is that 8 GiB ceiling: three owner processes and two Shell
-// processes (about 7.2 GiB of RSS measured one process at a time) run without waiting for autoscaling to grant memory.
-// Zerops allows swap only while memory can scale, so at a fixed 8 GiB the app runs without swap. Also for capacity testing
-// (owner approval 2026-12-12; revert with the memory floor) the app holds its 8 dedicated cores: with 4 the four
-// storefront search processes ran at 0.88-0.95 event-loop utilization on about half a core each under 50 searches in
-// flight, and autoscaling never granted more during a 3-minute run.
-// storefront (2026-12-05): 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core.
-// db18 (2026-12-11): Zerops derives max_connections from the memory step, 50 per GiB (docs.zerops.io/postgresql/how-to/
-// connect), and restarts PostgreSQL whenever autoscaling crosses a step (1, 2, 4, then every 8 GiB): at a 1 GiB floor it
-// allowed 50 connections and restarted twice on 2026-12-11 (57P03 in the app). 8 to 15 GiB stays in the 8 GiB step:
-// 400 connections and no step restart. The oltp-staging profile keeps its PostgreSQL tuning. With pools of 20 a burst
-// of 50 storefront searches filled one (20 used, 32 waiting) while the app processes used about half a core each:
-// the database, on two shared cores, was the bound. Four dedicated cores, eight under load.
+// Measured DEV policy at STABLE's resource envelope, not STABLE provisioning defaults.
+// app: 4..8 dedicated cores (4 at start) and 4..8 GiB. Measured on DEV (2026-12-11): the Shell, the owners and the
+// host on two shared cores ran at about a third of a core each under heavy host steal (host load ~90) while the Shell's
+// event loop read 55 % busy; 50 storefront searches in flight all hit the 10 s deadline. Four dedicated cores, eight
+// under load fixed that. Memory: one process each summed to about 3 GiB of RSS, two owners and one Shell about 5.1
+// GiB; two owners, one storefront search process and one Shell take about 5 GiB (app/scripts/zerops/http-processes.mts).
+// From 2026-12-12 to 2026-12-22 capacity testing held the app at a fixed 8 GiB floor and 8 dedicated cores with three
+// owner, four search and two Shell processes (~7 GiB RSS), which made DEV cost about twice STABLE; this policy reverts
+// to STABLE's 4..8 GiB autoscaling envelope.
+// storefront (2026-12-05): 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core. One shared core
+// fixed (STABLE's envelope); memory 0.25..1 GiB.
+// db18: STABLE's 1..2 shared cores and 2..4 GiB, no autoscaling profile. Zerops derives max_connections from the memory
+// step, 50 per GiB (docs.zerops.io/postgresql/how-to/connect), and restarts PostgreSQL whenever autoscaling crosses a
+// step (1, 2, 4, then every 8 GiB): at a 1 GiB floor it allowed 50 connections and restarted twice on 2026-12-11
+// (57P03 in the app). Capacity testing used 4..8 dedicated cores and 8..15 GiB for 400 connections and no step
+// restart; STABLE's 2..4 GiB is the current budget.
 import { parseArgs } from 'node:util';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import { assertProjectServices, zeropsClientFromEnv, ZEROPS_PUBLIC_API_URL } from '../zerops-stable/maintenance.mjs';
@@ -28,31 +24,30 @@ const fixed = (value) => Object.freeze(value);
 export const DEV_SCALING = fixed({
   app: fixed({
     verticalAutoscaling: {
-      cpuMode: 'DEDICATED', startCpuCoreCount: 8, swapEnabled: false,
-      minResource: { cpuCoreCount: 8, memoryGBytes: 8, diskGBytes: 10 },
+      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: false,
+      minResource: { cpuCoreCount: 4, memoryGBytes: 4, diskGBytes: 10 },
       maxResource: { cpuCoreCount: 8, memoryGBytes: 8, diskGBytes: 20 },
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.5, memoryPercent: 0 },
     }, horizontalAutoscaling: { minContainerCount: 1, maxContainerCount: 1 },
   }),
   storefront: fixed({
     verticalAutoscaling: {
-      cpuMode: 'SHARED', startCpuCoreCount: 2, swapEnabled: true,
+      cpuMode: 'SHARED', startCpuCoreCount: 1, swapEnabled: true,
       minResource: { cpuCoreCount: 1, memoryGBytes: 0.25, diskGBytes: 1 },
-      maxResource: { cpuCoreCount: 2, memoryGBytes: 1, diskGBytes: 2 },
+      maxResource: { cpuCoreCount: 1, memoryGBytes: 1, diskGBytes: 2 },
       // Custom values accept at most three decimals, unlike the provider's 0.0625 default.
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.064, memoryPercent: 0 },
     }, horizontalAutoscaling: { minContainerCount: 1, maxContainerCount: 1 },
   }),
   db18: fixed({
-    profile: 'oltp-staging',
     verticalAutoscaling: {
-      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: true,
-      minResource: { cpuCoreCount: 4, memoryGBytes: 8, diskGBytes: 1 },
-      maxResource: { cpuCoreCount: 8, memoryGBytes: 15, diskGBytes: 250 },
+      cpuMode: 'SHARED', startCpuCoreCount: 1, swapEnabled: true,
+      minResource: { cpuCoreCount: 1, memoryGBytes: 2, diskGBytes: 1 },
+      maxResource: { cpuCoreCount: 2, memoryGBytes: 4, diskGBytes: 10 },
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 20, memoryGBytes: 0.25, memoryPercent: 20 },
     },
   }),
-  // SpiceDB already has one fixed-size Docker VM; it does not use runtime autoscaling.
+  // SpiceDB already has one fixed-size Docker VM at 1 shared core and 1 GiB; it does not use runtime autoscaling.
 });
 
 /** A policy matches a service when its profile (none for runtimes) and every stated setting are in place. */

@@ -24,15 +24,12 @@
  * Measured on DEV (2026-12-11): three owner processes and one Shell grew past what Zerops had granted the container
  * (5.9 of its 8 GiB ceiling, autoscaling follows usage) and were OOM-killed under 50 storefront searches in flight, a
  * restart of the whole app. Two owner processes and one Shell take about 5.1 GiB, less than the two-and-two layout
- * before; a third owner process needs a higher DEV memory floor (ops/zerops-dev/resources.mjs).
- * For current testing (2026-12-12, owner approval; revert when the capacity work ends) DEV's floor is 8 GiB, the
- * container's ceiling: three owner processes (about 1.9 GiB each), two Shell processes (about 0.5 GiB each, so staff
- * search gets a second one), the Outbox host and this host took about 7.2 GiB. Two owner processes and four of the
- * storefront search set (below) replaced the three owner processes: about 7.0 GiB (owners 1.7-1.8 GiB each, storefront
- * search about 0.45 GiB each at rest). A fifth storefront search process with the app's 8 dedicated cores (same
- * approval) was OOM-killed twice within two minutes of 50 storefront searches in flight (2026-12-12 21:37 and 21:39,
- * 8.00 of 8.00 GiB granted): under load the search processes grow well past their resting size, so the set stays at
- * four.
+ * before; with one storefront search process of its own this run is about 5 GiB.
+ * Capacity testing (2026-12-12 to 2026-12-22) held DEV's floor at 8 GiB and its cores at 8: three owner processes
+ * (about 1.9 GiB each), two Shell processes (about 0.5 GiB each) and later two owner plus four storefront search
+ * processes (about 0.45 GiB each at rest) took about 7 GiB and made DEV cost about twice STABLE. Those settings were
+ * reverted on 2026-12-22 with the resource floor (ops/zerops-dev/resources.mjs): two owner processes, one storefront
+ * search process and one Shell process.
  */
 import os from 'node:os';
 
@@ -43,14 +40,14 @@ import { Effect, FileSystem, Option } from 'effect';
  * Search, are served by processes of their own. Measured on DEV with three owner processes of all owner units (about 2
  * GiB of RSS each, mostly the bundled code of 26 units), 50 storefront searches in flight kept the three busy at 0.74 to
  * 0.93 of a core while the container had cores to spare: memory, not cores, capped the processes that serve storefront
- * search. A process of these two units alone holds far less, so more of them fit the same 8 GiB; the other owner units
- * keep two processes of their own.
+ * search. A process of these two units alone holds far less, so one of them plus two owner processes and one Shell fit
+ * the app's 4..8 GiB envelope; capacity testing used four on its 8 GiB floor.
  */
 export const SEARCH_UNIT_IDS: readonly string[] = ['commerce-storefront-api', 'commerce-search'];
-/** Owner, storefront search and Shell processes that fit the DEV container's 8 GiB floor (see above). */
+/** Owner, storefront search and Shell processes that fit the DEV app's 4..8 GiB envelope (see above). */
 export const MAX_OWNER_PROCESSES = 2;
-export const SEARCH_PROCESSES = 4;
-export const SHELL_PROCESSES = 2;
+export const SEARCH_PROCESSES = 1;
+export const SHELL_PROCESSES = 1;
 
 /** cgroup v2 `cpu.max`: `<quota> <period>` in microseconds, or `max <period>` (no quota). */
 export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
@@ -62,7 +59,7 @@ export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
 
 /**
  * The owner, storefront search and Shell processes for `cores`: the owners every core but one, at least one and at
- * most what fits; the storefront search set and the Shell as many as fit, as the container gains cores under load.
+ * most what memory allows; the storefront search set and the Shell stay at what the container fits.
  */
 export const httpProcessesFor = (cores: number) => ({
   owners: Math.min(MAX_OWNER_PROCESSES, Math.max(1, cores - 1)),

@@ -15,21 +15,29 @@ const fixture = () => {
   return { config, writes, rows, client, api };
 };
 
-test('measured policy: dedicated app cores, one runtime replica, db18 memory within one max_connections step', () => {
-  assert.equal(DEV_SCALING.app.verticalAutoscaling.minResource.memoryGBytes, 8);
+test('STABLE-equivalent policy: app 4..8 dedicated cores and GiB, storefront one shared core, db18 1..2 shared cores and 2..4 GiB', () => {
   assert.equal(DEV_SCALING.app.verticalAutoscaling.cpuMode, 'DEDICATED');
-  assert.equal(DEV_SCALING.app.verticalAutoscaling.minResource.cpuCoreCount, 8);
+  assert.equal(DEV_SCALING.app.verticalAutoscaling.startCpuCoreCount, 4);
+  assert.equal(DEV_SCALING.app.verticalAutoscaling.minResource.cpuCoreCount, 4);
+  assert.equal(DEV_SCALING.app.verticalAutoscaling.maxResource.cpuCoreCount, 8);
+  assert.equal(DEV_SCALING.app.verticalAutoscaling.minResource.memoryGBytes, 4);
+  assert.equal(DEV_SCALING.app.verticalAutoscaling.maxResource.memoryGBytes, 8);
   assert.equal(DEV_SCALING.storefront.verticalAutoscaling.cpuMode, 'SHARED');
+  assert.equal(DEV_SCALING.storefront.verticalAutoscaling.minResource.cpuCoreCount, 1);
+  assert.equal(DEV_SCALING.storefront.verticalAutoscaling.maxResource.cpuCoreCount, 1);
   assert.equal(DEV_SCALING.storefront.verticalAutoscaling.maxResource.memoryGBytes, 1);
   assert.equal(DEV_SCALING.spicedb, undefined);
   for (const name of ['app', 'storefront']) {
     assert.deepEqual(DEV_SCALING[name].horizontalAutoscaling, { minContainerCount: 1, maxContainerCount: 1 });
   }
   // Zerops sets max_connections from the memory step and restarts PostgreSQL when autoscaling crosses one.
-  const { minResource, maxResource } = DEV_SCALING.db18.verticalAutoscaling;
-  assert.equal(DEV_SCALING.db18.profile, 'oltp-staging');
-  assert.equal(minResource.memoryGBytes, 8);
-  assert.ok(maxResource.memoryGBytes < 16);
+  const { cpuMode, minResource, maxResource } = DEV_SCALING.db18.verticalAutoscaling;
+  assert.equal(DEV_SCALING.db18.profile, undefined);
+  assert.equal(cpuMode, 'SHARED');
+  assert.deepEqual(
+    { cpu: [minResource.cpuCoreCount, maxResource.cpuCoreCount], memory: [minResource.memoryGBytes, maxResource.memoryGBytes] },
+    { cpu: [1, 2], memory: [2, 4] },
+  );
 });
 test('planning is read-only and apply reads back every setting; matching policy is idempotent', async () => {
   const state = fixture();
@@ -69,9 +77,9 @@ test('effective settings alone do not hide ignored or drifting custom configurat
   state.rows.get(state.config.services.db18).autoscalingProfileId = 'oltp-staging';
   state.rows.get(state.config.services.app).customAutoscaling.verticalAutoscaling.startCpuCoreCount = 2;
   const plan = await sizeDev(state);
-  assert.deepEqual(plan.services.map(({ name, changed }) => ({ name, changed })), [{ name: 'app', changed: true }, { name: 'storefront', changed: false }, { name: 'db18', changed: false }]);
+  assert.deepEqual(plan.services.map(({ name, changed }) => ({ name, changed })), [{ name: 'app', changed: true }, { name: 'storefront', changed: false }, { name: 'db18', changed: true }]);
   await sizeDev({ ...state, apply: true });
-  assert.deepEqual(state.writes, ['app']);
+  assert.deepEqual(state.writes, ['app', 'db18']);
 });
 
 test('native sizing decodes the documented optional process wrapper, never the start/stop response shape', async () => {
@@ -118,7 +126,7 @@ test('native autoscaling payload follows the official SDK JSON contract, credent
   assert.equal(call.init.headers.authorization, 'Bearer private-test-token');
   await api.configure('dev-db', DEV_SCALING.db18);
   const database = JSON.parse(calls[1].init.body);
-  assert.equal(database.autoscalingProfileId, 'oltp-staging');
+  assert.equal(database.autoscalingProfileId, null);
   assert.deepEqual(database.customAutoscaling, { verticalAutoscaling: DEV_SCALING.db18.verticalAutoscaling });
   assert.doesNotMatch(call.url + call.init.body, /private-test-token/u);
 });

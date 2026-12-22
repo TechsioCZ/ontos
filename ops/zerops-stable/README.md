@@ -157,23 +157,15 @@ The retained storefront at `https://ontos-akros.web-revolution.cz` uses its exis
 
 All four explicit origin values remain auth/build identity metadata because the Shell requires them. Deployment targets, builds, routes and live probes derive from configured services, not that origin list.
 
-The DEV resource policy is `../zerops-dev/resources.mjs`: dedicated app cores, shared storefront CPU, one runtime replica, measured storefront bounds, retained app memory headroom, and db18 memory held inside one PostgreSQL connection step (400 `max_connections`, no restart on autoscaling). It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
+The DEV resource policy is `../zerops-dev/resources.mjs`: STABLE's resource envelope — app 4..8 dedicated cores (4 at start) and 4..8 GiB, shared storefront CPU 1..1 with 0.25..1 GiB, one runtime replica, and db18 1..2 shared cores with 2..4 GiB. It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
 
-**For current testing; revert when capacity work ends.** On 2026-12-12 the owner approved raising the DEV app's memory
-floor from 4 GiB to 8 GiB (its ceiling; cores stay 4 dedicated, 8 under load). Reason: three owner processes and one
-Shell were OOM-killed under 50 storefront searches in flight while autoscaling had granted only 5.9 GiB, and the 50-in-
-flight budgets need a third owner process; staff search gets a second Shell process. The app now runs three owner and
-two Shell processes (`app/scripts/zerops/http-processes.mts`, about 7.2 GiB of RSS). Zerops allows swap only while
-memory can scale, so at a fixed 8 GiB the app runs without swap. To revert, set the app `minResource.memoryGBytes` back
-to 4 with `swapEnabled: true` in `../zerops-dev/resources.mjs` and the process counts back to two owners and one Shell.
-
-**For current testing; revert when capacity work ends.** On 2026-12-12 the owner also approved holding the DEV app at
-its 8 dedicated cores (`minResource.cpuCoreCount` and `startCpuCoreCount` 8, from 4) for storefront search capacity
-testing: at 4 cores the storefront search processes were CPU-starved under 50 searches in flight and autoscaling did not
-add cores. The app now runs two owner processes, four storefront search processes (the Storefront API edge and Commerce
-Search) and two Shell processes (`app/scripts/zerops/http-processes.mts`, about 7 GiB of RSS at rest; a fifth storefront
-search process was OOM-killed under load). To revert, set both
-core counts back to 4 in `../zerops-dev/resources.mjs`, then the memory floor and process counts as above.
+**Capacity testing ended 2026-12-22.** From 2026-12-12 DEV temporarily held the app at 8 dedicated cores and an 8 GiB
+floor (three owner and two Shell processes, later two owner, four storefront search and two Shell processes) and db18
+at four dedicated cores and 8..15 GiB. That configuration made DEV cost about twice STABLE. On 2026-12-22 DEV was
+downscaled while stopped to STABLE's envelope: app 4..8 dedicated cores (4 at start) and 4..8 GiB; storefront
+one shared core; db18 1..2 shared cores and 2..4 GiB without the `oltp-staging` profile. SpiceDB remains one fixed
+1-core/1-GiB container. `app/scripts/zerops/http-processes.mts` now runs two owner, one storefront search and one Shell
+process. `../zerops-dev/resources.mjs` carries that policy, so a delivery re-applies it and reads it back.
 
 Explicit power operations share the deployment queue (`cancel-in-progress: false`):
 
