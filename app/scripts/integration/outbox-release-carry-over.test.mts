@@ -412,7 +412,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
         // Its backoff ends: the next release's host runs exactly one more attempt, with the fixed handler.
         yield* f.admin.executor
           .update(outboxDeliveries)
-          .set({ availableAt: sql`clock_timestamp()` })
+          .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
           .where(eq(outboxDeliveries.outboxDeliveryId, carried.outboxDeliveryId));
         yield* runHostCycle(f.runtime, next);
         expect(yield* f.delivery).toMatchObject({ attemptRows: 2, attemptsCount: 2, status: 'done' });
@@ -492,7 +492,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
       // Due now, so only the consumer decides: a deactivated module is named, never parked with no owner.
       yield* f.admin.executor
         .update(outboxDeliveries)
-        .set({ availableAt: sql`clock_timestamp()` })
+        .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
         .where(eq(outboxDeliveries.outboxMessageId, f.messageId));
       yield* f.admin.executor
         .update(tenantModuleStates)
@@ -553,7 +553,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
           }
           yield* f.admin.executor
             .update(outboxDeliveries)
-            .set({ availableAt: sql`clock_timestamp()` })
+            .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
             .where(eq(outboxDeliveries.outboxMessageId, f.messageId));
           yield* runHostCycle(f.runtime, { ...retiringHost, snapshot: f.retiring.snapshot }).pipe(Effect.forkDetach);
           yield* f.delivery.pipe(
@@ -561,6 +561,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
               schedule: Schedule.spaced('50 millis'),
               until: (row) => row.status === 'processing',
             }),
+            Effect.timeout('10 seconds'),
           );
           // The owner answers a few seconds later, while the promote is already waiting for it.
           yield* Effect.sleep('3 seconds').pipe(Effect.andThen(Deferred.succeed(release, true)), Effect.forkDetach);

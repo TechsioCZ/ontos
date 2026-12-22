@@ -18,6 +18,7 @@ import {
   Schedule,
   Schema,
 } from 'effect';
+import type { SqlConnection } from 'effect/sql';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { findPostgresFailure } from '../packages/core-runtime/src/database/postgres-failure.ts';
@@ -33,6 +34,7 @@ import {
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
   outboxDeliveries,
+  outboxDeliveryResolutions,
   outboxMessages,
 } from '../packages/core-runtime/src/db/schema.ts';
 import { validateActiveApplicationCompositionSnapshot } from '../packages/core-runtime/src/modules/active-application-composition.ts';
@@ -58,6 +60,7 @@ import type {
 } from '../packages/core-runtime/src/outbox/undrainable-work.ts';
 import type { StoredOutboxSubscription } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 import type { OutboxConsumerKey } from '../packages/core-runtime/src/outbox/consumer-eligibility.ts';
+import { carriesOverToNextRelease } from '../packages/core-runtime/src/outbox/carry-over.ts';
 import type { ReleaseCarryOverKeys } from '../packages/core-runtime/src/outbox/carry-over.ts';
 import {
   abandonApplicationCompositionDrain,
@@ -275,7 +278,7 @@ export const ApplicationCompositionAuthorityAdminDatabaseLive = CoreDatabaseLive
 const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withSessionAdvisoryLock')(
   function* withSessionAdvisoryLock<Value, Failure, Requirements>(
     lock: { readonly key: string; readonly mode?: 'try' | 'wait'; readonly params: readonly string[] },
-    publication: Effect.Effect<Value, Failure, Requirements>,
+    publication: (connection: SqlConnection.Connection) => Effect.Effect<Value, Failure, Requirements>,
   ) {
     const database = yield* CoreDatabase;
     const client = database.executor.$client;
@@ -323,7 +326,7 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
           );
         }
         acquired = true;
-        return yield* publication;
+        return yield* publication(connection);
       }),
     ).pipe(
       Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
@@ -342,12 +345,12 @@ const PUBLICATION_LOCK_KEY = "hashtextextended('ontos.application-composition-pu
  */
 export const withApplicationCompositionPublicationTryLock = <Value, Failure, Requirements>(
   operation: Effect.Effect<Value, Failure, Requirements>,
-) => withSessionAdvisoryLock({ key: PUBLICATION_LOCK_KEY, mode: 'try', params: [] }, operation);
+) => withSessionAdvisoryLock({ key: PUBLICATION_LOCK_KEY, mode: 'try', params: [] }, () => operation);
 
 /** Every composition publisher and Shell artifact upload uses this same environment-wide database lock. */
 export const withApplicationCompositionPublicationLock = <Value, Failure, Requirements>(
   publication: Effect.Effect<Value, Failure, Requirements>,
-) => withSessionAdvisoryLock({ key: PUBLICATION_LOCK_KEY, params: [] }, publication);
+) => withSessionAdvisoryLock({ key: PUBLICATION_LOCK_KEY, params: [] }, () => publication);
 
 // Live runtimes keep running short transactions, such as the Outbox matcher, so one snapshot can
 // catch one in flight. Waiting for a quiet snapshot is still only an observation; owner locks fence.
@@ -408,10 +411,17 @@ const withBoundedFenceLock = <Value, Failure, Requirements>(fence: Effect.Effect
 /** SET LOCAL expires on rollback, so each new attempt must set it before taking the authority lock. */
 const liveFenceTransaction = <Value, Failure, Requirements>(
   executor: CoreDatabaseExecutor,
+  reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
   operation: (transaction: CoreTransaction) => Effect.Effect<Value, Failure, Requirements>,
 ) =>
   withBoundedFenceLock(
-    executor.transaction((transaction) => boundFenceLockWait(transaction).pipe(Effect.andThen(operation(transaction)))),
+    reservePending.pipe(
+      Effect.andThen(
+        executor.transaction((transaction) =>
+          boundFenceLockWait(transaction).pipe(Effect.andThen(operation(transaction))),
+        ),
+      ),
+    ),
   );
 
 const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.withLegacyOwners')(
@@ -988,21 +998,69 @@ interface CurrentApplicationCompositionAuthority {
   readonly validUntil: Date;
 }
 
+/**
+ * A retiring worker asks FOR UPDATE SKIP LOCKED, even after admission closes. Keep just transferable
+ * completion deliveries out of that claim loop until the new authority commits. KEY SHARE leaves
+ * non-key updates (including wakes) alone. Neither messages nor in-flight work are locked. Never
+ * reserve a redrive or work that carries only until its scheduled wake becomes due.
+ *
+ * Use the already reserved publication session: the other operator connection must stay available
+ * for independent fence transactions. Roll back on every exit, before unlocking the session.
+ */
+const withCompletionHandover = Effect.fn('ApplicationCompositionAuthority.withCompletionHandover')(
+  function* withCompletionHandover<Value, Failure, Requirements>(
+    connection: SqlConnection.Connection,
+    successor: readonly StoredOutboxSubscription[],
+    handover: (
+      reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
+    ) => Effect.Effect<Value, Failure, Requirements>,
+  ) {
+    const { executor } = yield* CoreDatabase;
+    const keys = yield* releaseCarryOverSets(executor, successor);
+    const transferable = carriesOverToNextRelease(keys);
+    if (transferable === undefined || keys.completionCarryingSubscriptions.length === 0) {
+      return yield* handover(Effect.void);
+    }
+    const query = executor
+      .select({ id: outboxDeliveries.outboxDeliveryId })
+      .from(outboxDeliveries)
+      .where(sql`${transferable}
+        and exists (select 1 from ${outboxMessages}
+          where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
+            and ${outboxMessages.completionOriginalRevision} = ${keys.retiringRevision}
+            and ${outboxMessages.completionConsumerModuleKey} = ${outboxDeliveries.consumerModuleKey})
+        and not exists (select 1 from ${outboxDeliveryResolutions}
+          where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`)
+      .for('key share', { of: outboxDeliveries, skipLocked: true })
+      .toSQL();
+    const reservePending = connection.executeValues(query.sql, query.params).pipe(
+      Effect.asVoid,
+      Effect.mapError((cause) => unavailable('Could not reserve pending completion deliveries for handover', cause)),
+    );
+    return yield* Effect.acquireUseRelease(
+      connection.executeValues('BEGIN ISOLATION LEVEL READ COMMITTED', []),
+      () => handover(reservePending),
+      () => connection.executeValues('ROLLBACK', []).pipe(Effect.orDie),
+    );
+  },
+);
+
 const waitForDurablePublicationWork = Effect.fn('ApplicationCompositionAuthority.waitForDurableWork')(
   function* waitForDurablePublicationWork(
     revision: string,
     reported: Ref.Ref<string>,
     successor: readonly StoredOutboxSubscription[],
+    reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
   ) {
     const database = yield* CoreDatabase;
-    while (
-      !(yield* liveFenceTransaction(database.executor, (transaction) =>
-        // Settlement takes the exclusive fence first. Retry it and the ledger read as one transaction.
-        settleParkedEnrollmentPublicationWork(transaction, revision).pipe(
-          Effect.andThen(isApplicationCompositionDurableWorkDrained(transaction, revision, successor)),
-        ),
-      ))
-    ) {
+    // Pick up rows matched or returned to pending since the preceding observation.
+    const poll = liveFenceTransaction(database.executor, reservePending, (transaction) =>
+      // Settlement takes the exclusive fence first. Retry it and the ledger read as one transaction.
+      settleParkedEnrollmentPublicationWork(transaction, revision).pipe(
+        Effect.andThen(isApplicationCompositionDurableWorkDrained(transaction, revision, successor)),
+      ),
+    );
+    while (!(yield* poll)) {
       yield* reportDeadDrainDeliveries(revision, reported);
       yield* Effect.sleep(DRAIN_POLL_SPACING);
     }
@@ -1074,6 +1132,7 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
     revision: string,
     window: DrainWindow,
     successor: readonly StoredOutboxSubscription[],
+    reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError> = Effect.void,
   ) {
     const database = yield* CoreDatabase;
     const logged = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -1097,6 +1156,7 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
       );
     return yield* waitUntilOutboxDrained(
       Effect.gen(function* pollOutboxDrain() {
+        yield* reservePending;
         if (
           yield* database.executor.transaction((transaction) =>
             isApplicationCompositionWorkDrained(transaction, revision, successor),
@@ -1115,8 +1175,15 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
     current: CurrentApplicationCompositionAuthority,
     verifyLegacyQuiescence: Effect.Effect<void, Failure, Requirements>,
     successor: readonly StoredOutboxSubscription[],
-    budgetMs: number = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
-    state?: PublicationState,
+    {
+      budgetMs = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
+      reservePending = Effect.void,
+      state,
+    }: {
+      readonly budgetMs?: number;
+      readonly reservePending?: Effect.Effect<void, ApplicationCompositionAuthorityError>;
+      readonly state?: PublicationState;
+    },
   ) {
     const progressState: PublicationState = state ?? {
       authorityPhase: current.phase,
@@ -1170,7 +1237,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
           progressState.phase = 'close-admission';
           yield* withApplicationCompositionPublicationProgress(
             'close durable admission (authority fence)',
-            liveFenceTransaction(database.executor, (transaction) =>
+            liveFenceTransaction(database.executor, reservePending, (transaction) =>
               closeApplicationCompositionDurableAdmission(transaction, current.revision),
             ),
           );
@@ -1180,7 +1247,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             progressState.phase = DURABLE_DRAIN;
             yield* withApplicationCompositionPublicationProgress(
               'drain durable workflows',
-              waitForDurablePublicationWork(current.revision, reported, successor),
+              waitForDurablePublicationWork(current.revision, reported, successor, reservePending),
               logApplicationCompositionDrainBlockers,
             );
             progressState.phase = 'enter-draining';
@@ -1199,10 +1266,14 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             // Owner locks remain held until the nested Core transaction actually COMMITs.
             Effect.andThen(
               withBoundedFenceLock(
-                withVerifiedLegacyTransition(
-                  current.revision,
-                  (transaction) => enterDrainingIfDrainable(transaction, current.revision, window, successor),
-                  true,
+                reservePending.pipe(
+                  Effect.andThen(
+                    withVerifiedLegacyTransition(
+                      current.revision,
+                      (transaction) => enterDrainingIfDrainable(transaction, current.revision, window, successor),
+                      true,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1223,7 +1294,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
         progressState.phase = 'outbox-drain';
         yield* withApplicationCompositionPublicationProgress(
           'drain unmatched messages and unfinished deliveries',
-          waitForOutboxPublicationWork(current.revision, window, successor),
+          waitForOutboxPublicationWork(current.revision, window, successor, reservePending),
           logApplicationCompositionDrainBlockers,
         );
       }).pipe(
@@ -1434,13 +1505,10 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
           // From closing admission to the seal's commit, any early end returns this revision to active.
           yield* Effect.gen(function* drainAndSeal() {
             state.phase = DURABLE_DRAIN;
-            yield* prepareApplicationCompositionDrain(
-              current,
-              verifyInitialCutover,
-              successor,
-              remainingDrainMs,
+            yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, successor, {
+              budgetMs: remainingDrainMs,
               state,
-            );
+            });
             state.phase = 'seal';
             yield* verifyInitialCutover;
             yield* requireNoLegacyRuntimeTransactions();
@@ -1570,63 +1638,72 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
     Effect.mapError(() => unavailable('The complete Application Composition snapshot is invalid or expired')),
   );
   const database = yield* CoreDatabase;
-  const publication = Effect.gen(function* publishIndependentTransactions() {
-    const [current] = yield* database.executor
-      .select({
-        phase: applicationCompositionAuthority.phase,
-        revision: applicationCompositionAuthority.revision,
-        validUntil: applicationCompositionAuthority.validUntil,
-      })
-      .from(applicationCompositionAuthority)
-      .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-    if (current?.revision === approved.composition.revision) {
-      if (DateTime.toEpochMillis(approved.validUntil) < current.validUntil.getTime()) {
-        return yield* unavailable('Application Composition freshness cannot regress');
+  const publication = Effect.fn('ApplicationCompositionAuthority.independentTransactions')(
+    function* publishIndependentTransactions(connection: SqlConnection.Connection) {
+      const [current] = yield* database.executor
+        .select({
+          phase: applicationCompositionAuthority.phase,
+          revision: applicationCompositionAuthority.revision,
+          validUntil: applicationCompositionAuthority.validUntil,
+        })
+        .from(applicationCompositionAuthority)
+        .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+      if (current?.revision === approved.composition.revision) {
+        if (DateTime.toEpochMillis(approved.validUntil) < current.validUntil.getTime()) {
+          return yield* unavailable('Application Composition freshness cannot regress');
+        }
+        yield* publishProviderPointer;
+        return yield* withApplicationCompositionPublicationProgress(
+          'renew native authority',
+          database.executor.transaction((transaction) => publishApplicationCompositionAuthority(transaction, approved)),
+        );
       }
-      yield* publishProviderPointer;
-      return yield* withApplicationCompositionPublicationProgress(
-        'renew native authority',
-        database.executor.transaction((transaction) => publishApplicationCompositionAuthority(transaction, approved)),
-      );
-    }
-    const promoteAndPublish = (transaction: CoreTransaction) =>
-      publishApplicationCompositionAuthority(transaction, approved).pipe(Effect.tap(() => publishProviderPointer));
-    if (current === undefined) {
-      // Old binaries cannot participate in the new fences. Provider quiescence is required only
-      // for the first row, before any new authority or public pointer can be published.
-      yield* verifyInitialCutover;
-      yield* requireNoLegacyRuntimeTransactions();
-      yield* installApplicationCompositionCompletionSchema();
-      // Absence of a Core authority row does not imply absence of retained owner history.
-      return yield* withApplicationCompositionPublicationProgress(
-        'promote native authority and publish provider pointer',
-        withVerifiedLegacyTransition(null, promoteAndPublish),
-      );
-    }
-    if (DateTime.toEpochMillis(approved.validUntil) <= current.validUntil.getTime()) {
-      return yield* unavailable('A replacement Application Composition needs newer freshness evidence');
-    }
-    if (current.phase === 'sealed') {
-      return yield* unavailable('A sealed Application Composition requires a successfully completed migration');
-    }
-    // What this publication will write: the retiring release's work carries over only under these exact descriptors.
-    const successor = yield* releaseOutboxSubscriptions(approved);
-    // From closing admission to the promote's commit — the drain, the legacy observation after it and the promote
-    // itself — any early end returns this revision to active. From the enter-draining commit on Core refuses the
-    // running release's reads and writes, so nothing here waits for the rest of the database to fall quiet: the
-    // exclusive authority lock is the fence.
-    return yield* Effect.gen(function* drainAndPromote() {
+      const promoteAndPublish = (transaction: CoreTransaction) =>
+        publishApplicationCompositionAuthority(transaction, approved).pipe(Effect.tap(() => publishProviderPointer));
+      if (current === undefined) {
+        // Old binaries cannot participate in the new fences. Provider quiescence is required only
+        // for the first row, before any new authority or public pointer can be published.
+        yield* verifyInitialCutover;
+        yield* requireNoLegacyRuntimeTransactions();
+        yield* installApplicationCompositionCompletionSchema();
+        // Absence of a Core authority row does not imply absence of retained owner history.
+        return yield* withApplicationCompositionPublicationProgress(
+          'promote native authority and publish provider pointer',
+          withVerifiedLegacyTransition(null, promoteAndPublish),
+        );
+      }
+      if (DateTime.toEpochMillis(approved.validUntil) <= current.validUntil.getTime()) {
+        return yield* unavailable('A replacement Application Composition needs newer freshness evidence');
+      }
+      if (current.phase === 'sealed') {
+        return yield* unavailable('A sealed Application Composition requires a successfully completed migration');
+      }
+      // What this publication will write: the retiring release's work carries over only under these exact descriptors.
+      const successor = yield* releaseOutboxSubscriptions(approved);
+      // From closing admission to the promote's commit — the drain, the legacy observation after it and the promote
+      // itself — any early end returns this revision to active. From the enter-draining commit on Core refuses the
+      // running release's reads and writes, so nothing here waits for the rest of the database to fall quiet: the
+      // exclusive authority lock is the fence.
       if (current.phase !== 'migrated') {
         yield* installApplicationCompositionCompletionSchema();
-        yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, successor);
       }
-      // A recovered row is not proof that this deployment observed legacy absence.
-      yield* verifyInitialCutover;
-      return yield* withApplicationCompositionPublicationProgress(
-        'promote native authority and publish provider pointer',
-        withDrainedCompositionTransition(current, successor, promoteAndPublish),
-      );
-    }).pipe(restoringAuthorityOnFailure(current.revision));
-  });
-  return yield* withApplicationCompositionPublicationLock(publication);
+      const promote = Effect.fn('ApplicationCompositionAuthority.drainAndPromote')(function* drainAndPromote(
+        reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
+      ) {
+        if (current.phase !== 'migrated') {
+          yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, successor, { reservePending });
+        }
+        // A recovered row is not proof that this deployment observed legacy absence.
+        yield* verifyInitialCutover;
+        return yield* withApplicationCompositionPublicationProgress(
+          'promote native authority and publish provider pointer',
+          withDrainedCompositionTransition(current, successor, promoteAndPublish),
+        );
+      });
+      return yield* (
+        current.phase === 'active' ? withCompletionHandover(connection, successor, promote) : promote(Effect.void)
+      ).pipe(restoringAuthorityOnFailure(current.revision));
+    },
+  );
+  return yield* withSessionAdvisoryLock({ key: PUBLICATION_LOCK_KEY, params: [] }, publication);
 });
