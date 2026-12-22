@@ -138,13 +138,21 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
         tenantId: client.tenantId,
       },
     };
-    const addresses = yield* timePhase(
-      `addresses:${entry.fixture.id}`,
-      provisionAddresses(acceptance, entry, revisions),
-    );
     entries.push(entry);
-    pages.push(...addresses.pages.map((page) => ({ ...page, deployment: entry.fixture.id })));
-    textPages.push(...addresses.textPages.map((page) => ({ ...page, deployment: entry.fixture.id })));
+  }
+  // Each deployment's addresses have their own application and revision chain, so deployments provision concurrently.
+  const provided = yield* timePhase(
+    'addresses',
+    Effect.forEach(
+      entries,
+      (entry) => timePhase(`addresses:${entry.fixture.id}`, provisionAddresses(acceptance, entry, revisions)),
+      { concurrency: 'unbounded', discard: false },
+    ),
+  );
+  for (const [index, addresses] of provided.entries()) {
+    const deployment = entries[index]?.fixture.id ?? '';
+    pages.push(...addresses.pages.map((page) => ({ ...page, deployment })));
+    textPages.push(...addresses.textPages.map((page) => ({ ...page, deployment })));
   }
   const { deployments, restart } = yield* timePhase('deployments', startDeployments(entries, endpoints, outputs));
 

@@ -156,14 +156,13 @@ const firstGuest: AcceptanceRunner = {
         Effect.mapError((failure) => failure.reason),
       );
     const disabledRevision = yield* revise(provisionedRevision(paths.fixture), 'DISABLE');
-    for (const path of [english.path, ...english.formerPaths]) {
-      const { artifact, response } = yield* visit(
-        context,
-        'E1-01',
-        paths,
-        { ...english, path },
-        'disabled English route',
-      );
+    const disabledPaths = [english.path, ...english.formerPaths];
+    const disabledAnswers = yield* Effect.forEach(
+      disabledPaths,
+      (path) => visit(context, 'E1-01', paths, { ...english, path }, 'disabled English route'),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const { artifact, response } of disabledAnswers) {
       artifacts.push(artifact);
       checks.push(
         check(
@@ -211,8 +210,13 @@ const firstGuest: AcceptanceRunner = {
         afterRestart,
       ),
     );
-    for (const path of english.formerPaths) {
-      const moved = yield* visit(context, 'E1-01', paths, { ...english, path }, 'reserved alias after restart');
+    const movedAnswers = yield* Effect.forEach(
+      english.formerPaths,
+      (path) => visit(context, 'E1-01', paths, { ...english, path }, 'reserved alias after restart'),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const [index, moved] of movedAnswers.entries()) {
+      const path = english.formerPaths[index] ?? '';
       artifacts.push(moved.artifact);
       const [location] = headerValues(moved.response, 'location');
       checks.push(

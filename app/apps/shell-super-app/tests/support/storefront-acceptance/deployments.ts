@@ -440,7 +440,7 @@ export interface DeploymentEntry {
   readonly identity: DeploymentIdentity;
 }
 
-/** Starts every deployment, one after the other, each on its own port, over the one build of the application. */
+/** Starts every deployment concurrently, each on its own port, over the one build of the application. */
 export const startDeployments = Effect.fn('AcceptanceDeployments.startAll')(function* startDeployments(
   entries: readonly DeploymentEntry[],
   endpoints: DeploymentEndpoints,
@@ -449,24 +449,32 @@ export const startDeployments = Effect.fn('AcceptanceDeployments.startAll')(func
   const ports = yield* allocatePorts(entries.length);
   const parent = yield* Effect.scope;
   const services = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
-  const deployments: StartedDeployment[] = [];
-  const restarts = new Map<string, Effect.Effect<void, string>>();
-  for (const [index, { client, environment, fixture, identity }] of entries.entries()) {
-    let scope = yield* Scope.fork(parent);
-    const port = ports[index] ?? 0;
-    const start = (previous?: ChildOutput) =>
-      startDeployment(fixture, client, identity, endpoints, port, outputs, environment, previous).pipe(
-        Scope.provide(scope),
-      );
-    const deployment = yield* start();
-    deployments.push(deployment);
-    const restart = Effect.gen(function* restartProcess() {
-      yield* Scope.close(scope, Exit.void);
-      scope = yield* Scope.fork(parent);
-      yield* start(deployment.output);
-    }).pipe(Effect.mapError(String), Effect.provide(services));
-    restarts.set(fixture.id, restart);
-  }
+  // Each deployment has its own port, process, credentials and scope: restarting one never touches another.
+  const started = yield* Effect.forEach(
+    entries,
+    (entry, index) =>
+      Effect.gen(function* startOne() {
+        const { client, environment, fixture, identity } = entry;
+        let scope = yield* Scope.fork(parent);
+        const port = ports[index] ?? 0;
+        const start = (previous?: ChildOutput) =>
+          startDeployment(fixture, client, identity, endpoints, port, outputs, environment, previous).pipe(
+            Scope.provide(scope),
+          );
+        const deployment = yield* start();
+        const restart = Effect.gen(function* restartProcess() {
+          yield* Scope.close(scope, Exit.void);
+          scope = yield* Scope.fork(parent);
+          yield* start(deployment.output);
+        }).pipe(Effect.mapError(String), Effect.provide(services));
+        return { deployment, restart };
+      }),
+    { concurrency: 'unbounded', discard: false },
+  );
+  const deployments = started.map(({ deployment }) => deployment);
+  const restarts = new Map<string, Effect.Effect<void, string>>(
+    started.map(({ deployment, restart }) => [deployment.fixture.id, restart]),
+  );
   return {
     deployments,
     restart: (id: string) => restarts.get(id) ?? Effect.fail(`Unknown deployment ${id}`),

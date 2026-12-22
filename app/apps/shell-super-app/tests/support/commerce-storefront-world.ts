@@ -37,7 +37,6 @@ import {
   Duration,
   Effect,
   Exit,
-  FileSystem,
   Layer,
   Redacted,
   Schema,
@@ -45,7 +44,6 @@ import {
 } from 'effect';
 import { expect } from 'effect-rstest';
 import { HttpEffect, HttpRouter, HttpServer, HttpServerResponse } from 'effect/http';
-import { ChildProcess } from 'effect/process';
 import { SignJWT, exportJWK, generateKeyPair, importJWK } from 'jose';
 import type { JWTPayload } from 'jose';
 import { StorefrontContextResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/context.ts';
@@ -103,6 +101,7 @@ import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { startNativeHttpServer } from '../support/native-http-server.ts';
 import { provisionPlatformModuleCredentials } from '../support/platform-module-credentials.ts';
 import type { PlatformModuleCredential } from '../support/platform-module-credentials.ts';
+import { applyMigrationDirectory } from './sql-migration-directory.ts';
 
 /*
  * The composed world of the Commerce Storefront API proofs: the production Shell API, the real edge and owner
@@ -198,25 +197,6 @@ export class ComposedFixtureFailure extends Schema.TaggedError<ComposedFixtureFa
   reason: Schema.String,
 }) {}
 
-/** Owner migrations hold several statements per step, which only the simple query protocol of `psql` accepts. */
-const applyMigration = (connectionString: string, file: string) =>
-  ChildProcess.make(
-    'psql',
-    ['-X', '-q', '--single-transaction', '-v', 'ON_ERROR_STOP=1', '-d', connectionString, '-f', file],
-    {
-      stderr: 'inherit',
-      stdout: 'ignore',
-    },
-  ).pipe(
-    Effect.flatMap((child) => child.exitCode),
-    Effect.filterOrFail(
-      (exit) => Number(exit) === 0,
-      () => new ComposedFixtureFailure({ reason: `An owner migration failed: ${file}` }),
-    ),
-    Effect.scoped,
-    Effect.asVoid,
-  );
-
 /*
  * The app-host migrator applies exactly one lineage of each reviewed equivalent pair, and a database without a journal
  * starts on the `main` lineage; these case databases are built from raw committed SQL with no journal, so the demo twin
@@ -224,19 +204,13 @@ const applyMigration = (connectionString: string, file: string) =>
  */
 const retiredMigrationDirectories: ReadonlySet<string> = new Set(MIGRATION_EQUIVALENCES.map((pair) => pair.demo));
 
-const applyMigrations = Effect.fn(function* applyMigrations(accessCase: AccessAdminCase, directory: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
-    const migration = `${directory}/${name}/migration.sql`;
-    if (!retiredMigrationDirectories.has(name) && (yield* fileSystem.exists(migration))) {
-      yield* applyMigration(accessCase.databases.admin.connectionString, migration);
-    }
-  }
-});
+const applyMigrations = (accessCase: AccessAdminCase, directory: string, retired: ReadonlySet<string> = new Set()) =>
+  applyMigrationDirectory(accessCase.databases.admin.connectionString, directory, retired).pipe(
+    Effect.mapError(({ reason }) => new ComposedFixtureFailure({ reason: `An owner migration failed: ${reason}` })),
+  );
 
 /** The committed owner migrations, applied to the isolated case database only, with the runtime role's grants. */
 const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminCase) {
-  const fileSystem = yield* FileSystem.FileSystem;
   const sql = sqlOf(accessCase);
   for (const [vertical, schema] of [
     [registry, 'storefront_registry'],
@@ -247,12 +221,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     [paymentTermCatalog, 'payment_term_catalog'],
   ] as const) {
     const directory = `${c14AppRoot}/verticals/${vertical}/drizzle`;
-    for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
-      const migration = `${directory}/${name}/migration.sql`;
-      if (!retiredMigrationDirectories.has(name) && (yield* fileSystem.exists(migration))) {
-        yield* applyMigration(accessCase.databases.admin.connectionString, migration);
-      }
-    }
+    yield* applyMigrations(accessCase, directory, retiredMigrationDirectories);
     // Assortment keeps exactly the grants of its own migrations: its anonymous reads must work without any privilege
     // on its policy tables.
     if (vertical !== assortment) {
@@ -263,12 +232,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     }
   }
   const portal = `${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`;
-  for (const name of (yield* fileSystem.readDirectory(portal)).toSorted()) {
-    const migration = `${portal}/${name}/migration.sql`;
-    if (!retiredMigrationDirectories.has(name) && (yield* fileSystem.exists(migration))) {
-      yield* applyMigration(accessCase.databases.admin.connectionString, migration);
-    }
-  }
+  yield* applyMigrations(accessCase, portal, retiredMigrationDirectories);
   yield* grantCustomerRuntimePrivileges(accessCase);
 });
 

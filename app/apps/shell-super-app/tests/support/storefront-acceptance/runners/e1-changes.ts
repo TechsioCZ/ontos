@@ -42,7 +42,7 @@ const headAndConditional: AcceptanceRunner = {
       expected: number,
       words: { readonly absent: readonly string[]; readonly present?: string | undefined },
     ) {
-      const answers = yield* threeWays(context, 'E1-19', deployment, page, label);
+      const answers = yield* threeWays(context, 'E1-19', deployment, page, label, {}, expected !== 200);
       artifacts.push(...answers.artifacts);
       for (const [kind, response] of [
         ['GET', answers.get],
@@ -67,6 +67,7 @@ const headAndConditional: AcceptanceRunner = {
           ),
         );
       }
+      return answers;
     });
 
     const text = yield* textPageOf(context, 'changing', 'cs');
@@ -92,9 +93,7 @@ const headAndConditional: AcceptanceRunner = {
     const name = yield* ownerName(context, deployment, page);
     yield* observe(page, 'a visible Product', 200, { absent: [], present: name });
     yield* context.acceptance.revocable.revoke;
-    yield* observe(page, 'the Product after its VISIBILITY was revoked', 404, { absent: [name] });
-    const after = yield* threeWays(context, 'E1-19', deployment, page, 'the revoked Product again');
-    artifacts.push(...after.artifacts);
+    const after = yield* observe(page, 'the Product after its VISIBILITY was revoked', 404, { absent: [name] });
     checks.push(
       check(
         'the revoked Product is redirected nowhere',

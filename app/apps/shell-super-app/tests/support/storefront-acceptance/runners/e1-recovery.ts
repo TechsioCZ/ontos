@@ -35,7 +35,7 @@ const observer = (context: RunContext, row: string, deployment: StartedDeploymen
     { absent = [], present }: { readonly absent?: readonly string[]; readonly present?: string | undefined },
   ) {
     const mark = context.ownerCalls().length;
-    const answers = yield* threeWays(context, row, deployment, page, label);
+    const answers = yield* threeWays(context, row, deployment, page, label, {}, expected !== 200);
     artifacts.push(...answers.artifacts);
     for (const [kind, response] of [
       ['GET', answers.get],

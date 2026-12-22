@@ -66,19 +66,23 @@ export const threeWays = Effect.fn('Acceptance.threeWays')(function* threeWays(
   deployment: StartedDeployment,
   { host, path }: { readonly host: string; readonly path: string },
   label: string,
-  asked: Pick<ExchangeMeta, 'injection' | 'language'> = {},
+  asked: Pick<ExchangeMeta, 'injection' | 'language'>,
+  /** A 200 page is attributed to the one owner call of its render; non-200 answers may overlap. */
+  parallel: boolean,
 ) {
-  const got = yield* ask(context, row, deployment, host, { path }, `GET: ${label}`, asked);
-  const head = yield* ask(context, row, deployment, host, { method: 'HEAD', path }, `HEAD: ${label}`, asked);
-  const conditional = yield* ask(
-    context,
-    row,
-    deployment,
-    host,
-    { headers: CONDITIONAL, path },
-    `conditional GET: ${label}`,
-    asked,
+  const requests = [
+    { note: `GET: ${label}`, request: { path } },
+    { note: `HEAD: ${label}`, request: { method: 'HEAD', path } },
+    { note: `conditional GET: ${label}`, request: { headers: CONDITIONAL, path } },
+  ] as const;
+  const [got, head, conditional] = yield* Effect.forEach(
+    requests,
+    ({ note, request }) => ask(context, row, deployment, host, request, note, asked),
+    { concurrency: parallel ? 'unbounded' : 1, discard: false },
   );
+  if (got === undefined || head === undefined || conditional === undefined) {
+    return yield* Effect.die('threeWays returned no answer');
+  }
   const artifacts: readonly Artifact[] = [got.artifact, head.artifact, conditional.artifact];
   return {
     all: [got, head, conditional] as const,

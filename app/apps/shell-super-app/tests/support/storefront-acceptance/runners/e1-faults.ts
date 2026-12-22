@@ -50,6 +50,8 @@ const underFault = Effect.fn('E1.underFault')(function* faulted(
   interceptor: ShellInterceptor,
   fault: string,
   { host, path }: { readonly host: string; readonly path: string },
+  /** Rows that read the deployment log wait only until the line they judge has arrived. */
+  until?: (logged: string) => boolean,
 ) {
   const mark = deployment.output.all().length;
   const answered = yield* during(
@@ -59,7 +61,12 @@ const underFault = Effect.fn('E1.underFault')(function* faulted(
       injection: { fault, point: RELAY },
     }),
   );
-  yield* Effect.sleep(LOG_SETTLE_MILLIS);
+  if (until !== undefined) {
+    const deadline = (yield* Clock.currentTimeMillis) + LOG_SETTLE_MILLIS;
+    while (!until(deployment.output.all().slice(mark)) && (yield* Clock.currentTimeMillis) < deadline) {
+      yield* Effect.sleep(10);
+    }
+  }
   return { ...answered, logged: deployment.output.all().slice(mark) };
 });
 
@@ -126,7 +133,18 @@ const typedFailures: AcceptanceRunner = {
     for (const faulted of faults) {
       const { fault, interceptor, reasons: expected, status } = faulted;
       const asked = 'asked' in faulted ? faulted.asked : page;
-      const { artifact, logged, response } = yield* underFault(context, 'E1-14', deployment, interceptor, fault, asked);
+      const { artifact, logged, response } = yield* underFault(
+        context,
+        'E1-14',
+        deployment,
+        interceptor,
+        fault,
+        asked,
+        (settled) =>
+          reasonsOf(settled)
+            .toSorted((left, right) => left.localeCompare(right))
+            .join(', ') === expected.join(', '),
+      );
       artifacts.push(artifact);
       statuses.push(response.status);
       const named = reasonsOf(logged).toSorted((left, right) => left.localeCompare(right));

@@ -108,8 +108,14 @@ const oneHop = Effect.fn('E1.oneHop')(function* oneHopOf(
   const served = yield* ask(context, row, deployment, host, { path: current }, `${when}: the current address`);
   artifacts.push(served.artifact);
   checks.push(statusIs(`${when}: ${current}`, 200, served.response));
-  for (const path of former) {
-    const moved = yield* ask(context, row, deployment, host, { path }, `${when}: a former address`);
+  // Each former address redirects independently: no page is rendered, so the redirects may overlap.
+  const answers = yield* Effect.forEach(
+    former,
+    (path) => ask(context, row, deployment, host, { path }, `${when}: a former address`),
+    { concurrency: 'unbounded', discard: false },
+  );
+  for (const [index, moved] of answers.entries()) {
+    const path = former[index] ?? '';
     artifacts.push(moved.artifact);
     checks.push(
       statusIs(`${when}: ${path}`, 308, moved.response),
@@ -191,8 +197,13 @@ const aliases: AcceptanceRunner = {
       ['a destination in the query', { path: `${first}?next=https://${ELSEWHERE}/&url=//${ELSEWHERE}` }],
       ['a protocol-relative path', { path: `//${ELSEWHERE}${first}` }],
     ] as const;
-    for (const [label, request] of spoofed) {
-      const { artifact, response } = yield* ask(context, 'E1-12', paths, page.host, request, `redirect with ${label}`);
+    const spoofedAnswers = yield* Effect.forEach(
+      spoofed,
+      ([label, request]) => ask(context, 'E1-12', paths, page.host, request, `redirect with ${label}`),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const [index, { artifact, response }] of spoofedAnswers.entries()) {
+      const label = spoofed[index]?.[0] ?? '';
       artifacts.push(artifact);
       const location = locationOf(response);
       checks.push(
@@ -209,18 +220,25 @@ const aliases: AcceptanceRunner = {
     const multi = yield* deploymentOfRun(context, MULTI);
     const czech = publishedPage(context, MULTI, { language: 'cs' });
     const slovak = publishedPage(context, MULTI, { language: 'sk' });
-    for (const [own, other] of [
+    const crossedPairs = [
       [czech, slovak],
       [slovak, czech],
-    ] as const) {
-      const crossed = yield* ask(
-        context,
-        'E1-12',
-        multi,
-        other.host,
-        { path: own.path },
-        'the address of one language on the host of the other',
-      );
+    ] as const;
+    const crossedAnswers = yield* Effect.forEach(
+      crossedPairs,
+      ([own, other]) =>
+        ask(
+          context,
+          'E1-12',
+          multi,
+          other.host,
+          { path: own.path },
+          'the address of one language on the host of the other',
+        ),
+      { concurrency: 2, discard: false },
+    );
+    for (const [index, crossed] of crossedAnswers.entries()) {
+      const [own, other] = crossedPairs[index] ?? crossedPairs[0];
       artifacts.push(crossed.artifact);
       const location = locationOf(crossed.response);
       checks.push(

@@ -6,7 +6,7 @@ import type { Artifact, Check } from '../scenario.ts';
 import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun } from './e1-deployment.ts';
 import { ownerName } from './e1-pages.ts';
-import { holdsNone, neverStored, show, statusIs, threeWays } from './observe.ts';
+import { ask, holdsNone, neverStored, show, statusIs, threeWays } from './observe.ts';
 import { publishedPage } from './published.ts';
 
 /*
@@ -94,24 +94,36 @@ const revoked: AcceptanceRunner = {
       from: StartedDeployment,
       at: { readonly host: string; readonly path: string },
       when: string,
+      withHead: boolean,
     ) {
-      const answers = yield* threeWays(context, ROW, from, at, when);
-      artifacts.push(...answers.artifacts);
-      checks.push(statusIs(`GET ${from.fixture.id}: ${when}`, 200, answers.get));
-      return answers;
+      const got = yield* ask(context, ROW, from, at.host, { path: at.path }, `GET: ${when}`);
+      artifacts.push(got.artifact);
+      checks.push(statusIs(`GET ${from.fixture.id}: ${when}`, 200, got.response));
+      if (withHead) {
+        const head = yield* ask(context, ROW, from, at.host, { method: 'HEAD', path: at.path }, `HEAD: ${when}`);
+        artifacts.push(head.artifact);
+        checks.push(statusIs(`HEAD ${from.fixture.id}: ${when}`, 200, head.response));
+      }
+      return got;
     });
 
-    const before = yield* served(deployment, page, 'before any revocation');
-    checks.push(check('the page holds the name it must lose', before.get.body.includes(name), name, name));
+    const before = yield* served(deployment, page, 'before any revocation', true);
+    checks.push(check('the page holds the name it must lose', before.response.body.includes(name), name, name));
     for (const revocation of [permissionOf(deployment.client), clientBindingOf(deployment.client)]) {
       const { fault } = revocation;
       yield* whileRevoked(
         context,
         revocation,
         Effect.gen(function* whileItStands() {
-          const answers = yield* threeWays(context, ROW, deployment, page, fault, {
-            injection: { fault, point: RELAY },
-          });
+          const answers = yield* threeWays(
+            context,
+            ROW,
+            deployment,
+            page,
+            fault,
+            { injection: { fault, point: RELAY } },
+            true,
+          );
           artifacts.push(...answers.artifacts);
           for (const [kind, response] of [
             ['GET', answers.get],
@@ -129,10 +141,10 @@ const revoked: AcceptanceRunner = {
               holdsNone(`${kind} while ${fault}`, response, words),
             );
           }
-          yield* served(untouched, other, `the other deployment while ${fault}`);
+          yield* served(untouched, other, `the other deployment while ${fault}`, false);
         }),
       );
-      yield* served(deployment, page, `after it is put back: ${fault}`);
+      yield* served(deployment, page, `after it is put back: ${fault}`, false);
     }
     return { artifacts, checks };
   }),

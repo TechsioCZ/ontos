@@ -133,6 +133,11 @@ const refusal: AcceptanceRunner = {
     const surfaces: { readonly name: string; readonly text: string }[] = [];
     // The id is made up: a real Tenant id in a request line would be a finding of the run's own leak scan (H-04).
     const claimedTenant = globalThis.crypto.randomUUID();
+    const planned: {
+      readonly deployment: StartedDeployment;
+      readonly label: string;
+      readonly request: Omit<RawRequest, 'port'>;
+    }[] = [];
     for (const deployment of context.deployments) {
       const claims = new URLSearchParams({
         storefrontAppId: deployment.fixture.appId,
@@ -162,31 +167,52 @@ const refusal: AcceptanceRunner = {
         ]),
       ];
       for (const [label, request] of attempts) {
-        const { artifact, response } = yield* exchange(
-          context,
-          REFUSAL_ROW,
-          deployment,
-          request,
-          `${deployment.fixture.id} is asked with ${label}`,
-        );
-        artifacts.push(artifact);
-        answers.push({ body: response.body, label: `${deployment.fixture.id}: ${label}`, status: response.status });
-        surfaces.push({ name: `${deployment.fixture.id}: ${label}`, text: answerText(response) });
+        planned.push({ deployment, label, request });
       }
-      const control = yield* exchange(
-        context,
-        REFUSAL_ROW,
-        deployment,
-        { host: own, path: publishedPage(context, deployment.fixture.id).path },
-        `control: ${deployment.fixture.id} under its own host is not refused`,
-      );
-      artifacts.push(control.artifact);
+    }
+    // A refusal by host admission makes no owner call and reads no page: every refusal is independent.
+    const refused = yield* Effect.forEach(
+      planned,
+      ({ deployment, label, request }) =>
+        exchange(context, REFUSAL_ROW, deployment, request, `${deployment.fixture.id} is asked with ${label}`),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const [index, { artifact, response }] of refused.entries()) {
+      const item = planned[index];
+      if (item === undefined) {
+        continue;
+      }
+      const name = `${item.deployment.fixture.id}: ${item.label}`;
+      artifacts.push(artifact);
+      answers.push({ body: response.body, label: name, status: response.status });
+      surfaces.push({ name, text: answerText(response) });
+    }
+    // Each control reads a page of its own deployment, so each is attributed to that deployment's one owner call.
+    const controls = yield* Effect.forEach(
+      context.deployments,
+      (deployment) =>
+        Effect.gen(function* control() {
+          const [approved] = deployment.fixture.hosts;
+          const own = deployment.hostHeader(approved ?? '');
+          const { artifact, response } = yield* exchange(
+            context,
+            REFUSAL_ROW,
+            deployment,
+            { host: own, path: publishedPage(context, deployment.fixture.id).path },
+            `control: ${deployment.fixture.id} under its own host is not refused`,
+          );
+          return { artifact, deployment, response };
+        }),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const { artifact, deployment, response: control } of controls) {
+      artifacts.push(artifact);
       checks.push(
         check(
           `control: ${deployment.fixture.id} does not refuse its own host`,
-          control.response.status === 200,
+          control.status === 200,
           '200',
-          String(control.response.status),
+          String(control.status),
         ),
       );
     }

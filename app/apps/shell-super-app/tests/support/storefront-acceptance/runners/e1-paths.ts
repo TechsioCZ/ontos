@@ -71,6 +71,7 @@ const languagePaths: AcceptanceRunner = {
     const artifacts: Artifact[] = [];
     const checks: Check[] = [];
     const paths = yield* deploymentOfRun(context, PATHS);
+    const probed = new Set<string>();
     for (const { language } of paths.fixture.languages) {
       const published = publishedPage(context, PATHS, { language });
       const served = yield* visit(context, LANGUAGE_PATHS, paths, published, `the address of the language ${language}`);
@@ -88,10 +89,19 @@ const languagePaths: AcceptanceRunner = {
           product?.name ?? 'no Product',
         ),
       );
-      for (const path of otherFormsOf(published, paths.fixture.languages)) {
-        const other = yield* ask(context, LANGUAGE_PATHS, paths, published.host, { path }, 'another form of the path');
+      // The unprefixed and foreign-language forms are the same address for every language of the Storefront.
+      const forms = otherFormsOf(published, paths.fixture.languages).filter((path) => !probed.has(path));
+      for (const path of forms) {
+        probed.add(path);
+      }
+      const others = yield* Effect.forEach(
+        forms,
+        (path) => ask(context, LANGUAGE_PATHS, paths, published.host, { path }, 'another form of the path'),
+        { concurrency: 'unbounded', discard: false },
+      );
+      for (const [index, other] of others.entries()) {
         artifacts.push(other.artifact);
-        checks.push(statusIs(path, 404, other.response));
+        checks.push(statusIs(forms[index] ?? '', 404, other.response));
       }
     }
     const single = yield* deploymentOfRun(context, SINGLE);
@@ -133,33 +143,33 @@ const formerAddress: AcceptanceRunner = {
         String(current.formerPaths.length),
       ),
     );
-    for (const path of current.formerPaths) {
-      for (const method of ['GET', 'HEAD'] as const) {
-        const { artifact, response } = yield* ask(
-          context,
-          FORMER_ADDRESS,
-          paths,
-          current.host,
-          { method, path },
-          `${method} of a former address`,
-        );
-        artifacts.push(artifact);
-        const location = headerValue(response, 'location') ?? 'none';
-        checks.push(
-          check(
-            `${method} ${path} redirects permanently`,
-            response.status === 301 || response.status === 308,
-            '301 or 308',
-            String(response.status),
-          ),
-          check(
-            `${method} ${path} leads to the current address in one hop`,
-            location === destination,
-            destination,
-            location,
-          ),
-        );
-      }
+    const redirects = current.formerPaths.flatMap((path) =>
+      (['GET', 'HEAD'] as const).map((method) => ({ method, path })),
+    );
+    const answers = yield* Effect.forEach(
+      redirects,
+      ({ method, path }) =>
+        ask(context, FORMER_ADDRESS, paths, current.host, { method, path }, `${method} of a former address`),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const [index, { artifact, response }] of answers.entries()) {
+      const { method, path } = redirects[index] ?? { method: 'GET', path: '' };
+      artifacts.push(artifact);
+      const location = headerValue(response, 'location') ?? 'none';
+      checks.push(
+        check(
+          `${method} ${path} redirects permanently`,
+          response.status === 301 || response.status === 308,
+          '301 or 308',
+          String(response.status),
+        ),
+        check(
+          `${method} ${path} leads to the current address in one hop`,
+          location === destination,
+          destination,
+          location,
+        ),
+      );
     }
     const served = yield* visit(context, FORMER_ADDRESS, paths, current, 'the current address');
     artifacts.push(served.artifact);
@@ -190,26 +200,34 @@ const threeWays = Effect.fn('E1.threeWays')(function* threeWays(
     ['HEAD', { method: 'HEAD', path }],
     ['conditional GET', { headers: CONDITIONAL, path }],
   ] as const;
-  const artifacts: Artifact[] = [];
-  const checks: Check[] = [];
-  for (const [kind, request] of requests) {
-    const note = `${kind}: ${label}`;
-    const { artifact, response } = yield* ask(context, SAME_GATE, deployment, host, request, note, injection);
-    artifacts.push(artifact);
-    const validators = [...headerValues(response, 'etag'), ...headerValues(response, 'last-modified')];
-    checks.push(
-      statusIs(`${kind} of ${label}`, expected, response),
-      check(
-        `${kind} of ${label} is never stored and states no validator`,
-        (headerValue(response, 'cache-control') ?? '').includes('no-store') && validators.length === 0,
-        'no-store, no validator',
-        `${headerValue(response, 'cache-control') ?? 'no cache-control'}, ${validators.length} validators`,
-      ),
-    );
-    if (kind === 'HEAD') {
-      checks.push(check(`HEAD of ${label} carries no body`, response.body === '', 'empty', `${response.body.length}`));
-    }
-  }
+  // A 200 page is attributed to the one owner call of its render; non-200 answers carry no such claim and may overlap.
+  const observed = yield* Effect.forEach(
+    requests,
+    ([kind, request]) =>
+      Effect.gen(function* askOne() {
+        const note = `${kind}: ${label}`;
+        const { artifact, response } = yield* ask(context, SAME_GATE, deployment, host, request, note, injection);
+        const validators = [...headerValues(response, 'etag'), ...headerValues(response, 'last-modified')];
+        const found: Check[] = [
+          statusIs(`${kind} of ${label}`, expected, response),
+          check(
+            `${kind} of ${label} is never stored and states no validator`,
+            (headerValue(response, 'cache-control') ?? '').includes('no-store') && validators.length === 0,
+            'no-store, no validator',
+            `${headerValue(response, 'cache-control') ?? 'no cache-control'}, ${validators.length} validators`,
+          ),
+        ];
+        if (kind === 'HEAD') {
+          found.push(
+            check(`HEAD of ${label} carries no body`, response.body === '', 'empty', `${response.body.length}`),
+          );
+        }
+        return { artifact, checks: found };
+      }),
+    { concurrency: expected === 200 ? 1 : 'unbounded', discard: false },
+  );
+  const artifacts = observed.map(({ artifact }) => artifact);
+  const checks = observed.flatMap(({ checks: found }) => found);
   return { artifacts, checks };
 });
 
@@ -227,11 +245,14 @@ const sameGate: AcceptanceRunner = {
       ['a hidden Product', publishedPage(context, MULTI, { language, state: 'HIDDEN' }), 404],
       ['a retired address', publishedPage(context, MULTI, { language, state: 'RETIRED' }), 410],
     ] as const;
-    const observed = yield* Effect.forEach(
-      cases,
+    const [shownCase, ...otherCases] = cases;
+    const shownResult = yield* threeWays(context, deployment, shownCase[1], shownCase[2], shownCase[0]);
+    const rest = yield* Effect.forEach(
+      otherCases,
       ([label, page, expected]) => threeWays(context, deployment, page, expected, label),
-      { concurrency: 1 },
+      { concurrency: 'unbounded', discard: false },
     );
+    const observed = [shownResult, ...rest];
     const failing = yield* during(
       context.acceptance.world,
       answeringOwner('catalog', 503),
@@ -265,8 +286,15 @@ const guestStatuses: AcceptanceRunner = {
       ],
       ['a retired address', publishedPage(context, MULTI, { language, state: 'RETIRED' }), 410],
     ] as const;
-    for (const [label, page, expected] of cases) {
-      const { artifact, response } = yield* visit(context, GUEST_STATUSES, deployment, page, label);
+    const [shownCase, ...otherCases] = cases;
+    const shownAnswer = yield* visit(context, GUEST_STATUSES, deployment, shownCase[1], shownCase[0]);
+    const rest = yield* Effect.forEach(
+      otherCases,
+      ([label, page]) => visit(context, GUEST_STATUSES, deployment, page, label),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const [index, { artifact, response }] of [shownAnswer, ...rest].entries()) {
+      const [label, , expected] = cases[index] ?? ['', shown, 0];
       artifacts.push(artifact);
       checks.push(
         check(`${label} answers ${expected}`, response.status === expected, String(expected), String(response.status)),

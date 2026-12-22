@@ -65,12 +65,17 @@ const exactVariantLinks: AcceptanceRunner = {
       );
     }
     const [foreign = ''] = context.acceptance.shown[1].variantIds;
-    for (const [label, variant] of [
+    const refusedVariants = [
       ['a Variant of another Product', foreign],
       ['a Variant nothing holds', UNKNOWN_VARIANT],
-    ] as const) {
-      const path = `${page.path}?variant=${variant}`;
-      const { artifact, response } = yield* ask(context, 'QD5', multi, page.host, { path }, label);
+    ] as const;
+    const refusedAnswers = yield* Effect.forEach(
+      refusedVariants,
+      ([label, variant]) => ask(context, 'QD5', multi, page.host, { path: `${page.path}?variant=${variant}` }, label),
+      { concurrency: 'unbounded', discard: false },
+    );
+    for (const [index, { artifact, response }] of refusedAnswers.entries()) {
+      const [label = ''] = refusedVariants[index] ?? [];
       artifacts.push(artifact);
       checks.push(statusIs(label, 404, response), chooses(label, [], response.body));
     }
