@@ -2,8 +2,10 @@
 import Image from "next/image";
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
+import { useBrand } from "@/brand/brand-context";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
 import { methodName } from "./method-name";
+import { PickupLocations } from "./address-fields";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Icon } from "@techsio/ui-kit/atoms/icon";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
@@ -14,6 +16,7 @@ import { useCheckout } from "./checkout-provider";
 import {
   getDelivery,
   getPayment,
+  isPickupDelivery,
   selectDelivery,
   selectPayment,
   shownPaymentsOf,
@@ -45,6 +48,22 @@ const paymentNoteOf = (
   paymentMethods.some((method) => method.id === "ONLINE_GATEWAY")
     ? `${copy.paymentNote} ${copy.cardNote}`
     : copy.paymentNote;
+
+const PickupLocationsNote = ({ deliveryId }: { deliveryId: string | undefined }) => {
+  const brand = useBrand();
+  const copy = useDictionary().checkout.delivery;
+  if (!isPickupDelivery(deliveryId) || brand.pickupLocations.length === 0) {
+    return null;
+  }
+  return (
+    <div className="grid gap-3">
+      <StatusText className="sf-checkout-section-note" size="sm">
+        {copy.pickupLocations}
+      </StatusText>
+      <PickupLocations locations={brand.pickupLocations} />
+    </div>
+  );
+};
 
 /** A polite live region that stays mounted, so screen readers announce its text as it changes. */
 const LiveText = ({ id, text }: { id: string; text: string }) => (
@@ -183,6 +202,7 @@ export const DeliveryPaymentStep = () => {
           <StatusText className="sf-checkout-section-note" size="sm">
             {copy.carrierNote}
           </StatusText>
+          <PickupLocationsNote deliveryId={delivery?.id} />
         </section>
         <section aria-labelledby="payment-title">
           <h2 className="sf-checkout-section-heading" id="payment-title">

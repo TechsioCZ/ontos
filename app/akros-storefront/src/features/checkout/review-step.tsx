@@ -2,7 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
+import { useBrand } from "@/brand/brand-context";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
+import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Link } from "@techsio/ui-kit/atoms/link";
@@ -11,7 +13,7 @@ import { useCart } from "@/features/cart/cart-provider";
 import { useCheckout } from "./checkout-provider";
 import { CartItemsTable } from "./cart-items-table";
 import { methodName } from "./method-name";
-import { AddressText } from "./address-fields";
+import { AddressText, PickupLocations } from "./address-fields";
 import {
   checkoutSteps,
   getCheckoutTotals,
@@ -19,6 +21,7 @@ import {
   getDeliveryAddress,
   getDeliveryLocation,
   getPayment,
+  isPickupDelivery,
 } from "@/features/checkout/checkout-state";
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
@@ -116,6 +119,44 @@ const ontosNoteOf = (
 const shownAmount = (shown: boolean, minor: number | null, money: MoneyFormat) =>
   shown && minor !== null ? formatPrice(minor, money) : "—";
 
+/** The pickup stores replace the customer's delivery address; a carrier keeps the delivery address. */
+const ReviewDestination = ({ draft, pickup }: { draft: CheckoutDraft; pickup: boolean }) => {
+  const brand = useBrand();
+  const copy = useDictionary().checkout.review;
+  if (!pickup) {
+    return (
+      <>
+        <AddressText address={getDeliveryAddress(draft)} />
+        <p>{draft.email}</p>
+      </>
+    );
+  }
+  if (brand.pickupLocations.length === 0) {
+    return <p>{copy.pickupFallback}</p>;
+  }
+  return (
+    <>
+      <p>{copy.pickupNote}</p>
+      <PickupLocations locations={brand.pickupLocations} />
+    </>
+  );
+};
+
+const ReviewDestinationSection = ({ draft, pickup }: { draft: CheckoutDraft; pickup: boolean }) => {
+  const { checkout } = useDictionary();
+  return (
+    <section aria-labelledby="delivery-review-title">
+      <h2
+        className="mb-4 text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
+        id="delivery-review-title"
+      >
+        {pickup ? checkout.review.pickupTitle : checkout.steps.address}
+      </h2>
+      <ReviewDestination draft={draft} pickup={pickup} />
+    </section>
+  );
+};
+
 export const ReviewStep = () => {
   const money = useMoney();
   const cs = useDictionary();
@@ -149,6 +190,7 @@ export const ReviewStep = () => {
   const verified = server.status === "ready";
   const shown = showsAmounts(server.status);
   const delivery = getDelivery(draft, methods);
+  const pickup = isPickupDelivery(delivery?.id);
   const payment = getPayment(draft, paymentMethods);
   const shippingPrice = () => {
     if (!shown || totals.shipping === null) {
@@ -222,7 +264,7 @@ export const ReviewStep = () => {
                     : methodName(checkout.methods, "shipping", delivery.id, delivery.title),
                 )}
               </span>
-              <span>{getDeliveryLocation(draft)}</span>
+              {!pickup && <span>{getDeliveryLocation(draft)}</span>}
               <Link as={StoreLink} className="w-fit" href="/kosik/doprava-platba" size="current">
                 {copy.changeDelivery}
               </Link>
@@ -272,16 +314,7 @@ export const ReviewStep = () => {
               {draft.vatId && <p>{checkout.address.vatIdValue(draft.vatId)}</p>}
             </div>
           </section>
-          <section aria-labelledby="delivery-review-title">
-            <h2
-              className="mb-4 text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
-              id="delivery-review-title"
-            >
-              {checkout.steps.address}
-            </h2>
-            <AddressText address={getDeliveryAddress(draft)} />
-            <p>{draft.email}</p>
-          </section>
+          <ReviewDestinationSection draft={draft} pickup={pickup} />
           <ReviewNote note={draft.note} title={checkout.address.noteTitle} />
         </div>
       </section>

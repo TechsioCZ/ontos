@@ -218,4 +218,24 @@ export const akros: Brand = {
   pages: {
     newsHero: "/storefront/content/news-hero.png",
   },
+  pickupLocations: [
+    {
+      city: "Praha 8 – Ďáblice",
+      name: "Prodejní sklad Praha – Ďáblice",
+      postalCode: "182 00",
+      street: "Chřibská 207/41",
+    },
+    {
+      city: "Ostrava – Vítkovice",
+      name: "Prodejní sklad Ostrava",
+      postalCode: "703 00",
+      street: "Mírová 385/57",
+    },
+    {
+      city: "Údlice",
+      name: "Prodejní sklad Chomutov – Údlice",
+      postalCode: "431 41",
+      street: "Droužkovická 399",
+    },
+  ],
 };
