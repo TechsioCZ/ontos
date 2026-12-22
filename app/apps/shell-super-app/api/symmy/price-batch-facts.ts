@@ -235,7 +235,7 @@ export const readSymmyPriceBatchFacts = Effect.fn('SymmyPriceBatch.facts')(funct
   const schedules = yield* Effect.forEach(
     revises,
     ({ priceRef }) => readCurrentSchedule(priceRef, source.value, admission, newRequestIdentifier),
-    { concurrency: 1 },
+    { concurrency: 4 },
   );
   const sources = yield* readCurrentSources(
     { admission, priceGroupRef, scope, source: source.value },

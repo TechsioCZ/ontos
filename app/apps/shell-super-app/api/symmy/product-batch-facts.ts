@@ -82,7 +82,7 @@ export const readSymmyProductPriceGroupFacts = Effect.fn('SymmyProductBatch.pric
         ? Option.some({ code, priceGroupRef: association.priceGroupRef })
         : Option.none();
     }),
-    { concurrency: 1 },
+    { concurrency: 4 },
   );
   return facts.flatMap((fact) => (Option.isSome(fact) ? [fact.value] : []));
 });

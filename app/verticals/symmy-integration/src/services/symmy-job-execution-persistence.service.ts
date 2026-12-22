@@ -3,58 +3,24 @@ import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Context, Effect, Layer, Option } from 'effect';
 
-import type { SymmyEffectClaim, SymmyExecutionJob } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyJobExecutionStoreError, symmyJobExecutionStore } from '../persistence/symmy-job-execution-store.ts';
-import { writeSymmyJobStaffEntryFromExecution } from './symmy-staff-index.service.ts';
+import { writeSymmyJobStaffEntryFromFacts } from './symmy-staff-index.service.ts';
 
 type SymmyJobExecutionStore = ReturnType<typeof symmyJobExecutionStore>;
 
 export class SymmyJobExecutionPersistence extends Context.Service<
   SymmyJobExecutionPersistence,
   {
+    /** Rewrites the job's staff search entry from its committed execution facts. */
+    readonly refreshStaffFor: (
+      transaction: ScopedRoutineInvoker,
+      tenantId: string,
+      jobId: string,
+    ) => Effect.Effect<void, SymmyJobExecutionStoreError>;
     /** The execution store of a worker transaction of Tenant `tenantId`, reached through its routines. */
     readonly storeFor: (transaction: ScopedRoutineInvoker, tenantId: string) => SymmyJobExecutionStore;
   }
 >()('@app/symmy-integration/services/symmy-job-execution-persistence.service/SymmyJobExecutionPersistence') {}
-
-const indexedTransition = <Value extends SymmyEffectClaim | boolean>(
-  store: SymmyJobExecutionStore,
-  writeEntry: (job: SymmyExecutionJob) => Effect.Effect<void, SymmyJobExecutionStoreError>,
-  jobId: string,
-  transition: Effect.Effect<Value, SymmyJobExecutionStoreError>,
-) =>
-  Effect.tap(transition, (result) => {
-    // A refused mark or settlement leaves the version unchanged, even if lease expiry now reads as indeterminate.
-    if (result === false) {
-      return Effect.void;
-    }
-    return Effect.flatMap(store.load(jobId), (job) => (Option.isSome(job) ? writeEntry(job.value) : Effect.void));
-  });
-
-/**
- * The execution store whose status transitions (claim, block, indeterminate, settle) also rewrite the job's staff
- * search entry from the job they left, in the same transaction: the status staff finds commits or rolls back with the
- * transition. `writeEntry` writes the entry of a loaded job; a failed write fails the transition.
- */
-export const symmyStaffIndexedExecutionStore = (
-  store: SymmyJobExecutionStore,
-  writeEntry: (job: SymmyExecutionJob) => Effect.Effect<void, SymmyJobExecutionStoreError>,
-): SymmyJobExecutionStore => ({
-  ...store,
-  claim: (jobId, effectId, claimToken) =>
-    indexedTransition(store, writeEntry, jobId, store.claim(jobId, effectId, claimToken)),
-  markBlocked: (jobId, effectId, claimToken, version) =>
-    indexedTransition(store, writeEntry, jobId, store.markBlocked(jobId, effectId, claimToken, version)),
-  markIndeterminate: (jobId, effectId, claimToken, version, availability) =>
-    indexedTransition(
-      store,
-      writeEntry,
-      jobId,
-      store.markIndeterminate(jobId, effectId, claimToken, version, availability),
-    ),
-  settle: (jobId, effectId, claimToken, version, outcome) =>
-    indexedTransition(store, writeEntry, jobId, store.settle(jobId, effectId, claimToken, version, outcome)),
-});
 
 const entryUnavailable = (cause: unknown) =>
   Object.defineProperty(new SymmyJobExecutionStoreError({ code: 'unavailable' }), 'cause', {
@@ -62,20 +28,33 @@ const entryUnavailable = (cause: unknown) =>
     value: cause,
   });
 
-/** The production store: Symmy's routines, with every status transition rewriting the job's staff entry. */
+/**
+ * The production store: Symmy's routines, plus one explicit staff-entry refresh per worker delivery. Transition
+ * methods no longer rewrite the staff index: a 16-item batch performs up to hundreds of transitions and now
+ * performs one staff write when the delivery finishes (admission writes its own entry in the admitting action).
+ */
 export const SymmyJobExecutionPersistenceLive = Layer.effect(
   SymmyJobExecutionPersistence,
   Effect.gen(function* symmyJobExecutionPersistence() {
     const writers = Context.make(CoreSearchStaffWriters, yield* CoreSearchStaffWriters);
     return {
-      storeFor: (transaction: ScopedRoutineInvoker, tenantId: string) =>
-        symmyStaffIndexedExecutionStore(symmyJobExecutionStore(transaction), (job) =>
-          writeSymmyJobStaffEntryFromExecution(job, transaction, tenantId).pipe(
-            Effect.asVoid,
-            Effect.mapError(entryUnavailable),
-            Effect.provideContext(writers),
+      refreshStaffFor: (transaction: ScopedRoutineInvoker, tenantId: string, jobId: string) =>
+        symmyJobExecutionStore(transaction)
+          .readStaffFacts(jobId)
+          .pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.void,
+                onSome: (facts) =>
+                  writeSymmyJobStaffEntryFromFacts(facts, transaction, tenantId).pipe(
+                    Effect.asVoid,
+                    Effect.mapError(entryUnavailable),
+                    Effect.provideContext(writers),
+                  ),
+              }),
+            ),
           ),
-        ),
+      storeFor: (transaction: ScopedRoutineInvoker) => symmyJobExecutionStore(transaction),
     };
   }),
 );

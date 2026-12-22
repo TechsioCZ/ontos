@@ -7,9 +7,8 @@ import {
 } from '@app/core-runtime/search/foundation/staff-first-build';
 import { Effect, Option } from 'effect';
 
-import type { SymmyExecutionJob } from '../../shared/domain/symmy-job-execution.ts';
+import type { SymmyJobStaffFacts } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyJobStaffRecord, SymmySyncAdmissionStaffRecord } from '../../shared/domain/symmy-staff-records.ts';
-import { projectSymmyExecutionJob } from '../persistence/symmy-job-execution-store.ts';
 import {
   SymmyStaffRecordUnavailable,
   symmyJobStaffPage,
@@ -119,18 +118,15 @@ const recordFacts = ({ record, version }: SymmyStaffFacts<SymmyJobStaffRecord>):
   version,
 });
 
-/** The entry facts of a job from its execution: the projected phase and the sum of its effect versions. */
-const executionFacts = (job: SymmyExecutionJob) =>
-  projectSymmyExecutionJob(job).pipe(
-    Effect.map((projection): SymmyJobEntryFacts => ({
-      jobId: job.jobId,
-      legalEntityId: job.legalEntityId,
-      partnerPrincipalId: job.originalPrincipalId,
-      routeKey: job.routeKey,
-      status: projection.phase,
-      version: job.effects.reduce((sum, effect) => sum + effect.version, 1),
-    })),
-  );
+/** The entry facts of a job from its execution facts: the projected phase and the sum of its effect versions. */
+const executionFacts = (facts: SymmyJobStaffFacts): SymmyJobEntryFacts => ({
+  jobId: facts.jobId,
+  legalEntityId: facts.legalEntityId,
+  partnerPrincipalId: facts.partnerPrincipalId,
+  routeKey: Option.getOrUndefined(facts.routeKey),
+  status: facts.status,
+  version: facts.version,
+});
 
 const missing = (cause: unknown): SymmyStaffRecordUnavailable =>
   Object.defineProperty(new SymmyStaffRecordUnavailable({ reason: 'The record is missing' }), 'cause', {
@@ -197,25 +193,22 @@ export const writeSymmySyncAdmissionStaffEntry = (
   );
 
 /**
- * Rewrites the entry of `job`, as the worker transaction of Tenant `tenantId` that just changed it loaded it, through
- * that transaction's routines: the status staff finds commits or rolls back with the execution transition.
+ * Rewrites the entry of `facts`, as the worker transaction of Tenant `tenantId` that just changed its job read them,
+ * through that transaction's routines: the status staff finds commits or rolls back with the execution transition.
  */
-export const writeSymmyJobStaffEntryFromExecution = (
-  job: SymmyExecutionJob,
+export const writeSymmyJobStaffEntryFromFacts = (
+  facts: SymmyJobStaffFacts,
   invoker: ScopedRoutineInvoker,
   tenantId: string,
 ) =>
   staffWriteFailed(
-    Effect.all(
-      [executionFacts(job), staffFirstBuildScope(importJobStaffIndexUnit.moduleId, WORKER_PRINCIPAL, tenantId)],
-      { concurrency: 2 },
-    ).pipe(
-      Effect.flatMap(([facts, system]) =>
+    staffFirstBuildScope(importJobStaffIndexUnit.moduleId, WORKER_PRINCIPAL, tenantId).pipe(
+      Effect.flatMap((system) =>
         withStaffWriterOf(
           { invoke: invoker.invoke, scope: { tenantId } },
-          upsertImportJobStaffIndexEntry(symmyJobStaffIndexEntry(facts), {
+          upsertImportJobStaffIndexEntry(symmyJobStaffIndexEntry(executionFacts(facts)), {
             ...system,
-            correlationId: `${importJobStaffIndexUnit.moduleId}:job-staff-entry:${job.jobId}`,
+            correlationId: `${importJobStaffIndexUnit.moduleId}:job-staff-entry:${facts.jobId}`,
           }),
         ),
       ),

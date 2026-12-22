@@ -1,5 +1,5 @@
 import { CoreSearchProjectionInvalid, TrustedPrincipalContextSchema } from '@app/core-runtime';
-import type { CoreSearchStructuredBinding, OperationalScope } from '@app/core-runtime';
+import type { CoreSearchStructuredBinding, OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import {
   CoreSearchStaffWriters,
@@ -241,9 +241,9 @@ describe('Symmy staff search', () => {
     }),
   );
 
-  it.effect('does not reindex an expired claim on a refused settlement or mark', () =>
-    Effect.gen(function* expiredClaim() {
-      const { search, write, writer } = yield* staffSearch;
+  it.effect('writes the staff entry from narrow facts once per delivery without loading the full execution', () =>
+    Effect.gen(function* narrowStaffFacts() {
+      const { search, writer } = yield* staffSearch;
       const persistence = yield* SymmyJobExecutionPersistence.pipe(
         Effect.provide(SymmyJobExecutionPersistenceLive),
         Effect.provideService(CoreSearchStaffWriters, { forTransaction: () => Effect.succeed(writer) }),
@@ -278,7 +278,16 @@ describe('Symmy staff search', () => {
       const outcome = { effectId, owner: 'integration.symmy', status: 'denied' } as const;
       let state: 'planned' | 'attempting' | 'indeterminate' | 'settled' = 'planned';
       let version = 0;
-      let loads = 0;
+      let fullExecutionReads = 0;
+      let staffFactReads = 0;
+      const phaseOf = () =>
+        state === 'settled'
+          ? 'completed_all'
+          : state === 'planned'
+            ? 'admitted'
+            : state === 'indeterminate'
+              ? 'indeterminate'
+              : 'running';
       const routineRow = (key: string) => {
         if (key === 'symmy-job.claim-effect') {
           version += 1;
@@ -290,54 +299,53 @@ describe('Symmy staff search', () => {
           state = 'settled';
           return { applied: true };
         }
-        if (key !== 'symmy-job.read-execution') {
-          return { applied: false };
+        if (key === 'symmy-job.read-staff-facts') {
+          staffFactReads += 1;
+          return {
+            facts: {
+              jobId,
+              legalEntityId,
+              partnerPrincipalId,
+              routeKey: 'customersBatch',
+              status: phaseOf(),
+              version: version + 1,
+            },
+            state: 'FOUND',
+          };
         }
-        loads += 1;
-        return {
-          job: {
-            effects: [{ effect, outcome: state === 'settled' ? outcome : null, state, version }],
-            jobId,
-            legalEntityId,
-            mappingVersion: '1',
-            originalPrincipalId: partnerPrincipalId,
-            plan: { items: [{ effects: [effect], itemId, itemKey: 'item' }] },
-            routeId,
-            routeKey: 'customersBatch',
-            routeRevision: '1',
-          },
-          state: 'FOUND',
-        };
+        if (key === 'symmy-job.read-execution') {
+          fullExecutionReads += 1;
+          return { job: null, state: 'UNAVAILABLE' };
+        }
+        return { applied: false };
       };
-      const store = persistence.storeFor(
-        {
-          invoke: (routine) =>
-            Schema.decodeUnknownEffect(routine.resultSchema)(routineRow(routine.routineKey)).pipe(
-              Effect.map((row) => [row]),
-              Effect.orDie,
-            ),
-        },
-        tenantId,
-      );
+      const invoker = (): ScopedRoutineInvoker => ({
+        invoke: (routine) =>
+          Schema.decodeUnknownEffect(routine.resultSchema)(routineRow(routine.routineKey)).pipe(
+            Effect.map((row) => [row]),
+            Effect.orDie,
+          ),
+      });
+      const store = persistence.storeFor(invoker(), tenantId);
       const claim = yield* store.claim(jobId, effectId, 'original');
-      expect(yield* search('running', false, granted)).toEqual({ ids: [jobId], total: 1 });
-      // The read routine projects lease expiry as indeterminate without advancing the stored effect version.
+      // Claiming is a state transition only: the old per-transition staff writes are gone.
+      expect(yield* search('running', false, granted)).toEqual({ ids: [], total: 0 });
       state = 'indeterminate';
-      const conflict = yield* write(upsertImportJobStaffIndexEntry(jobEntry('indeterminate', 2), scope)).pipe(
-        Effect.flip,
-      );
-      expect(Schema.is(CoreSearchProjectionInvalid)(conflict)).toBe(true);
       expect(yield* store.settle(jobId, effectId, 'original', claim.version, outcome)).toBe(false);
       expect(yield* store.markBlocked(jobId, effectId, 'original', claim.version)).toBe(false);
       expect(yield* store.markIndeterminate(jobId, effectId, 'original', claim.version)).toBe(false);
       expect(yield* store.markIndeterminate(jobId, effectId, 'original', claim.version, 'unavailable')).toBe(false);
-      expect(loads).toBe(1);
-      expect(yield* search('running', false, granted)).toEqual({ ids: [jobId], total: 1 });
+      expect(yield* search('indeterminate', false, granted)).toEqual({ ids: [], total: 0 });
+      yield* persistence.refreshStaffFor(invoker(), tenantId, jobId);
+      expect(yield* search('indeterminate', false, granted)).toEqual({ ids: [jobId], total: 1 });
       const retry = yield* store.claim(jobId, effectId, 'retry');
       expect(retry).toMatchObject({ mode: 'recover', version: 2 });
       expect(yield* store.settle(jobId, effectId, 'retry', retry.version, outcome)).toBe(true);
+      yield* persistence.refreshStaffFor(invoker(), tenantId, jobId);
       expect(yield* search('completed', false, granted)).toEqual({ ids: [jobId], total: 1 });
       expect(yield* search('running', false, granted)).toEqual({ ids: [], total: 0 });
+      expect(fullExecutionReads).toBe(0);
+      expect(staffFactReads).toBe(2);
     }),
   );
 });

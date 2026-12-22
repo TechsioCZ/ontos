@@ -105,7 +105,7 @@ export const readSymmyCustomerGroupDefinitionFacts = Effect.fn('SymmyCustomerGro
           Match.orElse(unavailable),
         );
       }),
-      { concurrency: 1 },
+      { concurrency: 4 },
     );
     return yield* Schema.decodeUnknownEffect(SymmyCustomerGroupDefinitionFactsSchema)(
       found.flatMap(Option.toArray),

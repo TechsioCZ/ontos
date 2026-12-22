@@ -140,6 +140,6 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
         Match.exhaustive,
       );
     }),
-    { concurrency: 1 },
+    { concurrency: 4 },
   );
 });

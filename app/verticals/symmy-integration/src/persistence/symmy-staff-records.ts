@@ -8,7 +8,7 @@ import {
 } from '../../shared/domain/symmy-staff-records.ts';
 import type { SymmyJobStaffRecord, SymmySyncAdmissionStaffRecord } from '../../shared/domain/symmy-staff-records.ts';
 import { symmyImportJobs, symmySyncAdmissions } from '../db/schema.ts';
-import { projectSymmyExecutionJob, symmyJobExecutionStore } from './symmy-job-execution-store.ts';
+import { symmyJobExecutionStore } from './symmy-job-execution-store.ts';
 
 /*
  * The Symmy records staff opens and OntOS Search indexes, read in the caller's own scoped transaction: every job and
@@ -29,7 +29,6 @@ const instant = (value: Date): string => DateTime.formatIso(DateTime.makeUnsafe(
 
 const jobColumns = {
   admittedAt: symmyImportJobs.admittedAt,
-  executionPlan: symmyImportJobs.executionPlan,
   jobId: symmyImportJobs.jobId,
   legalEntityId: symmyImportJobs.legalEntityId,
   principalId: symmyImportJobs.principalId,
@@ -52,16 +51,11 @@ const jobStatus = Effect.fn('SymmyStaffRecords.jobStatus')(function* jobStatus(
   transaction: ScopedTransactionExecutor,
   row: JobRow,
 ) {
-  if (row.executionPlan === null) {
-    return { status: 'blocked' as const, version: 1 };
-  }
-  const execution = yield* symmyJobExecutionStore(transaction).load(row.jobId);
-  if (Option.isNone(execution)) {
+  const facts = yield* symmyJobExecutionStore(transaction).readStaffFacts(row.jobId);
+  if (Option.isNone(facts)) {
     return yield* new SymmyStaffRecordUnavailable({ reason: 'The job execution is missing' });
   }
-  const projection = yield* projectSymmyExecutionJob(execution.value);
-  const version = execution.value.effects.reduce((sum, effect) => sum + effect.version, 1);
-  return { status: projection.phase, version };
+  return { status: facts.value.status, version: facts.value.version };
 });
 
 const jobRecord = (transaction: ScopedTransactionExecutor, row: JobRow) =>

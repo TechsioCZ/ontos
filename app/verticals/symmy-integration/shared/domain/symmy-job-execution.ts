@@ -4,6 +4,7 @@ import { SetProductUnitTargetDivisibilityPayloadSchema } from '@app/catalog/api/
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
+  SymmyEffectIdSchema,
   SymmyEffectOutcomeSchema,
   SymmyItemOutcomeSchema,
   SymmyOwnerEffectRefSchema,
@@ -323,6 +324,15 @@ export interface SymmyPinnedJobPlan extends SymmyPinnedJobPlanDecoded {
   readonly items: SymmyPinnedJobPlanDecoded['items'];
 }
 
+export const SymmyExecutionEffectPhaseSchema = Schema.Literals([
+  'planned',
+  'attempting',
+  'indeterminate',
+  'blocked',
+  'settled',
+]);
+export type SymmyExecutionEffectPhase = typeof SymmyExecutionEffectPhaseSchema.Type;
+
 export const SymmyExecutionEffectStateSchema = Schema.Struct({
   effect: SymmyPinnedEffectSchema,
   outcome: Schema.OptionFromNullOr(SymmyEffectOutcomeSchema),
@@ -338,9 +348,19 @@ export const SymmyExecutionEffectStateSchema = Schema.Struct({
     Schema.OptionFromNullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   ),
   resolvedEffect: Schema.optionalKey(Schema.OptionFromNullOr(SymmyPinnedEffectSchema)),
-  state: Schema.Literals(['planned', 'attempting', 'indeterminate', 'blocked', 'settled']),
+  state: SymmyExecutionEffectPhaseSchema,
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
+export type SymmyExecutionEffectState = typeof SymmyExecutionEffectStateSchema.Type;
+
+/** The small per-effect projection a wave refresh needs: no pinned effect or plan payload is re-read. */
+export const SymmyExecutionEffectStateUpdateSchema = Schema.Struct({
+  effectId: SymmyEffectIdSchema,
+  outcome: Schema.OptionFromNullOr(SymmyEffectOutcomeSchema),
+  state: SymmyExecutionEffectPhaseSchema,
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type SymmyExecutionEffectStateUpdate = typeof SymmyExecutionEffectStateUpdateSchema.Type;
 
 export const SymmyExecutionJobSchema = Schema.Struct({
   effects: Schema.Array(SymmyExecutionEffectStateSchema),
@@ -364,18 +384,31 @@ export const SymmyEffectClaimSchema = Schema.Struct({
 export type SymmyEffectClaim = typeof SymmyEffectClaimSchema.Type;
 export type SymmyExecutionOutcome = typeof SymmyEffectOutcomeSchema.Type;
 
+export const SymmyJobExecutionPhaseSchema = Schema.Literals([
+  'admitted',
+  'running',
+  'blocked',
+  'completed_all',
+  'completed_partial',
+  'completed_none',
+  'indeterminate',
+]);
+
+/** The job facts the staff search entry and its version are built from, without the admitted plan or effects. */
+export const SymmyJobStaffFactsSchema = Schema.Struct({
+  jobId: SymmyJobIdSchema,
+  legalEntityId: Schema.OptionFromNullOr(LegalEntityIdSchema),
+  partnerPrincipalId: PrincipalIdSchema,
+  routeKey: Schema.OptionFromNullOr(Schema.String),
+  status: SymmyJobExecutionPhaseSchema,
+  version: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type SymmyJobStaffFacts = typeof SymmyJobStaffFactsSchema.Type;
+
 export const SymmyJobExecutionProjectionSchema = Schema.Struct({
   items: Schema.Array(SymmyItemOutcomeSchema),
   jobId: SymmyJobIdSchema,
-  phase: Schema.Literals([
-    'admitted',
-    'running',
-    'blocked',
-    'completed_all',
-    'completed_partial',
-    'completed_none',
-    'indeterminate',
-  ]),
+  phase: SymmyJobExecutionPhaseSchema,
 });
 
 const unsupportedCatalogMeaning = { owner: 'commerce.catalog', reason: 'unsupported_meaning' } as const;

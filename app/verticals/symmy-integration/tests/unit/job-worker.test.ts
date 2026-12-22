@@ -4,7 +4,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { DateTime, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from 'effect';
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
@@ -18,6 +18,7 @@ import type {
   SymmyExecutionOutcome,
   SymmyPinnedEffect,
   SymmyExecutionJob,
+  SymmyJobStaffFacts,
   SymmyOwnerReceipt,
 } from '../../shared/domain/symmy-job-execution.ts';
 import type { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
@@ -25,7 +26,6 @@ import {
   SymmyJobExecutionStoreError,
   projectSymmyExecutionJob,
 } from '../../src/persistence/symmy-job-execution-store.ts';
-import { symmyStaffIndexedExecutionStore } from '../../src/services/symmy-job-execution-persistence.service.ts';
 import { symmyJobStaffIndexEntry } from '../../src/services/symmy-staff-index.service.ts';
 import { symmyJobRetryPolicy } from '../../src/services/symmy-worker-identity.service.ts';
 import {
@@ -244,6 +244,9 @@ const harness = () => {
   let job = initialJob;
   let jobPresent = true;
   let outageAfterExecutions = Number.POSITIVE_INFINITY;
+  let fullLoads = 0;
+  let effectReads = 0;
+  let systemEligibilityReads = 0;
   let originalEligible = true;
   let systemEligible = true;
   let routeEligible = true;
@@ -321,10 +324,55 @@ const harness = () => {
         return { effect: Option.some(entry.effect), mode, version };
       }),
     load: () =>
+      Effect.suspend(() => {
+        fullLoads += 1;
+        return executed.length >= outageAfterExecutions
+          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
+          : Effect.succeed(jobPresent ? Option.some(job) : Option.none());
+      }),
+    readEffect: (_jobId: string, markedId: string) =>
+      Effect.suspend(() => {
+        effectReads += 1;
+        return executed.length >= outageAfterExecutions
+          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
+          : Effect.succeed(
+              jobPresent
+                ? (() => {
+                    const entry = job.effects.find((candidate) => candidate.effect.ref.effectId === markedId);
+                    return entry === undefined ? Option.none() : Option.some(entry);
+                  })()
+                : Option.none(),
+            );
+      }),
+    readEffectStates: () =>
       Effect.suspend(() =>
         executed.length >= outageAfterExecutions
           ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
-          : Effect.succeed(jobPresent ? Option.some(job) : Option.none()),
+          : Effect.succeed(
+              jobPresent
+                ? Option.some(
+                    job.effects.map(({ effect, outcome, state, version }) => ({
+                      effectId: effect.ref.effectId,
+                      outcome,
+                      state,
+                      version,
+                    })),
+                  )
+                : Option.none(),
+            ),
+      ),
+    readStaffFacts: () =>
+      projectSymmyExecutionJob(job).pipe(
+        Effect.map((projection) =>
+          Option.some<SymmyJobStaffFacts>({
+            jobId: job.jobId,
+            legalEntityId: job.legalEntityId,
+            partnerPrincipalId: job.originalPrincipalId,
+            routeKey: job.routeKey === undefined ? Option.none() : Option.some(job.routeKey),
+            status: projection.phase,
+            version: job.effects.reduce((sum, effect) => sum + effect.version, 1),
+          }),
+        ),
       ),
     markBlocked: (_jobId: string, markedId: string) =>
       Effect.sync(() => {
@@ -478,8 +526,8 @@ const harness = () => {
         return true;
       }),
   };
-  /** The staff entry writer of an indexed store; absent, the store indexes nothing. */
-  let staffEntries: ((saved: SymmyExecutionJob) => Effect.Effect<void>) | undefined;
+  /** The staff entry writer called once at delivery end; absent, delivery writes no staff entry. */
+  let staffEntries: ((facts: SymmyJobStaffFacts) => Effect.Effect<void>) | undefined;
   const tenantScope = {
     run: <Failure, Requirements>(
       _context: OutboxWorkerHandlerContext,
@@ -493,7 +541,12 @@ const harness = () => {
             return readOriginal(query);
           }),
         readWorkloadPrincipalEligibility: ({ kind }) =>
-          Effect.sync(() => (kind === 'system' ? systemEligible : originalEligible)),
+          Effect.sync(() => {
+            if (kind === 'system') {
+              systemEligibilityReads += 1;
+            }
+            return kind === 'system' ? systemEligible : originalEligible;
+          }),
         routineInvoker: unusedInvoker,
         tenantId,
       }),
@@ -524,7 +577,26 @@ const harness = () => {
           Effect.provideService(SymmyEffectAdapters, { adapters }),
           Effect.provideService(SymmyWorkerIdentity, identity),
           Effect.provideService(SymmyJobExecutionPersistence, {
-            storeFor: () => (staffEntries === undefined ? store : symmyStaffIndexedExecutionStore(store, staffEntries)),
+            refreshStaffFor: (_transaction: unknown, _tenantId: string, refreshJobId: string) =>
+              Effect.suspend(() => {
+                if (staffEntries === undefined || refreshJobId !== job.jobId) {
+                  return Effect.void;
+                }
+                const writer = staffEntries;
+                return projectSymmyExecutionJob(job).pipe(
+                  Effect.flatMap((projection) =>
+                    writer({
+                      jobId: job.jobId,
+                      legalEntityId: job.legalEntityId,
+                      partnerPrincipalId: job.originalPrincipalId,
+                      routeKey: job.routeKey === undefined ? Option.none() : Option.some(job.routeKey),
+                      status: projection.phase,
+                      version: job.effects.reduce((sum, effect) => sum + effect.version, 1),
+                    }),
+                  ),
+                );
+              }),
+            storeFor: () => store,
           }),
           Effect.provideService(OutboxWorkerTenantScope, tenantScope),
           Effect.provideService(SymmyJobNotification, { deliver: deliverNotification }),
@@ -543,6 +615,7 @@ const harness = () => {
       execute = value;
     },
     executed,
+    effectReads: () => effectReads,
     job: () => job,
     jobPresent: (value: boolean) => {
       jobPresent = value;
@@ -555,6 +628,7 @@ const harness = () => {
       notificationFails = value;
     },
     notified: () => notified,
+    fullLoads: () => fullLoads,
     orderReady: (value: boolean) => {
       orderReady = value;
     },
@@ -579,12 +653,13 @@ const harness = () => {
     routeEligible: (value: boolean) => {
       routeEligible = value;
     },
-    staffEntries: (value: (saved: SymmyExecutionJob) => Effect.Effect<void>) => {
+    staffEntries: (value: (facts: SymmyJobStaffFacts) => Effect.Effect<void>) => {
       staffEntries = value;
     },
     systemEligible: (value: boolean) => {
       systemEligible = value;
     },
+    systemEligibilityReads: () => systemEligibilityReads,
   };
 };
 
@@ -945,7 +1020,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
         const failure = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
         // A deferral, not a failure: the delivery wakes after an earlier attempt's lease and keeps its retry budget.
         expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
-        expect(failure).toMatchObject({ wakeAtMs: now + 30_000 });
+        expect(failure).toMatchObject({ wakeAtMs: now + 120_000 });
         expect(fixture.executed).toHaveLength(0);
         expect(fixture.recovered).toHaveLength(0);
         expect(fixture.job()).toEqual(initialJob);
@@ -977,7 +1052,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
         // Were this the delivery's last attempt, the sibling's failure would have ended it and the waiting membership
         // would never wake. The deferral spends no attempt, and the sibling's possibly committed call is kept.
         expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
-        expect(deferred).toMatchObject({ wakeAtMs: now + 30_000 });
+        expect(deferred).toMatchObject({ wakeAtMs: now + 120_000 });
         expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId]);
         expect(fixture.job().effects.map(({ state }) => state)).toEqual(['indeterminate', 'planned']);
         // The claim ends the bounded wait by refusing the membership for good: nothing waits, so the failure counts.
@@ -1010,7 +1085,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const deferred = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
       expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId]);
       expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
-      expect(deferred).toMatchObject({ wakeAtMs: now + 30_000 });
+      expect(deferred).toMatchObject({ wakeAtMs: now + 120_000 });
       // Without a waiting membership the same refresh failure, after both owner calls ran, fails the delivery.
       const plain = harness();
       plain.replaceJob({
@@ -1325,36 +1400,61 @@ describe('Symmy durable execution and original-effect recovery', () => {
     }),
   );
 
-  it.effect('rewrites the job staff entry with the status every execution transition left, in that transition', () =>
-    Effect.gen(function* staffEntryFollowsTransitions() {
+  it.effect('overlaps independent ready effects, loads the full job once and refreshes wave states narrowly', () =>
+    Effect.gen(function* independentOverlap() {
+      const fixture = harness();
+      fixture.replaceJob({
+        ...initialJob,
+        effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+      });
+      const started = yield* Ref.make(0);
+      const maxInFlight = yield* Ref.make(0);
+      const bothStarted = yield* Deferred.make<void>();
+      fixture.execute((effect) =>
+        Effect.gen(function* overlap() {
+          const inFlight = yield* Ref.updateAndGet(started, (count) => count + 1);
+          yield* Ref.update(maxInFlight, (max) => Math.max(max, inFlight));
+          if (inFlight === 2) {
+            yield* Deferred.succeed(bothStarted, undefined);
+          }
+          yield* Deferred.await(bothStarted).pipe(Effect.timeoutOption(Duration.seconds(2)));
+          return { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'accepted_change' as const };
+        }),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(yield* Ref.get(maxInFlight)).toBe(2);
+      expect(fixture.claimed).toHaveLength(2);
+      expect(fixture.effectReads()).toBeGreaterThanOrEqual(2);
+      // The admitted job is loaded once; the wave refresh reads only compact effect states.
+      expect(fixture.fullLoads()).toBe(1);
+      expect(fixture.systemEligibilityReads()).toBe(1);
+    }),
+  );
+
+  it.effect('rewrites the job staff entry once per delivery with its final phase', () =>
+    Effect.gen(function* staffEntryFollowsDelivery() {
       const fixture = harness();
       fixture.replaceJob({
         ...initialJob,
         effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
       });
       const statuses: string[] = [];
-      fixture.staffEntries((saved) =>
-        projectSymmyExecutionJob(saved).pipe(
-          Effect.tap((projection) =>
-            Effect.sync(() => {
-              const entry = symmyJobStaffIndexEntry({
-                jobId: saved.jobId,
-                legalEntityId: Option.none(),
-                partnerPrincipalId: saved.originalPrincipalId,
-                routeKey: saved.routeKey,
-                status: projection.phase,
-                version: 1,
-              });
-              statuses.push(entry.fields.status?.value ?? '');
-            }),
-          ),
-          Effect.asVoid,
-          Effect.orDie,
-        ),
+      fixture.staffEntries((facts) =>
+        Effect.sync(() => {
+          const entry = symmyJobStaffIndexEntry({
+            jobId: facts.jobId,
+            legalEntityId: facts.legalEntityId,
+            partnerPrincipalId: facts.partnerPrincipalId,
+            routeKey: Option.getOrUndefined(facts.routeKey),
+            status: facts.status,
+            version: facts.version,
+          });
+          statuses.push(entry.fields.status?.value ?? '');
+        }),
       );
       yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
-      // Each claim and each settlement rewrote the entry from the job it left; the last one is the settled job.
-      expect(statuses).toEqual(['running', 'running', 'running', 'completed all']);
+      // Claim, settle and refresh are one delivery: the staff index sees the settled job once, not every transition.
+      expect(statuses).toEqual(['completed all']);
     }),
   );
 
