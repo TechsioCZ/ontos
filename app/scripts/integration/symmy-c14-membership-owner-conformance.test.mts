@@ -751,10 +751,12 @@ it.live(
           order: 2,
           sourceRecordId: source.recordId,
         });
-        const recoveryWorker = (label: string) =>
+        const recoveryWorker = (label: string, startGate?: string) =>
           startProductWorker(
             fixture.workerArtifact,
-            { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: label },
+            startGate === undefined
+              ? { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: label }
+              : { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: label, ONTOS_C14_WORKER_START_GATE: startGate },
             fixture.moduleKey,
           );
         const receiptsFor = (id: string) =>
@@ -953,6 +955,18 @@ it.live(
           const [unsent] = yield* pinnedMemberships(pinOnlyJob.jobId);
           assert.isDefined(unsent);
           const releaseCase = mode === 'operator_release' || mode === 'unpinned_release';
+          const workerLabel = `ERP_PIN_ONLY_${mode}`;
+          const files = yield* FileSystem.FileSystem;
+          // Boot while this mode prepares its denial; the worker cannot claim until the native start gate is opened.
+          // Keep the release modes serial: they already start another claimer to prove real retry exhaustion.
+          const warmWorker = yield* Effect.gen(function* warmDeniedRecoveryWorker() {
+            if (releaseCase) {
+              return Option.none();
+            }
+            const gate = `${yield* files.makeTempDirectoryScoped({ prefix: 'INTERNAL_C14_MEMBERSHIP_PIN_' })}/start`;
+            const running = yield* Effect.forkScoped(recoveryWorker(workerLabel, gate), { startImmediately: true });
+            return Option.some({ gate, running });
+          });
           if (mode !== 'first_group_route') {
             yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
               Effect.andThen(
@@ -1099,7 +1113,11 @@ it.live(
             // Pause exactly one native Commerce route; both Privacy grants are positive.
             expect(yield* setRouteActive(false)).toHaveLength(1);
           }
-          const recoveringPin = yield* recoveryWorker(`ERP_PIN_ONLY_${mode}`);
+          const recoveringPin = yield* Option.match(warmWorker, {
+            onNone: () => recoveryWorker(workerLabel),
+            onSome: ({ gate, running }) =>
+              Fiber.join(running).pipe(Effect.tap(() => files.writeFileString(gate, 'release\n'))),
+          });
           if (!releaseCase) {
             expect(
               yield* observeCustomerFixtureUntil(
@@ -1150,7 +1168,7 @@ it.live(
           }
         });
         for (const mode of pinModes) {
-          yield* provePinnedRecovery(mode);
+          yield* Effect.scoped(provePinnedRecovery(mode));
         }
         // Let the genuine owner path run with positive eligibility and a different persisted Core key.
         // Only the key changes in this disposable database, not the admission, attestation, receipt or outcome.
