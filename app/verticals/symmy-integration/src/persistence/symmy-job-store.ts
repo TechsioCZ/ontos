@@ -1979,7 +1979,6 @@ export const symmyJobStoreFactory = (
         .where(
           and(
             eq(symmyImportJobs.tenantId, scope.tenantId),
-            eq(symmyImportJobs.routeId, route.routeId),
             eq(symmyImportJobs.routeKey, input.routeKey),
             eq(symmyImportJobs.principalId, scope.principalId),
             input.code === undefined ? isNull(symmyImportJobs.routeCode) : eq(symmyImportJobs.routeCode, input.code),

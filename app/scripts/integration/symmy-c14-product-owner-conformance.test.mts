@@ -64,6 +64,7 @@ import {
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
+  expireCrashedWorkerLeases,
   nativePortList,
   productComposition,
   startProductOwner,
@@ -776,7 +777,11 @@ it.live(
         const originalDeliveryId = yield* deliveryFor(accepted.jobId);
         const beforeRestart = yield* readDeliveryCheckpoint(admin, originalDeliveryId);
         expect(['pending', 'processing']).toContain(beforeRestart.status);
-        expect(beforeRestart.next_delay_ms).toBeLessThanOrEqual(30_000);
+        // A crashed worker's delivery keeps its lease until expiry; the scenario releases it explicitly instead
+        // of waiting out the production delivery lease.
+        expect(beforeRestart.next_delay_ms).toBeLessThanOrEqual(300_000);
+        const expired = yield* expireCrashedWorkerLeases(admin, { jobId: accepted.jobId, tenantId });
+        expect(expired.deliveries).toHaveLength(1);
         yield* fs.remove(faultMarker);
         const restarted = yield* startProductWorker(
           workerArtifact,
@@ -787,7 +792,7 @@ it.live(
           'The restarted actual worker did not settle the Product dependency graph',
           ledgerFor(accepted.jobId),
           (rows) => rows.length === 4 && rows.every((row) => row.state === 'settled'),
-          nativeObservationAttempts + Math.ceil(beforeRestart.next_delay_ms / nativeObservationIntervalMs),
+          nativeObservationAttempts,
         ).pipe(
           Effect.catchTag('SymmyC14ProductFixtureUnavailable', (failure) =>
             Effect.all([
@@ -809,7 +814,7 @@ it.live(
         );
         const afterRestart = yield* readDeliveryCheckpoint(admin, originalDeliveryId);
         expect(afterRestart.attempts_count).toBeGreaterThan(beforeRestart.attempts_count);
-        expect(afterRestart.latest_start_ms).toBeGreaterThanOrEqual(beforeRestart.next_claim_ms);
+        expect(afterRestart.latest_start_ms).toBeGreaterThan(beforeRestart.latest_start_ms);
         const productEffect = completed.find(({ effect_key }) => effect_key === productEffectKey);
         const variantEffect = completed.find(({ effect_key }) => effect_key === 'variant-create');
         const factsEffect = completed.find(({ effect_key }) => effect_key === 'variant-facts-0');

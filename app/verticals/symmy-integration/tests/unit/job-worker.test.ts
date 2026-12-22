@@ -170,6 +170,30 @@ const priceEffect = (id = effectId, key = 'effect') => {
     },
   };
 };
+const priceGroupAtHeadEffect = (id: string, effectKey: string, suffix: string) => ({
+  ...pinned(id, effectKey),
+  intent: {
+    _tag: 'PriceGroupCreateAtCatalogHead' as const,
+    payload: {
+      businessCode: `INTERNAL_GROUP_${suffix}`,
+      classificationPurpose: 'Internal price classification',
+      compatibilityContracts: [{ contractId: 'internal-contract', version: 1 }],
+      description: 'Internal fixture definition',
+      displayName: `Internal Group ${suffix}`,
+      effectiveFrom: '2026-11-07T10:00:00.000Z',
+      effectiveTo: null,
+      reason: 'Explicit internal source definition',
+      sourceCorrelation: {
+        issuer: 'internal-ebs',
+        mappingVersion: 'internal-1',
+        namespace: 'price-lists',
+        recordKey: `list-${suffix}`,
+        routeId: 'route-1',
+        sourceOccurrenceId: `occurrence-${suffix}`,
+      },
+    },
+  },
+});
 const parseJob = Schema.decodeUnknownSync(SymmyExecutionJobSchema, { onExcessProperty: 'error' });
 const initialJob = parseJob({
   effects: [
@@ -1432,6 +1456,73 @@ describe('Symmy durable execution and original-effect recovery', () => {
       expect(fixture.fullLoads()).toBe(1);
       expect(fixture.systemEligibilityReads()).toBe(1);
     }),
+  );
+
+  it.effect(
+    'serializes Price Group creates that read the tenant catalog head while independent ready effects overlap',
+    () =>
+      Effect.gen(function* catalogHeadCreateOrder() {
+        const fixture = harness();
+        const groupA = priceGroupAtHeadEffect('10000000-0000-4000-8000-000000000031', 'group-a', 'A');
+        const groupB = priceGroupAtHeadEffect('10000000-0000-4000-8000-000000000032', 'group-b', 'B');
+        const independent = pinned('10000000-0000-4000-8000-000000000033', 'independent');
+        const effects = [groupA, groupB, independent];
+        fixture.replaceJob(
+          parseJob({
+            effects: effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+            jobId,
+            legalEntityId: null,
+            mappingVersion: 'mapping-1',
+            originalPrincipalId: principalId,
+            plan: { items: [{ effects, itemId, itemKey: 'item' }] },
+            routeId,
+            routeRevision: 'route-1',
+          }),
+        );
+        const events: string[] = [];
+        const started = yield* Deferred.make<null>();
+        const independentDone = yield* Deferred.make<null>();
+        let firstGroup = true;
+        let activeGroups = 0;
+        let maxActiveGroups = 0;
+        fixture.execute((effect) =>
+          Effect.gen(function* trackCatalogHeadEffect() {
+            const label = effect.effectKey;
+            events.push(`${label}:start`);
+            if (label.startsWith('group-')) {
+              activeGroups += 1;
+              maxActiveGroups = Math.max(maxActiveGroups, activeGroups);
+              if (firstGroup) {
+                firstGroup = false;
+                yield* Deferred.succeed(started, null);
+              }
+              yield* Deferred.await(independentDone);
+              activeGroups -= 1;
+              events.push(`${label}:end`);
+            } else {
+              yield* Deferred.await(started);
+              events.push(`${label}:end`);
+              yield* Deferred.succeed(independentDone, null);
+            }
+            return {
+              effectId: effect.ref.effectId,
+              owner: effect.ref.operation.moduleId,
+              status: 'accepted_change' as const,
+            };
+          }),
+        );
+        yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+        expect(maxActiveGroups).toBe(1);
+        expect(events.filter((event) => event.endsWith(':start'))).toHaveLength(3);
+        const groupStarts = events.filter((event) => event.startsWith('group-') && event.endsWith(':start'));
+        expect(groupStarts).toHaveLength(2);
+        const first = groupStarts.at(0)?.slice(0, -':start'.length) ?? '';
+        const second = groupStarts.at(1)?.slice(0, -':start'.length) ?? '';
+        expect(events.indexOf('independent:start')).toBeGreaterThan(events.indexOf(`${first}:start`));
+        expect(events.indexOf('independent:end')).toBeLessThan(events.indexOf(`${first}:end`));
+        expect(events.indexOf(`${second}:start`)).toBeGreaterThan(events.indexOf(`${first}:end`));
+        expect(fixture.claimed).toHaveLength(3);
+      }),
   );
 
   it.effect('rewrites the job staff entry once per delivery with its final phase', () =>

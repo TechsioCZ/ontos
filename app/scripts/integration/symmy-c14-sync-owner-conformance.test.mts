@@ -66,6 +66,7 @@ import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
   buildProductWorker,
+  expireCrashedWorkerLeases,
   nativePortList,
   productComposition,
   startProductOwner,
@@ -832,6 +833,8 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
           expect(lostProvisioning.path.endsWith('/actions/provision-source-stock-item')).toBe(true);
           yield* worker.child.kill();
           yield* worker.child.exitCode.pipe(Effect.timeout(Duration.seconds(20)));
+          const expired = yield* expireCrashedWorkerLeases(admin, { jobId, tenantId });
+          expect(expired.deliveries).toHaveLength(1);
           yield* fs.remove(provisioningFaultMarker);
           const restarted = yield* startProductWorker(
             workerArtifact,

@@ -19,6 +19,7 @@ import type {
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { providesRequiredOperationContracts } from '../../../packages/core-runtime/src/modules/module-dependency-contracts.ts';
 import { NodeHttpServer } from '@effect/platform-node';
+import type { PgClient } from '@effect/sql-pg';
 import {
   Array as EffectArray,
   Clock,
@@ -684,3 +685,29 @@ export const startProductWorker = Effect.fn('SymmyC14ProductFixture.startWorker'
   ).pipe(Effect.timeoutOrElse({ duration: Duration.seconds(30), orElse: () => notReady('readiness timed out') }));
   return { child, diagnostic: Ref.get(diagnostic) };
 });
+
+/**
+ * Simulates the lease a dead worker's delivery and in-flight effect would have held after a crash: makes the
+ * original Symmy delivery claim due now and expires an active effect claim. A replacement worker can then recover
+ * the exact original delivery without the suite waiting out the production leases.
+ */
+export const expireCrashedWorkerLeases = Effect.fn('SymmyC14ProductFixture.expireCrashedWorkerLeases')(
+  function* expireLeases(admin: PgClient.PgClient, input: { readonly jobId: string; readonly tenantId: string }) {
+    const deliveries = yield* admin<{ outbox_delivery_id: string }>`update core.outbox_deliveries d
+    set claim_expires_at=case when d.status='processing' then clock_timestamp()-interval '1 second' else d.claim_expires_at end,
+        available_at=case when d.status='pending' then least(d.available_at,clock_timestamp()) else d.available_at end
+    from core.outbox_messages m
+    where m.outbox_message_id=d.outbox_message_id and m.tenant_id=${input.tenantId}
+      and m.topic='integration.symmy.job-admitted.v1'
+      and d.worker_key='integration.symmy.execute-symmy-job'
+      and m.payload_json->>'jobId'=${input.jobId}
+      and d.status in ('pending','processing')
+    returning d.outbox_delivery_id`;
+    const effects = yield* admin<{ effect_id: string }>`update symmy_integration.job_effects
+    set lease_until=clock_timestamp()-interval '1 second'
+    where tenant_id=${input.tenantId} and job_id=${input.jobId}
+      and state='attempting' and lease_until > clock_timestamp()
+    returning effect_id`;
+    return { deliveries, effects };
+  },
+);

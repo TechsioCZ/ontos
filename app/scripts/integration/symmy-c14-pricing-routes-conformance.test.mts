@@ -24,7 +24,11 @@ import {
   internalC14CurrentGroupLeadTime as groupScheduleLeadTime,
   makeInternalC14PricingRouteFixture,
 } from './support/symmy-c14-pricing-routes-runtime.mts';
-import { startProductWorker, SymmyC14ProductFixtureUnavailable } from './support/symmy-c14-product-runtime.mts';
+import {
+  expireCrashedWorkerLeases,
+  startProductWorker,
+  SymmyC14ProductFixtureUnavailable,
+} from './support/symmy-c14-product-runtime.mts';
 
 const firstPageQuery = 'limit=1&offset=0';
 const pricingFixturePurpose = 'implementation-1096-registered-workload-gateway';
@@ -640,6 +644,11 @@ it.live(
           yield* Effect.result(fixture.worker.child.exitCode);
           yield* fixture.priceBarrier.releaseLostAck;
           expect(yield* fixture.priceBarrier.sourceReceiptReads).toBe(0);
+          const expired = yield* expireCrashedWorkerLeases(fixture.admin, {
+            jobId: deferredJob.jobId,
+            tenantId: fixture.tenantId,
+          });
+          expect(expired.deliveries).toHaveLength(1);
           const beforeRestart = yield* readStatus(deferredJob.jobId);
           expect(beforeRestart.status.startsWith('completed_')).toBe(false);
           const [afterLostAck] = yield* fixture.admin<{

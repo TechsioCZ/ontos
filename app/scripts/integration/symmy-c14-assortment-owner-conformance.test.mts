@@ -23,6 +23,7 @@ import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
   buildProductWorker,
+  expireCrashedWorkerLeases,
   startProductOwner,
   startProductWorker,
 } from './support/symmy-c14-product-runtime.mts';
@@ -556,6 +557,8 @@ it.live(
         expect(unacknowledged?.state).not.toBe('settled');
         yield* currentWorker.child.kill();
         yield* currentWorker.child.exitCode;
+        const expired = yield* expireCrashedWorkerLeases(admin, { jobId: current.jobId, tenantId });
+        expect(expired.deliveries).toHaveLength(1);
         yield* admin`update core.access_workload_bindings set status='revoked',revoked_at=clock_timestamp()
           where tenant_id=${tenantId} and principal_id=${integration.principalId}
             and workload_key in ('integration.symmy-admit','commerce.assortment.symmy-fixture-currentness')`;

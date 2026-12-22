@@ -4,7 +4,7 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
-import { Clock, Config, Context, DateTime, Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
+import { Clock, Config, Context, DateTime, Effect, Layer, Match, Option, Ref, Result, Schema, Semaphore } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient, FetchHttpClient } from 'effect/http';
 
@@ -59,6 +59,15 @@ type SymmyJobExecutionStore = ReturnType<(typeof SymmyJobExecutionPersistence)['
 // One minute inside the worker's Core maxDeferralMs, which is checked at settlement time.
 const maximumPriceWaitMs = 86_400_000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
+const priceGroupCreateAtCatalogHead = (intent: SymmyPinnedEffect['intent']): boolean => {
+  if (intent === undefined) {
+    return false;
+  }
+  return Match.value(intent).pipe(
+    Match.tag('PriceGroupCreateAtCatalogHead', () => true),
+    Match.orElse(() => false),
+  );
+};
 const sameOperation = (left: SymmyEffectAdapter['operation'], right: SymmyEffectAdapter['operation']) =>
   left.moduleId === right.moduleId &&
   left.entrypointKey === right.entrypointKey &&
@@ -869,9 +878,15 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   if (ready.length === 0) {
     return { ...state, done: true };
   }
+  // A Price Group create fences on the tenant's current catalogue revision, read immediately before its owner call.
+  // Two such creates in one wave must not overlap: serialize them while independent ready effects still overlap.
+  const catalogHeadTurns = yield* Semaphore.make(1);
   const results = yield* Effect.forEach(
     ready,
-    (saved) => executeReadyEffect(context, state.current, saved, readPrincipal),
+    (saved) => {
+      const run = executeReadyEffect(context, state.current, saved, readPrincipal);
+      return priceGroupCreateAtCatalogHead(saved.effect.intent) ? catalogHeadTurns.withPermits(1)(run) : run;
+    },
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
   let progress: WaveProgress = {
