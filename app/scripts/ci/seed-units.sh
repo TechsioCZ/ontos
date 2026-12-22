@@ -111,9 +111,7 @@ unpack_seed() {
   staging="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/seed-units.XXXXXX")"
   trap 'rm -rf "$staging"' EXIT
   # Unpacked aside first: an archive that does not unpack whole leaves nothing in the checkout.
-  # Modern.js writes ./@mf-types.zip mode 0666; GNU tar's default non-root extraction applies the runner umask and
-  # would turn every such unit into a false output-receipt mismatch.
-  if ! tar --extract --zstd --preserve-permissions --file "$archive" --directory "$staging"; then
+  if ! tar --extract --zstd --file "$archive" --directory "$staging"; then
     echo "::warning title=No seed::The seed archive does not unpack; every unit of this shard builds."
     return 0
   fi

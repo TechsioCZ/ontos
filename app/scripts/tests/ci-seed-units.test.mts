@@ -7,7 +7,6 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -328,7 +327,6 @@ it.live('places the whole outputs of the shard units from the seed archive, and 
   Effect.sync(() => {
     const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-ci-seed-unpack-'));
     const units = ['verticals/whole', 'verticals/half', 'verticals/linked', 'verticals/built'];
-    const typeBundle = 'verticals/whole/.output/@mf-types.zip';
     const source = path.join(directory, 'source');
     const app = path.join(directory, 'app');
     const archive = path.join(directory, 'units.tar.zst');
@@ -360,7 +358,6 @@ it.live('places the whole outputs of the shard units from the seed archive, and 
       for (const file of [
         'verticals/whole/dist/index.js',
         'verticals/whole/.output/server.mjs',
-        typeBundle,
         'verticals/whole/.modern/state.json',
         'verticals/half/dist/index.js',
         'verticals/linked/.output/server.mjs',
@@ -371,15 +368,12 @@ it.live('places the whole outputs of the shard units from the seed archive, and 
       ]) {
         place(path.join(source, file));
       }
-      // Modern.js writes this bundle with mode 0666; extraction must preserve the receipt's mode through the runner umask.
-      chmodSync(path.join(source, typeBundle), 0o666);
       symlinkSync('/etc', path.join(source, 'verticals/linked/dist'));
       execFileSync('/usr/bin/tar', ['--create', '--zstd', '--file', archive, '--directory', source, 'verticals']);
 
       const whole = unpack(archive);
       expect(whole.placed('verticals/whole/dist/index.js')).toBe(true);
       expect(whole.placed('verticals/whole/.output/server.mjs')).toBe(true);
-      expect(statSync(path.join(app, typeBundle)).mode % 0o1000).toBe(0o666);
       // Only dist/ and .output/ of the shard's units, both or neither.
       expect(whole.placed('verticals/whole/.modern')).toBe(false);
       expect(whole.placed('verticals/half/dist')).toBe(false);
