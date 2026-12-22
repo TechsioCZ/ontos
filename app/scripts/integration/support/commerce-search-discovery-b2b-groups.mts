@@ -268,10 +268,13 @@ export const verifyB2bPublicGroups = Effect.fnUntraced(function* verifyB2bPublic
       if (publicGroups === null || !expected(query, publicGroups)) {
         return yield* Effect.fail(failure(`a Guest's ${route} "${query}" is not the public groups`));
       }
-      const answers = [
-        yield* asBuyer(sessions.buyerB, b.counterpartyId, route, query),
-        yield* asBuyer(sessions.buyerC, c.counterpartyId, route, query),
-      ];
+      const answers = yield* Effect.all(
+        [
+          asBuyer(sessions.buyerB, b.counterpartyId, route, query),
+          asBuyer(sessions.buyerC, c.counterpartyId, route, query),
+        ],
+        { concurrency: 2 },
+      );
       if (
         !answers.every(
           ({ status, text }) => status === 200 && isDeepStrictEqual(groupsOf(route, text), publicGroups),
