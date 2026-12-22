@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { ConfigProvider, Effect, FileSystem } from 'effect';
+import { ConfigProvider, Effect, Exit, FileSystem } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -109,13 +109,13 @@ it.live(
         Effect.provide(config(settings)),
         Effect.exit,
       );
-      expect(failed._tag).toBe('Failure');
+      expect(Exit.isFailure(failed)).toBe(true);
       expect(yield* fs.exists(receipt)).toBe(false);
       const mutating = yield* writeCoreSnapshotReceipt(
         root,
         fs.writeFileString(path.join(root, 'pnpm-lock.yaml'), 'changed during native validation'),
       ).pipe(Effect.provide(config(settings)), Effect.exit);
-      expect(mutating._tag).toBe('Failure');
+      expect(Exit.isFailure(mutating)).toBe(true);
       expect(yield* fs.exists(receipt)).toBe(false);
       expect(yield* covered(root, settings)).toBe(false);
     },
@@ -135,10 +135,10 @@ it.live(
   Effect.fn(function* fixtureLimit() {
     const owner = `ontos_test_party_gateway_${'a'.repeat(32)}`;
     const local = `postgresql://runtime@127.0.0.1:5433/${owner}`;
-    expect((yield* check(local, local))._tag).toBe('Success');
-    expect((yield* check(local, local.replace(':5433', ':5434')))._tag).toBe('Failure');
-    expect((yield* check(local, 'postgres://runtime@127.0.0.1:5433/ontos'))._tag).toBe('Failure');
-    expect((yield* check(local.replace('127.0.0.1', 'shared.example.invalid'), local))._tag).toBe('Failure');
-    expect((yield* check('not-a-url', local))._tag).toBe('Failure');
+    expect(Exit.isSuccess(yield* check(local, local))).toBe(true);
+    expect(Exit.isFailure(yield* check(local, local.replace(':5433', ':5434')))).toBe(true);
+    expect(Exit.isFailure(yield* check(local, 'postgres://runtime@127.0.0.1:5433/ontos'))).toBe(true);
+    expect(Exit.isFailure(yield* check(local.replace('127.0.0.1', 'shared.example.invalid'), local))).toBe(true);
+    expect(Exit.isFailure(yield* check('not-a-url', local))).toBe(true);
   }),
 );
