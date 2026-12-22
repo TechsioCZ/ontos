@@ -839,7 +839,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   const persistence = yield* SymmyJobExecutionPersistence;
   const attempted = new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]);
   const loaded = yield* Effect.result(
-    inScope(context, (scope) => persistence.storeFor(scope.routineInvoker, scope.tenantId).readEffectStates(jobId)),
+    inScope(context, (scope) => persistence.storeFor(scope.routineInvoker, scope.tenantId).load(jobId)),
   );
   if (Result.isFailure(loaded)) {
     // A membership waiting for an earlier order keeps its deferral even when the refresh fails: the job ends this
@@ -856,26 +856,12 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     };
   }
   const refreshed = loaded.success;
-  if (Option.isNone(refreshed)) {
+  if (Option.isNone(refreshed) || !validJob(refreshed.value, context)) {
     return yield* symmyJobWorkerInvalid();
-  }
-  const updates = refreshed.value;
-  const updateById = new Map(updates.map((update) => [String(update.effectId), update]));
-  if (updateById.size !== updates.length || updates.length !== state.current.effects.length) {
-    return yield* symmyJobWorkerInvalid();
-  }
-  // A wave refresh transfers only per-effect state: the pinned effects and plan admitted once stay in memory.
-  const effects: SymmyExecutionJob['effects'][number][] = [];
-  for (const saved of state.current.effects) {
-    const update = updateById.get(saved.effect.ref.effectId);
-    if (update === undefined) {
-      return yield* symmyJobWorkerInvalid();
-    }
-    effects.push({ ...saved, outcome: update.outcome, state: update.state, version: update.version });
   }
   return {
     attempted,
-    current: { ...state.current, effects },
+    current: refreshed.value,
     done: false,
     ...progress,
   };
