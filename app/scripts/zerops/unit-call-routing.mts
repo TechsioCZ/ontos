@@ -46,6 +46,8 @@ export interface UnitCallLayout {
   readonly ownPorts: ReadonlySet<number>;
   /** This process's replica when it is an owner or storefront search process; none in a Shell process. */
   readonly ownProcess: number | null;
+  /** A test lane's disjoint port block; production leaves it unset. */
+  readonly portOffset?: number;
   /** The ports of the storefront search set (http-processes.mts `SEARCH_UNIT_IDS`), served by its own processes. */
   readonly searchPorts: ReadonlySet<number>;
   readonly searchProcesses: number;
@@ -58,17 +60,19 @@ export const unitCallRoute = (layout: UnitCallLayout): UnitCallRoute => {
   const owners = inTurn(layout.ownerProcesses);
   const search = inTurn(layout.searchProcesses);
   const shells = inTurn(layout.shellProcesses);
+  const offset = layout.portOffset ?? 0;
+  const inLane = (port: number) => port + offset;
   return (sharedPort) => {
     if (sharedPort === layout.shellPort) {
-      return shells(sharedPort);
+      return inLane(shells(sharedPort));
     }
     if (layout.ownProcess !== null && layout.ownPorts.has(sharedPort)) {
-      return processPort(sharedPort, layout.ownProcess);
+      return inLane(processPort(sharedPort, layout.ownProcess));
     }
     if (layout.searchPorts.has(sharedPort)) {
-      return search(sharedPort);
+      return inLane(search(sharedPort));
     }
-    return layout.ownerPorts.has(sharedPort) ? owners(sharedPort) : sharedPort;
+    return layout.ownerPorts.has(sharedPort) ? inLane(owners(sharedPort)) : sharedPort;
   };
 };
 

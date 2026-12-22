@@ -84,3 +84,21 @@ it('keeps an owner process calls to its units in itself and spreads calls to the
   expect([owner(4102), owner(4300), owner(4300)]).toEqual([14_102, 14_300, 24_300]);
   expect(loopbackPortOf('http://localhost:4102')).toBeUndefined();
 });
+
+it('moves routed unit ports into a scheduler lane block without shifting unrelated loopback ports', () => {
+  const layout = {
+    ownerPorts: new Set([4102, 4200]),
+    ownerProcesses: 1,
+    ownPorts: new Set<number>(),
+    ownProcess: null,
+    portOffset: 2000,
+    searchPorts: new Set([4300]),
+    searchProcesses: 1,
+    shellPort: 3020,
+    shellProcesses: 1,
+  };
+  const route = unitCallRoute(layout);
+  expect([route(4102), route(4200), route(4300), route(3020), route(5432)]).toEqual([
+    16_102, 16_200, 16_300, 15_020, 5432,
+  ]);
+});

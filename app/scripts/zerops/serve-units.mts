@@ -21,7 +21,7 @@ import { pathToFileURL } from 'node:url';
 
 import { NodeRuntime } from '@effect/platform-node';
 import { Config, Console, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
-import { Argument, Command } from 'effect/cli';
+import { Argument, Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 
 import { ActiveApplicationCompositionConfigLive } from '../../packages/core-runtime/src/modules/active-application-composition.ts';
@@ -165,13 +165,15 @@ const holdUnitCredentials = (
   });
 
 const serveUnit =
-  (holders: HostedCredentialHolders, reusePort: boolean, replica: Option.Option<number>) => (unit: HostedUnit) =>
+  (holders: HostedCredentialHolders, reusePort: boolean, replica: Option.Option<number>, portOffset: number) =>
+  (unit: HostedUnit) =>
     Effect.gen(function* startUnit() {
       ownerWarmState.register(unit.id);
       const loaded = yield* loadUnitModule(unit);
       yield* holdUnitCredentials(holders, unit, loaded[ENTRY_CLAIM_EXPORT]);
-      yield* startUnitServer(unit, loaded.start, reusePort, replica);
-      return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(unit.port)}`);
+      const port = unit.port + portOffset;
+      yield* startUnitServer({ ...unit, port }, loaded.start, reusePort, replica);
+      return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(port)}`);
     });
 
 export const ServedProcessSchema = Schema.Literals(['owners', 'shell']);
@@ -197,54 +199,66 @@ export const startBootWarmUp = Effect.fn('ServeUnits.startBootWarmUp')(function*
   yield* Effect.forkScoped(warmUp.pipe(Effect.annotateLogs({ process: served })));
 });
 
-const command = Command.make('serve-units', { ids: Argument.String('app-id').pipe(Argument.atLeast(1)) }, ({ ids }) =>
-  Effect.gen(function* serveUnits() {
-    const served = servedProcessOf(ids);
-    yield* startProcessObservability(served);
-    // Background only: it waits for the published composition, then opens what the first requests would.
-    yield* startBootWarmUp(served, nodeHostBootWarmUp());
-    // Before any owner loads: the host hands keys over on the private channel now and replaces them later (late,
-    // renewed, rotated); each unit's own store copy is claimed as it loads and gets them from then on.
-    const holders = yield* receiveModuleCredentialHandover(ids);
-    const units = yield* readHostedUnits;
-    const selected = ids.map((id) => units.find((unit) => unit.id === id));
-    const unknown = ids.filter((_, index) => selected[index] === undefined);
-    if (unknown.length > 0) {
-      return yield* new ServeUnitsError({ reason: `unknown units: ${unknown.join(', ')}` });
-    }
-    const processes = yield* HttpProcessesConfig.pipe(
-      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_HTTP_PROCESSES must be a whole number' })),
-    );
-    const ownerProcesses = yield* OwnerProcessesConfig.pipe(
-      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_OWNER_PROCESSES must be a whole number' })),
-    );
-    const searchProcesses = yield* SearchProcessesConfig.pipe(
-      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_SEARCH_PROCESSES must be a whole number' })),
-    );
-    const shellProcesses = yield* ShellProcessesConfig.pipe(
-      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_SHELL_PROCESSES must be a whole number' })),
-    );
-    const replica = yield* ProcessReplicaConfig.pipe(
-      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_PROCESS_REPLICA must be a whole number' })),
-    );
-    // Before any unit loads, so every unit call of this process takes its route (unit-call-routing.mts).
-    installUnitCallRouting({
-      ownerPorts: new Set(units.flatMap(({ id, port }) => (id === SHELL_ID || searchUnit(id) ? [] : [port]))),
-      ownerProcesses,
-      ownPorts: new Set(selected.flatMap((unit) => (unit === undefined ? [] : [unit.port]))),
-      ownProcess: served === 'owners' ? Option.getOrNull(replica) : null,
-      searchPorts: new Set(units.flatMap(({ id, port }) => (searchUnit(id) ? [port] : []))),
-      searchProcesses,
-      shellPort: SHELL_PORT,
-      shellProcesses,
-    });
-    yield* Effect.forEach(selected.filter(Predicate.isNotUndefined), serveUnit(holders, processes > 1, replica), {
-      discard: true,
-    });
-    // The listening servers keep serving; this process ends when the host stops it, or when its module credential
-    // channel can no longer be read (the host then stops and the container restarts with fresh keys).
-    return yield* moduleCredentialChannelLost;
-  }),
+const command = Command.make(
+  'serve-units',
+  {
+    ids: Argument.String('app-id').pipe(Argument.atLeast(1)),
+    portOffset: Flag.Int('port-offset').pipe(Flag.withDefault(0)),
+  },
+  ({ ids, portOffset }) =>
+    Effect.gen(function* serveUnits() {
+      if (!Number.isSafeInteger(portOffset) || portOffset < 0 || portOffset > 20_000) {
+        return yield* new ServeUnitsError({ reason: '--port-offset must be between 0 and 20000' });
+      }
+      const served = servedProcessOf(ids);
+      yield* startProcessObservability(served);
+      // Background only: it waits for the published composition, then opens what the first requests would.
+      yield* startBootWarmUp(served, nodeHostBootWarmUp());
+      // Before any owner loads: the host hands keys over on the private channel now and replaces them later (late,
+      // renewed, rotated); each unit's own store copy is claimed as it loads and gets them from then on.
+      const holders = yield* receiveModuleCredentialHandover(ids);
+      const units = yield* readHostedUnits;
+      const selected = ids.map((id) => units.find((unit) => unit.id === id));
+      const unknown = ids.filter((_, index) => selected[index] === undefined);
+      if (unknown.length > 0) {
+        return yield* new ServeUnitsError({ reason: `unknown units: ${unknown.join(', ')}` });
+      }
+      const processes = yield* HttpProcessesConfig.pipe(
+        Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_HTTP_PROCESSES must be a whole number' })),
+      );
+      const ownerProcesses = yield* OwnerProcessesConfig.pipe(
+        Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_OWNER_PROCESSES must be a whole number' })),
+      );
+      const searchProcesses = yield* SearchProcessesConfig.pipe(
+        Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_SEARCH_PROCESSES must be a whole number' })),
+      );
+      const shellProcesses = yield* ShellProcessesConfig.pipe(
+        Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_SHELL_PROCESSES must be a whole number' })),
+      );
+      const replica = yield* ProcessReplicaConfig.pipe(
+        Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_PROCESS_REPLICA must be a whole number' })),
+      );
+      // Before any unit loads, so every unit call of this process takes its route (unit-call-routing.mts).
+      installUnitCallRouting({
+        ownerPorts: new Set(units.flatMap(({ id, port }) => (id === SHELL_ID || searchUnit(id) ? [] : [port]))),
+        ownerProcesses,
+        ownPorts: new Set(selected.flatMap((unit) => (unit === undefined ? [] : [unit.port]))),
+        ownProcess: served === 'owners' ? Option.getOrNull(replica) : null,
+        portOffset,
+        searchPorts: new Set(units.flatMap(({ id, port }) => (searchUnit(id) ? [port] : []))),
+        searchProcesses,
+        shellPort: SHELL_PORT,
+        shellProcesses,
+      });
+      yield* Effect.forEach(
+        selected.filter(Predicate.isNotUndefined),
+        serveUnit(holders, processes > 1, replica, portOffset),
+        { discard: true },
+      );
+      // The listening servers keep serving; this process ends when the host stops it, or when its module credential
+      // channel can no longer be read (the host then stops and the container restarts with fresh keys).
+      return yield* moduleCredentialChannelLost;
+    }),
 );
 
 if (import.meta.main) {

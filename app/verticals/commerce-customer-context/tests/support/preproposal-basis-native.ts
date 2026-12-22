@@ -1280,11 +1280,14 @@ const startHostedOwner = Effect.fn('PreproposalNative.startHostedOwner')(functio
     `hosted-owner-entry:${input.appId}`,
     async () => await stat(`${applicationRoot}${input.owner}/dist/zerops-entry.mjs`),
   );
+  const portOffset = yield* Config.Int('ONTOS_HOSTED_PORT_OFFSET').pipe(Config.withDefault(0));
   const child = yield* openNativeChild({
     args: [
       '--import',
       fileURLToPath(new URL('preproposal-http-diagnostics.mts', import.meta.url)),
       'scripts/zerops/serve-units.mts',
+      '--port-offset',
+      String(portOffset),
       input.appId,
     ],
     environment: {

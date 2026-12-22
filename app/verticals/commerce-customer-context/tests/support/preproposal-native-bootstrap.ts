@@ -83,6 +83,7 @@ export const runStandalonePreproposalNativeTest = Effect.fn('PreproposalNative.s
         Config.withDefault(true),
         Config.map(String),
       ),
+      ONTOS_HOSTED_PORT_OFFSET: Config.Int('ONTOS_HOSTED_PORT_OFFSET').pipe(Config.withDefault(0), Config.map(String)),
       // The container the isolated-database fixture runs pg_dump/psql in; a lane-owned stack names its own.
       ONTOS_TEST_DB_CONTAINER: Config.String('ONTOS_TEST_DB_CONTAINER').pipe(Config.withDefault('ontos-db')),
       PATH: Config.String('PATH'),

@@ -34,6 +34,9 @@ if [[ "${1:-}" == --task ]]; then
   task="${2:?}"
   [[ "${ONTOS_CI_WORKER_SLOT:?}" =~ ^[0-3]$ ]] || exit 2
   export ONTOS_CI_WORKER_SLOT="$((ONTOS_CI_WORKER_SLOT + 1))"
+  # Each scheduler lane owns a disjoint block of hosted-unit ports, just as it owns a database. Native owner proofs
+  # start serve-units.mts concurrently in different lanes; without the block their fixed topology ports collide.
+  export ONTOS_HOSTED_PORT_OFFSET="$(((ONTOS_CI_WORKER_SLOT - 1) * 2000))"
   # Record the lane exit before xargs collapses failures to 123, including failures during reset.
   phase=reset
   export ONTOS_INTEGRATION_EVENTS=''

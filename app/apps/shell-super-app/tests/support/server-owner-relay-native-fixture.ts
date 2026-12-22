@@ -275,9 +275,10 @@ export const startHostedOwnerWithHandover = Effect.fn('ServerOwnerRelayNative.st
     }
     const channel = yield* Queue.unbounded<Uint8Array>();
     const received = yield* Queue.unbounded<string>();
+    const portOffset = yield* Config.Int('ONTOS_HOSTED_PORT_OFFSET').pipe(Config.withDefault(0));
     const child = yield* ChildProcess.make(
       'node',
-      [path.join(workspace, 'scripts/zerops/serve-units.mts'), input.appId],
+      [path.join(workspace, 'scripts/zerops/serve-units.mts'), '--port-offset', String(portOffset), input.appId],
       {
         additionalFds: { fd3: { stream: Stream.fromQueue(channel), type: 'input' } },
         cwd: workspace,
