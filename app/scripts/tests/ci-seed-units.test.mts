@@ -75,7 +75,9 @@ const candidateRun = (sha: string, id = CANDIDATE_RUN, created = '2026-11-19T01:
 });
 
 interface ArtifactFields {
+  readonly digest?: string | null;
   readonly expired?: boolean;
+  readonly id?: number;
   readonly name?: string;
   readonly workflow_run?: { readonly head_sha: string; readonly id: number };
 }
@@ -83,6 +85,7 @@ interface ArtifactFields {
 const unitArtifacts = (run: number, sha: string, fields: ArtifactFields = {}) =>
   JSON.stringify({
     artifacts: [1, 2, 3].map((shard) => ({
+      digest: `sha256:${'a'.repeat(64)}`,
       expired: false,
       id: run + shard,
       name: `node-units-${shard}`,
@@ -116,7 +119,7 @@ it.live(
         git('commit', '--quiet', '-m', file);
         return git('rev-parse', 'HEAD');
       };
-      const find = (routes: Readonly<Record<string, Route>>, base: string) => {
+      const find = (routes: Readonly<Record<string, Route>>, base: string, forcedRef?: string) => {
         const bin = path.join(directory, 'bin');
         rmSync(bin, { force: true, recursive: true });
         mkdirSync(bin);
@@ -147,7 +150,9 @@ it.live(
           encoding: 'utf-8',
           env: {
             BASE_SHA: base,
+            FORCE_FULL: String(forcedRef !== undefined),
             GITHUB_OUTPUT: output,
+            GITHUB_REF: forcedRef ?? '',
             GITHUB_REPOSITORY: REPOSITORY,
             GITHUB_RUN_ID: String(RUN_ID),
             PATH: `${bin}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin`,
@@ -155,6 +160,7 @@ it.live(
           stdio: 'pipe',
         });
         return {
+          artifacts: /^artifacts=(?<ids>.+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['ids'],
           calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
           run: /^run=(?<run>.+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['run'],
         };
@@ -183,6 +189,26 @@ it.live(
         const sound = find(seeded([trunkPush(base)]), base);
         expect(sound.run).toBe(String(PUSH_RUN));
         expect(sound.calls).toEqual([RUN_LOOKUP, runList(base), artifactList(PUSH_RUN)]);
+
+        expect(sound.artifacts).toBe(
+          JSON.stringify(Object.fromEntries([1, 2, 3].map((n) => [`node-units-${n}`, String(PUSH_RUN + n)]))),
+        );
+
+        // Full selection has no comparison output. Resolve the landed merge base independently of the diff.
+        git('checkout', '--quiet', 'round');
+        const forced = find(seeded([trunkPush(base)]), '', 'refs/heads/candidate/round');
+        expect(forced.run).toBe(sound.run);
+        expect(forced.artifacts).toBe(sound.artifacts);
+        expect(forced.calls).toEqual(sound.calls);
+        unseeded(find(seeded([trunkPush(base)]), '', 'refs/heads/main'), 'full main');
+        git('checkout', '--quiet', '-');
+        const demo = find(
+          seeded([candidateRun(parent, CANDIDATE_RUN, '2026-11-19T03:00:00Z'), trunkPush(parent)], parent),
+          '',
+          `refs/heads/${TRUNK}`,
+        );
+        expect(demo.calls).toEqual([RUN_LOOKUP, runList(parent), artifactList(PUSH_RUN)]);
+        expect(demo.run).toBe(String(PUSH_RUN));
 
         // A proven trunk commit: its push run built nothing, the candidate run that proved it did.
         const proven = find(
@@ -221,6 +247,10 @@ it.live(
 
         // A run whose unit outputs expired, or that holds only other artifacts or those of another run, is no seed.
         for (const [label, fields] of [
+          ['missing digest', { digest: null }],
+          ['malformed digest', { digest: 'sha256:abc' }],
+          ['invalid ID', { id: 0 }],
+          ['ambiguous name', { name: 'node-units-1' }],
           ['expired outputs', { expired: true }],
           ['another artifact', { name: 'ci-comparison' }],
           ['a stage archive', { name: 'stage-units-1' }],
