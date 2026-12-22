@@ -1,4 +1,4 @@
-import { Config, DateTime, Effect, FileSystem, Option, Path } from 'effect';
+import { Config, DateTime, Duration, Effect, FileSystem, Option, Path } from 'effect';
 
 import { shellAuthenticationApiContract } from '../../../shared/browser-api.ts';
 import { send } from '../commerce-storefront-world.ts';
@@ -9,8 +9,8 @@ import type { DeploymentAddresses } from './addresses.ts';
 import { machinePaths, runBrowserProject, withoutMachinePaths } from './browser-session.ts';
 import { detectCapabilities } from './capabilities.ts';
 import { withheldRows } from './withheld.ts';
-import { buildApplication, clientFilesOfBuild, digestsOfBuild, startDeployments } from './deployments.ts';
-import type { ChildOutput, DeploymentEntry } from './deployments.ts';
+import { clientFilesOfBuild, digestsOfBuild, startDeployments } from './deployments.ts';
+import type { buildApplication, ChildOutput, DeploymentEntry } from './deployments.ts';
 import { deploymentOf, substitutedSeeds, substitutionsOfFixtures } from './fixtures.ts';
 import { redactText } from './exchange.ts';
 import { ingestPlaywrightResult } from './playwright.ts';
@@ -73,8 +73,16 @@ const writeLogs = (
     }
   });
 
+export const timePhase = <A, E, R>(phase: string, task: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* timeAcceptancePhase() {
+    const [elapsed, result] = yield* Effect.timed(task);
+    yield* Effect.logInfo('D25 acceptance', { ms: Math.round(Duration.toMillis(elapsed)), phase });
+    return result;
+  });
+
 export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* runAcceptance(
   acceptance: AcceptanceWorld,
+  build: Effect.Success<ReturnType<typeof buildApplication>>,
 ) {
   const path = yield* Path.Path;
   const revision = yield* checkoutRevision;
@@ -85,7 +93,6 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
     acceptance.staffSecret,
     acceptance.world.revalidator.secret,
   ];
-  const build = yield* buildApplication();
   const clientFiles = yield* clientFilesOfBuild();
   const { buildDigest, clientDigests } = yield* digestsOfBuild();
 
@@ -130,12 +137,15 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
         tenantId: client.tenantId,
       },
     };
-    const addresses = yield* provisionAddresses(acceptance, entry, revisions);
+    const addresses = yield* timePhase(
+      `addresses:${entry.fixture.id}`,
+      provisionAddresses(acceptance, entry, revisions),
+    );
     entries.push(entry);
     pages.push(...addresses.pages.map((page) => ({ ...page, deployment: entry.fixture.id })));
     textPages.push(...addresses.textPages.map((page) => ({ ...page, deployment: entry.fixture.id })));
   }
-  const { deployments, restart } = yield* startDeployments(entries, endpoints, outputs);
+  const { deployments, restart } = yield* timePhase('deployments', startDeployments(entries, endpoints, outputs));
 
   const recorder = yield* openRecorder(
     directory,
@@ -210,15 +220,18 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
     browser = yield* ingestPlaywrightResult(directory, result, (text) => withoutMachinePaths(text, replacements));
   }
 
-  const run = yield* runScenarios({
-    capabilities,
-    context: { ...context, browser },
-    registry: scenarioRegistry,
-    runners: acceptanceRunners,
-    substitutionsOf: ({ fixtures }) => substitutionsOfFixtures(fixtures),
-    upstream: upstream.findings,
-    withheld: withheldRows(browsed),
-  });
+  const run = yield* timePhase(
+    'registry',
+    runScenarios({
+      capabilities,
+      context: { ...context, browser },
+      registry: scenarioRegistry,
+      runners: acceptanceRunners,
+      substitutionsOf: ({ fixtures }) => substitutionsOfFixtures(fixtures),
+      upstream: upstream.findings,
+      withheld: withheldRows(browsed),
+    }),
+  );
   const defects: readonly RunnerDefect[] = [
     ...run.defects,
     ...upstream.drift.map(({ only, path: route }): RunnerDefect => ({
