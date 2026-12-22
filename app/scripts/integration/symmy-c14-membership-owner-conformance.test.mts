@@ -37,7 +37,21 @@ import {
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { assert, expect, it } from 'effect-rstest';
 import { PgClient } from '@effect/sql-pg';
-import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Match, Option, Redacted, Ref, Schema } from 'effect';
+import {
+  Clock,
+  DateTime,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Match,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+  Semaphore,
+} from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
@@ -83,6 +97,12 @@ const pinnedMembershipSchema = Schema.Struct({
 });
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
 const symmyAppId = 'symmy-integration';
+const markPhase = (phase: string, since?: number) =>
+  Effect.gen(function* markFixturePhase() {
+    const now = yield* Clock.currentTimeMillis;
+    yield* Effect.logInfo({ elapsedMs: since === undefined ? 0 : now - since, phase });
+    return now;
+  });
 
 // Two independent connections: the transaction holds its lock until the test releases the barrier.
 const holdLock = Effect.fn('SymmyC14Membership.holdLock')(function* holdLock<E>(
@@ -138,24 +158,94 @@ it.live(
         const { admin, integration, isolated, legalEntityId, shell, systemId, tenantId } = fixture;
         const { environment } = fixture;
         const files = yield* FileSystem.FileSystem;
-        const startWorker = (label: string, startGate?: string) =>
-          startProductWorker(
-            fixture.workerArtifact,
-            startGate === undefined
-              ? { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: label }
-              : { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: label, ONTOS_C14_WORKER_START_GATE: startGate },
-            fixture.moduleKey,
-          );
-        // Start the owner runtime now; the native start gate holds the claim until the original cut.
+        const pinModes = [
+          'customer_grant',
+          'group_route',
+          'membership_route',
+          'first_group_route',
+          'operator_release',
+          'unpinned_release',
+        ] as const;
+        const startsWithRelease = (mode: (typeof pinModes)[number]) =>
+          mode === 'operator_release' || mode === 'unpinned_release';
+        const primaryWorkerSpecs = [
+          { key: 'initial', label: 'INTERNAL_C14_SELECTED_MEMBERSHIP' },
+          { key: 'denied', label: 'INTERNAL_C14_MEMBERSHIP_CURRENT_PRIVACY_DENIED' },
+          ...pinModes.flatMap((mode) =>
+            startsWithRelease(mode)
+              ? [
+                  { key: `exhausted:${mode}`, label: 'ERP_EXHAUSTED' },
+                  { key: `recover:${mode}`, label: `ERP_PIN_ONLY_${mode}` },
+                ]
+              : [{ key: `pin:${mode}`, label: `ERP_PIN_ONLY_${mode}` }],
+          ),
+          { key: 'wrong', label: 'ERP_WRONG_KEY' },
+        ] as const;
+        const secondaryWorkerSpecs = [
+          { key: 'fence', label: 'ERP_FENCE_SUCCESS', order: 0 },
+          { key: 'original', label: 'ERP_ORIGINAL', order: 1 },
+          { key: 'retry', label: 'ERP_RECLAIMED', order: 2 },
+          { key: 'replacement', label: 'ERP_NEW_EXECUTOR', order: 3 },
+        ] as const;
+        const workerSpecs = [...primaryWorkerSpecs, ...secondaryWorkerSpecs] as const;
+        const workerPermits = yield* Semaphore.make(1);
+        const startSecondaryQueue = yield* Deferred.make<boolean>();
+        const fenceTurn = yield* Deferred.make<boolean>();
+        const originalTurn = yield* Deferred.make<boolean>();
+        const retryTurn = yield* Deferred.make<boolean>();
+        const replacementTurn = yield* Deferred.make<boolean>();
+        const secondaryTurns = [fenceTurn, originalTurn, retryTurn, replacementTurn] as const;
         const warmWorker = (label: string) =>
           Effect.gen(function* warmProductWorker() {
             const gate = `${yield* files.makeTempDirectoryScoped({ prefix: 'INTERNAL_C14_MEMBERSHIP_WORKER_' })}/start`;
-            const running = yield* Effect.forkScoped(startWorker(label, gate), { startImmediately: true });
-            return { gate, running };
+            const running = yield* Effect.forkScoped(
+              startProductWorker(
+                fixture.workerArtifact,
+                {
+                  ...environment,
+                  ONTOS_C14_WORKER_CLAIM_OWNER: label,
+                  ONTOS_C14_WORKER_START_GATE: gate,
+                },
+                fixture.moduleKey,
+              ),
+              { startImmediately: true },
+            );
+            return { gate, worker: yield* Fiber.join(running) };
           });
-        const activateWarmedWorker = (warmed: Effect.Success<ReturnType<typeof warmWorker>>) =>
-          Fiber.join(warmed.running).pipe(Effect.tap(() => files.writeFileString(warmed.gate, 'release\n')));
-        const warmedInitialWorker = yield* warmWorker('INTERNAL_C14_SELECTED_MEMBERSHIP');
+        const workerFibers = yield* Effect.all(
+          workerSpecs.map((spec) =>
+            Effect.forkScoped(
+              Effect.gen(function* queueProductWorker() {
+                if ('order' in spec) {
+                  yield* Deferred.await(startSecondaryQueue);
+                  const previous = secondaryTurns[spec.order - 1];
+                  if (previous !== undefined) {
+                    yield* Deferred.await(previous);
+                  }
+                  const result = yield* workerPermits.withPermits(1)(warmWorker(spec.label));
+                  const turn = secondaryTurns[spec.order];
+                  if (turn !== undefined) {
+                    yield* Deferred.succeed(turn, true);
+                  }
+                  return result;
+                }
+                return yield* workerPermits.withPermits(1)(warmWorker(spec.label));
+              }),
+              { startImmediately: true },
+            ),
+          ),
+        );
+        const activateWorker = (key: (typeof workerSpecs)[number]['key']) =>
+          Effect.gen(function* activateProductWorker() {
+            const index = workerSpecs.findIndex((spec) => spec.key === key);
+            const fiber = workerFibers[index];
+            if (fiber === undefined) {
+              return yield* Effect.die(`Unknown Membership worker ${key}`);
+            }
+            const { gate, worker } = yield* Fiber.join(fiber);
+            yield* files.writeFileString(gate, 'release\n');
+            return worker;
+          });
         const manual = yield* prepareManualMembershipNativeFixture(fixture);
         expect(manual.membership.management).toEqual({ kind: 'MANUAL' });
         const operator = yield* makeMembershipOperator(fixture).pipe(Effect.provideService(PgClient.PgClient, admin));
@@ -565,7 +655,7 @@ it.live(
         expect(
           yield* admin`select source_order from symmy_integration.membership_source_orders where tenant_id=${tenantId} and effect_id=${pinned.effectId}`,
         ).toEqual([{ source_order: 1 }]);
-        const worker = yield* activateWarmedWorker(warmedInitialWorker);
+        const worker = yield* activateWorker('initial');
         const settled = yield* observeCustomerFixtureUntil(
           effects,
           (rows) => rows.length === 1 && rows.every(({ state }) => state === 'settled'),
@@ -609,7 +699,6 @@ it.live(
         );
         yield* worker.child.kill();
         yield* worker.child.exitCode;
-        const warmedDeniedWorker = yield* warmWorker('INTERNAL_C14_MEMBERSHIP_CURRENT_PRIVACY_DENIED');
         const [requirement] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ key: Schema.String })]))(
           (fixture.symmy.manifest.requirements?.operations ?? []).filter(
             (operation) =>
@@ -853,7 +942,7 @@ it.live(
             Effect.andThen(Effect.fail(unavailable('Revocation did not enter its commit barrier'))),
           ),
         );
-        const deniedWorker = yield* activateWarmedWorker(warmedDeniedWorker);
+        const deniedWorker = yield* activateWorker('denied');
         const wait = admin<{
           waiting: boolean;
         }>`select exists(select from pg_locks l where l.locktype='advisory' and not l.granted and l.mode='ExclusiveLock' and ${holder}=any(pg_blocking_pids(l.pid))) as waiting`;
@@ -940,23 +1029,11 @@ it.live(
         const deactivate = changeRoute('disable');
         const replaceRoute = changeRoute('enable');
         const pinOnlyGrant = yield* enrollCustomerGrant();
-        const pinModes = [
-          'customer_grant',
-          'group_route',
-          'membership_route',
-          'first_group_route',
-          'operator_release',
-          'unpinned_release',
-        ] as const;
+        const pinModesStart = yield* Clock.currentTimeMillis;
         const provePinnedRecovery = Effect.fn('SymmyC14Membership.provePinnedRecovery')(function* provePinnedRecovery(
           mode: (typeof pinModes)[number],
         ) {
-          const releaseCase = mode === 'operator_release' || mode === 'unpinned_release';
-          const workerLabel = `ERP_PIN_ONLY_${mode}`;
-          // Boot while this mode submits and pins; the worker waits behind the native gate until the cut.
-          // Keep the release modes serial: exhaustion and recovery each release only their own claimer.
-          const warmedModeWorker = yield* warmWorker(releaseCase ? 'ERP_EXHAUSTED' : workerLabel);
-          let warmedRecoveringPin = warmedModeWorker;
+          const modeStart = yield* Clock.currentTimeMillis;
           const pinOnlyResponse = yield* submit(selectedCode, `INTERNAL_ERP_PIN_BEFORE_SEND_${mode}`);
           expect(pinOnlyResponse.status).toBe(202);
           const pinOnlyJob = yield* pinOnlyResponse.json.pipe(
@@ -964,6 +1041,7 @@ it.live(
           );
           const [unsent] = yield* pinnedMemberships(pinOnlyJob.jobId);
           assert.isDefined(unsent);
+          const releaseCase = mode === 'operator_release' || mode === 'unpinned_release';
           if (mode !== 'first_group_route') {
             yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
               Effect.andThen(
@@ -1067,7 +1145,7 @@ it.live(
             assert.isDefined(delivery);
             // Fast-forward the retry budget; Core's real claimer dead-letters, the fixture does not release it.
             yield* admin`update core.outbox_deliveries set attempts_count=60 where outbox_delivery_id=${delivery.id}`;
-            const exhausted = yield* activateWarmedWorker(warmedModeWorker);
+            const exhausted = yield* activateWorker(`exhausted:${mode}`);
             yield* observeCustomerFixtureUntil(
               admin<{
                 status: string;
@@ -1077,7 +1155,6 @@ it.live(
             );
             yield* exhausted.child.kill();
             yield* exhausted.child.exitCode;
-            warmedRecoveringPin = yield* warmWorker(workerLabel);
             if (mode === 'unpinned_release') {
               expect(
                 yield* admin`select state,owner_executor_principal_id,owner_request_hash from symmy_integration.job_effects where effect_id=${unsent.effectId}`,
@@ -1111,7 +1188,9 @@ it.live(
             // Pause exactly one native Commerce route; both Privacy grants are positive.
             expect(yield* setRouteActive(false)).toHaveLength(1);
           }
-          const recoveringPin = yield* activateWarmedWorker(warmedRecoveringPin);
+          const preparedAt = yield* Clock.currentTimeMillis;
+          const recoveringPin = yield* activateWorker(releaseCase ? `recover:${mode}` : `pin:${mode}`);
+          yield* markPhase(`membership-pin-${mode}-worker-ready`, preparedAt);
           if (!releaseCase) {
             expect(
               yield* observeCustomerFixtureUntil(
@@ -1160,11 +1239,13 @@ it.live(
           } else if (!releaseCase) {
             expect(yield* setRouteActive(true)).toHaveLength(1);
           }
+          yield* markPhase(`membership-pin-${mode}-done`, modeStart);
         });
         for (const mode of pinModes) {
           yield* Effect.scoped(provePinnedRecovery(mode));
         }
-        const warmedWrongWorker = yield* warmWorker('ERP_WRONG_KEY');
+        const wrongStart = yield* markPhase('membership-pin-loop-done', pinModesStart);
+        yield* Deferred.succeed(startSecondaryQueue, true);
         // Let the genuine owner path run with positive eligibility and a different persisted Core key.
         // Only the key changes in this disposable database, not the admission, attestation, receipt or outcome.
         const wrongResponse = yield* submit(selectedCode, 'ERP_WRONG_NATIVE_KEY');
@@ -1174,7 +1255,7 @@ it.live(
         assert.isDefined(wrong);
         yield* admin`create function public.erp_fixture_wrong_key() returns trigger language plpgsql as $$ begin new.idempotency_key := 'fixture-wrong-' || new.idempotency_key; return new; end $$`;
         yield* admin`create trigger erp_fixture_wrong_key before insert on core.action_invocations for each row when (new.action_key='commerce.customer-context.apply-customer-group-membership-source') execute function public.erp_fixture_wrong_key()`;
-        const wrongWorker = yield* activateWarmedWorker(warmedWrongWorker);
+        const wrongWorker = yield* activateWorker('wrong');
         const wrongIdempotencyKey = `fixture-wrong-${wrong.effectId}`;
         yield* observeCustomerFixtureUntil(
           admin<{
@@ -1185,12 +1266,13 @@ it.live(
         );
         yield* wrongWorker.child.kill();
         yield* wrongWorker.child.exitCode;
+        yield* markPhase('membership-wrong-worker-done', wrongStart);
         expect(yield* receiptsFor(wrong.effectId)).toEqual([]);
         yield* admin`drop trigger erp_fixture_wrong_key on core.action_invocations`;
-        const warmedFenceWorker = yield* warmWorker('ERP_FENCE_SUCCESS');
         yield* deactivate;
         expect(yield* settledStatus(wrong.effectId)).toEqual([{ status: 'denied' }]);
         yield* replaceRoute;
+        const fenceStart = yield* markPhase('membership-wrong-flow-done', wrongStart);
 
         const inFlightResponse = yield* submit(selectedCode, 'ERP_SUCCESS_AT_FENCE');
         expect(inFlightResponse.status).toBe(202);
@@ -1209,10 +1291,9 @@ it.live(
           effectId: string,
           jobId: string,
           label: 'ERP_FENCE_SUCCESS' | 'ERP_ORIGINAL',
-          warmedReceiptWorker: Effect.Success<ReturnType<typeof warmWorker>>,
         ) {
           const barrier = yield* holdLock(admin, admin`select pg_advisory_xact_lock(1599,hashtext(${effectId}))`);
-          const receiptWorker = yield* activateWarmedWorker(warmedReceiptWorker);
+          const receiptWorker = yield* activateWorker(label === 'ERP_FENCE_SUCCESS' ? 'fence' : 'original');
           const claimPrefix = `${label}:`;
           const [writer] = yield* observeCustomerFixtureUntil(
             admin<{ pid: number }>`select l.pid from pg_locks l
@@ -1230,12 +1311,7 @@ it.live(
         });
         // An unrelated principal owns a separate Core key. Its invocation is not evidence of an owner write.
         yield* admin`insert into core.action_invocations(tenant_id,legal_entity_id,principal_id,action_key,idempotency_key,status,request_hash) values(${tenantId},${legalEntityId},${integration.principalId},${membershipActionKey},${inFlight.effectId},'received',repeat('0',64))`;
-        const beforeReceipt = yield* pauseReceipt(
-          inFlight.effectId,
-          inFlightJob.jobId,
-          'ERP_FENCE_SUCCESS',
-          warmedFenceWorker,
-        );
+        const beforeReceipt = yield* pauseReceipt(inFlight.effectId, inFlightJob.jobId, 'ERP_FENCE_SUCCESS');
         // The original claim can no longer acknowledge; only the audited operator can consume this commit.
         expect(
           yield* admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second' where effect_id=${inFlight.effectId} and state='attempting' and owner_request_hash is not null returning effect_id`,
@@ -1266,7 +1342,7 @@ it.live(
         expect(yield* receiptsFor(inFlight.effectId)).toHaveLength(1);
         yield* beforeReceipt.worker.child.kill();
         yield* beforeReceipt.worker.child.exitCode;
-        const warmedOriginalReceiptWorker = yield* warmWorker('ERP_ORIGINAL');
+        yield* markPhase('membership-fence-worker-done', fenceStart);
         yield* replaceRoute;
         const probe = yield* submit(selectedCode, 'INTERNAL_VERIFIED_CUSTOMER_BEFORE_RETIREMENT');
         expect(probe.status).toBe(202);
@@ -1284,7 +1360,6 @@ it.live(
         const successorResponse = yield* submit(selectedCode, 'INTERNAL_ERP_AFTER_MEMBERSHIP_REFUSAL');
         expect(successorResponse.status).toBe(202);
         const successor = yield* successorResponse.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
-        const warmedRetryWorker = yield* warmWorker('ERP_RECLAIMED');
         // Fault the private acknowledgement only, never the owner call or its facts. nextval survives
         // the rolled-back settlement so the test observes a lost acknowledgement, not just an eventual denial.
         yield* admin`create sequence public.erp_fixture_lost_ack`;
@@ -1294,13 +1369,7 @@ it.live(
         yield* admin`grant select on public.erp_fixture_ack_gate to ontos_runtime`;
         yield* admin`grant usage on sequence public.erp_fixture_lost_ack to ontos_runtime`;
         yield* admin`create trigger erp_fixture_lose_settlement before update of state on symmy_integration.job_effects for each row execute function public.erp_fixture_lose_settlement()`;
-        // The retry worker is prewarmed behind its gate, so it never holds the receipt lock while booting.
-        const receiptLock = yield* pauseReceipt(
-          pinnedCommand.effectId,
-          prepared.jobId,
-          'ERP_ORIGINAL',
-          warmedOriginalReceiptWorker,
-        );
+        const receiptLock = yield* pauseReceipt(pinnedCommand.effectId, prepared.jobId, 'ERP_ORIGINAL');
         const { worker: first } = receiptLock;
         const ownerState = admin<{
           kind: string | null;
@@ -1319,7 +1388,7 @@ it.live(
           admin,
           admin`select effect_id from symmy_integration.job_effects where tenant_id=${tenantId} and job_id in (${prepared.jobId},${next.jobId},${successor.jobId}) for update`,
         );
-        const retry = yield* activateWarmedWorker(warmedRetryWorker);
+        const retry = yield* activateWorker('retry');
         yield* observeCustomerFixtureUntil(
           deliveryFor(prepared.jobId),
           ([row]) => row?.status === 'processing' && row.reclaimed,
@@ -1397,7 +1466,7 @@ it.live(
         yield* retry.child.exitCode;
         yield* first.child.kill();
         yield* first.child.exitCode;
-        const warmedReplacementWorker = yield* warmWorker('ERP_NEW_EXECUTOR');
+        const replacementStart = yield* markPhase('membership-reclaim-done', fenceStart);
         // Even with the membership assertion authority retired, exact replay returns the original job;
         // a fresh request for the same customer cannot admit a job.
         const jobsBeforeDenial = yield* admittedJobs;
@@ -1463,7 +1532,7 @@ it.live(
         expect(yield* purge(next.jobId)).toEqual([{ status: 'PURGED' }]);
         // The operator already settled the unpinned successor in the closed epoch. A new worker
         // observes that terminal refusal without impersonating either retired principal.
-        const replacementWorker = yield* activateWarmedWorker(warmedReplacementWorker);
+        const replacementWorker = yield* activateWorker('replacement');
         yield* observeCustomerFixtureUntil(
           deliveryFor(successor.jobId),
           ([row]) => row?.status === 'done',
@@ -1473,6 +1542,7 @@ it.live(
         expect(yield* ownerState).toEqual([{ kind: 'result', status: 'succeeded' }]);
         yield* replacementWorker.child.kill();
         yield* replacementWorker.child.exitCode;
+        yield* markPhase('membership-replacement-done', replacementStart);
         const [implicit] = yield* admin<{
           count: number;
         }>`select count(*)::integer as count from core.action_invocations where tenant_id=${tenantId} and (action_key like 'commerce.pricing.%' or action_key like 'commerce.assortment.%' or action_key like '%promotion%' or action_key in ('commerce.customer-context.assign-customer-price-group','commerce.customer-context.assign-counterparty-price-group'))`;
