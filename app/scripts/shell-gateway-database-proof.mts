@@ -40,7 +40,9 @@ interface Binding {
 interface Model {
   readonly bindingCache: Map<string, Binding | undefined>;
   readonly bindings: Binding[];
+  readonly bindingsByName: Map<string, Binding[]>;
   readonly calls: CallExpression[];
+  readonly callsByCallee: Map<Span, CallExpression>;
   readonly classes: AstClass[];
   readonly dynamicImports: Expression[];
   readonly exports: Map<string, string | Origin>;
@@ -48,6 +50,7 @@ interface Model {
   readonly functions: FunctionNode[];
   readonly identifiers: Identifier[];
   readonly members: MemberExpression[];
+  readonly membersByObject: Map<Span, MemberExpression[]>;
   readonly moduleEscapes: string[];
   readonly nonReferences: Set<number>;
   readonly parents: Map<Span, Span>;
@@ -174,7 +177,9 @@ const parseModel = (file: string, source: string): Model | undefined => {
   const model: Model = {
     bindingCache: new Map(),
     bindings: [],
+    bindingsByName: new Map(),
     calls: [],
+    callsByCallee: new Map(),
     classes: [],
     dynamicImports: [],
     exports: new Map(),
@@ -182,6 +187,7 @@ const parseModel = (file: string, source: string): Model | undefined => {
     functions: [],
     identifiers: [],
     members: [],
+    membersByObject: new Map(),
     moduleEscapes: [],
     nonReferences: new Set(),
     parents: new Map(),
@@ -415,6 +421,28 @@ const parseModel = (file: string, source: string): Model | undefined => {
       (node) => !model.nonReferences.has(node.start) && !model.types.some((span) => inside(node, span)),
     ),
   );
+  for (const binding of model.bindings) {
+    const sameName = model.bindingsByName.get(binding.name);
+    if (sameName === undefined) {
+      model.bindingsByName.set(binding.name, [binding]);
+    } else {
+      sameName.push(binding);
+    }
+  }
+  for (const call of model.calls) {
+    const callee = unwrap(call.callee);
+    if (!model.callsByCallee.has(callee)) {
+      model.callsByCallee.set(callee, call);
+    }
+  }
+  for (const member of model.members) {
+    const members = model.membersByObject.get(member.object);
+    if (members === undefined) {
+      model.membersByObject.set(member.object, [member]);
+    } else {
+      members.push(member);
+    }
+  }
   return model;
 };
 const references = (model: Model): readonly Identifier[] => model.runtimeReferences;
@@ -423,7 +451,7 @@ const bindingAt = (model: Model, name: string, at: Span): Binding | undefined =>
   if (model.bindingCache.has(key)) {
     return model.bindingCache.get(key);
   }
-  const candidates = model.bindings.filter((binding) => binding.name === name && inside(at, binding.scope));
+  const candidates = (model.bindingsByName.get(name) ?? []).filter((binding) => inside(at, binding.scope));
   const result = narrowestBinding(candidates);
   model.bindingCache.set(key, result);
   return result;
@@ -441,13 +469,12 @@ const unwritten = (model: Model, binding: Binding): boolean =>
   !bindingReferences(model, binding).some((node) => model.writes.some((write) => inside(node, write)));
 const immutable = (model: Model, binding: Binding): boolean =>
   binding.kind !== 'mutable' && binding.kind !== 'parameter' && unwritten(model, binding);
-const callOf = (model: Model, node: Span): CallExpression | undefined =>
-  model.calls.find((call) => unwrap(call.callee) === node);
+const callOf = (model: Model, node: Span): CallExpression | undefined => model.callsByCallee.get(node);
 const closestFunction = (model: Model, node: Span): FunctionNode | undefined =>
   smallest(model.functions.filter((fn) => inside(node, fn)));
 
 class IssuerProof {
-  readonly models = new Map<string, Model | undefined>();
+  readonly models: Map<string, Model | undefined>;
   readonly sources: ReadonlyMap<string, string>;
   readonly root: string;
   readonly path: Path.Path;
@@ -457,7 +484,9 @@ class IssuerProof {
     root: string,
     path: Path.Path,
     packageExports: ReadonlyMap<string, string>,
+    models = new Map<string, Model | undefined>(),
   ) {
+    this.models = models;
     this.sources = sources;
     this.root = root;
     this.path = path;
@@ -533,7 +562,7 @@ class IssuerProof {
       return (
         parent !== undefined &&
         (callOf(model, reference) !== undefined ||
-          parent === model.members.find((member) => member.object === reference))
+          model.membersByObject.get(reference)?.some((member) => member === parent) === true)
       );
     });
   }
@@ -1708,14 +1737,7 @@ const paymentRelayIngressSpans = (proof: IssuerProof, root: IssuerRoot): readonl
     contractAddsGroup(proof, root, name) ? ingressSpans(proof, root, name, 'authorize') : [],
   );
 
-/** Prove issuer bootstrap ownership without exempting an API directory or clearing database taint. */
-export const provedShellGatewayDatabaseSources = (
-  sources: ReadonlyMap<string, string>,
-  root: string,
-  path: Path.Path,
-  packageExports: ReadonlyMap<string, string>,
-): ReadonlySet<string> => {
-  const proof = new IssuerProof(sources, root, path, packageExports);
+const proveShellGatewayDatabaseSources = (proof: IssuerProof): ReadonlySet<string> => {
   const issuer = discoverRoot(proof);
   if (issuer === undefined) {
     return new Set();
@@ -1736,3 +1758,42 @@ export const provedShellGatewayDatabaseSources = (
   }
   return result;
 };
+
+export interface ShellGatewayDatabaseProofSession {
+  readonly prove: (
+    sources: ReadonlyMap<string, string>,
+    root: string,
+    path: Path.Path,
+    packageExports: ReadonlyMap<string, string>,
+  ) => ReadonlySet<string>;
+}
+
+/** Reuses parsed immutable sources across proofs while invalidating every changed or removed file. */
+export const shellGatewayDatabaseProofSession = (): ShellGatewayDatabaseProofSession => {
+  const models = new Map<string, Model | undefined>();
+  let previousSources = new Map<string, string>();
+  return {
+    prove: (sources, root, path, packageExports) => {
+      for (const [file, source] of sources) {
+        if (previousSources.get(file) !== source) {
+          models.delete(file);
+        }
+      }
+      for (const file of previousSources.keys()) {
+        if (!sources.has(file)) {
+          models.delete(file);
+        }
+      }
+      previousSources = new Map(sources);
+      return proveShellGatewayDatabaseSources(new IssuerProof(sources, root, path, packageExports, models));
+    },
+  };
+};
+
+/** Prove issuer bootstrap ownership without exempting an API directory or clearing database taint. */
+export const provedShellGatewayDatabaseSources = (
+  sources: ReadonlyMap<string, string>,
+  root: string,
+  path: Path.Path,
+  packageExports: ReadonlyMap<string, string>,
+): ReadonlySet<string> => proveShellGatewayDatabaseSources(new IssuerProof(sources, root, path, packageExports));

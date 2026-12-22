@@ -162,36 +162,40 @@ interface ShellIssuerProofQuery {
 const shellIssuerProofWorker = `
 (async () => {
   const { parentPort, workerData } = await import('node:worker_threads');
-  const { Effect, Path } = await import('effect');
-  const { provedShellGatewayDatabaseSources } = await import(workerData.moduleUrl);
-  const purePath = await Effect.runPromise(
-    Effect.gen(function* () {
-      return yield* Path.Path;
-    }).pipe(Effect.provide(Path.layer)),
-  );
-  const base = new Map(workerData.baseEntries);
-  const packageExports = new Map(workerData.exportEntries);
-  for (const query of workerData.queries) {
-    const sources = new Map(base);
-    for (const file of query.removed) {
-      sources.delete(file);
+  try {
+    const { Effect, Path } = await import('effect');
+    const { shellGatewayDatabaseProofSession } = await import(workerData.moduleUrl);
+    const purePath = await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* Path.Path;
+      }).pipe(Effect.provide(Path.layer)),
+    );
+    const proof = shellGatewayDatabaseProofSession();
+    const base = new Map(workerData.baseEntries);
+    const packageExports = new Map(workerData.exportEntries);
+    for (const query of workerData.queries) {
+      const sources = new Map(base);
+      for (const file of query.removed) {
+        sources.delete(file);
+      }
+      for (const [file, source] of query.overrides) {
+        sources.set(file, source);
+      }
+      const result = [...proof.prove(sources, workerData.root, purePath, packageExports)];
+      parentPort.postMessage({ id: query.id, result });
     }
-    for (const [file, source] of query.overrides) {
-      sources.set(file, source);
-    }
-    const result = [...provedShellGatewayDatabaseSources(sources, workerData.root, purePath, packageExports)];
-    parentPort.postMessage({ id: query.id, result });
+  } catch (cause) {
+    const detail =
+      cause !== null && typeof cause === 'object'
+        ? ('stack' in cause && cause.stack) || ('message' in cause && cause.message) || 'unknown worker error'
+        : String(cause);
+    parentPort.postMessage({
+      error: String(detail),
+    });
+  } finally {
+    parentPort.close();
   }
-})().catch(async (cause) => {
-  const { parentPort } = await import('node:worker_threads');
-  const detail =
-    cause !== null && typeof cause === 'object'
-      ? ('stack' in cause && cause.stack) || ('message' in cause && cause.message) || 'unknown worker error'
-      : String(cause);
-  parentPort.postMessage({
-    error: String(detail),
-  });
-});
+})();
 `;
 
 const proveShellIssuerQueries = (
@@ -231,6 +235,7 @@ const proveShellIssuerQueries = (
   const { promise, reject, resolve } = Promise.withResolvers<readonly (readonly string[])[]>();
   let settled = false;
   let pending = workerCount;
+  let completed = 0;
   const fail = (cause: Error) => {
     if (settled) {
       return;
@@ -273,7 +278,20 @@ const proveShellIssuerQueries = (
         fail(new Error('Malformed Shell issuer proof worker message'));
         return;
       }
+      if (message.id < 0 || message.id >= specs.length || results[message.id] !== undefined) {
+        fail(new Error('Unexpected Shell issuer proof worker message'));
+        return;
+      }
       results[message.id] = message.result;
+      completed += 1;
+      if (completed === specs.length) {
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        for (const running of workers) {
+          void running.terminate();
+        }
+        resolve(results);
+      }
     });
     worker.on('error', fail);
     worker.on('exit', (code) => {
@@ -286,9 +304,18 @@ const proveShellIssuerQueries = (
       }
       pending -= 1;
       if (pending === 0) {
-        settled = true;
-        signal.removeEventListener('abort', onAbort);
-        resolve(results);
+        setImmediate(() => {
+          if (settled) {
+            return;
+          }
+          if (completed === specs.length) {
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            resolve(results);
+            return;
+          }
+          fail(new Error('Shell issuer proof worker exited before returning all results'));
+        });
       }
     });
   };
