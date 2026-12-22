@@ -36,7 +36,10 @@ const all = args.join(' ');
 if (args[0] === 'fetch') process.exit(0);
 if (args[0] === 'symbolic-ref') { console.log(env.CURRENT_BRANCH ?? 'candidate/test'); process.exit(0); }
 if (args[0] === 'status') { console.log(env.LOCAL_DIRTY ?? ''); process.exit(0); }
-if (args[0] === 'rev-parse' && args[1] === 'HEAD') { console.log(read('rebased', env.SHA)); process.exit(0); }
+if (args[0] === 'rev-parse' && (args[1] === 'HEAD' || args.includes('--quiet'))) {
+  console.log(read('rebased', env.SHA));
+  process.exit(0);
+}
 if (args[0] === 'rebase') {
   if (env.REBASE_CONFLICT === '1') process.exit(1);
   write('rebased', env.NEW_SHA ?? env.SHA);
@@ -46,7 +49,8 @@ if (args[0] === 'push') {
   if (all.includes(':refs/heads/demo/sales-crm')) {
     if (env.PUSH === '1') process.exit(1);
     const ref = args.find((arg) => arg.endsWith(':refs/heads/demo/sales-crm'));
-    write('trunk-head', ref.split(':')[0]);
+    const source = ref.split(':')[0];
+    write('trunk-head', source.startsWith('refs/heads/') ? read('rebased', env.SHA) : source);
     process.exit(0);
   }
   if (all.includes('--force-with-lease') && all.includes(':refs/heads/candidate/test')) {
@@ -186,7 +190,7 @@ test('ahead candidate fast-forwards the trunk before proof', (t) => {
   assert.ok(
     result.calls.some(
       ([tool, action, ...args]) =>
-        tool === 'git' && action === 'push' && args.includes(`${sha}:refs/heads/demo/sales-crm`),
+        tool === 'git' && action === 'push' && args.includes('refs/heads/candidate/test:refs/heads/demo/sales-crm'),
     ),
   );
 });
@@ -225,14 +229,18 @@ test('diverged candidate auto-rebases, lands before proof, and releases the new 
   assert.ok(
     result.calls.some(
       ([tool, action, ...args]) =>
-        tool === 'git' && action === 'push' && args.includes(`${next}:refs/heads/demo/sales-crm`),
+        tool === 'git' && action === 'push' && args.includes('refs/heads/candidate/test:refs/heads/demo/sales-crm'),
     ),
   );
   const dispatch = result.calls.find(([tool, command, action]) => tool === 'gh' && command === 'workflow' && action === 'run');
   assert.equal(dispatch[dispatch.indexOf('-f') + 1], `sha=${next}`);
 });
 
-for (const options of [{ POSITION: 'diverged', REBASE_CONFLICT: '1' }, { PROOF: 'narrow' }]) {
+for (const options of [
+  { POSITION: 'diverged', REBASE_CONFLICT: '1' },
+  { POSITION: 'ahead', PUSH: '1', AFTER: 'ahead' },
+  { PROOF: 'narrow' },
+]) {
   test(`refuses release: ${Object.values(options).join(' ')}`, (t) => {
     const result = release(t, options);
     assert.equal(result.status, 1);

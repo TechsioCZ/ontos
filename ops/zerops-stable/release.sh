@@ -82,7 +82,7 @@ say "release commit $sha${branch:+ ($branch)}"
 #    workflow can still release. A concurrent push before landing is resolved by rebasing the candidate and trying
 #    again; once the commit is on the trunk, no further proof invalidation is possible.
 integrate() {
-  local attempt=1 head position current new_sha
+  local attempt=1 head position current new_sha push_source
   while (( attempt <= trunk_attempts )); do
     head="$(gh api "repos/$repo/branches/$trunk" --jq .commit.sha)"
     position="$(compare "$head" "$sha")"
@@ -93,7 +93,14 @@ integrate() {
         ;;
       ahead)
         git fetch -q origin "$sha"
-        if ! git push origin "$sha:refs/heads/$trunk"; then
+        # Use a real local branch as the push source when it points at the commit, so the repository's pre-push
+        # gate can verify the exact head being sent instead of rejecting a raw-SHA push.
+        push_source="$sha"
+        current="$(git symbolic-ref --quiet --short HEAD || true)"
+        if [ -n "$current" ] && [ "$(git rev-parse --verify --quiet "refs/heads/$current")" = "$sha" ]; then
+          push_source="refs/heads/$current"
+        fi
+        if ! git push origin "$push_source:refs/heads/$trunk"; then
           say "push rejected; checking whether another push included $sha"
         fi
         head="$(git ls-remote origin "refs/heads/$trunk" | cut -f1)"
@@ -101,6 +108,11 @@ integrate() {
         if [ "$position" = identical ] || [ "$position" = behind ]; then
           say "$trunk contains $sha (head $head)"
           return 0
+        fi
+        [ "$position" = ahead ] ||
+          say "trunk moved to $head during the push; retrying the rebase"
+        if [ "$position" = ahead ]; then
+          stop "pushing $sha to $trunk was rejected while the trunk still lacks it"
         fi
         ;;
     esac
