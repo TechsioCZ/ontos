@@ -82,3 +82,34 @@ enrollment and reactivates the stock route that the legacy-scope migration retir
 
 The stage stock source is qualified by namespace `akros-erp`, external scope `akros`, customer configuration `akros`
 and issuer `{"backendId": "akros-erp", "backendKind": "external_business_system"}`.
+
+## Local import benchmarks
+
+Two opt-in integration benchmarks measure the real Shell ingress, governed dispatch, durable admission, worker and
+native owner path on an isolated schema-only database clone with its own loopback ports. They never contact DEV or
+any other deployment:
+
+- `scripts/integration/symmy-customer-import-benchmark.test.mts` — customers through the real
+  `bootstrapSymmyDemoCustomerAuthority('apply')`. Knobs: `ONTOS_BENCH_CUSTOMERS`, `ONTOS_BENCH_BATCH_SIZE`,
+  `ONTOS_BENCH_CONCURRENCY`.
+- `scripts/integration/symmy-product-import-benchmark.test.mts` — products through the managed `productsBatch`
+  route and the real Catalog owner. Knobs: `ONTOS_PRODUCT_BENCH_PRODUCTS`, `ONTOS_PRODUCT_BENCH_BATCH_SIZE`,
+  `ONTOS_PRODUCT_BENCH_CONCURRENCY`, `ONTOS_PRODUCT_BENCH_VARIANT_SKU` (one `AssignVariantSku` effect and one plan
+  item per product; halves the batch size to stay within the 16-item plan limit).
+
+Measured locally on 2026-12-22 (fixture setup excluded from `wallSec`; 0 failed effects and 0 dead deliveries in every
+run):
+
+| Run                                                                                | Wall    | Rate             | Admission | Notes                                                                                        |
+| ---------------------------------------------------------------------------------- | ------- | ---------------- | --------- | -------------------------------------------------------------------------------------------- |
+| 2,048 customers, batch 16, submit concurrency 2                                    | 365.5 s | 5.60 customers/s | 300.1 s   | 6,144 accepted effects; names only, no contacts/addresses. Extrapolated 50,000 ≈ 2 h 29 min. |
+| 20,000 products, batch 16, submit concurrency 4                                    | 312.1 s | 64.08 products/s | 48.0 s    | 20,000 accepted effects; identifier, name and one variant identifier, no variant SKU.        |
+| 1,024 products with `ONTOS_PRODUCT_BENCH_VARIANT_SKU=true`, batch 8, concurrency 4 | 37.1 s  | 27.63 products/s | 4.9 s     | 2,048 accepted effects; extrapolated 20,000 ≈ 12 min.                                        |
+
+The customer path costs three owner Actions per customer (`create-party`, `counterparty-customer-onboard`,
+`ensure-retail-customer-profile`) plus one Privacy subject admission and one Privacy eligibility check per customer.
+Every owner Action runs in a transaction holding Core's tenant-wide write lock (`ModuleStateGate.recheckWrite` locks
+`core.tenants FOR NO KEY UPDATE`), so worker concurrency above 4 thrashes the lock queue and slows the import (a local
+512-customer run took 95.4 s at concurrency 8 versus 88.8 s at concurrency 4). Raising the customer import above
+~6 customers/s needs bulk owner Actions (one transaction per batch of customers), not a larger Symmy batch or more
+worker concurrency.
