@@ -301,9 +301,15 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   externalPriceSourceScopesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   priceDefinitionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   priceGroupSourcePricesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  priceResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  priceResultLookupReadApiLive.pipe(
+    GovernedReadLayer.provide(governedReadRuntimeLive),
+    Layer.provide(governedActionRuntimeLive),
+  ),
   priceScheduleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  priceSourceResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  priceSourceResultLookupReadApiLive.pipe(
+    GovernedReadLayer.provide(governedReadRuntimeLive),
+    Layer.provide(governedActionRuntimeLive),
+  ),
   publicOfferPriceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quantityTierResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quotationResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

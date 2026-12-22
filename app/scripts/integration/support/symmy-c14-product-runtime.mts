@@ -35,6 +35,7 @@ import {
   Path,
   Queue,
   Ref,
+  Schedule,
   Schema,
   Stream,
 } from 'effect';
@@ -709,5 +710,30 @@ export const expireCrashedWorkerLeases = Effect.fn('SymmyC14ProductFixture.expir
       and state='attempting' and lease_until > clock_timestamp()
     returning effect_id`;
     return { deliveries, effects };
+  },
+);
+
+/**
+ * Waits for the worker's current delivery attempt to finish (successful or declared failure) before a test
+ * simulates lease expiry. Owner requests already in flight keep their original claim until they finish; expiring the
+ * claim first would turn those completions into recorded authorization denials for valid work.
+ */
+export const awaitDeliveryAttemptSettled = Effect.fn('SymmyC14ProductFixture.awaitDeliveryAttemptSettled')(
+  function* awaitAttempt(admin: PgClient.PgClient, input: { readonly jobId: string; readonly tenantId: string }) {
+    return yield* admin<{ status: string }>`select d.status
+      from core.outbox_deliveries d
+      join core.outbox_messages m on m.outbox_message_id=d.outbox_message_id
+      where m.tenant_id=${input.tenantId}
+        and m.topic='integration.symmy.job-admitted.v1'
+        and d.worker_key='integration.symmy.execute-symmy-job'
+        and m.payload_json->>'jobId'=${input.jobId}
+        and d.status in ('pending','processing')
+    `.pipe(
+      Effect.repeat({
+        schedule: Schedule.spaced(Duration.millis(50)),
+        until: (rows) => rows.length === 1 && rows[0]?.status === 'pending',
+      }),
+      Effect.timeout(Duration.seconds(20)),
+    );
   },
 );
