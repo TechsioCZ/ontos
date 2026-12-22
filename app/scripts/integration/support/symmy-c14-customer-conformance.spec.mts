@@ -585,6 +585,12 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
               targetKinds: ['PARTY'],
             }) as const,
         ),
+        {
+          allowTargetless: false,
+          consumerModuleId: partyModuleId,
+          operation: 'ONBOARD_COUNTERPARTY_CUSTOMER',
+          targetKinds: ['PARTY'],
+        },
         ...['customer-profile-source.write', 'customer-profile-source.read'].map(
           (operation) =>
             ({
@@ -896,7 +902,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     // The worker retries the uncertain effect after its delivery backoff, at most 30 seconds.
     const completed = yield* observeUntil(
       onlyLostPartyCreateUncertain,
-      (rows) => rows.length === 2 && rows.every(({ state }) => state === 'settled'),
+      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
       1800,
     ).pipe(
       Effect.tapError(() =>
@@ -917,7 +923,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
               Effect.flatMap(Effect.logError),
             ),
             admin`select action_key,status,count(*)::integer as count from core.action_invocations
-                  where tenant_id=${tenantId} and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')
+                  where tenant_id=${tenantId} and action_key in ('party.registry.create-party','party.registry.counterparty-customer-onboard','commerce.customer-context.ensure-retail-customer-profile')
                   group by action_key,status`.pipe(Effect.flatMap(Effect.logError)),
           ],
           { concurrency: 1 },
@@ -926,8 +932,10 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     );
     expect(completed.map(({ effect_key }) => effect_key)).toContain(partyCreateEffectKey);
     const partyEffect = completed.find(({ effect_key }) => effect_key === partyCreateEffectKey);
+    const onboardEffect = completed.find(({ effect_key }) => effect_key === 'counterparty-onboard');
     const profileEffect = completed.find(({ effect_key }) => effect_key === 'retail-profile');
     assert.isOk(partyEffect);
+    assert.isOk(onboardEffect);
     assert.isOk(profileEffect);
     // The lost response left the create-party indeterminate at the observed version. Its first recovery
     // claim (+1, attempting) must settle it (+1, settled); any further uncertainty or claim adds more.
@@ -940,18 +948,23 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const profileReceipt = yield* Schema.decodeUnknownEffect(profileReceiptSchema)(profileEffect.owner_receipt);
     expect(profileReceipt.partyRef).toEqual(partyReceipt.partyRef);
     expect(profileReceipt.profileRef.tenantId).toBe(tenantId);
-    const partyInvocationId = Option.getOrUndefined(partyEffect.owner_invocation_id);
-    const profileInvocationId = Option.getOrUndefined(profileEffect.owner_invocation_id);
-    if (partyInvocationId === undefined || profileInvocationId === undefined) {
+    const invocationIds = Option.all([
+      partyEffect.owner_invocation_id,
+      onboardEffect.owner_invocation_id,
+      profileEffect.owner_invocation_id,
+    ]);
+    if (Option.isNone(invocationIds)) {
       return yield* unavailable('Settled customer effects must retain their actual Core native invocation identities');
     }
+    const [partyInvocationId, onboardInvocationId, profileInvocationId] = invocationIds.value;
     const [nativeExecutions] = yield* admin<{
       count: number;
     }>`select count(*)::integer as count from core.action_invocations
           where tenant_id=${tenantId} and principal_id=${systemId} and legal_entity_id=${legalEntityId} and status='succeeded'
           and ((action_invocation_id=${partyInvocationId} and action_key='party.registry.create-party')
+            or (action_invocation_id=${onboardInvocationId} and action_key='party.registry.counterparty-customer-onboard')
             or (action_invocation_id=${profileInvocationId} and action_key='commerce.customer-context.ensure-retail-customer-profile'))`;
-    expect(nativeExecutions?.count).toBe(2);
+    expect(nativeExecutions?.count).toBe(3);
     const [counts] = yield* admin<{ linked: number; parties: number; profiles: number }>`select
           (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
           (select count(*)::integer from commerce_customer_context.customer_profiles where tenant_id=${tenantId}) as profiles,
@@ -959,11 +972,12 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     expect(counts).toEqual({ linked: 1, parties: 1, profiles: 1 });
     yield* expectSavedPartyReply(admin, { partyInvocationId, partyRef: partyReceipt.partyRef, tenantId });
     expect(yield* submit).toEqual(accepted);
-    const [writes] = yield* admin<{ party: number; profile: number }>`select
+    const [writes] = yield* admin<{ onboard: number; party: number; profile: number }>`select
           count(*) filter(where action_key='party.registry.create-party' and status='succeeded')::integer as party,
+          count(*) filter(where action_key='party.registry.counterparty-customer-onboard' and status='succeeded')::integer as onboard,
           count(*) filter(where action_key='commerce.customer-context.ensure-retail-customer-profile' and status='succeeded')::integer as profile
           from core.action_invocations where tenant_id=${tenantId}`;
-    expect(writes).toEqual({ party: 1, profile: 1 });
+    expect(writes).toEqual({ onboard: 1, party: 1, profile: 1 });
     yield* Effect.logInfo(
       'INTERNAL_C14 actual named Party and dependent Retail profile settled with exact native Core identities',
     );
@@ -1087,14 +1101,15 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const tenantRows = admin<{ parties: number; profiles: number }>`select
           (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
           (select count(*)::integer from commerce_customer_context.customer_profiles where tenant_id=${tenantId}) as profiles`;
-    const ownerWrites = admin<{ party: number; profile: number }>`select
+    const ownerWrites = admin<{ onboard: number; party: number; profile: number }>`select
           count(*) filter(where action_key='party.registry.create-party' and status='succeeded')::integer as party,
+          count(*) filter(where action_key='party.registry.counterparty-customer-onboard' and status='succeeded')::integer as onboard,
           count(*) filter(where action_key='commerce.customer-context.ensure-retail-customer-profile' and status='succeeded')::integer as profile
           from core.action_invocations where tenant_id=${tenantId}`;
     if (scenario === 'readback') {
       // The refused reads and wrong-route controls above created nothing and ran no further owner action.
       expect((yield* tenantRows)[0]).toEqual({ parties: 1, profiles: 1 });
-      expect((yield* ownerWrites)[0]).toEqual({ party: 1, profile: 1 });
+      expect((yield* ownerWrites)[0]).toEqual({ onboard: 1, party: 1, profile: 1 });
       // Fill one normal partner page through the actual governed intake and owners, without inserting profiles,
       // Party receipts or Privacy subjects. Its export measures the complete runtime-role proof path, not an admin
       // lookup on copies of indexes. The fixed limit keeps page cost comparable in CI (the first customer is above).
@@ -1110,7 +1125,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         (offset) => {
           const customers = pageCustomers.slice(offset, offset + 16);
           return submitFor(`${pageKey}_${offset}`, customersBody(...customers)).pipe(
-            Effect.map((job) => ({ ...job, expected: customers.length * 2 })),
+            Effect.map((job) => ({ ...job, expected: customers.length * 3 })),
           );
         },
         { concurrency: 1 },
@@ -1194,7 +1209,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${roundTripJob.jobId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
       ),
-      (rows) => rows.length === 2 && rows.every(({ state }) => state === 'settled'),
+      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1219,9 +1234,9 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const retainedNativeIds = [...completed, ...roundTripEffects].map((effect) =>
       Option.getOrThrow(effect.owner_invocation_id),
     );
-    expect(new Set(retainedNativeIds).size).toBe(4);
+    expect(new Set(retainedNativeIds).size).toBe(6);
     const [allWrites] = yield* ownerWrites;
-    expect(allWrites).toEqual({ party: 2, profile: 2 });
+    expect(allWrites).toEqual({ onboard: 2, party: 2, profile: 2 });
     const [binding] = yield* sourceBinding;
     // The source binding of the record moved to the newest observation, with a later order.
     expect(binding?.source_occurrence_id).toBe(roundTripSource.occurrenceId);
@@ -1249,7 +1264,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${secondAccepted.jobId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
       ),
-      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
+      (rows) => rows.length === 4 && rows.every(({ state }) => state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1294,7 +1309,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${resend.jobId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
       ),
-      (rows) => rows.length === 3 && rows.every((row) => row.state === 'settled'),
+      (rows) => rows.length === 4 && rows.every((row) => row.state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1328,7 +1343,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     }>`select count(*)::integer as count from party.party_contact_points where tenant_id=${tenantId}`;
     assert.isOk(contactCount !== undefined);
     expect(contactCount.count).toBe(1);
-    expect((yield* ownerWrites)[0]).toEqual({ party: 4, profile: 4 });
+    expect((yield* ownerWrites)[0]).toEqual({ onboard: 4, party: 4, profile: 4 });
     yield* secondWorker.child.kill();
     yield* secondWorker.child.exitCode;
     yield* Effect.logInfo({ phase: 'customer-roundtrip-and-search-accepted' });
@@ -1353,8 +1368,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const [afterDisableWrites] = yield* admin<{
       count: number;
     }>`select count(*)::integer as count from core.action_invocations
-          where tenant_id=${tenantId} and status='succeeded' and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')`;
-    expect(afterDisableWrites?.count).toBe(8);
+          where tenant_id=${tenantId} and status='succeeded' and action_key in ('party.registry.create-party','party.registry.counterparty-customer-onboard','commerce.customer-context.ensure-retail-customer-profile')`;
+    expect(afterDisableWrites?.count).toBe(12);
     yield* disabledWorker.child.kill();
     yield* disabledWorker.child.exitCode;
     yield* Effect.logInfo({ phase: 'customer-scenario-complete' });

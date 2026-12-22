@@ -488,17 +488,27 @@ export const runSymmyCustomerImportBenchmark = Effect.fn('SymmyCustomerImport.be
     idempotencyKey: string,
     batch: readonly unknown[] = [customer],
   ) {
-    const response = yield* client.post(`${shell.baseUrl}/api/symmy/v1/customers/batch`, {
-      body: yield* HttpBody.json({ customers: batch }),
-      headers: { ...headers, 'idempotency-key': idempotencyKey },
-    });
-    if (response.status !== 202) {
-      const problem = fixtureDiagnosticTail(yield* response.text);
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const response = yield* client.post(`${shell.baseUrl}/api/symmy/v1/customers/batch`, {
+        body: yield* HttpBody.json({ customers: batch }),
+        headers: { ...headers, 'idempotency-key': idempotencyKey },
+      });
+      if (response.status === 202) {
+        return (yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema))))
+          .jobId;
+      }
+      const body = yield* response.text;
+      const problem = fixtureDiagnosticTail(body);
+      if (response.status === 503 && body.includes('"retryable":true') && attempt < maxAttempts) {
+        yield* Effect.sleep(Duration.millis(250 * 2 ** (attempt - 1)));
+        continue;
+      }
       return yield* unavailable(
         `${customer.customerId} was answered ${String(response.status)}: ${problem}; ${yield* diagnostics}`,
       );
     }
-    return (yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)))).jobId;
+    return yield* unavailable(`${customer.customerId} admission exceeded ${String(maxAttempts)} attempts`);
   });
   const jobStatus = (jobId: string) =>
     client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${jobId}`, { headers }).pipe(

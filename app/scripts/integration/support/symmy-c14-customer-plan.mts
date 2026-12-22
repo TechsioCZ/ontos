@@ -24,6 +24,7 @@ const InputSchema = Schema.Struct({
 });
 export type InternalCustomerPlanInput = typeof InputSchema.Type;
 const partyEffectKey = 'party-create';
+const onboardEffectKey = 'counterparty-onboard';
 
 /** One explicit source record, with separate canonical Party and Commerce effects, as the encoded plan data. */
 export const symmyC14CustomerPlanData = (input: InternalCustomerPlanInput) => {
@@ -74,6 +75,35 @@ export const symmyC14CustomerPlanData = (input: InternalCustomerPlanInput) => {
             },
             operation: {
               entrypointKey: 'party.registry.create-party',
+              moduleId: 'party.registry',
+              schemaVersion: '1',
+            },
+          },
+          {
+            dependsOn: [partyEffectKey],
+            effectKey: onboardEffectKey,
+            intent: {
+              _tag: 'OnboardCounterpartyCustomerFromParty',
+              fromPartyEffect: { effectKey: partyEffectKey, itemKey: 'customer' },
+              payload: {
+                counterpartyProvenance: {
+                  evidenceReference: input.recordId,
+                  method: 'APPROVED_COMMERCIAL_RELATIONSHIP',
+                  reason: 'The explicit Symmy customer record asserts a counterparty context for this person.',
+                  source: input.sourceRouteId,
+                },
+                customerEvidence: {
+                  evidenceReference: input.recordId,
+                  method: 'APPROVED_PURCHASING_RELATIONSHIP',
+                  reason: 'The explicit Symmy customer record asserts the CUSTOMER role.',
+                  source: input.sourceRouteId,
+                },
+                sourceReference: partySourceReference,
+                validFrom: observedAt,
+              },
+            },
+            operation: {
+              entrypointKey: 'party.registry.counterparty-customer-onboard',
               moduleId: 'party.registry',
               schemaVersion: '1',
             },

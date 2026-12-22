@@ -253,7 +253,7 @@ const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptio
     ...(options.includePriceGroup === true ? ([priceGroupApp] as const) : []),
     symmyAppId,
   ] as const,
-  expectedEffects: 2,
+  expectedEffects: 3,
   includePriceGroup: options.includePriceGroup === true,
   workloads: [
     ...customerFixtureWorkloads,
@@ -482,6 +482,14 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     const standingPrivacy = yield* seedSourceProcessingNativeFixture({
       ...privacyGovernance,
       contexts: customerPrivacyContexts,
+      grants: [
+        {
+          allowTargetless: false,
+          consumerModuleId: partyModuleId,
+          operation: 'ONBOARD_COUNTERPARTY_CUSTOMER',
+          targetKinds: ['PARTY'],
+        },
+      ],
     });
     expect(standingPrivacy.plans).toEqual([]);
     expect(standingPrivacy.subjectRefs).toEqual([]);
@@ -665,7 +673,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
           Effect.flatMap(Effect.logError),
         ),
         admin`select action_key,status,count(*)::integer as count from core.action_invocations
-                where tenant_id=${tenantId} and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')
+                where tenant_id=${tenantId} and action_key in ('party.registry.create-party','party.registry.counterparty-customer-onboard','commerce.customer-context.ensure-retail-customer-profile')
                 group by action_key,status`.pipe(Effect.flatMap(Effect.logError)),
       ],
       { concurrency: 1 },
@@ -682,16 +690,19 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     ).pipe(Effect.tapError(() => dependencyDiagnostics));
     expect(completed.map(({ effect_key }) => effect_key)).toContain('party-create');
     const partyEffect = completed.find(({ effect_key }) => effect_key === 'party-create');
+    const onboardEffect = completed.find(({ effect_key }) => effect_key === 'counterparty-onboard');
     const profileEffect = completed.find(({ effect_key }) => effect_key === 'retail-profile');
     assert.isOk(partyEffect);
+    assert.isOk(onboardEffect);
     assert.isOk(profileEffect);
     const partyReceipt = yield* Schema.decodeUnknownEffect(partyReceiptSchema)(partyEffect.owner_receipt);
     const profileReceipt = yield* Schema.decodeUnknownEffect(profileReceiptSchema)(profileEffect.owner_receipt);
     expect(profileReceipt.partyRef).toEqual(partyReceipt.partyRef);
     expect(profileReceipt.profileRef.tenantId).toBe(tenantId);
     const partyInvocationId = Option.getOrUndefined(partyEffect.owner_invocation_id);
+    const onboardInvocationId = Option.getOrUndefined(onboardEffect.owner_invocation_id);
     const profileInvocationId = Option.getOrUndefined(profileEffect.owner_invocation_id);
-    if (partyInvocationId === undefined || profileInvocationId === undefined) {
+    if (partyInvocationId === undefined || onboardInvocationId === undefined || profileInvocationId === undefined) {
       return yield* unavailable('Settled customer effects must retain their actual Core native invocation identities');
     }
     const [nativeExecutions] = yield* admin<{
@@ -699,19 +710,21 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     }>`select count(*)::integer as count from core.action_invocations
           where tenant_id=${tenantId} and principal_id=${systemId} and legal_entity_id=${legalEntityId} and status='succeeded'
           and ((action_invocation_id=${partyInvocationId} and action_key='party.registry.create-party')
+            or (action_invocation_id=${onboardInvocationId} and action_key='party.registry.counterparty-customer-onboard')
             or (action_invocation_id=${profileInvocationId} and action_key='commerce.customer-context.ensure-retail-customer-profile'))`;
-    expect(nativeExecutions?.count).toBe(2);
+    expect(nativeExecutions?.count).toBe(3);
     const [counts] = yield* admin<{ linked: number; parties: number; profiles: number }>`select
           (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
           (select count(*)::integer from commerce_customer_context.customer_profiles where tenant_id=${tenantId}) as profiles,
           (select count(*)::integer from commerce_customer_context.retail_customer_profiles p join party.parties a on a.party_id::text=p.party_resource_id and a.tenant_id=p.tenant_id where p.tenant_id=${tenantId} and a.current_type='PERSON' and a.first_name='Internal' and a.last_name='Customer') as linked`;
     expect(counts).toEqual({ linked: 1, parties: 1, profiles: 1 });
     expect(yield* submit).toEqual(accepted);
-    const [writes] = yield* admin<{ party: number; profile: number }>`select
+    const [writes] = yield* admin<{ onboard: number; party: number; profile: number }>`select
           count(*) filter(where action_key='party.registry.create-party' and status='succeeded')::integer as party,
+          count(*) filter(where action_key='party.registry.counterparty-customer-onboard' and status='succeeded')::integer as onboard,
           count(*) filter(where action_key='commerce.customer-context.ensure-retail-customer-profile' and status='succeeded')::integer as profile
           from core.action_invocations where tenant_id=${tenantId}`;
-    expect(writes).toEqual({ party: 1, profile: 1 });
+    expect(writes).toEqual({ onboard: 1, party: 1, profile: 1 });
     yield* Effect.logInfo(
       'INTERNAL_C14 actual named Party and dependent Retail profile settled with exact native Core identities',
     );
