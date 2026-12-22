@@ -5,7 +5,8 @@ import { expect, it } from 'effect-rstest';
 
 import {
   DECISION_AT,
-  accessAdminTemplateLayer,
+  SharedAccessAdminCase,
+  sharedAccessAdminCaseLayer,
   withAccessAdminCase,
 } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
@@ -265,13 +266,18 @@ const workloadQuestionOf = Effect.fn('GateInvariant.workloadQuestion')(function*
   };
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 seconds' })(
+const withSharedCase = <Value, Failure>(run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>) =>
+  Effect.gen(function* sharedCase() {
+    return yield* run(yield* SharedAccessAdminCase);
+  });
+
+it.layer(sharedAccessAdminCaseLayer, { excludeTestServices: true, timeout: '120 seconds' })(
   'the gate pairs a tenant only with its own principals and companies',
   (suite) => {
     suite.effect(
       'every scope mode refuses a principal or a company of another tenant',
       () =>
-        withAccessAdminCase((accessCase) =>
+        withSharedCase((accessCase) =>
           Effect.gen(function* everyMode() {
             const answers = yield* Effect.forEach(
               QUESTIONS,
@@ -301,7 +307,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     suite.effect(
       'an inspection refuses a company of another tenant in every scope mode, as the gate does',
       () =>
-        withAccessAdminCase((accessCase) =>
+        withSharedCase((accessCase) =>
           Effect.gen(function* inspections() {
             const answers = yield* Effect.forEach(
               QUESTIONS,
@@ -327,7 +333,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     suite.effect(
       'the description path (a batch of inspections) refuses a foreign company row by row, as the gate does',
       () =>
-        withAccessAdminCase((accessCase) =>
+        withSharedCase((accessCase) =>
           Effect.gen(function* describedBatches() {
             const [ours] = accessCase.companies;
             const [foreign] = accessCase.foreignCompanies;
@@ -344,7 +350,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     suite.effect(
       'a page of tenant-context LISTs with a company selected reads its scope once',
       () =>
-        withAccessAdminCase((accessCase) =>
+        withSharedCase((accessCase) =>
           Effect.gen(function* measuredListPage() {
             const declaration = yield* publishedDeclaration(accessCase);
             const [ours] = accessCase.companies;
@@ -372,7 +378,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     suite.effect(
       'a batch decides each row in its own company: a foreign row is refused, never admitted or spilled over, and writes no evidence row',
       () =>
-        withAccessAdminCase((accessCase) =>
+        withSharedCase((accessCase) =>
           Effect.gen(function* batches() {
             const questions = yield* batchQuestionsOf(accessCase);
             const expected = ['ALLOWED', 'DENIED', 'ALLOWED', 'DENIED', 'DENIED', 'ALLOWED'];

@@ -12,8 +12,8 @@ import { tenantModuleTargetTestCarrier } from '../support/tenant-module-target-c
 import { requireAdministrator } from '../../api/auth/demo-accounts.ts';
 import {
   DECISION_AT,
-  accessAdminTemplateLayer,
-  withAccessAdminCase,
+  SharedAccessAdminCase,
+  sharedAccessAdminCaseLayer,
 } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
 
@@ -134,11 +134,16 @@ const lifecycleFor = Effect.fn('CallSites.lifecycle')(function* lifecycleFor(
   return (yield* accessCase.gate.decide(agentAdministrationQuestionOf(scope, DECISION_AT))).outcome;
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 seconds' })(
+const withSharedCase = <Value, Failure>(run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>) =>
+  Effect.gen(function* sharedCase() {
+    return yield* run(yield* SharedAccessAdminCase);
+  });
+
+it.layer(sharedAccessAdminCaseLayer, { excludeTestServices: true, timeout: '180 seconds' })(
   'the gate questions are asked at their call sites',
   (suite) => {
     suite.effect('agent management: requireAdministrator admits the company administrators only', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* agentManagement() {
           expect(yield* administers(accessCase, 'owner')).toBe(true);
           expect(yield* administers(accessCase, 'companyAdmin')).toBe(true);
@@ -149,7 +154,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
     );
 
     suite.effect('People search prepare: hits only for those the People list admits', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* peopleSearch() {
           expect(yield* peopleHits(accessCase, 'owner')).toHaveLength(1);
           expect(yield* peopleHits(accessCase, 'member')).toEqual([]);
@@ -161,7 +166,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
     );
 
     suite.effect("revocation notes prepare: others' notes only for connected-apps administrators", () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* revocationNotes() {
           const grants = {
             mine: '00000000-0000-4000-8000-0000000000a1',
@@ -182,7 +187,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
      * tenant at all: neither gets it.
      */
     suite.effect('release hint: for every member of the tenant, and for no one else', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* releaseHint() {
           expect(yield* releaseHintFor(accessCase, 'owner')).toBe(true);
           expect(yield* releaseHintFor(accessCase, 'member')).toBe(true);
@@ -193,7 +198,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
     );
 
     suite.effect('connected apps: the handlers see a company administrator only where they administer', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* connectedApps() {
           const [companyA, companyB] = accessCase.companies;
           expect(yield* connectedAppsFor(accessCase, 'owner', companyA)).toBe(true);
@@ -206,7 +211,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
     );
 
     suite.effect('agent withdrawal: the question the preflight prepares admits the agent administrators only', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* withdrawal() {
           expect(yield* lifecycleFor(accessCase, 'owner')).toBe('ALLOWED');
           expect(yield* lifecycleFor(accessCase, 'companyAdmin')).toBe('ALLOWED');

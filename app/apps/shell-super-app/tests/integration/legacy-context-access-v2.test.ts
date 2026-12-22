@@ -10,7 +10,8 @@ import { agentAdministrationDecision } from '../../api/auth/administration-acces
 import { peopleAdministrationCapability } from '../../api/auth/demo-accounts.ts';
 import {
   DECISION_AT,
-  accessAdminTemplateLayer,
+  SharedAccessAdminCase,
+  sharedAccessAdminCaseLayer,
   withAccessAdminCase,
 } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
@@ -158,11 +159,16 @@ const connectedAgent = Effect.fn('LegacyRows.connectedAgent')(function* connecte
   return { ...trusted, correlationId: 'legacy-rows:agent', legalEntityId: companyA, tenantId: accessCase.tenantId };
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 seconds' })(
+const withSharedCase = <Value, Failure>(run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>) =>
+  Effect.gen(function* sharedCase() {
+    return yield* run(yield* SharedAccessAdminCase);
+  });
+
+it.layer(sharedAccessAdminCaseLayer, { excludeTestServices: true, timeout: '120 seconds' })(
   'legacy context-access questions on a v2-only tenant',
   (suite) => {
     suite.effect('row 1: the People navigation flag follows the People list read', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* peopleNavigation() {
           expect(yield* canManagePeople(accessCase, 'owner')).toBe(true);
           expect(yield* canManagePeople(accessCase, 'member')).toBe(false);
@@ -172,7 +178,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('row 1: agent administration follows the Agents administration surface, per company', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* agentAdministrationRows() {
           const [companyA, companyB] = accessCase.companies;
           expect(yield* agentAdministration(accessCase, 'owner', companyA)).toBe('ALLOWED');
@@ -186,7 +192,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('row 2: the tenant release hint follows tenant-context page dispatch', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* tenantReleaseHintRows() {
           expect(yield* tenantReleaseHint(accessCase, 'owner')).toBe('ALLOWED');
           // Tenant-context page dispatch is part of the Shell frame (baseline): a member of the tenant may load it as
@@ -198,7 +204,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect("row 4: an agent's pending proposals are withdrawn by those who may disable the agent", () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* proposalWithdrawalRows() {
           const [companyA, companyB] = accessCase.companies;
           expect(yield* withdrawsAgentProposals(accessCase, 'owner', companyA)).toBe(true);
@@ -211,7 +217,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect("row 5: connected-apps administration and others' revocation notes follow the new admin right", () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* connectedAppsAdministration() {
           const [companyA, companyB] = accessCase.companies;
           expect(yield* administersConnections(accessCase, 'owner', companyA)).toBe(true);
@@ -244,7 +250,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
     );
 
     suite.effect('row 3: a person is found exactly by those who may list the company people', () =>
-      withAccessAdminCase((accessCase) =>
+      withSharedCase((accessCase) =>
         Effect.gen(function* peopleSearchVisibility() {
           expect(yield* findsPeople(accessCase, 'owner')).toBe(true);
           expect(yield* findsPeople(accessCase, 'member')).toBe(false);
