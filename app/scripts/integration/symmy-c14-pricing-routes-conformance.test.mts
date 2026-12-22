@@ -10,7 +10,19 @@ import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-j
 import { PricingInstantSchema } from '@app/pricing-contracts/current-supported-currencies';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { assert, expect, it } from 'effect-rstest';
-import { Array as EffectArray, Cause, DateTime, Duration, Effect, Exit, Layer, Order, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Cause,
+  Clock,
+  DateTime,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Order,
+  Redacted,
+  Schema,
+} from 'effect';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
@@ -31,10 +43,17 @@ const pricingFixturePurpose = 'implementation-1096-registered-workload-gateway';
 const waitUntil = Effect.fn('InternalC14PricingRoutes.waitUntil')(function* waitUntil(
   at: Parameters<typeof DateTime.toEpochMillis>[0],
 ) {
-  const remaining = DateTime.toEpochMillis(at) - DateTime.toEpochMillis(yield* DateTime.now);
+  const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+  const remaining = DateTime.toEpochMillis(at) - startedAt;
   if (remaining > 0) {
     yield* Effect.sleep(Duration.millis(remaining));
   }
+  yield* Effect.logInfo({
+    effectiveAt: DateTime.formatIso(at),
+    elapsedMs: (yield* Clock.currentTimeMillis) - startedAt,
+    phase: 'pricing-effective-time-wait',
+    remainingMs: remaining,
+  });
 });
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -69,9 +88,16 @@ const projectionSchema = Schema.Struct({
 });
 const observe = <A, E, R>(reason: string, read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
   Effect.gen(function* observeNativeResult() {
+    const startedAt = yield* Clock.currentTimeMillis;
     for (let attempt = 0; attempt < 120; attempt += 1) {
       const value = yield* read;
       if (done(value)) {
+        yield* Effect.logInfo({
+          elapsedMs: (yield* Clock.currentTimeMillis) - startedAt,
+          failureMessage: reason,
+          phase: 'pricing-status-ready',
+          reads: attempt + 1,
+        });
         return value;
       }
       yield* Effect.sleep(Duration.millis(250));
@@ -208,8 +234,7 @@ const assertExistingListDoesNotBlockNewOne = Effect.fn('InternalC14PricingRoutes
       `Mixed lists starting ${startsAt}; native Group: ${yield* fixture.groupOwner.diagnostic}`,
     ).toEqual(['conflict', 'accepted_change']);
     expect((yield* groupCount)[0]?.count).toBe((before?.count ?? 0) + 1);
-    // A list is readable once its definition starts, so the projections that follow wait for it.
-    yield* waitUntil(DateTime.makeUnsafe(startsAt));
+    return DateTime.makeUnsafe(startsAt);
   },
 );
 
@@ -262,7 +287,7 @@ const assertForeignTenantPrices = Effect.fn('InternalC14PricingRoutes.foreignTen
       count: number;
     }>`select count(*)::integer as count from pricing.prices where tenant_id=${fixture.tenantId}`;
     expect(prices?.count).toBe(1);
-    yield* waitUntil(DateTime.makeUnsafe(startsAt));
+    return DateTime.makeUnsafe(startsAt);
   },
 );
 
@@ -273,9 +298,11 @@ it.live(
     withFixtureStaffWriters(
       Effect.scoped(
         Effect.gen(function* nativePriceListRoutes() {
+          const fixtureStartedAt = yield* Clock.currentTimeMillis;
           const fixture = yield* makeInternalC14PricingRouteFixture();
           let currentWorker = fixture.worker;
-          yield* Effect.logInfo({ phase: 'pricing-fixture-ready' });
+          const scenarioStartedAt = yield* Clock.currentTimeMillis;
+          yield* Effect.logInfo({ elapsedMs: scenarioStartedAt - fixtureStartedAt, phase: 'pricing-fixture-ready' });
           yield* Effect.addFinalizer((exit) =>
             Exit.isFailure(exit)
               ? Effect.logError(
@@ -751,8 +778,11 @@ it.live(
                 ),
               ),
             );
-          yield* assertExistingListDoesNotBlockNewOne(fixture, groupLists[0], settleLists);
-          yield* assertForeignTenantPrices(fixture, { priceFacts, settleLists });
+          // Settle each write in order. The foreign-tenant batch does not read the mixed list, so its
+          // own full scheduling lead can run while the mixed list is still waiting to become Current.
+          const mixedStart = yield* assertExistingListDoesNotBlockNewOne(fixture, groupLists[0], settleLists);
+          const foreignStart = yield* assertForeignTenantPrices(fixture, { priceFacts, settleLists });
+          yield* waitUntil(DateTime.max(mixedStart, foreignStart));
 
           const selectedAt = DateTime.formatIso(yield* DateTime.now);
           const batchPrice = { ...publicPrice({ ...priceFacts, at: selectedAt }), operation: 'DEFINE' };
@@ -1106,7 +1136,10 @@ it.live(
           const unavailable = yield* get(firstPageQuery, 503);
           expect(unavailable.status).toBe(503);
           assert.isTrue(all.every(({ code }) => code.length > 0));
-          yield* Effect.logInfo({ phase: 'pricing-scenario-complete' });
+          yield* Effect.logInfo({
+            elapsedMs: (yield* Clock.currentTimeMillis) - scenarioStartedAt,
+            phase: 'pricing-scenario-complete',
+          });
           return yield* Effect.void;
         }),
       ).pipe(
