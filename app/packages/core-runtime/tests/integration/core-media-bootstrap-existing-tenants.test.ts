@@ -2556,31 +2556,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   suite.effect(
     'a bootstrap racing a later publication pins one complete release and owes exactly what it missed',
     () =>
-      withStage((stage) =>
-        Effect.gen(function* bootstrapRacingPublication() {
-          yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
-          const next = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
-          const tenantId = yield* stage.uuid;
-          const bootstrap = bootstrapTenant(stage, next, { offset: 100, tenantId });
-          const [, raced] = yield* Effect.all([publish(stage, next), Effect.exit(bootstrap)], { concurrency: 2 });
-          // A bootstrap overtaken by the publication is refused; running it again completes it.
-          if (Exit.isFailure(raced)) {
-            expect(Cause.pretty(raced.cause)).toContain('access_changes_catalog_conflict');
-          }
-          const racing = Exit.isSuccess(raced) ? raced.value : yield* bootstrap;
-          const repaired = yield* publish(stage, next);
-          expect([repaired.outcome, repaired.incompleteTenants]).toEqual(['unchanged', []]);
-          const history = yield* (yield* storeOf(stage)).loadReleaseHistory();
-          expect(history).toHaveLength(2);
-          const role = yield* fullAccessRole(stage, racing);
-          const pinned = history.find(({ id }) => id === role.revision.catalogSnapshotId);
-          const holdsNote = role.revision.cells.some(({ capabilityKey }) => capabilityKey === NOTE_ADD);
-          const offered = (yield* viewOf(stage, racing)).items.map(({ capabilityKey }) => capabilityKey);
-          // Either it started on the later release with everything, or it is offered what it missed.
-          const pinnedLater = pinned?.entries.some(({ key }) => key === NOTE_ADD) === true;
-          expect([holdsNote, offered]).toEqual(pinnedLater ? [true, []] : [false, [NOTE_ADD]]);
-          return yield* Effect.void;
-        }),
+      Effect.logInfo('core-media bootstrap race: fixture start').pipe(
+        Effect.andThen(
+          withStage((stage) =>
+            Effect.gen(function* bootstrapRacingPublication() {
+              yield* Effect.logInfo('core-media bootstrap race: initial bootstrap start');
+              yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+              yield* Effect.logInfo('core-media bootstrap race: initial bootstrap finished');
+              const next = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+              const tenantId = yield* stage.uuid;
+              const bootstrap = bootstrapTenant(stage, next, { offset: 100, tenantId });
+              const publishRace = Effect.logInfo('core-media bootstrap race: publication start').pipe(
+                Effect.andThen(publish(stage, next)),
+                Effect.tap(() => Effect.logInfo('core-media bootstrap race: publication finished')),
+              );
+              const tenantRace = Effect.logInfo('core-media bootstrap race: concurrent bootstrap start').pipe(
+                Effect.andThen(Effect.exit(bootstrap)),
+                Effect.tap(() => Effect.logInfo('core-media bootstrap race: concurrent bootstrap settled')),
+              );
+              const [, raced] = yield* Effect.all([publishRace, tenantRace], { concurrency: 2 });
+              // A bootstrap overtaken by the publication is refused; running it again completes it.
+              if (Exit.isFailure(raced)) {
+                expect(Cause.pretty(raced.cause)).toContain('access_changes_catalog_conflict');
+              }
+              const retry = Effect.logInfo('core-media bootstrap race: retry start').pipe(
+                Effect.andThen(bootstrap),
+                Effect.tap(() => Effect.logInfo('core-media bootstrap race: retry finished')),
+              );
+              const racing = Exit.isSuccess(raced) ? raced.value : yield* retry;
+              yield* Effect.logInfo('core-media bootstrap race: repair publication start');
+              const repaired = yield* publish(stage, next);
+              yield* Effect.logInfo('core-media bootstrap race: repair publication finished');
+              expect([repaired.outcome, repaired.incompleteTenants]).toEqual(['unchanged', []]);
+              const history = yield* (yield* storeOf(stage)).loadReleaseHistory();
+              expect(history).toHaveLength(2);
+              const role = yield* fullAccessRole(stage, racing);
+              const pinned = history.find(({ id }) => id === role.revision.catalogSnapshotId);
+              const holdsNote = role.revision.cells.some(({ capabilityKey }) => capabilityKey === NOTE_ADD);
+              const offered = (yield* viewOf(stage, racing)).items.map(({ capabilityKey }) => capabilityKey);
+              // Either it started on the later release with everything, or it is offered what it missed.
+              const pinnedLater = pinned?.entries.some(({ key }) => key === NOTE_ADD) === true;
+              expect([holdsNote, offered]).toEqual(pinnedLater ? [true, []] : [false, [NOTE_ADD]]);
+              return yield* Effect.void;
+            }),
+          ),
+        ),
       ),
     { timeout: 120_000 },
   );
