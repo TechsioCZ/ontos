@@ -11,8 +11,10 @@ import { observeCustomerGroupSourceNativeFixture } from '@app/commerce-customer-
 import { applyCustomerGroupMembershipSourceRequestIdentity } from '@app/commerce-customer-context/domain/native-action-request-identity';
 import { isDatabaseGuardRefusal, registerSystemWorkload } from '@app/core-runtime';
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { OutboxWake, OutboxWakeLive } from '@app/core-runtime/outbox/worker';
 import {
   awaitTestCoreOutboxMessageLock,
+  CoreDatabase,
   matchTestCoreOutbox,
   testCoreDatabase,
 } from '@app/core-runtime/testing/owner-evidence';
@@ -96,6 +98,7 @@ const pinnedMembershipSchema = Schema.Struct({
   payload: membershipAssignmentSchema,
 });
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
+const symmyModuleKey = 'integration.symmy' as const;
 const symmyAppId = 'symmy-integration';
 const markPhase = (phase: string, since?: number) =>
   Effect.gen(function* markFixturePhase() {
@@ -1530,6 +1533,25 @@ it.live(
         expect(successorExecutor).not.toBe(systemId);
         expect(yield* executorState(successorExecutor)).toEqual([{ binding: 'active', principal: 'active' }]);
         expect(yield* purge(next.jobId)).toEqual([{ status: 'PURGED' }]);
+        expect(yield* settlement(successor.jobId)).toEqual([{ state: 'settled', status: 'denied' }]);
+        const adminCore = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+        const outboxWake = yield* OutboxWake.pipe(
+          Effect.provide(OutboxWakeLive),
+          Effect.provideService(CoreDatabase, { executor: adminCore }),
+        );
+        // The retry worker observed the successor waiting for its earlier, still-unacknowledged predecessor and
+        // deferred the delivery for a lease-shaped fallback. Both orders are now settled by the route fence; using
+        // Core's native wake removes only that stale pacing delay, leaving the replacement worker to claim and
+        // acknowledge the real delivery.
+        yield* outboxWake.advance({
+          consumerModuleKey: symmyModuleKey,
+          payloadEquals: { jobId: successor.jobId },
+          producerModuleKey: symmyModuleKey,
+          tenantId,
+          topic: outboxTopic,
+          wakeAt: DateTime.toDateUtc(yield* DateTime.now),
+          workerKey: customerWorkerKey,
+        });
         // The operator already settled the unpinned successor in the closed epoch. A new worker
         // observes that terminal refusal without impersonating either retired principal.
         const replacementWorker = yield* activateWorker('replacement');
