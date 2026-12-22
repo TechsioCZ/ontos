@@ -24,6 +24,7 @@ import { appDirectory, checkoutMainRevision, checkoutRepository, checkoutRevisio
 import { DEPLOYMENT_CHANNEL } from './profiles.ts';
 import { runCanaries } from './runners/canaries.ts';
 import { acceptanceRunners } from './runners/index.ts';
+import type { AcceptanceRunner } from './runners/index.ts';
 import { runScenarios } from './runner.ts';
 import type { RunnerDefect } from './runner.ts';
 import { scenarioRegistry } from './scenarios.ts';
@@ -226,7 +227,10 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
       capabilities,
       context: { ...context, browser },
       registry: scenarioRegistry,
-      runners: acceptanceRunners,
+      runners: acceptanceRunners.map<AcceptanceRunner>((runner) => ({
+        id: runner.id,
+        run: (input) => timePhase(`registry:${runner.id}`, runner.run(input)),
+      })),
       substitutionsOf: ({ fixtures }) => substitutionsOfFixtures(fixtures),
       upstream: upstream.findings,
       withheld: withheldRows(browsed),
@@ -274,14 +278,17 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
     run.results,
     defects,
   );
-  yield* writeReport(directory, report, recorder.secrets, {
-    registry: scenarioRegistry,
-    requireRevision: Option.isSome(yield* inCi),
-    targets: {
-      deployments: deployments.map(({ fixture, port }) => ({ hosts: fixture.hosts, port })),
-      edgePort: Number(new URL(world.edgeOrigin).port),
-    },
-    upstream: upstream.findings,
-  });
+  yield* timePhase(
+    'report',
+    writeReport(directory, report, recorder.secrets, {
+      registry: scenarioRegistry,
+      requireRevision: Option.isSome(yield* inCi),
+      targets: {
+        deployments: deployments.map(({ fixture, port }) => ({ hosts: fixture.hosts, port })),
+        edgePort: Number(new URL(world.edgeOrigin).port),
+      },
+      upstream: upstream.findings,
+    }),
+  );
   return { defects, report };
 });
