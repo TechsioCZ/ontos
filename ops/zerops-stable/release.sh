@@ -4,12 +4,14 @@
 #   ops/zerops-stable/release.sh [--resume] <candidate/branch | 40-hex SHA on demo/sales-crm>
 #
 # 1. The commit is the candidate branch's head, or a SHA already on demo/sales-crm.
-# 2. Its proof is the newest workspace-gates candidate dispatch of exactly that commit. With none (or only a failed or
-#    cancelled one) and a branch given, it dispatches one (force-ci-full, keep, base-ref demo/sales-crm). It waits for
-#    the verdict; a red run gets one rerun of its failed jobs (hangs and stalled downloads), then a red verdict stops.
-# 3. The trunk: a commit already on it releases as it is, even when others pushed after it (the stage workflow's `sha`
-#    input). A commit ahead of it fast-forwards it with a plain push; a concurrent push is checked for containment. A trunk that moved
-#    elsewhere stops: rebase the candidate on the trunk and run this again (a new commit needs its own proof).
+# 2. The trunk lands before proof: a commit already on it stays as it is; a commit ahead fast-forwards it. If the trunk
+#    moved and the candidate branch is checked out and clean, the driver rebases the branch on the trunk and lands the
+#    result. Once the commit is on the trunk, later trunk pushes do not invalidate it (the stage workflow accepts an
+#    ancestor through `sha`).
+# 3. Its proof is the newest workspace-gates candidate dispatch of exactly that landed commit. With none (or only a
+#    failed or cancelled one) and a branch given, it dispatches one (force-ci-full, keep, base-ref demo/sales-crm). It
+#    waits for the verdict; a red run gets one rerun of its failed jobs (hangs and stalled downloads), then a red
+#    verdict stops.
 # 4. It enables the stage workflow, dispatches it for the proven SHA, waits for the run, prints its failed jobs and
 #    steps and its run view (jobs, annotations), and always disables the workflow again, also on failure or ^C.
 # 5. After a green release it prints the active version of the four STABLE services (needs a Zerops token: ZEROPS_TOKEN
@@ -27,9 +29,11 @@ stage=zerops-stage.yml
 resume=false
 if [[ ${1:-} == --resume ]]; then resume=true; shift; fi
 target="${1:?usage: release.sh [--resume] <candidate/branch | SHA on demo/sales-crm>}"
+trunk_attempts="${RELEASE_TRUNK_ATTEMPTS:-20}"
 
 say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 stop() { say "STOP: $*" >&2; exit 1; }
+[[ "$trunk_attempts" =~ ^[1-9][0-9]*$ ]] || stop "RELEASE_TRUNK_ATTEMPTS must be a positive integer"
 # compare <base> <head>: identical, ahead (head contains base), behind (base contains head) or diverged.
 compare() { gh api "repos/$repo/compare/$1...$2" --jq .status; }
 conclusion() { gh api "repos/$repo/actions/runs/$1" --jq '.status + "/" + (.conclusion // "-")'; }
@@ -74,7 +78,58 @@ else
 fi
 say "release commit $sha${branch:+ ($branch)}"
 
-# 2. The proof.
+# 2. Land the commit on the trunk before its proof. Later trunk pushes then leave it as an ancestor that the stage
+#    workflow can still release. A concurrent push before landing is resolved by rebasing the candidate and trying
+#    again; once the commit is on the trunk, no further proof invalidation is possible.
+integrate() {
+  local attempt=1 head position current new_sha
+  while (( attempt <= trunk_attempts )); do
+    head="$(gh api "repos/$repo/branches/$trunk" --jq .commit.sha)"
+    position="$(compare "$head" "$sha")"
+    case "$position" in
+      identical | behind)
+        say "$sha is on $trunk (head $head)"
+        return 0
+        ;;
+      ahead)
+        git fetch -q origin "$sha"
+        if ! git push origin "$sha:refs/heads/$trunk"; then
+          say "push rejected; checking whether another push included $sha"
+        fi
+        head="$(git ls-remote origin "refs/heads/$trunk" | cut -f1)"
+        position="$(compare "$head" "$sha")"
+        if [ "$position" = identical ] || [ "$position" = behind ]; then
+          say "$trunk contains $sha (head $head)"
+          return 0
+        fi
+        ;;
+    esac
+
+    [ -n "$branch" ] || stop "$sha is $position against $trunk ($head), and no candidate branch was named for rebase"
+    current="$(git symbolic-ref --quiet --short HEAD || true)"
+    [ "$current" = "$branch" ] ||
+      stop "cannot rebase $branch automatically: check out $branch in a clean worktree"
+    [ "$(git rev-parse HEAD)" = "$sha" ] ||
+      stop "cannot rebase $branch automatically: local head is not $sha"
+    [ -z "$(git status --porcelain=v1 --untracked-files=no)" ] ||
+      stop "cannot rebase $branch automatically: working tree has local changes"
+    git fetch -q origin "$trunk"
+    if ! git rebase "origin/$trunk"; then
+      git rebase --abort >/dev/null 2>&1 || true
+      stop "rebasing $branch onto $trunk failed; resolve the conflicts and rerun"
+    fi
+    new_sha="$(git rev-parse HEAD)"
+    [ "$new_sha" != "$sha" ] || stop "rebasing $branch onto $trunk produced no new commit"
+    git push --force-with-lease="refs/heads/$branch:$sha" origin "HEAD:refs/heads/$branch" ||
+      stop "pushing rebased $branch ($new_sha) was rejected"
+    sha="$new_sha"
+    say "rebased $branch onto $trunk as $sha"
+    attempt=$((attempt + 1))
+  done
+  stop "could not land $sha on $trunk after $trunk_attempts attempts; trunk kept changing"
+}
+
+# 3. The proof.
 newest_proof() {
   gh api "repos/$repo/actions/workflows/$gates/runs?event=workflow_dispatch&head_sha=$sha&per_page=20" \
     --jq '[.workflow_runs[] | select(.head_branch | startswith("candidate/"))] | sort_by(.created_at) | last | .id // empty'
@@ -116,24 +171,21 @@ prove() {
   require_full || stop "no full candidate proof of $sha"
   say "proven by run $run"
 }
+
+integrate
 if $resume && require_full; then
   say "resuming with full proof of $sha"
 else
   prove
 fi
 
-# 3. The trunk.
+# The commit is on the trunk and its full proof is green. A trunk push during proof moved only its head; the proven
+# commit is still an ancestor and remains releasable.
 head="$(gh api "repos/$repo/branches/$trunk" --jq .commit.sha)"
 position="$(compare "$head" "$sha")"
-if [ "$position" = ahead ]; then
-  git fetch -q origin "$sha"
-  git push origin "$sha:refs/heads/$trunk" || say "push rejected; checking whether another push included $sha"
-  head="$(git ls-remote origin "refs/heads/$trunk" | cut -f1)"
-  position="$(compare "$head" "$sha")"
-fi
 case "$position" in
   identical | behind) say "$sha is on $trunk (head $head)" ;;
-  *) stop "$sha is $position against $trunk ($head): rebase the candidate on it and run this again" ;;
+  *) stop "$sha is $position against $trunk ($head) after proof; refusing release" ;;
 esac
 
 # A dispatch accepts a branch, not a raw commit. Recover the proof branch for a SHA-only release.

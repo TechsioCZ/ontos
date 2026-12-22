@@ -6,51 +6,167 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const sha = 'a'.repeat(40);
+
 function release(t, options = {}) {
+  const { resume = true, ...envOptions } = options;
   const root = mkdtempSync(join(tmpdir(), 'release-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'ops/zerops-stable'), { recursive: true });
   mkdirSync(join(root, 'app/scripts/ci'), { recursive: true });
   copyFileSync(new URL('release.sh', import.meta.url), join(root, 'ops/zerops-stable/release.sh'));
-  function stub(name, script) {
-    writeFileSync(join(root, name), `#!/bin/bash\n{ printf '%s\\0' "${name}" "$@"; printf '\\0'; } >>calls\n${script}`, { mode: 0o755 });
+  const stub = (name, source) => writeFileSync(join(root, name), source, { mode: 0o755 });
+
+  stub(
+    'app/scripts/ci/commit-proof.sh',
+    `#!/bin/bash
+{ printf '%s\\0' "commit-proof" "$1" "$RELEASE_SHA" "$PROOF"; printf '\\0'; } >>calls
+[[ $1 == require-full && $RELEASE_SHA == "\${EXPECT_PROOF_SHA:-$SHA}" && $PROOF == full ]]
+`,
+  );
+  stub(
+    'git',
+    `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync('calls', ['git', ...args].join('\\0') + '\\0\\0');
+const env = process.env;
+const read = (name, fallback) => fs.existsSync(name) ? fs.readFileSync(name, 'utf8').trim() : fallback;
+const write = (name, value) => fs.writeFileSync(name, value);
+const all = args.join(' ');
+if (args[0] === 'fetch') process.exit(0);
+if (args[0] === 'symbolic-ref') { console.log(env.CURRENT_BRANCH ?? 'candidate/test'); process.exit(0); }
+if (args[0] === 'status') { console.log(env.LOCAL_DIRTY ?? ''); process.exit(0); }
+if (args[0] === 'rev-parse' && args[1] === 'HEAD') { console.log(read('rebased', env.SHA)); process.exit(0); }
+if (args[0] === 'rebase') {
+  if (env.REBASE_CONFLICT === '1') process.exit(1);
+  write('rebased', env.NEW_SHA ?? env.SHA);
+  process.exit(0);
+}
+if (args[0] === 'push') {
+  if (all.includes(':refs/heads/demo/sales-crm')) {
+    if (env.PUSH === '1') process.exit(1);
+    const ref = args.find((arg) => arg.endsWith(':refs/heads/demo/sales-crm'));
+    write('trunk-head', ref.split(':')[0]);
+    process.exit(0);
   }
-  stub('app/scripts/ci/commit-proof.sh', '[[ $1 == require-full && $RELEASE_SHA == "$SHA" && $PROOF == full ]]');
-  stub('git', `case $1 in
-    fetch) ;;
-    push) exit "$PUSH" ;;
-    ls-remote) echo newer ;;
-    *) exit 2 ;;
-  esac`);
-  stub('gh', `case "$*" in
-    api*/branches/candidate/test*) echo "$SHA" ;;
-    api*/branches/demo/sales-crm*) echo trunk ;;
-    api*/compare/trunk...$SHA*) echo "$POSITION" ;;
-    api*/compare/newer...$SHA*) echo "$AFTER" ;;
-    api*/workflows/*gates.yml/runs*head_sha=$SHA*) echo 1 ;;
-    "workflow run"*) echo https://example.org/actions/runs/2 ;;
-    workflow*|run*) ;;
-    api*/jobs*) echo "$JOBS" ;;
-    api*/runs/2*head_sha*) echo "$RELEASE_HEAD" ;;
-    api*/runs/2*conclusion*) echo "completed/$VERDICT" ;;
-    api*/runs/*head_sha*) echo "$SHA" ;;
-    api*/runs/*conclusion*) echo completed/success ;;
-    api*/runs/*status*) echo completed ;;
-    *) exit 2 ;;
-  esac`);
-  const result = spawnSync('bash', ['ops/zerops-stable/release.sh', '--resume', 'candidate/test'], {
-    cwd: root,
-    env: { PATH: `${root}:/usr/bin:/bin`, HOME: root, SHA: sha, RELEASE_HEAD: sha, VERDICT: 'success', JOBS: '2', PROOF: 'full', POSITION: 'behind', PUSH: '0', AFTER: 'behind', ...options },
-    encoding: 'utf8', timeout: 5000,
-  });
+  if (all.includes('--force-with-lease') && all.includes(':refs/heads/candidate/test')) {
+    write('rebased', env.NEW_SHA ?? env.SHA);
+    process.exit(0);
+  }
+  process.exit(0);
+}
+if (args[0] === 'ls-remote') {
+  const head = read('trunk-head', env.LS_REMOTE_HEAD ?? 'newer');
+  write('trunk-head', head);
+  console.log(head + '\\trefs/heads/demo/sales-crm');
+  process.exit(0);
+}
+console.error('unexpected git ' + all);
+process.exit(2);
+`,
+  );
+  stub(
+    'gh',
+    `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync('calls', ['gh', ...args].join('\\0') + '\\0\\0');
+const env = process.env;
+const read = (name, fallback) => fs.existsSync(name) ? fs.readFileSync(name, 'utf8').trim() : fallback;
+const endpoint = args.find((arg) => arg.startsWith('repos/')) ?? '';
+const filter = args.at(-1) ?? '';
+const all = args.join(' ');
+if (args[0] === 'api') {
+  if (endpoint.includes('/branches/candidate/test')) {
+    console.log(read('rebased', env.SHA));
+    process.exit(0);
+  }
+  if (endpoint.includes('/branches/demo/sales-crm')) {
+    console.log(read('trunk-head', env.TRUNK_HEAD ?? 'trunk'));
+    process.exit(0);
+  }
+  if (endpoint.includes('/compare/')) {
+    const [base, head] = endpoint.split('/compare/')[1].split('...');
+    let status = 'behind';
+    if (base === head) status = 'identical';
+    else if (head === env.SHA) {
+      if (base === (env.TRUNK_HEAD ?? 'trunk') && env.POSITION) status = env.POSITION;
+      else if (base === (env.AFTER_HEAD ?? 'newer') && env.AFTER) status = env.AFTER;
+      else if (base === env.NEW_SHA && env.NEW_BEHIND) status = env.NEW_BEHIND;
+    } else if (head === env.NEW_SHA && base === (env.TRUNK_HEAD ?? 'trunk')) {
+      status = env.NEW_POSITION ?? 'ahead';
+    }
+    console.log(status);
+    process.exit(0);
+  }
+  if (endpoint.includes('/workflows/') && endpoint.includes('/runs')) {
+    console.log(env.PROOF_RUN ?? '1');
+    process.exit(0);
+  }
+  if (endpoint.includes('/jobs')) {
+    console.log(env.JOBS ?? '2');
+    process.exit(0);
+  }
+  if (/\\/actions\\/runs\\/[^/]+$/.test(endpoint)) {
+    if (filter === '.head_sha') console.log(env.RELEASE_HEAD ?? env.SHA);
+    else if (filter === '.status') console.log('completed');
+    else console.log('completed/' + (env.VERDICT ?? 'success'));
+    process.exit(0);
+  }
+  console.error('unexpected gh api ' + endpoint + ' ' + all);
+  process.exit(2);
+}
+if (args[0] === 'workflow' && args[1] === 'run') {
+  console.log('https://example.org/actions/runs/2');
+  process.exit(0);
+}
+if (args[0] === 'workflow' || args[0] === 'run') process.exit(0);
+console.error('unexpected gh ' + all);
+process.exit(2);
+`,
+  );
+
+  const result = spawnSync(
+    '/bin/bash',
+    ['ops/zerops-stable/release.sh', ...(resume ? ['--resume'] : []), 'candidate/test'],
+    {
+      cwd: root,
+      env: {
+        PATH: `${root}:/usr/bin:/bin`,
+        HOME: root,
+        SHA: sha,
+        RELEASE_HEAD: sha,
+        VERDICT: 'success',
+        JOBS: '2',
+        PROOF: 'full',
+        POSITION: 'behind',
+        PUSH: '0',
+        AFTER: 'behind',
+        ...envOptions,
+      },
+      encoding: 'utf8',
+      timeout: 5000,
+    },
+  );
   assert.ifError(result.error);
-  return { ...result, calls: readFileSync(join(root, 'calls'), 'utf8').split('\0\0').filter(Boolean).map((call) => call.split('\0')) };
+  return {
+    ...result,
+    calls: readFileSync(join(root, 'calls'), 'utf8')
+      .split('\0\0')
+      .filter(Boolean)
+      .map((call) => call.split('\0')),
+  };
 }
 
 test('resume checks full proof and dispatches the candidate even after trunk advanced', (t) => {
   const result = release(t);
   assert.equal(result.status, 0, result.stderr);
-  assert.ok(result.calls.some(([tool, action]) => tool === 'app/scripts/ci/commit-proof.sh' && action === 'require-full'));
+  assert.ok(
+    result.calls.some(
+      ([tool, action, proofSha, proof]) =>
+        tool === 'commit-proof' && action === 'require-full' && proofSha === sha && proof === 'full',
+    ),
+  );
   assert.ok(!result.calls.some(([tool, action]) => tool === 'git' && action === 'push'));
   const requests = result.calls.filter(([tool, action]) => tool === 'gh' && action === 'api');
   assert.ok(requests.every(([, , endpoint]) => !endpoint.includes('/workflows/') && !endpoint.includes('/contents/')));
@@ -63,15 +179,60 @@ test('resume checks full proof and dispatches the candidate even after trunk adv
   assert.equal(dispatch[dispatch.indexOf('-f') + 1], `sha=${sha}`);
   assert.deepEqual(workflows.at(-1).slice(2, 4), ['disable', 'zerops-stage.yml']);
 });
-for (const PUSH of ['0', '1']) {
-  test(`concurrent trunk push contains the candidate (push exit ${PUSH})`, (t) => {
-    const result = release(t, { POSITION: 'ahead', PUSH });
-    assert.equal(result.status, 0, result.stderr);
-    assert.ok(result.calls.some(([tool, action]) => tool === 'git' && action === 'push'));
-    assert.ok(result.calls.some(([, action, endpoint]) => action === 'api' && endpoint.endsWith(`/compare/newer...${sha}`)));
+
+test('ahead candidate fast-forwards the trunk before proof', (t) => {
+  const result = release(t, { POSITION: 'ahead', PUSH: '0' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(
+    result.calls.some(
+      ([tool, action, ...args]) =>
+        tool === 'git' && action === 'push' && args.includes(`${sha}:refs/heads/demo/sales-crm`),
+    ),
+  );
+});
+
+test('a concurrent trunk push that already contains the candidate still releases it', (t) => {
+  const result = release(t, { POSITION: 'ahead', PUSH: '1', AFTER: 'behind' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(
+    result.calls.some(([, action, endpoint]) => action === 'api' && endpoint.endsWith(`/compare/newer...${sha}`)),
+  );
+});
+
+test('diverged candidate auto-rebases, lands before proof, and releases the new head', (t) => {
+  const next = 'b'.repeat(40);
+  const result = release(t, {
+    POSITION: 'diverged',
+    NEW_SHA: next,
+    NEW_POSITION: 'ahead',
+    RELEASE_HEAD: next,
+    EXPECT_PROOF_SHA: next,
   });
-}
-for (const options of [{ POSITION: 'diverged' }, { POSITION: 'ahead', PUSH: '1', AFTER: 'diverged' }, { PROOF: 'narrow' }]) {
+  assert.equal(result.status, 0, result.stderr);
+  const rebase = result.calls.findIndex(([tool, action]) => tool === 'git' && action === 'rebase');
+  const proof = result.calls.findIndex(([tool, action]) => tool === 'commit-proof' && action === 'require-full');
+  assert.ok(rebase >= 0, 'candidate is rebased');
+  assert.ok(proof > rebase, 'proof runs on the rebased head');
+  assert.ok(
+    result.calls.some(
+      ([tool, action, ...args]) =>
+        tool === 'git' &&
+        action === 'push' &&
+        args.includes(`--force-with-lease=refs/heads/candidate/test:${sha}`) &&
+        args.includes('HEAD:refs/heads/candidate/test'),
+    ),
+  );
+  assert.ok(
+    result.calls.some(
+      ([tool, action, ...args]) =>
+        tool === 'git' && action === 'push' && args.includes(`${next}:refs/heads/demo/sales-crm`),
+    ),
+  );
+  const dispatch = result.calls.find(([tool, command, action]) => tool === 'gh' && command === 'workflow' && action === 'run');
+  assert.equal(dispatch[dispatch.indexOf('-f') + 1], `sha=${next}`);
+});
+
+for (const options of [{ POSITION: 'diverged', REBASE_CONFLICT: '1' }, { PROOF: 'narrow' }]) {
   test(`refuses release: ${Object.values(options).join(' ')}`, (t) => {
     const result = release(t, options);
     assert.equal(result.status, 1);
@@ -79,13 +240,18 @@ for (const options of [{ POSITION: 'diverged' }, { POSITION: 'ahead', PUSH: '1',
   });
 }
 
-for (const options of [{ JOBS: '0' }, { RELEASE_HEAD: 'b'.repeat(40) }, { VERDICT: 'failure' }]) {
+for (const options of [{ JOBS: '0' }, { RELEASE_HEAD: 'c'.repeat(40) }, { VERDICT: 'failure' }]) {
   test(`stage is disabled after refusing ${Object.keys(options)[0]}`, (t) => {
     const result = release(t, options);
     assert.equal(result.status, 1);
     const workflow = result.calls.filter(([tool, action]) => tool === 'gh' && action === 'workflow');
-    assert.deepEqual(workflow.map((args) => args.slice(2, 4)), [
-      ['enable', 'zerops-stage.yml'], ['run', 'zerops-stage.yml'], ['disable', 'zerops-stage.yml'],
-    ]);
+    assert.deepEqual(
+      workflow.map((args) => args.slice(2, 4)),
+      [
+        ['enable', 'zerops-stage.yml'],
+        ['run', 'zerops-stage.yml'],
+        ['disable', 'zerops-stage.yml'],
+      ],
+    );
   });
 }
