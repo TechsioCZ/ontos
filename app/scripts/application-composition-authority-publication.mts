@@ -383,15 +383,14 @@ const LOCK_NOT_AVAILABLE = '55P03';
 
 /** How long one attempt of a fence waits for the exclusive authority lock while the running release serves. */
 const FENCE_LOCK_TIMEOUT = sql`set local lock_timeout = '1s'`;
-/** Further attempts after a refused one, a second apart: at most about a minute in all, inside the drain budget. */
-const FENCE_LOCK_RETRIES = 30;
 
 /**
  * While the running release serves, closing admission, polling durable work and entering draining each wait
  * at most one second per attempt for the exclusive authority lock. PostgreSQL queues every later shared
  * request behind a waiting exclusive one, so an unbounded wait behind a single long transaction stalled all traffic of
  * the running release (25 s on 2026-11-26, pools empty and requests failing). A refused attempt rolls back and lets
- * that traffic through, then tries again; the last refusal fails the publication, which leaves the release active.
+ * that traffic through, then tries again. The enclosing publication deadline bounds the retries, so a busy
+ * serving release can delay the fence until that deadline without turning transient contention into a failed release.
  */
 const boundFenceLockWait = (transaction: CoreTransaction) => transaction.execute(FENCE_LOCK_TIMEOUT, 'objects');
 
@@ -400,7 +399,7 @@ const withBoundedFenceLock = <Value, Failure, Requirements>(fence: Effect.Effect
   fence.pipe(
     Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
     Effect.retry({
-      schedule: Schedule.spaced('1 second').pipe(Schedule.upTo({ times: FENCE_LOCK_RETRIES })),
+      schedule: Schedule.spaced('1 second'),
       while: (failure) => Option.isSome(findPostgresFailure(failure, ({ code }) => code === LOCK_NOT_AVAILABLE)),
     }),
   );

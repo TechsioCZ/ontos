@@ -145,6 +145,7 @@ interface MigrationFixtureOptions {
   readonly currentSnapshot?: ActiveApplicationCompositionSnapshot;
   readonly durableBlocked?: () => boolean;
   readonly durableBlocks?: readonly boolean[];
+  readonly durablePollRefusals?: number;
   readonly initialPhase?: 'active' | 'draining' | 'sealed' | 'migrated';
   readonly leaseRemainingMillis?: number;
   readonly legacyControl?: LegacyPublicationControl;
@@ -170,6 +171,7 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
   let durableRead = 0;
   let durablePoll = false;
   let busyFence = options.contendFirstDurablePoll ?? false;
+  let durablePollRefusals = options.durablePollRefusals ?? 0;
   let localLockTimeout = false;
   const pendingPhases: (typeof phase | undefined)[] = [];
   const pendingAdmissions: (string | undefined)[] = [];
@@ -205,10 +207,20 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
   };
   const acquireAuthorityLock = () => {
     authorityLockPositions.push(events.length);
-    if (!busyFence || admission !== 'closed' || phase !== 'active') {
+    if (admission !== 'closed' || phase !== 'active') {
       return Effect.void;
     }
-    busyFence = false;
+    let refuse = false;
+    if (busyFence) {
+      busyFence = false;
+      refuse = true;
+    } else if (durablePollRefusals > 0) {
+      durablePollRefusals -= 1;
+      refuse = true;
+    }
+    if (!refuse) {
+      return Effect.void;
+    }
     // A shared holder outlasts this attempt. Without a transaction-local lock timeout the
     // pool's statement deadline cancels the query instead of a retryable lock refusal.
     const code = localLockTimeout ? '55P03' : '57014';
@@ -470,6 +482,26 @@ it.effect('retries a busy durable poll in a fresh transaction without reopening 
     expect(fixture.admission()).toBe('closed');
     expect(fixture.phase()).toBe('active');
     yield* TestClock.adjust('3 seconds');
+    yield* Fiber.join(fiber);
+    expect(fixture.events.indexOf(DURABLE_COMPLETE)).toBeGreaterThan(fixture.events.indexOf(ROLLBACK_EVENT));
+    expect(fixture.events).not.toContain(COMMITTED_ADMISSION_OPEN);
+    expect(fixture.phase()).toBe('migrated');
+  }),
+);
+
+it.effect('keeps retrying a busy durable poll past the fixed retry cap within the drain deadline', () =>
+  Effect.gen(function* retriesSustainedDurablePollContention() {
+    const fixture = migrationFixture({ durablePollRefusals: 31 });
+    const fiber = yield* runApplicationCompositionMigration(
+      Effect.void,
+      Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
+    yield* TestClock.adjust('0 seconds');
+    expect(fixture.events.at(-1)).toBe(ROLLBACK_EVENT);
+    expect(fixture.admission()).toBe('closed');
+    expect(fixture.phase()).toBe('active');
+    yield* TestClock.adjust('90 seconds');
     yield* Fiber.join(fiber);
     expect(fixture.events.indexOf(DURABLE_COMPLETE)).toBeGreaterThan(fixture.events.indexOf(ROLLBACK_EVENT));
     expect(fixture.events).not.toContain(COMMITTED_ADMISSION_OPEN);
