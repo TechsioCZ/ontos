@@ -270,6 +270,14 @@ if [[ "${1:-}" == --list ]]; then
   printf '%s\0' "${tasks[@]}"
   exit 0
 fi
+# Validate the identical native Core snapshot inputs once in this isolated job, before parallel owner lanes.
+# Each empty fixture checks the same-run receipt and falls back to native validation if it cannot be proven.
+if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_JOB:-}" == owner-integration && -n "${ONTOS_CI_ISOLATED_WORKERS:-}" ]]; then
+  snapshot_proof_dir="$(mktemp -d "${RUNNER_TEMP:?}/ontos-core-snapshot.XXXXXXXX")"
+  trap 'rm -rf -- "$snapshot_proof_dir"' EXIT
+  export ONTOS_NATIVE_CORE_SNAPSHOT_RECEIPT="$snapshot_proof_dir/receipt.json"
+  mise exec -- node scripts/ci/core-snapshot-preflight.mts
+fi
 # /proc/stat includes PostgreSQL, SpiceDB and all native child processes, unlike time(1).
 # Idle core-seconds distinguishes blocked lanes from CPU saturation in the next CI run.
 read -ra cpu_before < /proc/stat

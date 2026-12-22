@@ -740,7 +740,7 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
       const phase = yield* Ref.make({ at: began, name: 'child-startup' });
       const migration = yield* ChildProcess.make(
         process.execPath,
-        ['../../scripts/migration-convergence-cli.mts', 'core'],
+        ['../../scripts/ci/core-fixture-migration-cli.mts'],
         {
           cwd: new URL('../../', import.meta.url).pathname,
           env: {

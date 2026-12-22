@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Config, Console, Effect, Layer, Schema } from 'effect';
+import type { FileSystem } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { Argument, Command } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -21,9 +22,10 @@ import type { MigrationTransactionPhase } from './migration-convergence.mts';
 import { MigrationEquivalenceError } from './migration-equivalence.mts';
 
 const OwnerSchema = Schema.Literals(['core', 'party']);
-const nativeFixturePhases = Config.Boolean('ONTOS_TEST_CORE_MIGRATION_PHASES').pipe(Config.withDefault(false));
 
-const nativeFixturePhase = (
+export const nativeFixturePhases = Config.Boolean('ONTOS_TEST_CORE_MIGRATION_PHASES').pipe(Config.withDefault(false));
+
+export const nativeFixturePhase = (
   enabled: boolean,
   phase: MigrationTransactionPhase | 'connect-postgres' | 'read-history' | 'check-snapshots' | 'converge' | 'drain',
 ) => (enabled ? Console.log(`[ontos-native-core-phase] ${phase}`) : Effect.void);
@@ -40,8 +42,33 @@ export const ownerSnapshotCheckCommand = (owner: typeof OwnerSchema.Type, folder
   );
 };
 
+export const checkOwnerSnapshot = Effect.fn('MigrationConvergence.checkOwnerSnapshot')(function* checkSnapshot(
+  owner: typeof OwnerSchema.Type,
+  manifest: typeof CORE_MIGRATION_MANIFEST | (typeof PARTY_MIGRATION_MANIFESTS)[number],
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const code = yield* spawner.exitCode(ownerSnapshotCheckCommand(owner, manifest.folder)).pipe(
+    Effect.timeout('60 seconds'),
+    Effect.mapError(
+      () =>
+        new MigrationEquivalenceError({
+          history: manifest.history,
+          reason: 'Native snapshot check failed or timed out',
+        }),
+    ),
+  );
+  if (code !== 0) {
+    return yield* new MigrationEquivalenceError({
+      history: manifest.history,
+      reason: 'Native snapshot history is not converged',
+    });
+  }
+  return yield* Effect.void;
+});
+
 export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owner')(function* run(
   owner: typeof OwnerSchema.Type,
+  testOnly: { readonly snapshotReceipt?: Effect.Effect<boolean, unknown, FileSystem.FileSystem> } = {},
 ) {
   const trace = owner === 'core' && (yield* nativeFixturePhases);
   yield* nativeFixturePhase(trace, 'read-history');
@@ -50,23 +77,13 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
     concurrency: 1,
   });
   yield* nativeFixturePhase(trace, 'check-snapshots');
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  for (const { manifest } of sources) {
-    const code = yield* spawner.exitCode(ownerSnapshotCheckCommand(owner, manifest.folder)).pipe(
-      Effect.timeout('60 seconds'),
-      Effect.mapError(
-        () =>
-          new MigrationEquivalenceError({
-            history: manifest.history,
-            reason: 'Native snapshot check failed or timed out',
-          }),
-      ),
-    );
-    if (code !== 0) {
-      return yield* new MigrationEquivalenceError({
-        history: manifest.history,
-        reason: 'Native snapshot history is not converged',
-      });
+  const checked =
+    owner === 'core' &&
+    testOnly.snapshotReceipt !== undefined &&
+    (yield* testOnly.snapshotReceipt.pipe(Effect.orElseSucceed(() => false)));
+  if (!checked) {
+    for (const manifest of manifests) {
+      yield* checkOwnerSnapshot(owner, manifest);
     }
   }
   // Both Party preparations run inside the same advisory-serialized convergence transaction, before any
@@ -98,25 +115,28 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
 });
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const cli = Command.make(
+  const command = Command.make(
     'migration-convergence',
     { owner: Argument.Literals('owner', ['core', 'party']) },
     ({ owner }) => runOwnerMigrationConvergence(owner),
   ).pipe(
     Command.provide(({ owner }) => {
-      const database = migrationDatabaseLayer(owner).pipe(Layer.provide(Reactivity.layer));
+      const database = migrationDatabaseLayer(owner === 'party' ? 'party' : 'core').pipe(
+        Layer.provide(Reactivity.layer),
+      );
       return owner === 'party'
         ? database
         : Layer.unwrap(
-            nativeFixturePhases.pipe(
-              Effect.tap((trace) => nativeFixturePhase(trace, 'connect-postgres')),
-              Effect.as(database),
-            ),
+            Effect.gen(function* connectCore() {
+              const trace = yield* nativeFixturePhases;
+              yield* nativeFixturePhase(trace, 'connect-postgres');
+              return database;
+            }),
           );
     }),
   );
   NodeRuntime.runMain(
-    Effect.scoped(Command.run({ version: '1.0.0' })(cli)).pipe(
+    Effect.scoped(Command.run({ version: '1.0.0' })(command)).pipe(
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
   );
