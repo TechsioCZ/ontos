@@ -252,7 +252,7 @@ const customerIntakePrivacyRequirement = 'integration.symmy.requirement.customer
  * Bounded concurrency for the independent Privacy eligibility Reads of one intake. Subject and child admissions
  * still serialize on the route's authorization row, so overlapping them would only consume connections.
  */
-const PRIVACY_CHECK_CONCURRENCY = 4;
+const PRIVACY_CHECK_CONCURRENCY = 8;
 const customerIntakeAdmissionRequirement = 'integration.symmy.requirement.customer-intake-subject-admission';
 
 type Item = SymmyPinnedJobPlan['items'][number];
@@ -489,10 +489,15 @@ export const settleSymmyCustomerIntake = Effect.fn('SymmyCustomerIntakePrivacy.s
       privacy.admit({ childSources: [], source: payload.source }, `privacy-source-admission:${occurrenceId}:subject`),
     { concurrency: 1, discard: true },
   );
-  yield* Effect.forEach(intake.requests, privacy.check, {
-    concurrency: PRIVACY_CHECK_CONCURRENCY,
-    discard: true,
-  });
+  // Only a group admission commits a child binding before the admission transaction. A plan with no group commits
+  // nothing in preparation, so the admission's own in-transaction recheck of every use is its single eligibility
+  // Read: running the same checks here only doubled the Privacy round trips of a customer import.
+  if (intake.admissions.some(hasChildren)) {
+    yield* Effect.forEach(intake.requests, privacy.check, {
+      concurrency: PRIVACY_CHECK_CONCURRENCY,
+      discard: true,
+    });
+  }
   const groups = yield* Effect.forEach(
     intake.admissions.filter(hasChildren),
     (group) =>
