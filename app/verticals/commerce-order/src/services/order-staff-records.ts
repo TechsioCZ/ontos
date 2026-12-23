@@ -1,84 +1,70 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, asc, eq, gt } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { orderCancellations as changes } from '../db/order-cancellations.ts';
+import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
+import { BigDecimal as Decimal, Effect, Schema } from 'effect';
 
-import { OrderStaffRecordSchema } from '../../shared/domain/order-staff-record.ts';
+import { LegacyOrderLineSchema, OrderStaffRecordSchema } from '../../shared/domain/order-staff-record.ts';
 import type { OrderStaffRecord } from '../../shared/domain/order-staff-record.ts';
-import { OrderRefSchema } from '../../shared/resources/order.ts';
+import { directOrderFacts } from './accepted-order-facts.ts';
+import { acceptedOrderColumns, acceptedOrderOf } from './accepted-order-read.ts';
+import type { StoredAcceptedOrder } from './accepted-order-read.ts';
 import { acceptanceBundles, commitmentAttempts, committedOrders, consumptionObligations } from '../db/schema.ts';
-
-/*
- * The staff view of committed Orders: one Order with the facts its acceptance bundle froze (the buyer's counterparty,
- * the delivery and invoice addresses, the totals) and its state (committed, or completed once the purchase approval was
- * consumed). Every query runs in the caller's company session: the Order tables admit only the selected Legal Entity's
- * rows, so a staff member never reads another company's Order.
- */
 
 /** One committed Order of a Legal Entity, as staff read and search it. */
 export interface OrderStaffRow {
   readonly legalEntityId: string;
   readonly record: OrderStaffRecord;
-  /** Grows with every change of the Order's staff facts: committed 1, completed 2. */
+  /** Grows with every change of the Order's staff facts: committed 3, approval consumed 4 (versions 1 and 2 indexed the id as number). */
   readonly version: string;
 }
 
 const { fields } = OrderStaffRecordSchema;
-const DestinationSchema = Schema.Struct({ address: fields.deliveryAddress });
-/** The facts of one stored Order a staff member is shown: from its acceptance bundle and its commit. */
-const StoredFactsSchema = Schema.Struct({
-  bundle: Schema.Struct({
-    proposal: Schema.Struct({
-      deliveryDestination: DestinationSchema,
-      identity: Schema.Struct({ counterpartyRef: fields.counterpartyRef }),
-      invoiceRecipient: DestinationSchema,
-      totals: fields.totals,
-    }),
-    storefrontId: fields.storefrontId,
+const destination = Schema.Struct({ address: fields.invoiceAddress });
+const LegacyFactsSchema = Schema.Struct({
+  proposal: Schema.Struct({
+    deliveryDestination: destination,
+    identity: Schema.Struct({ counterpartyRef: Schema.requiredKey(fields.counterpartyRef) }),
+    invoiceRecipient: destination,
+    lines: Schema.NonEmptyArray(LegacyOrderLineSchema),
+    purchaseValue: Schema.Struct({ monetaryAmount: fields.purchaseValue }),
+    totals: Schema.Struct({ subtotal: fields.purchaseValue, tax: fields.purchaseValue, total: fields.purchaseValue }),
   }),
-  order: Schema.Struct({ committedAt: fields.committedAt }),
+  storefrontId: fields.storefrontId,
 });
+const legacyFacts = ({ bundle }: StoredAcceptedOrder) =>
+  Schema.decodeUnknownEffect(LegacyFactsSchema)(bundle).pipe(
+    Effect.map(({ proposal, storefrontId }) => ({
+      ...proposal.identity,
+      deliveryAddress: proposal.deliveryDestination.address,
+      invoiceAddress: proposal.invoiceRecipient.address,
+      lines: proposal.lines,
+      purchaseValue: proposal.purchaseValue.monetaryAmount,
+      storefrontId,
+      totals: proposal.totals,
+    })),
+  );
 
-const ORDER_PREFIX = 'order:';
-
-const columns = {
-  bundle: acceptanceBundles.snapshot,
-  completedAt: consumptionObligations.completedAt,
-  legalEntityId: committedOrders.legalEntityId,
-  order: committedOrders.snapshot,
-  orderId: committedOrders.orderId,
-  tenantId: committedOrders.tenantId,
-};
-
-interface StoredOrder {
-  readonly bundle: unknown;
+const columns = { ...acceptedOrderColumns, completedAt: consumptionObligations.completedAt };
+interface StoredOrder extends StoredAcceptedOrder {
   readonly completedAt: Date | null;
-  readonly legalEntityId: string;
-  readonly order: unknown;
-  readonly orderId: string;
-  readonly tenantId: string;
 }
 
-const staffRow = Effect.fn('OrderStaffRecords.row')(function* staffRow(stored: StoredOrder) {
-  const { bundle, order } = yield* Schema.decodeUnknownEffect(StoredFactsSchema)(stored);
-  const orderRef = yield* Schema.decodeUnknownEffect(OrderRefSchema)({
-    moduleId: 'commerce.order',
-    resourceId: stored.orderId,
-    resourceType: 'commerce.order.order',
-    tenantId: stored.tenantId,
-  });
-  const completed = stored.completedAt !== null;
-  const record: OrderStaffRecord = {
-    committedAt: order.committedAt,
-    counterpartyRef: bundle.proposal.identity.counterpartyRef,
-    deliveryAddress: bundle.proposal.deliveryDestination.address,
-    invoiceAddress: bundle.proposal.invoiceRecipient.address,
-    number: stored.orderId.startsWith(ORDER_PREFIX) ? stored.orderId.slice(ORDER_PREFIX.length) : stored.orderId,
-    orderRef,
+export const staffRow = Effect.fn('OrderStaffRecords.row')(function* staffRow(stored: StoredOrder) {
+  const accepted = yield* acceptedOrderOf(stored);
+  const legacy = accepted.bundleVersion === 'order-acceptance-bundle.v1';
+  const completed = legacy && stored.completedAt !== null;
+  const facts = legacy ? yield* legacyFacts(stored) : yield* directOrderFacts(accepted.bundle);
+  const record = yield* Schema.decodeUnknownEffect(Schema.toType(OrderStaffRecordSchema))({
+    ...facts,
+    acceptedAt: accepted.acceptedAt,
+    bundleVersion: accepted.bundleVersion,
+    committedAt: accepted.committedAt,
+    number: accepted.orderNumber,
+    orderRef: accepted.orderRef,
     status: completed ? 'COMPLETED' : 'COMMITTED',
-    storefrontId: bundle.storefrontId,
-    totals: bundle.proposal.totals,
-  };
-  return { legalEntityId: stored.legalEntityId, record, version: completed ? '2' : '1' } satisfies OrderStaffRow;
+  });
+  return { legalEntityId: stored.legalEntityId, record, version: completed ? '4' : '3' } satisfies OrderStaffRow;
 });
 
 const rows = (stored: readonly StoredOrder[]) => Effect.forEach(stored, (row) => staffRow(row), { concurrency: 1 });
@@ -129,3 +115,82 @@ export const orderStaffRecordsOf = (transaction: ScopedTransactionExecutor) => {
         .pipe(Effect.flatMap(rows)),
   };
 };
+
+const invalid = () =>
+  new OrderCommitmentRejected({
+    code: 'order_commitment_unavailable',
+    reason: 'Order line balance is unavailable',
+  });
+// Keep mutable dispatch evidence out of the accepted snapshot and the search index.
+export const orderDetailRows = Effect.fn('OrderStaffRecords.detail')(function* detail(
+  transaction: ScopedTransactionExecutor,
+  orderId: string,
+  lineId?: string,
+) {
+  const [row] = yield* orderStaffRecordsOf(transaction).byId(orderId);
+  if (row === undefined) {
+    return [];
+  }
+  const selected = row.record.lines.filter((line) => lineId === undefined || line.lineId === lineId);
+  if (selected.length === 0) {
+    return [];
+  }
+  const history =
+    row.record.bundleVersion === 'order-acceptance-bundle.v2'
+      ? yield* transaction
+          .select({
+            dispatchRevision: changes.dispatchRevision,
+            lineId: changes.lineId,
+            previouslyCancelled: changes.previouslyCancelled,
+            quantity: changes.quantity,
+            shipped: changes.shipped,
+            unit: changes.unit,
+          })
+          .from(changes)
+          .where(
+            and(
+              eq(changes.orderId, orderId),
+              eq(changes.tenantId, row.record.orderRef.tenantId),
+              eq(changes.legalEntityId, row.legalEntityId),
+              lineId === undefined ? undefined : eq(changes.lineId, lineId),
+            ),
+          )
+          .orderBy(asc(changes.lineId), asc(changes.previouslyCancelled))
+      : [];
+  const latest = new Map(history.map((change) => [change.lineId, change]));
+  const lines = yield* Effect.forEach(
+    selected,
+    Effect.fn('OrderStaffRecords.balance')(function* balance(line: OrderStaffRecord['lines'][number]) {
+      const change = latest.get(line.lineId);
+      if (change === undefined) {
+        return line;
+      }
+      if (!('unit' in line) || change.unit !== line.unit) {
+        return yield* invalid();
+      }
+      const cancelled = Decimal.sum(
+        Decimal.fromStringUnsafe(change.previouslyCancelled),
+        Decimal.fromStringUnsafe(change.quantity),
+      );
+      const remaining = Decimal.subtract(
+        Decimal.fromStringUnsafe(line.quantity),
+        Decimal.sum(cancelled, Decimal.fromStringUnsafe(change.shipped)),
+      );
+      if (Decimal.isNegative(remaining)) {
+        return yield* invalid();
+      }
+      return {
+        ...line,
+        lastCancellation: {
+          cancelled: Decimal.format(cancelled),
+          dispatchRevision: change.dispatchRevision,
+          remaining: Decimal.format(remaining),
+          shipped: change.shipped,
+        },
+      };
+    }),
+    { concurrency: 1 },
+  );
+  const record = yield* Schema.decodeUnknownEffect(Schema.toType(OrderStaffRecordSchema))({ ...row.record, lines });
+  return [{ ...row, record }];
+});

@@ -9,7 +9,7 @@ import {
 import { Effect } from 'effect';
 import { OrderDetailRequestSchema, OrderDetailResponseSchema } from '../../shared/apis/order-detail.ts';
 import type { OrderDetailRequest } from '../../shared/apis/order-detail.ts';
-import { orderStaffRecordsOf } from '../services/order-staff-records.ts';
+import { orderDetailRows } from '../services/order-staff-records.ts';
 import type { OrderStaffRow } from '../services/order-staff-records.ts';
 
 /*
@@ -20,7 +20,10 @@ import type { OrderStaffRow } from '../services/order-staff-records.ts';
 
 /** The one operation the read needs: the committed Order of the session's company, if it has one. */
 export interface OrderDetailServices {
-  readonly orderById: (orderId: string) => Effect.Effect<readonly OrderStaffRow[], ReadHandlerUnavailable>;
+  readonly orderById: (
+    orderId: string,
+    lineId?: string,
+  ) => Effect.Effect<readonly OrderStaffRow[], ReadHandlerUnavailable>;
 }
 
 const notFound = () => new ReadHandlerNotFound({ code: 'read_handler_not_found', reason: 'Order was not found' });
@@ -30,11 +33,12 @@ const unavailable = (cause: unknown) => {
   return error;
 };
 
+const ownerModuleKey = 'commerce.order';
 const orderDetailEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
   entrypointKey: 'commerce.order.api.order-detail',
-  moduleKey: 'commerce.order',
+  moduleKey: ownerModuleKey,
   role: 'api',
 });
 
@@ -45,8 +49,15 @@ export const readOrderDetail = Effect.fn('OrderDetailRead.read')(function* readO
   if (input.orderRef.tenantId !== context.scope.tenantId) {
     return yield* notFound();
   }
-  const [found] = yield* context.services.orderById(input.orderRef.resourceId);
-  if (found === undefined) {
+  const [found] = yield* context.services.orderById(input.orderRef.resourceId, input.lineId);
+  if (
+    found === undefined ||
+    (input.lineId !== undefined &&
+      (found.record.lines.length !== 1 || found.record.lines[0].lineId !== input.lineId)) ||
+    found.legalEntityId !== context.scope.legalEntityId ||
+    found.record.orderRef.tenantId !== context.scope.tenantId ||
+    found.record.orderRef.resourceId !== input.orderRef.resourceId
+  ) {
     return yield* notFound();
   }
   return { evidence: { resultCount: 1 }, result: { order: found.record } };
@@ -61,9 +72,10 @@ export const orderDetailRead = defineRead(
       modes: ['run'],
       placement: { group: 'orders', level: 'basic' },
       risk: 'sensitive',
-      selectors: [],
+      selectors: ['all'],
     },
     accessKind: 'detail',
+    accessTarget: (input) => ({ moduleKey: ownerModuleKey, recordKey: input.orderRef.resourceId }),
     entrypoint: orderDetailEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
@@ -71,7 +83,7 @@ export const orderDetailRead = defineRead(
     },
     inputSchema: OrderDetailRequestSchema,
     legalEntityScope: 'required',
-    owningModuleKey: 'commerce.order',
+    owningModuleKey: ownerModuleKey,
     policies: [],
     readKey: 'commerce.order.api.order-detail',
     resultSchema: OrderDetailResponseSchema,
@@ -80,6 +92,7 @@ export const orderDetailRead = defineRead(
   { load: readOrderDetail },
   (transaction) =>
     Effect.succeed({
-      orderById: (orderId: string) => orderStaffRecordsOf(transaction).byId(orderId).pipe(Effect.mapError(unavailable)),
+      orderById: (orderId: string, lineId?: string) =>
+        orderDetailRows(transaction, orderId, lineId).pipe(Effect.mapError(unavailable)),
     }),
 );
