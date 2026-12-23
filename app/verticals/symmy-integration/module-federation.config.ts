@@ -37,6 +37,7 @@ const moduleFederationConfig: Parameters<typeof createModuleFederationConfig>[0]
   },
   exposes: {
     './IntegrationRoutes': './src/components/integration-routes.tsx',
+    './PageImports': './src/routes/[lang]/prodej/importy-symmy/page.tsx',
     './Route': './src/federation-entry.tsx',
   },
   filename: 'remoteEntry.js',

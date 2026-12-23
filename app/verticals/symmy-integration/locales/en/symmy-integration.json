@@ -57,9 +57,42 @@
         "priceListsBatchUpsert": "Write price lists",
         "priceListPricesBatch": "Write prices",
         "inventoryStockBatch": "Write stock",
-        "customerGroupCustomersBatch": "Customer group memberships"
+        "customerGroupCustomersBatch": "Customer group memberships",
+        "adminCustomerExport": "Customer export",
+        "assortmentRulesFixtureBatch": "Assortment rules",
+        "sellerVatDeclarationsFixtureBatch": "Tax declarations"
       },
       "readForbidden": "Only a tenant administrator in the selected company can manage this integration's routes."
+    },
+    "pages": {
+      "imports": {
+        "title": "Symmy imports",
+        "description": "Batches for the selected company, newest first. Times show when batches arrived.",
+        "refresh": "Refresh",
+        "loading": "Loading imports…",
+        "forbidden": "You do not have access to imports for this company.",
+        "failed": "Could not load imports. Check the selected company and your permissions.",
+        "empty": "No matching imports.",
+        "previous": "Previous",
+        "next": "Next",
+        "page": "Page",
+        "all": "All",
+        "unfinished": "Unfinished",
+        "completed": "Completed",
+        "productsBatch": "Products",
+        "customersBatch": "Customers",
+        "admittedAt": "Received",
+        "route": "Import type",
+        "status": "Status",
+        "job": "Batch ID",
+        "admitted": "Queued",
+        "running": "Running",
+        "blocked": "Blocked",
+        "completed_all": "All accepted",
+        "completed_partial": "Partially accepted",
+        "completed_none": "None accepted",
+        "indeterminate": "Indeterminate"
+      }
     }
   }
 }

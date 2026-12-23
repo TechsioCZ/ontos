@@ -33,6 +33,7 @@ import { DatabaseConfig, parseDatabaseConnectionPair } from '../packages/core-ru
 import {
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
+  outboxAttempts,
   outboxDeliveries,
   outboxDeliveryResolutions,
   outboxMessages,
@@ -69,6 +70,7 @@ import {
   releaseCarryOverSets,
   releaseOutboxSubscriptions,
   closeApplicationCompositionDurableAdmission,
+  countDrainBlockers,
   drainApplicationCompositionAuthority,
   isApplicationCompositionDurableWorkDrained,
   isApplicationCompositionWorkDrained,
@@ -428,7 +430,7 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
   function* withVerifiedLegacyTransition<Value, Failure, Requirements>(
     expectedRevision: string | null,
     transition: (transaction: CoreTransaction) => Effect.Effect<Value, Failure, Requirements>,
-    boundedLockWait = false,
+    boundedLockWait: boolean | 'demo' = false,
   ) {
     const database = yield* CoreDatabase;
     return yield* Effect.scoped(
@@ -441,12 +443,18 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
         const core = yield* database.executor
           .transaction((transaction) =>
             Effect.gen(function* verifiedCoreTransition() {
-              if (boundedLockWait) {
+              if (boundedLockWait === 'demo') {
+                // Queue once behind existing readers, rather than yielding to new readers every second.
+                yield* transaction.execute(sql`set local lock_timeout = '25s'`, 'objects');
+              } else if (boundedLockWait) {
                 yield* boundFenceLockWait(transaction);
               }
               // Runtime Actions acquire authority before touching owner tables. The publisher must
               // follow the same order; an activity observation is not an admission fence.
               yield* lockApplicationCompositionPublication(transaction);
+              if (boundedLockWait === 'demo') {
+                yield* boundFenceLockWait(transaction);
+              }
               yield* Deferred.succeed(authorityReady, true);
               const leased = yield* Deferred.await(ownersReady);
               // Native owner executors resolve their reserved transaction through Context. The
@@ -475,6 +483,59 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
         );
       }),
     );
+  },
+);
+
+const DEMO_IMPORT_WORKER = 'integration.symmy.execute-symmy-job';
+const DEMO_NEEDS_DRAIN = 'Other work requires a normal drain';
+
+// Only the demo may interrupt an in-flight Symmy import. The exclusive fence excludes new claims and owner
+// transactions. Revoke the old token and finish its attempt, never its job. A stale completion cannot win, and
+// both the revocation and its audit roll back unless the successor takes the debt in this very transaction.
+const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interruptDemoImports')(
+  function* interruptDemoImports(
+    transaction: CoreTransaction,
+    revision: string,
+    successor: readonly StoredOutboxSubscription[],
+  ) {
+    const terms = successor.find((entry) => entry.workerKey === DEMO_IMPORT_WORKER)?.delivery;
+    if (terms === undefined) {
+      return yield* Effect.void;
+    }
+    const keys = yield* releaseCarryOverSets(transaction, successor);
+    if (!keys.idleCarriedOverWorkerKeys.includes(DEMO_IMPORT_WORKER)) {
+      return yield* Effect.void;
+    }
+    const revoked = yield* transaction
+      .update(outboxDeliveries)
+      .set({
+        claimedAt: null,
+        claimedBy: null,
+        claimExpiresAt: null,
+        status: 'pending',
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(sql`${outboxDeliveries.workerKey} = ${DEMO_IMPORT_WORKER}
+      and ${outboxDeliveries.status} = 'processing' and ${outboxDeliveries.attemptsCount} < ${terms.maxAttempts}
+      and exists (select 1 from ${outboxMessages} where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
+        and ${outboxMessages.completionOriginalRevision} = ${revision}
+        and ${outboxMessages.completionConsumerModuleKey} = ${outboxDeliveries.consumerModuleKey})
+      and not exists (select 1 from ${outboxDeliveryResolutions} where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`)
+      .returning({ id: outboxDeliveries.outboxDeliveryId });
+    for (const { id } of revoked) {
+      const closed = yield* transaction
+        .update(outboxAttempts)
+        .set({
+          errorMessage: 'Symmy import interrupted by demo release; queued for successor',
+          finishedAt: sql`clock_timestamp()`,
+        })
+        .where(sql`${outboxAttempts.outboxDeliveryId} = ${id} and ${outboxAttempts.finishedAt} is null`)
+        .returning({ id: outboxAttempts.outboxAttemptId });
+      if (closed.length !== 1) {
+        return yield* unavailable('Expected one active attempt per interrupted demo import');
+      }
+    }
+    return yield* Effect.void;
   },
 );
 
@@ -1633,6 +1694,7 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
   snapshot: ActiveApplicationCompositionSnapshot,
   publishProviderPointer: Effect.Effect<unknown, Failure, Requirements>,
   verifyInitialCutover: Effect.Effect<void, InitialFailure, InitialRequirements>,
+  cutover: 'drain' | 'demo' = 'drain',
 ) {
   const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(
     Effect.mapError(() => unavailable('The complete Application Composition snapshot is invalid or expired')),
@@ -1686,6 +1748,38 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
       // exclusive authority lock is the fence.
       if (current.phase !== 'migrated') {
         yield* installApplicationCompositionCompletionSchema();
+      }
+      if (current.phase === 'active' && cutover === 'demo') {
+        // One fenced commit instead of closing, polling, draining and promoting in separate transactions.
+        // Core still proves every subscription, outstanding workflow, freshness and the authority transition.
+        yield* verifyInitialCutover;
+        const promoted = yield* withApplicationCompositionPublicationProgress(
+          'atomic demo takeover',
+          withVerifiedLegacyTransition(
+            current.revision,
+            (transaction) =>
+              Effect.gen(function* demoTakeover() {
+                yield* closeApplicationCompositionDurableAdmission(transaction, current.revision);
+                yield* interruptDemoImports(transaction, current.revision, successor);
+                yield* settleParkedEnrollmentPublicationWork(transaction, current.revision);
+                const blockers = yield* countDrainBlockers(transaction, successor);
+                if (blockers.deliveries || blockers.durable || blockers.unmatched) {
+                  return yield* unavailable(DEMO_NEEDS_DRAIN);
+                }
+                yield* drainApplicationCompositionAuthority(transaction, current.revision, successor);
+                return yield* promoteAndPublish(transaction);
+              }),
+            'demo',
+          ).pipe(
+            Effect.catchIf(
+              (error) => Schema.is(ApplicationCompositionAuthorityError)(error) && error.reason === DEMO_NEEDS_DRAIN,
+              () => Effect.succeed(null),
+            ),
+          ),
+        );
+        if (promoted !== null) {
+          return promoted;
+        }
       }
       const promote = Effect.fn('ApplicationCompositionAuthority.drainAndPromote')(function* drainAndPromote(
         reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,

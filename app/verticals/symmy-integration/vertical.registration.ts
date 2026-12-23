@@ -12,6 +12,7 @@ export const symmyIntegrationRegistration = defineVerticalRuntimeRegistration({
       // <generated-module-registration-apis>
       'symmy-company-routes': () => import('./src/api/symmy-company-routes-client.ts'),
       'symmy-company-stock-source': () => import('./src/api/symmy-company-stock-source-client.ts'),
+      'symmy-imports': () => import('./src/api/symmy-imports-client.ts'),
       'symmy-job-detail': () => import('./src/api/symmy-job-detail-client.ts'),
       'symmy-job-privacy-execution': () => import('./src/api/symmy-job-privacy-execution-client.ts'),
       'symmy-job-status': () => import('./src/api/symmy-job-status-client.ts'),
@@ -29,6 +30,7 @@ export const symmyIntegrationRegistration = defineVerticalRuntimeRegistration({
     },
     pages: {
       // <generated-module-registration-pages>
+      'page-imports': () => import('./src/routes/[lang]/prodej/importy-symmy/page.tsx'),
       // </generated-module-registration-pages>
     },
     reports: {

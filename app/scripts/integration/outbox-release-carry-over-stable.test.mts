@@ -433,6 +433,52 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
     }),
   );
 
+  suite.effect('interrupts a live demo import only on commit and rejects its stale acknowledgement', () =>
+    Effect.gen(function* interruptOnDemo() {
+      const f = yield* fixture('due');
+      const worker = symmyWorker(Effect.void);
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-demo`, worker, 7200);
+      const repository = makeOutboxRepository(f.runtime, yield* SecureRandom.SecureRandom);
+      const authority = makeActiveApplicationCompositionService(Effect.succeed(f.retiring.snapshot));
+      const claim = Effect.gen(function* oldWorkerClaim() {
+        return yield* withWorkerRuntimeBinding(
+          { authority, expectedDeployment: f.retiring.contract.deployment, registrations: [worker] },
+          repository.claimNext(
+            [worker],
+            FIXTURE_NAME,
+            yield* DateTime.nowAsDate,
+            f.retiring.snapshot.composition.revision,
+          ),
+        ).pipe(Effect.provideService(ActiveApplicationCompositionService, authority));
+      });
+      const owned = Option.getOrThrow(yield* claim);
+      const refusal = yield* publishApplicationCompositionAuthoritySnapshot(
+        next.snapshot,
+        Effect.fail('refused'),
+        Effect.void,
+        'demo',
+      ).pipe(Effect.provide(f.layer), Effect.flip);
+      expect(refusal).toBe('refused');
+      expect((yield* f.deliveries).find((row) => row.status === 'processing')?.claimedBy).toBe(owned.claimId);
+      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void, 'demo').pipe(
+        Effect.provide(f.layer),
+      );
+      expect((yield* f.deliveries).find((row) => row.attemptRows === 1)).toMatchObject({
+        attemptsCount: 1,
+        claimedBy: null,
+        debtRevision: next.snapshot.composition.revision,
+        status: 'pending',
+      });
+      const [attempt] = yield* f.admin.executor.select().from(outboxAttempts);
+      expect(attempt?.finishedAt).toBeTruthy();
+      expect(attempt?.errorMessage).toContain('interrupted by demo release');
+      yield* repository.complete(owned, yield* DateTime.nowAsDate).pipe(Effect.flip);
+      yield* runHostCycle(f.runtime, next, worker);
+      expect((yield* f.deliveries).every((row) => row.status === 'done')).toBe(true);
+      expect(yield* f.durableWork).toEqual([]);
+    }),
+  );
+
   suite.effect('finishes in-flight work but excludes transferable jobs from the old host at both fences', () =>
     Effect.gen(function* claimDuringHandover() {
       const f = yield* fixture('due');

@@ -3,6 +3,8 @@
 // @ontos-module-id integration.symmy
 import {
   defineVerticalRuntimeRegistration,
+  ShellNavigationContributionSchema,
+  ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
   shellRecordViewContribution,
 } from '@app/core-runtime';
@@ -19,6 +21,8 @@ import { SymmyCompanyRoutesApi } from './shared/apis/symmy-company-routes.ts';
 import { symmyCompanyRoutesRead } from './src/api/symmy-company-routes.read.ts';
 import { SymmyCompanyStockSourceApi } from './shared/apis/symmy-company-stock-source.ts';
 import { symmyCompanyStockSourceRead } from './src/api/symmy-company-stock-source.read.ts';
+import { SymmyImportsApi } from './shared/apis/symmy-imports.ts';
+import { symmyImportsRead } from './src/api/symmy-imports.read.ts';
 import { SymmyJobDetailApi } from './shared/apis/symmy-job-detail.ts';
 import { symmyJobDetailRead } from './src/api/symmy-job-detail.read.ts';
 import { SymmyJobPrivacyExecutionApi } from './shared/apis/symmy-job-privacy-execution.ts';
@@ -41,6 +45,12 @@ import { executeSymmyJobWorker } from './src/workers/execute-symmy-job.worker.ts
 import { symmyJobPrivacyDispatchWorker } from './src/workers/symmy-job-privacy-dispatch.worker.ts';
 // </generated-module-registration-imports>
 
+const importsPageKey = 'integration.symmy.page.imports';
+const symmyModuleId = 'integration.symmy';
+const navigationContribution = (value: typeof ShellNavigationContributionSchema.Encoded) =>
+  Result.getOrThrow(Schema.decodeResult(ShellNavigationContributionSchema)(value));
+const pageContribution = (value: typeof ShellPageContributionSchema.Encoded) =>
+  Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 const publicComponentContribution = (value: typeof ShellPublicComponentContributionSchema.Encoded) =>
   Result.getOrThrow(Schema.decodeResult(ShellPublicComponentContributionSchema)(value));
 
@@ -214,7 +224,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
     description:
       'Durable admission, authorized source inspection and company-scoped customer export for Symmy integrations.',
     displayName: 'Symmy Integration',
-    id: 'integration.symmy',
+    id: symmyModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -231,6 +241,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       // <generated-module-manifest-apis>
       'symmy-company-routes': SymmyCompanyRoutesApi,
       'symmy-company-stock-source': SymmyCompanyStockSourceApi,
+      'symmy-imports': SymmyImportsApi,
       'symmy-job-detail': SymmyJobDetailApi,
       'symmy-job-privacy-execution': SymmyJobPrivacyExecutionApi,
       'symmy-job-status': SymmyJobStatusApi,
@@ -248,6 +259,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         operationKey: 'symmyCompanyRoutes.execute',
         registration: symmyCompanyRoutesRead,
       },
+      { apiKey: 'symmy-imports', operationKey: 'symmyImports.execute', registration: symmyImportsRead },
       { apiKey: 'symmy-job-detail', operationKey: 'symmyJobDetail.execute', registration: symmyJobDetailRead },
       {
         apiKey: 'symmy-job-privacy-execution',
@@ -292,10 +304,56 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       mediaAttachments: [],
       navigation: [
         // <generated-module-shell-navigation>
+        navigationContribution({
+          accessDeclaration: {
+            key: 'integration.symmy.imports.view',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'integrations', level: 'basic' },
+            risk: 'sensitive',
+            selectors: [],
+          },
+          contributionKey: 'integration.symmy.navigation.imports',
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: importsPageKey,
+            moduleKey: symmyModuleId,
+            role: 'page',
+            scope: 'tenant',
+          },
+          groupKey: 'shell.navigation.sales',
+          icon: 'icon-[mdi--file-document-outline]',
+          label: { cs: 'Importy ze Symmy', en: 'Symmy imports' },
+          order: 471,
+          pageKey: importsPageKey,
+        }),
         // </generated-module-shell-navigation>
       ],
       pages: [
         // <generated-module-shell-pages>
+        pageContribution({
+          accessDeclaration: {
+            key: 'integration.symmy.imports.view',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'integrations', level: 'basic' },
+            risk: 'sensitive',
+            selectors: [],
+          },
+          componentKey: 'integration.symmy.page-imports',
+          contributionKey: importsPageKey,
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: importsPageKey,
+            moduleKey: symmyModuleId,
+            role: 'page',
+            scope: 'tenant',
+          },
+          expose: './PageImports',
+          routePath: '/prodej/importy-symmy',
+        }),
         // </generated-module-shell-pages>
       ],
       publicComponents: [
@@ -315,7 +373,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
             access: 'read',
             authorization: { kind: 'protected' },
             entrypointKey: 'integration.symmy.component.integration-routes',
-            moduleKey: 'integration.symmy',
+            moduleKey: symmyModuleId,
             role: 'public_component',
             scope: 'tenant',
           },
@@ -413,6 +471,7 @@ export const symmyIntegrationRuntimeDeclaration: VerticalRuntimeRegistrationInpu
     // <generated-module-registration-reads>
     symmyCompanyRoutesRead,
     symmyCompanyStockSourceRead,
+    symmyImportsRead,
     symmyJobDetailRead,
     symmyJobPrivacyExecutionRead,
     symmyJobStatusRead,

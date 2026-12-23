@@ -5,6 +5,7 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { importJobResourceDescriptor } from './shared/resources/import-job.ts';
+import { ImportsPage } from './src/routes/[lang]/prodej/importy-symmy/page.tsx';
 import { IntegrationRoutes } from './src/components/integration-routes.tsx';
 import { symmyIntegrationStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { syncAdmissionResourceDescriptor } from './shared/resources/sync-admission.ts';
@@ -35,6 +36,7 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
     components: {
       // <generated-module-manifest-components>
       'integration-routes': IntegrationRoutes,
+      'page-imports': ImportsPage,
       // </generated-module-manifest-components>
     },
     events: [],

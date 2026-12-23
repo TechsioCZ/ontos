@@ -796,14 +796,9 @@ const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: Fixtur
 );
 const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureInput<FixturePoll>) =>
   ingress.dispatch.poll(input).pipe(
-    // Any job poll refreshes the merchandise copy of every product from the owners' accepted state (the full sweep,
-    // the safety net of the targeted copies; coalesced, one run at a time); a completed products job whose products no
-    // copy read since it settled is copied at once.
-    Effect.tap((state) =>
-      scheduleSymmyMerchandiseCopy(input.admission).pipe(
-        Effect.andThen(state.phase === 'completed' ? copySymmyJobOnCompleted(input.request.id) : Effect.void),
-      ),
-    ),
+    // A status read must not launch a full catalogue rebuild. Product and price reads reconcile the catalogue;
+    // a completed product job still flushes its targeted copy immediately.
+    Effect.tap((state) => (state.phase === 'completed' ? copySymmyJobOnCompleted(input.request.id) : Effect.void)),
     Effect.map((state) => {
       const jobId = input.request.id;
       if (state.phase === 'admitted' || state.phase === 'running' || state.phase === 'blocked') {

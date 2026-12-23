@@ -222,6 +222,8 @@ export const ERP_EDITOR_COMPANY_CAPABILITIES: readonly string[] = [
   // erp-offer.ts: the company's ERP offer, from its standing price source policy and its Symmy stock source.
   'commerce.pricing.external-price-source-scopes.read',
   'integration.symmy.symmy-company-stock-source.read',
+  'integration.symmy.imports.view',
+  'integration.symmy.symmy-imports.read',
   // erp-media-section.tsx: the current image and its preview.
   'commerce.catalog.catalog-media-current.read',
   'commerce.catalog.api-catalog-media-content.read',

@@ -2700,6 +2700,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const activeRevision = readAuthority.pipe(
     Effect.map((rows) => Option.map(EffectArray.head(rows), ({ revision }) => revision)),
   );
+  const demoCutover =
+    demoFixtures.demoFixturesEnabled && (yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT')) === 'stage';
   const publishSnapshot = (snapshot: ActiveApplicationCompositionSnapshot) =>
     Effect.gen(function* publishObservedComposition() {
       const allowed = yield* publicationAllowed({
@@ -2711,7 +2713,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         return yield* failure(HOST_SUPERSEDED);
       }
       yield* writeAndHold(pointer, snapshot, (journal) =>
-        publishApplicationCompositionAuthoritySnapshot(snapshot, journal, Effect.void),
+        publishApplicationCompositionAuthoritySnapshot(snapshot, journal, Effect.void, demoCutover ? 'demo' : 'drain'),
       );
       yield* Ref.set(ownRevision, Option.some(snapshot.composition.revision));
       yield* Console.log(
@@ -2900,13 +2902,18 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     yield* releaseAccessProof;
     // A failed demo refresh keeps the records an earlier boot applied and never holds the boot; its failed stage and
     // reason fail the release afterwards (`app-boot-stages.sh verify`, .github/actions/deliver-stage).
-    yield* bootstrapStageSymmyDemo.pipe(
-      timedBootStage('host.symmy-demo-bootstrap'),
-      Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),
+    // Independent demo authorities, operator grants and tenant themes touch separate records. Join before serving.
+    yield* Effect.all(
+      [
+        bootstrapStageSymmyDemo.pipe(
+          timedBootStage('host.symmy-demo-bootstrap'),
+          Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),
+        ),
+        reconcileErpEditorGrants.pipe(timedBootStageJudged('host.erp-editor-grants', (granted: boolean) => granted)),
+        seedTenantThemes.pipe(timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded)),
+      ],
+      { concurrency: 3, discard: true },
     );
-    yield* reconcileErpEditorGrants.pipe(timedBootStageJudged('host.erp-editor-grants', (granted: boolean) => granted));
-    // The tenants' themes are in place before the first page is served in them.
-    yield* seedTenantThemes.pipe(timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded));
     // Whether this publication takes the authority from a running release, whose host then relays its traffic here.
     const takesOver = Option.exists(
       yield* activeRevision.pipe(Effect.option, Effect.map(Option.flatten)),

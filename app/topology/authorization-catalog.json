@@ -25627,6 +25627,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "integration.symmy.imports.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "integrations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "integration.symmy.page.imports",
+            "moduleKey": "integration.symmy",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "integration.symmy.integration-routes.view",
             "kind": "read",
             "modes": [
@@ -25707,6 +25733,33 @@
               "kind": "protected"
             },
             "entrypointKey": "integration.symmy.api.symmy-company-stock-source",
+            "moduleKey": "integration.symmy",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "integration.symmy.symmy-imports.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "integrations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "integration.symmy.api.symmy-imports",
             "moduleKey": "integration.symmy",
             "role": "api",
             "scope": "tenant"

@@ -28,6 +28,8 @@
     "./api/symmy-sync-admission/client": "./src/api/symmy-sync-admission-client.ts",
     "./api/symmy-variant-sales-terms": "./shared/apis/symmy-variant-sales-terms.ts",
     "./api/symmy-variant-sales-terms/client": "./src/api/symmy-variant-sales-terms-client.ts",
+    "./locales/cs": "./locales/cs/symmy-integration.json",
+    "./locales/en": "./locales/en/symmy-integration.json",
     "./ops/route-enrollment": "./src/ops/symmy-route-enrollment.ts",
     "./outbox-worker-host": "./src/worker-host/entry.ts",
     "./outbox/integration-symmy-job-admitted-v1": "./shared/outbox/integration-symmy-job-admitted-v1.ts",

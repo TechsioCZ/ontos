@@ -87,8 +87,9 @@ pack() {
   name="$1"
   shift
   status="$staging/$name.tar-status"
+  # The same 128 MiB window as pack-prebuilt-units finds duplicated bundles across units. Plain zstd -dc decodes it.
   # GNU tar (build prepareCommands): long pnpm paths and relative symlinks stay as they are.
-  if ! { tar --create --file - "$@"; echo "$?" >"$status"; } | zstd -q -T0 -3 -o "$staging/$name.tar.zst" ||
+  if ! { tar --create --file - "$@"; echo "$?" >"$status"; } | zstd -q -T0 -3 --long=27 -o "$staging/$name.tar.zst" ||
     [ "$(cat "$status" 2>/dev/null || true)" != 0 ]; then
     fail "the app runtime tree could not be packed into $name.tar.zst (tar status $(cat "$status" 2>/dev/null || echo none))"
   fi

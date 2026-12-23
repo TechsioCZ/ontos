@@ -57,9 +57,42 @@
         "priceListsBatchUpsert": "Zápis ceníků",
         "priceListPricesBatch": "Zápis cen",
         "inventoryStockBatch": "Zápis skladových zásob",
-        "customerGroupCustomersBatch": "Členství zákazníků ve skupinách"
+        "customerGroupCustomersBatch": "Členství zákazníků ve skupinách",
+        "adminCustomerExport": "Export zákazníků",
+        "assortmentRulesFixtureBatch": "Pravidla sortimentu",
+        "sellerVatDeclarationsFixtureBatch": "Daňová prohlášení"
       },
       "readForbidden": "Trasy této integrace může spravovat jen správce tenanta ve vybrané firmě."
+    },
+    "pages": {
+      "imports": {
+        "title": "Importy ze Symmy",
+        "description": "Dávky ve vybrané firmě, od nejnovějších. Čas udává přijetí dávky.",
+        "refresh": "Obnovit",
+        "loading": "Načítám importy…",
+        "forbidden": "K importům této firmy nemáte přístup.",
+        "failed": "Importy se nepodařilo načíst. Zkontrolujte výběr firmy a oprávnění.",
+        "empty": "Žádné importy pro tento výběr.",
+        "previous": "Předchozí",
+        "next": "Další",
+        "page": "Strana",
+        "all": "Vše",
+        "unfinished": "Nedokončené",
+        "completed": "Dokončené",
+        "productsBatch": "Produkty",
+        "customersBatch": "Zákazníci",
+        "admittedAt": "Přijato",
+        "route": "Typ importu",
+        "status": "Stav",
+        "job": "ID dávky",
+        "admitted": "Ve frontě",
+        "running": "Zpracovává se",
+        "blocked": "Blokováno",
+        "completed_all": "Přijato vše",
+        "completed_partial": "Přijato částečně",
+        "completed_none": "Nic nepřijato",
+        "indeterminate": "Výsledek neznámý"
+      }
     }
   }
 }

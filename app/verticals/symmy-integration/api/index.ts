@@ -99,6 +99,9 @@ import { admitSymmyJobActionApiLive } from './admit-symmy-job-action-server.ts';
 import { admitSymmySyncActionApiLive } from './admit-symmy-sync-action-server.ts';
 import { executeSymmyRetentionActionApiLive } from './execute-symmy-retention-action-server.ts';
 import { manageSymmyRoutesActionApiLive } from './manage-symmy-routes-action-server.ts';
+import { symmyCompanyRoutesReadApiLive } from './symmy-company-routes-read-server.ts';
+import { symmyCompanyStockSourceReadApiLive } from './symmy-company-stock-source-read-server.ts';
+import { symmyImportsReadApiLive } from './symmy-imports-read-server.ts';
 import { symmyJobDetailReadApiLive } from './symmy-job-detail-read-server.ts';
 import { symmyJobPrivacyExecutionReadApiLive } from './symmy-job-privacy-execution-read-server.ts';
 import { symmyJobStatusReadApiLive } from './symmy-job-status-read-server.ts';
@@ -106,8 +109,6 @@ import { symmyRouteContextReadApiLive } from './symmy-route-context-read-server.
 import { symmySourceOrganizationFactsReadApiLive } from './symmy-source-organization-facts-read-server.ts';
 import { symmySyncAdmissionDetailReadApiLive } from './symmy-sync-admission-detail-read-server.ts';
 import { symmySyncAdmissionReadApiLive } from './symmy-sync-admission-read-server.ts';
-import { symmyCompanyRoutesReadApiLive } from './symmy-company-routes-read-server.ts';
-import { symmyCompanyStockSourceReadApiLive } from './symmy-company-stock-source-read-server.ts';
 import { symmyVariantSalesTermsReadApiLive } from './symmy-variant-sales-terms-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -357,6 +358,9 @@ const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   admitSymmySyncActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   executeSymmyRetentionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageSymmyRoutesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  symmyCompanyRoutesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  symmyCompanyStockSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  symmyImportsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyJobDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyJobPrivacyExecutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyJobStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -364,8 +368,6 @@ const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   symmySourceOrganizationFactsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmySyncAdmissionDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmySyncAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  symmyCompanyRoutesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  symmyCompanyStockSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyVariantSalesTermsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(

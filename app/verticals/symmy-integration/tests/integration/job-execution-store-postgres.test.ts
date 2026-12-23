@@ -43,6 +43,7 @@ import {
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
 } from '../../src/db/schema.ts';
+import { symmyImportsServices } from '../../src/api/symmy-imports.read.ts';
 import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import {
@@ -1163,6 +1164,21 @@ it.effect(
         sleScope,
       );
       expect(scopedAdmission).toMatchObject({ executionReady: true, inserted: true });
+      const imports = (caller: OperationalScope, state: 'unfinished' | 'completed') =>
+        runtime.transaction((transaction) =>
+          Effect.gen(function* listImports() {
+            const executor = yield* installOperationalScope(transaction, caller, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+            const services = yield* symmyImportsServices(executor, caller);
+            return yield* services.list({ page: 1, route: 'productsBatch', state });
+          }),
+        );
+      const page = yield* imports(sleScope, 'unfinished');
+      expect(page.jobs).toHaveLength(1);
+      expect(page.jobs[0]).toMatchObject({ jobId: scopedAdmission.jobId, route: 'productsBatch', status: 'admitted' });
+      expect((yield* imports(sleScope, 'completed')).jobs).toEqual([]);
+      expect((yield* imports(makeScope(tenantId, scope.principalId, crypto.randomUUID()), 'unfinished')).jobs).toEqual(
+        [],
+      );
       const scopedJob = yield* scoped((_admission, execution) => execution.load(scopedAdmission.jobId), sleScope);
       expect(Option.getOrUndefined(Option.getOrUndefined(scopedJob)?.legalEntityId ?? Option.none())).toBe(
         sleScope.legalEntityId,

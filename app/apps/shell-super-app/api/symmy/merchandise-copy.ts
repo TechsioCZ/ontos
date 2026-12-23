@@ -56,7 +56,7 @@ import type { SymmyIngressAdmission } from './transport.ts';
 // unchanged product changes nothing. It runs beside the Symmy API, never inside a response: a failing copy is logged
 // and retried by the next trigger, and no Symmy response, status code or job result depends on it.
 // A products import or a stock import copies only the products it names, the moment their owners commit (targeted
-// copies, below); full sweeps of every product after Symmy reads and job polls, at most one a minute, are the safety net.
+// copies, below); full sweeps of every product after product and price reads, at most one a minute, are the safety net.
 
 const LOG = '[symmy-merchandise-copy]';
 const PAGE = 100;
@@ -1014,8 +1014,8 @@ const drain: Effect.Effect<void> = Effect.gen(function* drainFullCopies() {
 );
 
 /**
- * Schedules a full sweep after an authenticated Symmy request that can reveal catalogue, price or stock state (reads,
- * job polls): the safety net for whatever a targeted copy missed; the first one after the process starts (a deploy)
+ * Schedules a full sweep after an authenticated Symmy product or price read:
+ * the safety net for whatever a targeted copy missed; the first one after the process starts (a deploy)
  * runs at once. Never fails and never waits: the request's response is unchanged whatever the copy does.
  */
 export const scheduleSymmyMerchandiseCopy = Effect.fn('SymmyMerchandiseCopy.scheduleFull')(function* scheduleFullCopy(
