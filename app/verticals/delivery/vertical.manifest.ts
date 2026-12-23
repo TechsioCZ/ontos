@@ -115,6 +115,22 @@ export const deliveryManifest: OntosModuleManifestInput = defineOntosModuleManif
       ],
       timelines: [],
     },
+    staffSearch: [
+      deliveryMethodResourceDescriptor,
+      deliveryOfferResourceDescriptor,
+      pickupDestinationResourceDescriptor,
+      shippingChargeResourceDescriptor,
+    ].map(({ key, owningModuleId }) => ({
+      declaration: {
+        dimensions: ['legal-entity', 'record-key'],
+        exactLookup: false,
+        fieldGrantsInexpressible: false,
+        legalEntityScope: 'required',
+        searchable: false,
+      },
+      fields: { body: [], identifiers: [], secondary: [], title: 'delivery-resource-id' },
+      unit: { moduleId: owningModuleId, resourceType: key, writerModuleKey: owningModuleId },
+    })),
   },
   requirements: {
     coreCapabilities: [],
