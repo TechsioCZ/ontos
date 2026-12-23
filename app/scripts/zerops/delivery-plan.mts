@@ -111,6 +111,7 @@ export const MUTATION_MARKER = 'Mark the actual deployment attempt';
 export const BUILD_DRIVER = 'app/scripts/zerops/build-app.sh';
 /** Scripts build-app.sh names that write nothing into a unit's output, and why. */
 export const BUILD_DRIVER_TOOLS = new Map([
+  ['scripts/materialize-ontos-zerops-runtime.mjs', 'runs only in --outbox-host, after the unit outputs are built'],
   ['scripts/materialize-outbox-worker.mjs', 'bundles the Outbox Worker host, outside every unit'],
   ['scripts/outbox-worker-host.generated.mts', "lists the Outbox Worker host's owners, read only for that host"],
   ['scripts/zerops/delivery-plan-cli.mts', 'computes these identities; build-app.sh only compares them'],
