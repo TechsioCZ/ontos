@@ -13,6 +13,7 @@
 // On the app container over the project VPN (`ssh app`), as gha-bootstrap.mjs runs it for DEV: first the field paths
 // of earlier releases from DIR/NNNN.json, oldest first (recordAccessHistory), then catalog publication. Only
 // ordinary promotions also reconcile the declared shop roles: reviewed evidence authorizes publication alone.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -63,6 +64,10 @@ const liveDependencies = (token) => {
   return {
     assertServices: (stable) => assertProjectServices(stable, { client }),
     remote: (script, options) => runRemote(script, options),
+    validateCovered: (directory, covered) => {
+      const validator = fileURLToPath(new URL('../../app/scripts/zerops/validate-release-catalogs.mts', import.meta.url));
+      execFileSync(process.execPath, [validator, ...covered.map(({ name }) => path.join(directory, name))], { stdio: 'inherit' });
+    },
   };
 };
 
@@ -88,7 +93,11 @@ export const stageAccessRelease = async ({
     apply: true,
     catalogs,
     config,
-    deps: { assertServices: live.assertServices, remote: (script) => live.remote(script, { capture: true }) },
+    deps: {
+      assertServices: live.assertServices,
+      remote: (script) => live.remote(script, { capture: true }),
+      validateCovered: (covered) => live.validateCovered(values.catalogs, covered),
+    },
     log,
   });
   const services = await live.assertServices(config);

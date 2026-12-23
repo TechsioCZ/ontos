@@ -27,6 +27,11 @@ const world = ({ summaries, failHistory = false, failPublication = false } = {})
       assert.equal(config, STABLE_PORTAL_TARGET, 'only the STABLE target');
       return { app: { status: 'ACTIVE' } };
     },
+    validateCovered: async (root, covered) => {
+      assert.equal(root, directory);
+      assert.deepEqual(covered.map(({ name }) => name), ['0002.json']);
+      ran.push('validate');
+    },
     remote: (script, options) => {
       if (options?.capture === true) {
         ran.push(`history${options?.capture === true ? ' (captured)' : ''}`);
@@ -53,7 +58,7 @@ test('records field paths, publishes and reconciles shop operators against the p
   const { cleanup, deps, directory, ran } = world();
   try {
     const result = await stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} });
-    assert.deepEqual(ran, ['history (captured)', 'history (captured)', 'publish']);
+    assert.deepEqual(ran, ['history (captured)', 'validate', 'publish']);
     assert.deepEqual(result.history.releasesWithoutPaths, []);
     assert.equal(result.release.applied, true);
   } finally {
@@ -86,12 +91,20 @@ test('a failed shop role reconciliation stops the release without logging operat
   });
 });
 
+test('invalid declarations still stop publication even when live field paths are complete', async (t) => {
+  const { cleanup, deps, directory, ran } = world();
+  t.after(cleanup);
+  deps.validateCovered = async () => { throw new Error('invalid historical declaration'); };
+  await assert.rejects(stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log() {} }), /invalid historical declaration/);
+  assert.deepEqual(ran, ['history (captured)']);
+});
+
 test('history failure stops before publication and publication failure propagates', async () => {
   for (const failure of [{ failHistory: true }, { failPublication: true }]) {
     const { cleanup, deps, directory, ran } = world(failure);
     try {
       await assert.rejects(stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} }), operationalError);
-      assert.deepEqual(ran, failure.failHistory ? ['history (captured)'] : ['history (captured)', 'history (captured)', 'publish']);
+      assert.deepEqual(ran, failure.failHistory ? ['history (captured)'] : ['history (captured)', 'validate', 'publish']);
     } finally {
       cleanup();
     }
@@ -137,7 +150,7 @@ test('only an unrelated catalog may be skipped before STABLE publication', async
     };
     const noMatch = `${unrelated}. Releases still without paths: `;
     await run(`${noMatch}none.`);
-    assert.deepEqual(ran, ['history', 'history', 'publish']);
+    assert.deepEqual(ran, ['history', 'validate', 'publish']);
     await assert.rejects(run(`${noMatch}abc-123.`), operationalError);
     assert.deepEqual(ran, ['history', 'history']);
     for (const [output, status] of [

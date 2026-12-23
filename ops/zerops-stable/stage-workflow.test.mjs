@@ -209,10 +209,14 @@ test('a release records earlier field paths and publishes its access catalog fir
   const access = deliverAt('Record earlier field paths and publish the access catalog');
   const portal = deliverAt('Reconcile the Commerce portal');
   const markets = deliverAt('Verify the B2C markets response for each STABLE storefront');
-  assert.ok(served < catalogs && catalogs < vpn && vpn < access && access < portal);
+  const collected = deliverAt('Require complete release catalog inputs');
+  assert.ok(catalogs < served && served < collected && collected < vpn && vpn < access && access < portal);
+  assert.equal(deliver.steps[catalogs].background, true);
+  assert.equal(deliver.steps[collected].wait, deliver.steps[catalogs].id);
+  assert.equal(deliver.steps[collected].if, deliver.steps[catalogs].if);
   assert.ok(access < markets);
   const step = deliver.steps[access];
-  for (const index of [catalogs, access]) {
+  for (const index of [catalogs, collected, access]) {
     assert.ok(!deliver.steps[index]['continue-on-error']);
   }
   assert.deepEqual(secretsOf(step), ['ZEROPS_TOKEN']);

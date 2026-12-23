@@ -1030,7 +1030,7 @@ export const recordAccessHistory = async ({ resume = false, apply, catalogs, con
   const matched = new Set();
   const lacking = new Set();
   const matchedFiles = [];
-  for (const { name, text } of catalogs) {
+  for (const [index, { name, text }] of catalogs.entries()) {
     const out = String(deps.remote(accessHistoryScript(text, apply, resume)) ?? '').trim();
     const m = /^(?:No match|(?:Recorded|Would record) \d+ field path\(s\) for release\(s\) (.+))\. Releases still without paths: (.+)\.$/u.exec(out);
     if (m === null) fail(`${name}: the historical recording printed no summary`);
@@ -1040,6 +1040,14 @@ export const recordAccessHistory = async ({ resume = false, apply, catalogs, con
     for (const id of still) lacking.add(id);
     if (releases.length > 0) matchedFiles.push(name);
     log(`${name}: ${out}`);
+    // The writer reads the entire live release history. Once it confirms complete coverage, later
+    // declarations cannot add any paths. Still reject malformed catalogs, in one local process.
+    if (apply && still.length === 0 && deps.validateCovered && index + 1 < catalogs.length) {
+      const covered = catalogs.slice(index + 1);
+      await deps.validateCovered(covered);
+      log(`access history: ${covered.length} remaining catalogs validated locally; no field paths outstanding`);
+      break;
+    }
   }
   const remaining = [...lacking].filter((id) => !matched.has(id));
   log(`access history: releases still without field paths: ${remaining.join(', ') || 'none'}`);

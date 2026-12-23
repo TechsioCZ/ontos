@@ -415,6 +415,38 @@ jobs:
           sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
           exit "$cleanup_status"
 
+      # These release tags are immutable. Read them beside the app rollout, but finish collection successfully
+      # before the first catalog write. Only the serving build may record history and publish.
+      - name: Collect the access catalog of every release
+        id: release-catalogs
+        background: true
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          catalogs="$RUNNER_TEMP/catalogs"
+          mkdir -p "$catalogs"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/sales-stable/" --jq '.[].ref' |
+            sort -V >"$RUNNER_TEMP/release-tags.txt"
+          declare -A seen=()
+          n=0
+          while read -r ref; do
+            blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/app/topology?ref=${ref#refs/tags/}" \
+              --jq '.[] | select(.name == "authorization-catalog.json") | .sha')"
+            [[ -n "$blob" && -z "${seen[$blob]:-}" ]] || continue
+            seen[$blob]=1
+            n=$((n + 1))
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/$blob" \
+              >"$catalogs/$(printf '%04d' "$n").json"
+          done <"$RUNNER_TEMP/release-tags.txt"
+          if [[ "$n" -eq 0 ]]; then
+            echo '::error::No sales-stable tag holds app/topology/authorization-catalog.json.'
+            exit 1
+          fi
+          printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
+
       - name: Deliver and verify stage
         if: steps.head.outputs.current == 'true'
         uses: ./.github/actions/deliver-stage
@@ -443,33 +475,9 @@ jobs:
       # releases first (until then every read with field groups of their parents answers 503), from the catalog of
       # every sales-stable tag, then publishes the build's catalog
       # (stage-access-release.mjs). A failure stops the release here, before the Commerce portal.
-      - name: Collect the access catalog of every release
+      - name: Require complete release catalog inputs
         if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          umask 077
-          catalogs="$RUNNER_TEMP/catalogs"
-          mkdir -p "$catalogs"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/sales-stable/" --jq '.[].ref' |
-            sort -V >"$RUNNER_TEMP/release-tags.txt"
-          declare -A seen=()
-          n=0
-          while read -r ref; do
-            blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/app/topology?ref=${ref#refs/tags/}" \
-              --jq '.[] | select(.name == "authorization-catalog.json") | .sha')"
-            [[ -n "$blob" && -z "${seen[$blob]:-}" ]] || continue
-            seen[$blob]=1
-            n=$((n + 1))
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/$blob" \
-              >"$catalogs/$(printf '%04d' "$n").json"
-          done <"$RUNNER_TEMP/release-tags.txt"
-          if [[ "$n" -eq 0 ]]; then
-            echo '::error::No sales-stable tag holds app/topology/authorization-catalog.json.'
-            exit 1
-          fi
-          printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
+        wait: release-catalogs
 
       # The access catalog step and, after it, the Commerce portal need the project VPN again (the app container over
       # ssh). A tenant whose Commerce portal is still a legacy principal of an earlier release is refused by Core on every
