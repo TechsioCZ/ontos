@@ -268,6 +268,19 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       yield* request(scope, (s) => s.prepare(prepare));
       yield* request(scope, (s) => s.record(commit.proofs));
       const { result } = yield* request(scope, (s) => s.commit(commit));
+      // Neither a copied service identity nor the identity of a different verified application is the Gate.
+      const fields = {
+        legalEntityId: prepare.binding.legalEntityId,
+        principalId: actor.principalId,
+        tenantId: scope.tenantId,
+      };
+      for (const impostor of [
+        verifiedScope(fields, { verified: false }),
+        verifiedScope(fields, { actor: moduleActor('pricing') }),
+      ]) {
+        yield* request(impostor, (s) => s.outcome(commit.binding)).pipe(Effect.flip);
+        yield* request(impostor, (s) => s.commit(commit)).pipe(Effect.flip);
+      }
       const foreign = { ...prepare.binding, continuityId: DirectBindingSchema.fields.continuityId.make(yield* uuid) };
       const visible = (caller: Scope, binding: typeof foreign) =>
         request(caller, (s) => s.outcome(binding)).pipe(

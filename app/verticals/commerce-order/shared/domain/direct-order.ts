@@ -114,6 +114,13 @@ export const DirectProofsSchema = Schema.Struct({
     termRevision: id,
   }),
   pricing: AcceptedPricingSchema,
+  promotion: Schema.optionalKey(
+    Schema.Struct({
+      ...proof,
+      issuer: Schema.Literal('commerce.promotion'),
+      promotionResultRef: id,
+    }),
+  ),
   proofSetId: id.pipe(Schema.brand('ProofSetId')),
   requestId: id.pipe(Schema.brand('RequestId')),
   status: Schema.Literal('COMPLETE'),
@@ -160,6 +167,7 @@ export const validDirectPurchase = (bundle: DirectBundle, binding: DirectBinding
   return (
     (bundle.preparedPricing === undefined ||
       (preparedPricingOf(bundle) !== undefined && bundle.preparedPricing.cartCandidateHash === bundle.candidateHash)) &&
+    DateTime.formatIso(purchase.operationTime) === orderCommitmentTime &&
     purchase.tenantId === binding.tenantId &&
     purchase.legalEntityId === binding.legalEntityId &&
     purchase.submissionId === binding.submissionId &&
@@ -172,6 +180,7 @@ export const validDirectPurchase = (bundle: DirectBundle, binding: DirectBinding
 };
 
 type Evidence =
+  | NonNullable<CommitDirect['proofs']['promotion']>
   | CommitDirect['proofs']['payment']
   | CommitDirect['proofs']['items'][number]['assortment']
   | CommitDirect['proofs']['items'][number]['inventory'];
@@ -228,6 +237,23 @@ const paymentMatches = (bundle: DirectBundle, authorization: CommitDirect['proof
   );
 };
 
+const coverageMatches = (proofs: CommitDirect['proofs'], bundle: DirectBundle, now: string) => {
+  const { items, promotion } = proofs;
+  const { promotionResultRef } = bundle.commercial.pricing;
+  return (
+    (promotion === undefined
+      ? promotionResultRef === undefined
+      : promotion.promotionResultRef === promotionResultRef && current(promotion, proofs.binding, now)) &&
+    new Set(items.map((item) => item.inventory.confirmationId)).size === items.length &&
+    new Set(items.map((item) => item.inventory.proofId)).size === items.length &&
+    items.every(
+      (item) =>
+        DateTime.formatIso(item.inventory.issuedAt) >= bundle.orderCommitmentTime &&
+        DateTime.formatIso(item.assortment.issuedAt) >= bundle.orderCommitmentTime,
+    )
+  );
+};
+
 export const validDirectProofs = (input: CommitDirect, bundle: DirectBundle, now: string) => {
   const { binding, expectedRevision, proofs } = input;
   const {
@@ -240,6 +266,8 @@ export const validDirectProofs = (input: CommitDirect, bundle: DirectBundle, now
     DateTime.formatIso(authority.checkedAt) <= now &&
     now < DateTime.formatIso(authority.expiresAt) &&
     isAcceptedPricingValid(proofs.pricing, bundle, binding, now) &&
+    coverageMatches(proofs, bundle, now) &&
+    DateTime.formatIso(proofs.payment.issuedAt) >= bundle.orderCommitmentTime &&
     current(proofs.payment, binding, now) &&
     paymentMatches(bundle, proofs.payment) &&
     lines.length === proofs.items.length &&
