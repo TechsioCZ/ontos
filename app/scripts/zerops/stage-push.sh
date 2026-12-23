@@ -73,7 +73,7 @@ start() {
     cd "$source"
     code=0
     PUSH_PROJECT_HOSTS="${PUSH_PROJECT_HOSTS:-$(project_hosts)}" PUSH_SERVICE_NAME="$service" \
-      bash "$script_dir/push-service.sh" "$id" "$setup" "$RELEASE_SHA" || code=$?
+      bash "$script_dir/push-service.sh" "$id" "$setup" "$RELEASE_SHA" "$state/$service.version" || code=$?
     echo "$code" >"$status.next"
     mv "$status.next" "$status"
   ) </dev/null >>"$log" 2>&1 &
@@ -120,11 +120,15 @@ api='https://api.app-prg1.zerops.io/api/rest/public'
 # answered the readinessCheck) and the service reads ACTIVE on this commit. Zerops can report the service a moment
 # after the process, so it is read again until APP_LIVE_SECONDS (default 120) pass.
 live_app() {
-  local service_id deadline stack status name
+  local service_id deadline stack status name expected active
   service_id="${ZEROPS_APP_SERVICE_ID:?app service id is required}"
   : "${ZEROPS_TOKEN:?ZEROPS_TOKEN is required}"
   if [ ! -e "$state/app.status" ] || [ "$(cat "$state/app.status")" != 0 ]; then
     echo "::error::the app push of this job did not finish; no storefront push may start"
+    return 1
+  fi
+  if ! read -r expected <"$state/app.version" || [ -z "$expected" ]; then
+    echo "::error::the app push did not identify its Zerops version; no storefront push may start"
     return 1
   fi
   deadline=$((SECONDS + ${APP_LIVE_SECONDS:-120}))
@@ -132,14 +136,16 @@ live_app() {
     stack="$(curl -fsS --retry 3 -H "Authorization: Bearer $ZEROPS_TOKEN" "$api/service-stack/$service_id" || true)"
     status="$(jq -r '.status // empty' <<<"$stack" 2>/dev/null || true)"
     name="$(jq -r '.userData[]? | select(.key == "appVersionName") | .content' <<<"$stack" 2>/dev/null || true)"
-    if [ "$status" = ACTIVE ] && [ "$name" = "$RELEASE_SHA" ]; then
+    # appVersionName can change even when Zerops rolls back to the previous container.
+    active="$(jq -r '.activeAppVersion | select(.status == "ACTIVE") | .id // empty' <<<"$stack" 2>/dev/null || true)"
+    if [ "$status" = ACTIVE ] && [ "$name" = "$RELEASE_SHA" ] && [ "$active" = "$expected" ]; then
       touch "$state/app.live"
-      echo "the app service is ACTIVE on $RELEASE_SHA; the storefront pushes may start"
+      echo "the app service is ACTIVE on $RELEASE_SHA (version $active); the storefront pushes may start"
       return 0
     fi
     if ((SECONDS >= deadline)); then
-      echo "::error::the app service is ${status:-unreadable} on ${name:-an unknown version}, not ACTIVE on $RELEASE_SHA; no storefront push starts"
-      summary "**The app did not go live on $RELEASE_SHA** (service ${status:-unreadable} on ${name:-an unknown version}). No storefront was deployed."
+      echo "::error::the app service is ${status:-unreadable}, active version ${active:-unknown}, label ${name:-unknown}, not ACTIVE on $RELEASE_SHA ($expected); no storefront push starts"
+      summary "**The app did not go live on $RELEASE_SHA** (expected $expected, active ${active:-unknown}). No storefront was deployed."
       return 1
     fi
     sleep "${APP_LIVE_POLL_SECONDS:-5}"

@@ -3,7 +3,7 @@
 # build and deploy. Like `zcli push`, but the package uploads over HTTP/1.1 with curl: Zerops silently drops a zcli
 # upload that runs longer than about 30 s.
 #
-#   ZEROPS_TOKEN=… [PUSH_EXCLUDE=<path>] push-service.sh <service-id> <setup> <version-name>   (from the repository root)
+#   ZEROPS_TOKEN=… [PUSH_EXCLUDE=<path>] push-service.sh <service-id> <setup> <version-name> [deployed-id-file]
 #
 # The `storefront`, `shop` and `n1` setups ship only app/zerops.yaml and the storefront the runner built
 # (scripts/zerops/build-storefront.sh): app/.zerops-storefront.tar.gz and its manifest app/.zerops-storefront.json, run
@@ -41,6 +41,7 @@ set -euo pipefail
 service_id="${1:?service id is required}"
 setup="${2:?zerops.yaml setup is required}"
 version_name="${3:?version name is required}"
+deployed_id_file="${4:-}"
 : "${ZEROPS_TOKEN:?ZEROPS_TOKEN is required}"
 api='https://api.app-prg1.zerops.io/api/rest/public'
 auth=(-H "Authorization: Bearer $ZEROPS_TOKEN")
@@ -421,6 +422,8 @@ while true; do
   esac
   case "$status" in
     FINISHED)
+      # Only the version submitted for deployment, never an abandoned upload or a mutable service label.
+      if [ -n "$deployed_id_file" ]; then printf '%s\n' "$version_id" >"$deployed_id_file"; fi
       log "$setup deployed in $(($(date +%s) - started))s"
       zerops_timeline "$state"
       exit 0

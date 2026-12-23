@@ -229,10 +229,17 @@ const runPush = (
       const realCurl = (yield* collectToolingProcess(
         ChildProcess.make('bash', ['-c', 'command -v curl']),
       )).stdout.trim();
+      const versionFile = path.join(directory, 'submitted-version');
       const result = yield* collectToolingProcess(
         ChildProcess.make(
           'bash',
-          [path.join(import.meta.dirname, PUSH_SERVICE_SCRIPT), SERVICE_ID, pushCheckout.setup ?? 'app', 'version'],
+          [
+            path.join(import.meta.dirname, PUSH_SERVICE_SCRIPT),
+            SERVICE_ID,
+            pushCheckout.setup ?? 'app',
+            'version',
+            versionFile,
+          ],
           {
             cwd: checkout,
             env: {
@@ -258,6 +265,8 @@ const runPush = (
             .toSorted()
         : [];
       const output = `${result.stdout}${result.stderr}`;
+      const submitted = (yield* fs.exists(versionFile)) ? yield* fs.readFileString(versionFile) : undefined;
+      expect(submitted).toBe(result.status === 0 ? 'version-1\n' : undefined);
       expect(output).not.toContain(TOKEN);
       expect(output).not.toContain('SECRET');
       return { ...result, calls, curlArguments, packageFiles, polls };

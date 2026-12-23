@@ -19,12 +19,14 @@ printf '%s|%s|%s|%s|%s\\n' "$PUSH_SERVICE_NAME" "$1" "$2" "$3" "$PWD" >>"$RUNNER
 [ "\${EARLY_FAIL_SERVICE:-}" != "$PUSH_SERVICE_NAME" ] || { echo 'upload refused'; exit 7; }
 echo 'build and deploy process test-process'
 sleep "\${PUSH_SECONDS:-0}"
-[ "\${FAIL_SERVICE:-}" != "$PUSH_SERVICE_NAME" ]
+[ "\${FAIL_SERVICE:-}" != "$PUSH_SERVICE_NAME" ] || exit 1
+echo 'submitted-version' >"$4"
 `;
 /** Answers the Zerops service read: the app service in APP_STATUS (default ACTIVE) on APP_VERSION (default HEAD). */
 const fakeCurl = `#!/usr/bin/env bash
 printf 'curl %s\\n' "\${!#}" >>"$RUNNER_TEMP/calls"
-printf '{"status":"%s","userData":[{"key":"appVersionName","content":"%s"}]}' "\${APP_STATUS:-ACTIVE}" "\${APP_VERSION:-$RELEASE_SHA}"
+printf '{"status":"%s","userData":[{"key":"appVersionName","content":"%s"}],"activeAppVersion":{"status":"%s","id":"%s"}}' \\
+  "\${APP_STATUS:-ACTIVE}" "\${APP_VERSION:-$RELEASE_SHA}" "\${VERSION_STATE:-ACTIVE}" "\${ACTIVE_ID:-submitted-version}"
 `;
 
 const fixture = Effect.gen(function* stagePushFixture() {
@@ -196,7 +198,13 @@ it.effect('touches no storefront after a failed app deploy and says why the app 
 
 it.effect('keeps the storefronts back while the app service is not ACTIVE on this commit', () =>
   Effect.gen(function* notLive() {
-    for (const live of [{ APP_STATUS: 'UPGRADING' }, { APP_VERSION: 'c'.repeat(40) }]) {
+    for (const live of [
+      { APP_STATUS: 'UPGRADING' },
+      { APP_VERSION: 'c'.repeat(40) },
+      // The service label is already the requested SHA, but the prior container is still serving.
+      { ACTIVE_ID: 'previous-version' },
+      { VERSION_STATE: 'DEPLOYING' },
+    ]) {
       const { calls, stagePush, summary } = yield* fixture;
       expect((yield* stagePush(['start', 'app'])).status).toBe(0);
       expect((yield* stagePush(['wait', 'app'])).status).toBe(0);
