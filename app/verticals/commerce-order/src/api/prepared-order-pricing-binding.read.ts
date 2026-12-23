@@ -12,6 +12,7 @@ import { OrderFinalBindingSchema } from '../../shared/domain/order-commitment.ts
 import { readOrderPreparedPricingBinding } from '../services/order-final-source-verification.service.ts';
 import { makeOrderCommitmentPersistence } from '../services/order-commitment-persistence.ts';
 import type { OrderCommitmentPersistence } from '../services/order-commitment-persistence.ts';
+import { readPreparedDirectPricing } from '../services/prepared-direct-pricing.ts';
 import { readFailure } from './order-commitment-read-support.ts';
 import { callAs } from '../services/order-module-call.ts';
 import { Effect, Schema } from 'effect';
@@ -48,12 +49,19 @@ type VerifiedPersistence = Effect.Effect<
   OrderCommitmentPersistence,
   Effect.Error<ReturnType<typeof preparedPricingVerifier>>
 >;
-const preparedPricingServices = (verifiedPersistence: VerifiedPersistence, scope: OperationalScope) =>
+const preparedPricingServices = (
+  verifiedPersistence: VerifiedPersistence,
+  scope: OperationalScope,
+  direct: (input: typeof PreparedOrderPricingBindingRequestSchema.Type) => ReturnType<typeof readPreparedDirectPricing>,
+) =>
   Effect.succeed({
     verify: Effect.fn('PreparedOrderPricingBindingRead.verify')(function* verifyPreparedPricing(
       input: typeof PreparedOrderPricingBindingRequestSchema.Type,
     ) {
       const persistence = yield* verifiedPersistence;
+      if (input.decisionBundleVersion === 'order-acceptance-bundle.v2') {
+        return yield* direct(input).pipe(Effect.mapError(readFailure));
+      }
       const binding = yield* Schema.decodeUnknownEffect(Schema.toType(OrderFinalBindingSchema))({
         attemptRef: {
           moduleId: moduleKey,
@@ -124,6 +132,7 @@ const preparedPricingReadServices: ReadServiceFactory<Effect.Success<ReturnType<
       ),
     ),
     scope,
+    (input) => readPreparedDirectPricing(transaction, scope, input),
   );
 
 export const preparedOrderPricingBindingRead = defineRead(

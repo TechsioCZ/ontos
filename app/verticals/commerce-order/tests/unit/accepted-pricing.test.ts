@@ -1,7 +1,7 @@
 import { DirectBindingSchema, DirectBundleSchema } from '../../shared/domain/direct-order.ts';
 import { PreparedOrderPricingBindingResponseSchema } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/domain/accepted-order-handoff';
-import { Schema } from 'effect';
+import { Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   PreparedPricingSchema,
@@ -223,13 +223,13 @@ it('keeps v1 buyer identity mandatory and allows a Guest only on the direct bind
     provenance: 'commerce.order.prepared-pricing-binding.v2',
   };
   const buyerPrincipalId = '12121212-1212-4212-8212-121212121212';
-  expect(decode(guest)._tag).toBe('Some');
-  expect(decode({ ...guest, buyerPrincipalId })._tag).toBe('None');
+  expect(Option.isSome(decode(guest))).toBe(true);
+  expect(Option.isNone(decode({ ...guest, buyerPrincipalId }))).toBe(true);
   const approved = {
     ...response,
     binding: { ...binding, decisionBundleVersion: 'order-acceptance-bundle.v1' },
     provenance: 'commerce.order.prepared-pricing-binding.v1',
   };
-  expect(decode(approved)._tag).toBe('None');
-  expect(decode({ ...approved, buyerPrincipalId })._tag).toBe('Some');
+  expect(Option.isNone(decode(approved))).toBe(true);
+  expect(Option.isSome(decode({ ...approved, buyerPrincipalId }))).toBe(true);
 });
