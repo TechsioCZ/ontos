@@ -2,7 +2,7 @@
 /**
  * Proves that the app runtime tree still runs without the installed packages it leaves out
  * (app-runtime-excluded-packages.txt; pack-app-release.sh omits them). Run from app/ on the installed workspace with
- * every unit's dist/ in place: in the Zerops build before the pack (a failure fails the build, so nothing deploys
+ * every unit's dist/ in place: in the Zerops build beside the pack (a failure fails the build, so nothing deploys
  * and the running release keeps serving) and in the stage workflow's `prove_app_runtime` job.
  *
  * 1. No package that stays depends on a left-out one: every link inside node_modules/.pnpm resolves to a kept store
@@ -26,7 +26,7 @@ import { pathToFileURL } from 'node:url';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Clock, Console, Data, Duration, Effect, FileSystem, Match, Option, Schema, Stream } from 'effect';
-import { Command } from 'effect/cli';
+import { Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { readHostedUnits, SHELL_ID, UNIT_ENTRY, workspaceRoot } from './hosted-units.mts';
@@ -630,8 +630,30 @@ const secondsOf = (took: Duration.Duration) => `${(Duration.toMillis(took) / 100
 const report = (title: string, lines: readonly string[]) =>
   lines.length === 0 ? Effect.void : Console.error([`${title}:`, ...lines.map((line) => `  ${line}`)].join('\n'));
 
+/** The pack and worker read the same stripped tree as the importer. Nothing enters deployFiles yet. */
+const stageArchives = (root: string) =>
+  Effect.gen(function* packWhileProving() {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const code = yield* spawner.exitCode(
+      ChildProcess.make(
+        'sh',
+        [
+          'app/scripts/zerops/pack-app-release.sh',
+          '--stage-only',
+          'sh',
+          '-c',
+          'cd app && sh scripts/zerops/build-app.sh --outbox-host',
+        ],
+        { cwd: path.dirname(root), extendEnv: true, stderr: 'inherit', stdout: 'inherit' },
+      ),
+    );
+    if (Number(code) !== 0) {
+      yield* new AppRuntimeProofError({ message: `app release pack exited ${String(code)}` });
+    }
+  });
+
 /** All four checks over <root>; fails when any of checks 1-4 found something. */
-export const proveAppRuntime = (root: string) =>
+export const proveAppRuntime = (root: string, pack = false) =>
   Effect.gen(function* proveRuntimeTree() {
     const fs = yield* FileSystem.FileSystem;
     const names = parseExclusions(yield* fs.readFileString(path.join(root, EXCLUSION_LIST)));
@@ -645,12 +667,17 @@ export const proveAppRuntime = (root: string) =>
     const entries = processes.flat().length;
     // The entries import from the tree as it ships: the left-out store directories are moved away meanwhile. Check 3
     // reads workspace sources only (it never follows a path into node_modules), so it runs beside them.
-    const [[workspaceTook, workspace], [importsTook, imports]] = yield* Effect.all(
-      [
-        Effect.timed(workspaceImportViolations(root, RUNTIME_ENTRIES, names)),
-        Effect.timed(withLeftOutAside(root, excluded, entryImportFindings(root, processes))),
-      ],
-      { concurrency: 'unbounded' },
+    const [[workspaceTook, workspace], [importsTook, imports]] = yield* withLeftOutAside(
+      root,
+      excluded,
+      Effect.all(
+        [
+          Effect.timed(workspaceImportViolations(root, RUNTIME_ENTRIES, names)),
+          Effect.timed(entryImportFindings(root, processes)),
+          pack ? stageArchives(root) : Effect.void,
+        ],
+        { concurrency: 'unbounded' },
+      ),
     );
     // Where the build's time goes, check by check, and on what machine.
     yield* Console.log(
@@ -667,12 +694,19 @@ export const proveAppRuntime = (root: string) =>
         message: `the app runtime tree is not complete without its left-out packages (${String(failures)} findings)`,
       });
     }
+    if (pack) {
+      yield* fs.rename(path.join(root, '.zerops/release.next'), path.join(root, '../.zerops-release'));
+    }
     return yield* Console.log(
       `app runtime proven without ${String(excluded.size)} left-out store directories: links intact, ${String(workspace.reached)} host and migrator files, ${String(entries)} unit entries imported`,
     );
   });
 
-const command = Command.make('prove-app-runtime', {}, () => proveAppRuntime(workspaceRoot));
+const command = Command.make(
+  'prove-app-runtime',
+  { pack: Flag.Boolean('pack').pipe(Flag.withDefault(false)) },
+  ({ pack }) => proveAppRuntime(workspaceRoot, pack),
+);
 
 if (import.meta.main) {
   NodeRuntime.runMain(Command.run(command, { version: '1.0.0' }).pipe(Effect.provide(NodeServices.layer)), {

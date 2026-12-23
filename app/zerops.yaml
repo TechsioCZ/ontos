@@ -182,11 +182,9 @@ zerops:
         # empty record, so the running container never has to create the directory.
         - mkdir -p 'app/.zerops/state' && printf '[]' >'app/.zerops/state/module-credential-boots.json'
         # The pack leaves out the installed build, lint and test tools (scripts/zerops/app-runtime-excluded-packages.txt).
-        # This proves the runtime tree complete without them first; a finding fails the build, so nothing deploys.
-        - cd app && node scripts/zerops/prove-app-runtime.mts
-        # Compressed archives of the runtime tree, not the tree file by file (858.8 MiB moved in 176 s, 2026-11-15). The
-        # Outbox Worker host builds while the rest of the tree packs; its runtime is packed on its own once built.
-        - sh app/scripts/zerops/pack-app-release.sh sh -c 'cd app && ZEROPS_UNIT_DIGESTS=/tmp/zerops-unit-digests.tsv sh scripts/zerops/build-app.sh --outbox-host'
+        # Check the imports, build the co-hosted worker and pack the rest from the same stripped installation.
+        # Only after all three succeed does the proof rename the staged archives into deployFiles.
+        - cd app && ZEROPS_UNIT_DIGESTS=/tmp/zerops-unit-digests.tsv node scripts/zerops/prove-app-runtime.mts --pack
       # The runtime tree (scripts/zerops/app-runtime-paths.txt) as two archives (the tree, the Outbox Worker host) with
       # their digests and the unpack step; run.initCommands unpacks both to app/ before the start command.
       deployFiles:

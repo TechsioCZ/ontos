@@ -4,7 +4,7 @@
 # instead of the whole tree file by file (858.8 MiB, 176 s on 2026-11-15); `run.initCommands` unpacks them with
 # scripts/zerops/unpack-app-release.sh, which this script ships beside the archives.
 #
-#   sh app/scripts/zerops/pack-app-release.sh [<command that builds the Outbox Worker host> …]
+#   sh app/scripts/zerops/pack-app-release.sh [--stage-only] [<command that builds the Outbox Worker host> …]
 #
 # With a command, the host builds while the rest of the runtime tree packs, and its runtime is packed on its own
 # once it is done (zerops.yaml runs `build-app.sh --outbox-host` here). Without one, the host must already be built.
@@ -27,6 +27,12 @@ release='.zerops-release'
 # deployFiles even if a caller ignored this script's status.
 staging='app/.zerops/release.next'
 host_pid=''
+destination="$release"
+# When proving beside the pack, only the proof may promote the staged archives to deployFiles.
+if [ "${1:-}" = --stage-only ]; then
+  destination="$staging"
+  shift
+fi
 
 fail() {
   if [ -n "$host_pid" ]; then kill "$host_pid" 2>/dev/null || true; fi
@@ -109,7 +115,7 @@ pack() {
 # matches exclusions anywhere unless anchored; bsdtar (local tests) always anchors them at the member name.
 set --
 if tar --version 2>/dev/null | grep -q 'GNU tar'; then set -- --anchored; fi
-set -- "$@" "--exclude=$host"
+set -- "$@" "--exclude=$host" '--exclude=app/node_modules/.zerops-left-out'
 # Compiler caches belong to build.cache, not the runtime release. The runtime never builds a unit.
 set -- "$@" '--exclude=app/node_modules/.cache' '--exclude=app/*/node_modules/.cache'
 # The app runs on Alpine. Keep the packages, native Linux compilers and every runtime entry, not the
@@ -143,6 +149,6 @@ pack outbox-worker-host "$host"
 
 [ "$(release_head)" = "$deployment_sha" ] || fail 'the app checkout changed during the release pack'
 cp app/scripts/zerops/unpack-app-release.sh "$staging/unpack.sh"
-mv "$staging" "$release"
-echo "packed the app runtime tree into $release/app.tar.zst: $(du -h "$release/app.tar.zst" | cut -f 1), sha256 $(cat "$release/app.tar.zst.sha256"), ${main_seconds}s"
-echo "packed the Outbox Worker host into $release/outbox-worker-host.tar.zst: $(du -h "$release/outbox-worker-host.tar.zst" | cut -f 1), sha256 $(cat "$release/outbox-worker-host.tar.zst.sha256"), $(($(date +%s) - started))s in all"
+if [ "$destination" = "$release" ]; then mv "$staging" "$release"; fi
+echo "packed the app runtime tree into $destination/app.tar.zst: $(du -h "$destination/app.tar.zst" | cut -f 1), sha256 $(cat "$destination/app.tar.zst.sha256"), ${main_seconds}s"
+echo "packed the Outbox Worker host into $destination/outbox-worker-host.tar.zst: $(du -h "$destination/outbox-worker-host.tar.zst" | cut -f 1), sha256 $(cat "$destination/outbox-worker-host.tar.zst.sha256"), $(($(date +%s) - started))s in all"
