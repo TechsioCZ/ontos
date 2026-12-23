@@ -141,4 +141,7 @@ services:
   - hostname: channelpublication
     type: nodejs@24
     enableSubdomainAccess: true
+  - hostname: delivery
+    type: nodejs@24
+    enableSubdomainAccess: true
   # </generated-vertical-provider-imports>

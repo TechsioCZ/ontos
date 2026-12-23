@@ -21,6 +21,7 @@ import { commerceSearchManifest } from '../../verticals/commerce-search/vertical
 import { commerceStorefrontApiManifest } from '../../verticals/commerce-storefront-api/vertical.manifest.ts';
 import { communicationsManifest } from '../../verticals/communications/vertical.manifest.ts';
 import { contentManifest } from '../../verticals/content/vertical.manifest.ts';
+import { deliveryManifest } from '../../verticals/delivery/vertical.manifest.ts';
 import { inventoryManifest } from '../../verticals/inventory/vertical.manifest.ts';
 import { partyRegistryManifest } from '../../verticals/party-registry/vertical.manifest.ts';
 import { paymentManifest } from '../../verticals/payment/vertical.manifest.ts';
@@ -60,6 +61,7 @@ const manifests = {
   'commerce-storefront-api': commerceStorefrontApiManifest,
   communications: communicationsManifest,
   content: contentManifest,
+  delivery: deliveryManifest,
   inventory: inventoryManifest,
   'party-registry': partyRegistryManifest,
   payment: paymentManifest,
