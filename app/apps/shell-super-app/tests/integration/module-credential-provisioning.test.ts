@@ -65,6 +65,7 @@ import {
 import { liveModuleKeyIds } from '../../../../scripts/zerops/module-credential-liveness.mts';
 import {
   INTERNAL_WORKLOAD_LABELS,
+  INTERNAL_WORKLOAD_OWNERS,
   ProvisioningOutputJsonSchema,
   MODULE_INTERNAL_WORKLOADS,
 } from '../../../../scripts/zerops/module-credentials.mts';
@@ -902,7 +903,7 @@ it.live(
           buildMarkers: { ...moduleCredentialReleaseOf(catalog).buildMarkers, crm: 'crm-build' },
         };
         const declarations = internalWorkloadDeclarations(
-          MODULE_INTERNAL_WORKLOADS,
+          INTERNAL_WORKLOAD_OWNERS,
           new Set([INTAKE_WORKLOAD]),
           INTERNAL_WORKLOAD_LABELS,
         );
@@ -1203,7 +1204,7 @@ it.live(
           });
         }
         const declarations = internalWorkloadDeclarations(
-          MODULE_INTERNAL_WORKLOADS,
+          INTERNAL_WORKLOAD_OWNERS,
           new Set([INTAKE_WORKLOAD]),
           INTERNAL_WORKLOAD_LABELS,
         );

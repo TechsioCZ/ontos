@@ -247,7 +247,7 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
 ]);
 
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
-const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; composition not published';
+const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; demo authorities unverified';
 const OUTBOX_INVENTORY_FAILED = 'Unable to read the dead Outbox inventory before migrations';
 const DEAD_OUTBOX_BLOCKED = 'Dead Outbox deliveries block migrations; inspect with pnpm outbox:dead-delivery';
 const RELEASE_ACCESS_REFUSED = 'release access verification refused this release';

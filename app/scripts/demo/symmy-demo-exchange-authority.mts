@@ -408,14 +408,14 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
         ) {
           return yield* fail(`Workload ${workloadKey} has a revoked or different company registration`);
         }
-        const companyIds = stageWorkloadCompanyIds(tenantId, bindingId, legalEntityId);
-        if (mode === 'apply') {
-          const createdAt = DateTime.toDateUtc(yield* DateTime.now);
+        // Existing grants need verification, not a second acquisition of the tenant's write fence.
+        // Missing bindings still go through Core's writers and the same authority check below.
+        if (mode === 'apply' && active.length === 0) {
           yield* writeWorkloadBindings(database, scope, {
             bindings: [
               {
                 bindingId,
-                createdAt,
+                createdAt: yield* DateTime.nowAsDate,
                 incarnation: AccessWorkloadBindingIdSchema.make(ids.bindingIncarnation),
                 principalId,
                 tenantId,
@@ -423,13 +423,14 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
               },
             ],
           });
+        }
+        if (mode === 'apply' && company.length === 0) {
+          const companyIds = stageWorkloadCompanyIds(tenantId, bindingId, legalEntityId);
           yield* writeWorkloadCompanyBindings(database, scope, {
             bindings: [
               {
-                companyBindingId:
-                  company[0]?.companyBindingId ??
-                  AccessWorkloadCompanyBindingIdSchema.make(companyIds.companyBindingId),
-                createdAt,
+                companyBindingId: AccessWorkloadCompanyBindingIdSchema.make(companyIds.companyBindingId),
+                createdAt: yield* DateTime.nowAsDate,
                 incarnation: AccessWorkloadCompanyBindingIdSchema.make(companyIds.companyIncarnation),
                 legalEntityId,
                 tenantId,

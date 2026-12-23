@@ -31,7 +31,12 @@ import type { InternalWorkloadDeclaration } from '../../packages/core-runtime/sr
 import { registerReleaseInternalWorkloads } from '../../packages/core-runtime/src/install/release-internal-workloads.ts';
 import type { ReleaseInternalWorkloadTenantReport } from '../../packages/core-runtime/src/install/release-internal-workloads.ts';
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
-import { INTERNAL_WORKLOAD_LABELS, MODULE_INTERNAL_WORKLOADS } from '../zerops/module-credentials.mts';
+import type { InternalWorkloadOwner } from '../zerops/module-credentials.mts';
+import {
+  INTERNAL_WORKLOAD_LABELS,
+  INTERNAL_WORKLOAD_OWNERS,
+  MODULE_INTERNAL_WORKLOADS,
+} from '../zerops/module-credentials.mts';
 
 const LOG_PREFIX = '[release-internal-workloads]';
 const CATALOG_ARTIFACT = new URL('../../topology/authorization-catalog.json', import.meta.url);
@@ -44,24 +49,19 @@ const failure = (reason: string) => new ReleaseInternalWorkloadsFailure({ reason
 
 const CatalogArtifactSchema = Schema.Struct({ declaredWorkloadKeys: Schema.Array(WorkloadKeySchema) });
 
-/** The module key a workload belongs to (O73: a module namespace and one name), e.g. `demo.crm.party-intake` → `demo.crm`. */
-export const moduleKeyOfWorkload = (workloadKey: string): string => workloadKey.slice(0, workloadKey.lastIndexOf('.'));
-
 /**
  * The internal workloads to register: a module's own internal workload (`MODULE_INTERNAL_WORKLOADS`) that the reviewed
  * catalogue also declares. One the catalogue no longer declares is not wanted, so its registrations are retired.
  */
 export const internalWorkloadDeclarations = (
-  internal: ReadonlyMap<string, readonly string[]>,
+  internal: ReadonlyMap<string, InternalWorkloadOwner>,
   declared: ReadonlySet<string>,
   labels: ReadonlyMap<string, string>,
 ): readonly InternalWorkloadDeclaration[] =>
-  [...internal].flatMap(([appId, workloadKeys]) =>
+  [...internal].flatMap(([appId, { moduleKey, workloadKeys }]) =>
     workloadKeys.flatMap((workloadKey) => {
       const label = labels.get(workloadKey);
-      return declared.has(workloadKey) && label !== undefined
-        ? [{ appId, label, moduleKey: moduleKeyOfWorkload(workloadKey), workloadKey }]
-        : [];
+      return declared.has(workloadKey) && label !== undefined ? [{ appId, label, moduleKey, workloadKey }] : [];
     }),
   );
 
@@ -117,7 +117,7 @@ export const registerDeclaredInternalWorkloads = Effect.fn('ReleaseInternalWorkl
     return yield* failure(`internal workloads without a readable label: ${unlabelled.join(', ')}`);
   }
   const declarations = internalWorkloadDeclarations(
-    MODULE_INTERNAL_WORKLOADS,
+    INTERNAL_WORKLOAD_OWNERS,
     new Set(catalog.declaredWorkloadKeys),
     INTERNAL_WORKLOAD_LABELS,
   );

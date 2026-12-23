@@ -49,23 +49,51 @@ export class ModuleCredentialHandoverError extends Schema.TaggedError<ModuleCred
  * principal's key next to the module key and hands it to the module, which then authenticates as the registered
  * workload exactly as before; nobody issues or copies such a key by hand.
  */
-export const MODULE_INTERNAL_WORKLOADS: ReadonlyMap<string, readonly string[]> = new Map([
-  ['crm', ['demo.crm.party-intake']],
-  ['party-registry', ['party.registry.source-write', 'party.registry.source-read', 'party.registry.customer-export']],
+export interface InternalWorkloadOwner {
+  readonly moduleKey: string;
+  readonly workloadKeys: readonly string[];
+}
+
+// A purpose can itself contain dots. The module id comes from the same manifest as the workloads, not the key's suffix.
+export const INTERNAL_WORKLOAD_OWNERS: ReadonlyMap<string, InternalWorkloadOwner> = new Map([
+  ['crm', { moduleKey: 'demo.crm', workloadKeys: ['demo.crm.party-intake'] }],
+  [
+    'party-registry',
+    {
+      moduleKey: 'party.registry',
+      workloadKeys: ['party.registry.source-write', 'party.registry.source-read', 'party.registry.customer-export'],
+    },
+  ],
   [
     'privacy',
-    [
-      'privacy.core.source-processing-check',
-      'privacy.core.organization-business-check',
-      'privacy.core.organization-profile-ico-check',
-    ],
+    {
+      moduleKey: 'privacy.core',
+      workloadKeys: [
+        'privacy.core.source-processing-check',
+        'privacy.core.organization-business-check',
+        'privacy.core.organization-profile-ico-check',
+      ],
+    },
   ],
   [
     'commerce-customer-context',
-    ['commerce.customer-context.organization-ico-facts.read', 'commerce.customer-context.customer-export'],
+    {
+      moduleKey: 'commerce.customer-context',
+      workloadKeys: [
+        'commerce.customer-context.organization-ico-facts.read',
+        'commerce.customer-context.customer-export',
+      ],
+    },
   ],
-  ['symmy-integration', ['integration.symmy.source-organization-facts.read']],
+  [
+    'symmy-integration',
+    { moduleKey: 'integration.symmy', workloadKeys: ['integration.symmy.source-organization-facts.read'] },
+  ],
 ]);
+
+export const MODULE_INTERNAL_WORKLOADS: ReadonlyMap<string, readonly string[]> = new Map(
+  [...INTERNAL_WORKLOAD_OWNERS].map(([appId, { workloadKeys }]) => [appId, workloadKeys]),
+);
 
 /**
  * What a person reads for each internal workload's registrations, before the company's name: the platform names its

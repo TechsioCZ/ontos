@@ -6,21 +6,20 @@ import { DateTime, Effect, Exit, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { HostedModuleCredentialsSchema } from '../../packages/core-runtime/src/auth/hosted-module-credentials.ts';
+import { internalWorkloadPrincipalId } from '../../packages/core-runtime/src/auth/module-credentials.ts';
+import { planTenantInternalWorkloads } from '../../packages/core-runtime/src/install/internal-workload-plan.ts';
 import {
   earliestExpiryOf,
   encodeModuleCredentialHandover,
   MODULE_CREDENTIAL_CALLERS,
   MODULE_INTERNAL_WORKLOADS,
   INTERNAL_WORKLOAD_LABELS,
+  INTERNAL_WORKLOAD_OWNERS,
   noProvisionedCredentials,
   providerKeyIdsOf,
   ProvisioningOutputJsonSchema,
 } from '../zerops/module-credentials.mts';
-import {
-  internalWorkloadDeclarations,
-  moduleKeyOfWorkload,
-  unlabelledInternalWorkloads,
-} from '../demo/release-internal-workloads.mts';
+import { internalWorkloadDeclarations, unlabelledInternalWorkloads } from '../demo/release-internal-workloads.mts';
 import {
   AccessCatalogArtifactDescriptorSchema,
   AccessCatalogArtifactSchema,
@@ -202,6 +201,7 @@ describe('MODULE_INTERNAL_WORKLOADS', () => {
       if (owner === undefined) {
         expect.unreachable(`No topology owner for ${workload}`);
       }
+      expect(INTERNAL_WORKLOAD_OWNERS.get(owner.appId)?.moduleKey, workload).toBe(owner.moduleId);
       return [owner.appId, workload];
     });
     const actual = [...MODULE_INTERNAL_WORKLOADS].flatMap(([appId, workloads]) =>
@@ -230,10 +230,14 @@ describe('MODULE_INTERNAL_WORKLOADS and the module manifests', () => {
           { concurrency: 2 },
         );
         const declared = contracts.flatMap(({ deployment, manifest }) =>
-          (manifest.internalWorkloads ?? []).map((workload: string) => [deployment.appId, workload]),
+          (manifest.internalWorkloads ?? []).map((workload: string) => [
+            deployment.appId,
+            manifest.module.id,
+            workload,
+          ]),
         );
-        const handed = [...MODULE_INTERNAL_WORKLOADS].flatMap(([appId, workloads]) =>
-          workloads.map((workload) => [appId, workload]),
+        const handed = [...INTERNAL_WORKLOAD_OWNERS].flatMap(([appId, { moduleKey, workloadKeys }]) =>
+          workloadKeys.map((workload) => [appId, moduleKey, workload]),
         );
         expect(handed.toSorted(byWorkloadIdentity)).toEqual(declared.toSorted(byWorkloadIdentity));
       }).pipe(Effect.provide(NodeServices.layer)),
@@ -312,15 +316,53 @@ const INTAKE_WORKLOAD = 'demo.crm.party-intake';
 describe('internal workload declarations', () => {
   const labels = new Map([[INTAKE_WORKLOAD, 'CRM · zakládání klientů']]);
 
+  it('keeps active company bindings for nested organization reads on every full reconciliation', () => {
+    const keys = new Set([
+      'commerce.customer-context.organization-ico-facts.read',
+      'integration.symmy.source-organization-facts.read',
+    ]);
+    const declarations = internalWorkloadDeclarations(INTERNAL_WORKLOAD_OWNERS, keys, INTERNAL_WORKLOAD_LABELS);
+    const tenantId = 'tenant';
+    const legalEntityId = 'company';
+    const state = {
+      activeCompanies: new Set([legalEntityId]),
+      activeModuleKeys: new Set(['commerce.customer-context', 'integration.symmy']),
+      companyNames: new Map([[legalEntityId, 'Test']]),
+      registrations: [...keys].map((workloadKey) => ({
+        activeCompanyBindingId: `company-${workloadKey}`,
+        activeWorkloadBindingId: `workload-${workloadKey}`,
+        companyBindingCount: 1,
+        displayName: `${INTERNAL_WORKLOAD_LABELS.get(workloadKey)} · Test`,
+        extraCompanyBindingIds: [],
+        legalEntityId,
+        principalId: internalWorkloadPrincipalId({ legalEntityId, tenantId, workloadKey }),
+        principalStatus: 'active' as const,
+        workloadBindingCount: 1,
+        workloadKey,
+      })),
+      tenantId,
+    };
+    expect(planTenantInternalWorkloads(state, declarations)).toMatchObject({ retired: 0, steps: [], unchanged: 2 });
+    const disabled = planTenantInternalWorkloads(
+      { ...state, activeModuleKeys: new Set(['commerce.customer-context']) },
+      declarations,
+    );
+    expect(disabled.units.map(({ workloadKey }) => workloadKey)).toEqual([
+      'integration.symmy.source-organization-facts.read',
+    ]);
+    expect(disabled.retired).toBe(1);
+  });
+
   it('registers a module internal workload only while the reviewed catalogue declares it, under its own module', () => {
-    const internal = new Map([['crm', [INTAKE_WORKLOAD, 'demo.crm.retired-sync']]]);
+    const internal = new Map([
+      ['crm', { moduleKey: 'demo.crm', workloadKeys: [INTAKE_WORKLOAD, 'demo.crm.retired-sync'] }],
+    ]);
     expect(
       internalWorkloadDeclarations(internal, new Set([INTAKE_WORKLOAD, 'commerce.storefront-client']), labels),
     ).toEqual([
       { appId: 'crm', label: 'CRM · zakládání klientů', moduleKey: 'demo.crm', workloadKey: INTAKE_WORKLOAD },
     ]);
     expect(internalWorkloadDeclarations(internal, new Set(), labels)).toEqual([]);
-    expect(moduleKeyOfWorkload(INTAKE_WORKLOAD)).toBe('demo.crm');
   });
 
   it('gives every internal workload a readable label, and names the ones that have none', () => {

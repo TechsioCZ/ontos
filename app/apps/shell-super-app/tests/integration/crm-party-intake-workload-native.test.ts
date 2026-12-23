@@ -88,6 +88,7 @@ import {
 import {
   encodeModuleCredentialHandover,
   INTERNAL_WORKLOAD_LABELS,
+  INTERNAL_WORKLOAD_OWNERS,
   MODULE_INTERNAL_WORKLOADS,
 } from '../../../../scripts/zerops/module-credentials.mts';
 import { ApiKeyService, makeApiKeyService } from '../../api/auth/api-key-service.ts';
@@ -668,7 +669,7 @@ it.live(
                 { enrollment: SHELL_DATABASE_IDENTITY_ENROLLMENT, executor: runtimeDatabase },
                 {
                   declarations: internalWorkloadDeclarations(
-                    MODULE_INTERNAL_WORKLOADS,
+                    INTERNAL_WORKLOAD_OWNERS,
                     new Set([INTAKE_WORKLOAD]),
                     INTERNAL_WORKLOAD_LABELS,
                   ),

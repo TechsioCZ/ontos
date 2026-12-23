@@ -286,6 +286,14 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
         membershipPrivacyAuthority: { ...firstCustomer.membershipPrivacyAuthority, outcome: 'verified' },
         privacyAuthority: { ...firstCustomer.privacyAuthority, outcome: 'verified' },
       });
+      // ON CONFLICT DO NOTHING would preserve the rows but still contend on the tenant authority fence.
+      // Reject even attempted inserts on a boot that should only read the existing grants.
+      yield* admin`create function public.reject_exchange_reinsert() returns trigger language plpgsql as $$
+        begin raise exception 'Unexpected write to a verified grant'; end $$`;
+      yield* admin`create trigger reject_exchange_reinsert before insert on core.access_workload_bindings
+        for each statement execute function public.reject_exchange_reinsert()`;
+      yield* admin`create trigger reject_exchange_reinsert before insert on core.access_workload_company_bindings
+        for each statement execute function public.reject_exchange_reinsert()`;
       const secondExchange = yield* exchangeBoot;
       expect(secondExchange.grants).toEqual(firstExchange.grants);
       expect(secondExchange.routes.map(({ outcome }) => outcome)).toEqual(['verified', 'verified']);
