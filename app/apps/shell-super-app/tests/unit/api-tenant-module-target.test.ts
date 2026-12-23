@@ -160,6 +160,7 @@ const contract = () => ({
             entrypoint: pageEntrypoint(optedInPageKey),
             expose: './Dashboard',
             legalEntityScope: 'optional' as const,
+            rendering: 'browser' as const,
             routePath: '/property-dashboard',
           },
           {
@@ -198,6 +199,7 @@ interface Calls {
 interface TargetSelectorInput {
   readonly canonicalPath?: string;
   readonly compositionRevision?: string;
+  readonly documentLanguage?: 'cs' | 'en';
   readonly entrypointKey?: string;
   readonly moduleId?: string;
 }
@@ -519,12 +521,13 @@ const dispatch = Effect.fn('TenantModuleTarget.dispatch')(function* dispatch(
   session: ShellContextResult,
   readModuleTarget: ShellGovernedReadsService['moduleTarget'],
   readTenantModuleTarget: ShellGovernedReadsService['tenantModuleTarget'],
+  selector?: TargetSelectorInput,
 ) {
   const catalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([contract()]));
   const moduleTarget = rs.fn(readModuleTarget);
   const tenantModuleTarget = rs.fn(readTenantModuleTarget);
   const resolveShellContext = rs.fn(() => Effect.succeed(session));
-  const exit = yield* resolveModuleTargetHandler(request, targetPayload({ moduleId })).pipe(
+  const exit = yield* resolveModuleTargetHandler(request, targetPayload(selector ?? { moduleId })).pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.succeed(AuthenticationService, makeAuthenticationServiceDouble({ resolveShellContext })),
@@ -549,7 +552,28 @@ const dispatch = Effect.fn('TenantModuleTarget.dispatch')(function* dispatch(
   return { catalog, exit, moduleTarget, resolveShellContext, tenantModuleTarget };
 });
 
+const requestPage = (key: string) =>
+  dispatch(
+    companySession,
+    (input) => Effect.succeed(resolvedTarget(input.compositionRevision ?? '', `${moduleId}.dashboard`, key)),
+    neverCalled,
+    { documentLanguage: 'cs', moduleId },
+  );
+
 describe('resolveModuleTarget dispatch', () => {
+  it.effect('an admitted browser page needs no owner document, but still requires the exact published target', () =>
+    Effect.gen(function* browserPage() {
+      const { exit, moduleTarget } = yield* requestPage(optedInPageKey);
+      expect(moduleTarget).toHaveBeenCalledTimes(1);
+      expect(Exit.isSuccess(exit)).toBe(true);
+      if (Exit.isSuccess(exit)) {
+        expect(exit.value).not.toHaveProperty('initialPage');
+      }
+      const mismatch = yield* requestPage(requiredPageKey);
+      expect(Exit.isFailure(mismatch.exit)).toBe(true);
+    }).pipe(Effect.provide(ShellCryptoLive)),
+  );
+
   it.effect('routes a tenant session to the tenant-only read and never to the company read', () =>
     Effect.gen(function* tenantDispatch() {
       const { exit, moduleTarget, tenantModuleTarget } = yield* dispatch(tenantSession, neverCalled, (input) =>

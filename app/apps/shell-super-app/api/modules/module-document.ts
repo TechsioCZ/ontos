@@ -160,6 +160,10 @@ export const loadOwnerPage = Effect.fn('Shell.loadOwnerPage')(function* loadOwne
   if (owner === undefined || page === undefined || owner.deployment.appId !== target.appId) {
     return yield* new ModuleDocumentUnavailable();
   }
+  // Only the pinned owner can declare this. Do not fetch a whole document to discover it contains no fragment.
+  if (page.rendering === 'browser') {
+    return target;
+  }
   const path = page.routePath
     .split('/')
     .map((part) => (part.startsWith(':') ? encodeURIComponent(target.routeParameters[part.slice(1)] ?? '') : part))
@@ -175,5 +179,6 @@ export const loadOwnerPage = Effect.fn('Shell.loadOwnerPage')(function* loadOwne
     ],
     { concurrency: 2 },
   );
-  return yield* readOwnerPage(new TextDecoder().decode(html), target.appId, buildId, page.expose);
+  const initialPage = yield* readOwnerPage(new TextDecoder().decode(html), target.appId, buildId, page.expose);
+  return { ...target, initialPage };
 });

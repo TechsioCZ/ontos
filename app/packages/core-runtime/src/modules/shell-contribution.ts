@@ -200,6 +200,8 @@ export const ShellPageContributionSchema = Schema.Struct({
   entrypoint: pageEntrypoint,
   expose,
   legalEntityScope: Schema.optionalKey(Schema.Literal('optional')),
+  /** This page mounts in the browser and publishes no server-rendered fragment. */
+  rendering: Schema.optionalKey(Schema.Literal('browser')),
   routePath,
 }).check(protectedDeclaration);
 

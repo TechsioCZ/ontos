@@ -30,7 +30,8 @@ const symmyImportsClient = (
       defaultApiPrefix: '/symmy-integration-api',
       requestCorrelation,
     },
-    options,
+    // The worker advances independently of browser writes; an identical filter must still read its current state.
+    { ...options, requestCache: 'no-store' },
   );
 
 export const executeSymmyImportsWithAuthorization = (

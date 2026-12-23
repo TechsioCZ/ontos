@@ -1808,7 +1808,6 @@ const withOwnerPage = (catalog: ShellInstalledCatalog, target: ResolvedModuleTar
     Effect.provideService(FetchHttpClient.RequestInit, { credentials: 'omit', redirect: 'error' }),
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),
     observeGatewayPhase('owner-page-render'),
-    Effect.map((initialPage): ResolvedModuleTarget => ({ ...target, initialPage })),
   );
 
 /**

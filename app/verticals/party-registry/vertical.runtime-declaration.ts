@@ -534,6 +534,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
             scope: 'tenant',
           },
           expose: './PageCustomerDetail',
+          rendering: 'browser',
           routePath: '/prodej/zakaznici/:id',
         }),
         pageContribution({
@@ -556,6 +557,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
             scope: 'tenant',
           },
           expose: './PageCustomers',
+          rendering: 'browser',
           routePath: '/prodej/zakaznici',
         }),
         pageContribution({

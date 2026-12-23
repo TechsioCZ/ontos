@@ -352,6 +352,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
             scope: 'tenant',
           },
           expose: './PageImports',
+          rendering: 'browser',
           routePath: '/prodej/importy-symmy',
         }),
         // </generated-module-shell-pages>
