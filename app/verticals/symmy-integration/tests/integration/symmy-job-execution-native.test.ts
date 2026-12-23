@@ -167,9 +167,9 @@ const seedFixture = Effect.fn('SymmyExecutionNative.seed')(function* seed(admin:
     values (${accessScopeId}, ${tenantId}, ${tenantId})`;
   yield* admin`insert into core.access_scope_fences (scope_id, tenant_id, state, revision)
     values (${accessScopeId}, ${tenantId}, 'Ready', 1)`;
-  yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name)
-    values (${integrationId}, ${tenantId}, 'integration', 'active', 'Native fixture submitter'),
-      (${systemId}, ${tenantId}, 'system', 'active', 'Native fixture worker')`;
+  yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name, system_workload_key)
+    values (${integrationId}, ${tenantId}, 'integration', 'active', 'Native fixture submitter', null),
+      (${systemId}, ${tenantId}, 'system', 'active', 'Native fixture worker', 'integration.symmy.execute-symmy-job')`;
   yield* admin`insert into core.principal_auth_bindings
     (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
     values (${authBindingId}, ${tenantId}, ${integrationId}, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth', 'api_key', ${providerSubjectId}, 'active')`;
@@ -604,8 +604,8 @@ it.live(
         const foreignSlug = `foreign-symmy-${foreignTenantId}`;
         yield* admin`insert into core.tenants (tenant_id, name, slug, status, default_locale)
           values (${foreignTenantId}, 'Foreign native worker fixture', ${foreignSlug}, 'active', 'en')`;
-        yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name)
-          values (${foreignSystemId}, ${foreignTenantId}, 'system', 'active', 'Foreign native system principal')`;
+        yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name, system_workload_key)
+          values (${foreignSystemId}, ${foreignTenantId}, 'system', 'active', 'Foreign native system principal', 'integration.symmy.execute-symmy-job')`;
         yield* admin`insert into core.access_workload_bindings (binding_id, incarnation, principal_id, tenant_id, workload_key, status)
           values (${randomUUID()}, ${randomUUID()}, ${foreignSystemId}, ${foreignTenantId}, 'integration.symmy.execute-symmy-job', 'active')`;
         const beforeForeignWorker = calls.length;

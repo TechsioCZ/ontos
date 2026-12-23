@@ -1,14 +1,10 @@
 import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { catalogDocumentLink } from '../../../../packages/catalog-customer-product-contracts/src/apis/catalog-document-disclosure.ts';
-import {
-  CatalogDocumentAssetCheck,
-  fetchCatalogDocumentBytes,
-} from '../../../../verticals/catalog/src/integrations/core-media-document-bytes.ts';
+import { catalogDocumentClient } from '../../../../verticals/catalog/tests/support/document-download.ts';
 import { CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD } from '@app/core-runtime/media/linked-owner';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
-import { ConfigProvider, Effect, Predicate, Stream } from 'effect';
+import { Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { FetchHttpClient } from 'effect/http';
 
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
@@ -134,38 +130,10 @@ const documentBytes = (
   });
 };
 
-/** The configuration of the Catalog deployment: its module credential and the Shell it calls. */
-const catalogDeployment = (edge: ShellEdge, apiKey: string) =>
-  ConfigProvider.fromUnknown({
-    ONTOS_GATEWAY_MODULE_API_KEY: apiKey,
-    ONTOS_SHELL_GATEWAY_BASE_URL: `${edge.origin}${shellAuthenticationApiContract.apiPrefix}`,
-  });
-
 const catalogAssetOf = (tenantId: string, mediaAssetId: string, documentId: string) => ({
   documentRef: documentOf(tenantId, documentId),
   mediaAssetRef: refOf(tenantId, mediaAssetId),
 });
-
-const catalogClientOf =
-  (edge: ShellEdge, tenantId: string, apiKey: string) =>
-  (mediaAssetId: string, documentId = DOCUMENT_A) =>
-    fetchCatalogDocumentBytes(catalogAssetOf(tenantId, mediaAssetId, documentId), 'e2e-catalog-client').pipe(
-      Effect.flatMap((stream) => Stream.runCollect(stream)),
-      Effect.map((chunks) => Buffer.concat(chunks)),
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
-    );
-
-const catalogCheckOf =
-  (edge: ShellEdge, tenantId: string, apiKey: string) =>
-  (mediaAssetId: string, documentId = DOCUMENT_A) =>
-    Effect.gen(function* askShell() {
-      const check = yield* CatalogDocumentAssetCheck;
-      return yield* check(catalogAssetOf(tenantId, mediaAssetId, documentId), 'e2e-catalog-check');
-    }).pipe(
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
-    );
 
 it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media end to end: the document owner links an asset and fetches its bytes (#1791)',
@@ -238,7 +206,12 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 observeOutcome(ctx, 'module download of the linked asset', 200, fetched.status);
                 observeContent(ctx, 'module download of the linked asset', content, fetched.bytes);
                 // Catalog's own client, with its own configuration, gets the same bytes.
-                const throughCatalog = catalogClientOf(edge, world.tenantId, catalogKey);
+                const client = catalogDocumentClient(
+                  `${edge.origin}${shellAuthenticationApiContract.apiPrefix}`,
+                  catalogKey,
+                );
+                const throughCatalog = (mediaAssetId: string, documentId = DOCUMENT_A) =>
+                  client.bytes(catalogAssetOf(world.tenantId, mediaAssetId, documentId));
                 observeContent(
                   ctx,
                   'download by the Catalog client',
@@ -259,7 +232,8 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                   status: 404,
                 });
                 // The check Catalog asks before it approves a disclosure: its production default, over the same route.
-                const readable = catalogCheckOf(edge, world.tenantId, catalogKey);
+                const readable = (mediaAssetId: string, documentId = DOCUMENT_A) =>
+                  client.check(catalogAssetOf(world.tenantId, mediaAssetId, documentId));
                 observeOutcome(ctx, 'Catalog check of the linked asset', true, yield* readable(linked));
                 observeOutcome(ctx, 'Catalog check of an unlinked asset', false, yield* readable(unlinked));
                 // The link Catalog puts into a message opens only for a person who may download that exact asset now.

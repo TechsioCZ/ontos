@@ -23,7 +23,7 @@ import {
   recordCategoryAccess,
   recordCategoryChange,
 } from './product-category-action-support.ts';
-import { createAddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage } from './add-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+import { createAddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxMessage } from './add-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 
 export { AddProductCategoryAssignmentPayloadSchema } from '../../shared/actions/add-product-category-assignment.ts';
 export type { AddProductCategoryAssignmentPayload } from '../../shared/actions/add-product-category-assignment.ts';
@@ -68,7 +68,7 @@ export const handleAddProductCategoryAssignment = Effect.fn('AddProductCategoryA
       yield* recordCategoryChange(
         context,
         categoryChangeNotice(context.scope.tenantId, 'ASSIGNMENT_ADDED', result),
-        createAddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage,
+        createAddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxMessage,
       );
     }
     return result;
@@ -156,9 +156,9 @@ export const addProductCategoryAssignmentAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { createAddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage } from './add-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './add-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './add-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxTopic } from './add-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export type { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxPayload } from './add-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { createAddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxMessage } from './add-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxPayloadSchema } from './add-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxProducerModuleKey } from './add-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxTopic } from './add-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export type { AddProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxPayload } from './add-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 // </generated-outbox-message-exports>

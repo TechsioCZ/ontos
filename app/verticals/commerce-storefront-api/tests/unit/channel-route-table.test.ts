@@ -50,7 +50,7 @@ describe('the route table the edge reads from the definition', () => {
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(77);
+    expect(endpoints).toHaveLength(78);
     expect([...routeKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 

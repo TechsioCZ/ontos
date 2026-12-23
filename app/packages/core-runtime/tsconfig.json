@@ -30,7 +30,7 @@
       "path": "../../scripts/tsconfig.migration-reader.json"
     },
     {
-      "path": "../../scripts/integration/support/tsconfig.core-media-observations.json"
+      "path": "../../scripts/tsconfig.core-media-observations.json"
     }
   ]
 }

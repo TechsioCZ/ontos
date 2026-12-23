@@ -88,7 +88,7 @@ it.effect('proves cookie possession at the portal and resolves only its exact su
     expect(resolve?.headers.has('cookie')).toBe(false);
     expect(resolve?.headers.get('x-api-key')).toBe('resolve-secret');
     expect(resolve?.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
-    expect([read?.redirect, resolve?.redirect]).toEqual(['error', 'error']);
+    expect([read?.redirect, resolve?.redirect]).toEqual(['error', 'manual']);
     if (resolve) {
       expect(yield* Effect.promise(() => resolve.json())).toEqual({
         authenticationNamespaceId,

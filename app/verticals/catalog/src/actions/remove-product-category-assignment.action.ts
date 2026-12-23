@@ -23,7 +23,7 @@ import {
   recordCategoryAccess,
   recordCategoryChange,
 } from './product-category-action-support.ts';
-import { createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+import { createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxMessage } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 
 export type { RemoveProductCategoryAssignmentPayload } from '../../shared/actions/remove-product-category-assignment.ts';
 
@@ -67,7 +67,7 @@ export const handleRemoveProductCategoryAssignment = Effect.fn('RemoveProductCat
       yield* recordCategoryChange(
         context,
         categoryChangeNotice(context.scope.tenantId, 'ASSIGNMENT_REMOVED', result),
-        createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage,
+        createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxMessage,
       );
     }
     return result;
@@ -158,9 +158,9 @@ export const removeProductCategoryAssignmentAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxTopic } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export type { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxPayload } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxMessage } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxPayloadSchema } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxProducerModuleKey } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxTopic } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export type { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV2OutboxPayload } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 // </generated-outbox-message-exports>

@@ -20,6 +20,12 @@ import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Result } from 'eff
 import { expect, it, rs } from 'effect-rstest';
 
 import { fetchClientMetadataResource } from '../../api/auth/cimd-transport.node.ts';
+import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
+import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
+import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import { Reactivity } from 'effect/reactivity';
+import { AuthDatabase } from '../../api/auth/db/client.ts';
+import { authDatabaseSchema, authRelations } from '../../api/auth/db/schema.ts';
 import { AuthConfig } from '../../api/auth/config.ts';
 import { BetterAuthNativeAdapter } from '../../api/auth/better-auth-native-adapter.ts';
 import type { ShellBetterAuth, ShellSessionOptions } from '../../api/auth/better-auth-provider-types.ts';
@@ -139,6 +145,17 @@ const legalEntityContext = {
 };
 const context = Layer.mergeAll(
   controlledRuntime,
+  Layer.effect(
+    AuthDatabase,
+    Effect.gen(function* documentAuthDatabase() {
+      const driver = scriptedPgClientLayer(
+        Effect.succeed(testSqlConnection(() => Effect.die('Document authentication must not execute SQL'))),
+      ).pipe(Layer.provide(Reactivity.layer));
+      const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(Effect.provide(driver));
+      const adapter = yield* makeEffectDrizzleAuthAdapter(executor, authDatabaseSchema);
+      return { adapter, executor };
+    }),
+  ),
   Layer.succeed(OAuthConnectionHooks, {
     consentReferenceId: () => Effect.die('Document resolution must not create an OAuth connection'),
     customAccessTokenClaims: () => Effect.die('Document resolution must not mint OAuth claims'),

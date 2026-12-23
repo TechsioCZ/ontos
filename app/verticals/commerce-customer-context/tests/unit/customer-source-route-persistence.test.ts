@@ -14,7 +14,13 @@ const holder = (
   kind: WorkloadBindingHolder['kind'],
   principalId: string,
   companyRegistration: NonNullable<WorkloadBindingHolder['companyRegistration']>,
-): WorkloadBindingHolder => ({ apiKey: false, companyRegistration, kind, principalId });
+): WorkloadBindingHolder => ({
+  apiKey: false,
+  companyRegistration,
+  kind,
+  principalId,
+  systemWorkloadKey: kind === 'system' ? 'commerce.customer-context.source-write' : null,
+});
 const enrolledWriter = Option.some({ principalId: writer });
 /** The writer the routine is handed for these source-write holders. */
 const writerOf = (writers: readonly WorkloadBindingHolder[], enrolled = enrolledWriter) =>

@@ -1,8 +1,13 @@
 /**
  * The ONE place that knows how Better Auth's two-factor plugin names and stores a one-time code (E-08). Better Auth does not
  * export these facts, so Auth's one-time-code delivery and its recovery store would otherwise each hard-code them and break
- * silently on a Better Auth upgrade. These formats match Better Auth 1.7.23.
+ * silently on a Better Auth upgrade. Everything below is verified against {@link VERIFIED_BETTER_AUTH_VERSION}; the canary
+ * `tests/unit/portal-auth-better-auth-two-factor.test.ts` reads the installed plugin and fails when its version or any of
+ * these facts changes, so an upgrade is a deliberate re-verification here and never a silent break.
  */
+
+/** The `better-auth` release whose two-factor plugin these facts were read from (`src/plugins/two-factor`). */
+export const VERIFIED_BETTER_AUTH_VERSION = '1.7.23';
 
 /** The name of the signed cookie that names a pending two-factor sign-in challenge (`constant.ts`: `TWO_FACTOR_COOKIE_NAME`). */
 export const TWO_FACTOR_COOKIE_NAME = 'two_factor';

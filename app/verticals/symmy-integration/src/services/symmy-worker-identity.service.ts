@@ -28,16 +28,20 @@ export class SymmyWorkerIdentity extends Context.Service<SymmyWorkerIdentity, Sy
   '@app/symmy-integration/services/symmy-worker-identity.service/SymmyWorkerIdentity',
 ) {}
 
-/** The operator configures this principal; job data never supplies a credential or system identity. */
+/** A pinned identity must match the enrolled executor; a caller cannot choose another principal. */
 export const makeSymmyWorkerIdentity = Effect.fn('SymmyWorkerIdentity.make')(function* makeIdentity(
   principalId: string,
 ) {
   const resolver = yield* SystemPrincipalContextResolver;
   return {
     resolve: (input: { readonly runReference: string; readonly tenantId: string }) =>
-      resolver
-        .resolve({ ...input, principalId, registration: symmyExecutionRegistration })
-        .pipe(Effect.mapError(symmyJobWorkerUnavailable)),
+      resolver.resolveEnrolled({ ...input, registration: symmyExecutionRegistration }).pipe(
+        Effect.mapError(symmyJobWorkerUnavailable),
+        Effect.filterOrFail(
+          (principal) => principal.principalId === principalId,
+          () => symmyJobWorkerUnavailable(),
+        ),
+      ),
   } satisfies SymmyWorkerIdentityService;
 });
 

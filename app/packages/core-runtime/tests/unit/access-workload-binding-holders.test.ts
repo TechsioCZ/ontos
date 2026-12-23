@@ -30,13 +30,30 @@ it.effect('lists every active holder of one workload in an active Tenant, its ki
       expect(statement).not.toContain('"core"."access_workload_company_bindings"');
       parameters.push(values);
       return Effect.succeed([
-        { apiKey: true, companyRegistration: null, kind: 'integration', principalId: integrationId },
-        { apiKey: false, companyRegistration: null, kind: 'system', principalId: systemId },
+        {
+          apiKey: true,
+          companyRegistration: null,
+          kind: 'integration',
+          principalId: integrationId,
+          systemWorkloadKey: null,
+        },
+        {
+          apiKey: false,
+          companyRegistration: null,
+          kind: 'system',
+          principalId: systemId,
+          systemWorkloadKey: 'integration.symmy.execute-symmy-job',
+        },
       ]);
     });
     expect(yield* readActiveWorkloadBindingHolders(database, tenantId, workloadKey)).toStrictEqual([
-      { apiKey: true, kind: 'integration', principalId: integrationId },
-      { apiKey: false, kind: 'system', principalId: systemId },
+      { apiKey: true, kind: 'integration', principalId: integrationId, systemWorkloadKey: null },
+      {
+        apiKey: false,
+        kind: 'system',
+        principalId: systemId,
+        systemWorkloadKey: 'integration.symmy.execute-symmy-job',
+      },
     ]);
     expect(parameters).toEqual([[...apiKeyParameters, ...holderParameters]]);
   }),
@@ -53,15 +70,51 @@ it.effect(
         parameters.push(values);
         // Neither holder is filtered out by its registration: the caller decides on the whole list.
         return Effect.succeed([
-          { apiKey: true, companyRegistration: 'other_binding', kind: 'integration', principalId: integrationId },
-          { apiKey: false, companyRegistration: 'binding', kind: 'system', principalId: systemId },
-          { apiKey: false, companyRegistration: 'none', kind: 'system', principalId: otherSystemId },
+          {
+            apiKey: true,
+            companyRegistration: 'other_binding',
+            kind: 'integration',
+            principalId: integrationId,
+            systemWorkloadKey: null,
+          },
+          {
+            apiKey: false,
+            companyRegistration: 'binding',
+            kind: 'system',
+            principalId: systemId,
+            systemWorkloadKey: 'integration.symmy.execute-symmy-job',
+          },
+          {
+            apiKey: false,
+            companyRegistration: 'none',
+            kind: 'system',
+            principalId: otherSystemId,
+            systemWorkloadKey: 'integration.symmy.execute-symmy-job',
+          },
         ]);
       });
       expect(yield* readActiveWorkloadBindingHolders(database, tenantId, workloadKey, legalEntityId)).toStrictEqual([
-        { apiKey: true, companyRegistration: 'other_binding', kind: 'integration', principalId: integrationId },
-        { apiKey: false, companyRegistration: 'binding', kind: 'system', principalId: systemId },
-        { apiKey: false, companyRegistration: 'none', kind: 'system', principalId: otherSystemId },
+        {
+          apiKey: true,
+          companyRegistration: 'other_binding',
+          kind: 'integration',
+          principalId: integrationId,
+          systemWorkloadKey: null,
+        },
+        {
+          apiKey: false,
+          companyRegistration: 'binding',
+          kind: 'system',
+          principalId: systemId,
+          systemWorkloadKey: 'integration.symmy.execute-symmy-job',
+        },
+        {
+          apiKey: false,
+          companyRegistration: 'none',
+          kind: 'system',
+          principalId: otherSystemId,
+          systemWorkloadKey: 'integration.symmy.execute-symmy-job',
+        },
       ]);
       const [statement] = statements;
       // First the registration of the holder's own binding of the workload, then one of any other active binding it
@@ -92,7 +145,15 @@ it.effect(
 it.effect('answers unavailable for a registration answer it does not know, never a guessed one', () =>
   Effect.gen(function* unknownRegistration() {
     const database = yield* makeTestDatabase(() =>
-      Effect.succeed([{ apiKey: false, companyRegistration: 'revoked', kind: 'system', principalId: systemId }]),
+      Effect.succeed([
+        {
+          apiKey: false,
+          companyRegistration: 'revoked',
+          kind: 'system',
+          principalId: systemId,
+          systemWorkloadKey: 'integration.symmy.execute-symmy-job',
+        },
+      ]),
     );
     const failure = yield* Effect.flip(
       readActiveWorkloadBindingHolders(database, tenantId, workloadKey, legalEntityId),

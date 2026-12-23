@@ -18,6 +18,8 @@ import {
 } from '@app/core-runtime';
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
+import { MediaRestoreHold } from '../../../../packages/core-runtime/src/media/restore-hold.ts';
+import { releasedMediaRestoreHold } from '../../../../packages/core-runtime/src/testing/media-restore-hold.ts';
 import { ObjectStorage, unconfiguredObjectStorage } from '@app/core-runtime/media/edge';
 import { makeTestAccessGateLayers, testAccessSpecOf } from '@app/core-runtime/testing/access-gate';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
@@ -417,6 +419,7 @@ const withBootReadRuntime = Effect.fn('CoreHostedOperationTest.bootReadRuntime')
     harness.ownerServices,
     gate,
     moduleGateway,
+    Layer.succeed(MediaRestoreHold, releasedMediaRestoreHold),
     Layer.succeed(ObjectStorage, unconfiguredObjectStorage),
     staffAuthenticationNamespaceRegistryLayer(['shell-super-app']),
   );

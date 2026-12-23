@@ -255,6 +255,7 @@ describe('Catalog owner-authored dependency contracts', () => {
         'set-package-option-tax-category-recovery',
         'set-package-option-name-recovery',
         'decide-product-type-unnecessary-recovery',
+        'catalog-document-disclosure',
         'catalog-source-product-page',
         'catalog-source-products',
         'catalog-tax-category',

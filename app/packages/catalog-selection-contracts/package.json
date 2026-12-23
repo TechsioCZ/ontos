@@ -49,7 +49,7 @@
     "./notice-event-fields": "./src/domain/notice-event-fields.ts",
     "./outbox/commerce-catalog-brand-descriptive-changed-v1": "./src/outbox/commerce-catalog-brand-descriptive-changed-v1.ts",
     "./outbox/commerce-catalog-package-definition-revised-v1": "./src/outbox/commerce-catalog-package-definition-revised-v1.ts",
-    "./outbox/commerce-catalog-product-category-changed-v1": "./src/outbox/commerce-catalog-product-category-changed-v1.ts",
+    "./outbox/commerce-catalog-product-category-changed-v2": "./src/outbox/commerce-catalog-product-category-changed-v2.ts",
     "./outbox/commerce-catalog-product-configuration-published-v1": "./src/outbox/commerce-catalog-product-configuration-published-v1.ts",
     "./outbox/commerce-catalog-product-description-changed-v1": "./src/outbox/commerce-catalog-product-description-changed-v1.ts",
     "./outbox/commerce-catalog-product-lifecycle-changed-v1": "./src/outbox/commerce-catalog-product-lifecycle-changed-v1.ts",

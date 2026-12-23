@@ -23,7 +23,7 @@ import {
   recordCategoryAccess,
   recordCategoryChange,
 } from './product-category-action-support.ts';
-import { createRenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+import { createRenameProductCategoryCommerceCatalogProductCategoryChangedV2OutboxMessage } from './rename-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 
 export type { RenameProductCategoryPayload } from '../../shared/actions/rename-product-category.ts';
 
@@ -65,7 +65,7 @@ export const handleRenameProductCategory = Effect.fn('RenameProductCategoryActio
       yield* recordCategoryChange(
         context,
         categoryChangeNotice(context.scope.tenantId, 'RENAMED', result),
-        createRenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage,
+        createRenameProductCategoryCommerceCatalogProductCategoryChangedV2OutboxMessage,
       );
     }
     return result;
@@ -153,9 +153,9 @@ export const renameProductCategoryAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { createRenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxTopic } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export type { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayload } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { createRenameProductCategoryCommerceCatalogProductCategoryChangedV2OutboxMessage } from './rename-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { RenameProductCategoryCommerceCatalogProductCategoryChangedV2OutboxPayloadSchema } from './rename-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { RenameProductCategoryCommerceCatalogProductCategoryChangedV2OutboxProducerModuleKey } from './rename-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { RenameProductCategoryCommerceCatalogProductCategoryChangedV2OutboxTopic } from './rename-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export type { RenameProductCategoryCommerceCatalogProductCategoryChangedV2OutboxPayload } from './rename-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 // </generated-outbox-message-exports>

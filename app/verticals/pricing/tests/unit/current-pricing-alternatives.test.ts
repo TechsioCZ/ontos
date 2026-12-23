@@ -425,6 +425,10 @@ const compareTiers = Effect.gen(function* independentTiers() {
     },
   });
   const customerOwner = customerContext(false, null, null, currencySupport.observedAt);
+  // The evaluator cancels sibling publications on failure. Let both retries finish their
+  // owner reads before either publishes its deliberate failure, independent of scheduling.
+  const retried = new Set<string>();
+  let retriesReady = yield* Deferred.make<boolean>();
   const observations: string[] = [];
   const constructions: string[] = [];
   const readers = new Set<ReadOwnerTransaction>();
@@ -441,7 +445,16 @@ const compareTiers = Effect.gen(function* independentTiers() {
           const [line] = request.decision.lines;
           assert(line !== undefined && request.decision.lines.length === 1);
           observations.push(`${line.occurrenceId}:${trusted.purchaseContextEvidence.verificationRef}`);
-          return whole.loadFresh(...args);
+          const loaded = whole.loadFresh(...args);
+          if (args[2] !== 2) {
+            return loaded;
+          }
+          return loaded.pipe(
+            Effect.tap(() => {
+              retried.add(line.occurrenceId);
+              return retried.size === 2 ? Deferred.succeed(retriesReady, true) : Deferred.await(retriesReady);
+            }),
+          );
         },
       });
     },
@@ -525,6 +538,8 @@ const compareTiers = Effect.gen(function* independentTiers() {
   );
   const other = purchaseFor([distinct]);
   exactLookups.length = 0;
+  retried.clear();
+  retriesReady = yield* Deferred.make<boolean>();
   expect(yield* run([left, other])).toEqual({ kind: 'unavailable' });
   expect(exactLookups.toSorted()).toEqual([variant, variant, otherVariant, otherVariant].toSorted());
 

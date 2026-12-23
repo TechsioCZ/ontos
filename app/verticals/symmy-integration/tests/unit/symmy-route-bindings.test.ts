@@ -256,7 +256,15 @@ const integrationRefusals = (bindings: readonly SymmyRequiredBinding[], companyR
         (workload) =>
           [
             workload,
-            [{ apiKey: true, companyRegistration, kind: 'integration' as const, principalId: integrationId }],
+            [
+              {
+                apiKey: true,
+                companyRegistration,
+                kind: 'integration' as const,
+                principalId: integrationId,
+                systemWorkloadKey: null,
+              },
+            ],
           ] as const,
       ),
     ),
@@ -687,8 +695,15 @@ describe('Symmy route bindings', () => {
         companyRegistration: 'binding' as const,
         kind: 'integration' as const,
         principalId: integrationId,
+        systemWorkloadKey: null,
       },
-      { apiKey: false, companyRegistration: 'binding' as const, kind: 'system' as const, principalId: systemId },
+      {
+        apiKey: false,
+        companyRegistration: 'binding' as const,
+        kind: 'system' as const,
+        principalId: systemId,
+        systemWorkloadKey: SYMMY_JOB_KEY,
+      },
     ];
     const holders = new Map(symmyBindingWorkloads(bindings).map((workload) => [workload, both] as const));
     const satisfied = checkSymmyRouteBindings({
@@ -716,7 +731,16 @@ describe('Symmy route bindings', () => {
       ...holders,
       [
         productRead,
-        [...both, { apiKey: false, companyRegistration: 'binding', kind: 'system', principalId: otherSystemId }],
+        [
+          ...both,
+          {
+            apiKey: false,
+            companyRegistration: 'binding',
+            kind: 'system',
+            principalId: otherSystemId,
+            systemWorkloadKey: SYMMY_JOB_KEY,
+          },
+        ],
       ],
     ]);
     expect(
@@ -731,7 +755,18 @@ describe('Symmy route bindings', () => {
     // The route context admits either Symmy workload; the admission needs its own.
     const pollOnly = new Map<string, readonly WorkloadBindingHolder[]>([
       ...holders,
-      [admit, [{ apiKey: false, companyRegistration: 'binding', kind: 'system', principalId: systemId }]],
+      [
+        admit,
+        [
+          {
+            apiKey: false,
+            companyRegistration: 'binding',
+            kind: 'system',
+            principalId: systemId,
+            systemWorkloadKey: SYMMY_JOB_KEY,
+          },
+        ],
+      ],
     ]);
     expect(
       checkSymmyRouteBindings({
@@ -751,8 +786,15 @@ describe('Symmy route bindings', () => {
         companyRegistration: 'binding' as const,
         kind: 'integration' as const,
         principalId: integrationId,
+        systemWorkloadKey: null,
       },
-      { apiKey: false, companyRegistration: 'binding' as const, kind: 'system' as const, principalId: systemId },
+      {
+        apiKey: false,
+        companyRegistration: 'binding' as const,
+        kind: 'system' as const,
+        principalId: systemId,
+        systemWorkloadKey: SYMMY_JOB_KEY,
+      },
     ];
     const holders = new Map(symmyBindingWorkloads(bindings).map((workload) => [workload, unbound] as const));
     expect(
@@ -771,6 +813,7 @@ describe('Symmy route bindings', () => {
       companyRegistration: 'binding' as const,
       kind: 'integration' as const,
       principalId: integrationId,
+      systemWorkloadKey: null,
     };
     const systemOf = (workload: string) => (workload === productRead ? otherSystemId : systemId);
     const holders = new Map(
@@ -787,6 +830,7 @@ describe('Symmy route bindings', () => {
                 companyRegistration: 'binding' as const,
                 kind: 'system' as const,
                 principalId: systemOf(workload),
+                systemWorkloadKey: SYMMY_JOB_KEY,
               },
             ],
           ] as const,
@@ -805,7 +849,11 @@ describe('Symmy route bindings', () => {
     const { bindings } = derive([symmy, catalog, priceGroups]);
     const holders = new Map(
       symmyBindingWorkloads(bindings).map(
-        (workload) => [workload, [{ apiKey: true, kind: 'service' as const, principalId: integrationId }]] as const,
+        (workload) =>
+          [
+            workload,
+            [{ apiKey: true, kind: 'service' as const, principalId: integrationId, systemWorkloadKey: null }],
+          ] as const,
       ),
     );
     expect(
@@ -987,7 +1035,15 @@ describe('Symmy route bindings', () => {
       holders: new Map([
         [
           workloadKey,
-          [{ apiKey: true, companyRegistration: 'other_binding', kind: 'integration', principalId: integrationId }],
+          [
+            {
+              apiKey: true,
+              companyRegistration: 'other_binding',
+              kind: 'integration',
+              principalId: integrationId,
+              systemWorkloadKey: null,
+            },
+          ],
         ],
       ]),
       legalEntityId: company,
@@ -1075,12 +1131,18 @@ describe('Symmy route bindings', () => {
     /** A holder as Core reports it: read with the company, where it is registered; read without one, nothing of it. */
     const integrationAs = (companyRegistration?: Registration): WorkloadBindingHolder =>
       companyRegistration === undefined
-        ? { apiKey: true, kind: 'integration', principalId: integrationId }
-        : { apiKey: true, companyRegistration, kind: 'integration', principalId: integrationId };
+        ? { apiKey: true, kind: 'integration', principalId: integrationId, systemWorkloadKey: null }
+        : {
+            apiKey: true,
+            companyRegistration,
+            kind: 'integration',
+            principalId: integrationId,
+            systemWorkloadKey: null,
+          };
     const systemAs = (companyRegistration?: Registration, principalId = systemId): WorkloadBindingHolder =>
       companyRegistration === undefined
-        ? { apiKey: false, kind: 'system', principalId }
-        : { apiKey: false, companyRegistration, kind: 'system', principalId };
+        ? { apiKey: false, kind: 'system', principalId, systemWorkloadKey: SYMMY_JOB_KEY }
+        : { apiKey: false, companyRegistration, kind: 'system', principalId, systemWorkloadKey: SYMMY_JOB_KEY };
     /** Every holder of the route's workloads; the tenant-only ones are read without the company. */
     const holdersOf = (
       admission: WorkloadBindingHolder,

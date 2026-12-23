@@ -54,7 +54,7 @@ import type {
   RenameCategoryInput,
 } from '../../src/persistence/category-persistence.ts';
 import { CategoryRevisionConflict } from '../../shared/actions/create-product-category.ts';
-import { OutboxPayloadSchema as CategoryChangedPayloadSchema } from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
+import { OutboxPayloadSchema as CategoryChangedPayloadSchema } from '../../shared/outbox/commerce-catalog-product-category-changed-v2.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -192,7 +192,7 @@ describe('Catalog Product Category Actions', () => {
         expect(harness.snapshot().committed).toHaveLength(1);
         const [committed] = harness.snapshot().committed;
         expect(committed?.evidence.domainEvents.map(({ eventType }) => eventType)).toEqual([
-          'commerce.catalog.product-category-changed.v1',
+          'commerce.catalog.product-category-changed.v2',
         ]);
         expect(committed?.evidence.outboxMessages).toEqual([
           {
@@ -200,7 +200,7 @@ describe('Catalog Product Category Actions', () => {
             message: {
               payloadJson: { categoryRef, changeKind: 'CREATED', revision: 1, tenantId },
               producerModuleKey: 'commerce.catalog',
-              topic: 'commerce.catalog.product-category-changed.v1',
+              topic: 'commerce.catalog.product-category-changed.v2',
             },
           },
         ]);
@@ -611,12 +611,12 @@ describe('Catalog Product Category Actions', () => {
 
         const runs = [create, rename, move, retire, add, remove];
         for (const run of runs) {
-          expect(run.events).toEqual(['commerce.catalog.product-category-changed.v1']);
+          expect(run.events).toEqual(['commerce.catalog.product-category-changed.v2']);
           expect(run.notices).toHaveLength(1);
           expect(run.notices[0]?.message).toMatchObject({
             payloadJson: run.notices[0]?.eventPayload,
             producerModuleKey: 'commerce.catalog',
-            topic: 'commerce.catalog.product-category-changed.v1',
+            topic: 'commerce.catalog.product-category-changed.v2',
           });
         }
         expect(runs.map((run) => run.notices[0]?.eventPayload)).toEqual([

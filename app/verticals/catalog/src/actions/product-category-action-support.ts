@@ -16,10 +16,10 @@ import {
   outboxProducerModuleKey,
   outboxTopic,
   OutboxPayloadSchema as CategoryChangedPayloadSchema,
-} from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
-import type { OutboxPayload as CategoryChangedPayload } from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
+} from '../../shared/outbox/commerce-catalog-product-category-changed-v2.ts';
+import type { OutboxPayload as CategoryChangedPayload } from '../../shared/outbox/commerce-catalog-product-category-changed-v2.ts';
 
-const CATEGORY_CHANGED_EVENT_TYPE = 'commerce.catalog.product-category-changed.v1';
+const CATEGORY_CHANGED_EVENT_TYPE = 'commerce.catalog.product-category-changed.v2';
 /** Every Category Action records the same one owner notice for Search and other observers. */
 export const categoryDomainEvents = { [CATEGORY_CHANGED_EVENT_TYPE]: CategoryChangedPayloadSchema } as const;
 type CategoryChangeKind = CategoryChangedPayload['changeKind'];

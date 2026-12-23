@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "noEmit": false,
+    "outDir": "../node_modules/.cache/tsgo/declarations/scripts__integration__core-media-observations",
+    "tsBuildInfoFile": "../node_modules/.cache/tsgo/scripts__integration__core-media-observations.tsbuildinfo"
+  },
+  "files": ["integration/support/core-media-observations.mts", "ci/core-media-observation-schema.mts"]
+}

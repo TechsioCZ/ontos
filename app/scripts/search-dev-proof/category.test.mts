@@ -134,7 +134,14 @@ const categoryRef = {
   resourceType: 'commerce.catalog.product-category',
   tenantId,
 };
-const category = { categoryRef, lifecycle: 'ACTIVE', name: `Kategorie ${word}`, revision: 1 };
+const category = {
+  categoryRef,
+  hidden: false,
+  lifecycle: 'ACTIVE',
+  name: `Kategorie ${word}`,
+  position: 0,
+  revision: 1,
+};
 const created = { category, changed: true, hierarchyRevision: 7 };
 const retired = { category: { ...category, lifecycle: 'RETIRED', revision: 2 }, changed: true, hierarchyRevision: 8 };
 const changes = [runId, principalId, categoryId, product.productId].map((id, i) => ({
