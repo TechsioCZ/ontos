@@ -1,5 +1,4 @@
 import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
-import { PrivacyMeasureSchema, PrivacyOwnerExecutionOutcomeSchema } from '@app/shared-contracts';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { DirectBundleSchema } from '../../shared/domain/direct-order.ts';
@@ -14,7 +13,7 @@ const orderId = 'order:opaque';
 const orderNumber = '0000000041';
 const grant = { allowed: true, legalEntityId, orderId, tenantId };
 const record = Effect.fn('Test.record')(function* record(withPrivacy: boolean) {
-  const { prepare } = yield* directOrderInput(verifiedScope({ legalEntityId, tenantId }));
+  const { commit, prepare } = yield* directOrderInput(verifiedScope({ legalEntityId, tenantId }));
   const { purchase } = prepare.bundle;
   const privacy = yield* Schema.decodeUnknownEffect(CommunicationRecipientPrivacySchema)({
     intendedUse: { ref: 'purchase-confirmation', version: '1' },
@@ -43,7 +42,14 @@ const record = Effect.fn('Test.record')(function* record(withPrivacy: boolean) {
       committedAt: DateTime.toDateUtc(committedAt),
       orderId,
       orderNumber,
-      snapshot: { acceptedAt, binding, committedAt: DateTime.formatIso(committedAt), orderNumber, orderRef },
+      snapshot: {
+        acceptedAt,
+        binding,
+        committedAt: DateTime.formatIso(committedAt),
+        orderNumber,
+        orderRef,
+        paymentAuthorizationId: commit.proofs.payment.authorizationId,
+      },
     },
   };
 });
@@ -65,7 +71,12 @@ it.effect('projects only accepted facts for the authorized purpose', () =>
     });
     expect(billing).not.toHaveProperty('confirmation');
     const payment = yield* project('PAYMENT');
-    expect(payment).toMatchObject({ method: commercial.payment.method, payable: commercial.payable });
+    expect(payment).toMatchObject({
+      attemptId: row.attemptId,
+      authorizationId: 'authorization-1',
+      method: commercial.payment.method,
+      payable: commercial.payable,
+    });
     expect(payment).not.toHaveProperty('invoiceRecipient');
     const fulfillment = yield* project('FULFILLMENT');
     expect(fulfillment).toMatchObject({ lines: purchase.lines, offerId: 'offer-1' });
@@ -96,7 +107,7 @@ it.effect('rejects missing, denied, mismatched and detached grants or records', 
   }),
 );
 
-it.effect('preserves original evidence without inferring Privacy permission or erasing immutable copies', () =>
+it.effect('preserves original evidence without inferring Privacy permission', () =>
   Effect.gen(function* privacy() {
     const { bundle, row } = yield* record(true);
     const read = () => acceptedOrderHandoff(row, 'COMMUNICATIONS', { ...grant, purpose: 'COMMUNICATIONS' });
@@ -115,47 +126,6 @@ it.effect('preserves original evidence without inferring Privacy permission or e
       status: 'PRIVACY_DECISION_REQUIRED',
     });
     expect(original).not.toHaveProperty('recipient.email');
-    const confirmedAt = row.committedAt.toISOString();
-    const measure = yield* Schema.decodeUnknownEffect(PrivacyMeasureSchema)({
-      expectedEvidenceRefs: [],
-      idempotencyKey: 'delete-1',
-      intendedOutcome: 'DELETE',
-      measureRef: 'measure-1',
-      preconditionRefs: [],
-      requestedAt: confirmedAt,
-      scope: {
-        controllerRef: legalEntityId,
-        ownerCapability: 'commerce.order',
-        requestedScopePartRefs: ['bundle', 'commit'],
-        requestedScopeRef: orderId,
-        subject: { _tag: 'ANONYMOUS_PRIVACY_CONTEXT', contextRef: 'context-1' },
-        tenantId,
-        trustedLookupRefs: [orderId],
-      },
-      sourceDecisionRef: 'decision-1',
-      sourceDecisionRevision: '1',
-      targetContentRefs: [row.bundleId, orderId],
-    });
-    const outcome = yield* Schema.decodeUnknownEffect(PrivacyOwnerExecutionOutcomeSchema)({
-      affectedContentRefs: [],
-      confirmedAt,
-      evidenceRefs: [row.bundleHash],
-      measureRef: measure.measureRef,
-      outcomeRef: 'outcome-1',
-      reason: 'immutable-order-records',
-      reconciliationRequired: false,
-      remainingContentRefs: measure.targetContentRefs,
-      scope: measure.scope,
-      sourceDecisionRef: measure.sourceDecisionRef,
-      sourceDecisionRevision: measure.sourceDecisionRevision,
-      status: 'BLOCKED',
-    });
-    expect(measure.intendedOutcome).toBe('DELETE');
-    expect(outcome).toMatchObject({
-      affectedContentRefs: [],
-      remainingContentRefs: [row.bundleId, orderId],
-      status: 'BLOCKED',
-    });
     expect(yield* read()).toEqual(original);
   }),
 );

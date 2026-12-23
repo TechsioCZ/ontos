@@ -244,7 +244,10 @@ const paymentMatches = ({ delivery, payment }: AcceptedCommercial, p: AcceptedPu
     lifecycle.effectiveTo === null &&
     semantics.calculationRuleVersion === 2 &&
     (method === 'DEFERRED_INVOICE') === (semantics.kind === 'NET_DAYS') &&
-    (method === 'CASH_ON_DELIVERY') === (collectionRef !== undefined) &&
+    (method === 'CASH_ON_DELIVERY' || method === 'PAY_ON_PICKUP_OR_ON_SITE') === (collectionRef !== undefined) &&
+    (method !== 'PAY_ON_PICKUP_OR_ON_SITE' ||
+      (p.deliveryDestination.result === 'DELIVERY_DESTINATION_RESOLVED' &&
+        p.deliveryDestination.destination.kind === 'PICKUP')) &&
     collectionRef === delivery?.collectionRef
   );
 };
