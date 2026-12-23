@@ -1,31 +1,69 @@
 #!/bin/sh
-# Unpacks the app's release archives (scripts/zerops/pack-app-release.sh) into /var/www/app before the start command,
-# as the `app` setup's `run.initCommands`. Zerops runs it on every start of a runtime container, a restart included.
-#
-# It never leaves a tree the start command could run from half-written: both archives (the runtime tree and the
-# Outbox Worker host) go into one scratch directory, and only a complete tree, stamped with both archives' digests,
-# is renamed to app/. A tree that already carries this release's digests is kept as it is (a restart of a container
-# whose disk outlived the process); anything else is replaced. The archives are removed only after the rename, so a
-# start interrupted at any point unpacks again. /bin/sh has no pipefail: zstd's status and tar's are both checked, and
-# a failed unpack removes its scratch tree, keeps the archives for the next start and stops this one.
-#
-#   sh .zerops-release/unpack.sh            (from /var/www)
+# Zerops prepares the stripped native pnpm store once per image, then installs it into the exact location
+# the importers were proven against. The app and its worker are different for every release. No packages
+# are installed at startup and nothing resolves through a build cache or an external node_modules symlink.
 set -eu
 
 release='.zerops-release'
-archives='app outbox-worker-host'
+store='app/node_modules/.pnpm'
+image="${HOME:?}/.ontos-native-store"
 stamp='app/.zerops-release-digest'
 scratch='.zerops-release-unpack'
+archives='app outbox-worker-host'
 
-# A SHA-256 as 64 lowercase hex digits, or nothing.
 hex64() {
-  case "$1" in
-    *[!0-9a-f]*) return 1 ;;
-  esac
+  case "$1" in *[!0-9a-f]*) return 1 ;; esac
   [ "${#1}" -eq 64 ]
 }
 
-# The release's identity: each archive's recorded digest, one per line, in archive order.
+check_archive() {
+  archive="$1.tar.zst"
+  recorded="$(cat "$archive.sha256")"
+  if ! actual="$(sha256sum "$archive")"; then
+    echo "app release archive ${archive##*/} digest could not be computed; refusing to unpack" >&2
+    exit 1
+  fi
+  actual="${actual%% *}"
+  if ! hex64 "$actual"; then
+    echo "app release archive ${archive##*/} digest '$actual' is not a SHA-256; refusing to unpack" >&2
+    exit 1
+  fi
+  if [ "$actual" != "$recorded" ]; then
+    echo "app release archive ${archive##*/} digest $actual differs from $recorded; refusing to unpack" >&2
+    exit 1
+  fi
+}
+
+# /bin/sh has no pipefail. Never accept a tar reader's success after the decoder failed.
+extract() {
+  status="$scratch.zstd-status"
+  rm -f "$status"
+  if ! { zstd -q -dc "$1.tar.zst"; echo "$?" >"$status"; } | tar --extract --file - -C "$scratch" ||
+    [ "$(cat "$status" 2>/dev/null || true)" != 0 ]; then
+    zstd_status="$(cat "$status" 2>/dev/null || echo none)"
+    rm -rf "$scratch" "$status"
+    echo "app release $1.tar.zst could not be unpacked (zstd status $zstd_status); the archive stays for the next start" >&2
+    exit 1
+  fi
+  rm -f "$status"
+}
+
+if [ "${1:-}" = --prepare ]; then
+  # addToRunPrepare is unpacked before the runtime image is frozen, not on each deployment.
+  source_dir="$(dirname "$0")"
+  check_archive "$source_dir/dependencies"
+  scratch="$(mktemp -d "$HOME/.ontos-store.XXXXXX")"
+  extract "$source_dir/dependencies"
+  [ -d "$scratch/$store" ] && [ ! -L "$scratch/$store" ] && [ ! -e "$image" ] || exit 1
+  printf '%s\n' "$actual" >"$scratch/.identity"
+  mv "$scratch/.identity" "$scratch/$store/.ontos-image"
+  mv "$scratch/$store" "$image"
+  rm -rf "$scratch"
+  rm -f "$source_dir/dependencies.tar.zst"
+  echo "prepared native dependencies $actual"
+  exit 0
+fi
+
 expected=''
 for name in $archives; do
   digest="$(cat "$release/$name.tar.zst.sha256" 2>/dev/null || true)"
@@ -39,11 +77,31 @@ done
 remove_archives() {
   for name in $archives; do rm -f "$release/$name.tar.zst"; done
 }
-if [ -f "$stamp" ] && [ "$(cat "$stamp")
-" = "$expected" ]; then
+
+# The dependency identity is inside the verified app archive, not a mutable provider setting. A matching
+# scratch tree is a complete install interrupted after claiming this container's image and before promotion.
+complete_tree() {
+  [ -f "$1/$stamp" ] && [ "$(cat "$1/$stamp")
+" = "$expected" ] && [ -f "$1/app/scripts/zerops/app-host.mts" ] &&
+    [ -f "$1/app/.zerops/runtime/outbox-worker-host/worker.mjs" ] &&
+    [ -d "$1/$store" ] && [ ! -L "$1/$store" ] &&
+    cmp -s "$1/app/.zerops/state/store-sha" "$1/$store/.ontos-image"
+}
+promote() {
+  rm -rf app.previous
+  if [ -e app ]; then mv app app.previous; fi
+  mv "$scratch/app" app
+  rm -rf app.previous "$scratch"
+  remove_archives
+}
+if complete_tree .; then
   rm -rf app.previous "$scratch"
   remove_archives
   echo "app release $(printf '%s' "$expected" | head -n 1) is already unpacked"
+  exit 0
+fi
+if complete_tree "$scratch"; then
+  promote
   exit 0
 fi
 for name in $archives; do
@@ -52,46 +110,27 @@ for name in $archives; do
     exit 1
   fi
 done
-
 started="$(date +%s)"
-for name in $archives; do
-  archive="$release/$name.tar.zst"
-  recorded="$(cat "$archive.sha256")"
-  if ! actual="$(sha256sum "$archive")"; then
-    echo "app release archive $name.tar.zst digest could not be computed; refusing to unpack" >&2
-    exit 1
-  fi
-  actual="${actual%% *}"
-  if ! hex64 "$actual"; then
-    echo "app release archive $name.tar.zst digest '$actual' is not a SHA-256; refusing to unpack" >&2
-    exit 1
-  fi
-  if [ "$actual" != "$recorded" ]; then
-    echo "app release archive $name.tar.zst digest $actual differs from $recorded; refusing to unpack" >&2
-    exit 1
-  fi
-done
+for name in $archives; do check_archive "$release/$name"; done
 rm -rf "$scratch"
 mkdir -p "$scratch"
-status="$scratch.zstd-status"
-for name in $archives; do
-  archive="$release/$name.tar.zst"
-  rm -f "$status"
-  if ! { zstd -q -dc "$archive"; echo "$?" >"$status"; } | tar --extract --file - -C "$scratch" ||
-    [ "$(cat "$status" 2>/dev/null || true)" != 0 ]; then
-    zstd_status="$(cat "$status" 2>/dev/null || echo none)"
-    rm -rf "$scratch" "$status"
-    echo "app release $name.tar.zst could not be unpacked (zstd status $zstd_status); the archive stays for the next start" >&2
-    exit 1
-  fi
-done
-rm -f "$status"
+for name in $archives; do extract "$release/$name"; done
 test -f "$scratch/app/scripts/zerops/app-host.mts"
 test -f "$scratch/app/.zerops/runtime/outbox-worker-host/worker.mjs"
+if [ -e "$scratch/$store" ] || [ -L "$scratch/$store" ] || [ ! -d "$image" ] || [ -L "$image" ] ||
+  ! cmp -s "$scratch/app/.zerops/state/store-sha" "$image/.ontos-image"; then
+  echo 'app release does not match the prepared native dependencies; refusing to start' >&2
+  exit 1
+fi
 printf '%s' "$expected" >"$scratch/$stamp"
-rm -rf app.previous
-if [ -e app ]; then mv app app.previous; fi
-mv "$scratch/app" app
-rm -rf app.previous "$scratch"
-remove_archives
+# Usually a single directory rename. Across devices copy to a separate path before the atomic rename;
+# an interrupted copy must never qualify as a complete store, even if its identity was copied first.
+if [ "$(stat -c %d "$image" 2>/dev/null || stat -f %d "$image")" = "$(stat -c %d "$scratch" 2>/dev/null || stat -f %d "$scratch")" ]; then
+  mv "$image" "$scratch/$store"
+else
+  cp -a "$image" "$scratch/store-copy"
+  mv "$scratch/store-copy" "$scratch/$store"
+fi
+complete_tree "$scratch"
+promote
 echo "unpacked app release $(printf '%s' "$expected" | head -n 1) with its Outbox Worker host in $(($(date +%s) - started))s"

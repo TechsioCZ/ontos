@@ -35,8 +35,12 @@ const UNPACK = 'unpack-app-release.sh';
 const HOST = 'app/scripts/zerops/app-host.mts';
 const RELEASE = '.zerops-release';
 const ARCHIVE = `${RELEASE}/app.tar.zst`;
+const STORE_ARCHIVE = `${RELEASE}/store/dependencies.tar.zst`;
+const STORE_IMAGE = '.ontos-native-store';
+const UNPACK_SCRIPT = `${RELEASE}/unpack.sh`;
 const HOST_ARCHIVE = `${RELEASE}/outbox-worker-host.tar.zst`;
 const WORKER = 'app/.zerops/runtime/outbox-worker-host/worker.mjs';
+const SCRATCH = '.zerops-release-unpack';
 const STAGING = 'app/.zerops/release.next';
 const DEPLOYMENT_SHA = 'app/.zerops/state/deployment-sha';
 const STAMP = 'app/.zerops-release-digest';
@@ -74,7 +78,7 @@ const fixtureCommand = (
     return yield* collectToolingProcess(
       ChildProcess.make(command, args, {
         cwd,
-        env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', PATH, ...env },
+        env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', HOME: cwd, PATH, ...env },
         extendEnv: false,
       }),
     );
@@ -150,7 +154,7 @@ const buildTree = (root: string) =>
     return yield* git(root, 'rev-parse', 'HEAD');
   });
 
-/** Packs a build tree and copies the release to a fresh runtime directory, as Zerops deploys `.zerops-release`. */
+/** Prepare the native image separately. Only the files of deployFiles are copied to the fresh web root. */
 const packedRuntime = Effect.gen(function* packedRuntime() {
   const fs = yield* FileSystem.FileSystem;
   const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
@@ -160,7 +164,13 @@ const packedRuntime = Effect.gen(function* packedRuntime() {
   expect(packed.stdout).toContain(`packed the app runtime tree into ${ARCHIVE}`);
   const www = yield* fs.makeTempDirectoryScoped({ prefix: 'app-release-www-' });
   yield* fs.makeDirectory(path.join(www, RELEASE));
+  const image = yield* fixtureCommand(build, '/bin/sh', [`${RELEASE}/store/unpack.sh`, '--prepare'], { HOME: www });
+  expect(image.status, image.stderr).toBe(0);
+  expect(yield* fs.exists(path.join(build, STORE_ARCHIVE))).toBe(false);
   for (const file of yield* fs.readDirectory(path.join(build, RELEASE))) {
+    if (file === 'store') {
+      continue;
+    }
     yield* fs.copyFile(path.join(build, RELEASE, file), path.join(www, RELEASE, file));
   }
   return { head, www };
@@ -198,7 +208,7 @@ it.live('packs every runtime path and unpacks it whole into app/, then keeps it 
     // The archive is not held twice on disk; the scratch directory is gone.
     expect(yield* fs.exists(path.join(www, ARCHIVE))).toBe(false);
     expect(yield* fs.exists(path.join(www, HOST_ARCHIVE))).toBe(false);
-    expect(yield* fs.exists(path.join(www, '.zerops-release-unpack'))).toBe(false);
+    expect(yield* fs.exists(path.join(www, SCRATCH))).toBe(false);
     // The build, lint and test tools stay out; everything else of the store ships.
     for (const store of LEFT_OUT) {
       expect(yield* fs.exists(path.join(www, STORE, store)), store).toBe(false);
@@ -214,6 +224,51 @@ it.live('packs every runtime path and unpacks it whole into app/, then keeps it 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.live('does not promote a release with a stale image, or accept a restart with missing dependencies', () =>
+  Effect.gen(function* wrongImage() {
+    const fs = yield* FileSystem.FileSystem;
+    const { www } = yield* packedRuntime;
+    const marker = path.join(www, STORE_IMAGE, '.ontos-image');
+    const digest = yield* fs.readFileString(marker);
+    yield* fs.writeFileString(marker, `${'0'.repeat(64)}\n`);
+    const refused = yield* run(www, UNPACK_SCRIPT);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('does not match the prepared native dependencies');
+    expect(yield* fs.exists(path.join(www, 'app'))).toBe(false);
+    yield* fs.writeFileString(marker, digest);
+    expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(0);
+    yield* fs.remove(path.join(www, STORE), { recursive: true });
+    expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('recovers the installed tree when the container stops just before promotion', () =>
+  Effect.gen(function* interruptedPromotion() {
+    const fs = yield* FileSystem.FileSystem;
+    const { www } = yield* packedRuntime;
+    expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(0);
+    const scratch = path.join(www, SCRATCH);
+    yield* fs.makeDirectory(scratch);
+    yield* fs.rename(path.join(www, 'app'), path.join(scratch, 'app'));
+    expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(0);
+    expect(yield* fs.readFileString(path.join(www, LINK, 'dist/index.js'))).toBe(`${LIB}/dist/index.js`);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('rejects a corrupt dependency layer before freezing the runtime image', () =>
+  Effect.gen(function* corruptLayer() {
+    const fs = yield* FileSystem.FileSystem;
+    const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
+    yield* buildTree(build);
+    expect((yield* run(build, `app/scripts/zerops/${PACK}`)).status).toBe(0);
+    yield* fs.writeFileString(path.join(build, STORE_ARCHIVE), 'truncated');
+    const prepare = yield* fixtureCommand(build, '/bin/sh', [`${RELEASE}/store/unpack.sh`, '--prepare']);
+    expect(prepare.status).toBe(1);
+    expect(prepare.stderr).toContain('dependencies.tar.zst digest');
+    expect(yield* fs.exists(path.join(build, STORE_IMAGE))).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live('replaces the previous deployment SHA when repacking a new commit', () =>
   Effect.gen(function* repack() {
     const fs = yield* FileSystem.FileSystem;
@@ -222,15 +277,21 @@ it.live('replaces the previous deployment SHA when repacking a new commit', () =
     const first = yield* run(build, `app/scripts/zerops/${PACK}`);
     expect(first.status, first.stderr).toBe(0);
     expect(yield* fs.readFileString(path.join(build, DEPLOYMENT_SHA))).toBe(previous);
+    const layer = yield* fs.readFileString(path.join(build, `${STORE_ARCHIVE}.sha256`));
     yield* fs.writeFileString(path.join(build, HOST), 'export const version = 2;\n');
     yield* git(build, 'commit', '-am', 'Update host');
     const head = yield* git(build, 'rev-parse', 'HEAD');
     expect(head).not.toBe(previous);
     const second = yield* run(build, `app/scripts/zerops/${PACK}`);
     expect(second.status, second.stderr).toBe(0);
+    expect(yield* fs.readFileString(path.join(build, `${STORE_ARCHIVE}.sha256`))).toBe(layer);
     const archived = yield* fixtureCommand(build, 'tar', ['-xOf', ARCHIVE, '--zstd', DEPLOYMENT_SHA]);
     expect(archived.status, archived.stderr).toBe(0);
     expect(archived.stdout).toBe(head);
+    yield* fs.writeFileString(path.join(build, LIB, 'dist/index.js'), 'export const dependency = 3;');
+    const changed = yield* run(build, `app/scripts/zerops/${PACK}`);
+    expect(changed.status, changed.stderr).toBe(0);
+    expect(yield* fs.readFileString(path.join(build, `${STORE_ARCHIVE}.sha256`))).not.toBe(layer);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -279,7 +340,7 @@ it.live('replaces a half-written tree from an interrupted start instead of runni
     const fs = yield* FileSystem.FileSystem;
     const { www } = yield* packedRuntime;
     // An earlier start died mid-unpack: a scratch tree, and an app/ without this release's stamp.
-    yield* fs.makeDirectory(path.join(www, '.zerops-release-unpack/app'), { recursive: true });
+    yield* fs.makeDirectory(path.join(www, SCRATCH, 'app'), { recursive: true });
     yield* fs.makeDirectory(path.join(www, 'app/scripts'), { recursive: true });
     yield* fs.writeFileString(path.join(www, 'app/partial'), 'partial');
     const result = yield* run(www, `${RELEASE}/unpack.sh`);
@@ -338,7 +399,6 @@ const withStub = (root: string, tool: string, body: string) =>
     const real = (yield* collectToolingProcess(ChildProcess.make('sh', ['-c', `command -v ${tool}`]))).stdout.trim();
     return { [`REAL_${tool.toUpperCase()}`]: real, PATH: `${bin}:${yield* Config.String('PATH')}` };
   });
-const UNPACK_SCRIPT = `${RELEASE}/unpack.sh`;
 
 it.live(
   'stops a start whose zstd dies mid-stream, keeps the archive and the old tree, and the next start succeeds',
@@ -355,7 +415,7 @@ it.live(
       expect(yield* fs.exists(path.join(www, ARCHIVE))).toBe(true);
       expect(yield* fs.readFileString(path.join(www, OLD_RELEASE))).toBe('old');
       expect(yield* fs.exists(path.join(www, STAMP))).toBe(false);
-      expect(yield* fs.exists(path.join(www, '.zerops-release-unpack'))).toBe(false);
+      expect(yield* fs.exists(path.join(www, SCRATCH))).toBe(false);
       const retried = yield* run(www, UNPACK_SCRIPT);
       expect(retried.status, retried.stderr).toBe(0);
       expect(yield* fs.exists(path.join(www, HOST))).toBe(true);
@@ -402,7 +462,12 @@ it.live('fails the build and writes no release when tar or the digest fails in t
   Effect.gen(function* packFailures() {
     const fs = yield* FileSystem.FileSystem;
     for (const [label, tool, body, reason] of [
-      ['failing tar', 'tar', 'echo "tar: broken" >&2\nexit 2', 'could not be packed into app.tar.zst (tar status 2)'],
+      [
+        'failing tar',
+        'tar',
+        'echo "tar: broken" >&2\nexit 2',
+        'could not be packed into store/dependencies.tar.zst (tar status 2)',
+      ],
       ['failing sha256sum', 'sha256sum', 'exit 1', 'the app release digest could not be computed'],
       ['empty sha256sum', 'sha256sum', 'echo "  $1"', "the app release digest '' is not a SHA-256"],
     ] as const) {
@@ -464,6 +529,10 @@ it.live('packs while the tools are absent, but publishes only after all unit imp
     yield* proveAppRuntime(root, true);
     const members = yield* archiveMembers(path.join(build, ARCHIVE));
     expect(members).toContain(HOST);
+    expect(members.some((member) => member.startsWith(`${STORE}/`))).toBe(false);
+    const dependencies = yield* archiveMembers(path.join(build, STORE_ARCHIVE));
+    expect(dependencies).toContain(`${LIB}/dist/index.js`);
+    expect(dependencies.every((member) => member.startsWith(`${STORE}/`))).toBe(true);
     expect(members.some((member) => member.includes(ASIDE))).toBe(false);
     const shell = path.join(root, 'apps/shell-super-app', UNIT_ENTRY);
     yield* fs.writeFileString(shell, "import './missing-module.mjs';\n");

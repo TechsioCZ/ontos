@@ -185,10 +185,16 @@ zerops:
         # Check the imports, build the co-hosted worker and pack the rest from the same stripped installation.
         # Only after all three succeed does the proof rename the staged archives into deployFiles.
         - cd app && ZEROPS_UNIT_DIGESTS=/tmp/zerops-unit-digests.tsv node scripts/zerops/prove-app-runtime.mts --pack
-      # The runtime tree (scripts/zerops/app-runtime-paths.txt) as two archives (the tree, the Outbox Worker host) with
-      # their digests and the unpack step; run.initCommands unpacks both to app/ before the start command.
+      # Zerops caches the native dependency image by file content. Only the two application archives travel on
+      # every rollout; never transfer the store a second time via deployFiles.
+      addToRunPrepare:
+        - .zerops-release/store
       deployFiles:
-        - .zerops-release
+        - .zerops-release/app.tar.zst
+        - .zerops-release/app.tar.zst.sha256
+        - .zerops-release/outbox-worker-host.tar.zst
+        - .zerops-release/outbox-worker-host.tar.zst.sha256
+        - .zerops-release/unpack.sh
       # Unchanged units reuse their last build (scripts/zerops/build-app.sh); Rspack and tsrs keep their caches.
       cache:
         - app/.zerops/unit-cache
@@ -217,6 +223,7 @@ zerops:
       # GNU tar and zstd for the release archive (scripts/zerops/unpack-app-release.sh).
       prepareCommands:
         - sudo apk add --no-cache tar zstd
+        - sudo chown -R "$(id -u):$(id -g)" .zerops-release/store && sh .zerops-release/store/unpack.sh --prepare
       # Every container start: unpack the release archive into app/ unless this release's tree is already complete.
       initCommands:
         - sh .zerops-release/unpack.sh

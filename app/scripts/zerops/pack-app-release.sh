@@ -1,16 +1,16 @@
 #!/bin/sh
 # Packs the app container's runtime tree into the release archives at the end of the Zerops `app` build, from the
-# repository root (/build/source). Zerops then moves two compressed files from the build to the runtime container
-# instead of the whole tree file by file (858.8 MiB, 176 s on 2026-11-15); `run.initCommands` unpacks them with
-# scripts/zerops/unpack-app-release.sh, which this script ships beside the archives.
+# repository root (/build/source). The native pnpm store goes to the reusable runtime image (addToRunPrepare),
+# never into the per-release upload. The app archive carries the exact store identity it requires.
 #
 #   sh app/scripts/zerops/pack-app-release.sh [--stage-only] [<command that builds the Outbox Worker host> …]
 #
 # With a command, the host builds while the rest of the runtime tree packs, and its runtime is packed on its own
 # once it is done (zerops.yaml runs `build-app.sh --outbox-host` here). Without one, the host must already be built.
 #
+#   .zerops-release/store/                           dependency archive, digest and image preparation command
 #   .zerops-release/app.tar.zst                       the paths of scripts/zerops/app-runtime-paths.txt, as built,
-#                                                     without the Outbox Worker host runtime and without the
+#                                                     without the store, the Outbox Worker host runtime and the
 #                                                     installed packages of app-runtime-excluded-packages.txt (proven
 #                                                     complete without them by scripts/zerops/prove-app-runtime.mts)
 #   .zerops-release/outbox-worker-host.tar.zst        app/.zerops/runtime/outbox-worker-host
@@ -113,11 +113,13 @@ pack() {
 
 # Every left-out package is its pnpm store directories, `@scope/name` stored as `@scope+name@<version…>`. GNU tar
 # matches exclusions anywhere unless anchored; bsdtar (local tests) always anchors them at the member name.
+store='app/node_modules/.pnpm'
+[ -d "$store" ] && [ ! -L "$store" ] || fail 'the installed pnpm store is missing'
 set --
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then set -- --anchored; fi
-set -- "$@" "--exclude=$host" '--exclude=app/node_modules/.zerops-left-out'
-# Compiler caches belong to build.cache, not the runtime release. The runtime never builds a unit.
-set -- "$@" '--exclude=app/node_modules/.cache' '--exclude=app/*/node_modules/.cache'
+# A fresh frozen install has fresh inode times. Only package contents, links and modes belong to the image.
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  set -- --anchored --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner
+fi
 # The app runs on Alpine. Keep the packages, native Linux compilers and every runtime entry, not the
 # cross-platform toolchain's Windows/macOS executables or the installed dependencies' debug source maps.
 payload='app/node_modules/.pnpm/@bleedingdev+modern-js-app-tools-extensions@*/node_modules/@bleedingdev/modern-js-app-tools-extensions/compiler/payload'
@@ -131,7 +133,18 @@ for name in $(grep -v -e '^#' -e '^[[:space:]]*$' "$excluded"); do
   set -- "$@" "--exclude=app/node_modules/.pnpm/$(printf '%s' "$name" | sed 's#/#+#')@*"
 done
 set +f
-# The host runtime is its own archive below; it may not exist yet.
+# Only these files go to addToRunPrepare. In particular no revision, mutable state, app source or worker is cached.
+mkdir "$staging/store"
+pack store/dependencies "$@" "$store"
+cp app/scripts/zerops/unpack-app-release.sh "$staging/store/unpack.sh"
+# Bind the dependency image to the verified app archive, not to the cache lookup or the service's environment.
+cp "$staging/store/dependencies.tar.zst.sha256" "$staging/store-sha"
+mv -f "$staging/store-sha" "$state/store-sha"
+# The host runtime is its own archive below; it may not exist yet. Leave all importer links with the app.
+set --
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then set -- --anchored; fi
+set -- "$@" "--exclude=$host" "--exclude=$store" '--exclude=app/node_modules/.zerops-left-out'
+set -- "$@" '--exclude=app/node_modules/.cache' '--exclude=app/*/node_modules/.cache'
 main_paths="$(printf '%s\n' "$paths" | grep -vxF "$host")"
 # shellcheck disable=SC2086 # main_paths is a list of repository-relative paths without spaces.
 pack app "$@" $main_paths
@@ -150,5 +163,6 @@ pack outbox-worker-host "$host"
 [ "$(release_head)" = "$deployment_sha" ] || fail 'the app checkout changed during the release pack'
 cp app/scripts/zerops/unpack-app-release.sh "$staging/unpack.sh"
 if [ "$destination" = "$release" ]; then mv "$staging" "$release"; fi
+echo "packed the reusable native dependency image: $(du -h "$destination/store/dependencies.tar.zst" | cut -f 1), sha256 $(cat "$state/store-sha")"
 echo "packed the app runtime tree into $destination/app.tar.zst: $(du -h "$destination/app.tar.zst" | cut -f 1), sha256 $(cat "$destination/app.tar.zst.sha256"), ${main_seconds}s"
 echo "packed the Outbox Worker host into $destination/outbox-worker-host.tar.zst: $(du -h "$destination/outbox-worker-host.tar.zst" | cut -f 1), sha256 $(cat "$destination/outbox-worker-host.tar.zst.sha256"), $(($(date +%s) - started))s in all"
