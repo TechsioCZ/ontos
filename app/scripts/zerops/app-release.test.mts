@@ -311,19 +311,25 @@ it.live('rejects tracked and untracked source changes before stamping or publish
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.live('refuses a directory or link in place of the deployment stamp without writing through it', () =>
+it.live('refuses a directory or link in place of either release stamp without writing through it', () =>
   Effect.gen(function* invalidStamp() {
     const fs = yield* FileSystem.FileSystem;
-    for (const kind of ['directory', 'linked directory', 'linked file']) {
+    const linkedDirectory = 'linked directory';
+    for (const [file, kind] of [
+      [DEPLOYMENT_SHA, 'directory'],
+      [DEPLOYMENT_SHA, linkedDirectory],
+      [DEPLOYMENT_SHA, 'linked file'],
+      ['app/.zerops/state/store-sha', linkedDirectory],
+    ] as const) {
       const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
       yield* buildTree(build);
-      const stamp = path.join(build, DEPLOYMENT_SHA);
+      const stamp = path.join(build, file);
       const outside = yield* fs.makeTempDirectoryScoped({ prefix: 'app-release-target-' });
       const sentinel = path.join(outside, 'existing');
       yield* fs.writeFileString(sentinel, 'unchanged');
       yield* kind === 'directory'
         ? fs.makeDirectory(stamp)
-        : fs.symlink(kind === 'linked directory' ? outside : sentinel, stamp);
+        : fs.symlink(kind === linkedDirectory ? outside : sentinel, stamp);
       const packed = yield* run(build, `app/scripts/zerops/${PACK}`);
       expect(packed.status, kind).toBe(1);
       expect(packed.stderr, kind).toContain('deployment stamp destination is invalid');

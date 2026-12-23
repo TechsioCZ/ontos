@@ -76,12 +76,13 @@ mkdir -p "$staging"
 deployment_sha="$(release_head)" || fail 'the app release requires a clean Git checkout'
 state='app/.zerops/state'
 [ -d "$state" ] && [ ! -L "$state" ] || fail 'the app release state directory is invalid'
-stamp="$state/deployment-sha"
-if [ -L "$stamp" ] || { [ -e "$stamp" ] && [ ! -f "$stamp" ]; }; then
-  fail 'the app deployment stamp destination is invalid'
-fi
+for stamp in "$state/deployment-sha" "$state/store-sha"; do
+  if [ -L "$stamp" ] || { [ -e "$stamp" ] && [ ! -f "$stamp" ]; }; then
+    fail 'the app deployment stamp destination is invalid'
+  fi
+done
 printf '%s\n' "$deployment_sha" >"$staging/deployment-sha"
-mv -f "$staging/deployment-sha" "$stamp"
+mv -f "$staging/deployment-sha" "$state/deployment-sha"
 if [ "$#" -gt 0 ]; then
   "$@" &
   host_pid=$!
