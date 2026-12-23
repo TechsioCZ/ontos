@@ -35,6 +35,13 @@ import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResp
 import { DatabaseConfig, parseDatabaseConfig } from '../../packages/core-runtime/src/db/config.ts';
 import { AuthDatabase, AuthDatabaseFromDatabaseConfigLive } from '../../apps/shell-super-app/api/auth/db/client.ts';
 import { apikey } from '../../apps/shell-super-app/api/auth/db/schema.ts';
+import {
+  COMMERCE_AUDIENCE,
+  PARTY_REGISTRY_AUDIENCE,
+  commercePortalExternalIdentityDeployment,
+  commercePortalVerificationWorkloadGrants,
+} from './commerce-portal-deployment.mts';
+import type { CommercePortalWorkload } from './commerce-portal-deployment.mts';
 import { demoTenantId } from './fixture-ids.mts';
 import {
   ensureMachinePrincipals,
@@ -44,7 +51,6 @@ import {
   workspaceRootOf,
 } from './machine-identity.mts';
 import {
-  COMMERCE_PORTAL_NAMESPACE,
   commercePortalPrincipal,
   privacyConsentPrincipal,
   STOREFRONT_CLIENT_WORKLOAD,
@@ -52,25 +58,9 @@ import {
 } from './permissions.mts';
 import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
-const SHELL_AUDIENCE = 'shell-super-app';
-const PARTY_REGISTRY_AUDIENCE = 'party-registry';
-const COMMERCE_AUDIENCE = 'commerce-customer-context';
-const GATEWAY_CONTEXT_AUDIENCES = [COMMERCE_AUDIENCE, PARTY_REGISTRY_AUDIENCE, 'privacy'] as const;
-const BINDING_OPERATIONS = ['activate', 'read', 'reserve', 'resolve', 'status'] as const;
-const STAFF_NAMESPACE = 'ontos.staff.better-auth.v1';
 const CREDENTIALS_VARIABLE = 'COMMERCE_TENANT_CREDENTIALS';
 const ENV_FILE = '.env';
 const OPERATOR_EMAIL = 'obchod@demo.ontos';
-
-/** One Tenant's Commerce portal workload: a principal of the tenant and the key it transports (O73). */
-export interface CommercePortalWorkload {
-  readonly apiKeyName: string;
-  readonly channelPrincipalIds?: readonly string[];
-  readonly displayName: string;
-  readonly legalEntityId: string;
-  readonly principalId: string;
-  readonly tenantId: string;
-}
 
 /** The demo tenant's portal workload. Its authority is the registered binding, never this row. */
 export const demoCommercePortalWorkload: CommercePortalWorkload = {
@@ -79,78 +69,6 @@ export const demoCommercePortalWorkload: CommercePortalWorkload = {
   legalEntityId: commercePortalPrincipal.legalEntityId,
   principalId: commercePortalPrincipal.principalId,
   tenantId: demoTenantId,
-};
-
-/**
- * The Shell's external identity provider deployment for the portal namespace: per Tenant, its own workload
- * Principal holds exactly the binding operations and gateway-context audiences, in that Tenant only. This is
- * the provider's workload-grant configuration (a canonical v2 boundary), not a SpiceDB relationship.
- */
-export const commercePortalExternalIdentityDeployment = (
-  workloads: readonly [CommercePortalWorkload, ...CommercePortalWorkload[]] = [demoCommercePortalWorkload],
-) => {
-  const [attester] = workloads;
-  return {
-    attesterPrincipalId: attester.principalId,
-    authenticationNamespaceId: COMMERCE_PORTAL_NAMESPACE,
-    grants: workloads.flatMap(({ channelPrincipalIds = [], principalId, tenantId }) => {
-      const workload = {
-        receivingAudience: SHELL_AUDIENCE,
-        targetAuthenticationNamespaceId: COMMERCE_PORTAL_NAMESPACE,
-        tenantId,
-        workloadAuthenticationNamespaceId: STAFF_NAMESPACE,
-        workloadPrincipalId: principalId,
-      };
-      return [
-        ...BINDING_OPERATIONS.map((operation) => ({ ...workload, operation })),
-        // Channel clients can attest an existing session, never reserve or activate a binding.
-        ...[principalId, ...channelPrincipalIds].flatMap((workloadPrincipalId) =>
-          GATEWAY_CONTEXT_AUDIENCES.map((targetAudience) => ({
-            ...workload,
-            operation: 'gateway-context' as const,
-            targetAudience,
-            workloadPrincipalId,
-          })),
-        ),
-      ];
-    }),
-    providerEndpointAudience: SHELL_AUDIENCE,
-  };
-};
-
-/** Commerce's verification grants: the provider workload each Tenant's portal authenticates as. */
-export const commercePortalVerificationWorkloadGrants = (deployment = commercePortalExternalIdentityDeployment()) => {
-  // One grant per Tenant workload principal: the first deployment grant that names it wins.
-  const grants: {
-    readonly commerceAuthenticationNamespaceId: string;
-    readonly operation: 'commerce-portal-authentication.verify-external-authentication.v1';
-    readonly receivingAudience: string;
-    readonly tenantId: string;
-    readonly workloadAuthenticationNamespaceId: string;
-    readonly workloadPrincipalId: string;
-  }[] = [];
-  for (const grant of deployment.grants) {
-    if (
-      grant.receivingAudience === deployment.providerEndpointAudience &&
-      grant.targetAuthenticationNamespaceId === deployment.authenticationNamespaceId &&
-      !grants.some(
-        (accepted) =>
-          accepted.tenantId === grant.tenantId &&
-          accepted.workloadPrincipalId === grant.workloadPrincipalId &&
-          accepted.workloadAuthenticationNamespaceId === grant.workloadAuthenticationNamespaceId,
-      )
-    ) {
-      grants.push({
-        commerceAuthenticationNamespaceId: deployment.authenticationNamespaceId,
-        operation: 'commerce-portal-authentication.verify-external-authentication.v1',
-        receivingAudience: grant.receivingAudience,
-        tenantId: grant.tenantId,
-        workloadAuthenticationNamespaceId: grant.workloadAuthenticationNamespaceId,
-        workloadPrincipalId: grant.workloadPrincipalId,
-      });
-    }
-  }
-  return { grants, providerEndpointAudience: COMMERCE_AUDIENCE };
 };
 
 const TenantCredentialsSchema = Schema.Record(
@@ -379,11 +297,10 @@ export const provisionCommercePortal = (existing: ReadonlyMap<string, string> = 
     const credentials = yield* Schema.encodeEffect(TenantCredentialsJson)({
       [demoTenantId]: { coreIdentityApiKey: portalKey, gatewayApiKey: portalKey },
     });
-    const deployment = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(
-      commercePortalExternalIdentityDeployment(),
-    );
+    const portal = commercePortalExternalIdentityDeployment([demoCommercePortalWorkload]);
+    const deployment = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(portal);
     const verification = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(
-      commercePortalVerificationWorkloadGrants(),
+      commercePortalVerificationWorkloadGrants(portal),
     );
     const values = new Map<string, string>([
       ['COMMERCE_CORE_IDENTITY_BASE_URL', `${shellUrl}/shell-super-app-api`],

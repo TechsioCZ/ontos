@@ -38,6 +38,7 @@ import {
   publishAccessRelease,
   readCatalogs,
   recordAccessHistory,
+  runPortalDeployment,
   runRemote,
   salesDataInput,
   seededId,
@@ -1027,6 +1028,49 @@ const commercePortalDeps = (project, calls) => ({
   },
   store: { list: (...args) => project.state.store.list(...args) },
   waitForShell: async () => calls.push('shell'),
+});
+
+test('STABLE loads prepared keys on the rolling replacement, never stops the app, and revokes only after verification', async () => {
+  const project = legacyPortal();
+  const calls = [];
+  const deps = commercePortalDeps(project, calls);
+  const run = (phase) => commercePortal({ bundle: project.bundle, config, deps, log: () => {}, phase });
+  let running = project.state.content;
+  const register = deps.remote;
+  deps.portalDeployment = runPortalDeployment;
+  deps.remote = (script) => {
+    const split = script.indexOf('CHECK_PORTAL\n') + 'CHECK_PORTAL\n'.length;
+    const result = spawnSync('sh', [], {
+      input: script.slice(0, split),
+      encoding: 'utf8',
+      env: { ONTOS_OWNER_SECRETS_JSON: running, PATH: process.env.PATH },
+    });
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /new-key|legacy-key/u);
+    if (result.status !== 0) throw new Error(result.stderr);
+    register(script.slice(split));
+  };
+  await assert.rejects(run('activate'), /matching portal credential/u);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(project.shell.events, []);
+  assert.equal((await run('prepare')).changed, true);
+  assert.ok(calls.includes('secrets'));
+  assert.ok(calls.every((action) => ['remove', 'secrets'].includes(action)));
+  calls.length = 0;
+  await assert.rejects(run('activate'), /Serving app did not load/u);
+  assert.deepEqual(calls, []);
+  running = project.state.content;
+  const result = await run('activate');
+  assert.equal(result.retired.length, portalOwnerEmails(project.bundle).length);
+  assert.deepEqual(calls, ['workloads', ...result.retired.map(() => 'revoke')]);
+  calls.length = 0;
+  assert.equal((await run('prepare')).changed, false);
+  assert.deepEqual(await run('activate'), { changed: false, retired: [] });
+  assert.deepEqual(calls, ['workloads']);
+  calls.length = 0;
+  deps.portalDeployment = () => ({ deployment: { changed: true }, verification: {} });
+  await assert.rejects(run('activate'), /changed during delivery/u);
+  assert.deepEqual(calls, []);
 });
 
 test('commercePortal stores, registers and restarts first, revokes the legacy keys last, and then does nothing', async () => {

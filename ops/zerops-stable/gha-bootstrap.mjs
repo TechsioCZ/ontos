@@ -622,7 +622,7 @@ const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
  * given portal workloads, exactly as scripts/demo/commerce-portal.mts derives them. stdin: the workloads; stdout: JSON.
  */
 export const PORTAL_DEPLOYMENT_LAUNCHER = `
-import { commercePortalExternalIdentityDeployment, commercePortalVerificationWorkloadGrants } from './scripts/demo/commerce-portal.mts';
+import { commercePortalExternalIdentityDeployment, commercePortalVerificationWorkloadGrants } from './scripts/demo/commerce-portal-deployment.mts';
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const deployment = commercePortalExternalIdentityDeployment(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -718,7 +718,7 @@ const replacedStart = (key) =>
  * failure never leaves an issued key unstored. Returns the credentials map, the portal workloads and whether anything
  * is left to apply.
  */
-export const ensureCommercePortal = async ({ resume = false, bundle, config, log, persist, shellClient, store }) => {
+export const ensureCommercePortal = async ({ resume = false, activating = false, bundle, config, log, persist, shellClient, store }) => {
   const owners = await readOwnerSecrets(store, config);
   const credentials = parseTenantCredentials(
     owners['commerce-customer-context']?.COMMERCE_TENANT_CREDENTIALS,
@@ -738,7 +738,7 @@ export const ensureCommercePortal = async ({ resume = false, bundle, config, log
     }
     const current = found[0]?.key ?? null;
     const stored = storedCredentialOf(credentials, written.tenantId, tenant.slug);
-    if (resume && (current?.bindingStatus !== 'active' || !stored || !storedIsKey(stored, current) ||
+    if ((resume || activating) && (current?.bindingStatus !== 'active' || !stored || !storedIsKey(stored, current) ||
       stored.coreIdentityApiKey !== stored.gatewayApiKey)) {
       fail(`resume requires an existing matching portal credential for ${tenant.slug}; repair or rotate it separately`);
     }
@@ -1112,7 +1112,7 @@ const scopedPortalSettings = (live, desired, tenantId) => {
  * auth secrets and every other setting stay. Returns ensureCommercePortal's answer, `changed` also when only the
  * derived secrets changed.
  */
-const storeCommercePortal = async ({ resume, bundle, config, deps, log, scoped }) => {
+const storeCommercePortal = async ({ resume, activating, bundle, config, deps, log, scoped }) => {
   const storeOwnerSecrets = (owners, provisionStorefrontKeys = false) =>
     deps.applySecrets({
       apply: true,
@@ -1122,6 +1122,7 @@ const storeCommercePortal = async ({ resume, bundle, config, deps, log, scoped }
       config,
     });
   const portal = await ensureCommercePortal({
+    activating,
     resume,
     bundle,
     config,
@@ -1131,8 +1132,25 @@ const storeCommercePortal = async ({ resume, bundle, config, deps, log, scoped }
     shellClient: deps.shellClient,
     store: deps.store,
   });
-  // Plan against the live map in the same guarded write that determines whether to restart.
   const owners = portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads));
+  if (activating) {
+    // Nothing may change the new container's environment after the rolling push. Also check the
+    // container itself below: a matching provider store alone does not mean the app received it.
+    const held = await readOwnerSecrets(deps.store, config);
+    if (scoped && Object.keys(scopedPortalSettings(held, owners, portal.workloads[0].tenantId)).length) {
+      fail('The prepared AKROS portal settings changed during delivery');
+    }
+    for (const [owner, settings] of Object.entries(owners)) {
+      for (const key of Object.keys(settings)) {
+        const stored = held[owner]?.[key];
+        if (!stored || ((!scoped || key === 'COMMERCE_TENANT_CREDENTIALS') && stored !== settings[key])) {
+          fail(`The prepared Commerce portal setting ${key} changed during delivery`);
+        }
+        settings[key] = stored;
+      }
+    }
+    return { ...portal, owners };
+  }
   if (scoped) {
     const changes = scopedPortalSettings(await readOwnerSecrets(deps.store, config), owners, portal.workloads[0].tenantId);
     if (resume !== 'check' && Object.keys(changes).length) await storeOwnerSecrets(changes);
@@ -1151,8 +1169,9 @@ const storeCommercePortal = async ({ resume, bundle, config, deps, log, scoped }
  * project completes registrations again without an operator. The app restarts only when something changed, and the
  * legacy keys are revoked last.
  */
-export const commercePortal = async ({ resume, bundle, config, deps, log, scope = 'all' }) => {
+export const commercePortal = async ({ resume, bundle, config, deps, log, scope = 'all', phase = 'install' }) => {
   if (scope !== 'all' && scope !== 'app-akros') fail('Invalid portal delivery scope');
+  if (!['prepare', 'activate', 'install'].includes(phase) || (phase !== 'install' && resume)) fail('Invalid portal phase');
   const scoped = scope === 'app-akros';
   if (scoped) {
     const tenants = bundle.spec.tenants.filter(({ slug }) => slug === 'akros');
@@ -1163,7 +1182,9 @@ export const commercePortal = async ({ resume, bundle, config, deps, log, scope 
   }
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; deploy the app before the Commerce portal`);
-  const portal = await storeCommercePortal({ resume: resume || scoped, bundle, config, deps, log, scoped });
+  const activating = phase === 'activate';
+  const portal = await storeCommercePortal({ resume: resume || scoped, activating, bundle, config, deps, log, scoped });
+  if (phase === 'prepare') return { changed: portal.changed };
   if (resume === 'check') return { changed: false };
   const registrations = {
     schemaVersion: 1,
@@ -1176,7 +1197,30 @@ export const commercePortal = async ({ resume, bundle, config, deps, log, scope 
       }),
   };
   log('workloads: Commerce portal registrations');
-  deps.remote(workloadsScript(withPortalWorkloads(registrations, portal.workloads), true));
+  const register = workloadsScript(withPortalWorkloads(registrations, portal.workloads), true);
+  if (activating) {
+    // Verify just the portal settings in the same SSH session as registration. Never send
+    // the credentials back to the app or interpolate them into the remote script.
+    const keys = Object.entries(portal.owners).flatMap(([owner, settings]) =>
+      Object.keys(settings).map((key) => [owner, key]));
+    const expected = createHash('sha256')
+      .update(JSON.stringify(keys.map(([owner, key]) => portal.owners[owner][key]))).digest('hex');
+    deps.remote([
+      'set -eu',
+      "node - <<'CHECK_PORTAL'",
+      'try {',
+      `  const keys = ${JSON.stringify(keys)};`,
+      '  const live = JSON.parse(process.env.ONTOS_OWNER_SECRETS_JSON);',
+      '  const values = keys.map(([owner, key]) => live[owner]?.[key]);',
+      `  if (require('node:crypto').createHash('sha256').update(JSON.stringify(values)).digest('hex') !== '${expected}') throw new Error();`,
+      "} catch { console.error('Serving app did not load the prepared Commerce portal settings'); process.exitCode = 1; }",
+      'CHECK_PORTAL',
+      register,
+    ].join('\n'));
+    await retireLegacyPortals({ log, retired: portal.retired, shellClient: deps.shellClient });
+    return { changed: portal.changed, retired: portal.retired.map(({ slug }) => slug) };
+  }
+  deps.remote(register);
   if (!portal.changed) {
     log('Commerce portal: unchanged');
     return { changed: false };

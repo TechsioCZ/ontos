@@ -23,14 +23,12 @@ import {
 } from '../../apps/shell-super-app/tests/support/module-credential-enrolment.ts';
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { STOREFRONT_CLIENT_WORKLOAD_KEY } from '../../packages/shared-contracts/src/gateway-context.ts';
+import { commercePortalPrincipal, reviewedWorkloadBindings, storefrontPrincipal } from '../demo/permissions.mts';
 import {
   COMMERCE_PORTAL_NAMESPACE,
-  commercePortalPrincipal,
-  reviewedWorkloadBindings,
-  storefrontPrincipal,
-} from '../demo/permissions.mts';
-import { commercePortalExternalIdentityDeployment } from '../demo/commerce-portal.mts';
-import type { CommercePortalWorkload } from '../demo/commerce-portal.mts';
+  commercePortalExternalIdentityDeployment,
+} from '../demo/commerce-portal-deployment.mts';
+import type { CommercePortalWorkload } from '../demo/commerce-portal-deployment.mts';
 import { demoTenantId } from '../demo/fixture-ids.mts';
 import { withPortalWorkloads } from '../../../ops/zerops-stable/gha-bootstrap.mjs';
 

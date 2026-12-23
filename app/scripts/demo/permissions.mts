@@ -912,8 +912,6 @@ export const privacyConsentPrincipal = {
   principalId: demoId(principalResource, 'privacy-consent-authority'),
 } as const;
 
-export const COMMERCE_PORTAL_NAMESPACE = 'ontos.commerce.portal.better-auth.v1';
-
 /**
  * One Tenant's Commerce portal workload. API keys resolve to one Principal and a Principal belongs to one Tenant, so
  * every Tenant that runs customer self-enrollment has its own service Principal, key and grants.

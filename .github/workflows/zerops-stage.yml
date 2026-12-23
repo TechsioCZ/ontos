@@ -350,6 +350,19 @@ jobs:
           OWNER_SECRETS: ${{ secrets.DEMO_IMMUTABLE_RELEASE_SECRETS }}
         run: node ops/zerops-stable/stage-storefront-keys.mjs verify
 
+      # Keep the existing app and credentials serving while the new settings are prepared.
+      # Join before deliver-stage syncs the owner map and pushes the rolling replacement.
+      - name: Prepare the Commerce portal for the rolling app push
+        id: prepare-portal
+        background: true
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
+        env:
+          STAGE_PORTAL_PHASE: prepare
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: mise exec -- node ops/zerops-stable/stage-commerce-portal.mjs
+
       # Native wait steps fail with the background step's exit code and retain its log.
       - name: Wait for the project VPN tools
         wait: vpn-tools
@@ -447,6 +460,9 @@ jobs:
           fi
           printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
 
+      - name: Require prepared portal settings before the app push
+        wait: prepare-portal
+
       - name: Deliver and verify stage
         if: steps.head.outputs.current == 'true'
         uses: ./.github/actions/deliver-stage
@@ -477,8 +493,7 @@ jobs:
       # The access catalog step and, after it, the Commerce portal need the project VPN again (the app container over
       # ssh). A tenant whose Commerce portal is still a legacy principal of an earlier release is refused by Core on every
       # binding read, so its customers' enrollments end FAILED. Each delivery converges every storefront tenant's portal
-      # (stage-commerce-portal.mjs): idempotent, restarts the app only on a change, and the release's owner-map sync keeps
-      # the result. It needs the bundle's spec and accounts.
+      # (stage-commerce-portal.mjs) against the settings that the serving app actually loaded.
       - name: Join the STABLE project VPN for the access catalog and the Commerce portal
         id: portal-vpn
         if: steps.head.outputs.current == 'true'
@@ -514,8 +529,9 @@ jobs:
         run: mise exec -- node ops/zerops-stable/stage-access-release.mjs --catalogs "$RUNNER_TEMP/catalogs"
 
       - name: Reconcile the Commerce portal
-        if: steps.head.outputs.current == 'true'
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
+          STAGE_PORTAL_PHASE: activate
           STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}

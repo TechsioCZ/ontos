@@ -208,6 +208,15 @@ test('a release records earlier field paths and publishes its access catalog fir
   const vpn = deliver.steps.findIndex((step) => step.id === 'portal-vpn');
   const access = deliverAt('Record earlier field paths and publish the access catalog');
   const portal = deliverAt('Reconcile the Commerce portal');
+  const prepare = deliverAt('Prepare the Commerce portal for the rolling app push');
+  const prepared = deliverAt('Require prepared portal settings before the app push');
+  assert.ok(deliverAt('Mark the actual deployment attempt') < prepare && prepare < prepared && prepared < served);
+  assert.equal(deliver.steps[prepare].background, true);
+  assert.equal(deliver.steps[prepared].wait, deliver.steps[prepare].id);
+  assert.equal(deliver.steps[prepare].if, deliver.steps[access].if);
+  assert.equal(deliver.steps[portal].if, deliver.steps[access].if);
+  assert.equal(deliver.steps[prepare].env.STAGE_PORTAL_PHASE, 'prepare');
+  assert.equal(deliver.steps[portal].env.STAGE_PORTAL_PHASE, 'activate');
   const markets = deliverAt('Verify the B2C markets response for each STABLE storefront');
   const collected = deliverAt('Require complete release catalog inputs');
   assert.ok(catalogs < served && served < collected && collected < vpn && vpn < access && access < portal);
