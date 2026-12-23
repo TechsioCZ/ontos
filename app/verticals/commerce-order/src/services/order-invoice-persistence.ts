@@ -1,6 +1,6 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { OrderNumberSchema } from '@app/commerce-order-contracts/order-invoice';
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { Array as Arr, BigDecimal, DateTime, Effect, Option, Order, Schema } from 'effect';
 
 import type {
@@ -198,6 +198,8 @@ export const readBuyerInvoices = Effect.fn('OrderInvoices.readForBuyer')(functio
   const ownOrders = and(
     eq(orderInvoices.tenantId, ownerScope.tenantId),
     eq(orderInvoices.legalEntityId, ownerScope.legalEntityId),
+    // Direct purchases require a current D43 visibility decision, unavailable on the legacy route.
+    isNull(commitmentAttempts.submissionId),
     eq(commitmentAttempts.buyerPrincipalId, scope.principalId),
   );
   const orderOfInvoice = and(

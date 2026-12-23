@@ -132,6 +132,7 @@ const makeOrderDatabase = Effect.fn('OrderStaffSearchPostgres.database')(functio
 
 /** The facts the buyer accepted, as the acceptance bundle freezes them (only what the staff view reads). */
 const bundleSnapshot = (tenantId: string) => ({
+  bundleVersion: 'order-acceptance-bundle.v1',
   proposal: {
     deliveryDestination: {
       address: { addressLine1: 'Křenová 12', city: 'Brno', countryCode: 'CZ', postalCode: '602 00' },
@@ -147,6 +148,23 @@ const bundleSnapshot = (tenantId: string) => ({
     invoiceRecipient: {
       address: { addressLine1: 'Na Příkopě 1', city: 'Praha', countryCode: 'CZ', postalCode: '110 00' },
     },
+    lines: [
+      {
+        configuration: {},
+        lineId: 'one',
+        lineTotal: { amount: '1210', currency: 'CZK' },
+        productRef: {
+          moduleId: 'commerce.catalog',
+          resourceId: 'p1',
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        },
+        quantity: 1,
+        tax: { amount: '210', currency: 'CZK' },
+        unitPrice: { amount: '1000', currency: 'CZK' },
+      },
+    ],
+    purchaseValue: { monetaryAmount: { amount: '1000', currency: 'CZK' } },
     totals: {
       subtotal: { amount: '1000', currency: 'CZK' },
       tax: { amount: '210', currency: 'CZK' },
@@ -209,6 +227,11 @@ describe('Order staff search entries on native PostgreSQL', () => {
             });
           }),
         );
+      expect(
+        yield* Effect.isFailure(
+          database.inScope(company, (transaction) => writeOrderStaffEntry(transaction, company, 'missing-order')),
+        ),
+      ).toBe(true);
       /** The Order commit's rows and its staff entry in one transaction; `fail` rolls the whole commit back. */
       const commit = (attemptId: string, orderId: string, orderNumber: string, fail = false) =>
         database.inScope(company, (transaction) =>
@@ -237,13 +260,13 @@ describe('Order staff search entries on native PostgreSQL', () => {
 
       const number = yield* nextId;
       const orderId = `order:${number}`;
-      const codes = [number, orderId].toSorted().join(',');
+      const codes = ['0000000001', orderId].toSorted().join(',');
       yield* prepare('attempt-1');
       expect(yield* database.served(orderId)).toEqual([]);
       yield* commit('attempt-1', orderId, '0000000001');
       // Served in the commit that stored the Order: in its company, keyed by the Order, found by its number.
       expect(yield* database.served(orderId)).toEqual([
-        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '1' },
+        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '3' },
       ]);
 
       // A commit that rolls back leaves neither the Order nor its entry.
@@ -262,7 +285,7 @@ describe('Order staff search entries on native PostgreSQL', () => {
           .pipe(Effect.andThen(writeOrderStaffEntry(transaction, company, orderId))),
       );
       expect(yield* database.served(orderId)).toEqual([
-        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '2' },
+        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '4' },
       ]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   );
