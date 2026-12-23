@@ -1,5 +1,6 @@
-import { Context, Effect, Option, Result, Schema } from 'effect';
+import { Context, Effect, Fiber, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { TestClock } from 'effect/testing';
 
 import { catalogReleaseDigest, catalogReleaseId } from '../../src/access/catalog/release.ts';
 import { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
@@ -20,6 +21,7 @@ import {
 } from '../../src/access/ids.ts';
 import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
 import type { TenantProjectionWrite } from '../../src/access/intent/projection-writer.ts';
+import { projectionWriteRefusal } from '../../src/access/intent/projection-write-error.ts';
 import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { CatalogSnapshot, CatalogSnapshotEntry } from '../../src/access/model.ts';
@@ -249,6 +251,51 @@ const harnessWith = (storedWorkload: string | null) =>
     return { context, reconciled, revisions };
   });
 const harness = harnessWith(RELEASE_ACTOR_WORKLOAD_KEY);
+
+it.effect('follows two distinct tenants at a time and reports failures in tenant order', () =>
+  Effect.gen(function* independentTenants() {
+    const { context } = yield* harness;
+    const second = fixedId(702);
+    const third = fixedId(703);
+    const completed: string[] = [];
+    const services = context.pipe(
+      Context.add(AccessChangesStore, {
+        ...Context.get(context, AccessChangesStore),
+        loadTenantChanges: () => Effect.succeed({ decisions: [], items: [], revisions: [], roles: [] }),
+      }),
+      Context.add(TenantIntentLoader, {
+        ...Context.get(context, TenantIntentLoader),
+        loadProjection: ({ tenantId }) =>
+          Effect.succeed({ ...intent, scopes: [], tenantId: TenantIdSchema.make(tenantId) }),
+      }),
+      Context.add(AccessProjectionWriter, {
+        reconcileTenant: ({ scope: { tenantId } }) =>
+          Effect.gen(function* writeProjection() {
+            yield* Effect.sleep(tenantId === TENANT ? 30 : 10);
+            completed.push(tenantId);
+            if (tenantId === second) {
+              return yield* projectionWriteRefusal('access_projection_write_fence_refused', 'busy');
+            }
+            return projected;
+          }),
+      }),
+    );
+    const follow = yield* followReleaseFullAccess(newest.id, [TENANT, TENANT, second, third]).pipe(
+      Effect.provideContext(services),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(10);
+    expect(completed).toEqual([second]);
+    yield* TestClock.adjust(20);
+    const { report } = yield* Fiber.join(follow);
+    expect(completed).toEqual([second, third, TENANT]);
+    expect(report).toEqual([
+      { followed: 0, retired: 0, tenantId: TENANT },
+      { failure: 'AccessProjectionWriteError', followed: 0, retired: 0, tenantId: second },
+      { followed: 0, retired: 0, tenantId: third },
+    ]);
+  }),
+);
 
 it.effect('gives the unchanged full-access role exactly the installed new capabilities, as the release actor', () =>
   Effect.gen(function* fullAccessFollows() {

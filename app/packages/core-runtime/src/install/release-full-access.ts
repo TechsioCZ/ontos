@@ -189,8 +189,10 @@ export const followReleaseFullAccess = Effect.fn('ReleaseFullAccess.follow')(fun
     return yield* refusal(`release ${expectedId} is no longer current; retry publication`);
   }
   const release = current.value;
+  // The operator pool has two connections. Each tenant has its own actor, transaction scope and
+  // projection fence; never run two follows of the same tenant or overlap revisions inside one.
   const report = yield* Effect.forEach(
-    tenantIds,
+    new Set(tenantIds),
     (tenantId) =>
       followTenant(release, tenantId).pipe(
         Effect.map(({ followed, retired }): ReleaseFullAccessTenant => ({ followed, retired, tenantId })),
@@ -198,7 +200,7 @@ export const followReleaseFullAccess = Effect.fn('ReleaseFullAccess.follow')(fun
           Effect.succeed<ReleaseFullAccessTenant>({ failure: failureOf(error), followed: 0, retired: 0, tenantId }),
         ),
       ),
-    { concurrency: 1 },
+    { concurrency: 2 },
   );
   return { release, report };
 });
