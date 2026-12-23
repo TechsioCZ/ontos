@@ -538,6 +538,9 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
     const resolver = yield* InstalledExternalIdentityProviderResolver;
     const client = yield* ExternalIdentityVerificationClient;
     const crypto = yield* SecureRandom.SecureRandom;
+    // The gateway handler also carries a private owner relay for native route reads. Verify sessions over the
+    // provider deployment's transport, never that handler's relay, just as ProviderSessionSubjectLive does.
+    const transport = Context.make(FetchHttpClient.Fetch, yield* FetchHttpClient.Fetch);
     return {
       revalidate: Effect.fn('ProviderDelegatedSession.revalidate')(function* revalidate(
         question: DelegatedSessionQuestion,
@@ -576,7 +579,9 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
             targetAudience: question.destinationAudience,
             targetAuthenticationNamespaceId: configuration.authenticationNamespaceId,
           },
-          client.verify(installed, request, { requestCorrelation: operationRef }),
+          client
+            .verify(installed, request, { requestCorrelation: operationRef })
+            .pipe(Effect.provideContext(transport)),
         ).pipe(
           Effect.mapError(sessionUnreadable),
           Effect.timeoutOrElse({
