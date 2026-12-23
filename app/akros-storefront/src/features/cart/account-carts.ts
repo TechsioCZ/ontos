@@ -92,14 +92,7 @@ const mergeAttempt = (local: Storage | null, key: string, guest: CartState) => {
   return merge;
 };
 
-export const loadAccountCarts = async (
-  signal: AbortSignal,
-  guest: CartState,
-  names: DefaultCartNames,
-  failed: () => void,
-  local: Storage | null,
-  key: string,
-) => {
+const readSnapshot = async (signal: AbortSignal) => {
   const response = await fetch(endpoint, {
     cache: "no-store",
     headers: marketRequestHeaders(),
@@ -112,7 +105,54 @@ export const loadAccountCarts = async (
   if (Option.isNone(decoded) || signal.aborted) {
     return null;
   }
-  const snapshot = decoded.value;
+  return decoded.value;
+};
+
+// One document has one market. Overlap the two independently authorized reads after sign-in,
+// but never merge, show or write a draft before the header proves the same customer.
+let signInRead: ReturnType<typeof readSnapshot> | null = null;
+export const prepareAccountCarts = ({
+  accountId,
+  signal,
+}: {
+  accountId: Promise<string | null>;
+  signal: AbortSignal;
+}) => {
+  const read = async () => {
+    try {
+      const [id, snapshot] = await Promise.all([accountId, readSnapshot(signal)]);
+      return !signal.aborted && snapshot?.customerAccountId === id ? snapshot : null;
+    } catch {
+      return null;
+    }
+  };
+  const pending = read();
+  signInRead = pending;
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (signInRead === pending) {
+        signInRead = null;
+      }
+    },
+    { once: true },
+  );
+};
+
+export const loadAccountCarts = async (
+  signal: AbortSignal,
+  guest: CartState,
+  names: DefaultCartNames,
+  failed: () => void,
+  local: Storage | null,
+  key: string,
+) => {
+  const pending = signInRead;
+  signInRead = null;
+  const snapshot = await (pending ?? readSnapshot(signal));
+  if (!snapshot || signal.aborted) {
+    return null;
+  }
   const merge = guest.lines.length > 0 ? mergeAttempt(local, key, guest) : undefined;
   const last = snapshot.collection?.lastGuestMerge;
   const write = cartWriter(snapshot, merge ?? last, failed);

@@ -8,30 +8,21 @@ export type Session = "anonymous" | "enrollment" | "authenticated";
 
 const decodeSession = Schema.decodeUnknownResult(
   Schema.fromJsonString(
-    Schema.Struct({ state: Schema.Literals(["anonymous", "enrollment", "authenticated"]) }),
+    Schema.Struct({
+      account: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Schema.String }))),
+      state: Schema.Literals(["anonymous", "enrollment", "authenticated"]),
+    }),
   ),
 );
 
 /** `null` when it could not be read: unknown is never taken for "nobody signed in". */
-const readSession = async (signal: AbortSignal): Promise<Session | null> => {
+const readSession = async (signal: AbortSignal) => {
   const response = await fetch("/api/ontos/account", { cache: "no-store", signal });
   if (!response.ok) {
     return null;
   }
   const decoded = decodeSession(await response.text());
-  return Result.isSuccess(decoded) ? decoded.success.state : null;
-};
-
-const loadSession = async (signal: AbortSignal, receive: (session: Session | null) => void) => {
-  let session: Session | null = null;
-  try {
-    session = await readSession(signal);
-  } catch {
-    // Unknown: the header offers sign-in, and a sign-in from an unknown state keeps nothing of this browser.
-  }
-  if (!signal.aborted) {
-    receive(session);
-  }
+  return Result.isSuccess(decoded) ? decoded.success : null;
 };
 
 /**
@@ -43,18 +34,38 @@ const listeners = new Set<() => void>();
 let current: Session | null = null;
 let reading: AbortController | null = null;
 
-export const publishHeaderSession = (session: Session | null) => {
+const notify = (session: Session | null) => {
   current = session;
   for (const listener of listeners) {
     listener();
   }
 };
 
+export const publishHeaderSession = (session: Session | null) => {
+  reading?.abort();
+  reading = null;
+  notify(session);
+};
+
 /** Reads who is signed in again, for every mounted header entry. */
 export const refreshHeaderSession = () => {
   reading?.abort();
   reading = new AbortController();
-  void loadSession(reading.signal, publishHeaderSession);
+  const { signal } = reading;
+  const load = async () => {
+    let session = null;
+    try {
+      session = await readSession(signal);
+    } catch {
+      // A failed admission stays unknown, never anonymous.
+    }
+    if (signal.aborted) {
+      return null;
+    }
+    notify(session?.state ?? null);
+    return session?.state === "authenticated" ? (session.account?.id ?? null) : null;
+  };
+  return { accountId: load(), signal };
 };
 
 const subscribe = (listener: () => void) => {

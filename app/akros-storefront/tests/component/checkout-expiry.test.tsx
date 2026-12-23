@@ -190,10 +190,10 @@ const openCheckout = async (step: keyof typeof steps, withQuotePanel = false) =>
             {withQuotePanel || step === "delivery" ? (
               <CartQuoteProvider>
                 {withQuotePanel && <CartRevalidation />}
-                <CheckoutLayout recommendations={[]}>{steps[step].page}</CheckoutLayout>
+                <CheckoutLayout>{steps[step].page}</CheckoutLayout>
               </CartQuoteProvider>
             ) : (
-              <CheckoutLayout recommendations={[]}>{steps[step].page}</CheckoutLayout>
+              <CheckoutLayout>{steps[step].page}</CheckoutLayout>
             )}
           </CheckoutProvider>
         </CartProvider>

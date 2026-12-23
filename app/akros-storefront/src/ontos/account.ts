@@ -262,6 +262,10 @@ export const readAccountState = async (
   cookie: string | null,
   options: PortalRequestOptions = {},
 ): Promise<AccountState> => {
+  // No other cookie or credential can reach the portal. A guest cart needs no owner round trip.
+  if (portalCookie(cookie) === "") {
+    return { account: null, state: "anonymous" };
+  }
   const response = await portalRequest("account", origin, cookie, undefined, undefined, options);
   if (response.status === 403) {
     return { account: null, state: "enrollment" };

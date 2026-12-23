@@ -13,7 +13,10 @@ import {
 } from "@/ontos/market-context";
 import { Steps, useSteps } from "@techsio/ui-kit/molecules/steps";
 import { ProductGrid } from "@/components/product-grid";
-import type { ProductGridItem } from "@/components/product-grid";
+import { Schema } from "effect";
+import { CatalogProductSummarySchema } from "@/ontos/catalog-types";
+import type { CatalogProductSummary } from "@/ontos/catalog-types";
+import { marketRequestHeaders } from "@/ontos/market-locale";
 import { useCart } from "@/features/cart/cart-provider";
 import { CartNavigation } from "@/features/cart/cart-content";
 import { CartSelector } from "@/features/cart/cart-selector";
@@ -195,17 +198,35 @@ const CheckoutNavigation = ({ step }: { step: number }) => {
   );
 };
 
-const CheckoutRecommendations = ({
-  recommendations,
-  step,
-}: {
-  recommendations: ProductGridItem[];
-  step: number;
-}) => {
+const isCards = Schema.is(Schema.mutable(Schema.Array(CatalogProductSummarySchema)));
+
+// Only a visible, nonempty checkout asks for cross-sells. The quote and the cart never wait for them.
+const CheckoutRecommendations = ({ step }: { step: number }) => {
   const cs = useDictionary();
-  const { cart } = useCart();
-  const { hasUnconfirmedOrder, ready } = useCheckout();
-  if (!ready || hasUnconfirmedOrder || cart.lines.length === 0 || step >= 3) {
+  const [recommendations, setRecommendations] = useState<CatalogProductSummary[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const response = await fetch("/api/ontos/checkout/recommendations", {
+          cache: "no-store",
+          headers: marketRequestHeaders(),
+          signal: controller.signal,
+        });
+        if (response.ok) {
+          const cards: unknown = await response.json();
+          if (!controller.signal.aborted && isCards(cards)) {
+            setRecommendations(cards);
+          }
+        }
+      } catch {
+        // An interrupted or unavailable catalog leaves this optional section out.
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, []);
+  if (recommendations.length === 0) {
     return null;
   }
   return (
@@ -244,13 +265,7 @@ const reachableCheckoutStep = (
   return getReachableStep(step, cart, draft, methods ?? [], paymentMethods, countries);
 };
 
-export const CheckoutLayout = ({
-  children,
-  recommendations,
-}: {
-  children: ReactNode;
-  recommendations: ProductGridItem[];
-}) => {
+export const CheckoutLayout = ({ children }: { children: ReactNode }) => {
   const cs = useDictionary();
   const countries = useMarketCountries();
   const quote = useCartQuote();
@@ -281,6 +296,7 @@ export const CheckoutLayout = ({
     0,
     checkoutSteps.findIndex((item) => item.href === pathname),
   );
+  const showCartDetails = ready && !hasUnconfirmedOrder && cart.lines.length > 0 && step < 3;
   const reachable = reachableCheckoutStep(
     canCheckout,
     step,
@@ -365,14 +381,12 @@ export const CheckoutLayout = ({
               {children}
             </CheckoutStepContent>
             <CheckoutNavigation step={step} />
-            <CheckoutRecommendations recommendations={recommendations} step={step} />
+            {showCartDetails && <CheckoutRecommendations step={step} />}
           </div>
           {ready && (
             <div className="order-2 grid min-w-0 gap-(--dimension-16) 2xl:order-none">
               <CartSelector />
-              {!hasUnconfirmedOrder && !pendingCut && cart.lines.length > 0 && step < 3 && (
-                <CheckoutSummary />
-              )}
+              {showCartDetails && !pendingCut && <CheckoutSummary />}
             </div>
           )}
         </div>

@@ -8,6 +8,7 @@ import type {
   CatalogQuery,
   getCatalog,
   getCatalogPage,
+  getCheckoutRecommendations,
   getCategoryBranch,
   getCategoryListing,
   getCategoryTree,
@@ -28,6 +29,7 @@ interface Server {
   getCategoryBranch: typeof getCategoryBranch;
   getCategoryListing: typeof getCategoryListing;
   getCategoryTree: typeof getCategoryTree;
+  getCheckoutRecommendations: typeof getCheckoutRecommendations;
   getShellSnapshot: typeof getShellSnapshot;
   readCartProducts: typeof readCartProducts;
   readProducts: typeof readProducts;
@@ -407,6 +409,21 @@ const readCategoryListingPage = async () =>
   await inRequest(() => server.getCatalogPage({ categorySlug: "srouby", pageSize: 24 }));
 
 describe("OntOS catalog server reads", () => {
+  it("selects three usable checkout cards in home order without reading navigation", async () => {
+    const ids = ["p1", "p2", "p3", "p4", "AKCE"];
+    answer = () => ({
+      homepageFeaturedProductIds: ["AKCE", "p4", "p2", "p1", "p3"],
+      page: 1,
+      pageSize: 20,
+      products: ids.map(product),
+      revision: 5,
+      total: ids.length,
+    });
+    const cards = await inRequest(() => server.getCheckoutRecommendations());
+    expect(cards.map(({ id }) => id)).toEqual(["p4", "p2", "p1"]);
+    expect(calls).toHaveLength(1);
+    expect(catalogOf(calls[0])).toMatchObject({ featured: true, fields: "card" });
+  });
   const pricedViews = [
     {
       name: "product detail",

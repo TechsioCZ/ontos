@@ -40,10 +40,13 @@ const AccountPage = async () => {
       </AccountShell>
     );
   }
-  const account = await requireCustomerAccount();
-  const result = await readCustomerProfile()
-    .then(({ profile }) => ({ profile, state: "ready" }) as const)
-    .catch(() => ({ state: "unavailable" }) as const);
+  // Both owner reads authenticate this request independently; render only after admission succeeds.
+  const [account, result] = await Promise.all([
+    requireCustomerAccount(),
+    readCustomerProfile()
+      .then(({ profile }) => ({ profile, state: "ready" }) as const)
+      .catch(() => ({ state: "unavailable" }) as const),
+  ]);
   if (result.state === "unavailable") {
     const {
       account: { profile, shell },

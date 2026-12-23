@@ -36,7 +36,7 @@ const checkout = () =>
         <CartProvider>
           <CheckoutProvider>
             <CartQuoteProvider>
-              <CheckoutLayout recommendations={[]}>
+              <CheckoutLayout>
                 <ReviewStep />
               </CheckoutLayout>
             </CartQuoteProvider>

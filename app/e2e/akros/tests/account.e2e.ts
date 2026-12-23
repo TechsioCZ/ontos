@@ -95,7 +95,7 @@ async function withDraft(shop: Shop, browser: Browser, token: string, run: (name
   if (failures.length > 1) throw new AggregateError(failures, failures.map(String).join('\nCleanup: '));
 }
 
-async function createVerifiedSession(shop: Shop, options?: { afterHeaderRead?: boolean }) {
+async function createVerifiedSession(shop: Shop, options?: { transferGuestCart?: boolean }) {
   const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'), options);
   expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
     status: 200,
@@ -123,7 +123,7 @@ if (process.env.STAGE_DELIVERY_SCOPE && process.env.AKROS_URL === STABLE_SHOP_UR
   });
 }
 
-async function signInVerified(shop: Shop, options?: { afterHeaderRead?: boolean }) {
+async function signInVerified(shop: Shop, options?: { transferGuestCart?: boolean }) {
   await createVerifiedSession(shop, options);
   await shop.waitForReturningAccount();
 }
@@ -198,13 +198,8 @@ test('a guest keeps the cart when signing in, and it survives a reload', async (
     const guestLines = linesOf(await shop.storedCart());
     expect(guestLines, 'the guest cart before signing in').toEqual([{ sku: code, quantity: 2 }]);
 
-    await signInVerified(shop, { afterHeaderRead: true });
-    await expect
-      .poll(async () => linesOf(await shop.storedCart()), {
-        timeout: 30_000,
-        message: 'the active account cart after guest sign-in',
-      })
-      .toEqual(guestLines);
+    await signInVerified(shop, { transferGuestCart: true });
+    expect(linesOf(await shop.storedCart()), 'the active account cart after guest sign-in').toEqual(guestLines);
 
     // The customer may have prices of their own: the total is what the account's net unit price gives for the kept lines.
     await shop.openProduct(CATALOG.product.slug);

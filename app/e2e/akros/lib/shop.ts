@@ -445,18 +445,16 @@ export class Shop {
   /**
    * Submits the sign-in form and returns the answer of POST /api/ontos/account.
    *
-   * `afterHeaderRead`: submit only once the header has read who is here (GET /api/ontos/account). A sign-in keeps the
-   * guest's cart only from a browser the header has recognised as a guest's, so a test of that must not click before
-   * the read answers. A build that predates the guest-cart fix (STABLE release E) never makes it; the wait then fails
-   * naming it, which is the same verdict for that build: it does not keep the guest's cart.
+   * `transferGuestCart`: wait for the header to recognise the guest before submitting. Start both
+   * response clocks at the click so the report separates login from persistence, not page navigation.
    */
   async signIn(
     email: string,
     password: string,
-    options: { afterHeaderRead?: boolean } = {},
+    options: { transferGuestCart?: boolean } = {},
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     await this.open(LABELS.login);
-    if (options.afterHeaderRead) {
+    if (options.transferGuestCart) {
       // The page's own resource timing lists the header's read once it has answered.
       await expect
         .poll(
@@ -480,8 +478,15 @@ export class Shop {
       { method: 'POST', url: /\/api\/ontos\/account$/u },
       { timeout: 30_000 },
     );
-    await this.ctx.browser.locator('form:has(#login-email) button[type="submit"]').click();
-    const answer = await response;
+    const merge = options.transferGuestCart
+      ? this.ctx.browser.waitForResponse({ method: 'POST', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 })
+      : undefined;
+    const [answer, merged] = await Promise.all([
+      response,
+      merge,
+      this.ctx.browser.locator('form:has(#login-email) button[type="submit"]').click(),
+    ]);
+    if (merged) expect(merged.status, 'the account acknowledged the guest cart').toBe(200);
     return { status: answer.status, body: JSON.parse(await answer.text()) as Record<string, unknown> };
   }
 

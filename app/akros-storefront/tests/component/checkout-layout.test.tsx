@@ -19,6 +19,8 @@ import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let accountEmail: string | null;
+const recommendationsPath = "/api/ontos/checkout/recommendations";
+let recommendations: PromiseWithResolvers<Response> | null = null;
 let allowNavigation: () => void;
 let accountArrived: Promise<null>;
 let shippingArrived: Promise<null>;
@@ -52,6 +54,9 @@ beforeEach(async () => {
   };
   network = await serveHttp(async (request) => {
     const { pathname } = new URL(request.url);
+    if (pathname === recommendationsPath && recommendations) {
+      return await recommendations.promise;
+    }
     if (pathname === "/api/ontos/account") {
       account.resolve(null);
       return Response.json({
@@ -120,7 +125,7 @@ afterEach(async () => {
 });
 
 const renderCart = async (verifyCart = false, page = <CartContent />) => {
-  const layout = <CheckoutLayout recommendations={[]}>{page}</CheckoutLayout>;
+  const layout = <CheckoutLayout>{page}</CheckoutLayout>;
   await act(async () => {
     renderStorefront(
       <NextRouter>
@@ -142,7 +147,9 @@ const renderCart = async (verifyCart = false, page = <CartContent />) => {
   await act(async () => {
     await Promise.all([accountArrived, shippingArrived]);
   });
-  await settleBrowser();
+  if (!recommendations) {
+    await settleBrowser();
+  }
 };
 
 const screw = {
@@ -239,6 +246,24 @@ const addressActions = () => [
 ];
 
 describe("checkout cart composition", () => {
+  it("shows the verified cart and enables checkout while recommendations are stalled", async () => {
+    seedCart();
+    sessionStorage.setItem("sf-checkout-guest", "true");
+    recommendations = Promise.withResolvers<Response>();
+    try {
+      await renderCart(true);
+      await waitFor(() => required(deliveryLink));
+      expect(screen.getAllByRole("spinbutton")).toHaveLength(1);
+      const requests = network.requests.filter(
+        (request) => new URL(request.url).pathname === recommendationsPath,
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0].headers.get("x-akros-market-locale")).toBe("cs");
+    } finally {
+      recommendations.resolve(new Response(null, { status: 503 }));
+      recommendations = null;
+    }
+  });
   it("keeps both rows, quantity inputs and summary mounted through delayed + and − quotes", async () => {
     seedCart([nut, screw]);
     sessionStorage.setItem("sf-checkout-guest", "true");
@@ -362,6 +387,9 @@ describe("checkout cart composition", () => {
   it("hides the summary and checkout action when the cart is empty", async () => {
     await renderCart();
     expect(screen.queryByRole("table")).toBeNull();
+    expect(
+      network.requests.some((request) => new URL(request.url).pathname === recommendationsPath),
+    ).toBe(false);
     expect(document.querySelector("[data-sf-checkout-summary]")).toBeNull();
     expect(document.querySelector('a[href="/cs/kosik/doprava-platba"]')).toBeNull();
     await waitFor(() =>

@@ -174,6 +174,19 @@ const submit = (body: Schema.JsonObject, requestOrigin: string | null = origin) 
 };
 
 describe("owner-backed customer account transport", () => {
+  it.each(["", "staff.session=private"])(
+    "resolves a guest without a portal round trip (%s)",
+    async (cookie) => {
+      const response = await callRoute(
+        GET,
+        new Request(`${origin}/api/ontos/account`, { headers: { cookie } }),
+      );
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({ account: null, state: "anonymous" });
+      expect(issuerRequests).toHaveLength(0);
+      expect(ownerRequests).toHaveLength(0);
+    },
+  );
   it("asks anonymous named-cart callers to sign in before any owner lookup", async () => {
     const response = await callRoute(namedCarts, new Request(`${origin}/api/ontos/carts`));
     expect(response.status).toBe(401);
@@ -471,7 +484,13 @@ describe("owner-backed customer account transport", () => {
   it("returns anonymous for a revoked session and never invents a customer", async () => {
     // The edge answers a session the realm does not prove as an anonymous shopper.
     ownerAnswer = () => Response.json({ state: "anonymous" });
-    const response = await callRoute(GET, new Request(`${origin}/api/ontos/account`));
+    const response = await callRoute(
+      GET,
+      new Request(`${origin}/api/ontos/account`, {
+        headers: { cookie: "commerce-portal.session_token=revoked" },
+      }),
+    );
+    expect(ownerRequests).toHaveLength(1);
     expect(await response.json()).toEqual({ account: null, state: "anonymous" });
   });
   it("answers a signed-in person whose registration is unfinished with its real state, never 5xx", async () => {

@@ -545,6 +545,16 @@ export const getCatalogPage = async (
     };
   });
 
+/** Select cards before fetching group variants and individual prices. The cart already has its navigation tree. */
+export const getCheckoutRecommendations = async (options: OperationOptions = {}) =>
+  await catalogWork(options, async (operation) => {
+    const page = await readProducts(homeQuery, "card", false, { operation, shared: true });
+    const model = createCatalog(page, { categories: [] });
+    const products = model.getHomepageFeaturedProducts().slice(0, 3);
+    const priced = await withCustomerPrices({ ...page, products }, operation);
+    return priced.products.map(model.toProductSummary);
+  });
+
 /** Homepage selection (cards) with the navigation tree; `categorySlug` adds that category's content. */
 export const getCatalog = cache(
   async (categorySlug?: string, options: OperationOptions = {}): Promise<CatalogModel> => {

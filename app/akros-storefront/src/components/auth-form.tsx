@@ -17,6 +17,7 @@ import {
   publishHeaderSession,
   refreshHeaderSession,
 } from "@/features/account/header-session";
+import { prepareAccountCarts } from "@/features/cart/account-carts";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 const accountResponseSchema = Schema.Struct({
@@ -96,7 +97,10 @@ export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
           publishHeaderSession(null);
         }
         form.reset();
-        refreshHeaderSession();
+        const admission = refreshHeaderSession();
+        if (wasGuest) {
+          prepareAccountCarts(admission);
+        }
         if (onSignedIn) {
           onSignedIn();
         } else {

@@ -1,6 +1,7 @@
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
+import { prepareAccountCarts } from "@/features/cart/account-carts";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
 import type { CartCollection } from "@/features/cart/cart-collection";
@@ -173,6 +174,40 @@ beforeEach(async () => {
 });
 
 describe("named demo carts", () => {
+  it("reads carts during admission, then merges only after the same account is proved", async () => {
+    const admission = Promise.withResolvers<string | null>();
+    const controller = new AbortController();
+    prepareAccountCarts({ accountId: admission.promise, signal: controller.signal });
+    await waitFor(() => expect(network.requests).toHaveLength(1));
+    const view = await renderCarts();
+    expect(revision).toBe(0);
+    expect(localStorage.getItem("akros-demo-cart-v3")).not.toBeNull();
+    admission.resolve("customer");
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5"));
+    expect(revision).toBe(1);
+    expect(
+      network.requests
+        .filter((request) => new URL(request.url).pathname === "/api/ontos/carts")
+        .map(({ method }) => method),
+    ).toEqual(["GET", "POST"]);
+    view.unmount();
+    await renderCarts();
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5"));
+    expect(revision).toBe(1);
+  });
+
+  it.each(["other", null])(
+    "does not consume the guest draft for a different or unproven account (%s)",
+    async (id) => {
+      prepareAccountCarts({ accountId: Promise.resolve(id), signal: new AbortController().signal });
+      await renderCarts();
+      await network.idle();
+      expect(revision).toBe(0);
+      expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("0");
+      expect(localStorage.getItem("akros-demo-cart-v3")).not.toBeNull();
+    },
+  );
+
   it("migrates the existing cart, isolates contents and restores the active cart after remount", async () => {
     const user = userEvent.setup();
     const view = await renderCarts();
