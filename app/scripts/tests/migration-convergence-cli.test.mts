@@ -8,10 +8,22 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { CORE_MIGRATION_MANIFEST } from '../../packages/core-runtime/scripts/migration-equivalence.mts';
 import { PARTY_MIGRATION_MANIFESTS } from '../../verticals/party-registry/scripts/migration-equivalence.mts';
-import { ownerSnapshotCheckCommand } from '../migration-convergence-cli.mts';
+import { checkOwnerSnapshot } from '../migration-convergence-cli.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 const CHECK_TIMEOUT = '60 seconds';
+
+// Keep the native executable as an independent control for the in-process migration check.
+const ownerSnapshotCheckCommand = (owner: 'core' | 'party', folder: string) => {
+  const directory = fileURLToPath(
+    new URL(owner === 'core' ? '../../packages/core-runtime/' : '../../verticals/party-registry/', import.meta.url),
+  );
+  return ChildProcess.make(
+    path.join(directory, 'node_modules/.bin/drizzle-kit'),
+    ['check', '--dialect', 'postgresql', '--out', folder],
+    { cwd: directory, stderr: 'inherit', stdout: 'inherit' },
+  );
+};
 
 // Drizzle printed success before a CI timeout. Distinguish a live CLI from a stalled exit wait,
 // and keep partial output even when interruption prevents the streams from reaching EOF.
@@ -62,9 +74,10 @@ const sources = [
 
 for (const { manifest, owner } of sources) {
   it.live(
-    `checks ${manifest.history} with its installed native Drizzle before any database operation`,
+    `checks ${manifest.history} in process and through the installed Drizzle CLI without a database`,
     Effect.fn(
       function* nativeOwnerCheck() {
+        yield* checkOwnerSnapshot(owner, manifest);
         const directory = fileURLToPath(
           new URL(
             owner === 'core' ? '../../packages/core-runtime/' : '../../verticals/party-registry/',
@@ -93,6 +106,9 @@ it.live(
       const snapshot = path.join(folder, '20261027000000_invalid');
       yield* fs.makeDirectory(snapshot);
       yield* fs.writeFileString(path.join(snapshot, 'snapshot.json'), 'not valid JSON');
+      const refused = yield* Effect.flip(checkOwnerSnapshot('core', { ...CORE_MIGRATION_MANIFEST, folder }));
+      expect(refused.history).toBe('core');
+      expect(refused.reason).toContain('drizzle-kit check');
       const result = yield* runSnapshotCheck(ownerSnapshotCheckCommand('core', folder));
       expect(result.code, result.stdout + result.stderr).not.toBe(0);
     },

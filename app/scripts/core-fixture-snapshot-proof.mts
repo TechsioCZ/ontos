@@ -93,8 +93,8 @@ const fingerprint = Effect.fn('CoreFixtureSnapshotProof.fingerprint')(function* 
   yield* addFile('workspace lockfile', path.join(root, 'pnpm-lock.yaml'));
   yield* addFile('workspace toolchain', path.join(root, '.mise.toml'));
   yield* addFile('snapshot validation code', path.join(root, 'scripts/migration-convergence-cli.mts'));
+  yield* addFile('owner snapshot SDK check', path.join(root, 'scripts/application-migration-pending.mts'));
   yield* addFile('snapshot receipt code', path.join(root, 'scripts/core-fixture-snapshot-proof.mts'));
-  yield* addFile('owner snapshot command', path.join(owner, 'node_modules/.bin/drizzle-kit'));
   yield* inventory(root, 'packages/core-runtime/drizzle');
   yield* inventory(kitRoot, '.');
   return hash.digest('hex');

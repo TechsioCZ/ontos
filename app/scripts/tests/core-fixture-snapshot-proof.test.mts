@@ -10,6 +10,7 @@ import {
   writeCoreSnapshotReceipt,
 } from '../core-fixture-snapshot-proof.mts';
 
+const fixtureInput = 'fixture input';
 const makeInputs = Effect.fn('Test.makeSnapshotInputs')(function* makeSnapshotInputsEffect() {
   const fs = yield* FileSystem.FileSystem;
   const root = yield* fs.makeTempDirectoryScoped();
@@ -22,12 +23,12 @@ const makeInputs = Effect.fn('Test.makeSnapshotInputs')(function* makeSnapshotIn
     'scripts/core-fixture-snapshot-proof.mts',
     'scripts/migration-convergence-cli.mts',
     'packages/core-runtime/drizzle/20260101/snapshot.json',
-    'packages/core-runtime/node_modules/.bin/drizzle-kit',
-    'packages/core-runtime/node_modules/drizzle-kit/bin.cjs',
+    'scripts/application-migration-pending.mts',
+    'packages/core-runtime/node_modules/drizzle-kit/cli.js',
   ];
   for (const file of files) {
     yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
-    yield* fs.writeFileString(path.join(root, file), 'fixture input');
+    yield* fs.writeFileString(path.join(root, file), fixtureInput);
   }
   const settings = {
     GITHUB_JOB: 'owner-integration',
@@ -88,8 +89,12 @@ it.live(
       const snapshot = path.join(root, 'packages/core-runtime/drizzle/20260101/snapshot.json');
       yield* fs.writeFileString(snapshot, 'changed snapshot');
       expect(yield* covered(root, settings)).toBe(false);
-      yield* fs.writeFileString(snapshot, 'fixture input');
-      const kit = path.join(root, 'packages/core-runtime/node_modules/drizzle-kit/bin.cjs');
+      yield* fs.writeFileString(snapshot, fixtureInput);
+      const sdkCheck = path.join(root, 'scripts/application-migration-pending.mts');
+      yield* fs.writeFileString(sdkCheck, 'changed SDK call');
+      expect(yield* covered(root, settings)).toBe(false);
+      yield* fs.writeFileString(sdkCheck, fixtureInput);
+      const kit = path.join(root, 'packages/core-runtime/node_modules/drizzle-kit/cli.js');
       yield* fs.writeFileString(kit, 'changed checker');
       expect(yield* covered(root, settings)).toBe(false);
       expect(nativeChecks).toBe(1);

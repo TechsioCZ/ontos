@@ -3,16 +3,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Config, Console, Effect, Layer, Schema } from 'effect';
-import type { FileSystem } from 'effect';
+import { Config, Console, Effect, FileSystem, Layer, Option, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { Argument, Command } from 'effect/cli';
-import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { CORE_MIGRATION_MANIFEST } from '../packages/core-runtime/scripts/migration-equivalence.mts';
 import { PARTY_MIGRATION_MANIFESTS } from '../verticals/party-registry/scripts/migration-equivalence.mts';
 import { prepareContactsMigration } from '../verticals/party-registry/scripts/prepare-contacts-migration.mts';
 import { preparePartyStructuredNames } from '../verticals/party-registry/scripts/prepare-party-structured-names.mts';
+import { checkOwnerMigrationFolder } from './application-migration-pending.mts';
 import {
   convergeMigrationHistories,
   loadConvergentMigrationSource,
@@ -30,38 +29,26 @@ export const nativeFixturePhase = (
   phase: MigrationTransactionPhase | 'connect-postgres' | 'read-history' | 'check-snapshots' | 'converge' | 'drain',
 ) => (enabled ? Console.log(`[ontos-native-core-phase] ${phase}`) : Effect.void);
 
-/** The deployed migrator uses the installed owner's CLI, not the build workspace's package discovery. */
-export const ownerSnapshotCheckCommand = (owner: typeof OwnerSchema.Type, folder: string) => {
-  const directory = fileURLToPath(
-    new URL(owner === 'core' ? '../packages/core-runtime/' : '../verticals/party-registry/', import.meta.url),
-  );
-  return ChildProcess.make(
-    path.join(directory, 'node_modules/.bin/drizzle-kit'),
-    ['check', '--dialect', 'postgresql', '--out', folder],
-    { cwd: directory, stderr: 'inherit', stdout: 'inherit' },
-  );
-};
-
+// Drizzle's CLI can print success and still hang on process exit. Its public check calls the same
+// runCheck as the CLI. Require the owner's installed kit and an explicit success, never console text.
 export const checkOwnerSnapshot = Effect.fn('MigrationConvergence.checkOwnerSnapshot')(function* checkSnapshot(
   owner: typeof OwnerSchema.Type,
   manifest: typeof CORE_MIGRATION_MANIFEST | (typeof PARTY_MIGRATION_MANIFESTS)[number],
 ) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const code = yield* spawner.exitCode(ownerSnapshotCheckCommand(owner, manifest.folder)).pipe(
-    Effect.timeout('60 seconds'),
-    Effect.mapError(
-      () =>
-        new MigrationEquivalenceError({
-          history: manifest.history,
-          reason: 'Native snapshot check failed or timed out',
-        }),
-    ),
+  const fs = yield* FileSystem.FileSystem;
+  const directory = fileURLToPath(
+    new URL(owner === 'core' ? '../packages/core-runtime/' : '../verticals/party-registry/', import.meta.url),
   );
-  if (code !== 0) {
-    return yield* new MigrationEquivalenceError({
-      history: manifest.history,
-      reason: 'Native snapshot history is not converged',
-    });
+  const refused = (reason: string) => new MigrationEquivalenceError({ history: manifest.history, reason });
+  const installed = yield* fs
+    .exists(path.join(directory, 'node_modules/drizzle-kit'))
+    .pipe(Effect.mapError(() => refused('Cannot read the owner’s installed drizzle-kit')));
+  if (!installed) {
+    return yield* refused('The owner’s drizzle-kit is not installed');
+  }
+  const refusal = yield* checkOwnerMigrationFolder(fs, directory, manifest.folder);
+  if (Option.isSome(refusal)) {
+    return yield* refused(refusal.value);
   }
   return yield* Effect.void;
 });
