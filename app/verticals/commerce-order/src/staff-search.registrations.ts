@@ -3,7 +3,7 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
-import { orderDetailRead } from './api/order-detail.read.ts';
+import { orderSummariesRead } from './api/order-summaries.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'commerce.order';
@@ -42,7 +42,7 @@ export const commerceOrderStaffSearchRegistrations: readonly OntosStaffSearchReg
         { field: 'invoice-address', gates: [] },
         { field: 'delivery-address', gates: [] },
       ],
-      read: orderDetailRead,
+      read: orderSummariesRead,
     },
     relations: [
       { moduleId: 'party.registry', resourceType: 'party.registry.party', writerModuleKey: 'party.registry' },

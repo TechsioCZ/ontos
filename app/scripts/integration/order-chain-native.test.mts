@@ -78,7 +78,8 @@ const businessBuyerOrderChain = Effect.gen(function* businessBuyerOrderChain() {
   const order = yield* present(committed.order ?? undefined, 'committed-order');
   expect(order.orderRef.resourceType).toBe('commerce.order.order');
   const orderId = order.orderRef.resourceId;
-  const number = orderId.startsWith('order:') ? orderId.slice('order:'.length) : orderId;
+  const number = order.orderNumber;
+  expect(number).toMatch(/^[0-9]{10}$/u);
 
   // The very next staff pages after the commit: no rebuild or catch-up runs in between.
   const search = yield* staffSearch(world);
