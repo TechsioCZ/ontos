@@ -1,4 +1,3 @@
-import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import { Cause, Context, DateTime, Effect, Exit, Layer, Option, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -24,17 +23,13 @@ import type { AccessChangesStoreService } from '../../src/access/changes/persist
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
-import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import type { AccessProjectionWriterService } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoader, TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
-import {
-  makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
-} from '../../src/access/compiler/spice-db-compiler.ts';
+import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
 import {
   AccessChangeItemIdSchema,
   AccessScopeIdSchema,
@@ -77,25 +72,16 @@ import { bindLiveAccessGate, bindLiveActionAccessGate } from '../../src/operatio
 import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
-import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
+import type { SpiceDbConfig } from '../../src/permissions/config.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 import { makeTestOperationOwner, openActionRuntimeOptions } from '../support/action-runtime-options.ts';
 import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-gateway.ts';
 import { openModuleStateGate } from '../support/open-module-state-gate.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
-import {
-  ScenarioTemplate,
-  cloneDatabase,
-  createTemplateDatabase,
-  dropDatabase,
-  replacedDatabase,
-} from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import {
   DECISION_AT,
   insertAssignment,
@@ -348,11 +334,9 @@ const buildRuntime = (input: {
   readonly executor: CoreDatabaseExecutor;
   readonly ownerOverlayFacts: Ref.Ref<readonly (OwnerAccessFacts | undefined)[]>;
   readonly unavailable: boolean;
-}): Effect.Effect<ComposedRuntime, never, SecureRandom.SecureRandom | Scope.Scope> =>
+}): Effect.Effect<ComposedRuntime, never, SecureRandom.SecureRandom | Scope.Scope | SpiceDbConfig> =>
   Effect.gen(function* buildRuntimeEffect() {
     const crypto = yield* SecureRandom.SecureRandom;
-    const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
-    const compiler = makeAccessProjectionCompiler(makeAccessProjectionTransport(configuration));
     const overlay: (typeof OwnerAuthorizationOverlay)['Service'] = {
       authorize: (_transaction, authorizationInput) =>
         Ref.update(input.ownerOverlayFacts, (facts) => [...facts, authorizationInput.ownerFacts]).pipe(
@@ -363,9 +347,8 @@ const buildRuntime = (input: {
       Layer.succeed(CoreDatabase, { executor: input.executor }),
       Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
     );
-    const engine = Layer.succeed(AccessProjectionCompiler, compiler);
     const overlayLayer = Layer.succeed(OwnerAuthorizationOverlay, overlay);
-    const platforms = Layer.mergeAll(core, engine, overlayLayer, NodeServices.layer);
+    const platforms = Layer.mergeAll(core, CoreAuthorizationProjectionCompilerLive, overlayLayer, NodeServices.layer);
     const intent = TenantIntentLoaderLive.pipe(Layer.provide(platforms));
     const journal = AccessWriteJournalStoreLive.pipe(Layer.provide(platforms));
     const changes = AccessChangesStoreLive.pipe(Layer.provide(platforms));
@@ -476,74 +459,18 @@ const bootstrapScenarioTenant = (
     Effect.orDie,
   );
 
-/**
- * The suite-scoped template beside the integration database: built once for the whole file, cloned by
- * every case and dropped when the suite ends.
- */
-const buildScenarioTemplate = Effect.gen(function* buildScenarioTemplateEffect() {
-  const connections = yield* loadDatabaseConnectionPair();
-  const crypto = yield* SecureRandom.SecureRandom;
-  const database = `c20_scenario_template_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-  const admin = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  yield* admin.unsafe(`create database "${database}"`);
-  yield* Effect.addFinalizer(() => dropDatabase(admin, database));
-  yield* Effect.scoped(
-    Effect.gen(function* migrateScenarioTemplate() {
-      const template = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-        maxConnections: 1,
-      });
-      yield* createTemplateDatabase(template);
-    }),
-  );
-  return { database };
-}).pipe(Effect.orDie);
-
-const scenarioSuiteLayer = Layer.mergeAll(
-  NodeServices.layer,
-  SecureRandom.layerWebCrypto,
-  Layer.effect(ScenarioTemplate, buildScenarioTemplate).pipe(
-    Layer.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
-  ),
+const scenarioSuiteLayer = projectionScenarioLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
 );
-
-/**
- * One case's own database, cloned from the suite template and dropped when the case's scope closes.
- * A driver failure is a defect: a suite that cannot reach its database server must fail loudly.
- */
-const acquireScenarioDatabase = Effect.gen(function* acquireScenarioDatabaseEffect() {
-  const { database: template } = yield* ScenarioTemplate;
-  const connections = yield* loadDatabaseConnectionPair();
-  const crypto = yield* SecureRandom.SecureRandom;
-  const database = `c20_scenario_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-  const admin = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  yield* cloneDatabase(admin, template, database);
-  yield* Effect.addFinalizer(() => dropDatabase(admin, database));
-  const adminClient = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-    maxConnections: 2,
-  });
-  const runtimeClient = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
-    maxConnections: 2,
-  });
-  return { admin: adminClient, runtime: runtimeClient } as const;
-}).pipe(Effect.orDie);
 
 const withAccessScenario = <Value, Failure>(
   run: (scenario: AccessScenario, intent: ComposedRuntime['intent']) => Effect.Effect<Value, Failure>,
 ) =>
   Effect.scoped(
     Effect.gen(function* accessScenario() {
-      const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
-      const { admin, runtime: runtimeClient } = yield* acquireScenarioDatabase;
+      const { admin, runtimeUrl } = yield* acquireScenarioDatabase(2);
+      const runtimeClient = yield* makeTestPgClient(runtimeUrl, { maxConnections: 2 }).pipe(Effect.orDie);
       const executor = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-      // The suite owns the engine's schema, so it starts from exactly the v2 definitions Core serves.
-      yield* Effect.acquireUseRelease(
-        Effect.sync(() => newSpiceDbGrpcClient(configuration)),
-        (client) =>
-          Effect.tryPromise(() =>
-            client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-          ).pipe(Effect.orDie),
-        (client) => Effect.sync(() => client.close()),
-      );
       const ownerOverlayFacts = yield* Ref.make<readonly (OwnerAccessFacts | undefined)[]>([]);
       const live = yield* buildRuntime({ executor, ownerOverlayFacts, unavailable: false });
       const dead = yield* buildRuntime({
@@ -574,7 +501,9 @@ const withAccessScenario = <Value, Failure>(
     }),
   );
 
-it.layer(scenarioSuiteLayer, { excludeTestServices: true })('access cutover scenarios', (suite) => {
+const tenantSuite = it.layer(scenarioSuiteLayer, { concurrent: true, excludeTestServices: true });
+
+tenantSuite('access cutover scenarios', (suite) => {
   suite.effect('a bootstrapped owner is allowed and a member without a role is denied', () =>
     withAccessScenario((scenario) =>
       Effect.gen(function* ownerVersusMember() {

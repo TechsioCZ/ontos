@@ -1,6 +1,5 @@
 import { fileURLToPath } from 'node:url';
 
-import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Clock, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from 'effect';
@@ -10,11 +9,7 @@ import { TestClock } from 'effect/testing';
 
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
-import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
-import {
-  makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
-} from '../../src/access/compiler/spice-db-compiler.ts';
+import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
@@ -44,13 +39,10 @@ import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/auth
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
+import { SpiceDbConfig } from '../../src/permissions/config.ts';
 import {
   STAGE_RETIREMENT_REASON,
   completedStageRetirementsOf,
@@ -64,7 +56,7 @@ import type {
   StageRetiredConnectedApp,
   StageTenantBootstrap,
 } from '../../src/install/stage-context-bootstrap.ts';
-import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
@@ -275,52 +267,21 @@ interface Stage {
 const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* stageScenario() {
     const crypto = yield* SecureRandom.SecureRandom;
-    const [connections, spiceDb] = yield* Effect.all(
-      [loadDatabaseConnectionPair({ envPath: '/dev/null' }), loadSpiceDbConfig({ envPath: '/dev/null' })],
-      {
-        concurrency: 2,
-      },
-    ).pipe(Effect.orDie);
-    const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `stage_bootstrap_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    // Room for a case that parks one transaction, lets two writers wait behind a run and still polls the database.
-    const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-      maxConnections: 6,
-    });
-    // The whole committed schema; the stage bootstrap creates the tenant's identity rows itself, so the suite
-    // seeds nothing.
-    yield* createTemplateDatabase(admin);
-    const runtime = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
-      maxConnections: 2,
-    });
+    const spiceDb = yield* SpiceDbConfig;
+    // One parked transaction, two waiting writers and a poller need room in the admin pool.
+    const { admin, runtimeUrl } = yield* acquireScenarioDatabase(6);
+    const runtime = yield* makeTestPgClient(runtimeUrl, { maxConnections: 2 });
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-    // The suite owns the engine's schema, so it starts from exactly the v2 definitions Core serves.
-    yield* Effect.acquireUseRelease(
-      Effect.sync(() => newSpiceDbGrpcClient(spiceDb)),
-      (client) =>
-        Effect.tryPromise(() =>
-          client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-        ).pipe(Effect.orDie),
-      (client) => Effect.sync(() => client.close()),
-    );
     // The engine port over the integration SpiceDB: the runtime's transport reads the deployment's
     // environment, which a suite never owns, so the suite hands the gate its own transport instead.
     const rpc = spiceDbTransport.open(spiceDb, 10_000);
     yield* Effect.addFinalizer(() => Effect.sync(() => rpc.close()));
     const check = Layer.succeed(DecisionCheck, makeSpiceDbDecisionCheckPort(rpc));
-    const engine = Layer.effect(
-      AccessProjectionCompiler,
-      Effect.sync(() => makeAccessProjectionCompiler(makeAccessProjectionTransport(spiceDb))),
-    );
     const core = Layer.mergeAll(
       Layer.succeed(CoreDatabase, { executor }),
       Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
     );
-    const platforms = Layer.mergeAll(core, engine, NodeServices.layer);
+    const platforms = Layer.mergeAll(core, CoreAuthorizationProjectionCompilerLive, NodeServices.layer);
     const intent = TenantIntentLoaderLive.pipe(Layer.provide(platforms));
     const journal = AccessWriteJournalStoreLive.pipe(Layer.provide(platforms));
     const changes = AccessChangesStoreLive.pipe(Layer.provide(platforms));
@@ -921,9 +882,13 @@ const whileHolding = <Value, Failure>(
     return value;
   });
 
-const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+const nativeServices = projectionScenarioLayer({ envPath: '/dev/null' }).pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
+);
 
-it.layer(nativeServices)('stage context bootstrap', (suite) => {
+// Each case owns both its database and its SpiceDB tenant. Cases that move time already
+// install their own clock in onDatabaseClock, including the lock-holder and its child fiber.
+it.layer(nativeServices, { concurrent: true })('stage context bootstrap', (suite) => {
   suite.effect('creates the tenant for its owner, its full-access colleague and nobody else', () =>
     withStage((stage) =>
       Effect.gen(function* createsStageTenant() {

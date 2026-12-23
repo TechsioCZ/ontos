@@ -35,13 +35,16 @@ import { discoveryUnavailableLink } from './commerce-search-discovery-expected.m
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import { discoveryUnavailable } from './commerce-search-discovery-host-assertions.mts';
 import {
+  GuestDiscoveryRelease,
   initializePopulation,
-  publishSlice,
   registerStorefront,
+  requestSlice,
   startDiscoveryHost,
 } from './commerce-search-discovery-host.spec.mts';
 import type { Host } from './commerce-search-discovery-host.spec.mts';
 import { seedDiscoverySecondPolicy } from './commerce-search-discovery-policy.mts';
+import { runDiscoveryEnrollments } from './commerce-search-discovery-runner-cycle.mts';
+import { warmDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 /**
  * #1683 E1: a shopper filters a measured Variant Axis by a range in a Unit the value is not stored in, through the
@@ -314,13 +317,17 @@ const seedCatalog = Effect.fnUntraced(function* seedCatalog(host: Host, spec: Sh
   };
 });
 
-/** Register the Tenant's own storefront, seed its Catalog and policy, publish its Czech lane and mint a Guest. */
-const openShop = Effect.fnUntraced(function* openShop(host: Host, spec: ShopSpec) {
+/** Register the Tenant's own storefront, seed its Catalog and policy and request its Czech lane. */
+const prepareShop = Effect.fnUntraced(function* prepareShop(host: Host, spec: ShopSpec) {
   const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
   const storefrontAppId = randomUUID();
-  const { storefrontRegistrationId } = yield* registerStorefront(host, storefrontAppId);
-  const { generation } = yield* initializePopulation(host);
-  const catalog = yield* seedCatalog(host, spec, generation);
+  const [{ storefrontRegistrationId }, catalog] = yield* Effect.all(
+    [
+      registerStorefront(host, storefrontAppId),
+      initializePopulation(host).pipe(Effect.flatMap(({ generation }) => seedCatalog(host, spec, generation))),
+    ],
+    { concurrency: 2 },
+  );
   const { marketId } = yield* seedDiscoverySecondPolicy({
     compositionRevision,
     legalEntityId,
@@ -331,13 +338,21 @@ const openShop = Effect.fnUntraced(function* openShop(host: Host, spec: ShopSpec
     storefrontRegistrationId,
     tenantId,
   });
-  yield* publishSlice(host, 'ENROLL', { languageTag: czech, marketId, storefrontAppId });
+  const slice = { languageTag: czech, marketId, storefrontAppId } as const;
+  const request = yield* requestSlice(host, 'ENROLL', slice);
+  return { catalog, enrollment: { ...slice, ...request, admin: host.admin, legalEntityId, tenantId }, host };
+});
+
+const openShop = Effect.fnUntraced(function* openShop({
+  catalog,
+  host,
+}: Effect.Success<ReturnType<typeof prepareShop>>) {
   const guest = yield* mintDiscoveryGuestClient({
-    d24BaseUrl: ownerBaseUrl('commerce-storefront-api'),
+    d24BaseUrl: host.ownerBaseUrl('commerce-storefront-api'),
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     storefront: host.storefront,
   });
-  return { ...catalog, guest, tenantId };
+  return { ...catalog, guest, tenantId: host.tenantId };
 });
 type Shop = Effect.Success<ReturnType<typeof openShop>>;
 
@@ -444,15 +459,20 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   if (second.tenantId === host.tenantId || second.storefront.principalId === host.storefront.principalId) {
     return yield* Effect.fail(failure('the second Tenant needs its own authority and storefront'));
   }
-  const a = yield* openShop(host, tenantA);
-  const b = yield* openShop(second, tenantB);
+  // Separate tenants can seed together. Only one projection worker may claim from this database at a time.
+  const worker = yield* warmDiscoveryWorker(host.worker);
+  const [firstShop, secondShop] = yield* Effect.all([prepareShop(host, tenantA), prepareShop(second, tenantB)], {
+    concurrency: 2,
+  });
+  yield* runDiscoveryEnrollments({ ...worker, ...firstShop.enrollment }, secondShop.enrollment, host.wake);
+  const [a, b] = yield* Effect.all([openShop(firstShop), openShop(secondShop)], { concurrency: 2 });
   const unknown = randomUUID();
   // Catalog's cm/mm fact: 800 mm is 80 cm and 1200 mm is 120 cm.
   // Each Tenant is first asked in its stored Unit: a refusal there means its lane does not serve the axis at all,
   // a refusal only in the converted Unit means the lane lacks Catalog's converted amounts.
   const cm = yield* unitOf(a, 'cm');
   const otherCm = yield* unitOf(b, 'cm');
-  const questionsA: readonly Question[] = [
+  const questionsA: readonly [Question, ...Question[]] = [
     ['700..900 mm', range('700', '900', a.canonicalUnitId), listing(a, ['800'])],
     ['70..90 cm', range('70', '90', cm), listing(a, ['800'])],
     ['100..130 cm', range('100', '130', cm), listing(a, ['1200'])],
@@ -464,7 +484,7 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   // The merchant's palec is 2.54 cm: 127 cm is 50 palců and 254 cm is 100 palců.
   const palec = yield* unitOf(b, 'palec');
   const loket = yield* unitOf(b, 'loket');
-  const questionsB: readonly Question[] = [
+  const questionsB: readonly [Question, ...Question[]] = [
     ['100..150 cm', range('100', '150', b.canonicalUnitId), listing(b, ['127'])],
     ['40..60 palců', range('40', '60', palec), listing(b, ['127'])],
     ['90..110 palců', range('90', '110', palec), listing(b, ['254'])],
@@ -475,13 +495,19 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   ];
   const withheldA = withheldFrom(a, b);
   const withheldB = withheldFrom(b, a);
-  yield* Effect.forEach(questionsA, (question) => ask(a, withheldA, question), { discard: true });
-  yield* Effect.forEach(questionsB, (question) => ask(b, withheldB, question), { discard: true });
+  yield* Effect.all([ask(a, withheldA, questionsA[0]), ask(b, withheldB, questionsB[0])], { concurrency: 2 });
+  yield* Effect.all(
+    [
+      Effect.forEach(questionsA.slice(1), (question) => ask(a, withheldA, question), { concurrency: 2, discard: true }),
+      Effect.forEach(questionsB.slice(1), (question) => ask(b, withheldB, question), { concurrency: 2, discard: true }),
+    ],
+    { concurrency: 2 },
+  );
   return yield* Effect.void;
 });
 
 export const runUnitsDiscovery = Effect.gen(function* runUnitsDiscovery() {
-  const host = yield* startDiscoveryHost();
+  const host = yield* startDiscoveryHost(yield* GuestDiscoveryRelease, { secondTenant: true });
   // Owners answer a refusal with a code; its reason is in their own log, printed here on any failure.
   return yield* runJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
 });

@@ -4,8 +4,10 @@ import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalo
 import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-contracts/guest-search-fence';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '@app/commerce-search/api/client';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { OutboxWake, OutboxWakeLive } from '@app/core-runtime/outbox/worker';
+import { CoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { sql } from 'drizzle-orm';
-import { Config, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { Config, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 
@@ -134,6 +136,7 @@ import {
   publishedOwnerContracts,
   startProductOwner,
 } from './symmy-c14-product-runtime.mts';
+import { prepareDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 /** The discovery fixture's transactions install their scope with no owner database identity enrolled. */
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
@@ -175,23 +178,58 @@ const discoveryPreviewKeys = Effect.acquireRelease(
     }),
 );
 
-export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
-  options: { readonly companies?: boolean; readonly links?: boolean } = {},
+/** Share only immutable release inputs. Ports, Composition, authority, receivers and the worker
+ * all belong to one host. The worker's contract is derived separately from the receiver's. */
+export const prepareDiscoveryRelease = Effect.fn('Discovery.prepareRelease')(function* prepareRelease(
+  audience: 'guest' | 'companies',
 ) {
-  const hostOwners: readonly Owner[] = options.companies === true ? [...owners, parties] : owners;
+  const hostOwners: readonly Owner[] = audience === 'companies' ? [...owners, parties] : owners;
+  const contracts = yield* Effect.cached(publishedOwnerContracts(hostOwners));
+  const build = yield* Effect.cached(
+    contracts.pipe(
+      Effect.flatMap((published) =>
+        Effect.forEach(published, (contract) => buildProductOwner(contract), { concurrency: 3 }),
+      ),
+    ),
+  );
+  const worker = yield* Effect.cached(publishedOwnerContracts([search]));
+  return { audience, build, contracts, hostOwners, worker };
+});
+
+type DiscoveryRelease = Effect.Success<ReturnType<typeof prepareDiscoveryRelease>>;
+
+export class GuestDiscoveryRelease extends Context.Service<GuestDiscoveryRelease, DiscoveryRelease>()(
+  '@app/scripts/integration/GuestDiscoveryRelease',
+) {
+  static readonly layer = Layer.effect(GuestDiscoveryRelease, prepareDiscoveryRelease('guest'));
+}
+
+export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
+  release: DiscoveryRelease,
+  options: { readonly links?: boolean; readonly secondTenant?: boolean } = {},
+) {
+  const { hostOwners } = release;
   // Native children inherit the parent environment, including workers and unrelated owners.
   if (Option.isSome(yield* Config.option(Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS')))) {
     return yield* Effect.fail(new Error('Discovery fixture: inherited preview keys are not allowed'));
   }
   const ports = yield* nativePorts(hostOwners);
   const backends = Object.fromEntries([...ports].map(([owner, port]) => [owner, `http://127.0.0.1:${port}/`]));
-  const { contracts, snapshot } = yield* publishedComposition(yield* publishedOwnerContracts(hostOwners), backends);
+  const { contracts, snapshot } = yield* publishedComposition(yield* release.contracts, backends);
   const ownerBaseUrl = (owner: Owner) => `${backends[owner]}${owner}-api`;
-  const authority = yield* makeDiscoveryAuthority(
-    snapshot,
-    new URL(ownerBaseUrl(customerContext)).origin,
-    options.companies === true ? [parties] : [],
-    { links: options.links === true },
+  // Building reads only the published contracts and local source. It does not need the database,
+  // the Shell or any credential. Do not start a receiver until the authority is complete.
+  const [authority, artifacts] = yield* Effect.all(
+    [
+      makeDiscoveryAuthority(
+        snapshot,
+        new URL(ownerBaseUrl(customerContext)).origin,
+        release.audience === 'companies' ? [parties] : [],
+        { links: options.links === true },
+      ),
+      release.build,
+    ],
+    { concurrency: 2 },
   );
   const storefront = localStorefrontValues([]);
   const contextSettings = yield* Schema.decodeUnknownEffect(
@@ -207,13 +245,18 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     }),
   )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Storefront settings')));
   // Each owner's own log, redacted: an owner's refusal reason is printed only from here.
-  const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
-  const start = Effect.fnUntraced(function* start(owner: Owner) {
-    const contract = contracts.find(({ deployment }) => deployment.appId === owner);
+  const start = Effect.fnUntraced(function* start(owner: Owner, index: number) {
+    const contract = contracts[index];
+    const built = artifacts[index];
     const port = ports.get(owner);
     const key = authority.credentials.get(owner);
     // Cart and Registry only receive requests here. Neither needs an outbound relay credential.
-    if (contract === undefined || port === undefined || (owner !== registry && owner !== cart && key === undefined)) {
+    if (
+      contract?.deployment.appId !== owner ||
+      built === undefined ||
+      port === undefined ||
+      (owner !== registry && owner !== cart && key === undefined)
+    ) {
       return yield* Effect.fail(new Error(`Discovery fixture: incomplete deployment for ${owner}`));
     }
     const configured =
@@ -236,7 +279,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       ownerEnvironment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'] = JSON.stringify([authority.searchAddressReader]);
     }
     const { diagnostic, transcript } = yield* startProductOwner({
-      artifacts: yield* buildProductOwner(contract),
+      artifacts: built,
       contract,
       environment: ownerEnvironment,
       // An owner's module key reaches it only on its private handover channel, never through the environment.
@@ -245,27 +288,53 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       portalAuthRealm: owner === customerContext,
       prefix: `/${owner}-api`,
     });
-    ownerDiagnostics.set(owner, diagnostic);
-    return { buildMarker: contract.deployment.buildMarker, environment, moduleKey: key, transcript };
+    return { buildMarker: contract.deployment.buildMarker, diagnostic, environment, moduleKey: key, owner, transcript };
   });
-  const { buildMarker, environment, moduleKey } = yield* start(search);
-  if (moduleKey === undefined) {
-    return yield* Effect.fail(new Error('Discovery fixture: incomplete deployment for the projection worker'));
-  }
-  const worker = { buildMarker, environment, moduleKey };
-  for (const owner of hostOwners) {
-    if (owner !== search && owner !== edge) {
-      yield* start(owner);
+  // Ports and credentials are already assigned; keep the result order independent of readiness order.
+  // Every cycle checks the marker and subscription and starts a fresh worker against its own watermark.
+  // These cached authorities require the Shell and their own database, not the owner
+  // listeners. Finish both before the journey makes its first business request.
+  const prepareAudience = Effect.gen(function* prepareAudience() {
+    if (release.audience === 'companies') {
+      yield* authority.companyPeople;
     }
+    if (options.secondTenant === true) {
+      yield* authority.second;
+    }
+  });
+  const [started, [workerContract]] = yield* Effect.all(
+    [Effect.forEach(hostOwners, start, { concurrency: 3 }), release.worker, prepareAudience],
+    { concurrency: 3 },
+  );
+  const searchOwner = started.find(({ owner }) => owner === search);
+  const edgeOwner = started.find(({ owner }) => owner === edge);
+  if (searchOwner?.moduleKey === undefined || edgeOwner === undefined || workerContract === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: incomplete deployment for the projection worker or edge'));
   }
-  const { transcript: edgeTranscript } = yield* start(edge);
+  const worker = {
+    prepare: prepareDiscoveryWorker({
+      admin: authority.admin,
+      buildMarker: searchOwner.buildMarker,
+      environment: searchOwner.environment,
+      moduleKey: searchOwner.moduleKey,
+      workerContract,
+    }),
+  };
+  const wake = Context.get(
+    yield* Layer.build(
+      OutboxWakeLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, { executor: authority.executor }))),
+    ),
+    OutboxWake,
+  );
+  const ownerDiagnostics = new Map(started.map(({ diagnostic, owner }) => [owner, diagnostic] as const));
   return {
     ...authority,
     composition: snapshot.composition,
-    edgeTranscript,
+    edgeTranscript: edgeOwner.transcript,
     /** Prints the Shell gateway's and every owner's redacted log, for a failure that only they explain. */
     logDiagnostics: logOwnerDiagnostics(authority.gatewayDiagnostics(), ownerDiagnostics).pipe(Effect.ignore),
     ownerBaseUrl,
+    wake,
     worker,
   };
 });
@@ -356,17 +425,21 @@ export const runSlice = Effect.fnUntraced(function* runSlice(
   slice: Slice,
   expectedCatalogBasis: Effect.Success<ReturnType<typeof discoveryCatalogBasis>>,
   requestId: string,
+  kind?: 'ENROLL' | 'RECONCILE',
 ) {
   const { admin, legalEntityId, tenantId, worker } = host;
-  const { projectionRevision } = yield* runDiscoveryRunnerCycle({
-    ...worker,
-    ...slice,
-    admin,
-    expectedCatalogBasis,
-    legalEntityId,
-    requestId,
-    tenantId,
-  });
+  const { projectionRevision } = yield* runDiscoveryRunnerCycle(
+    {
+      ...worker,
+      ...slice,
+      admin,
+      expectedCatalogBasis,
+      legalEntityId,
+      requestId,
+      tenantId,
+    },
+    kind === 'ENROLL' ? host.wake : undefined,
+  );
   return { expectedCatalogBasis, projectionRevision };
 });
 
@@ -396,7 +469,7 @@ export const publishSlice = Effect.fn('Discovery.publishSlice')(function* publis
   slice: Slice,
 ) {
   const { expectedCatalogBasis, requestId } = yield* requestSlice(host, kind, slice);
-  return yield* runSlice(host, slice, expectedCatalogBasis, requestId);
+  return yield* runSlice(host, slice, expectedCatalogBasis, requestId, kind);
 });
 
 export const initializePopulation = Effect.fn('Discovery.initializePopulation')(function* initializePopulation(
@@ -635,8 +708,8 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   const { knownVariantId, rankingProductIds, revokeKnownLookup } = yield* seedDiscoveryRankingProducts(access);
   const { maximumProductIds } = yield* seedDiscoveryMaximumProducts(access);
   const packaging = yield* seedDiscoveryPackage(access, permittedSources, pieceUnit);
-  const categories = yield* seedDiscoveryCategories(access, catalog);
-  const content = yield* seedDiscoveryContent(access);
+  const categories = yield* seedDiscoveryCategories(access, catalog, 'limits');
+  const content = yield* seedDiscoveryContent(access, 'limits');
   const policy = {
     deniedProductId,
     hiddenProductId: catalog.hidden,
@@ -1337,7 +1410,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
 });
 
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
-  const host = yield* startDiscoveryHost();
+  const host = yield* startDiscoveryHost(yield* prepareDiscoveryRelease('guest'));
   // An owner answers a refusal with a code; its reason is in its own log, printed here on any failure.
   return yield* runDiscoveryJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
 });

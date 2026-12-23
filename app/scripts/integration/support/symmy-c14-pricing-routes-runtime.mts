@@ -10,7 +10,7 @@ import {
   SymmyJobLifecyclePolicyRefSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { PgClient } from '@effect/sql-pg';
-import { Config, DateTime, Duration, Effect, Redacted, Schema } from 'effect';
+import { Config, Duration, Effect, Redacted, Schema } from 'effect';
 import { assert } from 'effect-rstest';
 
 import { installInternalC14PriceDispatchBarrier } from './symmy-c14-pricing-routes-barrier.mts';
@@ -159,10 +159,9 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     const systemId = randomUUID();
     yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
       values(${systemId},${tenantId},'system','active','INTERNAL_C14 actual Pricing route worker')`;
-    for (const module of snapshot.composition.modules) {
-      yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
-        values(${tenantId},${module.moduleId},'active')`;
-    }
+    yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
+      select ${tenantId}, module_key, 'active'
+      from unnest(${snapshot.composition.modules.map((module) => module.moduleId)}::text[]) as active(module_key)`;
     // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
     yield* provisionFixtureStaffSearch({
       principalId: systemId,
@@ -180,15 +179,19 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       catalogRead,
       marketRead,
     ];
-    for (const principalId of [integration.principalId, systemId]) {
-      for (const workload of principalId === systemId ? [workerKey, ...workloads] : workloads) {
-        const bindingId = randomUUID();
-        yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-          values(${bindingId},${randomUUID()},${tenantId},${principalId},${workload},'active')`;
-        yield* admin`insert into core.access_workload_company_bindings(company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
-          values(${randomUUID()},${randomUUID()},${tenantId},${bindingId},${legalEntityId},'active')`;
-      }
-    }
+    // Both principals use the route workloads. Only the system principal runs the worker.
+    // Bind each newly inserted row to the company in the same statement.
+    yield* admin`with grants as (
+        select ${integration.principalId}::uuid as principal_id, unnest(${workloads}::text[]) as workload_key
+        union all
+        select ${systemId}::uuid, unnest(${[workerKey, ...workloads]}::text[])
+      ), bindings as (
+        insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+        select gen_random_uuid(),gen_random_uuid(),${tenantId},principal_id,workload_key,'active' from grants
+        returning binding_id,tenant_id
+      )
+      insert into core.access_workload_company_bindings(company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
+      select gen_random_uuid(),gen_random_uuid(),tenant_id,binding_id,${legalEntityId},'active' from bindings`;
     const key = yield* shell.issueFixtureProviderKey({
       ...integration,
       issuerPrincipalId: integration.issuerPrincipalId,
@@ -214,7 +217,7 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       SPICEDB_ENDPOINT: Config.String('SPICEDB_ENDPOINT'),
       SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
     });
-    yield* grantTestTenantRoleAccess({
+    const actorAccess = grantTestTenantRoleAccess({
       adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       holders: [
         {
@@ -306,8 +309,11 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     // Receiver readiness binds the local HTTP listener; no peer operation runs until a request arrives.
     // Every calling owner's module key is already provisioned above and goes on its own private channel.
     // Acquire in the parent scope so every receiver closes before Shell and the database.
+    // The setup actor's role projects through the runtime and SpiceDB, independently of
+    // opening the listeners. Join its reconcile before the worker or any request starts.
     const { groupOwner, pricingOwner, symmyOwner } = yield* Effect.all(
       {
+        actorAccess,
         catalogOwner: startProductOwner({
           artifacts: catalogArtifacts,
           contract: catalog,
@@ -356,7 +362,6 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRICING_ROUTES' },
       moduleKey.secret,
     );
-    const at = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 30 }));
     // The route enrolls operations and grant refs, never a list or a price: the admission builds the plan.
     const configuredPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
       items: [
@@ -426,7 +431,6 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     ]);
     return {
       admin,
-      at,
       catalogPort,
       environment,
       firstRecordId,

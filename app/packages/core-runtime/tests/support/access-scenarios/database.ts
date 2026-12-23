@@ -1,7 +1,7 @@
 import type { PgClient } from '@effect/sql-pg';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Context, Effect, FileSystem, Order } from 'effect';
+import { Effect, FileSystem, Order } from 'effect';
 import { Hex } from 'effect/encoding';
 import { ScenarioMigrationIdentityError } from './scenario-migration-identity-error.ts';
 
@@ -97,11 +97,29 @@ export const insertTenantStatement = (tenantId: string): string =>
   `insert into core.tenants (tenant_id, slug, name, status, default_locale)
      values ('${tenantId}', 'tenant-${tenantId}', 'Tenant ${tenantId.slice(-4)}', 'active', 'cs')`;
 
-const run = (client: PgClient.PgClient, statements: readonly string[]) =>
-  Effect.forEach(statements, (statement) => client.unsafe(statement).pipe(Effect.orDie), {
-    concurrency: 1,
-    discard: true,
-  });
+/** Send the reviewed statements once. The reserved session runs each breakpoint in order,
+ * with the same commit boundary as a standalone query. An error aborts the call, never
+ * reaching a later statement. The procedure lives only in this connection's temp schema. */
+const installSchema = Effect.fn('AccessScenarios.installSchema')(
+  function* installSchema(admin: PgClient.PgClient, statements: readonly string[]) {
+    const connection = yield* admin.reserve;
+    yield* connection.executeRaw(
+      `create procedure pg_temp.apply_core_schema(statements text[])
+    language plpgsql as $$
+    declare command text;
+    begin
+      foreach command in array statements loop
+        execute command;
+        commit;
+      end loop;
+    end $$`,
+      [],
+    );
+    yield* connection.executeRaw('call pg_temp.apply_core_schema($1::text[])', [statements]);
+  },
+  Effect.scoped,
+  Effect.orDie,
+);
 
 const createRoles = (admin: PgClient.PgClient) =>
   Effect.forEach(
@@ -133,8 +151,9 @@ export const cloneDatabase = (admin: PgClient.PgClient, source: string, database
 export const createTemplateDatabase = (admin: PgClient.PgClient) =>
   Effect.gen(function* createTemplateDatabaseEffect() {
     yield* createRoles(admin);
-    yield* run(admin, yield* scenarioMigrations);
-    yield* run(admin, [
+    const migrations = yield* scenarioMigrations;
+    yield* installSchema(admin, [
+      ...migrations,
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
       'grant usage, select on all sequences in schema core to ontos_runtime',
@@ -145,9 +164,5 @@ export const createTemplateDatabase = (admin: PgClient.PgClient) =>
         executableBy.includes('ontos_runtime') ? [`grant execute on function ${signature} to ontos_runtime`] : [],
       ),
     ]);
+    return migrations;
   });
-
-/** The template the suite builds once and every case clones. */
-export class ScenarioTemplate extends Context.Service<ScenarioTemplate, { readonly database: string }>()(
-  '@app/core-runtime/tests/support/access-scenarios/database/ScenarioTemplate',
-) {}

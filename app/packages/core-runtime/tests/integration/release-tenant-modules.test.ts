@@ -35,6 +35,7 @@ import {
   scenarioUid,
   withProjectionTenant,
 } from '../support/projection-tenant-scenario.ts';
+import { projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 
 /*
  * Release-time module installation end to end: a selling Tenant bootstrapped with "Plný přístup" on a deployment that
@@ -235,9 +236,11 @@ const failingFirst =
       ),
   });
 
-const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+const nativeServices = projectionScenarioLayer({ envPath: '/dev/null' }).pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
+);
 
-it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
+it.layer(nativeServices, { concurrent: true })('release-time Tenant module installation', (suite) => {
   suite.effect('installs a missing module as the platform, makes it effective at once, and repeats nothing', () =>
     withProjectionTenant({ activeModules: [SELLING] }, (tenantId, admin) =>
       Effect.gen(function* installsOnce() {
@@ -410,9 +413,11 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
     ),
   );
 
+  // This case advances time; its clock must never advance a concurrent case's deadline.
   suite.effect('tries a failed projection again only while the run budget still holds a whole projection', () =>
     Effect.gen(function* budgetedRetries() {
       const left = yield* Ref.make(0);
+      const clock = yield* Layer.build(TestClock.layer());
       yield* withProjectionTenant({ activeModules: [SELLING], wrapCompiler: failingSlowly(left) }, (tenantId) =>
         Effect.gen(function* retriesWithinBudget() {
           yield* bootstrapOwner(tenantId);
@@ -431,7 +436,7 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
           expect(yield* Ref.get(left)).toBe(99);
           yield* Ref.set(left, 0);
         }),
-      );
+      ).pipe(Effect.provide(clock));
     }),
   );
 

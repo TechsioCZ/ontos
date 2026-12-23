@@ -97,6 +97,56 @@ const deferred = {
   request_status: 'done',
 };
 
+const pausedEnrollment = {
+  ...deferred,
+  projection_revision: null,
+  request_settlement: 'deferred',
+  request_status: 'pending',
+};
+
+it.effect('wakes a freshly deferred enrollment once and still requires the worker to serve the lane', () =>
+  Effect.gen(function* enrollment() {
+    const observations = [
+      { ...pausedEnrollment, idle: false },
+      { ...deferred, projection_revision: null },
+      pausedEnrollment,
+      pausedEnrollment,
+      deferred,
+    ];
+    const wakeAt: number[] = [];
+    let reads = 0;
+    const read = Effect.sync(() => {
+      reads += 1;
+      return observations.slice(reads - 1, reads);
+    });
+    const wake = Effect.sync(() => {
+      wakeAt.push(reads);
+    });
+    const publication = yield* observeDiscoveryIdle(read, 500, wake).pipe(Effect.forkChild);
+    yield* TestClock.adjust('400 millis');
+    expect(yield* Fiber.join(publication)).toStrictEqual({
+      deliveryId: 'holder',
+      projectionRevision: deferred.projection_revision,
+    });
+    expect(wakeAt).toEqual([3]);
+    expect(reads).toBe(5);
+  }),
+);
+
+it.effect('never advances a duplicate or terminal enrollment', () =>
+  Effect.gen(function* refusedEnrollment() {
+    let wakes = 0;
+    const wake = Effect.sync(() => {
+      wakes += 1;
+    });
+    for (const rows of [[pausedEnrollment, pausedEnrollment], [{ ...pausedEnrollment, lease_status: 'dead' }]]) {
+      const observed = yield* Effect.exit(observeDiscoveryIdle(Effect.succeed(rows), 500, wake));
+      expect(Exit.isFailure(observed)).toBe(true);
+    }
+    expect(wakes).toBe(0);
+  }),
+);
+
 const controlledWorker = Effect.gen(function* makeWorker() {
   const stopped = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
   const stop = (code: number) => Deferred.succeed(stopped, ChildProcessSpawner.ExitCode(code)).pipe(Effect.asVoid);

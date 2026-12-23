@@ -30,22 +30,20 @@ import {
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
   seedDiscoveryDeniedProduct,
-  seedDiscoveryLimitProducts,
-  seedDiscoveryMaximumProducts,
-  seedDiscoveryPrivateDefinition,
-  seedDiscoveryRankingProducts,
 } from './commerce-search-discovery-catalog.mts';
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import {
+  GuestDiscoveryRelease,
   initializePopulation,
   publishSlice,
   registerStorefront,
   startDiscoveryHost,
 } from './commerce-search-discovery-host.spec.mts';
 import type { Host } from './commerce-search-discovery-host.spec.mts';
-import { seedDiscoveryPolicy } from './commerce-search-discovery-policy.mts';
+import { seedDiscoveryLinkPolicy } from './commerce-search-discovery-policy.mts';
+import { warmDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 const REGISTRY = 'storefront-registry';
 const EDGE = 'commerce-storefront-api';
@@ -123,33 +121,36 @@ const seedLinkTargets = Effect.fn('Discovery.seedLinkTargets')(function* seedLin
     return yield* fail('missing Search address reader credential');
   }
   const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
-  const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host, randomUUID());
-  const population = yield* initializePopulation(host);
-  const { catalog } = yield* seedDiscoveryCatalog(access);
-  const { deniedProductId } = yield* seedDiscoveryDeniedProduct(access);
-  const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
-  // Content publishes through a separate owner; keep the Catalog writes ordered within the tenant.
-  const [{ limitProductIds }, content] = yield* Effect.all(
-    [seedDiscoveryLimitProducts(access, definitionRef, population.generation), seedDiscoveryContent(access)],
+  const [{ storefrontAppId, storefrontRegistrationId }] = yield* Effect.all(
+    [registerStorefront(host, randomUUID()), initializePopulation(host)],
     { concurrency: 2 },
   );
-  const { rankingProductIds } = yield* seedDiscoveryRankingProducts(access);
-  const { maximumProductIds } = yield* seedDiscoveryMaximumProducts(access);
-  const categories = yield* seedDiscoveryCategories(access, catalog);
-  const { marketId } = yield* seedDiscoveryPolicy({
-    ...access,
-    deniedProductId,
-    hiddenProductId: catalog.hidden,
-    legalEntityId,
-    limitProductIds,
-    maximumProductIds,
-    permittedProductId: catalog.permitted,
-    rankingProductIds,
-    retailProfileId: host.retail.profileId,
-    storefrontAppId,
-    storefrontRegistrationId,
-    tenantId,
-  });
+  // Address moves need the real hit classes and visibility controls, not the separate ranking and limit corpora.
+  const [catalogSetup, content] = yield* Effect.all(
+    [seedDiscoveryCatalog(access), seedDiscoveryContent(access, 'visibility')],
+    {
+      concurrency: 2,
+    },
+  );
+  const { catalog } = catalogSetup;
+  const { deniedProductId } = yield* seedDiscoveryDeniedProduct(access);
+  // Category writes target Catalog. Assortment uses the already committed Product IDs.
+  const [categories, { marketId }] = yield* Effect.all(
+    [
+      seedDiscoveryCategories(access, catalog, 'visibility'),
+      seedDiscoveryLinkPolicy({
+        ...access,
+        deniedProductId,
+        hiddenProductId: catalog.hidden,
+        legalEntityId,
+        permittedProductId: catalog.permitted,
+        storefrontAppId,
+        storefrontRegistrationId,
+        tenantId,
+      }),
+    ],
+    { concurrency: 2 },
+  );
   return { addressReader, catalog, categories, content, marketId, storefrontAppId, storefrontRegistrationId, tenantId };
 });
 type LinkTargets = Effect.Success<ReturnType<typeof seedLinkTargets>>;
@@ -506,13 +507,14 @@ const assertOldAddressesNotServed = (proof: LinkProof): Effect.Effect<void, Erro
  */
 const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(host: Host) {
   const seeded = yield* seedLinkTargets(host);
+  const worker = yield* warmDiscoveryWorker(host.worker);
   const application = yield* openRegistryRoute(host, seeded);
   const targets = { application, ...resourceRefs(seeded) };
   yield* assignCanonicalAddresses(host, seeded, targets);
   yield* grantSearchReader(host, seeded, targets);
   // Published after every Registry application write: the slice's basis key carries the application revision,
   // and a slice sealed under an older revision is stale to Search.
-  yield* publishSlice(host, 'ENROLL', {
+  yield* publishSlice({ ...host, worker }, 'ENROLL', {
     languageTag: LANGUAGE,
     marketId: seeded.marketId,
     storefrontAppId: seeded.storefrontAppId,
@@ -535,7 +537,7 @@ const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(
 });
 
 export const runLinksDiscovery = Effect.gen(function* runLinksDiscovery() {
-  const host = yield* startDiscoveryHost({ links: true });
+  const host = yield* startDiscoveryHost(yield* GuestDiscoveryRelease, { links: true });
   // Owners answer a refusal with a code; its reason is in their own log, printed here on any failure.
   return yield* verifyDiscoveryLinks(host).pipe(Effect.tapCause(() => host.logDiagnostics));
 });

@@ -1,4 +1,3 @@
-import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer, Schema } from 'effect';
@@ -25,29 +24,19 @@ import {
   TenantIdSchema,
 } from '../../src/access/ids.ts';
 import type { LegalEntityId, PrincipalId, TenantId } from '../../src/access/ids.ts';
-import {
-  makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
-} from '../../src/access/compiler/spice-db-compiler.ts';
+import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
-import {
-  createTemplateDatabase,
-  insertTenantStatement,
-  replacedDatabase,
-} from '../support/access-scenarios/database.ts';
+import { insertTenantStatement } from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
@@ -175,7 +164,7 @@ const scopeFor = (tenantId: TenantId, principalId: PrincipalId, legalEntityId?: 
 interface Tenant {
   readonly admin: PgClient.PgClient;
   readonly bootstrap: (typeof TenantAccessBootstrap)['Service'];
-  readonly compiler: ReturnType<typeof makeAccessProjectionCompiler>;
+  readonly compiler: (typeof AccessProjectionCompiler)['Service'];
   readonly executor: CoreDatabaseExecutor;
   readonly gate: (typeof AccessDecisionGate)['Service'];
   readonly loader: (typeof TenantIntentLoader)['Service'];
@@ -190,42 +179,20 @@ interface Tenant {
  */
 const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* tenantScenario() {
-    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const crypto = yield* SecureRandom.SecureRandom;
-    const configuration = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
-    const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `access_bootstrap_projection_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-      maxConnections: 2,
-    });
-    yield* createTemplateDatabase(admin);
+    const { admin, runtimeUrl } = yield* acquireScenarioDatabase(2);
     // Every case gets a tenant of its own, so its projected objects are its own in the shared engine.
     const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId);
-    const runtime = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
+    const runtime = yield* makeTestPgClient(runtimeUrl, {
       maxConnections: 2,
     });
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-    // The suite owns the engine's schema, so it starts from exactly the v2 definitions Core serves.
-    yield* Effect.acquireUseRelease(
-      Effect.sync(() => newSpiceDbGrpcClient(configuration)),
-      (client) =>
-        Effect.tryPromise(() =>
-          client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-        ).pipe(Effect.orDie),
-      (client) => Effect.sync(() => client.close()),
-    );
-    const compiler = makeAccessProjectionCompiler(makeAccessProjectionTransport(configuration));
     const core = Layer.mergeAll(
       Layer.succeed(CoreDatabase, { executor }),
       Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
     );
-    const engine = Layer.succeed(AccessProjectionCompiler, compiler);
-    const platforms = Layer.mergeAll(core, engine, NodeServices.layer);
+    const platforms = Layer.mergeAll(core, CoreAuthorizationProjectionCompilerLive, NodeServices.layer);
     const intent = TenantIntentLoaderLive.pipe(Layer.provide(platforms));
     const journal = AccessWriteJournalStoreLive.pipe(Layer.provide(platforms));
     const changes = AccessChangesStoreLive.pipe(Layer.provide(platforms));
@@ -246,7 +213,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
     return yield* run({
       admin,
       bootstrap: Context.get(context, TenantAccessBootstrap),
-      compiler,
+      compiler: Context.get(context, AccessProjectionCompiler),
       executor,
       gate: Context.get(context, AccessDecisionGate),
       loader: Context.get(context, TenantIntentLoader),
@@ -287,9 +254,11 @@ const bootstrapped = (tenant: Tenant) =>
     Effect.orDie,
   );
 
-const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+const nativeServices = projectionScenarioLayer({ envPath: '/dev/null' }).pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
+);
 
-it.layer(nativeServices)('access bootstrap and projection writer', (suite) => {
+it.layer(nativeServices, { concurrent: true })('access bootstrap and projection writer', (suite) => {
   suite.effect('gives a new tenant its owner, its release and its whole catalog, and the gate allows it', () =>
     withTenant((tenant) =>
       Effect.gen(function* bootstrapsTenant() {
@@ -400,7 +369,7 @@ it.layer(nativeServices)('access bootstrap and projection writer', (suite) => {
         expect(resumed.projectionToken).toBe(once.projectionToken);
 
         const after = yield* tenant.compiler.readProjection([tenant.tenantId]);
-        expect(after.length).toBe(before.length);
+        expect(after).toHaveLength(before.length);
       }),
     ),
   );

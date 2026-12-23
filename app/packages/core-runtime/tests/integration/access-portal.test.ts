@@ -1,4 +1,3 @@
-import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Clock, Context, DateTime, Effect, Exit, Layer, Schema } from 'effect';
@@ -10,10 +9,7 @@ import { AccessEnforcementPortsLive } from '../../src/actions/runtime-wiring.ts'
 import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '../../src/access/bootstrap/index.ts';
 import { legalEntityScopeId, tenantContextScopeId } from '../../src/access/bootstrap/persistence.ts';
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
-import {
-  makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
-} from '../../src/access/compiler/spice-db-compiler.ts';
+import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
@@ -21,7 +17,6 @@ import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../sr
 import type { LegalEntityId, PrincipalId, TenantId } from '../../src/access/ids.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
-import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
@@ -42,20 +37,13 @@ import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-d
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import {
-  createTemplateDatabase,
-  insertTenantStatement,
-  replacedDatabase,
-} from '../support/access-scenarios/database.ts';
+import { insertTenantStatement } from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
@@ -182,38 +170,18 @@ interface Tenant {
  */
 const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* tenantScenario() {
-    const connections = yield* loadDatabaseConnectionPair();
     const crypto = yield* SecureRandom.SecureRandom;
-    const configuration = yield* loadSpiceDbConfig();
-    const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `access_portal_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-      maxConnections: 2,
-    });
-    yield* createTemplateDatabase(admin);
+    const { admin, runtimeUrl } = yield* acquireScenarioDatabase(2);
     const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId);
-    const runtime = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
+    const runtime = yield* makeTestPgClient(runtimeUrl, {
       maxConnections: 3,
     });
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-    yield* Effect.acquireUseRelease(
-      Effect.sync(() => newSpiceDbGrpcClient(configuration)),
-      (client) =>
-        Effect.tryPromise(() =>
-          client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-        ).pipe(Effect.orDie),
-      (client) => Effect.sync(() => client.close()),
-    );
-    const compiler = makeAccessProjectionCompiler(makeAccessProjectionTransport(configuration));
     const platforms = Layer.mergeAll(
       Layer.succeed(CoreDatabase, { executor }),
       Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
-      Layer.succeed(AccessProjectionCompiler, compiler),
+      CoreAuthorizationProjectionCompilerLive,
       NodeServices.layer,
     );
     const stores = Layer.mergeAll(
@@ -339,9 +307,11 @@ const runAt = (instant: Date) => {
 const portalRefusalCode = <Value>(exit: Exit.Exit<Value, AccessPortalError>) =>
   Exit.isFailure(exit) ? exit.cause.reasons.flatMap((reason) => ('error' in reason ? [reason.error.code] : [])) : [];
 
-const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+const nativeServices = projectionScenarioLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
+);
 
-it.layer(nativeServices)('portal access written by Core', (suite) => {
+it.layer(nativeServices, { concurrent: true })('portal access written by Core', (suite) => {
   suite.effect('gives a granted customer its portal role, ends it with the grant, and grants it afresh later', () =>
     withTenant((tenant) =>
       Effect.gen(function* grantsAndRevokes() {

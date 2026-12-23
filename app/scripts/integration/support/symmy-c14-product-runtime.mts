@@ -49,6 +49,7 @@ import {
 } from '../../zerops/module-credentials.mts';
 
 export const c14AppRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const workspace = createRequire(`${c14AppRoot}package.json`);
 export class SymmyC14ProductFixtureUnavailable extends Schema.TaggedError<SymmyC14ProductFixtureUnavailable>()(
   'SymmyC14ProductFixtureUnavailable',
   {
@@ -128,41 +129,50 @@ export const nativePortList = (count: number) =>
 export const nativePorts = (keys: readonly string[]) =>
   nativePortList(keys.length).pipe(Effect.map((ports) => new Map(EffectArray.zip(keys, ports))));
 
-const derivePublishedContract = Effect.fn('SymmyC14ProductFixture.publishedContract')(function* publishedContract(
-  vertical: string,
-) {
-  // Only the canonical derivation's published DTO crosses into Rstest. Opaque owner registration values stay in the
-  // native runtime that created them. The contract is derived, never written: a unit's dist/ may be a kept build
-  // whose outputs no fixture may rewrite.
-  const program = `import { Effect, ManagedRuntime, Schema } from 'effect';
+export const publishedOwnerContracts = Effect.fn('SymmyC14ProductFixture.publishedOwnerContracts')(
+  function* publishedOwnerContracts(owners: readonly string[]) {
+    // Load the native runtime once for this composition, not once per owner.
+    // Only the canonical derivation's published DTO crosses into Rstest. Opaque owner registration values stay in the
+    // native runtime that created them. The contract is derived, never written: a unit's dist/ may be a kept build
+    // whose outputs no fixture may rewrite.
+    const program = `import { Effect, ManagedRuntime, Schema } from 'effect';
     import { NodeServices } from '@effect/platform-node';
-    import { deriveOntosModuleDeploymentContract } from './scripts/generate-ontos-module-contract.mts';
-    import { OntosModuleDeploymentContractSchema } from '@app/core-runtime';
+    import { deriveOntosModuleDeploymentContracts } from './scripts/generate-ontos-module-contract.mts';
+    import { OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
     const runtime = ManagedRuntime.make(NodeServices.layer);
     try {
-      const text = await runtime.runPromise(deriveOntosModuleDeploymentContract({ vertical: process.argv.at(-1) ?? '' }).pipe(
-        Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema)))));
+      const text = await runtime.runPromise(deriveOntosModuleDeploymentContracts(process.argv.slice(1)).pipe(
+        Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(Schema.Array(OntosModuleDeploymentContractSchema))))));
       process.stdout.write(text);
     } finally { await runtime.dispose(); }`;
-  const generator = yield* ChildProcess.make(
-    'mise',
-    ['exec', '--', 'node', '--experimental-strip-types', '--input-type=module', '--eval', program, vertical],
-    { cwd: c14AppRoot, env: { APP_ENV_PATH: '/dev/null' }, extendEnv: true, stderr: 'pipe', stdout: 'pipe' },
-  );
-  const [exit, errors, output] = yield* Effect.all(
-    [
-      generator.exitCode,
-      generator.stderr.pipe(Stream.decodeText(), Stream.runCollect),
-      generator.stdout.pipe(Stream.decodeText(), Stream.runCollect),
-    ],
-    { concurrency: 3 },
-  );
-  if (Number(exit) !== 0) {
-    return yield* unavailable(`Actual ${vertical} metadata derivation failed: ${redactedDiagnostic(errors.join(''))}`);
-  }
-  const document = output.join('');
-  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(document);
-});
+    const generator = yield* ChildProcess.make(
+      process.execPath,
+      ['--experimental-strip-types', '--input-type=module', '--eval', program, '--', ...owners],
+      { cwd: c14AppRoot, env: { APP_ENV_PATH: '/dev/null' }, extendEnv: true, stderr: 'pipe', stdout: 'pipe' },
+    );
+    const [exit, errors, output] = yield* Effect.all(
+      [
+        generator.exitCode,
+        generator.stderr.pipe(Stream.decodeText(), Stream.runCollect),
+        generator.stdout.pipe(Stream.decodeText(), Stream.runCollect),
+      ],
+      { concurrency: 3 },
+    );
+    if (Number(exit) !== 0) {
+      return yield* unavailable(
+        `Actual ${owners.join(', ')} metadata derivation failed: ${redactedDiagnostic(errors.join(''))}`,
+      );
+    }
+    const document = output.join('');
+    const contracts = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(Schema.Array(OntosModuleDeploymentContractSchema)),
+    )(document);
+    if (contracts.length !== owners.length || contracts.some(({ deployment }, i) => deployment.appId !== owners[i])) {
+      return yield* unavailable('Published owner contracts differ from the requested composition');
+    }
+    return contracts;
+  },
+);
 
 const C14PolicyFixtureOwnerSchema = Schema.Literals(['assortment', 'tax']);
 export type C14PolicyFixtureOwner = typeof C14PolicyFixtureOwnerSchema.Type;
@@ -181,9 +191,6 @@ export const symmyOwnerProviderContractProof = (contracts: readonly OntosModuleD
   });
   return { checked: requirements.length, missing: missing.map(({ provider }) => provider.entrypointKey) };
 };
-
-export const publishedOwnerContracts = (owners: readonly string[]) =>
-  Effect.forEach(owners, derivePublishedContract, { concurrency: 3 });
 
 /** The admitted Composition of exactly these published owner contracts and the published Shell. */
 export const publishedComposition = Effect.fn('SymmyC14ProductFixture.publishedComposition')(
@@ -247,8 +254,8 @@ export const productComposition = Effect.fn('SymmyC14ProductFixture.composition'
   return yield* publishedComposition(contracts, backends);
 });
 
-const command = Effect.fn('SymmyC14ProductFixture.command')(function* command(args: readonly string[], cwd: string) {
-  const child = yield* ChildProcess.make('mise', ['exec', '--', 'pnpm', 'exec', ...args], {
+const bundle = Effect.fn('SymmyC14ProductFixture.bundle')(function* bundle(args: readonly string[], cwd: string) {
+  const child = yield* ChildProcess.make(workspace.resolve('esbuild/bin/esbuild'), args, {
     cwd,
     stderr: 'pipe',
     stdout: 'pipe',
@@ -275,12 +282,16 @@ const sourceDigest = Effect.fn('SymmyC14ProductFixture.sourceDigest')(function* 
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hash = createHash('sha256').update(input.key);
-  for (const source of input.sources) {
-    hash
-      .update('\u0000')
-      .update(source)
-      .update('\u0000')
-      .update(yield* fs.readFile(path.resolve(input.directory, source)));
+  // Read a bounded window in parallel, but keep the byte stream in metafile order.
+  for (const batch of EffectArray.chunksOf(input.sources, 8)) {
+    const files = yield* Effect.forEach(
+      batch,
+      (source) => fs.readFile(path.resolve(input.directory, source)).pipe(Effect.map((bytes) => ({ bytes, source }))),
+      { concurrency: 4 },
+    );
+    for (const { bytes, source } of files) {
+      hash.update('\u0000').update(source).update('\u0000').update(bytes);
+    }
   }
   return hash.digest('hex').slice(0, 32);
 });
@@ -321,14 +332,8 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
   const staging = yield* fs.makeTempDirectoryScoped({ directory: input.cache, prefix: `${input.name}-pending-` });
   const pending = path.join(staging, `${input.name}.mjs`);
   const metafile = path.join(staging, 'metafile.json');
-  yield* command(
-    [
-      'esbuild',
-      ...(yield* input.arguments(staging)),
-      ...bundleArguments,
-      `--metafile=${metafile}`,
-      `--outfile=${pending}`,
-    ],
+  yield* bundle(
+    [...(yield* input.arguments(staging)), ...bundleArguments, `--metafile=${metafile}`, `--outfile=${pending}`],
     input.directory,
   );
   const { inputs } = yield* Schema.decodeUnknownEffect(MetafileSchema)(yield* fs.readFileString(metafile));
@@ -360,8 +365,8 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
   // a kept unit's outputs are never written.
   const cache = `${directory}/.cache/INTERNAL_C14_PRODUCT`;
   yield* fs.makeDirectory(cache, { recursive: true });
-  // The owner's build marker joins both keys: the cwd of each bundle is the owning package, so its
-  // resolved esbuild belongs to that package's installed build, and the owner bundle embeds the marker.
+  // The workspace pins esbuild. Each bundle resolves its imports in the owning package,
+  // and the owner bundle embeds the marker.
   const { buildMarker } = contract.deployment;
   const receiverArtifact = yield* cachedBundle({
     arguments: () => Effect.succeed([receiverChild]),
@@ -514,31 +519,23 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     stdout: 'pipe',
   });
   const output = yield* Queue.unbounded<string>();
-  const diagnostic = yield* Ref.make('');
-  // Everything the process wrote, unredacted and unabridged, for a proof about what it logs. Never print it.
+  // The transcript is evidence, not a log message. Redact before taking a diagnostic
+  // tail so split credentials are never processed as two fragments.
   const transcript = yield* Ref.make('');
+  const diagnostic = Ref.get(transcript).pipe(Effect.map(redactedDiagnostic));
   yield* Effect.forkScoped(
     child.stdout.pipe(
       Stream.decodeText(),
       Stream.splitLines,
       Stream.runForEach((line) =>
-        Effect.all([
-          Queue.offer(output, line),
-          Ref.update(diagnostic, (previous) => redactedDiagnostic(`${previous + line}\n`)),
-          Ref.update(transcript, (previous) => `${previous}${line}\n`),
-        ]),
+        Ref.update(transcript, (previous) => `${previous}${line}\n`).pipe(Effect.andThen(Queue.offer(output, line))),
       ),
     ),
   );
   yield* Effect.forkScoped(
     child.stderr.pipe(
       Stream.decodeText(),
-      Stream.runForEach((chunk) =>
-        Effect.all([
-          Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk)),
-          Ref.update(transcript, (previous) => previous + chunk),
-        ]),
-      ),
+      Stream.runForEach((chunk) => Ref.update(transcript, (previous) => previous + chunk)),
     ),
   );
   const nextReady = Effect.gen(function* nextReady() {
@@ -552,8 +549,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   const ready = yield* nextReady.pipe(
     Effect.timeoutOrElse({
       duration: Duration.seconds(30),
-      orElse: () =>
-        Ref.get(diagnostic).pipe(Effect.flatMap((text) => unavailable(`Actual owner did not start: ${text}`))),
+      orElse: () => diagnostic.pipe(Effect.flatMap((text) => unavailable(`Actual owner did not start: ${text}`))),
     }),
   );
   if (
@@ -569,7 +565,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     startupSeconds: Number((yield* Clock.monotonicTimeNanos) - started) / 1e9,
   });
   const origin = `http://127.0.0.1:${ready.port}`;
-  return { child, diagnostic: Ref.get(diagnostic), origin, output, transcript: Ref.get(transcript) };
+  return { child, diagnostic, origin, output, transcript: Ref.get(transcript) };
 });
 
 /**
@@ -604,9 +600,7 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   const directory = `${c14AppRoot}/verticals/${contract.deployment.appId}`;
   const cache = `${directory}/node_modules/.cache/INTERNAL_C14_PRODUCT`;
   yield* fs.makeDirectory(cache, { recursive: true });
-  const workerHost = createRequire(`${c14AppRoot}/package.json`).resolve(
-    `@app/${contract.deployment.appId}/outbox-worker-host`,
-  );
+  const workerHost = workspace.resolve(`@app/${contract.deployment.appId}/outbox-worker-host`);
   const identity = createHash('sha256')
     .update(yield* fs.readFileString(workerChild))
     .update(yield* fs.readFileString(`${c14AppRoot}/scripts/outbox-worker-host-proof-teardown.mts`))
@@ -619,9 +613,8 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   }
   const temporary = yield* fs.makeTempDirectoryScoped({ directory: cache, prefix: 'worker-' });
   const artifact = path.join(temporary, 'worker.mjs');
-  yield* command(
+  yield* bundle(
     [
-      'esbuild',
       workerChild,
       ...bundleArguments,
       `--alias:@app/symmy-integration/outbox-worker-host=${workerHost}`,

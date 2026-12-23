@@ -218,17 +218,23 @@ export const seedDiscoverySecondPage = Effect.fn('Discovery.seedSecondPage')(fun
   return yield* publicationActions(access).publishSelected('PAGE', guideTitle, guideUseKey);
 });
 
+/** Visibility proofs need the same public and hidden documents, but only the group limit
+ * proof asks for the separate matching corpus. Every document retains its own revision chain. */
 export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function* seedContent(
   access: DiscoveryContentAccess,
+  purpose: 'visibility' | 'limits',
 ) {
   const { publish, publishSelected, saveDraft } = publicationActions(access);
   const page = yield* publishSelected('PAGE', guideTitle, guideUseKey, discoveryPrivateFacts.internalTitle);
   const draftRevisionId = yield* saveDraft(page, discoveryPrivateFacts.draftTitle);
   const article = yield* publishSelected('ARTICLE', 'Horní hrnek novinky', 'discovery-mug-news');
   const { unit: hidden } = yield* publish('PAGE', 'Horní hrnek tajný');
-  const limits = yield* Effect.all(
-    discoveryLimitCorpus.content.map(({ title, useKey }) => publishSelected('PAGE', title, useKey)),
-  );
+  const limits =
+    purpose === 'limits'
+      ? yield* Effect.all(
+          discoveryLimitCorpus.content.map(({ title, useKey }) => publishSelected('PAGE', title, useKey)),
+        )
+      : [];
   const units = [page, article, hidden, ...limits];
   for (const field of ['contentId', 'variantId', 'revisionId'] as const) {
     if (new Set(units.map((unit) => unit[field])).size !== units.length) {

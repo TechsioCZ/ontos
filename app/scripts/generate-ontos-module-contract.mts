@@ -5,9 +5,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
+import {
+  createUltramodernReleaseBuildMarker,
+  resolveUltramodernSourceRevision,
+} from '@modern-js/app-tools-extensions/release-identity';
 import { Effect, Exit, FileSystem, ManagedRuntime, Option, Path, Predicate, Schema, Stream } from 'effect';
-import { accessCatalogOwnerPin } from '../packages/core-runtime/src/access/catalog/approval.ts';
+import { readAccessCatalogOwnerPins } from '../packages/core-runtime/src/access/catalog/approval.ts';
 import { Command, Flag } from 'effect/cli';
 import { HttpApi } from 'effect/http-api';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -431,7 +434,35 @@ export const registeredWorkloadCallTopologyIssue = (
     : `registered-workload call names ${unknownReceiver.audience}, which is not a topology deployment`;
 };
 
-const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOwnerValues) =>
+const readRevision = (workspaceRoot: string) =>
+  Effect.try({
+    catch: (cause) => failure('unable to resolve the module release identity', cause),
+    try: () => resolveUltramodernSourceRevision(workspaceRoot),
+  });
+
+// One read of the release inputs per composition, never a cache across builds or workspaces.
+const readReleaseInputs = (workspaceRoot: string) =>
+  Effect.gen(function* readReleaseInputsEffect() {
+    const sourceRevision = yield* readRevision(workspaceRoot);
+    const fileSystem = yield* FileSystem.FileSystem;
+    const platformPath = yield* Path.Path;
+    const topologySource = yield* fileSystem
+      .readFileString(platformPath.join(workspaceRoot, 'topology/reference-topology.json'))
+      .pipe(Effect.mapError((cause) => failure('unable to read the reference topology', cause)));
+    const topology = yield* Schema.decodeUnknownEffect(ReferenceTopologyTextSchema)(topologySource).pipe(
+      Effect.mapError((cause) => failure('reference topology is invalid', cause)),
+    );
+    const pin = yield* readAccessCatalogOwnerPins(workspaceRoot).pipe(
+      Effect.mapError((cause) => failure('cannot pin the module access catalog', cause)),
+    );
+    return { pin, sourceRevision, topology, workspaceRoot };
+  });
+
+const deriveContract = (
+  { pin, sourceRevision, topology, workspaceRoot }: Effect.Success<ReturnType<typeof readReleaseInputs>>,
+  vertical: string,
+  owner: LoadedOwnerValues,
+) =>
   Effect.gen(function* deriveContractEffect() {
     const fileSystem = yield* FileSystem.FileSystem;
     const platformPath = yield* Path.Path;
@@ -441,12 +472,6 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
       .pipe(Effect.mapError((cause) => failure('unable to read the vertical package metadata', cause)));
     const packageJson = yield* Schema.decodeUnknownEffect(PackageJsonTextSchema)(packageJsonSource).pipe(
       Effect.mapError((cause) => failure('vertical package metadata is invalid', cause)),
-    );
-    const topologySource = yield* fileSystem
-      .readFileString(platformPath.join(workspaceRoot, 'topology/reference-topology.json'))
-      .pipe(Effect.mapError((cause) => failure('unable to read the reference topology', cause)));
-    const topology = yield* Schema.decodeUnknownEffect(ReferenceTopologyTextSchema)(topologySource).pipe(
-      Effect.mapError((cause) => failure('reference topology is invalid', cause)),
     );
     const matchesOwnerModule = () =>
       packageJson.modernjs?.ontosModule?.moduleId === owner.manifest.module.id &&
@@ -541,16 +566,19 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
         operationKeys: deriveApiOperationKeys(value),
       });
     });
-    const releaseIdentity = yield* Effect.try({
+    const buildMarker = yield* Effect.try({
       catch: (cause) => failure('unable to resolve the module release identity', cause),
-      try: () =>
-        resolveUltramodernReleaseIdentity({
-          generationBuildMarker:
-            topologyEntry.deliveryUnit?.buildMarker ??
-            sha256(`${appId}:${packageJson.version ?? '0.0.0'}`).slice(0, 16),
-          unitId: topologyEntry.deliveryUnit?.unitId ?? `app/${appId}`,
-          workspaceRoot,
-        }),
+      try: () => {
+        const generationBuildMarker =
+          topologyEntry.deliveryUnit?.buildMarker ?? sha256(`${appId}:${packageJson.version ?? '0.0.0'}`).slice(0, 16);
+        return sourceRevision === 'workspace'
+          ? generationBuildMarker
+          : createUltramodernReleaseBuildMarker({
+              generationBuildMarker,
+              sourceRevision,
+              unitId: topologyEntry.deliveryUnit?.unitId ?? `app/${appId}`,
+            });
+      },
     });
     const mcp = yield* Effect.try({
       catch: (cause) => failure(Predicate.isError(cause) ? cause.message : 'MCP contribution is invalid', cause),
@@ -612,12 +640,12 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
     if (owner.manifest.internalWorkloads !== undefined) {
       Object.assign(manifest, { internalWorkloads: owner.manifest.internalWorkloads });
     }
-    const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(workspaceRoot, owner.manifest.module.id).pipe(
+    const { accessCatalogSha256 } = yield* pin(owner.manifest.module.id).pipe(
       Effect.mapError((cause) => failure('cannot pin the module access catalog', cause)),
     );
     const contract = {
       accessCatalogSha256,
-      deployment: { appId, buildMarker: releaseIdentity.buildMarker },
+      deployment: { appId, buildMarker },
       manifest,
       runtime: {
         outboxDeliveryContracts: extractOutboxDeliveryContracts(owner.registration),
@@ -641,7 +669,7 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
     const decoded = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema, {
       onExcessProperty: 'error',
     })(contract).pipe(Effect.mapError((cause) => failure('derived OntOS module contract is invalid', cause)));
-    return { contract: decoded, mcpToolCatalog: mcp?.toolCatalog, sourceRevision: releaseIdentity.sourceRevision };
+    return { contract: decoded, mcpToolCatalog: mcp?.toolCatalog, sourceRevision };
   });
 
 /** The owner manifest and registration of one vertical, loaded once its generated owner slots are checked. */
@@ -659,7 +687,9 @@ const loadVerticalOwner = (input: DeriveOntosModuleContractInput) =>
 /** The contract plus the exact text of the MCP tool catalog artifact it pins (when the module offers tools). */
 export const deriveOntosModuleRelease = (input: DeriveOntosModuleContractInput) =>
   loadVerticalOwner(input).pipe(
-    Effect.flatMap(({ owner, vertical, workspaceRoot }) => deriveContract(workspaceRoot, vertical, owner)),
+    Effect.flatMap(({ owner, vertical, workspaceRoot }) =>
+      readReleaseInputs(workspaceRoot).pipe(Effect.flatMap((inputs) => deriveContract(inputs, vertical, owner))),
+    ),
   );
 
 /**
@@ -701,6 +731,26 @@ export const deriveOntosModuleRecordPages = (input: DeriveOntosModuleContractInp
 
 export const deriveOntosModuleDeploymentContract = (input: DeriveOntosModuleContractInput) =>
   deriveOntosModuleRelease(input).pipe(Effect.map(({ contract }) => contract));
+
+/** Derive a fixture's ordered contracts together. Never publish a mixed-revision batch. */
+export const deriveOntosModuleDeploymentContracts = (verticals: readonly string[]) =>
+  Effect.gen(function* deriveCompositionContracts() {
+    const workspaceRoot = path.resolve(import.meta.dirname, '..');
+    const inputs = yield* readReleaseInputs(workspaceRoot);
+    const contracts = yield* Effect.forEach(
+      verticals,
+      (vertical) =>
+        loadVerticalOwner({ vertical, workspaceRoot }).pipe(
+          Effect.flatMap(({ owner, vertical: checked }) => deriveContract(inputs, checked, owner)),
+          Effect.map(({ contract }) => contract),
+        ),
+      { concurrency: 3 },
+    );
+    if ((yield* readRevision(workspaceRoot)) !== inputs.sourceRevision) {
+      return yield* failure('module source revision changed during composition derivation');
+    }
+    return contracts;
+  });
 
 /**
  * The scope each public Read of the module is published under: the `legalEntityScope` of the read registration its

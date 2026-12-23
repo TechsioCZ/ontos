@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+
 import {
   PrincipalIdSchema,
   TenantIdSchema,
@@ -628,13 +630,8 @@ const bundleChild = Effect.fn('ApiKeyGatewayNativeFixture.bundle')(function* bun
   const temporary = yield* filesystem.makeTempDirectoryScoped({ directory: cache, prefix: 'shell-' });
   const artifact = path.join(temporary, 'gateway.mjs');
   const bundle = yield* ChildProcess.make(
-    'mise',
+    createRequire(`${appRoot}package.json`).resolve('esbuild/bin/esbuild'),
     [
-      'exec',
-      '--',
-      'pnpm',
-      'exec',
-      'esbuild',
       new URL('../support/api-key-gateway-native-child.ts', import.meta.url).pathname,
       '--bundle',
       '--platform=node',
@@ -642,7 +639,10 @@ const bundleChild = Effect.fn('ApiKeyGatewayNativeFixture.bundle')(function* bun
       '--packages=external',
       `--define:ULTRAMODERN_BUILD_MARKER=${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(identity.buildMarker)}`,
       `--define:ULTRAMODERN_SOURCE_REVISION=${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(identity.sourceRevision)}`,
-      `--outfile=${artifact}`,
+      '--splitting',
+      '--entry-names=gateway',
+      '--out-extension:.js=.mjs',
+      `--outdir=${temporary}`,
     ],
     { cwd: appRoot, forceKillAfter: Duration.seconds(3), stderr: 'pipe', stdout: 'pipe' },
   );

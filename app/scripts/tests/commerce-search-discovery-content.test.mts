@@ -104,7 +104,7 @@ const exercise = (
     calls,
     run,
     second: run(seedDiscoverySecondPage(access)),
-    seed: run(seedDiscoveryContent(access)),
+    seed: run(seedDiscoveryContent(access, 'limits')),
     start: run(startDiscoveryPublication(access)),
   };
 };

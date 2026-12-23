@@ -11,6 +11,12 @@ import { SymmyC14ProductFixtureUnavailable } from './symmy-c14-product-runtime.m
 const unavailable = () =>
   new SymmyC14ProductFixtureUnavailable({ message: 'The owned first-Price transport barrier is unavailable' });
 
+// Admission pins the identity before dispatch. Never intercept an unrelated Price by arrival order.
+const arm = (price: Ref.Ref<Option.Option<string>>) => (priceId: string) =>
+  Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(priceId).pipe(
+    Effect.flatMap((id) => Ref.set(price, Option.some(id))),
+  );
+
 /** Test transport only: separately hold one Price for ACK loss and another for route deactivation. */
 export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14PricingRoutes.barrier')(
   function* installBarrier(input: { readonly port: number; readonly targetOrigin: string }) {
@@ -38,20 +44,6 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
     const sourceReceiptReads = yield* Ref.make(0);
     const diagnostic = yield* Ref.make('none');
     const armedPriceId = yield* Ref.make(Option.none<string>());
-    // A public price list gets its price identity from the admission, so a test can hold the next Price by order.
-    const armedNextPrice = yield* Ref.make(false);
-    const revocationNextPrice = yield* Ref.make(false);
-    /** The held price: the exact armed id, or the first price that arrives once the next one is armed. */
-    const heldPriceId = Effect.fn('InternalC14PricingRoutes.heldPrice')(function* heldPrice(
-      held: { readonly id: Ref.Ref<Option.Option<string>>; readonly next: Ref.Ref<boolean> },
-      taken: Effect.Effect<boolean>,
-      priceId: string,
-    ) {
-      if ((yield* Ref.get(held.next)) && !(yield* taken)) {
-        yield* Ref.set(held.id, Option.some(priceId));
-      }
-      return yield* Ref.get(held.id);
-    });
     const application = Effect.gen(function* forwardActualPricingRequest() {
       const request = yield* HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest);
       const path = new URL(request.url);
@@ -65,16 +57,8 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
           catch: unavailable,
           try: async () => await Schema.decodeUnknownPromise(DefinePricePayloadSchema)(await request.clone().json()),
         });
-        const armedNow = yield* heldPriceId(
-          { id: armedPriceId, next: armedNextPrice },
-          Ref.get(intercepted),
-          payload.priceRef.resourceId,
-        );
-        const revokeNow = yield* heldPriceId(
-          { id: revocationPriceId, next: revocationNextPrice },
-          Deferred.isDone(revocationArrived),
-          payload.priceRef.resourceId,
-        );
+        const armedNow = yield* Ref.get(armedPriceId);
+        const revokeNow = yield* Ref.get(revocationPriceId);
         if (Option.isSome(armedNow) && payload.priceRef.resourceId === armedNow.value) {
           yield* Ref.update(armedPriceCommandCount, (count) => count + 1);
           if (!(yield* Ref.getAndSet(intercepted, true))) {
@@ -185,22 +169,14 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
     );
     return {
       armedPriceCommandCount: Ref.get(armedPriceCommandCount),
-      armForNextPrice: Ref.set(armedNextPrice, true),
-      armForPrice: (priceId: string) =>
-        Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(priceId).pipe(
-          Effect.flatMap((id) => Ref.set(armedPriceId, Option.some(id))),
-        ),
+      armForPrice: arm(armedPriceId),
       arrived: Deferred.await(arrived),
       committedReplyLost: Deferred.await(committedReplyLost),
       diagnostic: Ref.get(diagnostic),
       release: Deferred.succeed(released, true),
       releaseLostAck: Deferred.succeed(lostAckReleased, true),
       revocation: {
-        armForNextPrice: Ref.set(revocationNextPrice, true),
-        armForPrice: (priceId: string) =>
-          Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(priceId).pipe(
-            Effect.flatMap((id) => Ref.set(revocationPriceId, Option.some(id))),
-          ),
+        armForPrice: arm(revocationPriceId),
         arrived: Deferred.await(revocationArrived),
         release: Deferred.succeed(revocationReleased, true),
         reply: Deferred.await(revocationReply),

@@ -1,7 +1,6 @@
-import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
-import { Context, Effect, Function as Fn, Layer, Redacted, Schema } from 'effect';
+import type { PgClient } from '@effect/sql-pg';
+import { Context, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -22,15 +21,12 @@ import { TenantIntentLoader, TenantIntentLoaderLive } from '../../src/access/int
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { loadSpiceDbConfig, SpiceDbConfig } from '../../src/permissions/config.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import { createTemplateDatabase, insertTenantStatement, replacedDatabase } from './access-scenarios/database.ts';
-import { acquireOutlivingCleanup, layerTestDatabaseFromClient } from './database.ts';
+import { insertTenantStatement } from './access-scenarios/database.ts';
+import { acquireScenarioDatabase, acquireScenarioPgClient } from './access-scenarios/template.ts';
+import { layerTestDatabaseFromClient } from './database.ts';
 import type { TestDatabaseFromClient } from './database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from './database-identities.ts';
 
@@ -43,12 +39,6 @@ class ScenarioCoreDatabase extends Context.Service<
   ScenarioCoreDatabase,
   TestDatabaseFromClient<typeof coreRelations>
 >()('@app/core-runtime/tests/support/projection-tenant-scenario/ScenarioCoreDatabase') {}
-
-/** A native client that stays usable for every cleanup finalizer the scenario registers after it. */
-const acquireScenarioPgClient = (connectionString: string, maxConnections: number) =>
-  acquireOutlivingCleanup(Layer.build(PgClient.layer({ maxConnections, url: Redacted.make(connectionString) }))).pipe(
-    Effect.map(Context.get(PgClient.PgClient)),
-  );
 
 export const scenarioUid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 export const SCENARIO_OWNER = PrincipalIdSchema.make(scenarioUid(2));
@@ -103,40 +93,16 @@ export const withProjectionTenant = <Value, Failure, Requirements>(
   run: (tenantId: TenantId, admin: PgClient.PgClient) => Effect.Effect<Value, Failure, Requirements>,
 ) =>
   Effect.gen(function* projectionTenantScenario() {
-    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const crypto = yield* SecureRandom.SecureRandom;
-    const configuration = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
-    const bootstrapConnection = yield* acquireScenarioPgClient(connections.admin.connectionString, 1);
-    const database = `projection_tenant_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    const admin = yield* acquireScenarioPgClient(replacedDatabase(connections.admin.connectionString, database), 2);
-    yield* createTemplateDatabase(admin);
+    const { admin, runtimeUrl } = yield* acquireScenarioDatabase(2);
     const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId, options.activeModules ?? []);
-    const runtime = yield* acquireScenarioPgClient(replacedDatabase(connections.runtime.connectionString, database), 4);
+    const runtime = yield* acquireScenarioPgClient(runtimeUrl, 4);
     const executor = Context.get(
       yield* Layer.build(layerTestDatabaseFromClient(ScenarioCoreDatabase, runtime, coreRelations)),
       ScenarioCoreDatabase,
     );
-    yield* Effect.acquireUseRelease(
-      Effect.sync(() => newSpiceDbGrpcClient(configuration)),
-      (client) =>
-        Effect.suspend(() =>
-          Effect.tryPromise(
-            Fn.constant(client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA }))),
-          ),
-        ).pipe(Effect.orDie),
-      (client) => Effect.sync(() => client.close()),
-    );
-    const engine = Context.get(
-      yield* Layer.build(
-        CoreAuthorizationProjectionCompilerLive.pipe(Layer.provide(Layer.succeed(SpiceDbConfig, configuration))),
-      ),
-      AccessProjectionCompiler,
-    );
+    const engine = Context.get(yield* Layer.build(CoreAuthorizationProjectionCompilerLive), AccessProjectionCompiler);
     const compiler = options.wrapCompiler === undefined ? engine : options.wrapCompiler(engine);
     const platforms = Layer.mergeAll(
       Layer.succeed(CoreDatabase, { executor }),

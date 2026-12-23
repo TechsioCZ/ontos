@@ -4,7 +4,6 @@ import {
   catalogReleaseId,
   verifiedRelease,
 } from '../../src/access/catalog/release.ts';
-import { v1 } from '@authzed/authzed-node';
 import { fileURLToPath } from 'node:url';
 
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -31,8 +30,9 @@ import type { ReleasedSearchPathsService } from '../../src/access/enforcement/re
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
 import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import {
+  CoreAuthorizationProjectionCompilerLive,
   makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
+  makeDeferredAccessProjectionTransport,
 } from '../../src/access/compiler/spice-db-compiler.ts';
 import { AccessChangesCommands, AccessChangesCommandsLive } from '../../src/access/changes/commands.ts';
 import type {
@@ -97,7 +97,6 @@ import type { AccessDecision, ParentReadRequirement } from '../../src/access/dec
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { actionInvocations, coreRelations } from '../../src/db/schema.ts';
 import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import { persistTenantModuleStateChange } from '../../src/modules/tenant-module-state-service.ts';
@@ -108,13 +107,11 @@ import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.acti
 import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
 import { uploadAssetAction } from '../../src/modules/actions/upload-asset.action.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
+import { SpiceDbConfig } from '../../src/permissions/config.ts';
 import { followReleaseFullAccess } from '../../src/install/release-full-access.ts';
 import { reconcileStageContextBootstraps } from '../../src/install/stage-context-bootstrap.ts';
 import type { StageContextBootstrapError, StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
-import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { insertMembership, insertRoleWithCells, tenantScopeIdOf } from '../support/access-scenarios/scenario.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient, makeTestPgSession } from '../support/database.ts';
 import { startPostgresFaultProxy } from '../support/postgres-fault-proxy.ts';
@@ -335,49 +332,23 @@ const withStage = <Value, Failure>(
 ) =>
   Effect.gen(function* stageScenario() {
     const crypto = yield* SecureRandom.SecureRandom;
-    const [connections, spiceDb] = yield* Effect.all([loadDatabaseConnectionPair(), loadSpiceDbConfig()], {
-      concurrency: 2,
-    }).pipe(Effect.orDie);
-    const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `stage_bootstrap_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-      maxConnections: 2,
-    });
-    // The whole committed schema; the stage bootstrap creates the tenant's identity rows itself, so the suite
-    // seeds nothing.
-    yield* createTemplateDatabase(admin);
-    const runtime = yield* makeTestPgClient(
-      yield* route(replacedDatabase(connections.runtime.connectionString, database)),
-      { maxConnections: 2 },
-    );
+    const spiceDb = yield* SpiceDbConfig;
+    const { admin, adminUrl, runtimeUrl } = yield* acquireScenarioDatabase(2);
+    // Publication holds the catalog fence while loading each tenant in a separate
+    // scoped transaction. A racing bootstrap can park a second connection on the
+    // fence; leave the third for that tenant read so publication can release it.
+    const runtime = yield* makeTestPgClient(yield* route(runtimeUrl), { maxConnections: 3 });
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-    // The suite owns the engine's schema, so it starts from exactly the v2 definitions Core serves.
-    yield* Effect.acquireUseRelease(
-      Effect.sync(() => newSpiceDbGrpcClient(spiceDb)),
-      (client) =>
-        Effect.tryPromise(() =>
-          client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-        ).pipe(Effect.orDie),
-      (client) => Effect.sync(() => client.close()),
-    );
     // The engine port over the integration SpiceDB: the runtime's transport reads the deployment's
     // environment, which a suite never owns, so the suite hands the gate its own transport instead.
     const rpc = spiceDbTransport.open(spiceDb, 10_000);
     yield* Effect.addFinalizer(() => Effect.sync(() => rpc.close()));
     const check = Layer.succeed(DecisionCheck, makeSpiceDbDecisionCheckPort(rpc));
-    const engine = Layer.effect(
-      AccessProjectionCompiler,
-      Effect.sync(() => makeAccessProjectionCompiler(makeAccessProjectionTransport(spiceDb))),
-    );
     const core = Layer.mergeAll(
       Layer.succeed(CoreDatabase, { executor }),
       Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
     );
-    const platforms = Layer.mergeAll(core, engine, NodeServices.layer);
+    const platforms = Layer.mergeAll(core, CoreAuthorizationProjectionCompilerLive, NodeServices.layer);
     const intent = TenantIntentLoaderLive.pipe(Layer.provide(platforms));
     const journal = AccessWriteJournalStoreLive.pipe(Layer.provide(platforms));
     const changes = AccessChangesStoreLive.pipe(Layer.provide(platforms));
@@ -404,7 +375,9 @@ const withStage = <Value, Failure>(
     // Only the writer loses its transport. The actual decision reader still reaches SpiceDB.
     const unavailable = Layer.succeed(
       AccessProjectionCompiler,
-      makeAccessProjectionCompiler(makeAccessProjectionTransport({ ...spiceDb, endpoint: 'localhost:1' })),
+      makeAccessProjectionCompiler(
+        yield* makeDeferredAccessProjectionTransport(Effect.succeed({ ...spiceDb, endpoint: 'localhost:1' })),
+      ),
     );
     const offlineWriter = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(intent, journal, unavailable)));
     const offline = yield* Layer.build(
@@ -415,7 +388,7 @@ const withStage = <Value, Failure>(
     const projectionWriter = Context.get(context, AccessProjectionWriter);
     return yield* run({
       admin,
-      adminUrl: replacedDatabase(connections.admin.connectionString, database),
+      adminUrl,
       decide: ({ carrier, parentRead, principalId, target, tenantId }) =>
         Effect.flatMap(scopeFor(tenantId, principalId), (scope) =>
           gate.decide(
@@ -439,7 +412,7 @@ const withStage = <Value, Failure>(
         ),
       releasedFieldPaths: makeReleasedSearchPaths({ executor }),
       run: (effect) => Effect.provide(effect, context),
-      runtimeUrl: replacedDatabase(connections.runtime.connectionString, database),
+      runtimeUrl,
       tenantId: yield* crypto.uuidV4(),
       uuid: crypto.uuidV4().pipe(Effect.orDie),
     });
@@ -505,87 +478,84 @@ const mediaStates = (stage: Stage, tenantId: string) =>
     )
     .pipe(Effect.orDie);
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
-  'core media on tenants bootstrapped before it',
-  (suite) => {
-    suite.effect(
-      'a first bootstrap that already carries Core Media derives the installation and lets the owner upload and rename',
-      () =>
-        withStage((stage) =>
-          Effect.gen(function* freshEnvironment() {
-            const { tenantId } = stage;
-            yield* stage
-              .reconcile(
-                { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
-                releaseWithMedia,
-              )
-              .pipe(failClosed);
-            // The row is derived from the catalog, never named by the tenant file (its own module list is party.registry).
-            expect(yield* mediaStates(stage, tenantId)).toEqual([{ state: 'active' }]);
-            for (const input of decisionInputs) {
-              const decision = yield* stage.decide({ ...input, principalId: owner, tenantId });
-              expect(decision.outcome).toBe('ALLOWED');
-            }
-            // The negative control: a named account without a role holds nothing, Core Media included.
-            const denied = yield* stage.decide({ carrier: uploadCarrier, principalId: unassigned, tenantId });
-            expect(denied.outcome).toBe('DENIED');
-          }),
-        ),
-    );
-
-    suite.effect(
-      'a tenant bootstrapped before Core Media gets the derived installation row on a re-run, but never a capability of a release it already pinned',
-      () =>
-        withStage((stage) =>
-          Effect.gen(function* existingTenant() {
-            const { tenantId } = stage;
-            // The tenant existed before D20: its release has no Core Media entry and no installation row.
-            yield* stage
-              .reconcile(
-                { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
-                modules,
-              )
-              .pipe(failClosed);
-            expect(yield* mediaStates(stage, tenantId)).toEqual([]);
-            expect((yield* stage.decide({ carrier: readCarrier, principalId: owner, tenantId })).outcome).toBe(
-              'ALLOWED',
-            );
-
-            // The operator re-runs the stage bootstrap with the catalog of this build, which now carries Core Media.
-            yield* stage
-              .reconcile(
-                { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
-                releaseWithMedia,
-              )
-              .pipe(failClosed);
-            // The derived installation is written (and a second run adds nothing: one row, not two).
-            expect(yield* mediaStates(stage, tenantId)).toEqual([{ state: 'active' }]);
-            yield* stage
-              .reconcile(
-                { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
-                releaseWithMedia,
-              )
-              .pipe(failClosed);
-            expect(yield* mediaStates(stage, tenantId)).toEqual([{ state: 'active' }]);
-            // What the earlier release already granted is untouched.
-            expect((yield* stage.decide({ carrier: readCarrier, principalId: owner, tenantId })).outcome).toBe(
-              'ALLOWED',
-            );
-
-            // But the bootstrap never rewrites a published release (it is global and pinned by every role revision):
-            // the Core Media capabilities are not in it, so even the full-access owner holds none of them. They reach
-            // an existing environment only through a later release (its release step for an unchanged Full access role,
-            // an adoption in Novinky for any other role), never from this re-run.
-            for (const input of decisionInputs) {
-              const decision = yield* stage.decide({ ...input, principalId: owner, tenantId });
-              expect(decision.outcome).toBe('DENIED');
-              expect(decision.reasons.map(({ code }) => code)).toContain('deny.insufficient_grant');
-            }
-          }),
-        ),
-    );
-  },
+const nativeServices = projectionScenarioLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+
+it.layer(nativeServices, { concurrent: true })('core media on tenants bootstrapped before it', (suite) => {
+  suite.effect(
+    'a first bootstrap that already carries Core Media derives the installation and lets the owner upload and rename',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* freshEnvironment() {
+          const { tenantId } = stage;
+          yield* stage
+            .reconcile(
+              { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
+              releaseWithMedia,
+            )
+            .pipe(failClosed);
+          // The row is derived from the catalog, never named by the tenant file (its own module list is party.registry).
+          expect(yield* mediaStates(stage, tenantId)).toEqual([{ state: 'active' }]);
+          for (const input of decisionInputs) {
+            const decision = yield* stage.decide({ ...input, principalId: owner, tenantId });
+            expect(decision.outcome).toBe('ALLOWED');
+          }
+          // The negative control: a named account without a role holds nothing, Core Media included.
+          const denied = yield* stage.decide({ carrier: uploadCarrier, principalId: unassigned, tenantId });
+          expect(denied.outcome).toBe('DENIED');
+        }),
+      ),
+  );
+
+  suite.effect(
+    'a tenant bootstrapped before Core Media gets the derived installation row on a re-run, but never a capability of a release it already pinned',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* existingTenant() {
+          const { tenantId } = stage;
+          // The tenant existed before D20: its release has no Core Media entry and no installation row.
+          yield* stage
+            .reconcile(
+              { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
+              modules,
+            )
+            .pipe(failClosed);
+          expect(yield* mediaStates(stage, tenantId)).toEqual([]);
+          expect((yield* stage.decide({ carrier: readCarrier, principalId: owner, tenantId })).outcome).toBe('ALLOWED');
+
+          // The operator re-runs the stage bootstrap with the catalog of this build, which now carries Core Media.
+          yield* stage
+            .reconcile(
+              { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
+              releaseWithMedia,
+            )
+            .pipe(failClosed);
+          // The derived installation is written (and a second run adds nothing: one row, not two).
+          expect(yield* mediaStates(stage, tenantId)).toEqual([{ state: 'active' }]);
+          yield* stage
+            .reconcile(
+              { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
+              releaseWithMedia,
+            )
+            .pipe(failClosed);
+          expect(yield* mediaStates(stage, tenantId)).toEqual([{ state: 'active' }]);
+          // What the earlier release already granted is untouched.
+          expect((yield* stage.decide({ carrier: readCarrier, principalId: owner, tenantId })).outcome).toBe('ALLOWED');
+
+          // But the bootstrap never rewrites a published release (it is global and pinned by every role revision):
+          // the Core Media capabilities are not in it, so even the full-access owner holds none of them. They reach
+          // an existing environment only through a later release (its release step for an unchanged Full access role,
+          // an adoption in Novinky for any other role), never from this re-run.
+          for (const input of decisionInputs) {
+            const decision = yield* stage.decide({ ...input, principalId: owner, tenantId });
+            expect(decision.outcome).toBe('DENIED');
+            expect(decision.reasons.map(({ code }) => code)).toContain('deny.insufficient_grant');
+          }
+        }),
+      ),
+  );
+});
 
 // ---------------------------------------------------------------------------------------------
 // Later releases on existing tenants
@@ -1269,7 +1239,7 @@ const verifyBootstrapOrder = (firstModule: string, secondModule: string) =>
     }),
   );
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release on existing tenants', (suite) => {
+it.layer(nativeServices, { concurrent: true })('a later release on existing tenants', (suite) => {
   suite.effect(
     'pins the full release when the Party tenant bootstraps first',
     () => verifyBootstrapOrder(MODULE, ASSORTMENT),

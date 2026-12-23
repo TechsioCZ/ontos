@@ -1,13 +1,14 @@
+import type { OutboxWakeService } from '@app/core-runtime/outbox/worker';
 import { CatalogSearchBoundarySchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { DateTime, Effect, Schema } from 'effect';
-import type { Redacted } from 'effect';
 import type { Statement } from 'effect/sql';
 
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
 import type { observeMarketCatalogMarketSuspendedWorker } from '../../../verticals/commerce-search/src/workers/observe-market-catalog-market-suspended.worker.ts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
-import { startDiscoveryWorker, waitForDiscoveryWorker } from './commerce-search-discovery-worker.mts';
+import { waitForDiscoveryWorker } from './commerce-search-discovery-worker.mts';
+import type { DiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 interface DiscoveryDeliveryInput {
   readonly admin: Statement.Constructor;
@@ -20,10 +21,7 @@ interface DiscoveryDeliveryInput {
   readonly tenantId: string;
 }
 
-interface DiscoveryRunnerInput extends DiscoveryDeliveryInput {
-  readonly buildMarker: string;
-  readonly environment: Readonly<Record<string, string>>;
-  readonly moduleKey: Redacted.Redacted;
+interface DiscoveryRunnerInput extends DiscoveryDeliveryInput, DiscoveryWorker {
   readonly runnerWaitMs?: number;
 }
 
@@ -167,10 +165,12 @@ const readDelivery = (input: DiscoveryDeliveryInput, watermark: string) =>
     Effect.map((rows) =>
       rows.map(({ catalog_basis, observed_at_ms, ...delivery }) => ({
         ...delivery,
+        // An idle runner with no serving lane can need a wake, but can never prove publication.
         idle:
           delivery.idle &&
-          catalog_basis !== null &&
-          coversCatalogObservation(catalog_basis.nextBoundary, observed_at_ms),
+          (catalog_basis === null
+            ? delivery.projection_revision === null
+            : coversCatalogObservation(catalog_basis.nextBoundary, observed_at_ms)),
       })),
     ),
   );
@@ -236,10 +236,31 @@ const observeDelivery = <D extends Delivery, A extends object, E, R>(
     );
   });
 
-export const observeDiscoveryIdle = <E, R>(read: Effect.Effect<readonly Delivery[], E, R>, waitMs: number) =>
-  observeDelivery(read, waitMs, ({ idle, projection_revision }, deliveryId) =>
-    idle && servingRevision(projection_revision) ? { deliveryId, projectionRevision: projection_revision } : null,
-  );
+export const observeDiscoveryIdle = <E, R>(
+  read: Effect.Effect<readonly Delivery[], E, R>,
+  waitMs: number,
+  enrollmentWake?: Effect.Effect<void, Error>,
+) =>
+  Effect.gen(function* observeIdle() {
+    const wake = enrollmentWake === undefined ? Effect.void : yield* Effect.cached(enrollmentWake);
+    const observation = read.pipe(
+      Effect.tap(([row, duplicate]) =>
+        duplicate === undefined &&
+        row?.idle === true &&
+        row.lease_delivery_id !== null &&
+        row.lease_status === 'pending' &&
+        row.lease_settlement === 'deferred' &&
+        row.request_status === 'pending' &&
+        row.request_settlement === 'deferred' &&
+        row.projection_revision === null
+          ? wake
+          : Effect.void,
+      ),
+    );
+    return yield* observeDelivery(observation, waitMs, ({ idle, projection_revision }, deliveryId) =>
+      idle && servingRevision(projection_revision) ? { deliveryId, projectionRevision: projection_revision } : null,
+    );
+  });
 
 type UnservedDelivery = Delivery & { readonly catalog_basis: { readonly nextBoundary?: StoredCatalogBoundary } | null };
 
@@ -270,6 +291,9 @@ export const observeDiscoveryRebuildRetry = <E, R>(
       : null,
   ).pipe(Effect.asVoid);
 
+const matchesCatalog = (input: DiscoveryDeliveryInput) =>
+  input.expectedCatalogBasis.tenantId === input.tenantId && input.expectedCatalogBasis.locale === input.languageTag;
+
 /** The host has committed the governed request. Only a fresh, settled continuation proves the runner got idle. */
 const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, R>(
   input: DiscoveryRunnerInput,
@@ -279,23 +303,72 @@ const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, 
   if (!Number.isSafeInteger(waitMs) || waitMs <= 0) {
     return yield* Effect.fail(new Error('Discovery runner wait must be a positive number of milliseconds'));
   }
-  if (
-    input.expectedCatalogBasis.tenantId !== input.tenantId ||
-    input.expectedCatalogBasis.locale !== input.languageTag
-  ) {
+  if (!matchesCatalog(input)) {
     return yield* Effect.fail(new Error('Discovery runner Catalog basis does not belong to this tenant and language'));
   }
-  const { child, diagnostic, watermark } = yield* startDiscoveryWorker(input);
+  const { child, diagnostic, start } = yield* input.prepare;
+  const delivery = start.pipe(Effect.flatMap((watermark) => observe(watermark, waitMs)));
   // The runner logs its own turns; owners never see its Core routine reads. Its output names why it did not settle.
-  return yield* waitForDiscoveryWorker(child, observe(watermark, waitMs)).pipe(
+  return yield* waitForDiscoveryWorker(child, delivery).pipe(
     Effect.tapCause(() =>
       diagnostic.pipe(Effect.flatMap((message) => Effect.logError({ appId: 'commerce-search-worker', message }))),
     ),
   );
 }, Effect.scoped);
 
-export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput) =>
-  runCycle(input, (watermark, waitMs) => observeDiscoveryIdle(readDelivery(input, watermark), waitMs));
+/** An ENROLL may seal a lane before its group units serve. After the worker itself has deferred
+ * that exact request, advance only its next ordinary wake, once. Never alter the lease, lane or
+ * attempt: the same worker must promote the lane and independently pass the fresh idle proof. */
+const advanceEnrollment = Effect.fnUntraced(function* advanceEnrollment(
+  input: DiscoveryDeliveryInput,
+  wake: OutboxWakeService,
+) {
+  const { producerModuleKey, topic, workerKey } = discoveryProjectionWorker;
+  yield* wake
+    .advance({
+      consumerModuleKey: producerModuleKey,
+      payloadEquals: { requestId: input.requestId, sellingLegalEntityId: input.legalEntityId },
+      producerModuleKey,
+      tenantId: input.tenantId,
+      topic,
+      wakeAt: yield* DateTime.nowAsDate,
+      workerKey,
+    })
+    .pipe(Effect.mapError(() => new Error('Discovery fixture: enrollment wake failed')));
+});
+
+const observePublication = (
+  input: DiscoveryDeliveryInput,
+  watermark: string,
+  waitMs: number,
+  enrollment?: OutboxWakeService,
+) =>
+  observeDiscoveryIdle(
+    readDelivery(input, watermark),
+    waitMs,
+    enrollment === undefined ? undefined : advanceEnrollment(input, enrollment),
+  );
+
+export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput, enrollment?: OutboxWakeService) =>
+  runCycle(input, (watermark, waitMs) => observePublication(input, watermark, waitMs, enrollment));
+
+/** Both tenants submitted work to the same deployment. Stop its worker only after each
+ * seller's own request, lease and serving revision have passed the same fresh watermark. */
+export const runDiscoveryEnrollments = (
+  first: DiscoveryRunnerInput,
+  second: DiscoveryDeliveryInput,
+  wake: OutboxWakeService,
+) => {
+  if (first.admin !== second.admin || first.tenantId === second.tenantId || !matchesCatalog(second)) {
+    return Effect.fail(new Error('Discovery enrollment needs distinct tenants and their Catalogs on one host'));
+  }
+  return runCycle(first, (watermark, waitMs) =>
+    Effect.forEach([first, second], (input) => observePublication(input, watermark, waitMs, wake), {
+      concurrency: 2,
+      discard: true,
+    }),
+  );
+};
 
 interface NoticeObservation {
   readonly awaited: number;

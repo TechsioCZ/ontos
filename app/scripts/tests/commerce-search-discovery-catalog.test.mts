@@ -1647,12 +1647,16 @@ const authority = Array.from({ length: 23 }, (_, index) => ({
 const exerciseCategories = (override?: Override) =>
   exerciseSeed(
     (access) =>
-      seedDiscoveryCategories(access, {
-        hidden: hidden.productRef.resourceId,
-        hiddenVariant: hidden.variantRef.resourceId,
-        permitted: permitted.productRef.resourceId,
-        permittedVariant: permitted.variantRef.resourceId,
-      }),
+      seedDiscoveryCategories(
+        access,
+        {
+          hidden: hidden.productRef.resourceId,
+          hiddenVariant: hidden.variantRef.resourceId,
+          permitted: permitted.productRef.resourceId,
+          permittedVariant: permitted.variantRef.resourceId,
+        },
+        'limits',
+      ),
     [
       [createAction, guestRoot],
       [createAction, hiddenRoot],

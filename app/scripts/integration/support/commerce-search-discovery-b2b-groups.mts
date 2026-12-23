@@ -22,6 +22,7 @@ import type { seedDiscoveryCompanyProducts } from './commerce-search-discovery-c
 import { callDiscoveryAsPerson } from './commerce-search-discovery-companies.mts';
 import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
 import { discoveryPrivateFacts } from './commerce-search-discovery-expected.mts';
+import { warmDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 /**
  * #1627 B2: on the B2B Channel the Category and Content groups of Full Search and suggestions stay the public ones a
@@ -182,25 +183,44 @@ const sameMembers = (actual: readonly string[], expected: readonly string[]) => 
   return actual.length === expected.length && expected.every((id) => members.has(id));
 };
 
-/** Scenario 8: every company and a Guest get exactly the public Category and Content groups, nothing else. */
-export const verifyB2bPublicGroups = Effect.fnUntraced(function* verifyB2bPublicGroups(
+/** Publish the new public groups in the same seller reconciliation that admits the late company. */
+export const publishB2bPublicGroups = Effect.fnUntraced(function* publishB2bPublicGroups(
   journey: Journey,
   companies: { readonly alfa: ProductId; readonly c: { readonly counterpartyId: string } },
 ) {
-  const { access, b, products, sessions, slice } = journey.prepared;
+  const { access, b, products } = journey.prepared;
   const { alfa, c } = companies;
-  yield* Effect.logInfo('D26 scenario B2-D: business buyers get the public Category and Content groups only');
-  const content = yield* seedDiscoveryContent(access);
-  const categories = yield* seedCategories(access, {
-    disclosed: [products.shared, alfa, products.beta, products.gama],
-    undisclosed: [products.beta, products.gama],
-  });
-  yield* journey.settle("B's and C's indexes on the Catalog with the Categories", (current, epoch) =>
+  // These owners write separate facts. Both receipts must precede the one seller reconcile.
+  const worker = yield* warmDiscoveryWorker(journey.host.worker);
+  const [content, categories] = yield* Effect.all(
+    [
+      seedDiscoveryContent(access, 'visibility'),
+      seedCategories(access, {
+        disclosed: [products.shared, alfa, products.beta, products.gama],
+        undisclosed: [products.beta, products.gama],
+      }),
+    ],
+    { concurrency: 2 },
+  );
+  if ((yield* journey.lanes).has(c.counterpartyId)) {
+    return yield* Effect.fail(failure('C already has a serving index before the explicit reconcile'));
+  }
+  yield* journey.settle(worker, "B's existing and C's new index on the Catalog with the Categories", (current, epoch) =>
     [b.counterpartyId, c.counterpartyId].every((id) => {
       const lane = current.get(id);
       return lane !== undefined && lane.sourceEpoch !== null && BigInt(lane.sourceEpoch) >= epoch;
     }),
   );
+  return { alfa, c, categories, content };
+});
+
+/** Scenario 8: every company and a Guest get exactly the public Category and Content groups, nothing else. */
+export const verifyB2bPublicGroups = Effect.fnUntraced(function* verifyB2bPublicGroups(
+  journey: Journey,
+  { alfa, c, categories, content }: Effect.Success<ReturnType<typeof publishB2bPublicGroups>>,
+) {
+  const { b, products, sessions, slice } = journey.prepared;
+  yield* Effect.logInfo('D26 scenario B2-D: business buyers get the public Category and Content groups only');
   const contentHits = [
     [content.page, contentTitles.page],
     [content.article, contentTitles.article],
@@ -250,40 +270,56 @@ export const verifyB2bPublicGroups = Effect.fnUntraced(function* verifyB2bPublic
     alfa,
     ...Object.values(products),
   ];
-  const guest = yield* journey.client();
-  const asBuyer = (session: Redacted.Redacted, counterpartyId: string, route: string, query: string) =>
-    journey.client().pipe(
-      Effect.flatMap((client) =>
-        callDiscoveryAsPerson(client, session, {
-          body: { b2b: { counterpartyId, marketId: slice.marketId }, locale: czech, query },
-          method: 'POST',
-          path: route,
-        }),
-      ),
-    );
-  for (const query of Object.values(queries)) {
-    for (const route of routes) {
-      const publicText = yield* askDiscovery(guest, route, { locale: czech, query });
+  // Keep one Storefront Client per shopper during this read-only comparison. Every
+  // request still presents its own session and obtains a fresh delegated assertion.
+  const [guest, clientB, clientC] = yield* Effect.all([journey.client(), journey.client(), journey.client()], {
+    concurrency: 3,
+  });
+  const asBuyer = (
+    client: typeof guest,
+    session: Redacted.Redacted,
+    counterpartyId: string,
+    route: string,
+    query: string,
+  ) =>
+    callDiscoveryAsPerson(client, session, {
+      body: { b2b: { counterpartyId, marketId: slice.marketId }, locale: czech, query },
+      method: 'POST',
+      path: route,
+    });
+  // One comparison at a time: two simultaneous triples can exhaust the eight-second
+  // Customer Context read budget before all of their coverage checks return.
+  const probes = Object.values(queries).flatMap((query) => routes.map((route) => ({ query, route })));
+  yield* Effect.forEach(
+    probes,
+    Effect.fnUntraced(function* compareGroups({ query, route }: (typeof probes)[number]) {
+      const [publicText, ...answers] = yield* Effect.all(
+        [
+          askDiscovery(guest, route, { locale: czech, query }),
+          asBuyer(clientB, sessions.buyerB, b.counterpartyId, route, query),
+          asBuyer(clientC, sessions.buyerC, c.counterpartyId, route, query),
+        ],
+        { concurrency: 3 },
+      );
       const publicGroups = groupsOf(route, publicText);
       if (publicGroups === null || !expected(query, publicGroups)) {
         return yield* Effect.fail(failure(`a Guest's ${route} "${query}" is not the public groups`));
       }
-      const answers = yield* Effect.all(
-        [
-          asBuyer(sessions.buyerB, b.counterpartyId, route, query),
-          asBuyer(sessions.buyerC, c.counterpartyId, route, query),
-        ],
-        { concurrency: 2 },
-      );
       if (
         !answers.every(
           ({ status, text }) => status === 200 && isDeepStrictEqual(groupsOf(route, text), publicGroups),
         ) ||
         [publicText, ...answers.map(({ text }) => text)].some((text) => forbidden.some((value) => text.includes(value)))
       ) {
-        return yield* Effect.fail(failure(`a company's ${route} "${query}" differs from the public groups`));
+        return yield* Effect.fail(
+          failure(
+            `a company's ${route} "${query}" differs from the public groups (HTTP ${answers.map(({ status }) => status).join(', ')})`,
+          ),
+        );
       }
-    }
-  }
+      return yield* Effect.void;
+    }),
+    { concurrency: 1, discard: true },
+  );
   return yield* Effect.void;
 });

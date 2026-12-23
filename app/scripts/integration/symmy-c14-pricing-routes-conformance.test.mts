@@ -235,8 +235,13 @@ const assertForeignTenantPrices = Effect.fn('InternalC14PricingRoutes.foreignTen
     },
   ) {
     const foreignTenantId = randomUUID();
-    const startsAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, groupScheduleLeadTime));
-    const own = publicPrice({ ...input.priceFacts, at: startsAt });
+    const now = yield* DateTime.now;
+    const startsAt = DateTime.formatIso(DateTime.add(now, groupScheduleLeadTime));
+    // Both Groups need a future start. The two foreign Prices must be rejected at admission
+    // as untargetable, before the worker could even resolve their parent or call Pricing.
+    // Make those items due now and verify the reason directly on the pinned effects below.
+    const priceAt = DateTime.formatIso(now);
+    const own = publicPrice({ ...input.priceFacts, at: priceAt });
     const foreignUnit = { ...input.priceFacts, unitRef: inTenant(input.priceFacts.unitRef, foreignTenantId) };
     const foreign = yield* input.settleLists('INTERNAL_C14_FOREIGN_TENANT_PRICE', [
       publicList({
@@ -245,7 +250,7 @@ const assertForeignTenantPrices = Effect.fn('InternalC14PricingRoutes.foreignTen
         effectiveFrom: startsAt,
         prices: [
           { ...own, productRef: inTenant(own.productRef, foreignTenantId) },
-          publicPrice({ ...foreignUnit, at: startsAt }),
+          publicPrice({ ...foreignUnit, at: priceAt }),
         ],
         purpose: 'Explicit INTERNAL_C14 prices of another tenant',
       }),
@@ -261,6 +266,12 @@ const assertForeignTenantPrices = Effect.fn('InternalC14PricingRoutes.foreignTen
       outcomesOf(foreign),
       `Foreign-tenant lists starting ${startsAt}; native Group: ${yield* fixture.groupOwner.diagnostic}`,
     ).toEqual(['accepted_change', 'unsupported', 'unsupported', 'accepted_change']);
+    const refused = yield* fixture.admin<{ untargeted: boolean }>`
+      select (effect #> '{ref,originalTarget}' is null and resolved_effect is null
+        and owner_invocation_id is null and owner_receipt is null) as untargeted
+      from symmy_integration.job_effects
+      where tenant_id=${fixture.tenantId} and job_id=${foreign.jobId} and effect_key='price-define'`;
+    expect(refused).toEqual([{ untargeted: true }, { untargeted: true }]);
     const [prices] = yield* fixture.admin<{
       count: number;
     }>`select count(*)::integer as count from pricing.prices where tenant_id=${fixture.tenantId}`;
@@ -268,6 +279,22 @@ const assertForeignTenantPrices = Effect.fn('InternalC14PricingRoutes.foreignTen
     return DateTime.makeUnsafe(startsAt);
   },
 );
+
+const pinnedPriceId = Effect.fn('InternalC14PricingRoutes.pinnedPriceId')(function* pinnedPriceId(
+  fixture: PricingFixture,
+  jobId: string,
+) {
+  // Both races can see unrelated DEFINE commands. The admitted effect, not arrival order,
+  // tells the transport which request it must intercept.
+  const targets = yield* fixture.admin<{ price_id: string }>`
+            select effect #>> '{ref,originalTarget,resourceId}' as price_id from symmy_integration.job_effects
+            where tenant_id=${fixture.tenantId} and job_id=${jobId} and effect_key='price-define'`;
+  const [target] = targets;
+  if (targets.length !== 1 || target === undefined) {
+    return yield* new SymmyC14ProductFixtureUnavailable({ message: 'Expected one pinned deferred Price' });
+  }
+  return target.price_id;
+});
 
 it.live(
   'INTERNAL_C14 Price List routes preserve real source Group identity, paging and current read authority',
@@ -341,18 +368,21 @@ it.live(
               expect(response.status).toBe(202);
               return yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(admitted)));
             });
+          // Start the same scheduling lead used by the other multi-list requests at admission,
+          // not before the fixture finishes installing routes and retention policies.
+          const firstEffectiveAt = DateTime.add(yield* DateTime.now, groupScheduleLeadTime);
           const groupLists = [
             publicList({
               businessCode: 'INTERNAL_C14_PRICE_GROUP_A',
               code: fixture.firstRecordId,
-              effectiveFrom: fixture.at,
+              effectiveFrom: DateTime.formatIso(firstEffectiveAt),
               prices: [],
               purpose: 'Explicit INTERNAL_C14 source group pricing',
             }),
             publicList({
               businessCode: 'INTERNAL_C14_PRICE_GROUP_B',
               code: fixture.secondRecordId,
-              effectiveFrom: fixture.at,
+              effectiveFrom: DateTime.formatIso(firstEffectiveAt),
               prices: [],
               purpose: 'Explicit INTERNAL_C14 contractor source group pricing',
             }),
@@ -421,7 +451,7 @@ it.live(
           const inputs = yield* bootstrapInternalC14PricingRouteInputs(fixture);
           yield* Effect.logInfo({ phase: 'pricing-groups-and-inputs-ready' });
           expect(inputs.readiness.evidence).toBeDefined();
-          yield* waitUntil(DateTime.makeUnsafe(fixture.at));
+          yield* waitUntil(firstEffectiveAt);
           const get = (query: string, expectedStatus = 200) =>
             Effect.gen(function* readActualPriceListProjection() {
               const response = yield* client.get(`${fixture.shell.baseUrl}/api/symmy/v1/price-lists?${query}`, {
@@ -454,7 +484,9 @@ it.live(
               }
               return response;
             });
-          const firstResponse = yield* get(firstPageQuery);
+          const [firstResponse, secondResponse] = yield* Effect.all([get(firstPageQuery), get('limit=1&offset=1')], {
+            concurrency: 2,
+          });
           const first = yield* firstResponse.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)));
           expect({ count: first.count, limit: first.limit, offset: first.offset }).toEqual({
             count: 2,
@@ -462,7 +494,6 @@ it.live(
             offset: 0,
           });
           expect(first.priceLists).toHaveLength(1);
-          const secondResponse = yield* get('limit=1&offset=1');
           expect(secondResponse.status).toBe(200);
           const second = yield* secondResponse.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)));
           expect({ count: second.count, limit: second.limit, offset: second.offset }).toEqual({
@@ -527,6 +558,27 @@ it.live(
           ];
           // A known negative native ACK is never reissued as if no canonical row proved non-commit.
           const heldJob = yield* submit('INTERNAL_C14_MISSING_PRICE_AUTHORITY', missingAuthority);
+          // Once the first Group has committed, the next create can fence on its head. Cross the
+          // two real start boundaries together without granting authority to the negative control.
+          yield* observe(
+            'The missing-authority list did not create its Group',
+            fixture.admin`select 1 from symmy_integration.job_effects
+              where tenant_id=${fixture.tenantId} and job_id=${heldJob.jobId} and effect_key='group-create'
+                and state='settled' and owner_receipt->>'_tag'='PriceGroupCreated'`,
+            (rows) => rows.length === 1,
+          );
+          const groupEffectiveAt = DateTime.add(yield* DateTime.now, groupScheduleLeadTime);
+          const deferred = [
+            publicList({
+              businessCode: 'INTERNAL_C14_PRICE_GROUP_C',
+              code: 'INTERNAL_C14_NEW_PRICE_LIST_C',
+              effectiveFrom: DateTime.formatIso(groupEffectiveAt),
+              prices: [publicPrice({ ...priceFacts, at: DateTime.formatIso(groupEffectiveAt) })],
+              purpose: 'Explicit INTERNAL_C14 API exclusive source group pricing',
+            }),
+          ];
+          const deferredJob = yield* submit('INTERNAL_C14_NEW_GROUP_AND_PRICE', deferred);
+          yield* fixture.priceBarrier.armForPrice(yield* pinnedPriceId(fixture, deferredJob.jobId));
           const held = yield* observe(
             'The actual missing-authority Price did not settle',
             readStatus(heldJob.jobId),
@@ -548,7 +600,9 @@ it.live(
             count: number;
           }>`select count(*)::integer as count from pricing.prices where tenant_id=${fixture.tenantId}`;
           expect(afterHeld?.count).toBe(0);
+          // The unfiltered GET also reads the newly admitted Group. Do not race either start.
           yield* waitUntil(DateTime.makeUnsafe(heldEffectiveAt));
+          yield* waitUntil(groupEffectiveAt);
           const heldGroupResponse = yield* get('limit=100&offset=0');
           expect(heldGroupResponse.status).toBe(200);
           const heldGroups = yield* heldGroupResponse.json.pipe(
@@ -556,18 +610,6 @@ it.live(
           );
           const heldGroup = heldGroups.priceLists.find(({ code }) => code === 'INTERNAL_C14_HELD_PRICE_LIST');
           assert.isOk(heldGroup);
-          const groupEffectiveAt = DateTime.add(yield* DateTime.now, groupScheduleLeadTime);
-          const deferred = [
-            publicList({
-              businessCode: 'INTERNAL_C14_PRICE_GROUP_C',
-              code: 'INTERNAL_C14_NEW_PRICE_LIST_C',
-              effectiveFrom: DateTime.formatIso(groupEffectiveAt),
-              prices: [publicPrice({ ...priceFacts, at: DateTime.formatIso(groupEffectiveAt) })],
-              purpose: 'Explicit INTERNAL_C14 API exclusive source group pricing',
-            }),
-          ];
-          yield* fixture.priceBarrier.armForNextPrice;
-          const deferredJob = yield* submit('INTERNAL_C14_NEW_GROUP_AND_PRICE', deferred);
           const actualRequest = yield* fixture.priceBarrier.arrived.pipe(
             Effect.timeoutOrElse({
               duration: Duration.seconds(20),
@@ -609,7 +651,6 @@ it.live(
             kind: 'PRICE_GROUP',
             priceGroupRef: parentReceipt.owner_receipt.priceGroupRef,
           });
-          yield* waitUntil(groupEffectiveAt);
           const exactGrant = yield* decodeInternalC14CapturedPriceGrant(
             actualRequest,
             DateTime.formatIso(yield* DateTime.now),
@@ -837,7 +878,233 @@ it.live(
           const selectedResult = yield* settle(selectedJob);
           expect(selectedResult.status).toBe('completed_all');
           expect(outcomesOf(selectedResult)).toEqual(['accepted_change']);
-          // Both controls finish writing first; wait for their independent schedules only at the Current read.
+          const countPrices = fixture.admin<{ count: number }>`select count(*)::integer as count from pricing.prices
+            where tenant_id=${fixture.tenantId}`;
+          const [actualPrices] = yield* countPrices;
+          expect(actualPrices?.count).toBe(2);
+          const checkRevisions = Effect.gen(function* checkSelectedRoute() {
+            // These two original CZ codes precede all later INTERNAL_C14 codes in source-key
+            // order. Read the selected Group's own page without waiting on unrelated future Groups.
+            const pricePage = `limit=1&offset=${all.indexOf(originalGroup)}&priceLimit=1`;
+            const selectedPage = yield* (yield* get(`${pricePage}&priceOffset=0`)).json.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)),
+            );
+            const priced = selectedPage.priceLists.find(({ code }) => code === fixture.firstRecordId);
+            assert.isOk(priced?.prices);
+            expect(priced.prices.count).toBe(1);
+            expect(priced.prices.prices).toHaveLength(1);
+            const [nativePrice] = priced.prices.prices;
+            assert.isOk(nativePrice);
+            expect(nativePrice.price.outcome).toBe('PRICE_DEFINITION_CURRENT');
+            if (nativePrice.price.outcome !== 'PRICE_DEFINITION_CURRENT') {
+              return yield* new SymmyC14ProductFixtureUnavailable({
+                message: 'The accepted native Price is not Current',
+              });
+            }
+            expect(nativePrice.price.definition.priceRef.resourceType).toBe('commerce.pricing.price');
+            expect(nativePrice.price.definition.identityKey.priceGroupSelector).toEqual({
+              kind: 'PRICE_GROUP',
+              priceGroupRef: originalGroupRef,
+            });
+            const emptyPricePageResponse = yield* get(`${pricePage}&priceOffset=1`);
+            expect(emptyPricePageResponse.status).toBe(200);
+            const emptyPricePage = yield* emptyPricePageResponse.json.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)),
+            );
+            expect(emptyPricePage.priceLists.find(({ code }) => code === fixture.firstRecordId)?.prices).toMatchObject({
+              count: 1,
+              limit: 1,
+              offset: 1,
+              prices: [],
+            });
+            // REVISE copies the priceRef and the revision GET /price-lists returned, unchanged.
+            const { definition: listed } = nativePrice.price;
+            const reviseOf = (amount: string, revisionId = listed.revision.revisionId) => ({
+              amount,
+              currencyCode: 'CZK',
+              expectedRevision: { revision: listed.revision.revision, revisionId },
+              operation: 'REVISE',
+              priceRef: listed.priceRef,
+            });
+            const listedPrice = () =>
+              get(`${pricePage}&priceOffset=0`).pipe(
+                Effect.flatMap((response) => response.json),
+                Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)),
+                Effect.map((lists) => firstListedPrice(lists, fixture.firstRecordId)),
+              );
+            const beforeRevise = yield* priceCounts;
+            // A price of another list than the one the body names is refused for its item, and nothing is written.
+            const otherList = yield* settle(
+              yield* submitPrices('INTERNAL_C14_REVISE_OTHER_LIST', otherGroup.priceGroupRef, [reviseOf('30')]),
+            );
+            expect(otherList.status).toBe('completed_none');
+            expect(outcomesOf(otherList)).toEqual(['unresolved']);
+            expect(yield* priceCounts).toEqual(beforeRevise);
+            // A price that names another tenant is not accepted for its item, whatever its operation. It neither fails the
+            // request nor changes the items beside it, which are still judged on their own.
+            const foreignRefTenantId = randomUUID();
+            const ungrantedBeside = { ...batchPrice, unitBasis: { ...batchPrice.unitBasis, quantity: '3' } };
+            const foreignBatch = yield* settle(
+              yield* submitPrices('INTERNAL_C14_FOREIGN_TENANT_BATCH', originalGroupRef, [
+                { ...batchPrice, productRef: inTenant(batchPrice.productRef, foreignRefTenantId) },
+                ungrantedBeside,
+                { ...reviseOf('31'), priceRef: { ...listed.priceRef, tenantId: foreignRefTenantId } },
+              ]),
+            );
+            expect(foreignBatch.status).toBe('completed_none');
+            expect(outcomesOf(foreignBatch)).toEqual(['unsupported', 'unresolved', 'unsupported']);
+            expect(yield* priceCounts).toEqual(beforeRevise);
+            // Items are independent. A price without a source authority grant for its exact identity is held, and a
+            // revision that is no longer the current one ends conflict. Neither writes anything.
+            const ungrantedPrice = { ...batchPrice, unitBasis: { ...batchPrice.unitBasis, quantity: '2' } };
+            const stale = yield* settle(
+              yield* submitPrices('INTERNAL_C14_REVISE_STALE', originalGroupRef, [
+                ungrantedPrice,
+                reviseOf('30', randomUUID()),
+              ]),
+            );
+            expect(stale.status).toBe('completed_none');
+            expect(outcomesOf(stale)).toEqual(['unresolved', 'conflict']);
+            expect((yield* priceCounts).map(tableCounts)).toEqual(beforeRevise.map(tableCounts));
+            expect(currentRevisionOf(yield* listedPrice())).toEqual(listed.revision);
+            // The revision the caller read is the current one: the amount changes and the revision number rises. The
+            // grant of the DEFINE covers it although Pricing reads the unit quantity back with nine decimals, and the
+            // revision starts at the time the source asserts (the admission time), not at the owner clock.
+            const beforeCurrentRevise = yield* priceCounts;
+            const current = yield* settle(
+              yield* submitPrices('INTERNAL_C14_REVISE_CURRENT', originalGroupRef, [reviseOf('30')]),
+            );
+            expect(current.status).toBe('completed_all');
+            expect(outcomesOf(current)).toEqual(['accepted_change']);
+            const after = yield* priceCounts;
+            expect(after.map(tableCounts)).toEqual(
+              beforeCurrentRevise.map(({ prices, revisions }) => ({ prices, revisions: revisions + 1 })),
+            );
+            expect(currentRevisionOf(yield* listedPrice())).toMatchObject({
+              monetaryAmount: { amount: '30.000000000' },
+              revision: listed.revision.revision + 1,
+            });
+            // The revision the caller read is now stale: a second revision of it ends conflict and writes nothing.
+            const staleNow = yield* settle(
+              yield* submitPrices('INTERNAL_C14_REVISE_AFTER_REVISION', originalGroupRef, [reviseOf('31')]),
+            );
+            expect(outcomesOf(staleNow)).toEqual(['conflict']);
+            expect((yield* priceCounts).map(tableCounts)).toEqual(after.map(tableCounts));
+            yield* Effect.logInfo({ phase: 'pricing-revisions-accepted' });
+            return listed;
+          });
+          // The selected route revises an existing Price. Deactivate only the list-upsert route,
+          // after its different Price reaches the barrier. Service that barrier independently:
+          // the single worker can reach it before it has finished all the revisions.
+          const checkRevocation = Effect.gen(function* checkListRouteRevocation() {
+            const revokedGroupEffectiveAt = DateTime.add(yield* DateTime.now, groupScheduleLeadTime);
+            const revokedLists = [
+              publicList({
+                businessCode: 'INTERNAL_C14_PRICE_GROUP_REVOKED',
+                code: 'INTERNAL_C14_REVOKED_PRICE_LIST',
+                effectiveFrom: DateTime.formatIso(revokedGroupEffectiveAt),
+                prices: [publicPrice({ ...priceFacts, at: DateTime.formatIso(revokedGroupEffectiveAt) })],
+                purpose: 'Explicit INTERNAL_C14 route deactivation race',
+              }),
+            ];
+            const { revocation } = fixture.priceBarrier;
+            const revokedJob = yield* submit('INTERNAL_C14_REVOKE_DURING_PRICE_DISPATCH', revokedLists);
+            yield* revocation.armForPrice(yield* pinnedPriceId(fixture, revokedJob.jobId));
+            const heldPrice = yield* revocation.arrived.pipe(
+              Effect.timeoutOrElse({
+                duration: Duration.seconds(20),
+                orElse: () =>
+                  Effect.gen(function* describeMissingRevocationDispatch() {
+                    const status = yield* readStatus(revokedJob.jobId);
+                    const group = yield* fixture.groupOwner.diagnostic;
+                    const worker = yield* currentWorker.diagnostic;
+                    return yield* new SymmyC14ProductFixtureUnavailable({
+                      message: `The revocation Price never reached dispatch; status: ${JSON.stringify(status)}; native Group: ${group}; worker: ${worker}`,
+                    });
+                  }),
+              }),
+            );
+            const readSettledEffects = () =>
+              fixture.admin<{
+                action_key: string;
+                effect_key: string;
+                invocation_id: string;
+                job_id: string;
+                outcome: string;
+                outcome_status: string;
+                receipt: string | null;
+                receipt_kind: string | null;
+              }>`
+            select i.action_key,e.effect_key,e.owner_invocation_id as invocation_id,e.job_id,
+              e.outcome::text as outcome,e.outcome->>'status' as outcome_status,
+              e.owner_receipt::text as receipt,e.owner_receipt->>'_tag' as receipt_kind
+            from symmy_integration.job_effects e join core.action_invocations i
+              on i.tenant_id=e.tenant_id and i.action_invocation_id=e.owner_invocation_id
+            where e.tenant_id=${fixture.tenantId} and e.state='settled' and i.status='succeeded'
+              and (e.job_id in (${deferredJob.jobId},${selectedJob.jobId})
+                or (e.job_id=${revokedJob.jobId} and e.effect_key='group-create'))
+            order by e.job_id,e.effect_key`;
+            const settledBeforeRevocation = yield* readSettledEffects();
+            expect(settledBeforeRevocation).toHaveLength(4);
+            expect(settledBeforeRevocation.every(({ outcome_status }) => outcome_status === 'accepted_change')).toBe(
+              true,
+            );
+            expect(
+              settledBeforeRevocation.filter(({ action_key }) => action_key === 'commerce.pricing.define-price'),
+            ).toHaveLength(2);
+            expect(
+              settledBeforeRevocation.filter(({ receipt_kind }) => receipt_kind === 'PriceGroupCreated'),
+            ).toHaveLength(2);
+            yield* waitUntil(revokedGroupEffectiveAt);
+            const revocationGrant = yield* decodeInternalC14CapturedPriceGrant(
+              heldPrice,
+              DateTime.formatIso(yield* DateTime.now),
+            );
+            yield* bootstrapInternalC14PricingSourceAuthority({
+              grant: revocationGrant,
+              legalEntityId: fixture.legalEntityId,
+              operatorPrincipalId: fixture.integration.issuerPrincipalId,
+              operatorProviderUserId: fixture.shell.providerUserId,
+              ownedDatabase: fixture.isolated,
+              purpose: pricingFixturePurpose,
+              runtimeConnectionString: Redacted.make(fixture.isolated.connections.runtime.connectionString),
+              tenantId: fixture.tenantId,
+            });
+            // The authenticated native request has passed the worker's route check. Commit the
+            // operator's update before forwarding that same request to the receiving Action.
+            const disabled = yield* fixture.admin<{ route_id: string }>`
+          update symmy_integration.job_routes set active=false
+          where tenant_id=${fixture.tenantId} and route_id=${fixture.routeId} and active returning route_id`;
+            expect(disabled).toEqual([{ route_id: fixture.routeId }]);
+            yield* revocation.release;
+            expect(yield* revocation.reply.pipe(Effect.timeout('20 seconds'))).toEqual({
+              code: 'action_transaction_failed',
+              status: 503,
+            });
+            expect(yield* readSettledEffects()).toEqual(settledBeforeRevocation);
+            expect(
+              yield* fixture.admin<{ count: number }>`select count(*)::integer as count from pricing.prices
+            where tenant_id=${fixture.tenantId}`,
+            ).toEqual([actualPrices]);
+          });
+          const [, originallyListed] = yield* Effect.all([checkRevocation, checkRevisions], { concurrency: 2 });
+          expect(yield* countPrices).toEqual([actualPrices]);
+          const [implicitCalls] = yield* fixture.admin<{
+            count: number;
+          }>`select count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and (action_key like 'commerce.customer-context.%' or action_key like '%promotion%' or action_key like 'commerce.tax.%' or action_key like 'commerce.assortment.%')`;
+          expect(implicitCalls?.count).toBe(0);
+          yield* restarted.child.kill();
+          yield* restarted.child.exitCode;
+          yield* assertInternalC14PriceRecovery({
+            fixture,
+            originalJobId: deferredJob.jobId,
+            originalPriceRef: lostAck.provenance.canonicalLink.priceRef,
+            originalProvenance: lostAck.provenance,
+            selectedJobId: selectedJob.jobId,
+          });
+          expect(yield* fixture.priceBarrier.armedPriceCommandCount).toBe(1);
+          // Only the all-lists GET depends on the independent controls being Current. Check it
+          // after the write worker has stopped and before changing the reader's authority.
           yield* waitUntil(
             DateTime.isGreaterThan(mixedListsCurrentAt, foreignListsCurrentAt)
               ? mixedListsCurrentAt
@@ -860,217 +1127,10 @@ it.live(
               DateTime.toEpochMillis(yield* DateTime.now),
             );
           }
-          const priced = withPrices.priceLists.find(({ code }) => code === fixture.firstRecordId);
-          assert.isOk(priced?.prices);
-          expect(priced.prices.count).toBe(1);
-          expect(priced.prices.prices).toHaveLength(1);
-          const [nativePrice] = priced.prices.prices;
-          assert.isOk(nativePrice);
-          expect(nativePrice.price.outcome).toBe('PRICE_DEFINITION_CURRENT');
-          if (nativePrice.price.outcome !== 'PRICE_DEFINITION_CURRENT') {
-            return yield* new SymmyC14ProductFixtureUnavailable({
-              message: 'The accepted native Price is not Current',
-            });
-          }
-          expect(nativePrice.price.definition.priceRef.resourceType).toBe('commerce.pricing.price');
-          expect(nativePrice.price.definition.identityKey.priceGroupSelector).toEqual({
-            kind: 'PRICE_GROUP',
-            priceGroupRef: originalGroupRef,
-          });
-          const emptyPricePageResponse = yield* get('limit=100&offset=0&priceLimit=1&priceOffset=1');
-          expect(emptyPricePageResponse.status).toBe(200);
-          const emptyPricePage = yield* emptyPricePageResponse.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)),
-          );
-          expect(emptyPricePage.priceLists.find(({ code }) => code === fixture.firstRecordId)?.prices).toMatchObject({
-            count: 1,
-            limit: 1,
-            offset: 1,
-            prices: [],
-          });
-          // REVISE copies the priceRef and the revision GET /price-lists returned, unchanged.
-          const { definition: listed } = nativePrice.price;
-          const reviseOf = (amount: string, revisionId = listed.revision.revisionId) => ({
-            amount,
-            currencyCode: 'CZK',
-            expectedRevision: { revision: listed.revision.revision, revisionId },
-            operation: 'REVISE',
-            priceRef: listed.priceRef,
-          });
-          const listedPrice = () =>
-            get('limit=100&offset=0&priceLimit=1&priceOffset=0').pipe(
-              Effect.flatMap((response) => response.json),
-              Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)),
-              Effect.map((lists) => firstListedPrice(lists, fixture.firstRecordId)),
-            );
-          const beforeRevise = yield* priceCounts;
-          // A price of another list than the one the body names is refused for its item, and nothing is written.
-          const otherList = yield* settle(
-            yield* submitPrices('INTERNAL_C14_REVISE_OTHER_LIST', otherGroup.priceGroupRef, [reviseOf('30')]),
-          );
-          expect(otherList.status).toBe('completed_none');
-          expect(outcomesOf(otherList)).toEqual(['unresolved']);
-          expect(yield* priceCounts).toEqual(beforeRevise);
-          // A price that names another tenant is not accepted for its item, whatever its operation. It neither fails the
-          // request nor changes the items beside it, which are still judged on their own.
-          const foreignRefTenantId = randomUUID();
-          const ungrantedBeside = { ...batchPrice, unitBasis: { ...batchPrice.unitBasis, quantity: '3' } };
-          const foreignBatch = yield* settle(
-            yield* submitPrices('INTERNAL_C14_FOREIGN_TENANT_BATCH', originalGroupRef, [
-              { ...batchPrice, productRef: inTenant(batchPrice.productRef, foreignRefTenantId) },
-              ungrantedBeside,
-              { ...reviseOf('31'), priceRef: { ...listed.priceRef, tenantId: foreignRefTenantId } },
-            ]),
-          );
-          expect(foreignBatch.status).toBe('completed_none');
-          expect(outcomesOf(foreignBatch)).toEqual(['unsupported', 'unresolved', 'unsupported']);
-          expect(yield* priceCounts).toEqual(beforeRevise);
-          // Items are independent. A price without a source authority grant for its exact identity is held, and a
-          // revision that is no longer the current one ends conflict. Neither writes anything.
-          const ungrantedPrice = { ...batchPrice, unitBasis: { ...batchPrice.unitBasis, quantity: '2' } };
-          const stale = yield* settle(
-            yield* submitPrices('INTERNAL_C14_REVISE_STALE', originalGroupRef, [
-              ungrantedPrice,
-              reviseOf('30', randomUUID()),
-            ]),
-          );
-          expect(stale.status).toBe('completed_none');
-          expect(outcomesOf(stale)).toEqual(['unresolved', 'conflict']);
-          expect((yield* priceCounts).map(tableCounts)).toEqual(beforeRevise.map(tableCounts));
-          expect(currentRevisionOf(yield* listedPrice())).toEqual(listed.revision);
-          // The revision the caller read is the current one: the amount changes and the revision number rises. The
-          // grant of the DEFINE covers it although Pricing reads the unit quantity back with nine decimals, and the
-          // revision starts at the time the source asserts (the admission time), not at the owner clock.
-          const beforeCurrentRevise = yield* priceCounts;
-          const current = yield* settle(
-            yield* submitPrices('INTERNAL_C14_REVISE_CURRENT', originalGroupRef, [reviseOf('30')]),
-          );
-          expect(current.status).toBe('completed_all');
-          expect(outcomesOf(current)).toEqual(['accepted_change']);
-          const after = yield* priceCounts;
-          expect(after.map(tableCounts)).toEqual(
-            beforeCurrentRevise.map(({ prices, revisions }) => ({ prices, revisions: revisions + 1 })),
-          );
-          expect(currentRevisionOf(yield* listedPrice())).toMatchObject({
+          expect(currentRevisionOf(firstListedPrice(withPrices, fixture.firstRecordId))).toMatchObject({
             monetaryAmount: { amount: '30.000000000' },
-            revision: listed.revision.revision + 1,
+            revision: originallyListed.revision.revision + 1,
           });
-          // The revision the caller read is now stale: a second revision of it ends conflict and writes nothing.
-          const staleNow = yield* settle(
-            yield* submitPrices('INTERNAL_C14_REVISE_AFTER_REVISION', originalGroupRef, [reviseOf('31')]),
-          );
-          expect(outcomesOf(staleNow)).toEqual(['conflict']);
-          expect((yield* priceCounts).map(tableCounts)).toEqual(after.map(tableCounts));
-          const [actualPrices] = yield* fixture.admin<{
-            count: number;
-          }>`select count(*)::integer as count from pricing.prices where tenant_id=${fixture.tenantId}`;
-          expect(actualPrices?.count).toBe(2);
-          const [implicitCalls] = yield* fixture.admin<{
-            count: number;
-          }>`select count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and (action_key like 'commerce.customer-context.%' or action_key like '%promotion%' or action_key like 'commerce.tax.%' or action_key like 'commerce.assortment.%')`;
-          expect(implicitCalls?.count).toBe(0);
-
-          const revokedGroupEffectiveAt = DateTime.add(yield* DateTime.now, groupScheduleLeadTime);
-          const revokedLists = [
-            publicList({
-              businessCode: 'INTERNAL_C14_PRICE_GROUP_REVOKED',
-              code: 'INTERNAL_C14_REVOKED_PRICE_LIST',
-              effectiveFrom: DateTime.formatIso(revokedGroupEffectiveAt),
-              prices: [publicPrice({ ...priceFacts, at: DateTime.formatIso(revokedGroupEffectiveAt) })],
-              purpose: 'Explicit INTERNAL_C14 route deactivation race',
-            }),
-          ];
-          const { revocation } = fixture.priceBarrier;
-          yield* revocation.armForNextPrice;
-          const revokedJob = yield* submit('INTERNAL_C14_REVOKE_DURING_PRICE_DISPATCH', revokedLists);
-          yield* Effect.logInfo({ phase: 'pricing-revisions-accepted' });
-          const heldPrice = yield* revocation.arrived.pipe(
-            Effect.timeoutOrElse({
-              duration: Duration.seconds(20),
-              orElse: () =>
-                Effect.gen(function* describeMissingRevocationDispatch() {
-                  const status = yield* readStatus(revokedJob.jobId);
-                  const group = yield* fixture.groupOwner.diagnostic;
-                  const worker = yield* currentWorker.diagnostic;
-                  return yield* new SymmyC14ProductFixtureUnavailable({
-                    message: `The revocation Price never reached dispatch; status: ${JSON.stringify(status)}; native Group: ${group}; worker: ${worker}`,
-                  });
-                }),
-            }),
-          );
-          const readSettledEffects = () =>
-            fixture.admin<{
-              action_key: string;
-              effect_key: string;
-              invocation_id: string;
-              job_id: string;
-              outcome: string;
-              outcome_status: string;
-              receipt: string | null;
-              receipt_kind: string | null;
-            }>`
-            select i.action_key,e.effect_key,e.owner_invocation_id as invocation_id,e.job_id,
-              e.outcome::text as outcome,e.outcome->>'status' as outcome_status,
-              e.owner_receipt::text as receipt,e.owner_receipt->>'_tag' as receipt_kind
-            from symmy_integration.job_effects e join core.action_invocations i
-              on i.tenant_id=e.tenant_id and i.action_invocation_id=e.owner_invocation_id
-            where e.tenant_id=${fixture.tenantId} and e.state='settled' and i.status='succeeded'
-              and (e.job_id in (${deferredJob.jobId},${selectedJob.jobId})
-                or (e.job_id=${revokedJob.jobId} and e.effect_key='group-create'))
-            order by e.job_id,e.effect_key`;
-          const settledBeforeRevocation = yield* readSettledEffects();
-          expect(settledBeforeRevocation).toHaveLength(4);
-          expect(settledBeforeRevocation.every(({ outcome_status }) => outcome_status === 'accepted_change')).toBe(
-            true,
-          );
-          expect(
-            settledBeforeRevocation.filter(({ action_key }) => action_key === 'commerce.pricing.define-price'),
-          ).toHaveLength(2);
-          expect(
-            settledBeforeRevocation.filter(({ receipt_kind }) => receipt_kind === 'PriceGroupCreated'),
-          ).toHaveLength(2);
-          yield* waitUntil(revokedGroupEffectiveAt);
-          const revocationGrant = yield* decodeInternalC14CapturedPriceGrant(
-            heldPrice,
-            DateTime.formatIso(yield* DateTime.now),
-          );
-          yield* bootstrapInternalC14PricingSourceAuthority({
-            grant: revocationGrant,
-            legalEntityId: fixture.legalEntityId,
-            operatorPrincipalId: fixture.integration.issuerPrincipalId,
-            operatorProviderUserId: fixture.shell.providerUserId,
-            ownedDatabase: fixture.isolated,
-            purpose: pricingFixturePurpose,
-            runtimeConnectionString: Redacted.make(fixture.isolated.connections.runtime.connectionString),
-            tenantId: fixture.tenantId,
-          });
-          // The authenticated native request has passed the worker's route check. Commit the
-          // operator's update before forwarding that same request to the receiving Action.
-          const disabled = yield* fixture.admin<{ route_id: string }>`
-          update symmy_integration.job_routes set active=false
-          where tenant_id=${fixture.tenantId} and route_id=${fixture.routeId} and active returning route_id`;
-          expect(disabled).toEqual([{ route_id: fixture.routeId }]);
-          yield* revocation.release;
-          expect(yield* revocation.reply.pipe(Effect.timeout('20 seconds'))).toEqual({
-            code: 'action_transaction_failed',
-            status: 503,
-          });
-          expect(yield* readSettledEffects()).toEqual(settledBeforeRevocation);
-          expect(
-            yield* fixture.admin<{ count: number }>`select count(*)::integer as count from pricing.prices
-            where tenant_id=${fixture.tenantId}`,
-          ).toEqual([actualPrices]);
-
-          yield* restarted.child.kill();
-          yield* restarted.child.exitCode;
-          yield* assertInternalC14PriceRecovery({
-            fixture,
-            originalJobId: deferredJob.jobId,
-            originalPriceRef: lostAck.provenance.canonicalLink.priceRef,
-            originalProvenance: lostAck.provenance,
-            selectedJobId: selectedJob.jobId,
-          });
-          expect(yield* fixture.priceBarrier.armedPriceCommandCount).toBe(1);
           // The API key supplies the Symmy route proof; the System receiver supplies the Price Group read enrollment.
           const reader = yield* makeOwnedSystemPriceGroupReaderWorkloadControlNative({
             operatorPrincipalId: fixture.integration.issuerPrincipalId,

@@ -7,7 +7,7 @@ import type { Redacted } from 'effect';
 
 import { askDiscovery } from './commerce-search-discovery-answers.mts';
 import type { DiscoveryQuestion, DiscoveryRoute } from './commerce-search-discovery-answers.mts';
-import { verifyB2bPublicGroups } from './commerce-search-discovery-b2b-groups.mts';
+import { publishB2bPublicGroups, verifyB2bPublicGroups } from './commerce-search-discovery-b2b-groups.mts';
 import { seedDiscoveryCompanyProducts } from './commerce-search-discovery-catalog.mts';
 import {
   callDiscoveryAsPerson,
@@ -21,6 +21,7 @@ import type { DiscoveryAnswer, DiscoveryStorefrontClient } from './commerce-sear
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import {
   initializePopulation,
+  prepareDiscoveryRelease,
   publishSlice,
   registerStorefront,
   requestSlice,
@@ -29,6 +30,7 @@ import {
 import type { Host } from './commerce-search-discovery-host.spec.mts';
 import { seedDiscoveryCompanyPolicy } from './commerce-search-discovery-policy.mts';
 import { runDiscoveryCycleUntil } from './commerce-search-discovery-runner-cycle.mts';
+import { warmDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
 /**
  * #1626 B1, #1627 B2 and #1705 H2: business buyers search the real chain, storefront API -> Customer Context ->
@@ -112,46 +114,62 @@ const prepare = Effect.fnUntraced(function* prepare(host: Host) {
   const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
   const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
   const storefrontAppId = randomUUID();
-  const { storefrontRegistrationId } = yield* registerStorefront(host, storefrontAppId, ['B2C', 'B2B']);
-  yield* initializePopulation(host);
-  const [shared, beta, gama, delta] = yield* seedDiscoveryCompanyProducts(
-    access,
-    [titles.shared, titles.beta, titles.gama, titles.delta],
-    true,
+  const [{ storefrontRegistrationId }] = yield* Effect.all(
+    [registerStorefront(host, storefrontAppId, ['B2C', 'B2B']), initializePopulation(host)],
+    { concurrency: 2 },
   );
+  const people = yield* host.companyPeople;
+  const companyAccess = { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId };
+  const cccBaseUrl = ownerBaseUrl('commerce-customer-context');
+  // Party and Customer Context need the seller, not Catalog or Market. Keep the two
+  // onboardings in order: they both appoint the same administrator.
+  const [products, policy, companies] = yield* Effect.all(
+    [
+      seedDiscoveryCompanyProducts(access, [titles.shared, titles.beta, titles.gama, titles.delta], true),
+      seedDiscoveryCompanyPolicy({ ...access, legalEntityId, storefrontAppId, storefrontRegistrationId }),
+      Effect.gen(function* registerCompanies() {
+        const a = yield* onboardDiscoveryCompany(companyAccess, people.administrator.principalId);
+        const b = yield* onboardDiscoveryCompany(companyAccess, people.administrator.principalId);
+        return { a, b };
+      }),
+    ],
+    { concurrency: 3 },
+  );
+  const [shared, beta, gama, delta] = products;
   if (shared === undefined || beta === undefined || gama === undefined || delta === undefined) {
     return yield* Effect.fail(failure('missing Catalog Products'));
   }
-  const policy = yield* seedDiscoveryCompanyPolicy({
-    ...access,
-    legalEntityId,
-    storefrontAppId,
-    storefrontRegistrationId,
-  });
-  yield* policy.allow(shared, 'B2C');
-  yield* policy.allow(shared, 'B2B');
-  const people = yield* host.companyPeople;
-  const companyAccess = { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId };
-  const a = yield* onboardDiscoveryCompany(companyAccess, people.administrator.principalId);
-  const b = yield* onboardDiscoveryCompany(companyAccess, people.administrator.principalId);
-  yield* policy.allow(beta, 'B2B', b.counterpartyId);
-  yield* refusedBindings(policy, { beta, shared }, b);
+  // Sign in after both appointments, before the first buyer grant. The session endpoint
+  // does not read the seller's rules; keep all Assortment writes in their original order.
+  const [sessions] = yield* Effect.all(
+    [
+      Effect.all(
+        {
+          administrator: signInDiscoveryPerson(cccBaseUrl, people.administrator),
+          buyerA: signInDiscoveryPerson(cccBaseUrl, people.buyerA),
+          buyerB: signInDiscoveryPerson(cccBaseUrl, people.buyerB),
+          buyerC: signInDiscoveryPerson(cccBaseUrl, people.buyerC),
+        },
+        { concurrency: 2 },
+      ),
+      Effect.gen(function* bindProducts() {
+        yield* policy.allow(shared, 'B2C');
+        yield* policy.allow(shared, 'B2B');
+        yield* policy.allow(beta, 'B2B', companies.b.counterpartyId);
+        yield* refusedBindings(policy, { beta, shared }, companies.b);
+      }),
+    ],
+    { concurrency: 2 },
+  );
   const guest = {
     d24BaseUrl: ownerBaseUrl('commerce-storefront-api'),
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     storefront: host.storefront,
   };
-  const cccBaseUrl = ownerBaseUrl('commerce-customer-context');
-  const sessions = {
-    administrator: yield* signInDiscoveryPerson(cccBaseUrl, people.administrator),
-    buyerA: yield* signInDiscoveryPerson(cccBaseUrl, people.buyerA),
-    buyerB: yield* signInDiscoveryPerson(cccBaseUrl, people.buyerB),
-    buyerC: yield* signInDiscoveryPerson(cccBaseUrl, people.buyerC),
-  };
   return {
-    a,
+    a: companies.a,
     access,
-    b,
+    b: companies.b,
     companyAccess,
     guest,
     people,
@@ -171,13 +189,14 @@ const asBuyer = Effect.fnUntraced(function* asBuyer(
   marketId: string,
 ) {
   const b2b = { counterpartyId: company.counterpartyId, marketId };
-  const answers: DiscoveryAnswer[] = [];
-  for (const [route, question] of questions) {
-    answers.push(
-      yield* callDiscoveryAsPerson(client, session, { body: { ...question, b2b }, method: 'POST', path: route }),
-    );
-  }
-  return answers;
+  // Every read has its own correlation ID. Preserve listing-first order, and join all
+  // three answers before any policy, grant or Catalog change.
+  return yield* Effect.forEach(
+    questions,
+    ([route, question]) =>
+      callDiscoveryAsPerson(client, session, { body: { ...question, b2b }, method: 'POST', path: route }),
+    { concurrency: 3 },
+  );
 });
 
 const listingCursor = Effect.fnUntraced(function* listingCursor(
@@ -213,11 +232,9 @@ const continueListing = (
 
 const asGuest = Effect.fnUntraced(function* asGuest(prepared: Prepared) {
   const guest = yield* mintDiscoveryGuestClient(prepared.guest);
-  const answers: string[] = [];
-  for (const [route, question] of questions) {
-    answers.push(yield* askDiscovery(guest, route, question));
-  }
-  return answers;
+  return yield* Effect.forEach(questions, ([route, question]) => askDiscovery(guest, route, question), {
+    concurrency: 3,
+  });
 });
 
 const succeeded = (answers: readonly DiscoveryAnswer[]) => answers.every(({ status }) => status === 200);
@@ -236,12 +253,12 @@ const startJourney = Effect.fnUntraced(function* startJourney(host: Host) {
   const { admin, legalEntityId, tenantId } = host;
   const lanes = observeDiscoveryCompanyLanes(admin, { ...slice, tenantId });
   /** An explicit reconcile, run until the companies' indexes satisfy `ready` and the runner is idle again. */
-  const settle = (what: string, ready: (current: Lanes, sourceEpoch: bigint) => boolean) =>
+  const settle = (worker: Host['worker'], what: string, ready: (current: Lanes, sourceEpoch: bigint) => boolean) =>
     Effect.gen(function* reconcileUntil() {
       const request = yield* requestSlice(host, 'RECONCILE', slice);
       const epoch = BigInt(request.expectedCatalogBasis.sourceEpoch);
       yield* runDiscoveryCycleUntil(
-        { ...host.worker, ...slice, ...request, admin, legalEntityId, tenantId },
+        { ...worker, ...slice, ...request, admin, legalEntityId, tenantId },
         lanes.pipe(Effect.map((current) => ready(current, epoch))),
         what,
       );
@@ -257,6 +274,7 @@ export type Journey = Effect.Success<ReturnType<typeof startJourney>>;
 /** Companies A and B get their indexes; B's buyer and a Guest are recorded before A's private Product exists. */
 const enrolFirstCompanies = Effect.fnUntraced(function* enrolFirstCompanies(journey: Journey) {
   const { a, b, people, sessions, slice } = journey.prepared;
+  const worker = yield* warmDiscoveryWorker(journey.host.worker);
   const grantA = yield* grantDiscoveryBuyer(
     yield* journey.client(),
     sessions.administrator,
@@ -269,11 +287,16 @@ const enrolFirstCompanies = Effect.fnUntraced(function* enrolFirstCompanies(jour
     b.counterpartyId,
     people.buyerB.principalId,
   );
-  yield* publishSlice(journey.host, 'ENROLL', slice);
-  yield* journey.settle(
-    'an index for companies A and B',
-    (current) => current.has(a.counterpartyId) && current.has(b.counterpartyId),
-  );
+  // ENROLL builds all companies already registered with this seller. Require both serving
+  // indexes at that boundary, rather than issuing a repair that could mask a missed enrolment.
+  const { expectedCatalogBasis } = yield* publishSlice({ ...journey.host, worker }, 'ENROLL', slice);
+  const enrolled = yield* journey.lanes;
+  for (const company of [a, b]) {
+    const epoch = enrolled.get(company.counterpartyId)?.sourceEpoch;
+    if (epoch === undefined || epoch === null || BigInt(epoch) < BigInt(expectedCatalogBasis.sourceEpoch)) {
+      return yield* Effect.fail(failure('ENROLL did not serve both companies on the current Catalog'));
+    }
+  }
   // Read independent identities together, but finish both snapshots before changing the Catalog.
   const [bBefore, guestBefore] = yield* Effect.all([journey.buyer(sessions.buyerB, b), asGuest(journey.prepared)], {
     concurrency: 2,
@@ -291,12 +314,13 @@ const privateProduct = Effect.fnUntraced(function* privateProduct(
 ) {
   const { a, b, policy, products, sessions } = journey.prepared;
   yield* Effect.logInfo('D26 scenario B1/B2-1: company A finds its private Product');
+  const worker = yield* warmDiscoveryWorker(journey.host.worker);
   const [alfa] = yield* seedDiscoveryCompanyProducts(journey.prepared.access, [titles.alfa], false);
   if (alfa === undefined) {
     return yield* Effect.fail(failure('missing the private Product'));
   }
   yield* policy.allow(alfa, 'B2B', a.counterpartyId);
-  yield* journey.settle("both companies' indexes on the Catalog with A's private Product", (current, epoch) =>
+  yield* journey.settle(worker, "both companies' indexes on the Catalog with A's private Product", (current, epoch) =>
     [a.counterpartyId, b.counterpartyId].every((id) => {
       const lane = current.get(id);
       return lane !== undefined && lane.sourceEpoch !== null && BigInt(lane.sourceEpoch) >= epoch;
@@ -328,8 +352,10 @@ const privateProduct = Effect.fnUntraced(function* privateProduct(
 const otherCompany = Effect.fnUntraced(function* otherCompany(journey: Journey) {
   const { b, sessions } = journey.prepared;
   yield* Effect.logInfo('D26 scenario B2-F03: naming another company is refused like an unknown one');
-  const other = yield* journey.buyer(sessions.buyerA, b);
-  const unknown = yield* journey.buyer(sessions.buyerA, { counterpartyId: randomUUID() });
+  const [other, unknown] = yield* Effect.all(
+    [journey.buyer(sessions.buyerA, b), journey.buyer(sessions.buyerA, { counterpartyId: randomUUID() })],
+    { concurrency: 2 },
+  );
   if (
     !refusedAs(other, 403, 'PROFILE_ACCESS_DENIED') ||
     !isDeepStrictEqual(other.map(comparable), unknown.map(comparable))
@@ -343,12 +369,13 @@ const otherCompany = Effect.fnUntraced(function* otherCompany(journey: Journey) 
 const movedPolicy = Effect.fnUntraced(function* movedPolicy(journey: Journey, alfa: string) {
   const { a, policy, products, sessions } = journey.prepared;
   yield* Effect.logInfo('D26 scenario F3-F10: a policy change after the seal is unavailable until the rebuild');
+  const worker = yield* warmDiscoveryWorker(journey.host.worker);
   const beforeChange = (yield* journey.lanes).get(a.counterpartyId)?.revision;
   yield* policy.allow(products.delta, 'B2B', a.counterpartyId);
   if (!refusedAs(yield* journey.buyer(sessions.buyerA, a), 503, 'SEARCH_UNAVAILABLE')) {
     return yield* Effect.fail(failure("a moved policy did not make A's answers unavailable"));
   }
-  yield* journey.settle("A's index rebuilt for the new policy", (current) => {
+  yield* journey.settle(worker, "A's index rebuilt for the new policy", (current) => {
     const revision = current.get(a.counterpartyId)?.revision;
     return revision !== undefined && revision !== beforeChange;
   });
@@ -403,7 +430,10 @@ const revokeGrant = Effect.fnUntraced(function* revokeGrant(journey: Journey, gr
 });
 
 /** Scenario 7: a company enrolled later gets its index after an explicit reconcile and sees only its own. */
-const lateCompany = Effect.fnUntraced(function* lateCompany(journey: Journey, alfa: string) {
+const lateCompany = Effect.fnUntraced(function* lateCompany(
+  journey: Journey,
+  alfa: Effect.Success<ReturnType<typeof privateProduct>>,
+) {
   const { companyAccess, people, policy, products, sessions } = journey.prepared;
   yield* Effect.logInfo('D26 scenario enrolment: company C gets its index after an explicit reconcile');
   const c: Company = yield* onboardDiscoveryCompany(companyAccess, people.administrator.principalId);
@@ -418,7 +448,9 @@ const lateCompany = Effect.fnUntraced(function* lateCompany(journey: Journey, al
   if (succeeded(unbuilt) && mentions(textsOf(unbuilt), products.gama)) {
     return yield* Effect.fail(failure('C was served before its index exists'));
   }
-  yield* journey.settle('an index for company C', (current) => current.has(c.counterpartyId));
+  // Keep the worker stopped through the negative probes. One explicit reconcile must now
+  // both admit C and bring the existing B lane up to the new Categories' Catalog epoch.
+  const groups = yield* publishB2bPublicGroups(journey, { alfa, c });
   const answers = yield* journey.buyer(sessions.buyerC, c);
   if (
     !succeeded(answers) ||
@@ -427,7 +459,7 @@ const lateCompany = Effect.fnUntraced(function* lateCompany(journey: Journey, al
   ) {
     return yield* Effect.fail(failure("C's buyer does not find exactly C's Products"));
   }
-  return c;
+  return groups;
 });
 
 const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
@@ -438,12 +470,12 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   yield* movedPolicy(journey, alfa);
   yield* switchCompany(journey, alfa);
   yield* revokeGrant(journey, before.grantA, alfa);
-  const c = yield* lateCompany(journey, alfa);
-  yield* verifyB2bPublicGroups(journey, { alfa, c });
+  const groups = yield* lateCompany(journey, alfa);
+  yield* verifyB2bPublicGroups(journey, groups);
 });
 
 export const runB2bDiscovery = Effect.gen(function* runB2bDiscovery() {
-  const host = yield* startDiscoveryHost({ companies: true });
+  const host = yield* startDiscoveryHost(yield* prepareDiscoveryRelease('companies'));
   // Owners answer a refusal with a code; its reason is in their own log, printed here on any failure.
   return yield* runJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
 });

@@ -32,6 +32,7 @@ import {
   scenarioUid,
   withProjectionTenant,
 } from '../support/projection-tenant-scenario.ts';
+import { projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 
 /*
  * The tenant scope fence under the real writer, journal store, PostgreSQL and SpiceDB: what happens to the fence when
@@ -171,14 +172,47 @@ const actionHoldingFence = (
 
 const LeaseLeftSchema = Schema.Array(Schema.Struct({ seconds: Schema.Number }));
 
-/** How much of the held fence's lease is left now, on the database clock. */
-const leaseLeft = (admin: PgClient.PgClient, tenantId: TenantId) =>
-  admin
-    .unsafe(
-      `select extract(epoch from lease_expires_at - clock_timestamp())::float8 as seconds
-         from core.access_scope_fences where tenant_id = '${tenantId}' and state = 'Changing'`,
-    )
-    .pipe(Effect.orDie, Effect.flatMap(Schema.decodeUnknownEffect(LeaseLeftSchema)), Effect.orDie);
+/** Observe the initial take after the row lock, before any projection, RPC or renewal.
+ * Sampling the database clock from the engine gate instead charges that work to the lease.
+ * This trigger belongs only to the case's private database and never changes the fence. */
+const observeFenceTake = (admin: PgClient.PgClient) =>
+  Effect.forEach(
+    [
+      'create table public.fence_takes (operation_id uuid primary key, seconds float8 not null)',
+      'grant insert on public.fence_takes to ontos_runtime',
+      `create function public.observe_fence_take() returns trigger language plpgsql as $$
+         begin
+           insert into public.fence_takes values
+             (new.owning_operation_id, extract(epoch from new.lease_expires_at - clock_timestamp()));
+           return null;
+         end $$`,
+      `create trigger observe_fence_take after update on core.access_scope_fences
+         for each row when (old.state = 'Ready' and new.state = 'Changing')
+         execute function public.observe_fence_take()`,
+    ],
+    (statement) => admin.unsafe(statement).pipe(Effect.orDie),
+    { discard: true },
+  );
+
+const leaseAtTake = (admin: PgClient.PgClient, tenantId: TenantId) =>
+  admin`select t.seconds from public.fence_takes t
+    join core.access_scope_fences f on f.owning_operation_id = t.operation_id
+    where f.tenant_id = ${tenantId} and f.state = 'Changing'`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(LeaseLeftSchema)),
+    Effect.orDie,
+  );
+
+/** The Action is the sole holder of a shared fence lock in this case. Start the two
+ * real seconds only once PostgreSQL sees the writer waiting behind it. */
+const waitForBlockedTake = (admin: PgClient.PgClient) =>
+  admin`select 1 from pg_stat_activity w join pg_locks b on b.pid = any(pg_blocking_pids(w.pid))
+    where w.datname = current_database() and b.relation = 'core.access_scope_fences'::regclass
+      and b.granted and b.mode = 'RowShareLock'`.pipe(
+    Effect.tap((rows) => (rows.length === 0 ? Effect.sleep('20 millis') : Effect.void)),
+    Effect.repeat({ until: (rows) => rows.length > 0 }),
+    Effect.timeout('10 seconds'),
+    Effect.orDie,
+  );
 
 /** The runtime role can no longer write the fence: every lease renewal fails, and none is refused. */
 const renewalsFail = (admin: PgClient.PgClient, failing: boolean) =>
@@ -436,9 +470,11 @@ const changeBehindAHolder = (tenantId: TenantId, admin: PgClient.PgClient) =>
     return yield* Effect.void;
   });
 
-const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+const nativeServices = projectionScenarioLayer({ envPath: '/dev/null' }).pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
+);
 
-it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence', (suite) => {
+it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the tenant scope fence', (suite) => {
   suite.effect('a reconcile interrupted inside its engine write still finishes, commits and releases the fence', () =>
     Effect.gen(function* interruptedReconcile() {
       const gate = {
@@ -826,6 +862,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
           (tenantId, admin) =>
             Effect.gen(function* takeBehindAction() {
               const scope = yield* bootstrapTenant(tenantId);
+              yield* observeFenceTake(admin);
               yield* Ref.set(gate.armed, true);
               yield* Effect.addFinalizer(letGoOf(gate.letGo));
               yield* Effect.addFinalizer(letGoOf(lock.release));
@@ -837,14 +874,12 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
               const writer = yield* AccessProjectionWriter;
               const holder = yield* writer.reconcileTenant({ scope }).pipe(Effect.provide(clock), Effect.forkChild);
               // The take waits behind the Action: two real seconds, and a minute on the holder's clock.
+              const blocked = yield* Effect.exit(waitForBlockedTake(admin));
               yield* Effect.sleep('2 seconds');
               yield* TestClock.adjust('60 seconds').pipe(Effect.provide(clock));
               yield* Deferred.succeed(lock.release, true);
               yield* Fiber.join(action);
               yield* Deferred.await(gate.entered);
-              // The lease is counted from when the take wrote it, not from its transaction's start two seconds before.
-              const [left] = yield* leaseLeft(admin, tenantId);
-              expect(left?.seconds).toBeGreaterThan(119);
               // From now on no renewal succeeds, and none is refused: only the 90-second limit can stop the holder.
               yield* renewalsFail(admin, true);
               yield* TestClock.adjust('35 seconds').pipe(Effect.provide(clock));
@@ -856,6 +891,11 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
               yield* renewalsFail(admin, false);
               const [held] = yield* tenantFence(admin, tenantId);
               expect(held?.state).toBe('Changing');
+              // Assert only after releasing and joining the uninterruptible writer. A failed
+              // observation must not strand it on its private, no-longer-advancing clock.
+              yield* blocked;
+              const [left] = yield* leaseAtTake(admin, tenantId);
+              expect(left?.seconds).toBeGreaterThan(119);
             }),
         );
       }),

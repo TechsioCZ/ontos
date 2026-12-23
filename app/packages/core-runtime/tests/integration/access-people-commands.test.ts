@@ -1,4 +1,3 @@
-import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema } from 'effect';
@@ -14,10 +13,7 @@ import { legalEntityScopeId, tenantContextScopeId } from '../../src/access/boots
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
 import { writeRoleCreation } from '../../src/access/changes/role-revision.ts';
-import {
-  makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
-} from '../../src/access/compiler/spice-db-compiler.ts';
+import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
@@ -51,7 +47,6 @@ import {
   AccessPeopleStoreLive,
   PEOPLE_CHANGE_LOCK_NAMESPACE,
 } from '../../src/access/intent/people-store.ts';
-import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { AccessTeamStore, makeAccessTeamDrizzleStore } from '../../src/access/intent/teams.ts';
 import { TenantIntentLoader, TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
@@ -62,18 +57,11 @@ import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-d
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import {
-  createTemplateDatabase,
-  insertTenantStatement,
-  replacedDatabase,
-} from '../support/access-scenarios/database.ts';
+import { insertTenantStatement } from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
@@ -232,38 +220,18 @@ interface Tenant {
  */
 const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* tenantScenario() {
-    const connections = yield* loadDatabaseConnectionPair();
     const crypto = yield* SecureRandom.SecureRandom;
-    const configuration = yield* loadSpiceDbConfig();
-    const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-    const database = `access_people_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-      maxConnections: 2,
-    });
-    yield* createTemplateDatabase(admin);
+    const { admin, runtimeUrl } = yield* acquireScenarioDatabase(2);
     const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId);
-    const runtime = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
+    const runtime = yield* makeTestPgClient(runtimeUrl, {
       maxConnections: 3,
     });
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-    yield* Effect.acquireUseRelease(
-      Effect.sync(() => newSpiceDbGrpcClient(configuration)),
-      (client) =>
-        Effect.tryPromise(() =>
-          client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-        ).pipe(Effect.orDie),
-      (client) => Effect.sync(() => client.close()),
-    );
-    const compiler = makeAccessProjectionCompiler(makeAccessProjectionTransport(configuration));
     const platforms = Layer.mergeAll(
       Layer.succeed(CoreDatabase, { executor }),
       Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
-      Layer.succeed(AccessProjectionCompiler, compiler),
+      CoreAuthorizationProjectionCompilerLive,
       NodeServices.layer,
     );
     const stores = Layer.mergeAll(
@@ -512,9 +480,13 @@ const keysOf = (entries: readonly CatalogSnapshotEntry[]) => entries.map(({ key 
 /** The next release is published after the bootstrap's, whatever the clock reads. */
 const nextReleaseAt = DateTime.toDateUtc(DateTime.makeUnsafe('2029-01-01T00:00:00Z'));
 
-const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+const nativeServices = projectionScenarioLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
+);
 
-it.layer(nativeServices, { excludeTestServices: true })('people commands on the real stores', (suite) => {
+const tenantSuite = it.layer(nativeServices, { concurrent: true, excludeTestServices: true });
+
+tenantSuite('people commands on the real stores', (suite) => {
   suite.effect('grants a newly created role through its first assignment, once the tenant is reconciled', () =>
     withTenant((tenant) =>
       Effect.gen(function* firstAssignmentGrants() {

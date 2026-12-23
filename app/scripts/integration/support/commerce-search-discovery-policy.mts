@@ -60,12 +60,15 @@ interface DiscoveryScopeInput {
   readonly tenantId: string;
 }
 
-interface DiscoveryPolicyInput extends DiscoveryScopeInput {
+interface LinkPolicyInput extends DiscoveryScopeInput {
   readonly deniedProductId: string;
   readonly hiddenProductId: string;
+  readonly permittedProductId: string;
+}
+
+interface DiscoveryPolicyInput extends LinkPolicyInput {
   readonly limitProductIds: readonly string[];
   readonly maximumProductIds: readonly string[];
-  readonly permittedProductId: string;
   readonly rankingProductIds: readonly string[];
   readonly retailProfileId: string;
 }
@@ -369,6 +372,21 @@ export const seedDiscoverySecondPolicy = Effect.fn('Discovery.seedSecondPolicy')
     }),
   );
   return { commercialScope, marketId, suspendMarket };
+});
+
+export const seedDiscoveryLinkPolicy = Effect.fn('Discovery.seedLinkPolicy')(function* seedLinkPolicy(
+  input: LinkPolicyInput,
+) {
+  const { deniedProductId, hiddenProductId, permittedProductId, storefrontRegistrationId } = input;
+  const products = [hiddenProductId, permittedProductId, deniedProductId];
+  if (new Set(products).size !== 3 || ![...products, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)) {
+    return yield* Effect.fail(new Error('Discovery links need three distinct Products and a Storefront registration'));
+  }
+  const { bindVisibility, marketId } = yield* preparePolicy(input, products);
+  yield* bindVisibility(hiddenProductId, 'DENY');
+  yield* bindVisibility(permittedProductId, 'ALLOW');
+  yield* bindVisibility(deniedProductId, 'DENY');
+  return { marketId };
 });
 
 export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {

@@ -15,7 +15,7 @@ import { toSortedCells } from '../../src/access/changes/cells.ts';
 import { writeRoleCreation, writeRoleRevision } from '../../src/access/changes/role-revision.ts';
 import {
   makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
+  makeDeferredAccessProjectionTransport,
 } from '../../src/access/compiler/spice-db-compiler.ts';
 import type { AccessProjectionTransport } from '../../src/access/compiler/spice-db-compiler.ts';
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
@@ -56,7 +56,6 @@ import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-d
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import { replaceAgentOperatorsActionKey } from '../../src/modules/actions/agent-operator-command.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
@@ -64,11 +63,8 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import { outboxProducerModuleKey, outboxTopic } from '../../src/outbox/core-identity-principal-lifecycle-changed-v1.ts';
 import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
-import {
-  createTemplateDatabase,
-  insertTenantStatement,
-  replacedDatabase,
-} from '../support/access-scenarios/database.ts';
+import { insertTenantStatement } from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, scenarioTemplateLayer } from '../support/access-scenarios/template.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
@@ -362,22 +358,12 @@ const without = (kept: readonly Cell[], gone: readonly Cell[]) => {
 
 const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value, Failure>) =>
   Effect.gen(function* tenantScenario() {
-    const pair = yield* loadDatabaseConnectionPair();
     const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* loadSpiceDbConfig();
-    const bootstrapConnection = yield* makeTestPgClient(pair.admin.connectionString, { maxConnections: 1 });
-    const database = `access_agents_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    const admin = yield* makeTestPgClient(replacedDatabase(pair.admin.connectionString, database), {
-      maxConnections: 2,
-    });
-    yield* createTemplateDatabase(admin);
+    const { admin, runtimeUrl } = yield* acquireScenarioDatabase(2);
     const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
     yield* seedTenant(admin, tenantId);
-    const runtime = yield* makeTestPgClient(replacedDatabase(pair.runtime.connectionString, database), {
+    const runtime = yield* makeTestPgClient(runtimeUrl, {
       maxConnections: 3,
     });
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
@@ -392,7 +378,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
     ]);
     const named: NamedTypes = { calls: [], types: new Set() };
     const compiler = makeAccessProjectionCompiler(
-      recordingProjectionTransport(named, makeAccessProjectionTransport(configuration)),
+      recordingProjectionTransport(named, yield* makeDeferredAccessProjectionTransport(Effect.succeed(configuration))),
     );
     const platforms = Layer.mergeAll(
       Layer.succeed(CoreDatabase, { executor }),
@@ -578,9 +564,13 @@ const connectedReader = (tenant: Tenant) =>
     return { connection, everything, reader, readerAssignment };
   });
 
-const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+const nativeServices = scenarioTemplateLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
+);
 
-it.layer(nativeServices, { excludeTestServices: true })('an agent on authorization v2', (suite) => {
+const tenantSuite = it.layer(nativeServices, { concurrent: true, excludeTestServices: true });
+
+tenantSuite('an agent on authorization v2', (suite) => {
   suite.effect('reads within its role as the agent, and nothing beyond the role or the consent', () =>
     withTenant((tenant) =>
       Effect.gen(function* withinTheRole() {

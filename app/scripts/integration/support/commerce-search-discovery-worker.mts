@@ -1,10 +1,13 @@
-import { Effect } from 'effect';
+import { randomUUID } from 'node:crypto';
+
+import type { OntosModuleDeploymentContract } from '@app/core-runtime';
+import { Effect, Fiber, FileSystem } from 'effect';
 import type { Redacted } from 'effect';
 import type { ChildProcessSpawner } from 'effect/process';
 import type { Statement } from 'effect/sql';
 
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
-import { buildProductWorker, publishedOwnerContracts, startProductWorker } from './symmy-c14-product-runtime.mts';
+import { buildProductWorker, startProductWorker } from './symmy-c14-product-runtime.mts';
 
 const owner = 'commerce-search';
 const requiredEnvironment = [
@@ -13,13 +16,13 @@ const requiredEnvironment = [
   'ONTOS_SHELL_GATEWAY_BASE_URL',
 ] as const;
 
-export const startDiscoveryWorker = Effect.fn('DiscoveryRunner.startWorker')(function* startWorker(input: {
+export const prepareDiscoveryWorker = Effect.fn('DiscoveryRunner.prepareWorker')(function* prepareWorker(input: {
   readonly admin: Statement.Constructor;
   readonly buildMarker: string;
   readonly environment: Readonly<Record<string, string>>;
   /** Commerce Search's own module key, handed over on the worker's private channel. */
   readonly moduleKey: Redacted.Redacted;
-  readonly requestId: string;
+  readonly workerContract: OntosModuleDeploymentContract;
 }) {
   // The shared process launcher inherits its environment. Never let a local default select another
   // database, composition or module identity when the fixture omitted its own.
@@ -27,12 +30,10 @@ export const startDiscoveryWorker = Effect.fn('DiscoveryRunner.startWorker')(fun
   if (missing.length > 0) {
     return yield* Effect.fail(new Error(`Discovery worker missing configuration: ${missing.join(', ')}`));
   }
-  const [contract] = yield* publishedOwnerContracts([owner]).pipe(
-    Effect.mapError(() => new Error('Discovery worker requires the published commerce-search module contract')),
-  );
+  const contract = input.workerContract;
   const { producerModuleKey, topic, workerKey } = discoveryProjectionWorker;
   if (
-    contract?.deployment.appId !== owner ||
+    contract.deployment.appId !== owner ||
     contract.manifest.module.id !== producerModuleKey ||
     contract.deployment.buildMarker !== input.buildMarker
   ) {
@@ -49,18 +50,52 @@ export const startDiscoveryWorker = Effect.fn('DiscoveryRunner.startWorker')(fun
     return yield* Effect.fail(new Error('Commerce Search deployment is missing the projection worker subscription'));
   }
   const artifact = yield* buildProductWorker(contract);
-  // Take the database watermark before spawn: the first delivery may settle before we see readiness.
-  const [start] = yield* input.admin<{ readonly watermark: string }>`select clock_timestamp()::text as watermark`;
-  if (start === undefined) {
+  const files = yield* FileSystem.FileSystem;
+  const gate = `${yield* files.makeTempDirectoryScoped({ prefix: 'discovery-' })}/start`;
+  const [entered] = yield* input.admin<{ readonly at: string }>`select clock_timestamp()::text as at`;
+  if (entered === undefined) {
     return yield* Effect.fail(new Error('Discovery worker could not establish its observation watermark'));
   }
+  // The claim owner identifies the process, never an Action. One process may serve two ENROLLs.
   const { child, diagnostic } = yield* startProductWorker(
     artifact,
-    { ...input.environment, ONTOS_C14_WORKER_CLAIM_OWNER: `commerce.search-outbox-worker:${input.requestId}` },
+    {
+      ...input.environment,
+      ONTOS_C14_WORKER_CLAIM_OWNER: `commerce.search-outbox-worker:${randomUUID()}`,
+      ONTOS_C14_WORKER_START_GATE: gate,
+    },
     input.moduleKey,
     owner,
   );
-  return { child, diagnostic, watermark: start.watermark };
+  const start = Effect.gen(function* startAfterAdmission() {
+    // One worker per private database. Fail even if a premature claim during setup has
+    // already settled, then require a fresh delivery on the far side of the gate.
+    const [row] = yield* input.admin<{ readonly watermark: string }>`select clock_timestamp()::text as watermark
+      where not exists (
+        select 1 from core.outbox_attempts a
+        join core.outbox_deliveries d on d.outbox_delivery_id=a.outbox_delivery_id
+        where d.consumer_module_key=${producerModuleKey} and a.started_at>=${entered.at}::timestamptz
+      )`;
+    if (row === undefined) {
+      return yield* Effect.fail(new Error('Discovery delivery started before the worker gate opened'));
+    }
+    yield* files.writeFileString(gate, '', { flag: 'wx' });
+    return row.watermark;
+  });
+  return { child, diagnostic, start };
+});
+
+export interface DiscoveryWorker {
+  readonly prepare: ReturnType<typeof prepareDiscoveryWorker>;
+}
+
+/** Start exactly this cycle's process while the seller is being prepared. Its runtime awaits
+ * the private gate before entering the polling loop, so it cannot claim during a negative probe. */
+export const warmDiscoveryWorker = Effect.fn('DiscoveryRunner.warmWorker')(function* warmWorker(
+  worker: DiscoveryWorker,
+) {
+  const ready = yield* Effect.forkScoped(worker.prepare, { startImmediately: true });
+  return { prepare: Fiber.join(ready) };
 });
 
 type Worker = Pick<ChildProcessSpawner.ChildProcessHandle, 'exitCode' | 'isRunning' | 'kill'>;

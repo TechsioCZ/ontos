@@ -1350,6 +1350,7 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
 export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(function* seedCategories(
   access: DiscoveryCatalogAccess,
   catalog: Effect.Success<ReturnType<typeof seedDiscoveryCatalog>>['catalog'],
+  purpose: 'visibility' | 'limits',
 ) {
   const act = catalogActions(access);
   const { tenantId } = access;
@@ -1398,7 +1399,8 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
   const hidden = yield* create('Porcelánové šálky');
   const permittedCategory = permitted.categoryRef.resourceId;
   const hiddenCategory = hidden.categoryRef.resourceId;
-  const limits = yield* Effect.all(discoveryLimitCorpus.categories.map((name) => create(name)));
+  const limits =
+    purpose === 'limits' ? yield* Effect.all(discoveryLimitCorpus.categories.map((name) => create(name))) : [];
   const limitCategoryIds: readonly string[] = limits.map(({ categoryRef }) => categoryRef.resourceId);
   const browse = yield* create('Keramika');
   const browseCategory = browse.categoryRef.resourceId;
@@ -1497,9 +1499,12 @@ export const seedDiscoveryCompanyProducts = Effect.fn('Discovery.seedCompanyProd
   if (products.length !== titles.length || ![...identities].every(isResourceId)) {
     return yield* unexpected(createProductAction);
   }
-  for (const [index, product] of products.entries()) {
-    yield* activateMug(act, product, titles[index]?.english ?? product.name);
-  }
+  // Axis and publication revisions are local to one Product, never shared across these identities.
+  yield* Effect.forEach(
+    products,
+    (product, index) => activateMug(act, product, titles[index]?.english ?? product.name),
+    { concurrency: 2, discard: true },
+  );
   return products.map(({ productRef }) => productRef.resourceId);
 });
 

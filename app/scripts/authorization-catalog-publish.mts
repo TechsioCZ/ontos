@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { layerSecureRandom as secureRandomLayer } from '@effect/platform-node/NodeCrypto';
+import { layer as nodeServicesLayer } from '@effect/platform-node/NodeServices';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
@@ -19,11 +20,9 @@ import {
   ActiveApplicationCompositionConfigLive,
   ActiveApplicationCompositionService,
   ActiveApplicationCompositionSnapshotSchema,
-  DatabaseConfig,
-  DatabaseConfigLive,
   loadCheckedActiveApplicationComposition,
-  parseDatabaseConfig,
-} from '@app/core-runtime';
+  checkActiveApplicationCompositionSnapshot,
+} from '@app/core-runtime/modules/active-application-composition';
 import {
   Array as Arr,
   Config,
@@ -48,12 +47,11 @@ import {
   readApprovedAccessCatalog,
 } from '@app/core-runtime/access/catalog';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
+import { DatabaseConfig, DatabaseConfigLive, parseDatabaseConfig } from '../packages/core-runtime/src/db/config.ts';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../database/identity-enrollment.ts';
 import { DatabaseIdentityEnrollmentContext } from '../packages/core-runtime/src/db/database-identities.ts';
 import { readAccessCatalogRetirements } from './access-catalog-retirements.mts';
-import { followPublishedRelease } from './release-full-access.mts';
 
 /**
  * `authorization:catalog:publish` — the access catalog step of a promotion (#1553).
@@ -439,6 +437,10 @@ const command = Command.make(
       }
       const path = yield* Path.Path;
       const databaseAdminUrl = yield* Config.Redacted('DATABASE_ADMIN_URL');
+      // Check and history never project access. Load the live writer before any publication can commit.
+      const follow = check
+        ? undefined
+        : (yield* Effect.promise(async () => await import('./release-full-access.mts'))).followPublishedRelease;
       const {
         attempt,
         result: report,
@@ -487,8 +489,8 @@ const command = Command.make(
         );
       }
       // Bootstrap owns the first release. Unchanged and kept releases still repair interrupted follows.
-      if (!check && report.catalogSnapshotId !== undefined) {
-        yield* Layer.build(followPublishedRelease(report.catalogSnapshotId, report.frozen)).pipe(
+      if (follow !== undefined && report.catalogSnapshotId !== undefined) {
+        yield* Layer.build(follow(report.catalogSnapshotId, report.frozen)).pipe(
           Effect.scoped,
           Effect.mapError((error) =>
             publishFailure(`Full-access follow failed: ${'reason' in error ? error.reason : String(error)}`),
@@ -515,7 +517,7 @@ if (isMain) {
           Layer.provide(FetchHttpClient.layer),
         ),
       ),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
+      Effect.provide(Layer.mergeAll(nodeServicesLayer, secureRandomLayer)),
     ),
   );
   process.exitCode = Exit.match(exit, { onFailure: () => 1, onSuccess: () => 0 });

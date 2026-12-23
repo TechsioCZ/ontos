@@ -1,4 +1,3 @@
-import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Cause, Context, Deferred, DateTime, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from 'effect';
@@ -12,10 +11,7 @@ import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '../../src/acce
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
 import type { AccessChangesStoreService } from '../../src/access/changes/persistence/store.ts';
-import {
-  makeAccessProjectionCompiler,
-  makeAccessProjectionTransport,
-} from '../../src/access/compiler/spice-db-compiler.ts';
+import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
 import { makeSpiceDbDecisionCheckPort } from '../../src/access/decision/spicedb-check-port.ts';
@@ -29,7 +25,6 @@ import { LegalEntityIdSchema, ModuleKeySchema, RecordKeySchema, TenantIdSchema }
 import type { TenantId } from '../../src/access/ids.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
-import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
@@ -53,7 +48,6 @@ import type { AccessCatalogModule } from '../../src/authorization/access-declara
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
-import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
 import type { TrustedPrincipalContext } from '../../src/actions/principal-context.ts';
@@ -81,9 +75,8 @@ import { uploadAssetAction } from '../../src/modules/actions/upload-asset.action
 import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { bindLiveAccessGate, bindLiveActionAccessGate } from '../../src/operations/access-gate.ts';
 import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
-import { loadSpiceDbConfig, parseSpiceDbConfig } from '../../src/permissions/config.ts';
-import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
-import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
+import { parseSpiceDbConfig, SpiceDbConfig } from '../../src/permissions/config.ts';
+import type { SpiceDbConfigValue } from '../../src/permissions/config.ts';
 import { MediaAssetRefSchema } from '../../src/resources/media-asset.ts';
 import { ReadHandlerNotFound, ReadPermissionDenied, ReadPermissionUnavailable } from '../../src/reads/errors.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
@@ -91,13 +84,7 @@ import type { ReadRuntimeService } from '../../src/reads/runtime.ts';
 import { makeInMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
 import type { InMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
-import {
-  ScenarioTemplate,
-  cloneDatabase,
-  createTemplateDatabase,
-  dropDatabase,
-  replacedDatabase,
-} from '../support/access-scenarios/database.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import {
   insertAssignment,
   insertMembership,
@@ -217,7 +204,7 @@ const readRefusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
 
 /** The engine port of a REAL transport whose endpoint refuses connections, with every other port as in production. */
 const unreachableEnginePorts = Effect.fn('CoreMediaAuthorizationTest.unreachableEngine')(function* unreachable(
-  live: Effect.Success<ReturnType<typeof loadSpiceDbConfig>>,
+  live: SpiceDbConfigValue,
   rpcEndpoint: string,
 ) {
   const dead = yield* parseSpiceDbConfig(
@@ -263,11 +250,10 @@ type Engine =
 const buildRuntime = (input: {
   readonly engine: Engine;
   readonly executor: CoreDatabaseExecutor;
-}): Effect.Effect<ComposedRuntime, never, SecureRandom.SecureRandom | Scope.Scope> =>
+}): Effect.Effect<ComposedRuntime, never, SecureRandom.SecureRandom | Scope.Scope | SpiceDbConfig> =>
   Effect.gen(function* buildRuntimeEffect() {
     const crypto = yield* SecureRandom.SecureRandom;
-    const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
-    const compiler = makeAccessProjectionCompiler(makeAccessProjectionTransport(configuration));
+    const configuration = yield* SpiceDbConfig;
     const ownerOverlayFacts = yield* Ref.make<readonly (OwnerAccessFacts | undefined)[]>([]);
     const overlay: (typeof OwnerAuthorizationOverlay)['Service'] = {
       authorize: (_transaction, authorizationInput) =>
@@ -281,7 +267,7 @@ const buildRuntime = (input: {
     );
     const platforms = Layer.mergeAll(
       core,
-      Layer.succeed(AccessProjectionCompiler, compiler),
+      CoreAuthorizationProjectionCompilerLive,
       Layer.succeed(OwnerAuthorizationOverlay, overlay),
       NodeServices.layer,
     );
@@ -367,46 +353,9 @@ const bootstrapTenant = (
     Effect.orDie,
   );
 
-const buildScenarioTemplate = Effect.gen(function* buildScenarioTemplateEffect() {
-  const connections = yield* loadDatabaseConnectionPair();
-  const crypto = yield* SecureRandom.SecureRandom;
-  const database = `d20_media_template_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-  const admin = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  yield* admin.unsafe(`create database "${database}"`);
-  yield* Effect.addFinalizer(() => dropDatabase(admin, database));
-  yield* Effect.scoped(
-    Effect.gen(function* migrateScenarioTemplate() {
-      const template = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-        maxConnections: 1,
-      });
-      yield* createTemplateDatabase(template);
-    }),
-  );
-  return { database };
-}).pipe(Effect.orDie);
-
-const nodeServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
-const suiteLayer = Layer.mergeAll(
-  nodeServices,
-  Layer.effect(ScenarioTemplate, buildScenarioTemplate).pipe(Layer.provide(nodeServices)),
+const suiteLayer = projectionScenarioLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
-
-const acquireDatabase = Effect.gen(function* acquireDatabaseEffect() {
-  const { database: template } = yield* ScenarioTemplate;
-  const connections = yield* loadDatabaseConnectionPair();
-  const crypto = yield* SecureRandom.SecureRandom;
-  const database = `d20_media_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-  const admin = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
-  yield* cloneDatabase(admin, template, database);
-  yield* Effect.addFinalizer(() => dropDatabase(admin, database));
-  const adminClient = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
-    maxConnections: 2,
-  });
-  const runtimeClient = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
-    maxConnections: 2,
-  });
-  return { admin: adminClient, runtime: runtimeClient } as const;
-}).pipe(Effect.orDie);
 
 interface MediaWorld {
   readonly bootstrapForeign: (input: {
@@ -417,7 +366,7 @@ interface MediaWorld {
   readonly dead: ComposedRuntime;
   readonly live: ComposedRuntime;
   readonly scenario: AccessScenario;
-  readonly spiceDb: Effect.Success<ReturnType<typeof loadSpiceDbConfig>>;
+  readonly spiceDb: SpiceDbConfigValue;
   readonly storage: InMemoryObjectStorage;
 }
 
@@ -426,17 +375,10 @@ const withMediaWorld = <Value, Failure>(
 ) =>
   Effect.scoped(
     Effect.gen(function* mediaWorld() {
-      const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
-      const { admin, runtime: runtimeClient } = yield* acquireDatabase;
+      const configuration = yield* SpiceDbConfig;
+      const { admin, runtimeUrl } = yield* acquireScenarioDatabase(2);
+      const runtimeClient = yield* makeTestPgClient(runtimeUrl, { maxConnections: 2 }).pipe(Effect.orDie);
       const executor = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-      yield* Effect.acquireUseRelease(
-        Effect.sync(() => newSpiceDbGrpcClient(configuration)),
-        (client) =>
-          Effect.tryPromise(() =>
-            client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-          ).pipe(Effect.orDie),
-        (client) => Effect.sync(() => client.close()),
-      );
       const live = yield* buildRuntime({ engine: { kind: 'live' }, executor });
       const dead = yield* buildRuntime({ engine: { kind: 'unreachable', rpcEndpoint: '127.0.0.1:1' }, executor });
       const storage = yield* makeInMemoryObjectStorage();
@@ -1043,7 +985,7 @@ const attemptOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>): Effec
     }),
   );
 
-it.layer(suiteLayer, { excludeTestServices: true })(
+it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
   'core media authorization against SpiceDB and PostgreSQL',
   (suite) => {
     suite.effect(

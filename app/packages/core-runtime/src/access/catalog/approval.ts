@@ -53,14 +53,22 @@ const ownerSlice = Effect.fn('AccessCatalog.ownerSlice')(function* ownerSliceEff
   return { accessCatalogSha256: Hex.encode(sha256(utf8ToBytes(bytes))), modules };
 });
 
+/** One build may pin several owners. All of its pins must describe the same decoded artifact. */
+export const readAccessCatalogOwnerPins = Effect.fn('AccessCatalog.readOwnerPins')(function* readOwnerPins(
+  root: string,
+) {
+  const path = yield* Path.Path;
+  const artifact = yield* readAccessCatalogArtifact(path.join(root, 'topology', 'authorization-catalog.json'));
+  return (owner: string) =>
+    ownerSlice(artifact, owner).pipe(Effect.map(({ accessCatalogSha256 }) => ({ accessCatalogSha256, owner })));
+});
+
 export const accessCatalogOwnerPin = Effect.fn('AccessCatalog.ownerPin')(function* accessCatalogOwnerPinEffect(
   root: string,
   owner: string,
 ) {
-  const path = yield* Path.Path;
-  const artifact = yield* readAccessCatalogArtifact(path.join(root, 'topology', 'authorization-catalog.json'));
-  const { accessCatalogSha256 } = yield* ownerSlice(artifact, owner);
-  return { accessCatalogSha256, owner };
+  const pin = yield* readAccessCatalogOwnerPins(root);
+  return yield* pin(owner);
 });
 
 /** Select exactly the approved owners. A retained build can ship its original artifact separately. */
