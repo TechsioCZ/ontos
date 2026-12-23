@@ -85,7 +85,20 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
   const purchaseTaxTotal = money(scenario.vat);
   const rows = p.lines.map((line, index) => {
     const { occurrenceId } = line;
-    const catalogSelection = { productRef: line.product.id, variantRef: line.variant.id };
+    const { packageOption, set } = line;
+    const catalogSelection = {
+      productRef: line.product.id,
+      variantRef: line.variant.id,
+      ...(packageOption && {
+        packageOption: {
+          packageOptionRef: packageOption.option.id,
+          pinnedContentRevisionRef: packageOption.content.id,
+        },
+      }),
+      ...(set && {
+        setCompositionRevisionRef: { revision: set.composition.revision, setCompositionId: set.composition.id },
+      }),
+    };
     const taxableSupplyUnitId = `unit-${index}`;
     const pricingLineRef = `price-${occurrenceId}`;
     const ratePercent = index === 0 ? '21' : '12';
@@ -127,7 +140,11 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
           ],
         },
         taxableSupplyUnit: {
-          mapping: { _tag: 'ORDINARY_OCCURRENCE', catalogSelection, occurrenceId },
+          mapping: {
+            _tag: set === undefined ? 'ORDINARY_OCCURRENCE' : 'WHOLE_TREATMENT_SET',
+            catalogSelection,
+            occurrenceId,
+          },
           unitId: taxableSupplyUnitId,
         },
         taxClassification: {

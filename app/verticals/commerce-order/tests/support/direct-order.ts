@@ -1,3 +1,4 @@
+import { AcceptedPurchaseSchema } from '../../shared/domain/accepted-purchase.ts';
 import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { CommitDirectSchema, DirectBindingSchema, DirectBundleSchema } from '../../shared/domain/direct-order.ts';
@@ -6,10 +7,47 @@ import { acceptedPurchase } from './accepted-purchase.ts';
 import { commercialScenario } from './accepted-commercial.ts';
 import { acceptedPricing } from './accepted-pricing.ts';
 
+const mixedLines = (base: ReturnType<typeof acceptedPurchase>) => {
+  const [line] = base.lines;
+  const ref = (kind: string) => ({ ...line.product, id: kind, kind });
+  return [
+    {
+      ...line,
+      name: 'Látka',
+      normalization: { quantity: '125', rule: ref('QuantityRule'), unit: 'cm' },
+      quantity: '1.25',
+      unit: 'm',
+    },
+    {
+      ...line,
+      lineId: 'line-2',
+      membership: {
+        ...line.membership,
+        evidence: { ...line.membership.evidence, id: 'membership-2' },
+        productId: 'product-2',
+        variantId: 'variant-2',
+      },
+      name: 'Sada',
+      occurrenceId: 'occurrence-2',
+      packageOption: { content: ref('PackageContent'), option: ref('PackageOption'), quantity: '2', unit: 'pcs' },
+      product: { ...line.product, id: 'product-2' },
+      selectionId: 'selection-2',
+      set: {
+        components: [
+          { membership: line.membership, product: line.product, quantity: '0.5', unit: 'm', variant: line.variant },
+        ],
+        composition: ref('SetComposition'),
+      },
+      variant: { ...line.variant, id: 'variant-2' },
+    },
+  ];
+};
+
 export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* directOrderInput(
   scope: OperationalScope,
   kind: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GUEST',
   key = 'one',
+  scenario: 'card' | 'NET' | 'GROSS' | 'free' = 'card',
 ) {
   const { legalEntityId, tenantId } = scope;
   if (legalEntityId === undefined) {
@@ -21,7 +59,7 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   const submissionId = `submission-${key}`;
   const continuityId = `origin-${key}`;
   const base = acceptedPurchase(kind, { legalEntityId, submissionId, tenantId });
-  const purchase = {
+  const purchase = yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedPurchaseSchema))({
     ...base,
     authority: {
       ...base.authority,
@@ -29,19 +67,31 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
       expiresAt: DateTime.add(now, { minutes: 2 }),
       proof: { ...base.authority.proof, id: continuityId },
     },
+    lines: scenario === 'NET' || scenario === 'GROSS' ? mixedLines(base) : base.lines,
     operationTime: DateTime.subtract(now, { seconds: 7 }),
-  };
-  const commercial = commercialScenario(purchase, 'card', orderCommitmentTime);
-  const [line] = purchase.lines;
-  const { occurrenceId, quantity, selectionId, selectionRevision, unit } = line;
-  const selection = { occurrenceId, selectionId, selectionRevision };
+  });
+  const commercial = commercialScenario(purchase, scenario, orderCommitmentTime);
+  const amountMinor = { card: 130_900, free: 121_000, GROSS: 33_200, NET: 34_851 }[scenario];
+  const selections = purchase.lines.map(
+    ({ occurrenceId, quantity, selectionId, selectionRevision, set, unit }, index) => ({
+      componentVariantIds: set?.components.map((part) => part.variant.id) ?? [],
+      number: index + 1,
+      quantity,
+      selection: { occurrenceId, selectionId, selectionRevision },
+      unit,
+    }),
+  );
   const bundle = yield* Schema.decodeUnknownEffect(Schema.toType(DirectBundleSchema))({
     bundleVersion: 'order-acceptance-bundle.v2',
     candidateHash: 'a'.repeat(64),
     candidateId: purchase.cartId,
     commercial,
     orderCommitmentTime,
-    prospective: [{ ...selection, assortmentRef: 'eligibility-1', availabilityRef: 'availability-1' }],
+    prospective: selections.map(({ number, selection }) => ({
+      ...selection,
+      assortmentRef: `eligibility-${number}`,
+      availabilityRef: `availability-${number}`,
+    })),
     purchase,
   });
   const attemptId = `attempt-${key}`;
@@ -72,37 +122,35 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
     proofs: {
       binding,
       expectedRevision: 1,
-      items: [
-        {
-          ...selection,
-          assortment: {
-            ...times,
-            componentVariantIds: [],
-            issuer: 'commerce.assortment',
-            kind: 'PURCHASE',
-            proofId: 'sale-1',
-          },
-          inventory: {
-            ...times,
-            confirmationId: 'confirmation-1',
-            issuer: 'commerce.inventory',
-            kind: 'COMMITMENT_PROTECTION',
-            proofId: 'stock-1',
-            quantity,
-            reservationId: 'reservation-1',
-            unit,
-          },
+      items: selections.map(({ componentVariantIds, number, quantity, selection, unit }) => ({
+        ...selection,
+        assortment: {
+          ...times,
+          componentVariantIds,
+          issuer: 'commerce.assortment',
+          kind: 'PURCHASE',
+          proofId: `sale-${number}`,
         },
-      ],
+        inventory: {
+          ...times,
+          confirmationId: `confirmation-${number}`,
+          issuer: 'commerce.inventory',
+          kind: 'COMMITMENT_PROTECTION',
+          proofId: `stock-${number}`,
+          quantity,
+          reservationId: `reservation-${number}`,
+          unit,
+        },
+      })),
       payment: {
         ...times,
-        amountMinor: 130_900,
+        amountMinor,
         authorizationId: 'authorization-1',
         condition: {
           _tag: 'PREPAID_COLLECTION',
           collectOperationId: 'collect-1',
           coverageRevision: 2,
-          coveredMinor: 130_900,
+          coveredMinor: amountMinor,
         },
         currency: 'CZK',
         issuer: 'commerce.payment',
