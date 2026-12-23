@@ -97,9 +97,7 @@ const executorWorkloads = [
   executorKey,
   'party.registry.source-write',
   'commerce.customer-context.source-write',
-] as const;
-/** The native receivers the release enrolls, each its own system principal as on every environment. */
-const receiverWorkloads = [
+  'commerce.customer-context.source-read',
   'party.registry.source-read',
   'commerce.customer-context.source-profile-proof',
   'commerce.customer-context.organization-ico-facts.read',
@@ -109,11 +107,6 @@ const receiverWorkloads = [
   'integration.symmy.source-organization-facts.read',
   'pricing.price-group-catalog.source-read',
 ] as const;
-/**
- * The native Commerce source reader the normal release enrolls (as on every environment, a system principal of its
- * own): the receiver of the reads the Shell makes for the integration, among them a member's current profile.
- */
-const commerceReaderWorkload = 'commerce.customer-context.source-read';
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
 
 /** Symmy's documented public bodies (`app/apps/shell-super-app/api/symmy/docs.ts`). */
@@ -298,26 +291,11 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     snapshot,
     tenantId,
   });
-  const commerceReaderId = yield* uuid;
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
-    values(${commerceReaderId},${tenantId},'system','active','AKROS Commerce source reader', ${commerceReaderWorkload})`;
-  const receivers: (readonly [string, string])[] = [];
-  for (const workload of receiverWorkloads) {
-    const receiverId = yield* uuid;
-    const displayName = `AKROS ${workload}`;
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
-      values(${receiverId},${tenantId},'system','active',${displayName}, ${workload})`;
-    receivers.push([receiverId, workload]);
-  }
-  const holdings = [
-    ...executorWorkloads.map((workload) => [executorId, workload] as const),
-    [commerceReaderId, commerceReaderWorkload] as const,
-    ...receivers,
-  ];
-  for (const [holder, workload] of holdings) {
+  // Every call declares the same job. Its one system identity holds the owner-specific bindings.
+  for (const workload of executorWorkloads) {
     const bindingId = yield* uuid;
     yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-      values(${bindingId},${yield* uuid},${tenantId},${holder},${workload},'active')`;
+      values(${bindingId},${yield* uuid},${tenantId},${executorId},${workload},'active')`;
     yield* admin`insert into core.access_workload_company_bindings
       (company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
       values(${yield* uuid},${yield* uuid},${tenantId},${bindingId},${legalEntityId},'active')`;
@@ -353,7 +331,7 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   ]);
   if (history === 'stable') {
     yield* seedPreviousRelease(admin, {
-      commerceReaderId,
+      commerceReaderId: executorId,
       executorId,
       governanceId,
       integrationId: integration.principalId,

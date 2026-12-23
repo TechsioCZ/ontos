@@ -1,7 +1,7 @@
 import { TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { GatewayRefusalReasonSchema } from '@app/shared-contracts';
 import type { GatewayAudienceSchema, GatewayRefusalReason } from '@app/shared-contracts';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Context, Effect, Option, Predicate, Schema } from 'effect';
 
 import type { InstalledModuleCatalogUnavailableError } from '../modules/installed-module-catalog.ts';
 import { GatewayDelegationPolicyUnavailable } from './gateway-delegation-policy-unavailable.ts';
@@ -24,6 +24,14 @@ export class GatewayDelegationError extends Schema.TaggedError<GatewayDelegation
   ]),
   reason: GatewayRefusalReasonSchema,
 }) {}
+
+/** Local diagnostics only: never expose the failed session check or any subject data to the caller. */
+export const SessionCheckSchema = Schema.Literals(['storefront', 'subject_binding', 'verifier_key', 'provider']);
+export const SessionCheckObserver = Context.Reference<
+  (audience: string, check: typeof SessionCheckSchema.Type) => Effect.Effect<void>
+>('@app/shell-super-app/api/auth/gateway-delegation-errors/SessionCheckObserver', {
+  defaultValue: () => () => Effect.void,
+});
 
 /** A step that could not answer: the caller may retry. */
 export const delegationUnavailable =

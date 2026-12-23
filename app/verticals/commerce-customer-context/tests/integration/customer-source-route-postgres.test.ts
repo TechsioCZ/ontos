@@ -191,6 +191,7 @@ const setup = Effect.fn('CustomerSourceRouteTest.setup')(function* setup() {
     kind: 'integration' | 'system',
     workloadKey: string,
     company: string | null,
+    jobKey = workloadKey,
   ) {
     const principalId = randomUUID();
     yield* core.insert(principals).values({
@@ -198,7 +199,7 @@ const setup = Effect.fn('CustomerSourceRouteTest.setup')(function* setup() {
       kind,
       principalId,
       status: 'active',
-      systemWorkloadKey: kind === 'system' ? workloadKey : null,
+      systemWorkloadKey: kind === 'system' ? jobKey : null,
       tenantId: tenant,
     });
     yield* bindWorkload(tenant, principalId, workloadKey, company);
@@ -666,7 +667,14 @@ it.live(
         // With two system principals enrolled for source writes Core reports the enrollment as ambiguous, so a
         // configuration is answered unavailable before the owner routine runs; a pause needs no enrollment and still
         // succeeds.
-        const secondWriter = yield* enroll(tenantId, 'system', SOURCE_WRITE, legalEntityId);
+        // Distinct jobs can hold the same owner workload; a job itself has only one active identity.
+        const secondWriter = yield* enroll(
+          tenantId,
+          'system',
+          SOURCE_WRITE,
+          legalEntityId,
+          'integration.symmy.execute-symmy-job',
+        );
         const ambiguous = yield* Effect.flip(configure(3, 'Resume under an ambiguous enrollment', route));
         expect(Schema.is(CustomerSourceRouteUnavailable)(ambiguous)).toBe(true);
         expect(ambiguous).toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });

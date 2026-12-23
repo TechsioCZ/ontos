@@ -2578,7 +2578,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             }
             // A company selected for a company-less asset, and none selected for a company's own asset.
             expect(
-              Schema.is(ReadHandlerNotFound)(
+              Schema.is(ReadPermissionDenied)(
                 yield* failedWith(downloadAs(world, SYSTEM_MACHINE, linked, { legalEntityId: COMPANY_A })),
               ),
             ).toBe(true);
@@ -2590,13 +2590,15 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               ),
             ).toBe(true);
             expect(yield* activeLinkCount(world, inCompanyA)).toBe(0);
-            for (const company of [{}, { legalEntityId: COMPANY_B }]) {
-              expect(
-                Schema.is(ReadHandlerNotFound)(
-                  yield* failedWith(downloadAs(world, SYSTEM_MACHINE, inCompanyA, company)),
-                ),
-              ).toBe(true);
-            }
+            // The tenant binding reaches the handler, but no company binding lets the workload through the gate.
+            expect(
+              Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, inCompanyA))),
+            ).toBe(true);
+            expect(
+              Schema.is(ReadPermissionDenied)(
+                yield* failedWith(downloadAs(world, SYSTEM_MACHINE, inCompanyA, { legalEntityId: COMPANY_B })),
+              ),
+            ).toBe(true);
             // No other machine, whatever else it is bound for, and no metadata-only person.
             yield* scenario.bindWorkload({ principalId: INTEGRATION_MACHINE, workloadKey: INGEST });
             yield* scenario.bindWorkload({ principalId: IMPORT_MACHINE, workloadKey: INTEGRITY_WORKLOAD });

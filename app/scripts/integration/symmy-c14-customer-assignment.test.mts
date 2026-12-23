@@ -518,6 +518,11 @@ it.live(
           prefix: '/party-registry-api',
         });
         fixture.ownerDiagnostics.set('party-registry', recoveryParty.diagnostic);
+        // Transfer this job only after its original delivery has finished. The successor holds only read bindings.
+        yield* admin`update core.principals set status='archived'
+          where tenant_id=${tenantId} and principal_id=${systemId} and system_workload_key=${customerWorkerKey}`;
+        yield* admin`update core.principals set system_workload_key=${customerWorkerKey}
+          where tenant_id=${tenantId} and principal_id=${recoveryReaderId}`;
         for (const workload of [
           'commerce.customer-context.source-read',
           'commerce.customer-context.source-profile-proof',

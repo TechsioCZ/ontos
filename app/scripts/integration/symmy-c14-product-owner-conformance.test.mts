@@ -1721,8 +1721,11 @@ it.live(
           invocationStartedMs: currentPrice.invocation_started_ms,
           observedMs: currentPrice.observed_ms,
         });
+        // Rotate the job identity, retaining the archived actor as the owner of the historical invocation.
+        yield* admin`update core.principals set status='archived'
+          where tenant_id=${tenantId} and principal_id=${systemId} and system_workload_key=${workerKey}`;
         const recoveryReaderId = randomUUID();
-        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key) values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 separate current recovery reader', ${catalogRead})`;
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key) values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 separate current recovery reader', ${workerKey})`;
         yield* admin`update core.access_workload_bindings set status='revoked',revoked_at=now() where tenant_id=${tenantId} and ((principal_id=${systemId} and workload_key in (${catalogImport},${catalogRead})) or (principal_id=${integration.principalId} and workload_key=${catalogImport}))`;
         const recoveryBindingId = randomUUID();
         yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status) values(${recoveryBindingId},${randomUUID()},${tenantId},${recoveryReaderId},${catalogRead},'active')`;

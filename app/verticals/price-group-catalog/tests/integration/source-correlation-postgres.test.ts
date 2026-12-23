@@ -347,6 +347,7 @@ it.live('atomically correlates source groups, isolates issuers, pages and recove
       const secondRevisionInput = {
         ...revisionInput,
         actionInvocationId: randomUUID(),
+        businessCode: secondInput.businessCode,
         classificationPurpose: secondInput.classificationPurpose,
         expectedCurrent: {
           catalogRevision: secondDefinition.acceptedCatalogRevision,

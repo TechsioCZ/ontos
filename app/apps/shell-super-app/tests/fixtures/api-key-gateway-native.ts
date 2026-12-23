@@ -59,6 +59,7 @@ import type { ExternalIdentityProviderConfigurationSchema } from '../../api/auth
 import { GatewayIssuerError } from '../../api/auth/gateway-issuer.ts';
 import { GatewayIssuer } from '../../api/auth/gateway-issuer-service.ts';
 import type { GatewayIssuerService } from '../../api/auth/gateway-issuer-service.ts';
+import { SessionCheckSchema } from '../../api/auth/gateway-delegation-errors.ts';
 import { ShellGatewayReleaseDiagnosticSchema } from '../../api/auth/gateway-release-diagnostic.ts';
 import {
   ChangeSystemWorkloadEnrollmentPayloadSchema,
@@ -326,7 +327,17 @@ export const ShellNativeIssuerDiagnosticSchema = Schema.Struct({
   code: Schema.optionalKey(GatewayIssuerError.fields.code),
   failureCauseTag: Schema.optionalKey(ShellNativeIssuerCauseTagSchema),
   nestedCauseTag: Schema.optionalKey(ShellNativeIssuerCauseTagSchema),
-  outcome: Schema.Literals(['success', 'audience', 'clock', 'configuration', 'principal', 'scope_grant', 'signing']),
+  outcome: Schema.Literals([
+    'success',
+    'audience',
+    'clock',
+    'configuration',
+    'principal',
+    'scope_grant',
+    'signing',
+    'session_unavailable',
+  ]),
+  sessionCheck: Schema.optionalKey(SessionCheckSchema),
 });
 const issuerCauseTag = (cause: unknown) => {
   if (cause === undefined) {

@@ -65,6 +65,7 @@ import { ApiKeyService, makeApiKeyService } from '../../api/auth/api-key-service
 import { loadModuleCredentialEnrolment } from '@app/core-runtime/auth/module-credentials';
 import { CoreDatabase } from '@app/core-runtime/db/client';
 import { GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
+import { SessionCheckObserver } from '../../api/auth/gateway-delegation-errors.ts';
 import { ShellGatewayReleaseObserver } from '../../api/auth/gateway-release-diagnostic.ts';
 import { StaffAuthenticationNamespaceRegistryLive } from '../../api/auth/authentication-namespace-registry.ts';
 import { moduleCredentialReleaseOf } from '../../api/auth/module-credential-attestation.ts';
@@ -73,6 +74,7 @@ import { installedModuleCatalog, ShellInstalledModuleCatalogLive } from '../../a
 import { AuthPersistenceLive } from '../../api/auth/runtime-infrastructure.ts';
 import {
   ShellNativeBoundCommandSchema,
+  ShellNativeModuleAppIdSchema,
   ShellNativeSessionGatewayCommandSchema,
   ShellNativeIssueCommandSchema,
   ShellNativeChildCommandSchema,
@@ -102,7 +104,6 @@ import {
   ShellNativeSecondHumanSessionCommandSchema,
 } from '../fixtures/api-key-gateway-native.ts';
 import type {
-  ShellNativeModuleAppIdSchema,
   ShellNativeGatewayDiagnosticSchema,
   ShellNativeIssuerDiagnosticSchema,
   ShellNativeRequestDiagnosticSchema,
@@ -342,6 +343,20 @@ const serve = Effect.scoped(
       ? {
           api: runtime.api,
           layer: runtime.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SessionCheckObserver, (audience, sessionCheck) =>
+                Ref.update(issuerOutcomes, (previous) =>
+                  [
+                    ...previous,
+                    {
+                      audience: Schema.is(ShellNativeModuleAppIdSchema)(audience) ? audience : ('other' as const),
+                      outcome: 'session_unavailable' as const,
+                      sessionCheck,
+                    },
+                  ].slice(-32),
+                ),
+              ),
+            ),
             Layer.provideMerge(
               Layer.succeed(ShellGatewayReleaseObserver, (reason) =>
                 Ref.update(releaseOutcomes, (previous) =>

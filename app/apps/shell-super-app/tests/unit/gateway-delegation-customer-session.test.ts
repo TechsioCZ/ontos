@@ -55,7 +55,7 @@ import {
   ExternalIdentityHttpConfigurationService,
 } from '../../api/auth/external-identity/configuration.ts';
 import { externalIdentityWorkloadAuthorizationLive } from '../../api/auth/external-identity/workload-authorization.ts';
-import { GatewayDelegationError } from '../../api/auth/gateway-delegation-errors.ts';
+import { GatewayDelegationError, SessionCheckObserver } from '../../api/auth/gateway-delegation-errors.ts';
 import { GatewayDelegationExchangeLedger } from '../../api/auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from '../../api/auth/gateway-delegation-issuer.ts';
 import { makeGatewayDelegationVerificationLayer } from '../../api/auth/gateway-delegation-verification.ts';
@@ -577,6 +577,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       state: input.moduleState === 'suspended' ? 'suspended' : 'active',
     }),
   );
+  const checks: string[] = [];
   const subjectReads: string[] = [];
   let ledgerClaims = 0;
   const resolver = yield* scopeResolver(input).pipe(Effect.provide(ShellCryptoLive));
@@ -645,12 +646,18 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
               ledgerClaims += 1;
             }),
         }),
+        Effect.provideService(SessionCheckObserver, (_audience, check) =>
+          Effect.sync(() => {
+            checks.push(check);
+          }),
+        ),
         Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
         Effect.provide(ShellCryptoLive),
       ),
   );
   return {
     authQueries: controlled.queries,
+    checks,
     commerceCalls,
     ledgerClaims,
     publicKey,
@@ -1127,6 +1134,22 @@ it.effect('refuses once any Current fact behind the session no longer holds', ()
       'forbidden',
       { commerceAsked: true },
     );
+  }),
+);
+
+it.effect('records only the unavailable session check that decided the delegation', () =>
+  Effect.gen(function* sessionCheckFailures() {
+    const cases: readonly (readonly [CustomerCase, string])[] = [
+      [{ storefront: { unavailable: true }, verifier: { unavailable: true } }, 'storefront'],
+      [{ customerBinding: 'unavailable' }, 'subject_binding'],
+      [{ verifier: { unavailable: true } }, 'verifier_key'],
+      [{ commerce: 'transport' }, 'provider'],
+    ];
+    for (const [input, stage] of cases) {
+      const outcome = yield* customerCase(input);
+      expect(failureCode(outcome)).toBe('unavailable');
+      expect(outcome.checks).toStrictEqual([stage]);
+    }
   }),
 );
 

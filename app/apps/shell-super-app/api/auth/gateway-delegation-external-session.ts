@@ -18,7 +18,13 @@ import type {
 } from './external-identity/configuration.ts';
 import { DelegatedExternalSessionAuthority } from './external-identity/delegated-session.ts';
 import { validateDelegationAuthentication } from './gateway-delegation-authentication.service.ts';
-import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
+import type { SessionCheckSchema } from './gateway-delegation-errors.ts';
+import {
+  GatewayDelegationError,
+  SessionCheckObserver,
+  delegationForbidden,
+  delegationUnavailable,
+} from './gateway-delegation-errors.ts';
 import { isGatewayModuleCredential, ModuleCredentialEnrolmentSource } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
@@ -277,6 +283,12 @@ const requireRevalidationPrincipal = Effect.fn('GatewayDelegation.requireRevalid
   },
 );
 
+const recordUnavailable =
+  (audience: string, check: typeof SessionCheckSchema.Type) => (error: GatewayDelegationError) =>
+    error.code === 'unavailable'
+      ? Effect.exit(SessionCheckObserver.pipe(Effect.flatMap((observe) => observe(audience, check))))
+      : Effect.void;
+
 /**
  * Admits one `Assertion` delegation of a customer session and answers what its scope is resolved with. Every refusal is
  * fail closed; an authority that cannot be read is unavailable, never an allow.
@@ -325,7 +337,7 @@ export const admitExternalSessionDelegation = (request: {
       ],
       { concurrency: 2, mode: 'result' },
     );
-    yield* Effect.fromResult(storefront);
+    yield* Effect.fromResult(storefront).pipe(Effect.tapError(recordUnavailable(audience, 'storefront')));
     const resolver = yield* PrincipalResolver;
     // The subject comes from the Current binding the assertion names, never from the request.
     const providerSubjectId = yield* resolver
@@ -335,8 +347,13 @@ export const admitExternalSessionDelegation = (request: {
         principalId: customer.principalId,
         tenantId: customer.tenantId,
       })
-      .pipe(Effect.mapError(delegationForbidden('subject_authentication_ended', 'subject_authentication_unavailable')));
-    const verifier = yield* Effect.fromResult(principal);
+      .pipe(
+        Effect.mapError(delegationForbidden('subject_authentication_ended', 'subject_authentication_unavailable')),
+        Effect.tapError(recordUnavailable(audience, 'subject_binding')),
+      );
+    const verifier = yield* Effect.fromResult(principal).pipe(
+      Effect.tapError(recordUnavailable(audience, 'verifier_key')),
+    );
     const registry = yield* authority.value
       .revalidate({
         compositionRevision: request.compositionRevision,
@@ -347,7 +364,10 @@ export const admitExternalSessionDelegation = (request: {
         tenantId: customer.tenantId,
         verifier,
       })
-      .pipe(Effect.mapError(delegationUnavailable('subject_authentication_unavailable')));
+      .pipe(
+        Effect.mapError(delegationUnavailable('subject_authentication_unavailable')),
+        Effect.tapError(recordUnavailable(audience, 'provider')),
+      );
     // The owner said the session is no longer live.
     return yield* Effect.fromOption(registry, () => delegationForbidden('subject_authentication_ended')());
   });
