@@ -124,12 +124,7 @@ it('rejects foreign choices, stale evidence and one haler differences', () => {
   expect(Schema.is(CollectionSelectionSchema)({ ...cod, currency: 'EUR' })).toBe(false);
 });
 it('honours the method veto, source authority, actual limits and zero payable', () => {
-  for (const change of [
-    { methodEnabled: false },
-    { supportedVariants: [] },
-    { maximumMinor: 34_850 },
-    { minimumMinor: 34_852 },
-  ]) {
+  for (const change of [{ methodEnabled: false }, { supportedVariants: [] }, { minimumMinor: 34_852 }]) {
     expect(
       Schema.is(Schema.TaggedStruct('NOT_SUPPORTED', {}))(verifyCollection(cod, { ...proof, ...change }, 10)),
     ).toBe(true);

@@ -9,6 +9,8 @@ import type { ProviderHealthObservation } from '../../shared/domain/provider.ts'
 import { configurationAudit, configurations, observations } from '../db/schema.ts';
 import { configureDelivery, invalidConfiguration, safeObservation } from '../domain/configuration.ts';
 import type { Change, ConfigurationScope } from '../domain/configuration.ts';
+import { mapProviderEvidence } from '../domain/provider-mapping.ts';
+import type { ProviderCheck, ProviderEvidenceSchema } from '../domain/provider-mapping.ts';
 import { reduceProviderAlerts } from '../domain/provider.ts';
 
 import { DeliveryConfigurationUnavailable } from '../../shared/domain/configuration-unavailable.ts';
@@ -89,6 +91,34 @@ export const deliveryConfigurationForTransaction = (transaction: ScopedTransacti
       .values({ ...scope, observation: safe })
       .pipe(Effect.mapError(unavailable), Effect.asVoid);
   });
+  // A scoped adapter records the normalized result after transport, outside customer Read transactions.
+  const recordProviderResult = Effect.fn('Delivery.recordProviderResult')(function* recordProviderResult(
+    check: ProviderCheck,
+    evidence: typeof ProviderEvidenceSchema.Type,
+    correlationRef: string,
+    origin: ProviderHealthObservation['origin'],
+  ) {
+    const result = mapProviderEvidence(check, evidence);
+    const { status } = result;
+    if (status === 'OUTAGE' || status === 'PARTIAL' || status === 'SUPPORTED') {
+      const recovered = status === 'SUPPORTED';
+      yield* observe({
+        correlationRef,
+        coverage: ({ OUTAGE: 'NONE', PARTIAL: 'PARTIAL', SUPPORTED: 'FULL' } as const)[status],
+        observedAt: evidence.observedAt,
+        operation: check.operation,
+        origin,
+        outcome: recovered ? 'RECOVERED' : status,
+        retryable: !recovered,
+        route: check.route,
+        validUntil:
+          'validUntil' in result
+            ? result.validUntil
+            : Math.min(evidence.validUntil, check.route.validUntil, evidence.route.validUntil),
+      });
+    }
+    return result;
+  });
   const health = Effect.fn('Delivery.health')(function* health() {
     const scope = yield* trusted;
     const rows = yield* transaction
@@ -102,5 +132,5 @@ export const deliveryConfigurationForTransaction = (transaction: ScopedTransacti
     'route' in change.configuration ? Effect.fail(invalidConfiguration()) : configure(change, actor, invocation);
   const configureProvider = (change: ConfigureProviderPayload, actor: string, invocation: string) =>
     'method' in change.configuration ? Effect.fail(invalidConfiguration()) : configure(change, actor, invocation);
-  return { configureMethod, configureProvider, current, health, observe };
+  return { configureMethod, configureProvider, current, health, recordProviderResult };
 };

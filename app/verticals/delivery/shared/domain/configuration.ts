@@ -21,6 +21,11 @@ export type ProviderConfiguration = typeof ProviderConfigurationSchema.Type;
 export const ConfigurationSchema = Schema.Struct({
   methods: Schema.Array(MethodConfigurationSchema),
   providers: Schema.Array(ProviderConfigurationSchema),
+  retiredTariffs: Schema.Struct({
+    methodRef: MethodSchema.fields.methodRef,
+    revision,
+    tariffId: TariffSchema.fields.tariffId,
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 export type Configuration = typeof ConfigurationSchema.Type;
 export class DeliveryConfigurationRejected extends Schema.TaggedError<DeliveryConfigurationRejected>()(

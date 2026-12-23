@@ -1,5 +1,5 @@
 import { Effect, Predicate } from 'effect';
-import { offerIdentity, offerTerms } from './revision.ts';
+import { offerIdentity, offerTerms, pickupTerms } from './revision.ts';
 import type { Destination, Purchase, Method } from '../../shared/domain/applicability.ts';
 import type { ChargeInput, PricedCharge } from '../../shared/domain/charge.ts';
 import type { Offer, MethodIssue } from '../../shared/domain/checkout.ts';
@@ -186,7 +186,11 @@ const checkPoint = Effect.fn('Delivery.checkPoint')(function* checkPoint(
   }
   const point = verifyPickup(selection, proof, e.now);
   if (Predicate.isTagged(point, 'VERIFIED')) {
-    return { ...point, validUntil: Math.min(point.validUntil, route?.validUntil ?? point.validUntil) };
+    return {
+      ...point,
+      identity: selection.identity,
+      validUntil: Math.min(point.validUntil, route?.validUntil ?? point.validUntil),
+    };
   }
   if (Predicate.isTagged(point, 'RETRY')) {
     return issue(method.methodRef, 'UNAVAILABLE', 'PICKUP');
@@ -240,7 +244,7 @@ const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: E
   if (!Predicate.isTagged(priced, 'PRICED')) {
     return issue(methodRef, Predicate.isTagged(priced, 'EXCLUDED') ? 'RESTRICTED' : 'UNVERIFIABLE', priced.reason);
   }
-  const offerRevision = yield* offerTerms({
+  const serviceRevision = yield* offerTerms({
     collectionTermsRef,
     ...optionalField('directory', directory),
     language,
@@ -251,14 +255,27 @@ const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: E
     ...optionalField('route', route),
     targetRef,
   });
-  const initialPrice = { ...priced, selectedOffer: { ...priced.selectedOffer, ownerRevision: offerRevision } };
+  const initialPrice = { ...priced, selectedOffer: { ...priced.selectedOffer, ownerRevision: serviceRevision } };
   const pickup = kind === 'HOME' ? undefined : yield* checkPoint(e, request, initialPrice, directory);
   if (pickup !== undefined && 'status' in pickup) {
     return pickup;
   }
+  // Check point eligibility against the priced service, then seal its independently verified location.
+  const offerRevision =
+    pickup === undefined
+      ? serviceRevision
+      : yield* pickupTerms({
+          identity: pickup.identity,
+          serviceRevision,
+          snapshot: pickup.snapshot,
+        });
   // The selected price, Promotion evidence and TAX adoption share the shortest proof lifetime.
   const validUntil = Math.min(priced.validUntil, pickup?.validUntil ?? priced.validUntil);
-  const price = { ...initialPrice, selectedOffer: { ...initialPrice.selectedOffer, validUntil }, validUntil };
+  const price = {
+    ...initialPrice,
+    selectedOffer: { ...initialPrice.selectedOffer, ownerRevision: offerRevision, validUntil },
+    validUntil,
+  };
   const offer: Offer = {
     ...termsPrice(price),
     destinationRef,

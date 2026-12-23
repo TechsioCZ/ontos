@@ -1,3 +1,4 @@
+import { CarrierVariantSchema } from '../../shared/domain/collection.ts';
 import { Clock, Data, Effect, Equal, Option, Schema } from 'effect';
 import type { ProviderRoute } from '../../shared/domain/provider.ts';
 import { ProviderWeight, currentProviderRoute, sameProviderRoute } from './provider.ts';
@@ -12,7 +13,7 @@ const payloads = {
     amountMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     currency: ref,
     destinationRef: ref,
-    method: Schema.Literals(['CASH', 'CARD']),
+    method: CarrierVariantSchema,
   }),
   DIRECTORY: Schema.Struct(area),
   POINT: Schema.Struct({ pointRef: ref }),

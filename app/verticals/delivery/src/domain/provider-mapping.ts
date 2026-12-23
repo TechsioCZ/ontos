@@ -1,3 +1,4 @@
+import { CarrierVariantSchema } from '../../shared/domain/collection.ts';
 import { BigDecimal, Option, Schema } from 'effect';
 import { ProviderRouteSchema } from '../../shared/domain/provider.ts';
 import type { ProviderRoute } from '../../shared/domain/provider.ts';
@@ -25,7 +26,7 @@ const point = Schema.Struct({
 const collection = Schema.Struct({
   currency: ref,
   limitMinor: amount,
-  method: Schema.Literals(['CASH', 'CARD']),
+  method: CarrierVariantSchema,
   restrictions: Schema.Array(ref),
 });
 export const ProviderEvidenceSchema = Schema.Struct({
@@ -88,7 +89,7 @@ export interface ProviderCheck {
   readonly payment?: {
     readonly amountMinor: number;
     readonly currency: string;
-    readonly method: 'CASH' | 'CARD';
+    readonly method: typeof CarrierVariantSchema.Type;
     readonly satisfiedRestrictions?: readonly string[];
   };
   readonly revision?: string;

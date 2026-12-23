@@ -15,7 +15,7 @@ export const CollectionTargetSchema = Schema.Struct({
   purchaseRef: ref,
 });
 export const MerchantVariantSchema = Schema.Literals(['CASH', 'CARD']);
-const variant = Schema.Literals(['CASH', 'CARD', 'APP']);
+export const CarrierVariantSchema = Schema.Literals(['CASH', 'CARD', 'APP']);
 export const CollectionSelectionSchema = Schema.Union([
   Schema.Struct({
     ...CollectionTargetSchema.fields,
@@ -23,19 +23,23 @@ export const CollectionSelectionSchema = Schema.Union([
     pickupCapabilityRef: ref,
     variant: MerchantVariantSchema,
   }),
-  Schema.Struct({ ...CollectionTargetSchema.fields, kind: Schema.Literals(['HOME', 'PICKUP']), variant }),
+  Schema.Struct({
+    ...CollectionTargetSchema.fields,
+    kind: Schema.Literals(['HOME', 'PICKUP']),
+    variant: CarrierVariantSchema,
+  }),
 ]);
 // Authoritative facts are supplied independently of the requested selection.
 export const CollectionProofSchema = Schema.Struct({
   authority: Schema.Literals(['CARRIER', 'OPERATOR', 'POS']),
   capabilityEvidenceRef: ref,
-  configuredVariants: Schema.Array(variant),
+  configuredVariants: Schema.Array(CarrierVariantSchema),
   destinationVerified: Schema.Boolean,
   maximumMinor: Schema.optionalKey(minor),
   methodEnabled: Schema.Boolean,
   minimumMinor: Schema.optionalKey(minor),
   selection: CollectionSelectionSchema,
-  supportedVariants: Schema.Array(variant),
+  supportedVariants: Schema.Array(CarrierVariantSchema),
   validFrom: PickupInstantSchema,
   validUntil: PickupInstantSchema,
 });

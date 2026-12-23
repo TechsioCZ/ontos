@@ -149,7 +149,17 @@ export const readPickupDirectory = Effect.fn('Delivery.directory')(function* rea
   ) {
     return yield* unavailable();
   }
-  const result = discoverPickup(query, pages, now);
+  const directory = discoverPickup(query, pages, now);
+  const location = configuration.methods.find((item) => item.method.methodRef === query.methodRef)?.method.locationRef;
+  const candidates =
+    query.kind === 'MERCHANT'
+      ? directory.candidates.filter((p) => p.destinationRef === location)
+      : directory.candidates;
+  const result = {
+    ...directory,
+    candidates,
+    complete: directory.complete && candidates.length === directory.candidates.length,
+  };
   return { evidence: { resultCount: result.candidates.length }, result };
 });
 const collectionMethod = (
@@ -205,6 +215,15 @@ export const readCollectionCapability = Effect.fn('Delivery.collection')(functio
   ) {
     return yield* unavailable();
   }
-  const result = verifyCollection(selection, proof, now, method);
+  const route = routeFor(configuration, method.method, selection, selection.country, 'COLLECTION', now);
+  const result = verifyCollection(
+    selection,
+    {
+      ...proof,
+      validUntil: Math.min(proof.validUntil, route?.validUntil ?? proof.validUntil),
+    },
+    now,
+    method,
+  );
   return { evidence: { resultCount: 1 }, result };
 });
