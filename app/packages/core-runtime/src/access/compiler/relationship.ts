@@ -128,11 +128,12 @@ export const duplicateTupleIdentities = (relationships: readonly AccessRelations
   return [...duplicates];
 };
 
-export const compareRelationships = (left: AccessRelationship, right: AccessRelationship): number =>
-  relationshipKey(left).localeCompare(relationshipKey(right));
-
+/** Form the complete tuple text once per row, retaining locale order and stable ties in the plan. */
 export const sortRelationships = (relationships: readonly AccessRelationship[]): readonly AccessRelationship[] =>
-  relationships.toSorted(compareRelationships);
+  relationships
+    .map((relationship) => ({ key: relationshipKey(relationship), relationship }))
+    .toSorted((left, right) => left.key.localeCompare(right.key))
+    .map(({ relationship }) => relationship);
 
 /** Keeps the last content of each identity; a duplicate identity is refused by the planner. */
 export const uniqueRelationships = (relationships: readonly AccessRelationship[]): readonly AccessRelationship[] => [

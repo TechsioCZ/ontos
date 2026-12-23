@@ -71,7 +71,13 @@ const scopedActual = (
   for (const relationship of actual) {
     const unit = unitKeyOf(relationship);
     if (isManagedRelation(relationship) && named.has(unit)) {
-      grouped.set(unit, [...(grouped.get(unit) ?? []), relationship]);
+      // A single release scope can own thousands of grants. Never copy its whole prefix for each tuple.
+      const bucket = grouped.get(unit);
+      if (bucket === undefined) {
+        grouped.set(unit, [relationship]);
+      } else {
+        bucket.push(relationship);
+      }
     }
   }
   return grouped;
