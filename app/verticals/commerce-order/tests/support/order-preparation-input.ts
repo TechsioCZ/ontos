@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import { PrepareOrderCommitmentPayloadSchema } from '../../shared/actions/prepare-order-commitment.ts';
+import { PrepareOrderCommitmentInputSchema } from '../../shared/domain/order-commitment.ts';
 import type { OrderTaxCandidateSchema } from '../../shared/domain/order-finalization-evidence.ts';
 import { orderLegalEntityId, orderTenantId } from './order-revalidation-work.ts';
 
@@ -54,7 +54,7 @@ export const orderPreparationInput = (
   changeTaxCandidate: OrderTaxCandidateChange = (candidate) => candidate,
 ) => {
   const identities = { ...consistent, ...changed };
-  return Schema.decodeUnknownSync(PrepareOrderCommitmentPayloadSchema)({
+  return Schema.decodeUnknownSync(PrepareOrderCommitmentInputSchema)({
     candidateHash: 'c'.repeat(64),
     candidateRef: {
       moduleId: 'commerce.cart',

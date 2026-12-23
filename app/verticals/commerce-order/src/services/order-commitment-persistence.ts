@@ -546,7 +546,7 @@ export interface OrderCommitmentPersistence {
   readonly findIntent: (
     ref: ResourceRef,
     lock?: boolean,
-  ) => Effect.Effect<FinalizationIntentRow, OrderCommitmentRejected>;
+  ) => Effect.Effect<FinalizationIntentRow & { readonly buyerPrincipalId: string }, OrderCommitmentRejected>;
   readonly intentRef: (row: FinalizationIntentRow) => OrderIntentRef;
   readonly load: (
     binding: OrderFinalBinding,

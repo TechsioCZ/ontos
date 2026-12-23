@@ -1,3 +1,5 @@
+import type { DirectOutcome } from '../../shared/domain/direct-order.ts';
+import { directOrderPersistence } from '../services/direct-order-persistence.ts';
 import { ReadHandlerNotFound, ReadHandlerUnavailable, ReadPolicyDenied } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
@@ -53,6 +55,7 @@ export interface OrderCommitmentReadServices {
     input: OrderCommitmentStateRequest,
   ) => Effect.Effect<
     | OrderCommitmentState
+    | DirectOutcome
     | OrderPreparationProgressRecord
     | (OrderCommitmentState & { readonly recoveredRevalidation: OrderProofProgressRecord }),
     OrderCommitmentReadFailure
@@ -69,6 +72,14 @@ export const orderCommitmentReadServices: ReadServiceFactory<OrderCommitmentRead
     loadState: Effect.fn('OrderCommitmentReadServices.loadState')(function* loadOrderState(
       input: OrderCommitmentStateRequest,
     ) {
+      if (Schema.is(OrderCommitmentStateRequestSchema.members[2])(input)) {
+        return yield* directOrderPersistence(transaction, {
+          operationId: scope.correlationId,
+          scope,
+        })
+          .outcome(input.direct)
+          .pipe(Effect.mapError(readFailure));
+      }
       if (isPreparationRequest(input)) {
         const row = yield* persistence
           .originalIntent('PREPARE', input.preparation.commitmentCorrelationId)

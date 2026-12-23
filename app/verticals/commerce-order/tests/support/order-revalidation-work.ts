@@ -54,8 +54,17 @@ export const runOrderRevalidation = Effect.fn('OrderRevalidationWork.run')(funct
   const services: OrderCommitmentServices = {
     cancel: unreachable,
     commit: unreachable,
+    commitDirect: unreachable,
     completeConsumption: unreachable,
     completePreparation: unreachable,
+    direct: () => ({
+      close: unreachable,
+      commit: unreachable,
+      fail: unreachable,
+      outcome: unreachable,
+      prepare: unreachable,
+      record: unreachable,
+    }),
     loadWork: unreachable,
     prepare: unreachable,
     reconcile: unreachable,
