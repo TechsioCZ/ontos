@@ -1,4 +1,4 @@
-import { Effect, Match, Option, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -19,8 +19,14 @@ import type { DecisionAuthorityPort } from '../../src/access/decision/authority.
 import type { GateCarrier, GateInput, ListGateInput } from '../../src/access/enforcement/contract.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import type { AccessDecisionLogEntry, AccessDecisionLogWriter } from '../../src/access/enforcement/decision-log.ts';
+import { makeTestDatabase } from '../support/database.ts';
+import { CoreDatabase } from '../../src/db/client.ts';
+import { AccessPrincipalKindSource } from '../../src/access/enforcement/actor.ts';
+import { AccessWorkloadBindingSource } from '../../src/access/enforcement/workload-port.ts';
+import { CompanySelectionReadersLive, LegalEntityCandidates } from '../../src/access/enforcement/legal-entities.ts';
 import type { AccessLegalEntityCandidates } from '../../src/access/enforcement/legal-entities.ts';
 import type { AccessWorkloadBindings } from '../../src/access/enforcement/workload-port.ts';
+import { bindAccessGate } from '../../src/operations/access-gate.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { LegalEntityIdSchema } from '../../src/access/ids.ts';
 import { at, cell, makeAuthority, makeCheck, person, tenant } from './access-decision-support.ts';
@@ -142,7 +148,7 @@ const logWriter = (fail = false) => {
   return { log, state };
 };
 
-const noLegalEntities: AccessLegalEntityCandidates = { listCandidateIds: () => Effect.succeed([]) };
+const noLegalEntities: AccessLegalEntityCandidates = { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) };
 
 /**
  * The scope read of a real intent loader: a holder with no live membership resolves no scope (R5a-1). `members`
@@ -754,7 +760,8 @@ const directWorkloadScope: OperationalScope = {
 
 /** The company list of the tenant: two companies, before any selection narrows them. */
 const twoCompanies: AccessLegalEntityCandidates = {
-  listCandidateIds: () => Effect.succeed([uid(60), uid(61)].map((id) => LegalEntityIdSchema.make(id))),
+  listCandidateIds: () =>
+    Effect.succeed({ legalEntityIds: [uid(60), uid(61)].map((id) => LegalEntityIdSchema.make(id)) }),
 };
 
 it.effect('lets a bound workload subject of a module call select every company of its tenant', () =>
@@ -823,5 +830,143 @@ it.effect('keeps a person subject on the engine: a module call selects only the 
     expect(check.calls.checkBulk).toBe(1);
     expect(selectable.every((legalEntityId) => [uid(60), uid(61)].includes(legalEntityId))).toBe(true);
     expect(check.subjects.every((subject) => subject === 'principal')).toBe(true);
+  }),
+);
+
+it.effect('reads a delegated API key company selection in one scoped snapshot, never reusing a revoked binding', () =>
+  Effect.gen(function* companySnapshot() {
+    const subject = trustVerifiedGatewayPrincipalContext(
+      directWorkloadScope,
+      REVISION,
+      undefined,
+      callerOf('commerce-search'),
+    );
+    const statements: string[] = [];
+    let bound = true;
+    let kind = 'integration';
+    let validScope = true;
+    const executor = yield* makeTestDatabase(
+      (statement, params) => {
+        statements.push(statement);
+        if (statement.includes('current_user')) {
+          return Effect.succeed([
+            { legal_entity_id: '', role: 'ontos_runtime', tenant_id: validScope ? tenant : uid(99) },
+          ]);
+        }
+        if (!statement.includes('access_workload_bindings')) {
+          return Effect.succeed([]);
+        }
+        expect(params).toEqual([tenant, workloadPrincipal, 'active', tenant, workloadPrincipal]);
+        return Effect.succeed(
+          [uid(60), uid(61)].map((legalEntityId) => ({ bound, kind, legalEntityId, projectionToken: 'latest' })),
+        );
+      },
+      { currentRole: null },
+    );
+    const context = yield* Layer.build(
+      CompanySelectionReadersLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, { executor }))),
+    );
+    const readers = {
+      legalEntities: Context.get(context, LegalEntityCandidates),
+      principalKinds: Context.get(context, AccessPrincipalKindSource),
+      workloadBindings: Context.get(context, AccessWorkloadBindingSource),
+    };
+    const tokens: (string | undefined)[] = [];
+    const gate = makeAccessDecisionService({
+      ...readers,
+      authorityFor: () => makeAuthority({ cells: [] }).port,
+      check: {
+        checkBulk: (_items, token) => {
+          tokens.push(token);
+          return Effect.succeed([{ permissionship: 'none' as const }, { permissionship: 'has' as const }]);
+        },
+      },
+      decisionLog: logWriter().log,
+    });
+    const select = gate.selectableLegalEntities({ now, scope: subject });
+    expect(yield* select).toEqual([uid(60), uid(61)]);
+    expect(statements).toHaveLength(6);
+    bound = false;
+    expect(yield* select).toEqual([]);
+    bound = true;
+    kind = 'agent';
+    expect(yield* select).toEqual([]);
+    expect(tokens).toEqual([]);
+    kind = 'human';
+    expect(yield* select).toEqual([uid(61)]);
+    expect(tokens).toEqual(['latest']);
+    // A replacement registry is authoritative, even beside the live company reader.
+    const overridden = harness({
+      kinds: kindSource('service'),
+      legalEntities: readers.legalEntities,
+      workloads: unreadableRegistry,
+    });
+    expect(yield* Effect.isFailure(overridden.gate.selectableLegalEntities({ now, scope: subject }))).toBe(true);
+    validScope = false;
+    expect(yield* Effect.isFailure(select)).toBe(true);
+    expect(statements.filter((statement) => statement.includes('access_workload_bindings'))).toHaveLength(4);
+  }),
+);
+
+it.effect('decides delegated API subjects on fresh joined keys, including revocation and replacement readers', () =>
+  Effect.gen(function* joinedSubject() {
+    const scope = trustVerifiedGatewayPrincipalContext(
+      directWorkloadScope,
+      REVISION,
+      undefined,
+      callerOf('commerce-order'),
+    );
+    const input = gateOf({ accessActor: workloadActorDeclaration() }, scope);
+    const statements: string[] = [];
+    let keys: readonly (string | null)[] = ['other', storefront];
+    let kind = 'integration';
+    let validScope = true;
+    const executor = yield* makeTestDatabase(
+      (statement, params) => {
+        statements.push(statement);
+        if (statement.includes('current_user')) {
+          return Effect.succeed([
+            { legal_entity_id: '', role: 'ontos_runtime', tenant_id: validScope ? tenant : uid(99) },
+          ]);
+        }
+        if (statement.includes('access_workload_bindings')) {
+          expect(params).toEqual(['active', tenant, workloadPrincipal]);
+          return Effect.succeed(keys.map((workloadKey) => ({ kind, workloadKey })));
+        }
+        return Effect.succeed(statement.includes('principals') ? [{ kind }] : []);
+      },
+      { currentRole: null },
+    );
+    const context = yield* Layer.build(
+      CompanySelectionReadersLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, { executor }))),
+    );
+    const ports = {
+      candidates: Context.get(context, LegalEntityCandidates),
+      check: makeCheck({ authority: { cells: [] } }).port,
+      decisionLog: logWriter().log,
+      intent: { authorityFor: () => makeAuthority({ cells: [] }).port },
+      principalKinds: Context.get(context, AccessPrincipalKindSource),
+      workloadBindings: Context.get(context, AccessWorkloadBindingSource),
+    };
+    const { gate } = harness();
+    const live = bindAccessGate(gate, ports);
+    const decide = executor.transaction((transaction) => live.decide(input, transaction));
+    expect((yield* decide).outcome).toBe('ALLOWED');
+    expect(statements).toHaveLength(6);
+    keys = ['other'];
+    expect((yield* decide).outcome).toBe('DENIED');
+    keys = [null];
+    expect((yield* decide).outcome).toBe('DENIED');
+    keys = [storefront];
+    kind = 'agent';
+    expect((yield* decide).outcome).toBe('DENIED');
+    kind = 'integration';
+    const replaced = bindAccessGate(gate, { ...ports, workloadBindings: unreadableRegistry });
+    expect((yield* executor.transaction((transaction) => replaced.decide(input, transaction))).outcome).toBe(
+      'UNAVAILABLE',
+    );
+    validScope = false;
+    expect((yield* decide).outcome).toBe('UNAVAILABLE');
+    expect(statements.filter((statement) => statement.includes('access_workload_bindings'))).toHaveLength(4);
   }),
 );

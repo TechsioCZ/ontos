@@ -7,7 +7,7 @@ import { readVerifiedGatewayScopeAssertion } from '../../auth/system-principal-c
 import { CoreDatabase } from '../../db/client.ts';
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
-import { principals } from '../../db/schema.ts';
+import { accessWorkloadBindings, principals } from '../../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import type { DecisionReason } from '../model.ts';
@@ -113,6 +113,36 @@ export const readScopedGatewayPrincipalKind = Effect.fn('AccessPrincipalKinds.re
   },
 );
 
+/** One delegated API-key decision, in the owner's transaction. Keep an unbound principal
+ * visible: a human still needs the ordinary human gate, and an unbound workload is refused. */
+export const readDelegatedSubject = (transaction: CoreTransaction, scope: OperationalScope) =>
+  installOperationalScope(transaction, scope).pipe(
+    Effect.flatMap((scoped) =>
+      scoped
+        .select({ kind: principals.kind, workloadKey: accessWorkloadBindings.workloadKey })
+        .from(principals)
+        .leftJoin(
+          accessWorkloadBindings,
+          and(
+            eq(accessWorkloadBindings.tenantId, principals.tenantId),
+            eq(accessWorkloadBindings.principalId, principals.principalId),
+            eq(accessWorkloadBindings.status, 'active'),
+          ),
+        )
+        .where(
+          and(
+            eq(principals.tenantId, TenantIdSchema.make(scope.tenantId)),
+            eq(principals.principalId, PrincipalIdSchema.make(scope.principalId)),
+          ),
+        ),
+    ),
+    Effect.mapError(principalKindUnavailable),
+    Effect.map((rows) => ({
+      keys: new Set(rows.flatMap(({ workloadKey }) => (workloadKey === null ? [] : [workloadKey]))),
+      kind: Option.getOrUndefined(decodePrincipalKind(rows[0]?.kind)),
+    })),
+  );
+
 /** The same query, in the caller's own transaction when it has one and in a fresh one otherwise. */
 const readKindEffect = Effect.fn('AccessPrincipalKinds.readKind')(function* readKind(
   database: AccessPrincipalKindDatabase,
@@ -188,6 +218,26 @@ export const seamlessRefusal = (code: string): Arr.NonEmptyReadonlyArray<Decisio
  * admit it through its owner's classification on an `accessWorkload` carrier or refuse it with the
  * code its carrier deserves (O29, O59, O67-Q4, O81).
  */
+export const gateActorOfKind = (
+  scope: OperationalScope,
+  kind: AccessPrincipalKind | undefined,
+  query: GateActorQuery,
+): GateActorResolution => {
+  if (kind === undefined) {
+    // No identity row of a known kind: nothing v2 could ever grant to it, so it is refused.
+    return { refusal: seamlessRefusal('deny.principal_kind_forbidden') };
+  }
+  if (kind === 'human') {
+    return { actor: { kind, principalId: PrincipalIdSchema.make(scope.principalId) } };
+  }
+  if (kind === 'agent') {
+    return { refusal: seamlessRefusal('deny.agent_forbidden') };
+  }
+  return query.admitWorkloads === true
+    ? { actor: { kind, principalId: PrincipalIdSchema.make(scope.principalId) }, workload: true }
+    : { refusal: seamlessRefusal('deny.workload_forbidden') };
+};
+
 export const resolveGateActor = (
   principalKinds: AccessPrincipalKinds,
   scope: OperationalScope,
@@ -205,19 +255,6 @@ export const resolveGateActor = (
         if (Option.isNone(read)) {
           return { unavailable: true };
         }
-        const kind = Option.getOrUndefined(read.value);
-        if (kind === undefined) {
-          // No identity row of a known kind: nothing v2 could ever grant to it, so it is refused.
-          return { refusal: seamlessRefusal('deny.principal_kind_forbidden') };
-        }
-        if (kind === 'human') {
-          return { actor: { kind, principalId: PrincipalIdSchema.make(scope.principalId) } };
-        }
-        if (kind === 'agent') {
-          return { refusal: seamlessRefusal('deny.agent_forbidden') };
-        }
-        return query.admitWorkloads === true
-          ? { actor: { kind, principalId: PrincipalIdSchema.make(scope.principalId) }, workload: true }
-          : { refusal: seamlessRefusal('deny.workload_forbidden') };
+        return gateActorOfKind(scope, Option.getOrUndefined(read.value), query);
       }),
     );

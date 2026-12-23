@@ -16,7 +16,7 @@ import type {
 import type { StorefrontCounterpartyInvitationCreateRequest } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
-import { PublishedContentSchema } from '@app/content-contracts/published-projection';
+import { namedCatalog, PublishedContentSchema } from '@app/content-contracts/published-projection';
 import {
   ConfigProvider,
   Context,
@@ -44,7 +44,7 @@ import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel
 import { ContentCursorRefused, openContentCursor, sealContentCursor } from '../../api/ingress/content-cursor.ts';
 import type { ContentCursorBinding } from '../../api/ingress/content-cursor.ts';
 import { contentOutcomeRefusals, mapContentReadFailure } from '../../api/ingress/content-outcome-mapping.ts';
-import { namedCatalog, projectContent } from '../../api/ingress/content-withholding.ts';
+import { projectContent } from '../../api/ingress/content-withholding.ts';
 import type { ShownCatalog } from '../../api/ingress/content-withholding.ts';
 import { answerChanges, answerList, answerRead, answerVariantRead } from '../../api/application/read-content.ts';
 import {

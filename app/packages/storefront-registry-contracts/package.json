@@ -5,6 +5,7 @@
   "description": "Storefront Registry-owned public Current Storefront Application contract and generated Effect client.",
   "type": "module",
   "exports": {
+    "./outbox/commerce-storefront-registry-storefront-application-changed-v1": "./src/outbox/commerce-storefront-registry-storefront-application-changed-v1.ts",
     ".": "./src/index.ts",
     "./current-storefront-application": "./src/apis/current-storefront-application.ts",
     "./current-storefront-application/client": "./src/api/current-storefront-application-client.ts",
@@ -13,6 +14,7 @@
     "./storefront-application-hosts": "./src/apis/storefront-application-hosts.ts",
     "./storefront-application-hosts/client": "./src/api/storefront-application-hosts-client.ts",
     "./storefront-host": "./src/storefront-host.ts",
+    "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
     "./verify-current-storefront-application-v1": "./src/apis/verify-current-storefront-application-v1.ts",
     "./verify-current-storefront-application-v1/client": "./src/api/verify-current-storefront-application-v1-client.ts",
     "./storefront-dispatch-time": "./src/apis/storefront-dispatch-time.ts",

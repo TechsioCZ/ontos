@@ -50,6 +50,7 @@ const runtimeRoutines = [
   'read_storefront_applications',
   'read_storefront_client_binding',
   'read_storefront_dispatch_time',
+  'registry_generation',
   'register_storefront_application',
   'register_storefront_client_binding',
   'release_storefront_host',
@@ -57,6 +58,17 @@ const runtimeRoutines = [
   'revise_storefront_application',
   'revoke_storefront_client_binding',
   'set_storefront_dispatch_time',
+] as const;
+
+/**
+ * The routines whose write can end a Guest admission: Commerce Search keeps one while the Registry generation it was
+ * made under is unchanged, so each advances it in its own transaction.
+ */
+const generationWriters = [
+  'change_storefront_address',
+  'register_storefront_application',
+  'revise_storefront_application',
+  'revoke_storefront_client_binding',
 ] as const;
 
 const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
@@ -235,6 +247,29 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
   ) {
     return yield* new StorefrontRegistrySchemaVerificationError({
       reason: 'Storefront Registry RLS, policy, journal, trigger, privilege, or routine inventory mismatch',
+    });
+  }
+  const [writers] = yield* client
+    .unsafe<{ readonly advancing: number }>(
+      `select count(*)::integer as advancing
+         from pg_catalog.pg_proc as routine
+         join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
+        where namespace.nspname = $1
+          and routine.proname = any($2::text[])
+          and routine.prosrc like '%storefront_registry.advance_generation(%'`,
+      [STOREFRONT_REGISTRY_SCHEMA_NAME, generationWriters],
+    )
+    .pipe(
+      Effect.mapError(
+        () =>
+          new StorefrontRegistrySchemaVerificationError({
+            reason: 'Unable to inspect the Storefront Registry generation writers',
+          }),
+      ),
+    );
+  if (writers?.advancing !== generationWriters.length) {
+    return yield* new StorefrontRegistrySchemaVerificationError({
+      reason: 'A Storefront Registry routine that can end a Guest admission does not advance the Registry generation',
     });
   }
   return { tableCount: actualTables.length };

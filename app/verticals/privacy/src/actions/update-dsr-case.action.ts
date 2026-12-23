@@ -2,6 +2,9 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug update-dsr-case
 import type { ActionHandlerContext } from '@app/core-runtime';
+import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
+import { privacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
+import type { PrivacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect } from 'effect';
 
@@ -22,6 +25,7 @@ import {
 
 export interface UpdateDsrCaseServices extends Pick<PrivacyOperationRepositoryService, 'updateDsrCase'> {
   readonly authority: DsrOwnerInventoryAuthorityService;
+  readonly staff: PrivacyStaffEntries;
 }
 
 const handleUpdateDsrCase = Effect.fn('UpdateDsrCaseAction.handle')(function* handleUpdateDsrCase(
@@ -56,6 +60,16 @@ const handleUpdateDsrCase = Effect.fn('UpdateDsrCaseAction.handle')(function* ha
     payload.mutation,
     payload.expectedUpdatedAt,
     ownerInventory,
+  );
+  // The changed Case's staff search entry changes in this same transaction.
+  yield* context.services.staff.dsrCase(
+    result,
+    scope.legalEntityId,
+    (cause) =>
+      new PrivacyOperationPersistenceError({
+        code: 'privacy_operation_persistence_unavailable',
+        reason: `The staff search entry was refused: ${cause._tag}`,
+      }),
   );
   yield* context.recordAuditEvidence({ operationKind: 'update-dsr-case', recordId: result.caseRef });
   return result;
@@ -101,9 +115,12 @@ export const updateDsrCaseAction = defineAction(
       {
         authority: DsrOwnerInventoryAuthority,
         repository: privacyOperationRepositoryForScope(transaction, scope),
+        staff: privacyStaffEntries(transaction, scope),
       },
       { concurrency: 2 },
-    ).pipe(Effect.map(({ authority, repository }) => ({ authority, updateDsrCase: repository.updateDsrCase }))),
+    ).pipe(
+      Effect.map(({ authority, repository, staff }) => ({ authority, staff, updateDsrCase: repository.updateDsrCase })),
+    ),
 );
 
 // <generated-outbox-message-exports>

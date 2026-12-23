@@ -155,7 +155,7 @@ const pageRequest = (query: Query): CoreSearchStructuredPageRequestInput => ({
   profileFingerprint,
   unit: corpusInput,
   ...('code' in query
-    ? { codes: { compatibility: 'strict', probes: [query.code] } }
+    ? { codes: { compatibility: 'strict', prefix: false, probes: [query.code] } }
     : {
         lexical: {
           query: query.text,
@@ -261,6 +261,7 @@ const recordStep = (state: OpenTransaction, step: StaffStep) =>
 
 /** The Core staff writer of one open transaction: the corpus of that transaction, bound to Content. */
 const staffWriterOf = (state: OpenTransaction): CoreSearchStaffWriterService => ({
+  alias: () => Effect.die('Content writes no staff alias'),
   changeEpoch: (command, scope) =>
     state.corpus
       .writer(MODULE)
@@ -467,7 +468,7 @@ const create = (internalName: string, kind: 'ARTICLE' | 'PAGE' = 'PAGE') => {
 };
 
 describe('Content OntOS Search staff index', () => {
-  it('registers the three Content resource types: Content indexed tenant-scoped, a revision exact only, a variant nothing to search', () => {
+  it('registers the three Content resource types: Content and a revision indexed tenant-scoped, a variant nothing to search', () => {
     expect(registrations.map(({ unit }) => unit.resourceType).toSorted()).toEqual(
       [contentResourceDescriptor, contentRevisionResourceDescriptor, contentVariantResourceDescriptor]
         .map(({ key }) => key)
@@ -489,7 +490,8 @@ describe('Content OntOS Search staff index', () => {
       ]),
     );
     expect(adoption.get(contentResourceDescriptor.key)).toStrictEqual({ kind: 'indexed' });
-    expect(adoption.get(contentRevisionResourceDescriptor.key)?.kind).toBe('exact-lookup-only');
+    // A revision is decided under its preview read, whose access target is the revision's variant.
+    expect(adoption.get(contentRevisionResourceDescriptor.key)).toStrictEqual({ kind: 'indexed' });
     expect(adoption.get(contentVariantResourceDescriptor.key)?.kind).not.toBe('indexed');
     // The Content unit is bound to the owner's own Content list: that read's declaration, its tenant scope,
     // and no field read group, so every listed field (name, kind, id) is shown to every caller it lists to.

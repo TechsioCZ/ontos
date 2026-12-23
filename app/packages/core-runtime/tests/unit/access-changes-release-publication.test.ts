@@ -111,7 +111,10 @@ const storesOver = (history: CatalogSnapshot[]) =>
           return { catalogSnapshotId: snapshot.id, inserted: true };
         }),
     }),
-    Layer.mock(AccessReleasePublicationStore, { loadTenantIds: () => Effect.succeed([]) }),
+    Layer.mock(AccessReleasePublicationStore, {
+      loadTenants: () => Effect.succeed([]),
+      recordFieldPaths: () => Effect.void,
+    }),
     Layer.mock(TenantIntentLoader, {}),
   );
 

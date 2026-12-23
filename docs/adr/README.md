@@ -44,6 +44,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) | The Storefront API is standard REST defined by Effect HttpApi | Partially superseded by 0041 |
 | [0038](0038-storefront-registry-owns-public-addresses.md) | Storefront Registry owns public addresses | Partially superseded by 0041 |
 | [0039](0039-storefront-access-is-allowlisted-by-registry-registration.md) | Storefront access is allowlisted by Registry registration | Proposed |
+| [0040](0040-staff-search-covers-every-record.md) | Staff search covers every record a staff member may open | Accepted |
 | [0040](0040-storefront-applications-are-separate-delivery-units.md) | Storefront Applications are a separate delivery unit | Proposed |
 | [0041](0041-storefront-principle-of-one-endpoint.md) | Principle of One Endpoint for the Storefront API | Accepted |
 | [0042](0042-core-media-content-disposal.md) | Core Media executes content disposal and keeps a tombstone | Accepted |

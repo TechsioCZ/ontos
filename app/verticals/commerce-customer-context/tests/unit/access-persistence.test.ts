@@ -143,14 +143,16 @@ const attestation = Object.freeze({
 } as const satisfies VerifiedInvitationClaimAttestation);
 
 /** Core's portal writes as the owner transaction calls them, recorded in call order. */
-const recordingPortalAccess = (refuse?: AccessPortalError) => {
+const recordingPortalAccess = (refuse?: AccessPortalError, refusedRole?: string) => {
   const calls: string[] = [];
   const write =
     (operation: 'grant' | 'revoke') =>
     (input: AccessPortalGrantInput): Effect.Effect<AccessPortalReceipt, AccessPortalError> =>
-      Effect.sync(() => calls.push(`${operation}:${input.role.key}:${input.principalId}:${input.source}`)).pipe(
+      Effect.sync(() =>
+        calls.push(`${operation}:${input.role.key}:${input.principalId}:${input.legalEntityId}:${input.source}`),
+      ).pipe(
         Effect.andThen(
-          refuse === undefined
+          refuse === undefined || (refusedRole !== undefined && input.role.key !== refusedRole)
             ? Effect.succeed({ assignmentIncarnationId: input.source, changed: true })
             : Effect.fail(refuse),
         ),
@@ -277,7 +279,7 @@ const redemptionRows = [
 ];
 const inviteeRevocations = redemptionRows.map(
   (row) =>
-    `revoke:commerce.customer-context.counterparty-invitee:${row.claimant_principal_id}:commerce.customer-context.counterparty-invitation:${invitationId}:${row.proof_reference}`,
+    `revoke:commerce.customer-context.counterparty-invitee:${row.claimant_principal_id}:${legalEntityId}:commerce.customer-context.counterparty-invitation:${invitationId}:${row.proof_reference}`,
 );
 
 const claimReconciliationRow = (state: 'CLAIMED') => ({
@@ -357,30 +359,42 @@ it.effect('revokes a grant in one owner routine without a second permission stor
   }),
 );
 
-it.effect('refuses a revoke naming no grant of the Counterparty instead of calling the owner unavailable', () =>
+it.effect("refuses a revoke naming no grant of the Counterparty, unknown or another Counterparty's, the same way", () =>
   Effect.gen(function* revokeUnknownGrant() {
-    const calls: string[] = [];
-    const port = counterpartyAccessPortForTransaction(
-      dependenciesWith(
-        invokerWith((routineKey) => {
-          calls.push(routineKey);
-          // The revoke routine raises for an unknown grant, so it answers no row.
-          return routineKey === 'counterparty-access.list-grants' ? [grantRow('ACTIVE')] : [];
-        }),
-      ),
-    );
-    const grantRef = {
-      moduleId: 'commerce.customer-context',
-      resourceId: Schema.decodeSync(ResourceIdSchema)('71000000-0000-4000-8000-000000000001'),
-      resourceType: 'commerce.customer-context.counterparty-commerce-access-grant',
-      tenantId,
-    } as const;
+    const otherCounterpartyGrantId = '72000000-0000-4000-8000-000000000002';
+    const refusal = (namedGrantId: string) =>
+      Effect.gen(function* refuse() {
+        const calls: unknown[] = [];
+        const port = counterpartyAccessPortForTransaction(
+          dependenciesWith(
+            invokerWith((routineKey, values) => {
+              calls.push([routineKey, values[0]]);
+              // The grants of exactly the named Counterparty; another Counterparty's grant is never among them.
+              if (routineKey !== 'counterparty-access.list-grants') {
+                return [];
+              }
+              return values[0] === counterpartyId
+                ? [grantRow('ACTIVE')]
+                : [{ ...grantRow('ACTIVE'), counterparty_resource_id: values[0], grant_id: otherCounterpartyGrantId }];
+            }),
+          ),
+        );
+        const grantRef = {
+          moduleId: 'commerce.customer-context',
+          resourceId: Schema.decodeSync(ResourceIdSchema)(namedGrantId),
+          resourceType: 'commerce.customer-context.counterparty-commerce-access-grant',
+          tenantId,
+        } as const;
+        const failure: CounterpartyAccessDomainError = yield* Effect.flip(port.revoke({ ...grantInput, grantRef }));
+        expect(Schema.is(CounterpartyAccessContractViolation)(failure)).toBe(true);
+        return { calls, code: failure.code, reason: failure.reason };
+      });
 
-    const failure: CounterpartyAccessDomainError = yield* Effect.flip(port.revoke({ ...grantInput, grantRef }));
-
-    expect(Schema.is(CounterpartyAccessContractViolation)(failure)).toBe(true);
-    expect(failure.code).toBe('counterparty_scope_mismatch');
-    expect(calls).toEqual(['counterparty-access.list-grants']);
+    const unknown = yield* refusal('71000000-0000-4000-8000-000000000001');
+    const foreign = yield* refusal(otherCounterpartyGrantId);
+    expect(unknown.code).toBe('counterparty_scope_mismatch');
+    expect(foreign).toEqual(unknown);
+    expect(unknown.calls).toEqual([['counterparty-access.list-grants', counterpartyId]]);
   }),
 );
 
@@ -470,42 +484,70 @@ it.effect('returns last-admin protection and idempotent active outcomes', () =>
   }),
 );
 
-it.effect('gives an ACTIVE grant’s grantee the Counterparty portal role, named by the grant row', () =>
+const grantSource = `${recipientId}:${legalEntityId}:commerce.customer-context.counterparty-access-grant:${grantId}`;
+const customerAccess = `commerce.customer-context.counterparty-customer:${grantSource}`;
+const pricingAccess = `commerce.pricing.customer:${grantSource}`;
+const alternativesAccess = `commerce.pricing.customer-alternatives:${grantSource}`;
+const orderAccess = `commerce.order.buyer:${grantSource}`;
+const ordinaryGrants = [`grant:${customerAccess}`, `grant:${pricingAccess}`, `grant:${orderAccess}`];
+const profileRead = 'counterparty.profile.read';
+
+it.effect('adds alternatives only for a newly applied profile read grant, never administration or replay', () =>
   Effect.gen(function* grantPortalAccess() {
-    for (const outcome of ['APPLIED', 'ALREADY_ACTIVE'] as const) {
+    for (const [permission, outcome, expected] of [
+      [profileRead, 'APPLIED', [...ordinaryGrants, `grant:${alternativesAccess}`]],
+      [profileRead, 'ALREADY_ACTIVE', ordinaryGrants],
+      [grantInput.permission, 'APPLIED', ordinaryGrants],
+      [grantInput.permission, 'ALREADY_ACTIVE', ordinaryGrants],
+    ] as const) {
       const portal = recordingPortalAccess();
       const port = counterpartyAccessPortForTransaction(
         dependenciesWith(
-          invokerWith(() => [grantRow('ACTIVE', outcome)]),
+          invokerWith(() => [{ ...grantRow('ACTIVE', outcome), permission_code: permission }]),
           { portalAccess: portal.portalAccess },
         ),
       );
-      expect((yield* port.grant(grantInput)).outcome).toBe(outcome);
-      expect(portal.calls).toEqual([
-        `grant:commerce.customer-context.counterparty-customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
-        `grant:commerce.pricing.customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
-        `grant:commerce.order.buyer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
-      ]);
+      expect((yield* port.grant({ ...grantInput, permission })).outcome).toBe(outcome);
+      expect(portal.calls).toEqual(expected);
     }
   }),
 );
 
-it.effect('ends exactly the portal assignment a REVOKED grant stood for', () =>
+it.effect('keeps ordinary customer prices when alternatives are unreleased', () =>
+  Effect.gen(function* unreleasedAlternatives() {
+    const portal = recordingPortalAccess(
+      new AccessPortalError({ code: 'access_portal_role_unreleased', reason: 'Alternatives are not released' }),
+      'commerce.pricing.customer-alternatives',
+    );
+    const port = counterpartyAccessPortForTransaction(
+      dependenciesWith(
+        invokerWith(() => [{ ...grantRow('ACTIVE', 'APPLIED'), permission_code: profileRead }]),
+        { portalAccess: portal.portalAccess },
+      ),
+    );
+    expect((yield* port.grant({ ...grantInput, permission: profileRead })).outcome).toBe('APPLIED');
+    expect(portal.calls).toEqual([...ordinaryGrants, `grant:${alternativesAccess}`]);
+  }),
+);
+
+it.effect('ends exactly the roles attributable to the revoked permission and grant source', () =>
   Effect.gen(function* revokePortalAccess() {
-    for (const outcome of ['REVOKED', 'ALREADY_REVOKED'] as const) {
+    const ordinary = [`revoke:${orderAccess}`, `revoke:${pricingAccess}`, `revoke:${customerAccess}`];
+    for (const [permission, outcome, expected] of [
+      [profileRead, 'REVOKED', [`revoke:${alternativesAccess}`, ...ordinary]],
+      [profileRead, 'ALREADY_REVOKED', [`revoke:${alternativesAccess}`, ...ordinary]],
+      [grantInput.permission, 'REVOKED', ordinary],
+      [grantInput.permission, 'ALREADY_REVOKED', ordinary],
+    ] as const) {
       const portal = recordingPortalAccess();
       const port = counterpartyAccessPortForTransaction(
         dependenciesWith(
-          invokerWith(() => [grantRow('REVOKED', outcome)]),
+          invokerWith(() => [{ ...grantRow('REVOKED', outcome), permission_code: permission }]),
           { portalAccess: portal.portalAccess },
         ),
       );
-      expect((yield* port.revoke(grantInput)).outcome).toBe(outcome);
-      expect(portal.calls).toEqual([
-        `revoke:commerce.order.buyer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
-        `revoke:commerce.pricing.customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
-        `revoke:commerce.customer-context.counterparty-customer:${recipientId}:commerce.customer-context.counterparty-access-grant:${grantId}`,
-      ]);
+      expect((yield* port.revoke({ ...grantInput, permission })).outcome).toBe(outcome);
+      expect(portal.calls).toEqual(expected);
     }
   }),
 );
@@ -749,17 +791,7 @@ it.effect('binds one consumed attestation to the exact claim and persists only i
     expect(authorityChecks).toBe(1);
     // The claimed grants carry the claimant's access from here, and the invitee access of every redemption of
     // the invitation ends in the same transaction — the earlier proof somebody else redeemed too.
-    expect(portal.calls.slice(-inviteeRevocations.length)).toEqual(inviteeRevocations);
-    expect(
-      portal.calls
-        .slice(0, -inviteeRevocations.length)
-        .every(
-          (call) =>
-            call.startsWith('grant:commerce.customer-context.counterparty-customer:') ||
-            call.startsWith('grant:commerce.pricing.customer:') ||
-            call.startsWith('grant:commerce.order.buyer:'),
-        ),
-    ).toBe(true);
+    expect(portal.calls).toEqual([...ordinaryGrants, ...inviteeRevocations]);
     expect(invitationMutations[0]).toContain(claimInput.claimProofReference);
     expect(invitationMutations[1]).toContain(attestation.attestationReference);
   }),

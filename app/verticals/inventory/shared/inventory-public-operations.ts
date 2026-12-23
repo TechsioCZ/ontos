@@ -426,6 +426,29 @@ export const inventoryPublicActionContracts = [
     scopeSubject: 'Exact Stock Position absolute ON_HAND correction',
   },
   {
+    authority: 'Only a governed opening count for the selected OntOS WMS may initialize unknown stock.',
+    boundaries: [
+      'ONE_CONFIGURATION_ONE_BACKEND',
+      'EXACT_QUANTITY_AND_UNIT',
+      'CORRECTION_AUTHORITY_ONLY',
+      'DISTINCT_MUTATION_IDENTITY',
+    ],
+    businessIntent: 'Record a physical opening count once, before any stock movement.',
+    idempotency: {
+      identity: 'One count ID for the exact Position, count reference, observation, quantity and unit.',
+      recovery: 'Recover the original count receipt by repeating the original intent.',
+      retry: 'Repeat the exact count; never issue a new count ID after uncertainty.',
+    },
+    inputPrecision:
+      'Initial revision, exact Customer Configuration, Position, Item, Location, counted quantity, Unit and observation time.',
+    key: 'commerce.inventory.record-opening-count',
+    kind: 'ACTION',
+    outcomes: { sourceSchemaName: 'RecordOpeningCountResultSchema', vocabulary: ['APPLIED', 'EXACT_REPLAY'] },
+    owner: INVENTORY_OWNER,
+    safeCallerNextSteps: ['Use the applied receipt.', 'Stop on scope or identity conflict.'],
+    scopeSubject: 'Initial UNKNOWN Stock Position under OntOS WMS',
+  },
+  {
     authority: 'Inventory owns the Selection-to-Stock Item relation under the selected Customer Configuration.',
     boundaries: ['EXACT_BINDING', 'DISTINCT_MUTATION_IDENTITY'],
     businessIntent: 'Establish one explicit exact Catalog Selection to Stock Item binding.',

@@ -47,6 +47,16 @@ const services = [
     name: 'market-relay',
     principalId: '66666666-6666-4666-8666-666666666666',
   },
+  {
+    bindingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb5',
+    name: 'cart-finalizer',
+    principalId: '99999999-9999-4999-8999-999999999991',
+  },
+  {
+    bindingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb6',
+    name: 'order-worker',
+    principalId: '99999999-9999-4999-8999-999999999992',
+  },
 ] as const;
 const scriptedService = (name: string | undefined) =>
   Effect.fromNullishOr(services.find((service) => service.name === name)).pipe(Effect.orDie);
@@ -196,7 +206,7 @@ const run = (value: PreproposalIdentityParticipants, commands: readonly string[]
   }).pipe(Effect.as(frames), Effect.provide(sessionReadServices));
 };
 
-it.effect('creates the buyer user, answers one key command with five verified keys, and stops on STOP', () =>
+it.effect('creates the buyer user, answers one key command with seven verified keys, and stops on STOP', () =>
   Effect.gen(function* fullProtocol() {
     const script = participants();
     const frames = yield* run(script.value, [createServiceKeys, stop]);

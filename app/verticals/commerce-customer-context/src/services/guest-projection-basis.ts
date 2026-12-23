@@ -9,7 +9,17 @@ import type {
   GuestMaterialFacts,
   GuestProjectionTuple,
 } from '@app/commerce-customer-context-contracts/guest-projection-basis';
+import {
+  B2bDiscoverySliceBasisOutcomeSchema,
+  B2bDiscoveryTupleSchema,
+  B2bMaterialFactsSchema,
+} from '@app/commerce-customer-context-contracts/b2b-discovery-basis';
+import type {
+  B2bDiscoverySliceBasisOutcome,
+  B2bMaterialFacts,
+} from '@app/commerce-customer-context-contracts/b2b-discovery-basis';
 import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
+import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
@@ -75,6 +85,29 @@ export type GuestProjectionMarketFact =
       readonly unchangedUntil?: DateTime.Utc;
     };
 
+/**
+ * The material Registry fact of a CURRENT application, the one mapping the live admission and the build read share,
+ * so the two can never key one unchanged slice differently. Its end is the application's registered interval end.
+ * The Registry's next applicability boundary decides how long an answer may be relied on, so it fences admission and
+ * the build read; it is not a material fact of the slice.
+ */
+export const currentRegistryFact = (
+  current: Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>,
+  storefrontApplicationId: string,
+): Extract<GuestProjectionRegistryFact, { readonly kind: 'CURRENT' }> => {
+  const fact = {
+    channel: current.requestedChannel,
+    effectiveAt: DateTime.makeUnsafe(current.effectiveAt),
+    kind: 'CURRENT',
+    ownerRevision: current.ownerRevision,
+    storefrontAppId: current.storefrontAppId,
+    storefrontApplicationId,
+    tenantId: current.tenantId,
+  } as const;
+  const { effectiveTo } = current.effectiveInterval;
+  return effectiveTo === undefined ? fact : { ...fact, unchangedUntil: DateTime.makeUnsafe(effectiveTo) };
+};
+
 export interface GuestProjectionBasisFacts {
   readonly evaluatedAt: DateTime.Utc;
   readonly market: GuestProjectionMarketFact;
@@ -85,13 +118,20 @@ export interface GuestProjectionBasisFacts {
 const encodeKeyBasis = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(Schema.Union([Schema.String, Schema.Finite, Schema.Null]))),
 );
-const decodeTuple = Schema.decodeUnknownOption(GuestProjectionTupleSchema, GUEST_PROJECTION_BASIS_PARSE_OPTIONS);
+const strict = GUEST_PROJECTION_BASIS_PARSE_OPTIONS;
 const decodeRegistryUuid = Schema.decodeUnknownOption(Schema.String.check(Schema.isUUID()));
-const decodeMaterialFacts = Schema.decodeUnknownEffect(GuestMaterialFactsSchema, GUEST_PROJECTION_BASIS_PARSE_OPTIONS);
-const decodeOutcome = Schema.decodeUnknownEffect(
-  GuestDiscoverySliceBasisOutcomeSchema,
-  GUEST_PROJECTION_BASIS_PARSE_OPTIONS,
-);
+
+/** How one Channel's slice is decoded and answered. Both share the evaluator and the material key. */
+const guestSlice = {
+  decodeMaterialFacts: Schema.decodeUnknownEffect(GuestMaterialFactsSchema, strict),
+  decodeOutcome: Schema.decodeUnknownEffect(GuestDiscoverySliceBasisOutcomeSchema, strict),
+  decodeTuple: Schema.decodeUnknownOption(GuestProjectionTupleSchema, strict),
+};
+const b2bSlice = {
+  decodeMaterialFacts: Schema.decodeUnknownEffect(B2bMaterialFactsSchema, strict),
+  decodeOutcome: Schema.decodeUnknownEffect(B2bDiscoverySliceBasisOutcomeSchema, strict),
+  decodeTuple: Schema.decodeUnknownOption(B2bDiscoveryTupleSchema, strict),
+};
 
 /**
  * The stable key of a material basis: business dimensions, the Registry application UUID, exact-tuple
@@ -103,7 +143,7 @@ export const guestMaterialBasisKey = Effect.fn('GuestProjectionBasis.key')(funct
   revisions,
   storefrontApplicationId,
   tuple,
-}: GuestMaterialFacts) {
+}: GuestMaterialFacts | B2bMaterialFacts) {
   const encoded = yield* encodeKeyBasis([
     materialBasisKind,
     tuple.tenantId.toLowerCase(),
@@ -144,13 +184,14 @@ const endsBefore = (unchangedUntil: DateTime.Utc | undefined, evaluatedAt: DateT
 
 type CurrentRegistryFact = Extract<GuestProjectionRegistryFact, { readonly kind: 'CURRENT' }>;
 type EligibleMarketFact = Extract<GuestProjectionMarketFact, { readonly kind: 'ELIGIBLE' }>;
+type SliceTuple = Omit<GuestProjectionTuple, 'channel'> & { readonly channel: 'B2B' | 'B2C' };
 
-const registryAnswersSlice = (registry: CurrentRegistryFact, slice: GuestProjectionTuple) =>
+const registryAnswersSlice = (registry: CurrentRegistryFact, slice: SliceTuple) =>
   registry.tenantId.toLowerCase() === slice.tenantId &&
   registry.storefrontAppId === slice.storefrontAppId &&
   registry.channel === slice.channel;
 
-const marketAnswersSlice = (market: EligibleMarketFact, slice: GuestProjectionTuple) =>
+const marketAnswersSlice = (market: EligibleMarketFact, slice: SliceTuple) =>
   market.tenantId.toLowerCase() === slice.tenantId &&
   market.storefrontAppId === slice.storefrontAppId &&
   market.channel === slice.channel &&
@@ -158,81 +199,125 @@ const marketAnswersSlice = (market: EligibleMarketFact, slice: GuestProjectionTu
   market.sellingLegalEntityId.toLowerCase() === slice.sellingLegalEntityId &&
   market.supportedLocales.includes(slice.languageTag);
 
-const notApplicableOutcome: GuestDiscoverySliceBasisOutcome = { outcome: notApplicable };
-const unavailableOutcome: GuestDiscoverySliceBasisOutcome = { outcome: unavailable, retryable: true };
+const notApplicableOutcome = { outcome: notApplicable } as const;
+const unavailableOutcome = { outcome: unavailable, retryable: true } as const;
+
+/** The owner facts of an exact slice, in their wire spelling, before they are decoded for a Channel and keyed. */
+type SliceMaterial = Omit<(typeof GuestMaterialFactsSchema)['Encoded'], 'tuple'> & { readonly tuple: SliceTuple };
+
+type SliceAssessment =
+  | typeof notApplicableOutcome
+  | typeof unavailableOutcome
+  | { readonly material: SliceMaterial; readonly outcome: 'MATERIAL' };
 
 /**
- * The material Guest tuple evaluator shared by live admission and the build read. It decides only
- * whether the exact tuple has a current owner basis; admitting a client stays with the caller's own
- * gate, so the outcome is never an admission.
+ * The material slice evaluator shared by live admission and the build read, for the Guest B2C slice and the B2B slice
+ * alike. It decides only whether the exact tuple has a current owner basis; admitting a client or a buyer stays with
+ * the caller's own gate, so the outcome is never an admission.
  *
- * A request that can never be a Guest slice is not applicable. Both owners must answer for the exact
+ * A request that can never be a slice of the Channel is not applicable. Both owners must answer for the exact
  * requested tuple at the evaluation instant, and the basis ends at the earlier owner boundary.
  */
-export const assessGuestProjectionBasis = Effect.fn('GuestProjectionBasis.assess')(
-  function* assessGuestProjectionBasis({ evaluatedAt, market, registry, tuple }: GuestProjectionBasisFacts) {
-    const requested = Option.flatMap(canonicalLanguageTag(tuple.languageTag), (languageTag) =>
-      decodeTuple({ ...tuple, languageTag }),
-    );
-    if (Option.isNone(requested)) {
-      return notApplicableOutcome;
-    }
-    const slice = {
-      ...requested.value,
-      sellingLegalEntityId: requested.value.sellingLegalEntityId.toLowerCase(),
-      tenantId: requested.value.tenantId.toLowerCase(),
-    };
-    if (registry.kind === unavailable || (registry.kind === 'CURRENT' && market.kind === unavailable)) {
-      return unavailableOutcome;
-    }
-    if (registry.kind !== 'CURRENT') {
-      return notApplicableOutcome;
-    }
-    // A current application without its own readable UUID is unverifiable, never an owner negative.
-    const storefrontApplicationId = decodeRegistryUuid(registry.storefrontApplicationId);
-    if (Option.isNone(storefrontApplicationId)) {
-      return unavailableOutcome;
-    }
-    if (market.kind !== 'ELIGIBLE') {
-      return notApplicableOutcome;
-    }
-    // Owner answers for another instant prove nothing about this one, not even an absence.
-    if (
-      !DateTime.Equivalence(registry.effectiveAt, evaluatedAt) ||
-      !DateTime.Equivalence(market.effectiveAt, evaluatedAt)
-    ) {
-      return unavailableOutcome;
-    }
-    // A positive answer outside the owner's own interval is unverifiable, never an owner negative.
-    if (endsBefore(registry.unchangedUntil, evaluatedAt) || endsBefore(market.unchangedUntil, evaluatedAt)) {
-      return unavailableOutcome;
-    }
-    if (!(registryAnswersSlice(registry, slice) && marketAnswersSlice(market, slice))) {
-      return notApplicableOutcome;
-    }
-    const validUntil = earlier(registry.unchangedUntil, market.unchangedUntil);
+const assessSliceBasis = (
+  { evaluatedAt, market, registry, tuple }: GuestProjectionBasisFacts,
+  decodeTuple: (input: GuestProjectionRequestedTuple) => Option.Option<SliceTuple>,
+): SliceAssessment => {
+  const requested = Option.flatMap(canonicalLanguageTag(tuple.languageTag), (languageTag) =>
+    decodeTuple({ ...tuple, languageTag }),
+  );
+  if (Option.isNone(requested)) {
+    return notApplicableOutcome;
+  }
+  const slice = {
+    ...requested.value,
+    sellingLegalEntityId: requested.value.sellingLegalEntityId.toLowerCase(),
+    tenantId: requested.value.tenantId.toLowerCase(),
+  };
+  if (registry.kind === unavailable || (registry.kind === 'CURRENT' && market.kind === unavailable)) {
+    return unavailableOutcome;
+  }
+  if (registry.kind !== 'CURRENT') {
+    return notApplicableOutcome;
+  }
+  // A current application without its own readable UUID is unverifiable, never an owner negative.
+  const storefrontApplicationId = decodeRegistryUuid(registry.storefrontApplicationId);
+  if (Option.isNone(storefrontApplicationId)) {
+    return unavailableOutcome;
+  }
+  if (market.kind !== 'ELIGIBLE') {
+    return notApplicableOutcome;
+  }
+  // Owner answers for another instant prove nothing about this one, not even an absence.
+  if (
+    !DateTime.Equivalence(registry.effectiveAt, evaluatedAt) ||
+    !DateTime.Equivalence(market.effectiveAt, evaluatedAt)
+  ) {
+    return unavailableOutcome;
+  }
+  // A positive answer outside the owner's own interval is unverifiable, never an owner negative.
+  if (endsBefore(registry.unchangedUntil, evaluatedAt) || endsBefore(market.unchangedUntil, evaluatedAt)) {
+    return unavailableOutcome;
+  }
+  if (!(registryAnswersSlice(registry, slice) && marketAnswersSlice(market, slice))) {
+    return notApplicableOutcome;
+  }
+  const validUntil = earlier(registry.unchangedUntil, market.unchangedUntil);
+  const material: SliceMaterial = {
+    interval: validUntil === undefined ? {} : { validUntil: DateTime.formatIso(validUntil) },
+    revisions: {
+      marketAssociationId: market.associationId,
+      marketAssociationRevision: market.associationRevision,
+      marketDefinitionRevisionId: market.marketDefinitionRevisionId,
+      registryOwnerRevision: registry.ownerRevision,
+    },
+    storefrontApplicationId: storefrontApplicationId.value.toLowerCase(),
+    tuple: slice,
+  };
+  return { material, outcome: 'MATERIAL' };
+};
 
-    const material = {
-      interval: validUntil === undefined ? {} : { validUntil: DateTime.formatIso(validUntil) },
-      revisions: {
-        marketAssociationId: market.associationId,
-        marketAssociationRevision: market.associationRevision,
-        marketDefinitionRevisionId: market.marketDefinitionRevisionId,
-        registryOwnerRevision: registry.ownerRevision,
-      },
-      storefrontApplicationId: storefrontApplicationId.value.toLowerCase(),
-      tuple: slice,
-    };
-    // Owner data that cannot be keyed or does not satisfy the contract is unverifiable, never eligible.
-    return yield* decodeMaterialFacts(material).pipe(
-      Effect.flatMap(guestMaterialBasisKey),
-      Effect.flatMap((basisKey) =>
-        decodeOutcome({ basis: { ...material, basisKey }, outcome: 'ELIGIBLE_PROJECTION_BASIS' }),
-      ),
-      Effect.catchTags({
-        PlatformError: () => Effect.succeed(unavailableOutcome),
-        SchemaError: () => Effect.succeed(unavailableOutcome),
-      }),
-    );
-  },
-);
+/** The Guest B2C slice: only the public Guest class has a projection basis on B2C. */
+export const assessGuestProjectionBasis = Effect.fn('GuestProjectionBasis.assess')(function* assessGuestProjectionBasis(
+  facts: GuestProjectionBasisFacts,
+) {
+  const assessed = assessSliceBasis(facts, guestSlice.decodeTuple);
+  if (assessed.outcome !== 'MATERIAL') {
+    return assessed satisfies GuestDiscoverySliceBasisOutcome;
+  }
+  const { material } = assessed;
+  // Owner data that cannot be keyed or does not satisfy the contract is unverifiable, never eligible.
+  return yield* guestSlice.decodeMaterialFacts(material).pipe(
+    Effect.flatMap(guestMaterialBasisKey),
+    Effect.flatMap((basisKey) =>
+      guestSlice.decodeOutcome({ basis: { ...material, basisKey }, outcome: 'ELIGIBLE_PROJECTION_BASIS' }),
+    ),
+    Effect.catchTags({
+      PlatformError: () => Effect.succeed<GuestDiscoverySliceBasisOutcome>(unavailableOutcome),
+      SchemaError: () => Effect.succeed<GuestDiscoverySliceBasisOutcome>(unavailableOutcome),
+    }),
+  );
+});
+
+/**
+ * The B2B slice of a storefront, Market, seller and language. It names no Counterparty: which companies have a lane on
+ * it is the enrolment, and whether a person may search for one is decided per request.
+ */
+export const assessB2bDiscoveryBasis = Effect.fn('GuestProjectionBasis.assessB2b')(function* assessB2bDiscoveryBasis(
+  facts: GuestProjectionBasisFacts,
+) {
+  const assessed = assessSliceBasis(facts, b2bSlice.decodeTuple);
+  if (assessed.outcome !== 'MATERIAL') {
+    return assessed satisfies B2bDiscoverySliceBasisOutcome;
+  }
+  const { material } = assessed;
+  return yield* b2bSlice.decodeMaterialFacts(material).pipe(
+    Effect.flatMap(guestMaterialBasisKey),
+    Effect.flatMap((basisKey) =>
+      b2bSlice.decodeOutcome({ basis: { ...material, basisKey }, outcome: 'ELIGIBLE_PROJECTION_BASIS' }),
+    ),
+    Effect.catchTags({
+      PlatformError: () => Effect.succeed<B2bDiscoverySliceBasisOutcome>(unavailableOutcome),
+      SchemaError: () => Effect.succeed<B2bDiscoverySliceBasisOutcome>(unavailableOutcome),
+    }),
+  );
+});

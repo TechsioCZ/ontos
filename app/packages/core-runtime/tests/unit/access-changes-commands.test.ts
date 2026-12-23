@@ -1,3 +1,4 @@
+import { FULL_ACCESS_ROLE_TEMPLATE_KEY } from '../../src/access/bootstrap/full-access-role.ts';
 import type { CatalogSnapshotEntry, Cell } from '../../src/access/model.ts';
 import { capabilityEffectLabel } from '../../src/access/changes/targets.ts';
 import type { RoleChoice } from '../../src/access/changes/commands.ts';
@@ -295,6 +296,30 @@ describe('role choice', () => {
     for (const refused of refusals) {
       expect(Result.isFailure(refused) ? refused.failure.code : undefined).toBe('access_changes_target_invalid');
     }
+  });
+
+  const base = roleState({ revisionId: fixedId(42), roleId: OTHER_ROLE });
+  const fullAccess = {
+    ...base,
+    revision: { ...base.revision, provenance: 'template' as const, templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY },
+  };
+  const manual = roleState({ roleId: ROLE });
+  const roles = [manual, fullAccess];
+
+  test('a stored suggestion of the unchanged Full access role is dropped', () => {
+    const result = withChosenRoles([pending], undefined, roles);
+    expect(Result.isSuccess(result) ? result.success[0]?.suggestedRoleIds : undefined).toEqual([ROLE]);
+  });
+
+  test('choosing the unchanged Full access role is refused', () => {
+    const refused = withChosenRoles([pending], [{ itemId, roleIds: [OTHER_ROLE] }], roles);
+    expect(Result.isFailure(refused) ? refused.failure.code : undefined).toBe('access_changes_target_invalid');
+  });
+
+  test('a Full access role a person changed is still a normal choice', () => {
+    const edited = { ...fullAccess, revision: { ...fullAccess.revision, provenance: 'customer_changed' as const } };
+    const result = withChosenRoles([pending], [{ itemId, roleIds: [OTHER_ROLE] }], [manual, edited]);
+    expect(Result.isSuccess(result) ? result.success[0]?.suggestedRoleIds : undefined).toEqual([OTHER_ROLE]);
   });
 });
 

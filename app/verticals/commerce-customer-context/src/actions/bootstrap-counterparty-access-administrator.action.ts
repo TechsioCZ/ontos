@@ -16,9 +16,11 @@ import {
 } from '../../shared/actions/bootstrap-counterparty-access-administrator.ts';
 import type { BootstrapCounterpartyAccessAdministratorPayload } from '../../shared/actions/bootstrap-counterparty-access-administrator.ts';
 import { AccessAuditEvidenceSchema, AccessDeniedAuditEvidenceSchema } from '../../shared/domain/access-contract.ts';
+import { COUNTERPARTY_AUTHORITY_GROUPS } from '../../shared/domain/permission-catalog.ts';
 import {
   CounterpartyAccessContractViolation,
   CounterpartyAccessDomainErrorSchema,
+  CounterpartyAccessUnavailable,
 } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
@@ -40,6 +42,9 @@ import {
 const domainEvents = {
   'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1': AdministratorBootstrappedEventSchema,
 } as const;
+/** What a Counterparty access administrator holds, as the domain defines it: granted together, never in part. */
+const administratorPermissions = COUNTERPARTY_AUTHORITY_GROUPS.COUNTERPARTY_ACCESS_ADMINISTRATOR;
+/** The permission whose holder is the Counterparty's administrator: the grant the bootstrap answers. */
 const accessManagementPermission = 'counterparty.access.manage' as const;
 
 interface Services {
@@ -66,51 +71,80 @@ const handle = Effect.fn('BootstrapCounterpartyAccessAdministrator.handle')(func
   const actor = principalRefFromContext(context.scope);
   const legalEntityId = yield* requireAccessLegalEntity(context.scope);
   const scope = { kind: 'counterparty' as const };
-  yield* requireAccessScope({
-    counterpartyRef: payload.counterpartyRef,
-    permission: accessManagementPermission,
-    principalRefs: [actor, payload.recipient],
-    reason: payload.reason,
-    requireCustomerDelegable: false,
-    scope,
-    tenantId: context.scope.tenantId,
-  });
-  const result = yield* context.services.bootstrap({
-    actionInvocationId: context.actionInvocationId,
-    actor,
-    counterpartyRef: payload.counterpartyRef,
-    legalEntityId,
-    permission: accessManagementPermission,
-    reason: payload.reason,
-    recipient: payload.recipient,
-    scope,
-  });
+  yield* Effect.forEach(
+    administratorPermissions,
+    (permission) =>
+      requireAccessScope({
+        counterpartyRef: payload.counterpartyRef,
+        permission,
+        principalRefs: [actor, payload.recipient],
+        reason: payload.reason,
+        requireCustomerDelegable: false,
+        scope,
+        tenantId: context.scope.tenantId,
+      }),
+    { concurrency: 1, discard: true },
+  );
+  // Each grant of the group in the one owner transaction. Another active administrator makes every grant answer
+  // CONFLICT and none is written; a recipient who already holds part of the group gets the rest.
+  const grants = yield* Effect.forEach(
+    administratorPermissions,
+    (permission) =>
+      context.services.bootstrap({
+        actionInvocationId: context.actionInvocationId,
+        actor,
+        counterpartyRef: payload.counterpartyRef,
+        legalEntityId,
+        permission,
+        reason: payload.reason,
+        recipient: payload.recipient,
+        scope,
+      }),
+    { concurrency: 1 },
+  );
+  const conflict = grants.find((granted) => granted.outcome === 'CONFLICT');
+  const administrator = conflict ?? grants.find(({ grant }) => grant.permission === accessManagementPermission);
+  if (administrator === undefined) {
+    return yield* new CounterpartyAccessUnavailable({
+      code: 'counterparty_access_unavailable',
+      reason: 'The bootstrap answered no administrator grant',
+    });
+  }
+  const settled = grants.some((granted) => granted.outcome === 'APPLIED') ? 'APPLIED' : 'ALREADY_ACTIVE';
+  const outcome = conflict === undefined ? settled : conflict.outcome;
+  const result = { grant: administrator.grant, outcome };
   yield* recordAccessRead(context, payload.counterpartyRef, 'counterparty-access-bootstrap');
   yield* context.recordAuditEvidence(
     auditEvidence({
       actor,
       counterpartyRef: payload.counterpartyRef,
-      outcome: result.outcome,
-      permission: accessManagementPermission,
+      outcome,
+      permissions: administratorPermissions,
       reason: payload.reason,
       scope,
       target: payload.recipient,
     }),
   );
-  if (result.outcome === 'APPLIED') {
-    const { grant } = result;
-    const eventPayload = {
-      ...accessGrantEventFields(grant),
-      bootstrappedAt: grant.grantedAt,
-      bootstrappedBy: grant.grantedBy,
-    };
-    const event = yield* context.addDomainEvent({
-      ...accessGrantEventSubject(grant),
-      eventType: 'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
-      payloadJson: eventPayload,
-    });
-    yield* context.addOutboxMessage(event, createAdministratorBootstrappedOutboxMessage(eventPayload));
-  }
+  const recordBootstrapped = Effect.fn('BootstrapCounterpartyAccessAdministrator.recordBootstrapped')(
+    function* recordBootstrapped({ grant }: (typeof grants)[number]) {
+      const eventPayload = {
+        ...accessGrantEventFields(grant),
+        bootstrappedAt: grant.grantedAt,
+        bootstrappedBy: grant.grantedBy,
+      };
+      const event = yield* context.addDomainEvent({
+        ...accessGrantEventSubject(grant),
+        eventType: 'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
+        payloadJson: eventPayload,
+      });
+      yield* context.addOutboxMessage(event, createAdministratorBootstrappedOutboxMessage(eventPayload));
+    },
+  );
+  yield* Effect.forEach(
+    grants.filter((granted) => granted.outcome === 'APPLIED'),
+    recordBootstrapped,
+    { concurrency: 1, discard: true },
+  );
   return result;
 });
 
@@ -141,8 +175,8 @@ export const bootstrapCounterpartyAccessAdministratorAction = defineAction(
           actor: principalRefFromContext(scope),
           counterpartyRef: payload.counterpartyRef,
           operation: 'bootstrap',
-          permission: accessManagementPermission,
           recipient: { kind: 'principal', principalId: payload.recipient.principalId },
+          requestedPermissions: administratorPermissions,
           requestedScope: { kind: 'counterparty' },
         }),
       schema: AccessDeniedAuditEvidenceSchema,

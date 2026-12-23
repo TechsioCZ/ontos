@@ -279,7 +279,7 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
   const { canExecuteNewEffects, originalState } = yield* inScope(
     context,
     Effect.fn('SymmyJobWorker.currentOriginalAuthority')(function* currentAuthority(scope) {
-      const store = persistence.storeFor(scope.routineInvoker);
+      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
       const saved = Option.getOrUndefined(yield* store.loadEffect(job.jobId, effect.ref.effectId));
       if (saved === undefined || saved.version !== version || saved.state !== 'attempting') {
         return yield* symmyJobWorkerUnavailable();
@@ -317,7 +317,9 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
         context,
         Effect.fn('SymmyJobWorker.readOriginalActionInvocation')(function* readOriginal(scope) {
           const saved = Option.getOrUndefined(
-            yield* persistence.storeFor(scope.routineInvoker).loadEffect(job.jobId, effect.ref.effectId),
+            yield* persistence
+              .storeFor(scope.routineInvoker, scope.tenantId)
+              .loadEffect(job.jobId, effect.ref.effectId),
           );
           const storedAuth = Option.getOrUndefined(saved?.ownerAuthContextRef ?? Option.none());
           if (
@@ -340,7 +342,7 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
         context,
         Effect.fn('SymmyJobWorker.recordOwnerInvocation')(function* record(scope) {
           const applied = yield* persistence
-            .storeFor(scope.routineInvoker)
+            .storeFor(scope.routineInvoker, scope.tenantId)
             .recordInvocation(job.jobId, effect.ref.effectId, claimToken, version, invocationId);
           if (!applied) {
             return yield* symmyJobWorkerUnavailable();
@@ -351,20 +353,20 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
     recordOwnerReceipt: (receipt) =>
       observeInScope(context, (scope) =>
         persistence
-          .storeFor(scope.routineInvoker)
+          .storeFor(scope.routineInvoker, scope.tenantId)
           .recordOwnerReceipt(job.jobId, effect.ref.effectId, claimToken, version, receipt)
           .pipe(Effect.flatMap((applied) => (applied ? Effect.void : Effect.fail(symmyJobWorkerUnavailable())))),
       ),
     recordOwnerRequest: (identity) =>
       observeInScope(context, (scope) =>
         persistence
-          .storeFor(scope.routineInvoker)
+          .storeFor(scope.routineInvoker, scope.tenantId)
           .recordOwnerRequest(job.jobId, effect.ref.effectId, claimToken, version, identity),
       ),
     recordResolvedEffect: (resolved) =>
       observeInScope(context, (scope) =>
         persistence
-          .storeFor(scope.routineInvoker)
+          .storeFor(scope.routineInvoker, scope.tenantId)
           .recordResolvedEffect(job.jobId, effect.ref.effectId, claimToken, version, resolved)
           .pipe(Effect.flatMap((applied) => (applied ? Effect.void : Effect.fail(symmyJobWorkerUnavailable())))),
       ),
@@ -395,7 +397,7 @@ const executeNewEffect = Effect.fn('SymmyJobWorker.executeNewEffect')(function* 
       return (
         originalEligible &&
         (yield* persistence
-          .storeFor(scope.routineInvoker)
+          .storeFor(scope.routineInvoker, scope.tenantId)
           .canExecute(job.jobId, effect.ref.effectId, claimToken, version))
       );
     }),
@@ -407,7 +409,7 @@ const executeNewEffect = Effect.fn('SymmyJobWorker.executeNewEffect')(function* 
         Effect.fn('SymmyJobWorker.blockOriginal')(function* blockOriginal(scope) {
           const persistence = yield* SymmyJobExecutionPersistence;
           return yield* persistence
-            .storeFor(scope.routineInvoker)
+            .storeFor(scope.routineInvoker, scope.tenantId)
             .markBlocked(job.jobId, effect.ref.effectId, claimToken, version);
         }),
       );
@@ -464,7 +466,7 @@ const beforeOwnerAttempt = Effect.fn('SymmyJobWorker.beforeOwnerAttempt')(functi
   const persistence = yield* SymmyJobExecutionPersistence;
   const saved = Option.getOrUndefined(
     yield* inScope(context, (scope) =>
-      persistence.storeFor(scope.routineInvoker).loadEffect(jobId, effect.ref.effectId),
+      persistence.storeFor(scope.routineInvoker, scope.tenantId).loadEffect(jobId, effect.ref.effectId),
     ),
   );
   return (
@@ -505,7 +507,7 @@ const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure'
   const persistence = yield* SymmyJobExecutionPersistence;
   yield* inScope(context, (scope) =>
     persistence
-      .storeFor(scope.routineInvoker)
+      .storeFor(scope.routineInvoker, scope.tenantId)
       .markIndeterminate(jobId, effect.ref.effectId, claimToken, version, availability),
   );
   return yield* error;
@@ -590,7 +592,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   const crypto = yield* SecureRandom.SecureRandom;
   const claimToken = yield* crypto.uuidV4();
   const claim = yield* inScope(context, (scope) =>
-    persistence.storeFor(scope.routineInvoker).claim(job.jobId, saved.effect.ref.effectId, claimToken),
+    persistence.storeFor(scope.routineInvoker, scope.tenantId).claim(job.jobId, saved.effect.ref.effectId, claimToken),
   );
   if (claim.mode === 'waiting') {
     return 'waiting' as const;
@@ -639,7 +641,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   if (Option.isNone(attempted)) {
     yield* inScope(context, (scope) =>
       persistence
-        .storeFor(scope.routineInvoker)
+        .storeFor(scope.routineInvoker, scope.tenantId)
         .markIndeterminate(job.jobId, effect.ref.effectId, claimToken, claim.version, 'unavailable'),
     );
     return { wakeAtMs: (yield* Clock.currentTimeMillis) + continuationDelayMs };
@@ -649,14 +651,14 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
     const { status } = outcome;
     yield* inScope(context, (scope) =>
       persistence
-        .storeFor(scope.routineInvoker)
+        .storeFor(scope.routineInvoker, scope.tenantId)
         .markIndeterminate(job.jobId, effect.ref.effectId, claimToken, claim.version, status),
     );
     return yield* symmyJobWorkerUnavailable();
   }
   const settled = yield* inScope(context, (scope) =>
     persistence
-      .storeFor(scope.routineInvoker)
+      .storeFor(scope.routineInvoker, scope.tenantId)
       .settle(job.jobId, effect.ref.effectId, claimToken, claim.version, outcome),
   );
   if (!settled) {
@@ -810,7 +812,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   const persistence = yield* SymmyJobExecutionPersistence;
   const attempted = new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]);
   const loaded = yield* Effect.result(
-    inScope(context, (scope) => persistence.storeFor(scope.routineInvoker).load(jobId)),
+    inScope(context, (scope) => persistence.storeFor(scope.routineInvoker, scope.tenantId).load(jobId)),
   );
   if (Result.isFailure(loaded)) {
     // A membership waiting for an earlier order keeps its deferral even when the refresh fails: the job ends this
@@ -847,7 +849,9 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   }
   const deadlineMs = (yield* Clock.currentTimeMillis) + SYMMY_JOB_DELIVERY_BUDGET_MS;
   const persistence = yield* SymmyJobExecutionPersistence;
-  const job = yield* inScope(context, (scope) => persistence.storeFor(scope.routineInvoker).load(payload.jobId));
+  const job = yield* inScope(context, (scope) =>
+    persistence.storeFor(scope.routineInvoker, scope.tenantId).load(payload.jobId),
+  );
   if (Option.isNone(job) || !validJob(job.value, context)) {
     return yield* symmyJobWorkerInvalid();
   }

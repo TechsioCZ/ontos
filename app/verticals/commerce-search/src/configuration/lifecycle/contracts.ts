@@ -15,6 +15,8 @@ export const HISTORY = 'HISTORY';
 export const BUILDING = 'BUILDING';
 export const PLANNED = 'PLANNED';
 export const PROFILE_GENERATION_REQUIRED = 'PROFILE_GENERATION_REQUIRED';
+/** A storefront and language lacks a serving Category or Content unit of the candidate's group profile. */
+export const GROUP_GENERATION_REQUIRED = 'GROUP_GENERATION_REQUIRED';
 
 export const ReadinessAnalyzerSchema = Schema.Struct({
   id: Schema.Literals(['core.cs-conservative', 'core.fold-only']),
@@ -22,6 +24,7 @@ export const ReadinessAnalyzerSchema = Schema.Struct({
 });
 export const ReadinessLaneIdSchema = stamp.pipe(Schema.brand('ReadinessLaneId'));
 export const ReadinessSliceIdSchema = stamp.pipe(Schema.brand('ReadinessSliceId'));
+export const ReadinessGroupUnitIdSchema = stamp.pipe(Schema.brand('ReadinessGroupUnitId'));
 export const ReadinessSliceStateSchema = Schema.Literals([ACTIVE, BUILDING, PLANNED]);
 export const ReadinessBasisSchema = Schema.Struct({
   capabilitiesRevision: stamp,
@@ -33,11 +36,16 @@ export const ReadinessBasisSchema = Schema.Struct({
       languageTag: ConfigurationScopeSchema.fields.languageTag,
       slices: Schema.Array(
         Schema.Struct({
+          /** The serving Category unit the slice points at once the candidate is active; none without the group. */
+          categoryUnitId: Schema.optionalKey(ReadinessGroupUnitIdSchema),
+          /** The serving Content unit the slice points at once the candidate is active; none without the group. */
+          contentUnitId: Schema.optionalKey(ReadinessGroupUnitIdSchema),
           lane: Schema.optionalKey(
             Schema.Struct({
               laneId: ReadinessLaneIdSchema,
             }),
           ),
+          priceMetric: Schema.optionalKey(stamp),
           profileFingerprint: Schema.optionalKey(stamp),
           sliceId: ReadinessSliceIdSchema,
           state: ReadinessSliceStateSchema,

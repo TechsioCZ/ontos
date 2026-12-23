@@ -35,6 +35,9 @@ import {
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
 
+import { readAccessCatalogRetirements } from './access-catalog-retirements.mts';
+import { followPublishedRelease } from './release-full-access.mts';
+
 /**
  * `authorization:catalog:publish` — the access catalog step of a promotion (#1553).
  *
@@ -47,11 +50,11 @@ import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/mod
  * states that the order was kept, and the command refuses to run without it.
  *
  * It publishes the successor release when the build's declarations differ and records each tenant's
- * pending Novinky items; it grants nothing. Running it again repairs an interrupted run and changes
+ * pending Novinky items, then follows unchanged full-access roles and applies declared retirements. Running it again repairs an interrupted run and changes
  * nothing else. No request can publish a release.
  *
  * `--check` plans the same run without publishing or recording anything and exits non-zero when the build
- * would be published as the next release, or declares something a kept release would leave unpublished,
+ * would be published as the next release, leaves declarations unpublished or freezes any tenant,
  * which is what the migrator logs as a reminder. A rollback passes when the current release has every
  * capability the build declares and each changed declaration was released before; the verdict says the kept
  * release is not verified equal. A deliberate return to an earlier declaration looks the same. A rollback
@@ -61,9 +64,7 @@ import { checkActiveApplicationCompositionSnapshot } from '@app/core-runtime/mod
  * stops the publication until the incompatible configuration has been repaired.
  *
  * Declarations that equal a superseded release are refused. `--keep-superseded` keeps the current
- * release whenever the build does not declare everything the current release declares (an older build,
- * or one without a released module or capability), so an application rollback is never followed by a
- * removal; `--republish-superseded` rolls forward to that content on purpose. A kept run whose build also
+ * release for unexplained removals, but allows explicit retirements; `--republish-superseded` rolls forward to that content on purpose. A kept run whose build also
  * adds a capability, or changes one in a way no release has published, publishes nothing and fails, so it
  * is never silently dropped: publish without `--keep-superseded` to release it together with the removal.
  *
@@ -171,6 +172,9 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
     yield* Console.log(
       `Access catalog attempt=${attempt} composition=${revision} shell=${shell.deployment.buildMarker}`,
     );
+    const retired = yield* readAccessCatalogRetirements(input.root).pipe(
+      Effect.mapError((error) => publishFailure(error.message)),
+    );
     const stores = yield* operatorStores(input.databaseAdminUrl);
     const report = yield* Deferred.make<AccessReleaseReport>();
     yield* Layer.build(
@@ -179,6 +183,7 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
           approvedCompositionRevision: revision,
           check: input.check,
           modules,
+          retired,
           superseded: input.superseded,
         }).pipe(Effect.flatMap((published) => Deferred.succeed(report, published))),
       ).pipe(Layer.provide(stores)),
@@ -211,6 +216,27 @@ const supersededChoiceOf = (keep: boolean, republish: boolean): 'keep' | 'publis
     return 'publish';
   }
   return keep ? 'keep' : 'refuse';
+};
+
+const refusalsOf = (report: AccessReleaseReport, check: boolean) => {
+  const refusals: string[] = [];
+  if (check && report.frozen.length > 0) {
+    refusals.push(
+      `Repair incompatible Roles for frozen tenants: ${report.frozen.map(({ tenantId }) => tenantId).join(', ')}.`,
+    );
+  }
+  if (report.incompleteTenants.length > 0) {
+    refusals.push(
+      `${check ? 'Checked the current release only. No candidate was published.' : 'Catalog release verified.'} Incomplete Novinky for ${report.incompleteTenants.join(', ')}. Retry this approved release to reconcile missing items.`,
+    );
+  }
+  if (report.unpublished.length > 0) {
+    // The build adds or changes capabilities but also lacks something released, so nothing was published.
+    refusals.push(
+      `The current release was kept, so these capabilities reach no tenant as this build declares them: ${report.unpublished.join(', ')}. During an application rollback, publish nothing and recover forward. To release a deliberate removal or change, run again without --keep-superseded`,
+    );
+  }
+  return refusals;
 };
 
 const command = Command.make(
@@ -275,19 +301,7 @@ const command = Command.make(
           `Tenant ${tenantId} could not reconcile once the release is the newest declaration: ${issue}`,
         );
       }
-      // Both can hold of one run, and neither may hide the other.
-      const refusals: string[] = [];
-      if (report.incompleteTenants.length > 0) {
-        refusals.push(
-          `${check ? 'Checked the current release only. No candidate was published.' : 'Catalog release verified.'} Incomplete Novinky for ${report.incompleteTenants.join(', ')}. Retry this approved release to reconcile missing items.`,
-        );
-      }
-      if (report.unpublished.length > 0) {
-        // The build adds or changes capabilities but also lacks something released, so nothing was published.
-        refusals.push(
-          `The current release was kept, so these capabilities reach no tenant as this build declares them: ${report.unpublished.join(', ')}. During an application rollback, publish nothing and recover forward. To release a deliberate removal or change, run again without --keep-superseded`,
-        );
-      }
+      const refusals = refusalsOf(report, check);
       if (refusals.length > 0) {
         return yield* refuse(refusals.join(' '));
       }
@@ -295,6 +309,15 @@ const command = Command.make(
         // A kept release with nothing unpublished passes; the verdict says it is not a match.
         return yield* refuse(
           `This build would be published as the next release (${report.outcome}). After every instance serves it, run: node scripts/authorization-catalog-publish.mts --keep-superseded --application-live`,
+        );
+      }
+      // Bootstrap owns the first release. Unchanged and kept releases still repair interrupted follows.
+      if (!check && report.catalogSnapshotId !== undefined) {
+        yield* Layer.build(followPublishedRelease(report.catalogSnapshotId, report.frozen)).pipe(
+          Effect.scoped,
+          Effect.mapError((error) =>
+            publishFailure(`Full-access follow failed: ${'reason' in error ? error.reason : String(error)}`),
+          ),
         );
       }
       return yield* Effect.void;

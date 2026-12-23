@@ -36,6 +36,7 @@ import { InventoryReservationDetailApi } from './apis/inventory-reservation-deta
 import { InventorySourceConflictDetailApi } from './apis/inventory-source-conflict-detail.ts';
 import { InventorySourceImportReceiptApi } from './apis/inventory-source-import-receipt.ts';
 import { ProvisionSourceStockItemActionApi } from './apis/provision-source-stock-item-action.ts';
+import { RecordOpeningCountActionApi } from './apis/record-opening-count-action.ts';
 import { RecoverInventoryEffectActionApi } from './apis/recover-inventory-effect-action.ts';
 import { RegisterStockItemActionApi } from './apis/register-stock-item-action.ts';
 import { ReleaseInventoryReservationActionApi } from './apis/release-inventory-reservation-action.ts';
@@ -45,6 +46,7 @@ import { SelectInventoryBackendActionApi } from './apis/select-inventory-backend
 import { SourceStockItemProvisioningReceiptApi } from './apis/source-stock-item-provisioning-receipt.ts';
 import { SourceStockPositionResolutionApi } from './apis/source-stock-position-resolution.ts';
 import { StockIssueActionApi } from './apis/stock-issue-action.ts';
+import { StockLocationDetailApi } from './apis/stock-location-detail.ts';
 import { StockReceiptActionApi } from './apis/stock-receipt-action.ts';
 import { StockSharingEligibilityResolutionApi } from './apis/stock-sharing-eligibility-resolution.ts';
 // </generated-governed-http-api-imports>
@@ -101,6 +103,7 @@ type InventoryApiGroups = GroupsOf<
   | typeof InventorySourceConflictDetailApi
   | typeof InventorySourceImportReceiptApi
   | typeof ProvisionSourceStockItemActionApi
+  | typeof RecordOpeningCountActionApi
   | typeof RecoverInventoryEffectActionApi
   | typeof RegisterStockItemActionApi
   | typeof ReleaseInventoryReservationActionApi
@@ -110,6 +113,7 @@ type InventoryApiGroups = GroupsOf<
   | typeof SourceStockItemProvisioningReceiptApi
   | typeof SourceStockPositionResolutionApi
   | typeof StockIssueActionApi
+  | typeof StockLocationDetailApi
   | typeof StockReceiptActionApi
   | typeof StockSharingEligibilityResolutionApi
 >;
@@ -147,6 +151,7 @@ export const inventoryApi: InventoryApi = HttpApi.make('InventoryApi')
   .addHttpApi(InventorySourceConflictDetailApi)
   .addHttpApi(InventorySourceImportReceiptApi)
   .addHttpApi(ProvisionSourceStockItemActionApi)
+  .addHttpApi(RecordOpeningCountActionApi)
   .addHttpApi(RecoverInventoryEffectActionApi)
   .addHttpApi(RegisterStockItemActionApi)
   .addHttpApi(ReleaseInventoryReservationActionApi)
@@ -156,6 +161,7 @@ export const inventoryApi: InventoryApi = HttpApi.make('InventoryApi')
   .addHttpApi(SourceStockItemProvisioningReceiptApi)
   .addHttpApi(SourceStockPositionResolutionApi)
   .addHttpApi(StockIssueActionApi)
+  .addHttpApi(StockLocationDetailApi)
   .addHttpApi(StockReceiptActionApi)
   .addHttpApi(StockSharingEligibilityResolutionApi)
   // </generated-governed-http-api-additions>

@@ -92,11 +92,13 @@ import {
   setCompositionComponents,
   setCompositionRevisions,
   setCompositions,
+  standardSymbolConversions,
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
 import {
   CATALOG_DISCOVERY_FENCE_KEYED_TABLES,
+  catalogDiscoveryFenceCategoryAuthorityMigrationSql,
   catalogDiscoveryFenceFunctionName,
   catalogDiscoveryFenceMigrationSql,
   catalogDiscoveryFenceSharedKeyMigrationSql,
@@ -108,6 +110,7 @@ const DISCOVERY_AUTHORITY_MIGRATION = new URL(
 );
 const MIGRATION_ROOT = new URL('../../drizzle/', import.meta.url);
 const SHARED_KEY_MIGRATION = '20261211092339_search-impact-shared-keys';
+const CATEGORY_AUTHORITY_MIGRATION = '20261215033909_search-impact-category-authority';
 const discoveryChangeFenceFolders = () =>
   readdirSync(MIGRATION_ROOT).filter((folder) => folder.endsWith('_discovery-change-fence'));
 const EPOCH_CHECK_REPLACEMENT =
@@ -229,19 +232,25 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'publication_source_epochs',
     'search_source_epochs',
     'search_source_impacts',
+    'sellable_staff_entry_revisions',
     'set_composition_components',
     'set_composition_revisions',
     'set_compositions',
     'size_equivalence_assertions',
+    'standard_symbol_conversions',
     'variant_localized_fact_revisions',
     'variant_localized_facts',
     'variant_unit_divisibility',
     'variant_unit_divisibility_revisions',
   ]);
   expect(qualifiedNames).toEqual(CATALOG_TABLE_INVENTORY.map((name) => `catalog.${name}`));
-  for (const table of CATALOG_TABLES.filter(
-    (candidate) => getTableConfig(candidate).name !== 'gateway_assertion_redemptions',
-  )) {
+  // Global tables without Tenant rows: replay identity before scope, and Catalog's standard symbol facts.
+  const tenantFree = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
+  const reference = getTableConfig(standardSymbolConversions);
+  expect(reference.enableRLS).toBe(false);
+  expect(reference.columns.some((column) => column.name === 'tenant_id')).toBe(false);
+  expect(reference.policies).toEqual([]);
+  for (const table of CATALOG_TABLES.filter((candidate) => !tenantFree.has(getTableConfig(candidate).name))) {
     const config = getTableConfig(table);
     expect(config.enableRLS, `${config.name} must enable RLS`).toBe(true);
     expect(config.columns.some((column) => column.name === 'tenant_id' && column.notNull)).toBe(true);
@@ -806,6 +815,7 @@ it('keeps exact-locale facts and opaque attachment references tenant-qualified',
 
 it('separates Product and Variant value sets with controlled-value ownership and immutable revisions', () => {
   expect(getTableConfig(attributeValueSets).indexes.map((index) => index.config.name)).toEqual([
+    'catalog_attribute_value_sets_product_definition_idx',
     'catalog_attribute_value_sets_product_uk',
     'catalog_attribute_value_sets_variant_uk',
   ]);
@@ -825,9 +835,13 @@ it('checks migration hardening for force-RLS, append-only history, and stable id
     .join('\n');
 
   // The replay-identity table is global pre-authentication state without Tenant rows, so it carries no RLS.
-  for (const table of CATALOG_TABLE_INVENTORY.filter((name) => name !== 'gateway_assertion_redemptions')) {
+  for (const table of CATALOG_TABLE_INVENTORY.filter(
+    (name) => name !== 'gateway_assertion_redemptions' && name !== 'standard_symbol_conversions',
+  )) {
     expect(combined).toContain(`ALTER TABLE "catalog"."${table}" FORCE ROW LEVEL SECURITY`);
   }
+  expect(combined).not.toContain('ALTER TABLE "catalog"."standard_symbol_conversions" ENABLE ROW LEVEL SECURITY');
+  expect(combined).toContain('GRANT SELECT ON TABLE "catalog"."standard_symbol_conversions" TO ontos_runtime');
   expect(combined).toContain('catalog_gateway_redemptions_identity_uk');
   expect(combined).toContain(
     'GRANT SELECT, INSERT, DELETE ON TABLE "catalog"."gateway_assertion_redemptions" TO ontos_runtime',
@@ -1211,6 +1225,7 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
     'catalog_search_source_impacts_statement_idx',
     'catalog_search_source_impacts_pending_idx',
     'catalog_search_source_impacts_epoch_idx',
+    'catalog_search_source_impacts_category_epoch_idx',
   ]);
   // Catch-up reads settled rows of one tenant above an epoch in ledger order.
   const epochIndex = impacts.indexes.find((item) => item.config.name === 'catalog_search_source_impacts_epoch_idx');
@@ -1251,7 +1266,7 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
   }
 });
 
-it('installs the ledger epoch index and exactly the rendered discovery fence in one forward migration', () => {
+it('installs the ledger epoch index and exactly the rendered discovery fence across forward migrations', () => {
   const fences = discoveryChangeFenceFolders();
   expect(fences).toHaveLength(1);
   const [fence] = fences;
@@ -1259,12 +1274,20 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
   const installed = readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8');
   const rendered = catalogDiscoveryFenceMigrationSql();
   const statements = rendered.split('\n--> statement-breakpoint\n');
-  // The keyed trigger functions were replaced in place by a later forward migration (exactly as rendered now);
+  // The keyed trigger functions were replaced in place by later forward migrations (exactly as rendered now);
   // every other rendered statement is the one the fence migration installed.
   const sharedKeys = readFileSync(new URL(`${SHARED_KEY_MIGRATION}/migration.sql`, MIGRATION_ROOT), 'utf-8');
   expect(sharedKeys.endsWith(`\n--> statement-breakpoint\n${catalogDiscoveryFenceSharedKeyMigrationSql()}\n`)).toBe(
     true,
   );
+  const authority = readFileSync(new URL(`${CATEGORY_AUTHORITY_MIGRATION}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  expect(authority).toBe(`${catalogDiscoveryFenceCategoryAuthorityMigrationSql()}\n`);
+  expect(authority.split('\n--> statement-breakpoint\n').map((sql) => sql.split('\n')[0])).toEqual([
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_field_grant_revisions"()',
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_field_grants"()',
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_localized_labels"()',
+  ]);
+  expect(authority).not.toMatch(/\b(?:GRANT|REVOKE|ALTER|DROP)\b/u);
   const installedStatements = readMigrationStatements(MIGRATION_ROOT, fence).map((statement) =>
     statement.replaceAll(/^\n|\n$/gu, ''),
   );
@@ -1283,7 +1306,7 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
   for (const [index, statement] of statements.entries()) {
     const original = installedStatements[index + 2];
     if (isReplaced(statement)) {
-      expect(sharedKeys).toContain(statement.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
+      expect(sharedKeys + authority).toContain(statement.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
     } else {
       expect(original).toBe(statement);
     }

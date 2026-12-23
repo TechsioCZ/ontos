@@ -124,8 +124,10 @@ export const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page'
 export const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
 export const PUBLICATION_AVAILABILITY = 'commerce.availability.api.publication-availability';
+export const CURRENT_AVAILABILITY_SET = 'commerce.availability.api.current-availability-set';
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
+export const PRICING_ALTERNATIVES = 'commerce.pricing.api.current-pricing-alternatives';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
 export const CATALOG_TAX_CATEGORY = 'commerce.catalog.api.catalog-tax-category';
 export const PUBLIC_OFFER_PRICE = 'commerce.pricing.api.public-offer-price';
@@ -133,6 +135,7 @@ export const PUBLIC_GROSS_PRICE = 'commerce.tax.api.public-gross-price';
 export const STOREFRONT_PRODUCT_SEARCH = 'commerce.search.api.storefront-product-search';
 export const STOREFRONT_SEARCH = 'commerce.search.api.storefront-search';
 export const STOREFRONT_SEARCH_SUGGESTIONS = 'commerce.search.api.storefront-search-suggestions';
+export const GUEST_PREVIEW = 'commerce.search.api.guest-preview';
 
 /** The storefront workload, delegated through the edge; no customer permission is involved. */
 export const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
@@ -207,11 +210,12 @@ interface CustomerEndpoint {
   readonly purpose: string;
 }
 
-/** One public read of the storefront's own credential, without a customer session. */
+/** A public read uses the storefront workload. A signed-in selection also needs its owner's permission. */
 export const publicRead = (entry: {
   readonly audience: StorefrontAudienceFacts;
   readonly errorCodes: readonly StorefrontProblemCode[];
   readonly ownerOperations: readonly string[];
+  readonly permission?: string;
   readonly positive: readonly StorefrontAcceptanceTest[];
   readonly purpose: string;
   readonly waitingComponents?: readonly StorefrontWaitingComponent[];
@@ -221,7 +225,7 @@ export const publicRead = (entry: {
   errorCodes: entry.errorCodes,
   ownerIssues: [],
   ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
-  permission: STOREFRONT_WORKLOAD_PERMISSION,
+  permission: entry.permission ?? STOREFRONT_WORKLOAD_PERMISSION,
   purpose: entry.purpose,
   waitingComponents: entry.waitingComponents ?? [],
 });

@@ -210,6 +210,7 @@
     "./resources/retail-customer-profile": "./shared/resources/retail-customer-profile.ts",
     "./resources/retail-portal-profile-binding": "./shared/resources/retail-portal-profile-binding.ts",
     "./resources/saved-address": "./shared/resources/saved-address.ts",
+    "./testing/storefront-price-assignment": "./tests/support/storefront-price-assignment.fixture.ts",
     "./testing/customer-group-source-authority": "./src/testing/customer-group-source-authority.ts",
     "./testing/market-retirement-native": "./tests/support/market-retirement-native.fixture.ts",
     "./testing/organization-profile-ico-native": "./src/testing/organization-profile-ico-native.ts",

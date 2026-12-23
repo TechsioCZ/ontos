@@ -1,8 +1,15 @@
+import { SessionSubjectVerifier } from '@app/core-runtime';
+import type { SessionSubjectVerification } from '@app/core-runtime';
+import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
+import { GatewayIssuer } from '../gateway-issuer.ts';
+import { ExternalIdentityWorkloadAuthorization, resolveWorkloadFor } from './workload-authorization.ts';
+import { ExternalIdentityHttpConfigurationService } from './configuration.ts';
 import {
   AuthenticationNamespaceRegistry,
   externalIdentityFailure,
   makeAuthenticationNamespaceRegistry,
   TrustedAdmissionObservation,
+  makeTrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
 import type {
   AuthenticationAdmissionRequest,
@@ -15,6 +22,7 @@ import {
   AuthenticationNamespaceRegistrationSchema,
   ExternalSubjectAdmissionObservationSchema,
   PrincipalIdSchema,
+  TenantIdSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
 import type {
   AuthenticationAdmissionObservation,
@@ -29,14 +37,19 @@ import {
   CommercePortalAuthVerificationRequestSchema,
 } from '@app/commerce-customer-context/portal-auth/verification';
 import { CommercePortalAuthVerificationClient } from '@app/commerce-customer-context/portal-auth/verification/client';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 
 import type { CommerceExternalIdentityConfiguration } from '../commerce-external-identity.ts';
 import { DelegatedSessionUnreadable } from './delegated-session-unreadable.ts';
 import { DelegatedExternalSessionAuthority } from './delegated-session.ts';
 import type { DelegatedSessionQuestion } from './delegated-session.ts';
-import { ExternalIdentityHttpWorkloadContext, provideExternalIdentityHttpWorkload } from './request-context.ts';
+import {
+  SessionSubjectRevision,
+  ExternalIdentityHttpWorkloadContext,
+  provideExternalIdentityHttpWorkload,
+} from './request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from './request-context.ts';
 
 type CommercePortalAuthVerificationClientPort = CommercePortalAuthVerificationClient['Service'];
@@ -295,6 +308,140 @@ const verifyProvider = (
   request: CommercePortalAuthVerificationRequest,
 ): Effect.Effect<VerifyExternalAuthenticationResult, ExternalIdentityFailure> =>
   client.verify(request, { requestCorrelation: request.operationRef }).pipe(Effect.mapError(providerUnavailable));
+
+const sessionSubjectOperation = 'core.identity.resolve-session-subject';
+
+const sessionSubjectObservation = (
+  client: CommercePortalAuthVerificationClientPort,
+  configuration: CommerceExternalIdentityConfiguration,
+  context: ExternalIdentityHttpWorkloadContextValue,
+): TrustedAdmissionObservationService => ({
+  observeAuthentication: () => Effect.fail(invalid('Session resolution cannot attest a binding')),
+  observeExternalSubject: Effect.fn('CommerceSessionSubject.observe')(function* observe(input) {
+    yield* validateSharedContext(context, input, configuration);
+    if (
+      context.operation !== 'resolve' ||
+      context.binding !== undefined ||
+      context.sessionCredential !== undefined ||
+      context.targetAudience !== undefined ||
+      context.providerSubjectId !== input.providerSubjectId ||
+      input.operationRef !== sessionSubjectOperation
+    ) {
+      return yield* invalid('The session subject does not match the resolution request');
+    }
+    const request = yield* makeProviderRequest({ admission: input, configuration, context });
+    const result = yield* verifyProvider(client, request);
+    return yield* observeSubjectResult(result, request, input);
+  }),
+});
+
+export const commerceSessionSubjectLive = (
+  configuration: CommerceExternalIdentityConfiguration,
+  registry: AuthenticationNamespaceRegistry['Service'],
+) =>
+  Layer.effect(
+    SessionSubjectVerifier,
+    Effect.gen(function* installSessionSubjectVerifier() {
+      const client = yield* CommercePortalAuthVerificationClient;
+      const authorization = yield* ExternalIdentityWorkloadAuthorization;
+      const issuer = yield* GatewayIssuer;
+      const catalog = yield* ShellInstalledModuleCatalog;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const clock = yield* Clock.Clock;
+      const fetch = yield* FetchHttpClient.Fetch;
+      const trusted = Context.make(AuthenticationNamespaceRegistry, registry).pipe(
+        Context.add(Clock.Clock, clock),
+        Context.add(FetchHttpClient.Fetch, fetch),
+        Context.add(GatewayIssuer, issuer),
+        Context.add(ExternalIdentityWorkloadAuthorization, authorization),
+        Context.add(ExternalIdentityHttpConfigurationService, {
+          grants: configuration.grants,
+          providerEndpointAudience: configuration.providerEndpointAudience,
+        }),
+        Context.add(SecureRandom.SecureRandom, crypto),
+      );
+      const service = makeTrustedExternalSubjectAdmissionService({
+        attesterPrincipalId: configuration.attesterPrincipalId,
+        maxAdmissionWindowMillis: COMMERCE_ADMISSION_DEADLINE_MS,
+      });
+      const admit = Effect.fn('CommerceSessionSubject.admit')(function* admit(
+        { principal, sessionRef, subject, tenantId }: SessionSubjectVerification,
+        compositionRevision: string,
+      ) {
+        if (
+          principal.tenantId !== tenantId ||
+          subject.authenticationNamespaceId !== configuration.authenticationNamespaceId ||
+          subject.subjectType !== 'user' ||
+          resolveWorkloadFor(principal, subject.authenticationNamespaceId, configuration) !== 'core.identity-resolver'
+        ) {
+          return yield* externalIdentityFailure(
+            'identity_forbidden',
+            'Session resolution is not granted for this subject',
+          );
+        }
+        yield* authorization
+          .authorizePrincipal(principal, {
+            operation: 'resolve',
+            targetAuthenticationNamespaceId: subject.authenticationNamespaceId,
+          })
+          .pipe(
+            Effect.mapError((cause) =>
+              externalIdentityFailure('identity_forbidden', 'Session resolution is not authorized', cause),
+            ),
+          );
+        const checkRevision = catalog.load.pipe(
+          Effect.mapError((cause) => unavailable('Cannot approve the session resolution release', cause)),
+          Effect.flatMap((current) =>
+            current.composition.revision === compositionRevision
+              ? Effect.void
+              : Effect.fail(unavailable('The session resolution release changed')),
+          ),
+        );
+        yield* checkRevision;
+        const context: ExternalIdentityHttpWorkloadContextValue = {
+          authenticationRef: sessionRef,
+          compositionRevision,
+          operation: 'resolve',
+          principal,
+          providerSubjectId: subject.providerSubjectId,
+          targetAuthenticationNamespaceId: subject.authenticationNamespaceId,
+        };
+        const expected = {
+          ...subject,
+          audience: configuration.providerEndpointAudience,
+          authContextRef: sessionRef,
+          nonce: yield* crypto.uuidV4(),
+          operationRef: sessionSubjectOperation,
+          tenantId: yield* Schema.decodeEffect(TenantIdSchema)(tenantId).pipe(
+            Effect.mapError((cause) => invalid('Invalid resolver tenant', cause)),
+          ),
+        };
+        const admission = yield* provideExternalIdentityHttpWorkload(context, service.admit(expected)).pipe(
+          Effect.provideContext(
+            Context.make(TrustedAdmissionObservation, sessionSubjectObservation(client, configuration, context)),
+          ),
+          Effect.timeoutOrElse({
+            duration: COMMERCE_ADMISSION_DEADLINE_MS,
+            orElse: () => Effect.fail(unavailable('Session resolution timed out')),
+          }),
+        );
+        yield* checkRevision;
+        return { admission, match: { expected, kind: 'subject' as const } };
+      });
+      return {
+        registry,
+        verify: Effect.fn('CommerceSessionSubject.verify')(function* verify(input: SessionSubjectVerification) {
+          const revision = yield* Effect.serviceOption(SessionSubjectRevision);
+          if (Option.isNone(revision)) {
+            return yield* unavailable('The session resolution release is missing');
+          }
+          return yield* admit(input, revision.value).pipe(
+            Effect.updateContext<never, ExternalIdentityHttpConfigurationService>(() => trusted),
+          );
+        }),
+      };
+    }),
+  );
 
 export const makeCommerceAdmissionObservationService = (
   client: CommercePortalAuthVerificationClientPort,

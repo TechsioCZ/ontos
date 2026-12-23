@@ -25,6 +25,7 @@ import {
 import { Effect, Layer, Redacted, Result, Schema } from 'effect';
 
 import { GatewayIssuer, ShellCryptoLive } from './gateway-issuer.ts';
+import { SessionSubjectInstallation } from './external-identity-runtime.ts';
 import type { ExternalIdentityDeploymentLayer } from './external-identity-runtime.ts';
 import {
   ExternalIdentityHttpConfigurationSchema,
@@ -32,6 +33,7 @@ import {
 } from './external-identity/configuration.ts';
 import {
   commerceAdmissionObservationLive,
+  commerceSessionSubjectLive,
   commerceDelegatedSessionAuthorityLive,
 } from './external-identity/commerce-admission-observation.ts';
 import { ExternalIdentityHttpWorkloadContext } from './external-identity/request-context.ts';
@@ -266,9 +268,14 @@ const makeCommerceLayer = (configuration: CommerceExternalIdentityConfiguration)
   const delegatedSessionLayer = commerceDelegatedSessionAuthorityLive(configuration).pipe(
     Layer.provide(Layer.merge(clientLayer, ShellCryptoLive)),
   );
+  const sessionSubjectLayer = commerceSessionSubjectLive(
+    configuration,
+    makeCommerceAuthenticationNamespaceRegistry(configuration),
+  ).pipe(Layer.provide(Layer.merge(clientLayer, ShellCryptoLive)));
   /* oxlint-enable effect-native/no-layer-provide-in-library */
   return Layer.mergeAll(
     httpConfiguration,
+    Layer.succeed(SessionSubjectInstallation, { layer: sessionSubjectLayer }),
     Layer.succeed(
       TrustedAuthenticationAdmissionService,
       makeTrustedAuthenticationAdmissionService({

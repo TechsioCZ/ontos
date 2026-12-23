@@ -224,6 +224,7 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
     const baseline = active.latestProjectionVersion > floor ? active.latestProjectionVersion : floor;
     const latestVersion = latest?.version ?? 0n;
     const activeRevision = active.activeRevision + 1n;
+    const { activeFacetManifest: _retired, ...activated } = stage;
     yield* transaction
       .update(searchProjectionRebuilds)
       .set({
@@ -235,7 +236,7 @@ export const activateCoveredGenerationTransaction = (persistence: CoreSearchCatc
         latestProjectionVersion: latestVersion > baseline ? latestVersion : baseline,
         rebuildVersion: floor,
         stagingJson: {
-          ...stage,
+          ...activated,
           coveredActivation: {
             activeRevision: activeRevision.toString(),
             digest: stage.digest,

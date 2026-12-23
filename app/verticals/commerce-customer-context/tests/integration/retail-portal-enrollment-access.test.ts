@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
 import { ContextAccessLive, DatabaseConfigLive } from '@app/core-runtime';
+import { PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
 import { sql } from 'drizzle-orm';
-import { Effect, Layer, Match, Schema } from 'effect';
+import { Array as EffectArray, Effect, Layer, Match, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -419,6 +420,8 @@ const checkConsent = (scenario: RetailScenario) =>
     ),
   );
 
+const byRole = Order.mapInput(Order.String, (assignment: { readonly role: string }) => assignment.role);
+
 /** The customer's access intent as Core holds it: its memberships and the roles it was assigned. */
 const customerAccessIntent = Effect.fnUntraced(function* customerAccessIntent(scenario: RetailScenario) {
   const memberships = yield* scenario.fixture.admin
@@ -439,7 +442,10 @@ const customerAccessIntent = Effect.fnUntraced(function* customerAccessIntent(sc
     )
     .pipe(Effect.orDie);
   return {
-    assignments: assignments.map(({ role, status }) => ({ role, status })),
+    assignments: EffectArray.sort(
+      assignments.map(({ role, status }) => ({ role, status })),
+      byRole,
+    ),
     memberships: memberships.map(({ recorded_by, status }) => ({ recordedBy: recorded_by, status })),
   };
 });
@@ -476,13 +482,15 @@ it.live(
         const bound = yield* bind(scenario, scenario.attemptId);
         expect(bound.status).toBe(200);
         expect(bound.body).toMatchObject({ outcome: 'BINDING_ACTIVATED', state: 'ACTIVE' });
+        const expectedAssignments = [
+          { role: 'Zákazník e-shopu', status: 'active' },
+          { role: 'Zobrazení vlastních cen', status: 'active' },
+          { role: PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name, status: 'active' },
+          { role: 'Správa vlastních souhlasů', status: 'active' },
+          { role: 'Zobrazení vlastních faktur', status: 'active' },
+        ];
         expect(yield* customerAccessIntent(scenario)).toStrictEqual({
-          assignments: [
-            { role: 'Zákazník e-shopu', status: 'active' },
-            { role: 'Zobrazení vlastních cen', status: 'active' },
-            { role: 'Správa vlastních souhlasů', status: 'active' },
-            { role: 'Zobrazení vlastních faktur', status: 'active' },
-          ],
+          assignments: EffectArray.sort(expectedAssignments, byRole),
           memberships: [
             { recordedBy: scenario.customerId, status: 'active' },
             { recordedBy: scenario.customerId, status: 'active' },
@@ -491,7 +499,7 @@ it.live(
         const written = { change: 'created', executor: scenario.realm.storefrontPrincipalId, kind: 'system' };
         expect(yield* customerAccessExecutors(scenario)).toStrictEqual(
           // One assignment per portal role, and the person's tenant and company memberships.
-          ['assignment', 'assignment', 'assignment', 'assignment', 'membership', 'membership'].map((record) => ({
+          [...expectedAssignments.map(() => 'assignment'), 'membership', 'membership'].map((record) => ({
             ...written,
             record,
           })),

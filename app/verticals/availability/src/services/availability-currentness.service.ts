@@ -121,7 +121,7 @@ export const availabilityCurrentnessService: (
   const candidate =
     original !== undefined && sameAvailabilitySubject(original.decision.subject, request.subject)
       ? original.decision.evidence
-      : yield* reader.readCurrent(request).pipe(Effect.flatMap(copyEvaluationInput));
+      : yield* reader.readCurrent({ ...request, phase: 'opening' }).pipe(Effect.flatMap(copyEvaluationInput));
   interface VerificationState {
     readonly candidate: AvailabilityEvaluationInput;
     readonly reasons: readonly string[];
@@ -141,7 +141,7 @@ export const availabilityCurrentnessService: (
       const rawEvidence =
         attempt === 0
           ? state.candidate
-          : yield* reader.readCurrent(request).pipe(
+          : yield* reader.readCurrent({ ...request, phase: 'retry' }).pipe(
               Effect.catchTags({
                 AvailabilityOwnerEvidenceUnavailable: () => Effect.succeed(state.candidate),
                 AvailabilityOwnerEvidenceUnverifiable: () => Effect.succeed(state.candidate),

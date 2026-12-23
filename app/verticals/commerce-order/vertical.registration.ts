@@ -12,6 +12,8 @@ import { completeOrderApprovalConsumptionAction } from './src/actions/complete-o
 import { completeOrderPreparationAction } from './src/actions/complete-order-preparation.action.ts';
 import { finalizeOrderWorkWorker } from './src/workers/finalize-order-work.worker.ts';
 import { importOrderInvoicesAction } from './src/actions/import-order-invoices.action.ts';
+import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
+import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
 import { reconcileOrderApprovalAction } from './src/actions/reconcile-order-approval.action.ts';
 import { recordOrderProofSetAction } from './src/actions/record-order-proof-set.action.ts';
@@ -41,7 +43,9 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
       'buyer-invoices': () => import('@app/commerce-order-contracts/buyer-invoices/client'),
       'committed-order-approval-evidence': () =>
         import('@app/commerce-order-contracts/committed-order-approval-evidence/client'),
+      'market-affected-use': () => import('@app/commerce-order-contracts/market-affected-use/client'),
       'order-commitment-state': () => import('./src/api/order-commitment-state-client.ts'),
+      'order-detail': () => import('./src/api/order-detail-client.ts'),
       'order-finalization-work': () => import('./src/api/order-finalization-work-client.ts'),
       'prepared-order-approval-binding': () =>
         import('@app/commerce-order-contracts/prepared-order-approval-binding/client'),
@@ -78,6 +82,8 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
     // <generated-module-registration-reads>
     acceptedOrdersRead,
     buyerInvoicesRead,
+    marketAffectedUseRead,
+    orderDetailRead,
     // </generated-module-registration-reads>
   ],
 });

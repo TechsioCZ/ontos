@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Schema, Struct } from 'effect';
 
 import { during, productRequests } from '../../commerce-storefront-world.ts';
 import { rewrittenOwner } from '../faults.ts';
@@ -102,7 +102,8 @@ const variantsOf = (text: string) =>
 const emptied = rewrittenOwner('catalog', DETAIL_READ, (text) =>
   Option.match(decodeDetailAnswer(text), {
     onNone: () => text,
-    onSome: (detail) => encodeDetailAnswer({ ...detail, variants: [] }),
+    // Axes describe only listed Variants, so a detail that lists none states none.
+    onSome: (detail) => encodeDetailAnswer({ ...Struct.omit(detail, ['variantAxes']), variants: [] }),
   }),
 );
 

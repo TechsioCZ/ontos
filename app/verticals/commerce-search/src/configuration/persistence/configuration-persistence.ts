@@ -27,7 +27,7 @@ import {
   StaleValidation,
 } from '../lifecycle/errors.ts';
 import { ConfigurationJsonSchema, fingerprintConfigurationSection } from '../lifecycle/fingerprint.ts';
-import { BUSINESS_DEFAULTS_VERSION } from '../policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../policy/defaults.ts';
 
 export type { ConfigurationTarget } from '../../../shared/configuration/policy.ts';
 
@@ -271,12 +271,16 @@ export const makeConfigurationRepository = <
   const headQuery = () => transaction.select().from(configurationHeads).where(headScope);
   const loadHead = Effect.fn('CommerceSearch.loadConfigurationHead')(function* loadHead() {
     const [head] = yield* headQuery().pipe(Effect.mapError(unavailable));
-    return { activeGeneration: head?.activeGeneration ?? 0, draftVersion: head?.draftVersion ?? 0 };
+    return {
+      activeGeneration: head?.activeGeneration ?? 0,
+      draftVersion: head?.draftVersion ?? 0,
+      initialDefaultsVersion: head?.initialDefaultsVersion ?? BusinessDefaultsCatalog.currentVersion,
+    };
   });
   const lockHead = Effect.fn('CommerceSearch.lockConfigurationHead')(function* lockHead() {
     yield* transaction
       .insert(configurationHeads)
-      .values({ tenantId })
+      .values({ initialDefaultsVersion: BusinessDefaultsCatalog.currentVersion, tenantId })
       .onConflictDoNothing()
       .pipe(Effect.mapError(unavailable));
     const [head] = yield* headQuery().for('update').pipe(Effect.mapError(unavailable));
@@ -402,6 +406,7 @@ export const makeConfigurationRepository = <
       readonly kind: SectionKind;
       readonly prior: string | undefined;
     }[],
+    initialDefaultsVersion: string,
     defaultsVersion: string,
     editedSection: SaveDraftInput<L, M>['editedSection'],
     editedTarget: ConfigurationTarget,
@@ -413,7 +418,7 @@ export const makeConfigurationRepository = <
       ) ||
       (editedSection === DEFAULTS_ADOPTION
         ? editedTarget.kind !== TENANT
-        : defaultsVersion !== (base?.businessDefaultsVersion ?? BUSINESS_DEFAULTS_VERSION))
+        : defaultsVersion !== (base?.businessDefaultsVersion ?? initialDefaultsVersion))
     ) {
       return yield* invalid('Save changes content outside the edited section');
     }
@@ -499,7 +504,14 @@ export const makeConfigurationRepository = <
         prior: base?.optionsFingerprint,
       },
     ] as const;
-    yield* verifyDraftChanges(base, candidates, defaultsVersion, editedSection, editedTarget);
+    yield* verifyDraftChanges(
+      base,
+      candidates,
+      head.initialDefaultsVersion,
+      defaultsVersion,
+      editedSection,
+      editedTarget,
+    );
     const writes = candidates.filter(({ fingerprint: digest, prior }) => digest !== prior);
     if (writes.length > 0) {
       yield* transaction
@@ -662,7 +674,7 @@ export const makeConfigurationRepository = <
     if (target.kind === STOREFRONT || (operation !== ADOPT_DEFAULTS && source === undefined)) {
       const activeVersion =
         previous === undefined
-          ? BUSINESS_DEFAULTS_VERSION
+          ? (yield* loadHead()).initialDefaultsVersion
           : (yield* loadRevision(previous.revisionId)).businessDefaultsVersion;
       if (revision.businessDefaultsVersion !== activeVersion) {
         return yield* invalid('Activation changes business defaults outside Tenant adoption or rollback');

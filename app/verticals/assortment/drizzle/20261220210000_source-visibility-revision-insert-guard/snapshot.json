@@ -1,9 +1,10 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "e686d8d9-a40c-425b-9ac4-5d514a9e08c7",
+  "id": "903636ef-4ead-45db-9d0e-3650b76dc3e9",
   "prevIds": [
-    "175abac7-bdff-4caa-bcc7-32e92d94fcf3"
+    "175abac7-bdff-4caa-bcc7-32e92d94fcf3",
+    "38f3af39-11b4-462f-886a-c7d1f8281472"
   ],
   "ddl": [
     {
@@ -2271,6 +2272,19 @@
       "generated": null,
       "identity": null,
       "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "counterparty_id",
       "entityType": "columns",
       "schema": "assortment",
       "table": "guest_coverage_builds"
@@ -4855,8 +4869,8 @@
       "table": "guest_coverage_builds"
     },
     {
-      "value": "\"channel\" = 'B2C'",
-      "name": "guest_coverage_builds_channel_ck",
+      "value": "(\"channel\" = 'B2C' and \"counterparty_id\" is null) or (\"channel\" = 'B2B' and \"counterparty_id\" is not null)",
+      "name": "guest_coverage_builds_audience_ck",
       "entityType": "checks",
       "schema": "assortment",
       "table": "guest_coverage_builds"
@@ -5428,6 +5442,19 @@
       "using": null,
       "withCheck": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = (select trust.current_legal_entity_id()) and \"assortment\".\"assortment_applicability_bindings\".\"fixture_scope_version\" is null and not starts_with(\"assortment\".\"assortment_applicability_bindings\".\"provenance_ref\", 'internal-c14-assortment:')",
       "name": "assortment_bindings_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": "false",
+      "name": "assortment_bindings_request_lock",
       "entityType": "policies",
       "schema": "assortment",
       "table": "assortment_applicability_bindings"

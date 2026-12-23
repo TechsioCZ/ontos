@@ -38,18 +38,19 @@ const authorityFor = (current: AvailabilityCurrentDecision) => {
   }
   return current.currentness === 'OWNER_VERIFIED_CURRENT' ? ('CURRENT_EXACT_USE' as const) : ('UNPROVEN' as const);
 };
-const publicContext = (subject: AvailabilitySubject) => {
-  const verified = subject.purchasingContext.contextVerification;
+export const availabilityPublicContext = (purchasingContext: AvailabilitySubject['purchasingContext']) => {
+  const verified = purchasingContext.contextVerification;
   const context = {
     contextRef: verified.request.purchasingContext.contextRef,
     contextRevision: verified.request.purchasingContext.contextRevision,
     scope: verified.evidence.verifiedScope,
     verificationRef: verified.evidence.verificationRef,
   };
-  return subject.purchasingContext.dimensions === undefined
+  return purchasingContext.dimensions === undefined
     ? context
-    : { ...context, dimensions: subject.purchasingContext.dimensions };
+    : { ...context, dimensions: purchasingContext.dimensions };
 };
+const publicContext = (subject: AvailabilitySubject) => availabilityPublicContext(subject.purchasingContext);
 const publicDecision = (current: AvailabilityCurrentDecision) => {
   const { decision } = current;
   return {
@@ -114,6 +115,9 @@ export const availabilityConsumerContractService = Effect.fn('availabilityConsum
           resolved.previous.decision.subject.purchasingContext,
           resolved.subject.purchasingContext,
         )) ||
+      verification.request.purchasingContext.contextRef !== request.contextResolutionRef ||
+      (scope.trustedStorefrontId !== undefined &&
+        resolved.subject.purchasingContext.dimensions?.storefrontRef !== scope.trustedStorefrontId) ||
       verification.request.tenantId !== scope.tenantId ||
       verification.evidence.verifiedScope.legalEntityId !== scope.legalEntityId ||
       resolved.useBoundary.kind !== request.requestedUse ||

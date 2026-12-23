@@ -3,13 +3,14 @@
 // @ontos-action-slug activate-storefront-search-configuration
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import {
   ActivateStorefrontSearchConfigurationPayloadSchema,
   ActivateStorefrontSearchConfigurationResultSchema,
 } from '../../shared/actions/activate-storefront-search-configuration.ts';
 import type { ActivateStorefrontSearchConfigurationPayload } from '../../shared/actions/activate-storefront-search-configuration.ts';
+import { storefrontAccessTarget } from '../configuration/storefront-access.ts';
 import {
   ConfigurationPersistenceUnavailable,
   InvalidConfigurationWrite,
@@ -18,6 +19,7 @@ import {
   StaleValidation,
   ConfigurationNotFound,
 } from '../configuration/lifecycle/errors.ts';
+import { ConfigurationAuditEvidenceSchema } from '../configuration/lifecycle/audit-evidence.ts';
 import { makeConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 import type { ConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 
@@ -30,12 +32,18 @@ const handleActivateStorefrontSearchConfiguration = (
   payload: ActivateStorefrontSearchConfigurationPayload,
   context: ActionHandlerContext<typeof domainEvents, ConfigurationCommands>,
 ) =>
-  context.services.activateWithLocalAssessment({
-    actionInvocationId: context.actionInvocationId,
-    expectedGeneration: payload.expectedGeneration,
-    operation: payload.operation,
-    target: { kind: 'STOREFRONT', storefrontAppId: payload.storefrontAppId },
-  });
+  context.services
+    .activateWithLocalAssessment({
+      actionInvocationId: context.actionInvocationId,
+      expectedGeneration: payload.expectedGeneration,
+      operation: payload.operation,
+      target: { kind: 'STOREFRONT', storefrontAppId: payload.storefrontAppId },
+    })
+    .pipe(
+      Effect.tap(({ activationId }) =>
+        context.services.activationAuditEvidence(activationId).pipe(Effect.flatMap(context.recordAuditEvidence)),
+      ),
+    );
 
 export const activateStorefrontSearchConfigurationAction = defineAction(
   {
@@ -45,13 +53,15 @@ export const activateStorefrontSearchConfigurationAction = defineAction(
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'search-configuration', level: 'manage' },
       risk: 'sensitive',
-      selectors: [],
+      selectors: ['all'],
     },
     accessEvidencePolicy: {
       captureMode: 'metadata_only',
       policyKey: 'commerce.search.activate-storefront-search-configuration.access.v1',
     },
+    accessTarget: (payload) => storefrontAccessTarget(payload.storefrontAppId),
     actionKey: 'commerce.search.activate-storefront-search-configuration',
+    auditEvidenceSchema: ConfigurationAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: Schema.Union([
       ConfigurationPersistenceUnavailable,

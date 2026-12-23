@@ -14,6 +14,8 @@ import { ContractualDiscountResultLookupApi } from './shared/apis/contractual-di
 import { CurrencySupportResultLookupApi } from './shared/apis/currency-support-result-lookup.ts';
 import { CurrentPricesByIdentityApi } from './shared/apis/current-prices-by-identity.ts';
 import { currentPricesByIdentityRead } from './src/api/current-prices-by-identity.read.ts';
+import { CurrentPricingAlternativesApi } from '@app/pricing-contracts/current-pricing-alternatives';
+import { currentPricingAlternativesRead } from './src/api/current-pricing-alternatives.read.ts';
 import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricing-decision';
 import { currentPricingDecisionRead } from './src/api/current-pricing-decision.read.ts';
 import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-supported-currencies';
@@ -60,6 +62,12 @@ import { pricingCurrencySupportReadPermission } from './shared/permissions/prici
 import { pricingExactPriceResolutionReadPermission } from './shared/permissions/pricing-exact-price-resolution-read.ts';
 import { pricingPriceReadPermission } from './shared/permissions/pricing-price-read.ts';
 import { pricingMcpContribution } from './shared/mcp/contribution.ts';
+import {
+  currentPricingAlternativesRequirements,
+  currentPricingDecisionRequirements,
+  manageQuotationRequirements,
+} from './src/integrations/pricing-operation-requirements.ts';
+import type { PricingWholeEvaluationRequirements } from './src/integrations/pricing-operation-requirements.ts';
 import { pricingRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
 const catalogModuleId = 'commerce.catalog';
@@ -73,6 +81,109 @@ const customerContextModuleId = 'commerce.customer-context';
 const purchaseContextVerificationProviderEntrypoint =
   'commerce.customer-context.api.pricing-purchase-context-verification';
 const purchaseContextCurrentAuthorityEvidence = 'commerce.pricing.evidence.purchase-context.current-authority';
+
+// Each evaluation has a distinct execution lease, but the same seven owner obligations.
+const evaluationOperations = (entrypointKey: string, keys: PricingWholeEvaluationRequirements) =>
+  [
+    {
+      condition: 'commerce.pricing.condition.trusted-pricing-purchasing-context',
+      entrypointKey,
+      evidence: [
+        purchaseContextCurrentAuthorityEvidence,
+        'commerce.pricing.evidence.purchase-context.exact-subject-revision',
+      ],
+      key: keys.purchaseContext,
+      provider: {
+        entrypointKey: purchaseContextVerificationProviderEntrypoint,
+        moduleId: customerContextModuleId,
+        schemaVersion: '1',
+      },
+    },
+    {
+      condition: 'commerce.pricing.condition.profile-price-group-assignment-required',
+      entrypointKey,
+      evidence: [
+        'commerce.pricing.evidence.price-group.complete-current-assignment-set',
+        'commerce.pricing.evidence.price-group.exact-profile-revision',
+      ],
+      key: keys.profilePriceGroup,
+      provider: {
+        entrypointKey: 'commerce.customer-context.api.customer-price-group-resolution',
+        moduleId: customerContextModuleId,
+        schemaVersion: '1',
+      },
+    },
+    {
+      condition: 'commerce.pricing.condition.assigned-price-group-compatibility-required',
+      entrypointKey,
+      evidence: [
+        'commerce.pricing.evidence.price-group.exact-current-definition',
+        'commerce.pricing.evidence.price-group.scope-compatibility',
+      ],
+      key: keys.assignedGroupCompatibility,
+      provider: {
+        entrypointKey: 'pricing.price-group-catalog.api.validate-price-group-compatibility',
+        moduleId: 'pricing.price-group-catalog',
+        schemaVersion: '1',
+      },
+    },
+    {
+      condition: 'commerce.pricing.condition.material-current-quantity-basis-required',
+      entrypointKey,
+      evidence: [
+        'commerce.pricing.evidence.quantity-basis.current-owner-authority',
+        'commerce.pricing.evidence.quantity-basis.exact-unit-package-revisions',
+      ],
+      key: keys.quantityBasis,
+      provider: {
+        entrypointKey: 'commerce.catalog.api.quantity-basis-compatibility',
+        moduleId: catalogModuleId,
+        schemaVersion: '1',
+      },
+    },
+    {
+      condition: 'commerce.pricing.condition.material-multiple-participant-purpose-equivalence',
+      entrypointKey,
+      evidence: [
+        'commerce.pricing.evidence.pricing-purpose.current-equivalence',
+        'commerce.pricing.evidence.pricing-purpose.complete-participant-set',
+      ],
+      key: keys.purposeEquivalence,
+      provider: {
+        entrypointKey: 'commerce.catalog.api.pricing-purpose-equivalence',
+        moduleId: catalogModuleId,
+        schemaVersion: '1',
+      },
+    },
+    {
+      condition: 'commerce.pricing.condition.material-market-publication-fence',
+      entrypointKey,
+      evidence: [
+        'commerce.pricing.evidence.market.current-publication-basis',
+        'commerce.pricing.evidence.market.exact-revision',
+      ],
+      key: keys.marketFinalFence,
+      provider: {
+        entrypointKey: 'commerce.market-catalog.api.pricing-current-market-evidence',
+        moduleId: marketCatalogModuleId,
+        schemaVersion: '1',
+      },
+    },
+    {
+      condition: 'commerce.pricing.condition.promotion-installed',
+      entrypointKey,
+      evidence: [
+        'commerce.pricing.evidence.promotion.current-application-set',
+        'commerce.pricing.evidence.promotion.exact-owner-revision',
+      ],
+      key: keys.promotionReplay,
+      provider: {
+        entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
+        moduleId: 'commerce.promotion',
+        schemaVersion: '1',
+      },
+    },
+  ] as const;
 
 export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
@@ -117,6 +228,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       'contractual-discount-result-lookup': ContractualDiscountResultLookupApi,
       'currency-support-result-lookup': CurrencySupportResultLookupApi,
       'current-prices-by-identity': CurrentPricesByIdentityApi,
+      'current-pricing-alternatives': CurrentPricingAlternativesApi,
       'current-pricing-decision': CurrentPricingDecisionApi,
       'current-supported-currencies': CurrentSupportedCurrenciesApi,
       'define-price-action': DefinePriceActionApi,
@@ -155,6 +267,11 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         apiKey: 'current-prices-by-identity',
         operationKey: 'currentPricesByIdentity.execute',
         registration: currentPricesByIdentityRead,
+      },
+      {
+        apiKey: 'current-pricing-alternatives',
+        operationKey: 'currentPricingAlternatives.execute',
+        registration: currentPricingAlternativesRead,
       },
       {
         apiKey: 'current-supported-currencies',
@@ -354,202 +471,15 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
           schemaVersion: '1',
         },
       },
-      {
-        condition: 'commerce.pricing.condition.trusted-pricing-purchasing-context',
-        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          purchaseContextCurrentAuthorityEvidence,
-          'commerce.pricing.evidence.purchase-context.exact-subject-revision',
-        ],
-        key: 'commerce.pricing.requirement.current-pricing-decision-purchase-context',
-        provider: {
-          entrypointKey: purchaseContextVerificationProviderEntrypoint,
-          moduleId: customerContextModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.profile-price-group-assignment-required',
-        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price-group.complete-current-assignment-set',
-          'commerce.pricing.evidence.price-group.exact-profile-revision',
-        ],
-        key: 'commerce.pricing.requirement.current-pricing-decision-profile-price-group',
-        provider: {
-          entrypointKey: 'commerce.customer-context.api.customer-price-group-resolution',
-          moduleId: customerContextModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.assigned-price-group-compatibility-required',
-        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price-group.exact-current-definition',
-          'commerce.pricing.evidence.price-group.scope-compatibility',
-        ],
-        key: 'commerce.pricing.requirement.current-pricing-decision-assigned-group-compatibility',
-        provider: {
-          entrypointKey: 'pricing.price-group-catalog.api.validate-price-group-compatibility',
-          moduleId: 'pricing.price-group-catalog',
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.material-current-quantity-basis-required',
-        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.quantity-basis.current-owner-authority',
-          'commerce.pricing.evidence.quantity-basis.exact-unit-package-revisions',
-        ],
-        key: 'commerce.pricing.requirement.current-pricing-decision-quantity-basis',
-        provider: {
-          entrypointKey: 'commerce.catalog.api.quantity-basis-compatibility',
-          moduleId: catalogModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.material-multiple-participant-purpose-equivalence',
-        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.pricing-purpose.current-equivalence',
-          'commerce.pricing.evidence.pricing-purpose.complete-participant-set',
-        ],
-        key: 'commerce.pricing.requirement.current-pricing-decision-purpose-equivalence',
-        provider: {
-          entrypointKey: 'commerce.catalog.api.pricing-purpose-equivalence',
-          moduleId: catalogModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.material-market-publication-fence',
-        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.market.current-publication-basis',
-          'commerce.pricing.evidence.market.exact-revision',
-        ],
-        key: 'commerce.pricing.requirement.current-pricing-decision-market-final-fence',
-        provider: {
-          entrypointKey: 'commerce.market-catalog.api.pricing-current-market-evidence',
-          moduleId: marketCatalogModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.promotion-installed',
-        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.promotion.current-application-set',
-          'commerce.pricing.evidence.promotion.exact-owner-revision',
-        ],
-        key: 'commerce.pricing.requirement.current-pricing-decision-promotion-replay',
-        provider: {
-          entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
-          moduleId: 'commerce.promotion',
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.trusted-pricing-purchasing-context',
-        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          purchaseContextCurrentAuthorityEvidence,
-          'commerce.pricing.evidence.purchase-context.exact-subject-revision',
-        ],
-        key: 'commerce.pricing.requirement.manage-quotation-purchase-context',
-        provider: {
-          entrypointKey: purchaseContextVerificationProviderEntrypoint,
-          moduleId: customerContextModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.profile-price-group-assignment-required',
-        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price-group.complete-current-assignment-set',
-          'commerce.pricing.evidence.price-group.exact-profile-revision',
-        ],
-        key: 'commerce.pricing.requirement.manage-quotation-profile-price-group',
-        provider: {
-          entrypointKey: 'commerce.customer-context.api.customer-price-group-resolution',
-          moduleId: customerContextModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.assigned-price-group-compatibility-required',
-        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price-group.exact-current-definition',
-          'commerce.pricing.evidence.price-group.scope-compatibility',
-        ],
-        key: 'commerce.pricing.requirement.manage-quotation-assigned-group-compatibility',
-        provider: {
-          entrypointKey: 'pricing.price-group-catalog.api.validate-price-group-compatibility',
-          moduleId: 'pricing.price-group-catalog',
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.material-current-quantity-basis-required',
-        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.quantity-basis.current-owner-authority',
-          'commerce.pricing.evidence.quantity-basis.exact-unit-package-revisions',
-        ],
-        key: 'commerce.pricing.requirement.manage-quotation-quantity-basis',
-        provider: {
-          entrypointKey: 'commerce.catalog.api.quantity-basis-compatibility',
-          moduleId: catalogModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.material-multiple-participant-purpose-equivalence',
-        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.pricing-purpose.current-equivalence',
-          'commerce.pricing.evidence.pricing-purpose.complete-participant-set',
-        ],
-        key: 'commerce.pricing.requirement.manage-quotation-purpose-equivalence',
-        provider: {
-          entrypointKey: 'commerce.catalog.api.pricing-purpose-equivalence',
-          moduleId: catalogModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.material-market-publication-fence',
-        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.market.current-publication-basis',
-          'commerce.pricing.evidence.market.exact-revision',
-        ],
-        key: 'commerce.pricing.requirement.manage-quotation-market-final-fence',
-        provider: {
-          entrypointKey: 'commerce.market-catalog.api.pricing-current-market-evidence',
-          moduleId: marketCatalogModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        condition: 'commerce.pricing.condition.promotion-installed',
-        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.promotion.current-application-set',
-          'commerce.pricing.evidence.promotion.exact-owner-revision',
-        ],
-        key: 'commerce.pricing.requirement.manage-quotation-promotion-replay',
-        provider: {
-          entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
-          moduleId: 'commerce.promotion',
-          schemaVersion: '1',
-        },
-      },
+      ...evaluationOperations(
+        currentPricingAlternativesRead.descriptor.entrypoint.entrypointKey,
+        currentPricingAlternativesRequirements,
+      ),
+      ...evaluationOperations(
+        currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
+        currentPricingDecisionRequirements,
+      ),
+      ...evaluationOperations(manageQuotationAction.descriptor.entrypoint.entrypointKey, manageQuotationRequirements),
       {
         condition: 'commerce.pricing.condition.quotation-current-purchasing-context-required',
         entrypointKey: quotationVerificationRead.descriptor.entrypoint.entrypointKey,

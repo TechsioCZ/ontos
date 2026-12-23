@@ -21,6 +21,7 @@ import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 import type { CommerceCustomerContextTransaction } from '../../src/database/types.ts';
 import {
   MarketRetirementReservationConflictError,
+  MarketRetirementReservationInvalidRequestError,
   marketAffectedUseAssessmentRepositoryForInvoker,
   marketRetirementReservationForTransaction,
   marketRetirementReservationRecoveryForInvoker,
@@ -35,6 +36,10 @@ const secondMarketId = 'market-retirement-postgres-commit';
 const thirdTenantId = 'e4400000-0000-4000-8000-000000000001';
 const thirdLegalEntityId = 'e4400000-0000-4000-8000-000000000002';
 const thirdMarketId = 'market-retirement-postgres-source-race';
+const installedTenantId = 'e4500000-0000-4000-8000-000000000001';
+const installedLegalEntityId = 'e4500000-0000-4000-8000-000000000002';
+const otherInstalledLegalEntityId = 'e4500000-0000-4000-8000-000000000003';
+const installedMarketId = 'market-retirement-postgres-installed-owners';
 const actorPrincipalId = 'e4300000-0000-4000-8000-000000000001';
 const evaluatedAt = '2020-01-01T00:00:00.000Z';
 const compositionValidUntil = '2099-01-01T00:00:00.000Z';
@@ -45,6 +50,10 @@ const actionInvocationIds = {
   commitRetry: 'e4310000-0000-4000-8000-000000000006',
   firstReserve: 'e4310000-0000-4000-8000-000000000001',
   freshReserve: 'e4310000-0000-4000-8000-000000000004',
+  installedAbsentWithOwnerEvidence: 'e4310000-0000-4000-8000-000000000015',
+  installedForeignCompany: 'e4310000-0000-4000-8000-000000000014',
+  installedMissingOwnerEvidence: 'e4310000-0000-4000-8000-000000000013',
+  installedReserve: 'e4310000-0000-4000-8000-000000000016',
   invalidDigest: 'e4310000-0000-4000-8000-000000000008',
   invalidExpiredProof: 'e4310000-0000-4000-8000-000000000009',
   invalidMissingProof: 'e4310000-0000-4000-8000-000000000010',
@@ -156,6 +165,54 @@ const compositionEvidence = (
 
 const compositionSourceEvidence = [compositionEvidence('commerce.cart'), compositionEvidence('commerce.order')];
 
+/** Presence of an installed owner in the same Composition snapshot as the absence proofs above. */
+const presenceEvidence = (moduleId: 'commerce.cart' | 'commerce.order') =>
+  Schema.decodeSync(MarketAffectedUseSourceEvidenceSchema)({
+    completenessEvidence: {
+      nextApplicabilityBoundary: compositionValidUntil,
+      observedAt: evaluatedAt,
+      ownerRevision: compositionRevision,
+      scope: {
+        declaredScopeRef: `application-composition:${compositionRevision}`,
+        kind: 'SAFELY_BROADER_SCOPE',
+        predicateRef: `application-composition:module:${moduleId}:present`,
+      },
+    },
+    currentness: 'CURRENT',
+    digest: createHash('sha256').update(`${compositionRevision}\0${moduleId}\0INSTALLED`).digest('hex'),
+    generation: compositionRevision,
+    ownerRevision: compositionRevision,
+    sourceId: `application-composition:${moduleId}:INSTALLED`,
+  });
+
+/** The installed owner's own affected-use evidence for one Tenant, Legal Entity and Market. */
+const ownerEvidence = (moduleId: 'commerce.cart' | 'commerce.order', legalEntityId: string) => {
+  const sourceId = `${moduleId}.market-affected-use`;
+  const digest = createHash('sha256').update(`${sourceId}:${legalEntityId}:history`).digest('hex');
+  return Schema.decodeSync(MarketAffectedUseSourceEvidenceSchema)({
+    completenessEvidence: {
+      observedAt: evaluatedAt,
+      ownerRevision: `${sourceId}:${digest}`,
+      scope: {
+        kind: 'EXACT_PREDICATE',
+        predicateRef: `${sourceId}:${installedTenantId}:${legalEntityId}:${installedMarketId}`,
+      },
+    },
+    currentness: 'CURRENT',
+    digest,
+    generation: `${sourceId}:${digest}`,
+    ownerRevision: `${sourceId}:${digest}`,
+    sourceId,
+  });
+};
+
+const installedOwnerEvidence = [
+  presenceEvidence('commerce.cart'),
+  ownerEvidence('commerce.cart', installedLegalEntityId),
+  presenceEvidence('commerce.order'),
+  ownerEvidence('commerce.order', installedLegalEntityId),
+];
+
 const reserveInput = (
   assessment: Extract<MarketAffectedUseAssessmentResponse, { readonly outcome: 'VERIFIED' }>,
 ): ReservePayload => ({
@@ -175,13 +232,14 @@ const assess = (
   legalEntityId: string,
   marketId: string,
   marketRevision: number,
+  ownerSourceEvidence: readonly (typeof MarketAffectedUseSourceEvidenceSchema.Type)[] = compositionSourceEvidence,
 ) =>
   inOwnerScope(database, tenantId, legalEntityId, (transaction) => {
     const repository = marketAffectedUseAssessmentRepositoryForInvoker(
       invokerFor(transaction, tenantId, legalEntityId),
     );
     return makeMarketAffectedUseAssessmentServices(repository.assess, () =>
-      Effect.succeed({ sourceEvidence: compositionSourceEvidence }),
+      Effect.succeed({ liveOwnerUses: [], sourceEvidence: ownerSourceEvidence }),
     ).assess({
       evaluatedAt,
       marketRef: {
@@ -239,6 +297,10 @@ const isReservationConflict = (exit: Exit.Exit<unknown, unknown>): boolean =>
   Exit.isFailure(exit) &&
   Option.exists(Cause.findErrorOption(exit.cause), Schema.is(MarketRetirementReservationConflictError));
 
+const isInvalidReservation = (exit: Exit.Exit<unknown, unknown>): boolean =>
+  Exit.isFailure(exit) &&
+  Option.exists(Cause.findErrorOption(exit.cause), Schema.is(MarketRetirementReservationInvalidRequestError));
+
 const isReferenceGuardConflict = (exit: Exit.Exit<unknown, unknown>): boolean =>
   Exit.isFailure(exit) &&
   Option.exists(
@@ -251,12 +313,14 @@ const cleanupReservations = (admin: CommerceCustomerContextTestDatabase) => () =
     Effect.gen(function* cleanMarketRetirementFixtures() {
       yield* transaction.execute(
         sql`delete from commerce_customer_context.market_retirement_reservations
-              where tenant_id in (${firstTenantId}::uuid, ${secondTenantId}::uuid, ${thirdTenantId}::uuid)`,
+              where tenant_id in (${firstTenantId}::uuid, ${secondTenantId}::uuid, ${thirdTenantId}::uuid,
+                                  ${installedTenantId}::uuid)`,
         'objects',
       );
       yield* transaction.execute(
         sql`delete from commerce_customer_context.purchase_proposal_revisions
-              where tenant_id in (${firstTenantId}::uuid, ${secondTenantId}::uuid, ${thirdTenantId}::uuid)`,
+              where tenant_id in (${firstTenantId}::uuid, ${secondTenantId}::uuid, ${thirdTenantId}::uuid,
+                                  ${installedTenantId}::uuid)`,
         'objects',
       );
     }),
@@ -698,7 +762,7 @@ it.live('rejects missing and null operations without releasing a source-bound re
             const invoker = invokerFor(transaction, firstTenantId, firstLegalEntityId);
             const assessment = yield* makeMarketAffectedUseAssessmentServices(
               marketAffectedUseAssessmentRepositoryForInvoker(invoker).assess,
-              () => Effect.succeed({ sourceEvidence: boundSources }),
+              () => Effect.succeed({ liveOwnerUses: [], sourceEvidence: boundSources }),
             ).assess({
               evaluatedAt,
               marketRef: {
@@ -830,6 +894,113 @@ it.live('rejects missing and null operations without releasing a source-bound re
           }),
         );
       }
+    }),
+  ),
+);
+
+it.live('reserves against installed Cart and Order evidence and refuses it when missing, mixed or foreign', () =>
+  Effect.scoped(
+    Effect.gen(function* installedOwnerReservation() {
+      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+      const admin = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
+      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, commerceCustomerContextRelations);
+      const cleanup = cleanupReservations(admin);
+
+      yield* cleanup();
+      yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
+
+      const assessment = yield* assess(
+        runtime,
+        installedTenantId,
+        installedLegalEntityId,
+        installedMarketId,
+        3,
+        installedOwnerEvidence,
+      );
+      const payload = reserveInput(assessment);
+      // Each refused set is assessed on its own, so its digest is exact and only the owner guard can refuse it.
+      const refusals = [
+        [
+          'installed owner without its evidence',
+          [
+            presenceEvidence('commerce.cart'),
+            presenceEvidence('commerce.order'),
+            ownerEvidence('commerce.order', installedLegalEntityId),
+          ],
+          actionInvocationIds.installedMissingOwnerEvidence,
+          isInvalidReservation,
+        ],
+        [
+          'owner evidence of another company',
+          [
+            presenceEvidence('commerce.cart'),
+            ownerEvidence('commerce.cart', otherInstalledLegalEntityId),
+            presenceEvidence('commerce.order'),
+            ownerEvidence('commerce.order', installedLegalEntityId),
+          ],
+          actionInvocationIds.installedForeignCompany,
+          isReservationConflict,
+        ],
+        [
+          'owner evidence beside an absence proof',
+          [
+            compositionEvidence('commerce.cart'),
+            ownerEvidence('commerce.cart', installedLegalEntityId),
+            presenceEvidence('commerce.order'),
+            ownerEvidence('commerce.order', installedLegalEntityId),
+          ],
+          actionInvocationIds.installedAbsentWithOwnerEvidence,
+          isInvalidReservation,
+        ],
+      ] as const;
+      for (const [kind, ownerSourceEvidence, actionInvocationId, isExpectedRefusal] of refusals) {
+        const refused = yield* assess(
+          runtime,
+          installedTenantId,
+          installedLegalEntityId,
+          installedMarketId,
+          3,
+          ownerSourceEvidence,
+        );
+        const exit = yield* Effect.exit(
+          execute(runtime, installedTenantId, installedLegalEntityId, reserveInput(refused), actionInvocationId),
+        );
+        expect(isExpectedRefusal(exit), kind).toBe(true);
+      }
+
+      const reservation = yield* execute(
+        runtime,
+        installedTenantId,
+        installedLegalEntityId,
+        payload,
+        actionInvocationIds.installedReserve,
+      );
+      expect(reservation.lifecycle).toBe('RESERVED');
+      expect(reservation.assessmentDigest).toBe(assessment.assessmentDigest);
+      const stored = one(
+        // The runtime role reaches reservations only through the owner routines; the stored row is read as admin.
+        yield* admin.transaction((transaction) =>
+          transaction.execute<ReservationRow>(
+            sql`select assessment_digest, lifecycle, market_resource_id, market_revision, reservation_version,
+                       source_evidence
+                  from commerce_customer_context.market_retirement_reservations
+                 where tenant_id = ${installedTenantId}::uuid and market_resource_id = ${installedMarketId}`,
+            'objects',
+          ),
+        ),
+      );
+      expect(
+        Schema.decodeUnknownSync(Schema.Array(MarketAffectedUseSourceEvidenceSchema))(stored.source_evidence).map(
+          ({ sourceId }) => sourceId,
+        ),
+      ).toEqual([
+        'application-composition:commerce.cart:INSTALLED',
+        'application-composition:commerce.order:INSTALLED',
+        'commerce.cart.market-affected-use',
+        'commerce.customer-context.market-bootstrap-policy',
+        'commerce.customer-context.purchase-proposals',
+        'commerce.order.market-affected-use',
+      ]);
     }),
   ),
 );

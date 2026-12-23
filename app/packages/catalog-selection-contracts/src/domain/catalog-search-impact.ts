@@ -17,13 +17,27 @@ const impactStamp = {
 };
 
 /**
+ * The most Products one receipt names through `SHARED_KEYED` entries: the largest change set a consumer patches
+ * by key instead of rebuilding. A keyed entry that would carry more answers `SHARED_FAMILY` instead.
+ */
+export const CATALOG_SEARCH_KEYED_IMPACT_LIMIT = 1000;
+
+const KeyedProductRefsSchema = Schema.Array(CatalogSearchProductRefSchema).check(
+  Schema.isMaxLength(CATALOG_SEARCH_KEYED_IMPACT_LIMIT),
+);
+
+/**
  * One ledger entry written in the same commit as the source change. `PRODUCT` names a Product whose
  * document may have changed (a moved fact names both the old and the new parent, as two entries).
- * `SHARED_FAMILY` says that a fact shared by an unknown set of Products changed, so no bounded key
- * set exists and the consumer rebuilds.
+ * `SHARED_KEYED` is a shared entity change (a Category's identity or public authority) together with
+ * every Product currently under it, read in the receipt's snapshot, ascending and distinct: a Product
+ * that left the entity after the change left it by a later ledger entry of its own. `SHARED_FAMILY` says
+ * that a fact shared by an unknown or unbounded set of Products changed, so no bounded key set exists
+ * and the consumer rebuilds.
  */
 export const CatalogSearchImpactSchema = Schema.Union([
   Schema.TaggedStruct('PRODUCT', { ...impactStamp, productRef: CatalogSearchProductRefSchema }),
+  Schema.TaggedStruct('SHARED_KEYED', { ...impactStamp, productRefs: KeyedProductRefsSchema }),
   Schema.TaggedStruct('SHARED_FAMILY', impactStamp),
 ]);
 export type CatalogSearchImpact = typeof CatalogSearchImpactSchema.Type;
@@ -56,6 +70,7 @@ const endsAtThrough = (receipt: ReceiptOrder): boolean => {
 const belongsToTenant = (impact: CatalogSearchImpact, tenantId: string): boolean =>
   Match.value(impact).pipe(
     Match.tag('PRODUCT', ({ productRef }) => productRef.tenantId === tenantId),
+    Match.tag('SHARED_KEYED', ({ productRefs }) => productRefs.every((ref) => ref.tenantId === tenantId)),
     Match.tag('SHARED_FAMILY', () => true),
     Match.exhaustive,
   );
@@ -66,6 +81,22 @@ const staysInsideBasis = (receipt: ReceiptOrder): boolean =>
       BigInt(impact.sourceEpoch) <= BigInt(receipt.basis.sourceEpoch) &&
       belongsToTenant(impact, receipt.basis.tenantId),
   );
+
+const keyedRefsOf = (impact: CatalogSearchImpact): readonly string[] =>
+  Match.value(impact).pipe(
+    Match.tag('SHARED_KEYED', ({ productRefs }) => productRefs.map(({ resourceId }) => resourceId)),
+    Match.tag('PRODUCT', 'SHARED_FAMILY', () => []),
+    Match.exhaustive,
+  );
+
+/** Every keyed entry names its Products once, in ascending order, and the receipt stays within the keyed limit. */
+const keyedStayBounded = (receipt: ReceiptOrder): boolean => {
+  const named = receipt.impacts.map(keyedRefsOf);
+  return (
+    named.every((ids) => ids.every((id, index) => index === 0 || (ids[index - 1] ?? id) < id)) &&
+    named.reduce((total, ids) => total + ids.length, 0) <= CATALOG_SEARCH_KEYED_IMPACT_LIMIT
+  );
+};
 
 const makesProgress = (receipt: ReceiptOrder): boolean =>
   Match.value(receipt.position).pipe(
@@ -96,6 +127,11 @@ export const CatalogSearchImpactReceiptSchema = Schema.TaggedStruct('IMPACTS', {
   ),
   Schema.makeFilter((value) =>
     staysInsideBasis(value) ? undefined : 'Every impact must belong to the Tenant and source epoch of the basis',
+  ),
+  Schema.makeFilter((value) =>
+    keyedStayBounded(value)
+      ? undefined
+      : 'Keyed impacts must name ascending distinct Products, at most the keyed limit per receipt',
   ),
   Schema.makeFilter((value) => (makesProgress(value) ? undefined : 'A continued receipt must name an impact')),
 );

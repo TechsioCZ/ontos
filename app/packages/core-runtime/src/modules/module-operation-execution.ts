@@ -1,3 +1,4 @@
+import { resolveSessionSubjectRead } from '../auth/external-identity/session-subject.ts';
 import { selfApiKeyBindingsRead, managedPrincipalsRead } from '../auth/principal-administration-reads.ts';
 import {
   bindingSubjectRead,
@@ -344,6 +345,7 @@ const coreReads = Object.freeze([
   readPrincipalBinding,
   bindingSubjectRead,
   resolveExternalSubjectRead,
+  resolveSessionSubjectRead,
 ]);
 /** Exact existing Core registration identities, independent of caller-chosen strings. */
 export const isGenuineCoreOperation = (registration: ModuleOperationRegistration): boolean =>

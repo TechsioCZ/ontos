@@ -5,8 +5,8 @@ import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 
-import { hasSearchDestination } from '../../../../shared/search-destinations.ts';
 import type { OntosSearchResult } from '../../../../shared/browser-api.ts';
+import { recordLink } from '../../record-link.ts';
 import { ShellContentLayout } from '../../shell-content-layout.tsx';
 import { useShellControls } from '../../use-shell-controls.ts';
 import { groupSearchResults } from './search-page-model.ts';
@@ -14,23 +14,15 @@ import type { SearchPageModel, SearchResultGroup } from './search-page-model.ts'
 
 const SearchResultItem = ({ result }: { readonly result: OntosSearchResult }) => {
   const { t } = useModernI18n();
+  const link = recordLink(result);
   return (
     <li className="flex flex-wrap items-center gap-150">
-      {hasSearchDestination(result.ref) ? (
-        <LinkButton
-          as={LocalizedLink}
-          params={{
-            moduleId: result.ref.moduleId,
-            resourceId: result.ref.resourceId,
-            resourceType: result.ref.resourceType,
-          }}
-          severity="secondary"
-          to="/resources/$moduleId/$resourceType/$resourceId"
-        >
+      {link === undefined ? (
+        <span>{result.title ?? t('shell.search.name_hidden')}</span>
+      ) : (
+        <LinkButton as={LocalizedLink} severity="secondary" {...link}>
           {result.title ?? t('shell.search.name_hidden')}
         </LinkButton>
-      ) : (
-        <span>{result.title ?? t('shell.search.name_hidden')}</span>
       )}
       <Badge appearance="outline" severity="neutral" size="sm">
         {result.ref.resourceType}

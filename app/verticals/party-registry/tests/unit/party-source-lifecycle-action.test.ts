@@ -209,6 +209,7 @@ it.effect(
         ownerRegistration: partyRegistryBackendRegistration,
         services: [
           bindActionTestServices(counterpartyCustomerOnboardAction, {
+            aliasCounterparty: () => Effect.void,
             onboard: () => Effect.succeed(SourceOnboardReplaySchema.make({ result: original })),
           }),
         ],
@@ -237,7 +238,7 @@ it.effect(
       expect(commit.evidence.domainEvents).toEqual([]);
       expect(commit.evidence.outboxMessages).toEqual([]);
       expect(commit.evidence.dataAccessEvents).toHaveLength(1);
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect(
@@ -275,6 +276,7 @@ it.effect(
         ownerRegistration: partyRegistryBackendRegistration,
         services: [
           bindActionTestServices(counterpartyCustomerOnboardAction, {
+            aliasCounterparty: () => Effect.void,
             onboard: () => Effect.succeed(OrganizationBusinessOnboardedSchema.make({ result, replayed: false })),
           }),
         ],
@@ -320,7 +322,7 @@ it.effect(
         validFrom: instant,
         validTo: null,
       });
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 const identifierRef = (suffix: string) =>

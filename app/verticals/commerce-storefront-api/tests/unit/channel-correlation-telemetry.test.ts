@@ -14,6 +14,8 @@ import { channelRoutes } from '../../api/ingress/channel-routes.ts';
 import {
   isNamedOwnerCapability,
   ownerCapabilityOf,
+  ownerFactsOf,
+  ownerFailureOf,
   recordChannelRequest,
 } from '../../api/ingress/channel-telemetry.ts';
 import type { ChannelRequestRecord } from '../../api/ingress/channel-telemetry.ts';
@@ -195,6 +197,50 @@ const record: ChannelRequestRecord = {
   tenantId: 'tenant-1',
 };
 
+describe('Guest Search request diagnostics', () => {
+  const search: ChannelRequestRecord = {
+    actorKind: 'guest',
+    channel: 'B2C',
+    correlationId: 'support-42',
+    latencyMillis: 60_015,
+    outcomeCode: 'SUCCESS',
+    routeKey: 'search.full',
+    status: 200,
+  };
+
+  it.effect('logs only the four declared search timings, including both bounds', () =>
+    Effect.gen(function* allowedTimings() {
+      const logs = captureLogs();
+      const timings = {
+        searchDelegationMillis: 5,
+        searchOwnerMillis: 60_000,
+        searchPreRegistryMillis: 0,
+        searchRegistryMillis: 10,
+      };
+      const input = { ...search, ...timings, searchOtherMillis: 1, searchQuery: 'person-secret' };
+      yield* recordChannelRequest(input).pipe(Effect.provide(logs.layer));
+      expect(logs.entries.map(({ annotations }) => annotations)).toEqual([
+        { ...search, ...timings, outcomeClass: 'success' },
+      ]);
+    }),
+  );
+
+  it.effect('omits invalid timings independently without losing the guest request', () =>
+    Effect.gen(function* invalidTimings() {
+      const logs = captureLogs();
+      const invalid = [-1, 0.5, 60_001, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1];
+      for (const searchOwnerMillis of invalid) {
+        yield* recordChannelRequest({ ...search, searchOwnerMillis, searchRegistryMillis: 10 }).pipe(
+          Effect.provide(logs.layer),
+        );
+      }
+      expect(logs.entries.map(({ annotations }) => annotations)).toEqual(
+        invalid.map(() => ({ ...search, outcomeClass: 'success', searchRegistryMillis: 10 })),
+      );
+    }),
+  );
+});
+
 describe('Commerce Storefront safe telemetry', () => {
   it.effect('records the declared metadata with its outcome class and nothing else', () =>
     Effect.gen(function* declaredMetadata() {
@@ -359,7 +405,7 @@ const countOf = (
   )?.count;
 
 describe('Commerce Storefront edge metrics', () => {
-  it.effect('counts requests per route, errors by outcome class, and limit reaches', () =>
+  it.effect('counts requests per route, errors by outcome class, limit reaches and partial answers', () =>
     Effect.gen(function* counted() {
       const metrics = yield* observe([
         'SUCCESS',
@@ -376,10 +422,34 @@ describe('Commerce Storefront edge metrics', () => {
         1,
       );
       expect(countOf(metrics, 'ontos_storefront_limit_reached_total', route)).toBe(1);
-      // A success and a partial answer are no error, and a limit is counted as its own rate.
+      expect(countOf(metrics, 'ontos_storefront_partial_total', route)).toBe(1);
+      // A success and a partial answer are no error, and a limit and a partial answer are counted as their own rates.
       expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'success' })).toBeUndefined();
       expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'partial' })).toBeUndefined();
       expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'limit' })).toBeUndefined();
+    }),
+  );
+
+  it.effect('counts a partial answer by the closed reason the edge chose for it, and records it', () =>
+    Effect.gen(function* partialReasons() {
+      const logs = captureLogs();
+      const route = { routeKey: 'search.list' } as const;
+      const metrics = yield* Effect.gen(function* recorded() {
+        for (const partialReason of ['pricing_denied', 'pricing_unavailable', 'pricing_unavailable'] as const) {
+          yield* recordChannelRequest({ ...record, ...route, outcomeCode: 'PARTIAL', partialReason }).pipe(
+            Effect.provide(logs.layer),
+          );
+        }
+        return yield* metricSurface;
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()));
+      const partial = 'ontos_storefront_partial_total';
+      expect(countOf(metrics, partial, { ...route, partialReason: 'pricing_denied' })).toBe(1);
+      expect(countOf(metrics, partial, { ...route, partialReason: 'pricing_unavailable' })).toBe(2);
+      expect(logs.entries.map(({ annotations }) => annotations['partialReason'])).toEqual([
+        'pricing_denied',
+        'pricing_unavailable',
+        'pricing_unavailable',
+      ]);
     }),
   );
 
@@ -421,6 +491,23 @@ describe('Commerce Storefront owner capability', () => {
       expect(ownerCapabilityOf(declared, 'commerce-customer-context')).toBeUndefined();
       expect(ownerCapabilityOf(declared, 'pricing')).toBeUndefined();
       expect(ownerCapabilityOf(declared, 'unknown-owner')).toBeUndefined();
+    }),
+  );
+
+  it.effect('attributes a repeat call to the latest owner while listing each owner once', () =>
+    Effect.sync(() => {
+      const owner = 'commerce-customer-context';
+      const proof = 'commerce.customer-context.api.discovery-proof';
+      const calls = [...declared, proof];
+      const trail = ownerFailureOf({ called: [owner, 'pricing', owner] }, 'CUSTOMER_DATA_UNAVAILABLE', proof);
+      expect(ownerFactsOf(trail, { outcomeCode: 'CUSTOMER_DATA_UNAVAILABLE', routeKey: 'unmatched' })).toEqual({
+        failedOwner: owner,
+        ownersCalled: [owner, 'pricing'],
+      });
+      expect(ownerCapabilityOf(calls, owner, trail.failed?.capability)).toBe(proof);
+      expect(ownerCapabilityOf(calls, owner)).toBeUndefined();
+      expect(ownerCapabilityOf(calls, owner, 'commerce.catalog.api.customer-product-detail')).toBeUndefined();
+      expect(ownerCapabilityOf(declared, owner, proof)).toBeUndefined();
     }),
   );
 

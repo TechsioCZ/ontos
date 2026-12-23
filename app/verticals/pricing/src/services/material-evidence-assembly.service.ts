@@ -5,7 +5,6 @@ import {
   PricingExactPriceOwnerReadReceiptSchema,
   PricingMaterialEvidenceConflictFailure,
   PricingMaterialEvidenceMissingFailure,
-  PricingMaterialEvidenceReadySchema,
   PricingMaterialEvidenceUnverifiableFailure,
 } from '@app/pricing-contracts/domain/material-evidence';
 import type {
@@ -823,9 +822,6 @@ const validateWholePurchase = (
   return validateSelectedWholePurchase(request, contractualDiscounts);
 };
 
-const calculationVersions = (request: PricingMaterialEvidenceAssemblyRequest) =>
-  request.commercialTotal.calculationVersions;
-
 /**
  * Final #786 Pricing-owned material gate. It assembles no new business facts: every accepted proof
  * is cross-bound to the exact #779/#780 source chain and finally validated before its next boundary.
@@ -849,7 +845,7 @@ export const assemblePricingMaterialEvidence = Effect.fn('PricingMaterialEvidenc
     if (failure !== undefined) {
       return yield* failure;
     }
-    const versions = calculationVersions(request);
+    const versions = request.commercialTotal.calculationVersions;
     if (
       versions.arithmeticProfileVersions.length !== 1 ||
       versions.publicationProfileVersions.length !== 1 ||
@@ -861,7 +857,9 @@ export const assemblePricingMaterialEvidence = Effect.fn('PricingMaterialEvidenc
         retryable: false,
       });
     }
-    const ready: PricingMaterialEvidenceReady = {
+    // Every field comes directly from the strict, decoded request above. Bind the envelope by
+    // construction rather than decoding the entire commercial total and owner proofs a second time.
+    return {
       calculationVersions: versions,
       candidateRef: request.commercialTotal.candidateRef,
       externalOwnerEvidence: request.externalOwnerEvidence,
@@ -869,16 +867,5 @@ export const assemblePricingMaterialEvidence = Effect.fn('PricingMaterialEvidenc
       sourceEvidence: request,
       validatedAt: request.revalidatedAt,
     };
-    const validatedReady = Schema.decodeOption(PricingMaterialEvidenceReadySchema, {
-      onExcessProperty: 'error',
-    })(ready);
-    if (Option.isNone(validatedReady)) {
-      return yield* new PricingMaterialEvidenceUnverifiableFailure({
-        candidateRef: request.commercialTotal.candidateRef,
-        reason: 'Material evidence could not preserve the exact candidate and source chain',
-        retryable: false,
-      });
-    }
-    return validatedReady.value;
   },
 );

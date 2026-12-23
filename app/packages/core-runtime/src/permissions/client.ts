@@ -14,6 +14,15 @@ export const fullyConsistent = v1.Consistency.create({
   },
 });
 
+/** A snapshot at least as new as the write that returned `token` (a ZedToken), served from caches when they are. */
+export const atLeastAsFreshAs = (token: string): v1.Consistency =>
+  v1.Consistency.create({
+    requirement: {
+      atLeastAsFresh: v1.ZedToken.create({ token }),
+      oneofKind: 'atLeastAsFresh',
+    },
+  });
+
 export interface CloseableSpiceDbClient {
   readonly close: () => void;
 }

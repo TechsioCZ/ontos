@@ -1,6 +1,6 @@
 import { Result } from 'effect';
 
-import { tokenizeLexicalText } from '../lexical/text.ts';
+import { lexicalConnectorWords, tokenizeLexicalText } from '../lexical/text.ts';
 import type { LexicalToken } from '../lexical/text.ts';
 import { CoreSearchProjectionInvalid, validateCoreSearchStructuredDocument } from '../projection.ts';
 import type {
@@ -36,7 +36,9 @@ import type {
   StructuredIndexDocument,
   StructuredIndexMember,
   StructuredIndexNumber,
+  StructuredLeadingTitle,
   StructuredRoleSpan,
+  TsQueryLexemeNode,
   TsQueryNode,
   WeightClass,
 } from './model.ts';
@@ -54,16 +56,20 @@ type MorphologyLookup = (token: LexicalToken) => readonly number[];
  *
  * A letter-only token (`LexicalToken.expandable`) is a `t:` lexeme. Every other token (a
  * connector-bearing code or URL-like term such as `TR-001`, or one with a digit such as `120`) is
- * an `x:` lexeme: only an equal query token matches it, as in the lexical matcher, where prefix,
- * morphology and typo all need an expandable candidate. Keeping it out of `t:` is what stops the
- * word prefix `t:tr:*` from reaching `TR-001`.
+ * an `x:` lexeme: morphology and typo never reach it, as in the lexical matcher, where both need an
+ * expandable candidate. A prefix reaches every token it starts, so codes, order numbers and
+ * identifiers are found while they are typed: a letter-only prefix (`kvx`, also typed as `KVX-`)
+ * reaches words and codes (`t:kvx:* | x:kvx:*`), a code-like prefix (`kvx20`, `tr-00`, `12`) can
+ * only start a code or a number (`x:kvx20:*`). Folding is the lexical one (case and diacritics);
+ * a connector stays part of the code, as in exact code lookup, so `kvx-20` starts `KVX-2025`, not
+ * `KVX2025`.
  *
  * - equality of a query token: `structuredEqualityProbe` (`t:<norm> | x:<norm>`);
- * - word prefix of a query token: `structuredPrefixProbe` (`t:<norm>:*` only);
+ * - prefix of a query token: `structuredPrefixProbes` (`t:<norm>:*`, `x:<norm>:*`);
  * - the member-level form of either inside the document vectors: `structuredMemberProbe`.
  */
 
-/** Surface token that only an equal query token matches; never reached by a prefix probe. */
+/** Surface token of a code or number: matched by an equal query token or by a query token that starts it. */
 export const STRUCTURED_LEXEME_EXACT_SURFACE = 'x:';
 /** Member-level form of an exact-only surface token inside the document vectors. */
 export const STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE = 'y:';
@@ -81,6 +87,20 @@ const invalid = (reason: string): CoreSearchProjectionInvalid =>
 const codePointLength = (text: string): number => text.match(/./gsu)?.length ?? 0;
 
 /**
+ * What one token of a role is indexed as, at its own position: the token itself while it is within
+ * `STRUCTURED_MAX_TOKEN_CODE_POINTS`, and, under the role's `connectorWords`, each word of a
+ * connector-joined token that is within the bound, even when the joined token is not. Empty: the
+ * token keeps its position but nothing is indexed there. Every builder and layout asks this.
+ */
+export const structuredIndexedTokens = (
+  token: LexicalToken,
+  role: Pick<CoreSearchStructuredProfile['roles'][number], 'connectorWords'>,
+): readonly LexicalToken[] =>
+  [token, ...(role.connectorWords === true ? lexicalConnectorWords(token) : [])].filter(
+    ({ normalized }) => codePointLength(normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS,
+  );
+
+/**
  * Folded, token-joined form of a title or of a raw query: the tokens of `tokenizeLexicalText` in
  * their folded form, joined by one space. The exact-title tier compares the title key of a document
  * with this key of the query, and the name order sorts by it.
@@ -89,6 +109,27 @@ export const structuredTitleKey = (text: string): string =>
   tokenizeLexicalText(text)
     .map(({ normalized }) => normalized)
     .join(TITLE_KEY_SEPARATOR);
+
+/** The connector characters a non-URL token joins its words with (`tokenizeLexicalText`). */
+export const STRUCTURED_CONNECTORS = '-_@./:';
+const CONNECTOR_PATTERN = /[-_@./:]/gu;
+
+/**
+ * The key a leading-title test compares: the title key, or, when connector words count, the title
+ * key with every connector replaced by a space (SQL: `translate(title_key, connectors, spaces)`).
+ */
+export const structuredLeadingKey = (titleKey: string, connectorWords: boolean): string =>
+  connectorWords ? titleKey.replaceAll(CONNECTOR_PATTERN, TITLE_KEY_SEPARATOR) : titleKey;
+
+/** Whether a document title key leads with the query (`StructuredLeadingTitle`). */
+export const structuredLeadingTitleHolds = (titleKey: string, leading: StructuredLeadingTitle): boolean => {
+  const text = structuredLeadingKey(titleKey, leading.connectorWords);
+  return (
+    text === leading.key ||
+    text.startsWith(`${leading.key}${TITLE_KEY_SEPARATOR}`) ||
+    (leading.prefix && text.startsWith(leading.key))
+  );
+};
 
 type StructuredKeyId = Parameters<typeof structuredId36>[0];
 
@@ -125,8 +166,34 @@ interface IndexedText {
 const surfaceLexeme = (token: LexicalToken): string =>
   `${token.expandable ? STRUCTURED_LEXEME_SURFACE : STRUCTURED_LEXEME_EXACT_SURFACE}${token.normalized}`;
 
+interface TokenSink {
+  readonly morphology: MorphologyLookup;
+  readonly typo: boolean;
+  readonly typoTerms: Set<string>;
+  readonly vector: MutableVector;
+}
+
+/** A lexeme at a position it already has (two equal words of one joined token) is indexed once. */
+const addDistinctPosition = (vector: MutableVector, lexeme: string, entry: LexemePosition): void => {
+  if (vector.get(lexeme)?.at(-1)?.position !== entry.position) {
+    addPosition(vector, lexeme, entry);
+  }
+};
+
+/** The surface lexeme, the word-form lexemes and the typo term of one token at one position. */
+const indexToken = (token: LexicalToken, entry: LexemePosition, sink: TokenSink): void => {
+  addDistinctPosition(sink.vector, surfaceLexeme(token), entry);
+  for (const lexemeId of new Set(sink.morphology(token))) {
+    addDistinctPosition(sink.vector, `${STRUCTURED_LEXEME_MORPHOLOGY}${structuredId36(lexemeId)}`, entry);
+  }
+  if (sink.typo && isTypoVocabularyToken(token)) {
+    sink.typoTerms.add(token.normalized);
+  }
+};
+
 const LEXEME = 'lexeme';
 const lexemeNode = (text: string, prefix: boolean): TsQueryNode => ({ kind: LEXEME, prefix, text });
+const prefixLexeme = (text: string): TsQueryLexemeNode => ({ kind: LEXEME, prefix: true, text });
 
 /**
  * Equality probe of a query token in a document or member vector: its folded form in both surface
@@ -140,9 +207,17 @@ export const structuredEqualityProbe = (normalized: string): TsQueryNode => ({
   kind: 'or',
 });
 
-/** Word-prefix probe of a query token: letter-only lexemes only, so it never reaches an exact-only token. */
-export const structuredPrefixProbe = (normalized: string): TsQueryNode =>
-  lexemeNode(`${STRUCTURED_LEXEME_SURFACE}${normalized}`, true);
+/**
+ * Prefix probes of a query token: a letter-only token starts words and codes, a code-like one (a digit or a connector)
+ * only the codes and numbers it starts.
+ */
+export const structuredPrefixProbes = ({
+  expandable,
+  normalized,
+}: Pick<LexicalToken, 'expandable' | 'normalized'>): readonly TsQueryLexemeNode[] => [
+  ...(expandable ? [prefixLexeme(`${STRUCTURED_LEXEME_SURFACE}${normalized}`)] : []),
+  prefixLexeme(`${STRUCTURED_LEXEME_EXACT_SURFACE}${normalized}`),
+];
 
 const weightRank = (weight: WeightClass): number => WEIGHT_ORDER.indexOf(weight);
 
@@ -154,6 +229,9 @@ const weightRank = (weight: WeightClass): number => WEIGHT_ORDER.indexOf(weight)
  * no phrase crosses values, fields or roles. The axis is not cut: every position of every token is
  * indexed, and storage splits the vector into segments (`segmentCoreSearchVector`). A token longer
  * than the lexeme bound keeps its position (a phrase never closes over it) but is not indexed.
+ * Under a role's `connectorWords`, each word of a connector-joined token is indexed too, at the
+ * joined token's position, so the layout stays that of the joined token; a word within the bound
+ * is indexed even when the joined token is not, and its position then counts in the role span.
  */
 const indexFields = (
   fields: StructuredFields,
@@ -173,14 +251,11 @@ const indexFields = (
       let position = last === 0 ? 1 : last + STRUCTURED_VALUE_POSITION_GAP;
       for (const token of tokens) {
         last = position;
-        if (codePointLength(token.normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS) {
+        const indexed = structuredIndexedTokens(token, role);
+        if (indexed.length > 0) {
           const entry: LexemePosition = { position, weight: role.weightClass };
-          addPosition(vector, surfaceLexeme(token), entry);
-          for (const lexemeId of new Set(morphology(token))) {
-            addPosition(vector, `${STRUCTURED_LEXEME_MORPHOLOGY}${structuredId36(lexemeId)}`, entry);
-          }
-          if (role.typo && isTypoVocabularyToken(token)) {
-            typoTerms.add(token.normalized);
+          for (const each of indexed) {
+            indexToken(each, entry, { morphology, typo: role.typo, typoTerms, vector });
           }
           from = from === 0 ? position : from;
           to = position;
@@ -519,8 +594,10 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
   const [first, ...rest] = built.map(({ member }) => member);
   const members: StructuredIndexDocument['members'] = first === undefined ? [virtualMember(product)] : [first, ...rest];
   const memberWeights = memberLexemeWeights(built);
+  const requiredResourceIds = sortedTexts(structured.requiredResourceIds ?? []);
   return {
     codes: buildCodes(structured),
+    facetDictionary: structured.facetDictionary,
     fingerprint: coreSearchStableDigest({ hit, profile: binding.fingerprint, structured }),
     full: fullVector(text, memberWeights, markers),
     hasMemberText: built.some(({ member }) => member.lexemes !== null),
@@ -528,12 +605,17 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
     members,
     productMetrics: product.metrics,
     productValueKeys: product.valueKeys,
+    requiredResourceIds,
     resourceId: document.ref.resourceId,
     roleSpans: text.spans,
     short: shortVector(text, memberWeights),
     titleKey: structuredTitleKey(document.title),
     titleSort: document.title,
-    typoTerms: sortedTexts([...text.typoTerms, ...built.flatMap((member) => [...member.text.typoTerms])]),
+    // A document whose readers differ shares no vocabulary with the others: no word of it can be corrected to.
+    typoTerms:
+      requiredResourceIds.length === 0
+        ? sortedTexts([...text.typoTerms, ...built.flatMap((member) => [...member.text.typoTerms])])
+        : [],
   };
 };
 
@@ -561,6 +643,8 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
  *   order compares the complete values, and storage narrows on a bounded prefix only.
  * - A member inherits every product term value, numeric value and unstated metric; a document
  *   without members is one virtual member with the product values.
+ * - A document that requires entries of the page's scope keeps their ids, sorted, and enters no
+ *   typo term: readers who may not see it must not be corrected towards its words.
  */
 export const buildStructuredIndexDocument = (input: {
   readonly binding: CoreSearchStructuredBinding;

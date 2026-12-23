@@ -31,10 +31,8 @@ import {
   finalizePricingMaterialEvidenceForPublication,
 } from './material-evidence-final-validation.service.ts';
 import type { PricingAuthorizedInternalEvidenceHandoff } from './source-evidence-projection.service.ts';
-import {
-  handoffPricingSourceEvidenceToAuthorizedInternalConsumer,
-  projectPricingMaterialEvidenceForCustomer,
-} from './source-evidence-projection.service.ts';
+import { handoffPricingSourceEvidenceToAuthorizedInternalConsumer } from './source-evidence-projection.service.ts';
+import { projectPricingCommercialTotal } from './commercial-total-projection.service.ts';
 
 const stableReference = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
 const safeDetail = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
@@ -360,18 +358,22 @@ export const authorizeOrdinaryCurrentPricingPublication = Effect.fn('OrdinaryCur
   },
 );
 
-/** Customer publication exposes only the established #780 allowlist projection. */
-export const publishOrdinaryCurrentPricingForCustomer = Effect.fn('OrdinaryCurrentPricingPublication.publishCustomer')(
+/** Keep the authorized fence instant beside the projection internally, never on the customer wire. */
+export const projectFencedCurrentPricing = Effect.fn('OrdinaryCurrentPricingPublication.publishCustomer')(
   function* publishOrdinaryCurrentPricingForCustomerProgram(
     request: PricingOrdinaryCurrentPublicationRequest,
     scope: OperationalScope,
   ): Effect.fn.Return<
-    PricingCommercialTotalSafeProjection,
+    { readonly confirmedThrough: string; readonly projection: PricingCommercialTotalSafeProjection },
     PricingOrdinaryCurrentPublicationIndeterminate,
     PricingExternalOwnerEvidenceValidation | PricingMaterialEvidenceOwnerFinalFence
   > {
     const authorization = yield* authorizeOrdinaryCurrentPricingPublication(request, scope);
-    return yield* projectPricingMaterialEvidenceForCustomer(authorization.internalEvidence.materialEvidence).pipe(
+    // The internal handoff has just decoded the aggregate and checked every source proof. Project
+    // only its canonical total through the same customer allowlist, without decoding the handoff again.
+    const projection = yield* projectPricingCommercialTotal(
+      authorization.internalEvidence.materialEvidence.sourceEvidence.commercialTotal,
+    ).pipe(
       Effect.mapError((cause) =>
         indeterminate(
           request,
@@ -381,5 +383,12 @@ export const publishOrdinaryCurrentPricingForCustomer = Effect.fn('OrdinaryCurre
         ),
       ),
     );
+    return { confirmedThrough: authorization.finalFenceEvidence.observedAt, projection };
   },
 );
+
+/** Customer publication exposes only the established #780 allowlist projection. */
+export const publishOrdinaryCurrentPricingForCustomer = (
+  request: PricingOrdinaryCurrentPublicationRequest,
+  scope: OperationalScope,
+) => projectFencedCurrentPricing(request, scope).pipe(Effect.map(({ projection }) => projection));

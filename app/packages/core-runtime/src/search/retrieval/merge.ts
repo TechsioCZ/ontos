@@ -1,6 +1,7 @@
 import { Effect, HashMap, Match, Option, Result, Schema } from 'effect';
 import {
   CURRENT_EXACT_CODE,
+  CODE_PREFIX,
   HISTORICAL_CODE,
   RetrievalGroupPolicySchema,
   RetrievalMergeInputSchema,
@@ -57,6 +58,7 @@ const uniqueEvidence = (evidence: readonly RetrievalEvidence[]): readonly Retrie
 const enabledEvidence = (evidence: RetrievalEvidence, paths: ReadonlySet<RetrievalRequest['paths'][number]>): boolean =>
   Match.value(evidence).pipe(
     Match.discriminatorsExhaustive('kind')({
+      [CODE_PREFIX]: () => paths.has('lexical'),
       [CURRENT_EXACT_CODE]: () => paths.has('lexical'),
       [HISTORICAL_CODE]: () => paths.has('lexical'),
       lexical: () => paths.has('lexical') || paths.has('document'),
@@ -68,6 +70,7 @@ const enabledEvidence = (evidence: RetrievalEvidence, paths: ReadonlySet<Retriev
 const attributionInTenant = (evidence: RetrievalEvidence, tenantId: RetrievalRequest['tenantId']): boolean =>
   Match.value(evidence).pipe(
     Match.discriminatorsExhaustive('kind')({
+      [CODE_PREFIX]: (entry) => entry.attributedRef.tenantId === tenantId,
       [CURRENT_EXACT_CODE]: (entry) => entry.attributedRef.tenantId === tenantId,
       [HISTORICAL_CODE]: (entry) => entry.attributedRef.tenantId === tenantId,
       lexical: () => true,
@@ -127,6 +130,9 @@ const membershipOf = (
   if (evidence.some((entry) => entry.kind === HISTORICAL_CODE)) {
     return HISTORICAL_CODE;
   }
+  if (evidence.some((entry) => entry.kind === CODE_PREFIX)) {
+    return CODE_PREFIX;
+  }
   if (request.mode === 'EXPAND' && evidence.some((entry) => entry.kind === 'semantic')) {
     return 'semantic';
   }
@@ -141,8 +147,9 @@ const membershipTier = (membership: RetrievalProofPath['membership']): number =>
     Match.when(CURRENT_EXACT_CODE, () => 0),
     Match.when('lexical', () => 1),
     Match.when(HISTORICAL_CODE, () => 2),
-    Match.when('semantic', () => 3),
-    Match.when('visual', () => 4),
+    Match.when(CODE_PREFIX, () => 3),
+    Match.when('semantic', () => 4),
+    Match.when('visual', () => 5),
     Match.exhaustive,
   );
 
@@ -152,6 +159,7 @@ const reasonOf = (evidence: RetrievalEvidence): OrdinaryMatchReason | typeof CUR
   Match.value(evidence).pipe(
     Match.withReturnType<OrdinaryMatchReason | typeof CURRENT_EXACT_CODE>(),
     Match.discriminatorsExhaustive('kind')({
+      [CODE_PREFIX]: () => CODE_PREFIX,
       [CURRENT_EXACT_CODE]: () => CURRENT_EXACT_CODE,
       [HISTORICAL_CODE]: () => HISTORICAL_CODE,
       lexical: (entry) => entry.mechanism,

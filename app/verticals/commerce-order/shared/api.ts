@@ -16,7 +16,9 @@ import { CommittedOrderApprovalEvidenceApi } from '@app/commerce-order-contracts
 import { CompleteOrderApprovalConsumptionActionApi } from './apis/complete-order-approval-consumption-action.ts';
 import { CompleteOrderPreparationActionApi } from './apis/complete-order-preparation-action.ts';
 import { ImportOrderInvoicesActionApi } from './apis/import-order-invoices-action.ts';
+import { MarketAffectedUseApi } from '@app/commerce-order-contracts/market-affected-use';
 import { OrderCommitmentStateApi } from './apis/order-commitment-state.ts';
+import { OrderDetailApi } from './apis/order-detail.ts';
 import { OrderFinalizationWorkApi } from './apis/order-finalization-work.ts';
 import { PreparedOrderApprovalBindingApi } from '@app/commerce-order-contracts/prepared-order-approval-binding';
 import { PreparedOrderPricingBindingApi } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
@@ -60,7 +62,9 @@ export const commerceOrderApi = HttpApi.make('CommerceOrderApi')
   .addHttpApi(CompleteOrderApprovalConsumptionActionApi)
   .addHttpApi(CompleteOrderPreparationActionApi)
   .addHttpApi(ImportOrderInvoicesActionApi)
+  .addHttpApi(MarketAffectedUseApi)
   .addHttpApi(OrderCommitmentStateApi)
+  .addHttpApi(OrderDetailApi)
   .addHttpApi(OrderFinalizationWorkApi)
   .addHttpApi(PreparedOrderApprovalBindingApi)
   .addHttpApi(PreparedOrderPricingBindingApi)

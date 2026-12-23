@@ -9,6 +9,7 @@ import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -22,8 +23,14 @@ import {
   OptionsSectionSchema,
 } from '../../shared/configuration/policy.ts';
 import type { ConfigurationTarget, SearchOptionsPatchSchema } from '../../shared/configuration/policy.ts';
-import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
-import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import type { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
+import {
+  CommerceSearchCapabilities,
+  catalogSearchSourceAttestation,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilitiesService } from '../../src/capabilities/registry.ts';
 import type { ActivationOperation } from '../../src/configuration/lifecycle/activate.ts';
 import {
   ConfigurationPersistenceUnavailable,
@@ -41,14 +48,22 @@ import {
   requestConfigurationLane,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
 import { makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
+import { makeConfigurationReads } from '../../src/configuration/lifecycle/reads.ts';
 import type {
   ConfigurationAssessmentInputs,
   ConfigurationCommands,
   ConfigurationScopeFacts,
 } from '../../src/configuration/lifecycle/operations.ts';
 import type { SectionEdit } from '../../src/configuration/lifecycle/save.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import {
+  BUSINESS_DEFAULTS_VERSION,
+  BusinessDefaultsCatalog,
+  discoveryDefaultsV1,
+  discoveryDefaultsV2,
+} from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
+import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 
 const tenantId = 'c38052e3-8ef9-47a6-9070-e9c381afa812';
 const principalId = 'b7aef147-023e-450e-889b-df0650604500';
@@ -75,7 +90,11 @@ const scope = trustVerifiedGatewayPrincipalContext(
 );
 const relations = defineRelations({});
 const INVENTORY = 'commerce_search_configuration_lane_inventory';
+const SNAPSHOT = 'commerce_search_configuration_lane_snapshot';
 const REQUEST = 'commerce_search_request_configuration_lane';
+const GROUP_UNITS = 'commerce_search_configuration_group_units';
+const REQUEST_GROUP_UNIT = 'commerce_search_request_configuration_group_unit';
+const POINT_GROUP_UNITS = 'commerce_search_point_configuration_group_units';
 const decodeTarget = Schema.decodeUnknownSync(ConfigurationTargetSchema);
 const decodeLayer = Schema.decodeUnknownSync(OptionsLayerSchema);
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
@@ -104,6 +123,9 @@ interface Statement {
   readonly params: readonly Parameter[];
   readonly sql: string;
 }
+interface Interleave {
+  before: ((statement: Statement) => void) | null;
+}
 type Row = Record<string, Schema.Json>;
 type RecordId = typeof ConfigurationRecordIdSchema.Type;
 const LaneStateSchema = Schema.Literals(['REQUESTED', 'VERIFIED', 'SERVING', 'RETIRED']);
@@ -114,7 +136,18 @@ interface Lane {
   readonly sliceId: string;
   state: typeof LaneStateSchema.Type;
 }
+/** A group unit of the one seller of the fixture slices. */
+interface GroupUnit {
+  readonly group: string;
+  readonly languageTag: string;
+  readonly profileFingerprint: string;
+  state: 'REQUESTED' | 'SERVING';
+  readonly storefrontAppId: string;
+  readonly unitId: string;
+}
 interface Slice {
+  categoryUnitId?: string | null;
+  contentUnitId?: string | null;
   readonly languageTag: string;
   metricLayout: InventoryRow['metric_layout'];
   servingLaneId: string | null;
@@ -132,6 +165,7 @@ const tables = {
 } as const;
 type Table = (typeof tables)[keyof typeof tables];
 interface Store {
+  groupUnits: GroupUnit[];
   lanes: Lane[];
   rows: Record<Table, Row[]>;
   slices: Slice[];
@@ -277,10 +311,98 @@ const promoteLane = (store: Store, params: readonly Parameter[], refused: Readon
   return [{ applied: true }];
 };
 
+interface GroupUnitRow {
+  readonly channel: string;
+  readonly group_kind: string | null;
+  readonly profile_fingerprint: string | null;
+  readonly slice_id: string;
+  readonly storefront_application_id: string;
+  readonly unit_id: string | null;
+  readonly unit_state: string | null;
+}
+/** Every slice of these tests is a Guest slice of a storefront whose registration its owner basis names. */
+const slicePageChoice = { channel: 'B2C', storefront_application_id: TEST_STOREFRONT_REGISTRATION } as const;
+const groupUnitRows = (store: Store): GroupUnitRow[] =>
+  store.slices
+    .filter(({ state }) => state !== 'RETIRED')
+    .flatMap((slice): GroupUnitRow[] => {
+      const units = store.groupUnits.filter(
+        (unit) => unit.storefrontAppId === slice.storefrontAppId && unit.languageTag === slice.languageTag,
+      );
+      return units.length === 0
+        ? [
+            {
+              ...slicePageChoice,
+              group_kind: null,
+              profile_fingerprint: null,
+              slice_id: slice.sliceId,
+              unit_id: null,
+              unit_state: null,
+            },
+          ]
+        : units.map((unit) => ({
+            ...slicePageChoice,
+            group_kind: unit.group,
+            profile_fingerprint: unit.profileFingerprint,
+            slice_id: slice.sliceId,
+            unit_id: unit.unitId,
+            unit_state: unit.state,
+          }));
+    });
+
+/** The live unit of the slice's storefront and language for the group and profile, requested when none lives. */
+const requestGroupUnit = (store: Store, params: readonly Parameter[]) => {
+  const at = (index: number) => text(unwrap(params[index] ?? null));
+  const [sliceId, unitId, group, profileFingerprint] = [at(1), at(2), at(3), at(4)] as const;
+  const slice = store.slices.find((candidate) => candidate.sliceId === sliceId && candidate.state !== 'RETIRED');
+  if (slice === undefined) {
+    return [];
+  }
+  const { languageTag, storefrontAppId } = slice;
+  const live = store.groupUnits.find(
+    (unit) =>
+      unit.storefrontAppId === storefrontAppId &&
+      unit.languageTag === languageTag &&
+      unit.group === group &&
+      unit.profileFingerprint === profileFingerprint,
+  );
+  if (live !== undefined) {
+    return [{ unitId: live.unitId }];
+  }
+  store.groupUnits.push({ group, languageTag, profileFingerprint, state: 'REQUESTED', storefrontAppId, unitId });
+  return [{ unitId }];
+};
+
+/** Point a live slice at exactly the named units, each a serving unit of its group for the slice. */
+const pointGroupUnits = (store: Store, params: readonly Parameter[]) => {
+  const [, sliceId, categoryUnitId = null, contentUnitId = null] = params.map(unwrap);
+  const slice = store.slices.find((candidate) => candidate.sliceId === sliceId && candidate.state !== 'RETIRED');
+  const pointable = (unitId: Schema.Json, group: string) =>
+    unitId === null ||
+    store.groupUnits.some(
+      (unit) =>
+        unit.unitId === unitId &&
+        unit.group === group &&
+        unit.state === 'SERVING' &&
+        unit.storefrontAppId === slice?.storefrontAppId &&
+        unit.languageTag === slice.languageTag,
+    );
+  if (slice === undefined || !pointable(categoryUnitId, 'CATEGORIES') || !pointable(contentUnitId, 'CONTENT')) {
+    return [];
+  }
+  slice.categoryUnitId = categoryUnitId === null ? null : text(categoryUnitId);
+  slice.contentUnitId = contentUnitId === null ? null : text(contentUnitId);
+  return [{ applied: true }];
+};
+
 /** A scripted PostgreSQL session over an in-memory store, with BEGIN/ROLLBACK snapshots. */
-const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
+const harness = Effect.fn('test.lifecycleHarness')(function* harness(
+  currentSeal: (lane: Lane, store: Store) => boolean = () => true,
+  start: 'new' | 'existing' = 'existing',
+) {
   const statements: Statement[] = [];
   let store: Store = {
+    groupUnits: [],
     lanes: initialSlices().map(({ servingLaneId, sliceId }) => ({
       attributeRoleBindings: {},
       laneId: servingLaneId ?? '',
@@ -291,6 +413,44 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
     rows: emptyRows(),
     slices: initialSlices(),
   };
+  if (start === 'existing') {
+    store.rows.heads.push({
+      activeGeneration: 0,
+      draftVersion: 0,
+      initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+      tenantId,
+      updatedAt: '2026-12-04 10:00:00+00',
+    });
+  }
+  // The seller's runner already serves the group units of the default options for every storefront.
+  const defaults = yield* resolveEffectivePolicy({
+    businessDefaults: discoveryDefaultsV1,
+    revisionId: 'defaults',
+    scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag: 'en', storefrontAppId: summer, tenantId }),
+    section: { layers: [], schemaVersion: 1 },
+  });
+  for (const storefrontAppId of [summer, winter]) {
+    const units = yield* groupUnitsOfOptions({
+      analyzer: { kind: 'none' },
+      installed: {
+        ...commerceSearchCapabilityStates,
+        'content.publication': { adapterRevision: 'v1', kind: 'installed' },
+      },
+      options: defaults.options,
+      pageChoice: Option.some(pageChoiceOf(TEST_STOREFRONT_REGISTRATION)),
+      scope: { languageTag: 'en', storefrontAppId },
+    });
+    store.groupUnits.push(
+      ...units.map(({ group, languageTag, profileFingerprint }) => ({
+        group,
+        languageTag,
+        profileFingerprint,
+        state: 'SERVING' as const,
+        storefrontAppId,
+        unitId: crypto.randomUUID(),
+      })),
+    );
+  }
   let snapshot = store;
   let clock = 0;
   let nextLane = 0;
@@ -383,8 +543,20 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
     return [];
   };
   const routine = (name: string, params: readonly Parameter[]): readonly object[] => {
-    if (name === INVENTORY) {
-      return inventoryRows(store);
+    if (name === INVENTORY || name === SNAPSHOT) {
+      return inventoryRows({
+        ...store,
+        lanes: store.lanes.filter((lane) => lane.state === 'REQUESTED' || currentSeal(lane, store)),
+      });
+    }
+    if (name === GROUP_UNITS) {
+      return groupUnitRows(store);
+    }
+    if (name === REQUEST_GROUP_UNIT) {
+      return requestGroupUnit(store, params);
+    }
+    if (name === POINT_GROUP_UNITS) {
+      return pointGroupUnits(store, params);
     }
     return name === REQUEST ? requestLane(store, params) : promoteLane(store, params, refusedPromotions);
   };
@@ -419,10 +591,15 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
     }
     return sql.startsWith('update') ? update(table, statement) : select(table, statement);
   };
+  /** Runs before each statement: a test commits another transaction's effect between two statements here. */
+  const interleave: Interleave = { before: null };
   const connection = testSqlConnection((sql, raw) => {
     const statement = { params: decodeParameters(raw), sql };
     statements.push(statement);
-    return Effect.sync(() => execute(statement));
+    return Effect.sync(() => {
+      interleave.before?.(statement);
+      return execute(statement);
+    });
   });
   const context = yield* Layer.build(
     scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer)),
@@ -472,11 +649,26 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
       return Option.some(facts);
     },
   };
-  const run = <A, E>(use: (commands: ConfigurationCommands) => Effect.Effect<A, E>) =>
+  const run = <A, E, R>(use: (commands: ConfigurationCommands) => Effect.Effect<A, E, R>) =>
     db.transaction((transaction) =>
       installOperationalScope(transaction, scope).pipe(
         Effect.flatMap((executor) => makeConfigurationCommands(executor, scope, 'composition-revision')),
         Effect.flatMap(use),
+      ),
+    );
+  /** The local registry stating exactly the facts the scripted validations assess with. */
+  const registry: CommerceSearchCapabilitiesService = {
+    lexiconBounds: inputs.lexiconBounds,
+    read: Effect.succeed(inputs.capabilities),
+    revision: 'test-capabilities',
+    scopeEvidence: inputs.scopeFacts,
+  };
+  const readiness = (revisionId: string, target: ConfigurationTarget, capabilities = registry) =>
+    db.transaction((transaction) =>
+      installOperationalScope(transaction, scope).pipe(
+        Effect.flatMap((executor) => makeConfigurationReads(executor, scope, 'composition-revision')),
+        Effect.flatMap((reads) => reads.readRevisionReadiness({ revisionId, target })),
+        Effect.provideService(CommerceSearchCapabilities, capabilities),
       ),
     );
   const draftVersion = () => Number(store.rows.heads[0]?.['draftVersion'] ?? 0);
@@ -501,11 +693,14 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
     run((commands) =>
       commands.activateConfiguration({ actionInvocationId, expectedGeneration, operation, target }, inputs),
     );
-  /** The runner seals every requested lane (R5 is verified there, not at configuration time). */
+  /** The runner seals every requested lane (R5 is verified there, not at configuration time) and serves every unit. */
   const verifyLanes = () =>
     Effect.sync(() => {
       for (const lane of store.lanes.filter(({ state }) => state === 'REQUESTED')) {
         lane.state = 'VERIFIED';
+      }
+      for (const unit of store.groupUnits) {
+        unit.state = 'SERVING';
       }
     });
   const readyValidation = Effect.fn('test.readyValidation')(function* readyValidation(
@@ -530,8 +725,15 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
     establish,
     generation,
     inputs,
+    interleave,
+    readiness,
     readyValidation,
     refusedPromotions,
+    registry,
+    replaceStore: (next: Store) => {
+      store = next;
+    },
+    run,
     save,
     since,
     statements,
@@ -612,6 +814,8 @@ const servingOf = (store: Store, sliceId: string) =>
 const activationRow = (store: Store, activationId: string) =>
   store.rows.activations.find((row) => row['activationId'] === activationId);
 
+const priceLayout = (price: string) => ({ metricBindings: { price }, metrics: ['amount', 'other'] });
+
 describe('configuration lifecycle commands', () => {
   it.effect('refuses stale drafts, generations, validations and readiness changed since validation', () =>
     Effect.gen(function* staleConflicts() {
@@ -665,6 +869,67 @@ describe('configuration lifecycle commands', () => {
     }),
   );
 
+  it.effect('requires fresh validation when a slice rebinds the default price sort within an unchanged profile', () =>
+    Effect.gen(function* staleMetricMeaning() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      // Only a default price order reads the shared lane metric; an explicit one orders a priced Retail answer.
+      const { revisionId } = yield* h.save(
+        tenantOptions({ allowedSorts: ['RELEVANCE', 'PRICE_ASC'], defaultSort: 'PRICE_ASC' }),
+        tenant,
+      );
+      const validate = () =>
+        h.run((commands) =>
+          commands.validateWithLocalAssessment({
+            actionInvocationId: crypto.randomUUID(),
+            expectedGeneration: 1,
+            revisionId,
+            target: tenant,
+          }),
+        );
+      const activate = (validationId: RecordId) =>
+        h.run((commands) =>
+          commands.activateWithLocalAssessment({
+            actionInvocationId: crypto.randomUUID(),
+            expectedGeneration: 1,
+            operation: { kind: 'ACTIVATE', revisionId, validationId },
+            target: tenant,
+          }),
+        );
+      for (const slice of h.store().slices) {
+        slice.metricLayout = priceLayout('amount');
+      }
+      expect((yield* validate()).problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+      yield* h.verifyLanes();
+      const ready = yield* validate();
+      expect(ready.outcome).toBe('READY');
+      for (const slice of h.store().slices) {
+        if (slice.sliceId === sliceB1) {
+          slice.metricLayout = priceLayout('other');
+        }
+      }
+      expect(yield* Effect.flip(activate(ready.validationId))).toBeInstanceOf(StaleValidation);
+      expect(h.generation()).toBe(1);
+      expect(promotions(lastTransaction(h.statements))).toEqual([]);
+      const current = yield* validate();
+      expect(current.outcome).toBe('READY');
+      expect(yield* activate(current.validationId)).toMatchObject({ generation: 2, revisionId });
+    }).pipe(
+      Effect.provide([
+        SecureRandom.layerWebCrypto,
+        commerceSearchCapabilitiesLayer(
+          {
+            ...commerceSearchCapabilityStates,
+            'pricing.listing-price': { adapterRevision: 'test-price', kind: 'installed' },
+          },
+          [],
+          catalogSearchSourceAttestation,
+        ),
+      ]),
+    ),
+  );
+
   it.effect('replays a recorded validation and a stored activation without reassessing', () =>
     Effect.gen(function* replays() {
       const h = yield* harness();
@@ -699,6 +964,216 @@ describe('configuration lifecycle commands', () => {
       expect(routineCalls(second, INVENTORY)).toEqual([]);
       expect(headUpdates(second)).toEqual([]);
       expect(h.generation()).toBe(1);
+    }),
+  );
+
+  it.effect('reads whether a named revision can be activated now without recording or requesting anything', () =>
+    Effect.gen(function* revisionReadiness() {
+      const h = yield* harness();
+      const read = Effect.fn('test.readReadiness')(function* read(revisionId: string, target: ConfigurationTarget) {
+        const mark = h.statements.length;
+        const lanes = structuredClone(h.store().lanes);
+        const readiness = yield* h.readiness(revisionId, target);
+        const statements = h.since(mark);
+        expect(statements.filter(({ sql }) => /^(?:insert|update|delete)/u.test(sql))).toEqual([]);
+        expect(routineCalls(statements, REQUEST)).toEqual([]);
+        expect(promotions(statements)).toEqual([]);
+        expect(h.store().lanes).toEqual(lanes);
+        // No row lock: the share-locking inventory would hold up activation's lane switch and the runner.
+        expect(routineCalls(statements, INVENTORY)).toEqual([]);
+        expect(routineCalls(statements, SNAPSHOT)).toHaveLength(
+          readiness.state === 'UNKNOWN' || readiness.state === 'INELIGIBLE' ? 0 : 1,
+        );
+        return readiness;
+      });
+      expect(yield* read(laneUuid(99), tenant)).toEqual({ state: 'UNKNOWN' });
+
+      const draft = yield* h.save(tenantOptions(queryChange), tenant);
+      const assessed = { activeGeneration: 0, revisionId: draft.revisionId, target: tenant };
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        problems: ['PROFILE_GENERATION_REQUIRED'],
+        state: 'BLOCKED',
+        warnings: [],
+      });
+      expect(h.store().rows.validations).toEqual([]);
+      expect(h.store().lanes.filter(({ state }) => state === 'REQUESTED')).toEqual([]);
+
+      // Validation requests the lanes; once sealed, the blocked verdict it recorded no longer holds.
+      expect((yield* h.validate(draft.revisionId, tenant)).outcome).toBe('BLOCKED');
+      yield* h.verifyLanes();
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        state: 'VALIDATION_REQUIRED',
+        warnings: [],
+      });
+      const ready = yield* h.validate(draft.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        state: 'READY',
+        validationId: ready.validationId,
+        warnings: [],
+      });
+      // The Tenant change is outside a Storefront target: validation refuses it there, and so does readiness.
+      expect(yield* read(draft.revisionId, summerTarget)).toEqual({
+        ...assessed,
+        state: 'INELIGIBLE',
+        target: summerTarget,
+      });
+      expect(yield* Effect.flip(h.validate(draft.revisionId, summerTarget))).toBeInstanceOf(InvalidConfigurationWrite);
+
+      // READY names exactly what activation accepts; afterwards that validation is of a past generation.
+      const operation = { kind: 'ACTIVATE', revisionId: draft.revisionId, validationId: ready.validationId } as const;
+      expect(yield* h.activate(operation, tenant, { expectedGeneration: 0 })).toMatchObject({ generation: 1 });
+      expect(yield* read(draft.revisionId, tenant)).toEqual({
+        ...assessed,
+        activeGeneration: 1,
+        state: 'VALIDATION_REQUIRED',
+        warnings: [],
+      });
+    }),
+  );
+
+  it.effect('never answers READY at a generation an activation committed during the read has replaced', () =>
+    Effect.gen(function* readinessAcrossActivation() {
+      const h = yield* harness();
+      const draft = yield* h.save(tenantOptions(queryChange), tenant);
+      const ready = yield* h.readyValidation(draft.revisionId, tenant);
+      const before = structuredClone(h.store());
+      const operation = { kind: 'ACTIVATE', revisionId: draft.revisionId, validationId: ready.validationId } as const;
+      yield* h.activate(operation, tenant, { expectedGeneration: 0 });
+      const after = h.store();
+      // The read starts before the activation commits; the commit lands just before it reads the validation.
+      h.replaceStore(before);
+      h.interleave.before = ({ sql }) => {
+        if (sql.startsWith('select') && sql.includes('"configuration_validations"')) {
+          h.replaceStore(after);
+          h.interleave.before = null;
+        }
+      };
+      expect(yield* h.readiness(draft.revisionId, tenant)).toEqual({
+        activeGeneration: 1,
+        revisionId: draft.revisionId,
+        state: 'VALIDATION_REQUIRED',
+        target: tenant,
+        warnings: [],
+      });
+      expect(yield* Effect.flip(h.activate(operation, tenant, { expectedGeneration: 0 }))).toBeInstanceOf(
+        StaleGeneration,
+      );
+    }),
+  );
+
+  it.effect('answers READY only for a revision ACTIVATE accepts, so not for other business defaults', () =>
+    Effect.gen(function* readinessDefaultsPin() {
+      const h = yield* harness();
+      const first = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(first.revisionId, tenant);
+      const next = yield* h.save(tenantOptions(titleProfileChange), tenant);
+      // The active revision was activated under an earlier defaults release than the one the draft pins.
+      for (const row of h.store().rows.revisions.filter(({ revisionId }) => revisionId === first.revisionId)) {
+        row['businessDefaultsVersion'] = 'ontos-commerce-search-defaults-v0';
+      }
+      const ready = yield* h.readyValidation(next.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      expect(yield* h.readiness(next.revisionId, tenant)).toEqual({
+        activeGeneration: 1,
+        revisionId: next.revisionId,
+        state: 'INELIGIBLE',
+        target: tenant,
+      });
+      const operation = { kind: 'ACTIVATE', revisionId: next.revisionId, validationId: ready.validationId } as const;
+      expect(yield* Effect.flip(h.activate(operation, tenant))).toBeInstanceOf(InvalidConfigurationWrite);
+    }),
+  );
+
+  it.effect('answers per target, per current capability facts and per named problem', () =>
+    Effect.gen(function* readinessCases() {
+      const h = yield* harness();
+      yield* h.save({ changes: lexicon('summer-only'), section: 'LEXICON' }, summerTarget);
+      // Removing the only layer again leaves a revision that changes nothing, eligible for every target.
+      const neutral = yield* h.save({ changes: [], section: 'LEXICON' }, summerTarget);
+      yield* h.readyValidation(neutral.revisionId, tenant);
+      const summerReady = yield* h.validate(neutral.revisionId, summerTarget);
+      expect(summerReady.outcome).toBe('READY');
+      const assessed = { activeGeneration: 0, revisionId: neutral.revisionId };
+      // The latest validation is for the Storefront: the Tenant target needs its own.
+      expect(yield* h.readiness(neutral.revisionId, tenant)).toEqual({
+        ...assessed,
+        state: 'VALIDATION_REQUIRED',
+        target: tenant,
+        warnings: [],
+      });
+      expect(yield* h.readiness(neutral.revisionId, summerTarget)).toEqual({
+        ...assessed,
+        state: 'READY',
+        target: summerTarget,
+        validationId: summerReady.validationId,
+        warnings: [],
+      });
+
+      // A new adapter revision changes the basis at the same generation: the recorded validation no longer holds.
+      const upgraded = {
+        ...h.registry,
+        read: Effect.succeed({
+          ...h.inputs.capabilities,
+          'content.publication': { adapterRevision: 'v2', kind: 'installed' } as const,
+        }),
+      };
+      expect(yield* h.readiness(neutral.revisionId, summerTarget, upgraded)).toEqual({
+        ...assessed,
+        state: 'VALIDATION_REQUIRED',
+        target: summerTarget,
+        warnings: [],
+      });
+
+      // Revoked Catalog uses block with their own code, as the validation would record it.
+      const revoked = {
+        ...h.registry,
+        scopeEvidence: (requestedScope: Parameters<typeof h.inputs.scopeFacts>[0]) =>
+          Option.map(h.inputs.scopeFacts(requestedScope), (facts) => ({
+            ...facts,
+            catalog: { grants: [], protectedIdentityTerms: [], revision: 'revoked' },
+          })),
+      };
+      expect(yield* h.readiness(neutral.revisionId, summerTarget, revoked)).toEqual({
+        ...assessed,
+        problems: ['CATALOG_USE_NOT_GRANTED'],
+        state: 'BLOCKED',
+        target: summerTarget,
+        warnings: [],
+      });
+      expect(h.generation()).toBe(0);
+    }),
+  );
+
+  it.effect('answers a revision of another Tenant exactly as a missing one, statement for statement', () =>
+    Effect.gen(function* readinessForeignRevision() {
+      const h = yield* harness();
+      const own = yield* h.save(tenantOptions(queryChange), tenant);
+      const foreign = laneUuid(98);
+      const missing = laneUuid(99);
+      for (const row of h.store().rows.revisions.filter(({ revisionId }) => revisionId === own.revisionId)) {
+        h.store().rows.revisions.push({
+          ...row,
+          revisionId: foreign,
+          tenantId: '5e0f4bd5-3c4a-4c4e-9a43-1d3e0f8e2b6a',
+        });
+      }
+      const answer = Effect.fn('test.foreignAnswer')(function* answer(revisionId: string) {
+        const mark = h.statements.length;
+        const readiness = yield* h.readiness(revisionId, tenant);
+        return {
+          readiness,
+          statements: h
+            .since(mark)
+            .map(({ params, sql }) => ({ params: params.map((value) => (value === revisionId ? 'ID' : value)), sql })),
+        };
+      });
+      const foreignAnswer = yield* answer(foreign);
+      expect(foreignAnswer.readiness).toEqual({ state: 'UNKNOWN' });
+      expect(foreignAnswer).toEqual(yield* answer(missing));
     }),
   );
 
@@ -770,6 +1245,28 @@ describe('configuration lifecycle commands', () => {
         ConfigurationPersistenceUnavailable,
       );
       expect(h.store().rows.validations).toEqual([]);
+    }),
+  );
+
+  it.effect('records a rejected draft without requesting projection work for ungranted uses', () =>
+    Effect.gen(function* refusedPreparation() {
+      const h = yield* harness();
+      const draft = yield* h.save(tenantOptions(profileChange), tenant);
+      const assessmentInputs: ConfigurationAssessmentInputs = {
+        ...h.inputs,
+        scopeFacts: (requestedScope) =>
+          Option.map(h.inputs.scopeFacts(requestedScope), (facts) => ({
+            ...facts,
+            catalog: { grants: [], protectedIdentityTerms: [], revision: 'revoked' },
+          })),
+      };
+      const blocked = yield* h.validate(draft.revisionId, tenant, { assessmentInputs });
+      expect(blocked.outcome).toBe('BLOCKED');
+      expect(blocked.problems).toContain('CATALOG_USE_NOT_GRANTED');
+      expect(h.store().rows.validations).toHaveLength(1);
+      expect(routineCalls(h.statements, REQUEST)).toEqual([]);
+      expect(h.counters.lanes).toBe(0);
+      expect(h.generation()).toBe(0);
     }),
   );
 
@@ -957,19 +1454,41 @@ describe('configuration lifecycle commands', () => {
     }),
   );
 
+  it.effect('pins the current defaults for a new Tenant', () =>
+    Effect.gen(function* newTenant() {
+      const h = yield* harness(() => true, 'new');
+      const draft = yield* h.save(tenantOptions({}), tenant);
+      expect(h.store().rows.heads[0]).toMatchObject({ initialDefaultsVersion: BusinessDefaultsCatalog.currentVersion });
+      expect(h.store().rows.revisions[0]).toMatchObject({
+        businessDefaultsVersion: BusinessDefaultsCatalog.currentVersion,
+        revisionId: draft.revisionId,
+      });
+    }),
+  );
   it.effect('binds a defaults adoption to the pin of the validated draft head', () =>
     Effect.gen(function* adoptDefaults() {
       const h = yield* harness();
-      const base = yield* h.save(tenantOptions({}), tenant);
-      yield* h.establish(base.revisionId, tenant);
-      const adoption = yield* h.save({ section: 'DEFAULTS_ADOPTION', version: BUSINESS_DEFAULTS_VERSION }, tenant);
+      const base = yield* h.save(summerOptions({ autocompleteEnabled: false }), summerTarget);
+      yield* h.establish(base.revisionId, summerTarget);
+      expect(h.store().rows.revisions[0]).toMatchObject({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION });
+      const version = BusinessDefaultsCatalog.currentVersion;
+      const adoption = yield* h.save({ section: 'DEFAULTS_ADOPTION', version }, tenant);
+      expect(yield* h.run((commands) => commands.draftAuditEvidence(adoption.revisionId))).toMatchObject({
+        businessDefaultsVersion: version,
+        operation: 'DEFAULTS_ADOPTION',
+        previousRevisionId: base.revisionId,
+        target: tenant,
+      });
+      expect(storedSection(h.store(), adoption.revisionId, 'optionsFingerprint')).toEqual(
+        storedSection(h.store(), base.revisionId, 'optionsFingerprint'),
+      );
       const { validationId } = yield* h.readyValidation(adoption.revisionId, tenant);
-      const other = 'ontos-commerce-search-defaults-v2';
+      const other = 'unsupported';
       expect(
         yield* Effect.flip(h.activate({ kind: 'ADOPT_DEFAULTS', validationId, version: other }, tenant)),
       ).toBeInstanceOf(InvalidConfigurationWrite);
       const invocation = crypto.randomUUID();
-      const adopt = { kind: 'ADOPT_DEFAULTS', validationId, version: BUSINESS_DEFAULTS_VERSION } as const;
+      const adopt = { kind: 'ADOPT_DEFAULTS', validationId, version } as const;
       const mark = h.statements.length;
       const adopted = yield* h.activate(adopt, tenant, { actionInvocationId: invocation });
       expectLockedResolution(h.since(mark));
@@ -983,8 +1502,11 @@ describe('configuration lifecycle commands', () => {
           h.activate({ ...adopt, version: other }, tenant, { actionInvocationId: invocation, expectedGeneration: 1 }),
         ),
       ).toBeInstanceOf(InvocationConflict);
-      const unknownPin = yield* h.save({ section: 'DEFAULTS_ADOPTION', version: other }, tenant);
-      expect(yield* Effect.flip(h.validate(unknownPin.revisionId, tenant))).toBeInstanceOf(InvalidConfigurationWrite);
+      for (const rejected of [other, version, BUSINESS_DEFAULTS_VERSION]) {
+        expect(yield* Effect.flip(h.save({ section: 'DEFAULTS_ADOPTION', version: rejected }, tenant))).toBeInstanceOf(
+          InvalidConfigurationWrite,
+        );
+      }
     }),
   );
 
@@ -1010,6 +1532,49 @@ describe('configuration lifecycle commands', () => {
       expect(routineCalls(window, REQUEST).map(({ params }) => params[1])).toEqual([sliceA1, sliceA2]);
       expect(promotions(window).map((laneId) => laneSlice(h.store(), laneId))).toEqual([sliceA1, sliceA2]);
       expect(servingOf(h.store(), sliceB1)).toBe(winterServing);
+    }),
+  );
+
+  it.effect('rolls back if an already-serving seal expires while the last promotion waits', () =>
+    Effect.gen(function* expiredDuringSwitch() {
+      const h = yield* harness(
+        (lane, store) => lane.laneId !== laneUuid(1) || servingOf(store, sliceB1) !== laneUuid(3),
+      );
+      const { revisionId } = yield* h.save(tenantOptions({}), tenant);
+      const { validationId } = yield* h.readyValidation(revisionId, tenant);
+      // The runner already switched the first slice. Expiry hides its lane, not the serving pointer.
+      expect(promoteLane(h.store(), [tenantId, laneUuid(1), {}], new Set())).toEqual([{ applied: true }]);
+      const operation = { kind: 'ACTIVATE', revisionId, validationId } as const;
+      expect(yield* Effect.flip(h.activate(operation, tenant))).toBeInstanceOf(StaleValidation);
+      const attempt = lastTransaction(h.statements);
+      expect(promotions(attempt)).toEqual([laneUuid(2), laneUuid(3)]);
+      expect(attempt.at(-1)?.sql).toBe('ROLLBACK');
+      expect(h.generation()).toBe(0);
+      expect(h.store().rows.activations).toEqual([]);
+      expect([sliceA1, sliceA2, sliceB1].map((sliceId) => servingOf(h.store(), sliceId))).toEqual([
+        laneUuid(1),
+        legacyLane(sliceA2),
+        legacyLane(sliceB1),
+      ]);
+    }),
+  );
+
+  it.effect('rechecks serving seals after the head write even when no lane needs promotion', () =>
+    Effect.gen(function* expiredWithoutSwitch() {
+      const h = yield* harness((lane, store) => lane.sliceId !== sliceA2 || store.rows.activations.length < 2);
+      const initial = yield* h.save(tenantOptions({}), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      const { revisionId } = yield* h.save(summerOptions(queryChange), summerTarget);
+      const { outcome, validationId } = yield* h.validate(revisionId, summerTarget);
+      expect(outcome).toBe('READY');
+      const operation = { kind: 'ACTIVATE', revisionId, validationId } as const;
+      expect(yield* Effect.flip(h.activate(operation, summerTarget))).toBeInstanceOf(StaleValidation);
+      const attempt = lastTransaction(h.statements);
+      expect(headUpdates(attempt)).toHaveLength(1);
+      expect(promotions(attempt)).toEqual([]);
+      expect(attempt.at(-1)?.sql).toBe('ROLLBACK');
+      expect(h.generation()).toBe(1);
+      expect(h.store().rows.activations).toHaveLength(1);
     }),
   );
 
@@ -1055,18 +1620,258 @@ describe('configuration lifecycle commands', () => {
       expect([sliceA1, sliceA2, sliceB1].map((sliceId) => servingOf(h.store(), sliceId))).toEqual(servingBefore);
     }),
   );
+
+  it.effect('activates the fix of an active revision that activation now refuses', () =>
+    Effect.gen(function* fixRefusedConfiguration() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions({}), tenant);
+      const live = yield* h.establish(initial.revisionId, tenant);
+      const refused = yield* h.save(tenantOptions({ autocompleteLimits: { products: 25 } }), tenant);
+      expect(yield* h.validate(refused.revisionId, tenant)).toMatchObject({
+        outcome: 'BLOCKED',
+        problems: ['UNSUPPORTED_LIMIT'],
+      });
+      // Activated before the bound existed: the active generation's activation names the refused revision.
+      for (const row of h.store().rows.activations.filter(({ activationId }) => activationId === live.activationId)) {
+        row['revisionId'] = refused.revisionId;
+      }
+      const fix = yield* h.save(tenantOptions({ autocompleteLimits: { products: 24 } }), tenant);
+      expect(yield* h.establish(fix.revisionId, tenant)).toEqual({
+        activationId: expect.any(String),
+        generation: 2,
+        revisionId: fix.revisionId,
+      });
+    }),
+  );
+
+  it.effect('reads back the revision before and after each save and activation as its audit evidence', () =>
+    Effect.gen(function* auditEvidence() {
+      const h = yield* harness();
+      const first = yield* h.save(tenantOptions({}), tenant);
+      const live = yield* h.establish(first.revisionId, tenant);
+      const shop = yield* h.save(summerOptions(queryChange), summerTarget);
+      const shopLive = yield* h.establish(shop.revisionId, summerTarget);
+      const evidence = yield* h.run((commands) =>
+        Effect.all(
+          [
+            commands.draftAuditEvidence(first.revisionId),
+            commands.activationAuditEvidence(live.activationId),
+            commands.draftAuditEvidence(shop.revisionId),
+            commands.activationAuditEvidence(shopLive.activationId),
+          ],
+          { concurrency: 1 },
+        ),
+      );
+      expect(evidence).toStrictEqual([
+        { operation: 'OPTIONS', revisionId: first.revisionId, target: tenant },
+        { operation: 'ACTIVATE', revisionId: first.revisionId, target: tenant },
+        {
+          operation: 'OPTIONS',
+          previousRevisionId: first.revisionId,
+          revisionId: shop.revisionId,
+          target: summerTarget,
+        },
+        {
+          operation: 'ACTIVATE',
+          previousRevisionId: first.revisionId,
+          revisionId: shop.revisionId,
+          target: summerTarget,
+        },
+      ]);
+      const unknownRevision = yield* Effect.flip(h.run((commands) => commands.draftAuditEvidence(crypto.randomUUID())));
+      expect(unknownRevision).toBeInstanceOf(ConfigurationPersistenceUnavailable);
+    }),
+  );
 });
 
 const functionSql = (name: string) =>
   CONFIGURATION_LANE_ROUTINE_SQL.split(`CREATE FUNCTION commerce_search.${name}(`)[1]?.split('REVOKE ALL')[0] ?? '';
+const returnedQuery = (body: string) => body.slice(body.indexOf('RETURN QUERY'), body.indexOf('END;'));
 const tenantOnlyGuard =
   "IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid AND nullif(current_setting('ontos.legal_entity_id', true), '') IS NULL) IS NOT TRUE THEN RAISE EXCEPTION 'Commerce Search configuration routine scope mismatch' USING ERRCODE = '42501'; END IF;";
+
+const pointers = (store: Store) =>
+  store.slices.map(({ categoryUnitId = null, contentUnitId = null, sliceId }) => ({
+    categoryUnitId,
+    contentUnitId,
+    sliceId,
+  }));
+const servingUnit = (store: Store, storefrontAppId: string, group: string, profileFingerprint?: string) =>
+  store.groupUnits.find(
+    (unit) =>
+      unit.storefrontAppId === storefrontAppId &&
+      unit.group === group &&
+      unit.state === 'SERVING' &&
+      (profileFingerprint === undefined || unit.profileFingerprint === profileFingerprint),
+  )?.unitId ?? null;
+
+/*
+ * D26 design section 4: a validated candidate requests and holds the group units it needs, and its activation points
+ * every assessed slice at exactly the serving units its readiness named, also when only a group profile changed.
+ */
+describe('configuration group units', () => {
+  it.effect('waits for a new group profile to serve, then switches the pointers with the activation', () =>
+    Effect.gen(function* switchesGroupPointers() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      const [summerCategories, summerContent, winterContent] = [
+        servingUnit(h.store(), summer, 'CATEGORIES'),
+        servingUnit(h.store(), summer, 'CONTENT'),
+        servingUnit(h.store(), winter, 'CONTENT'),
+      ];
+      expect(pointers(h.store())).toEqual([
+        { categoryUnitId: summerCategories, contentUnitId: summerContent, sliceId: sliceA1 },
+        { categoryUnitId: summerCategories, contentUnitId: summerContent, sliceId: sliceA2 },
+        {
+          categoryUnitId: servingUnit(h.store(), winter, 'CATEGORIES'),
+          contentUnitId: winterContent,
+          sliceId: sliceB1,
+        },
+      ]);
+
+      // A Content title typo change is a new Content profile only: its units are requested and the draft waits.
+      const retyped = yield* h.save(
+        tenantOptions({ fields: [{ key: { kind: 'CONTENT_TITLE' }, typo: false }] }),
+        tenant,
+      );
+      const mark = h.statements.length;
+      const blocked = yield* h.validate(retyped.revisionId, tenant);
+      expect([blocked.outcome, blocked.problems]).toEqual(['BLOCKED', ['GROUP_GENERATION_REQUIRED']]);
+      expect(routineCalls(h.since(mark), REQUEST)).toEqual([]);
+      expect(routineCalls(h.since(mark), REQUEST_GROUP_UNIT)).toHaveLength(6);
+      const requested = h.store().groupUnits.filter(({ state }) => state === 'REQUESTED');
+      expect(requested.map(({ group, storefrontAppId }) => `${storefrontAppId}:${group}`)).toEqual([
+        `${summer}:CONTENT`,
+        `${winter}:CONTENT`,
+      ]);
+      yield* h.verifyLanes();
+      const ready = yield* h.validate(retyped.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      // Nothing moves before the activation.
+      expect(pointers(h.store())[0]).toEqual({
+        categoryUnitId: summerCategories,
+        contentUnitId: summerContent,
+        sliceId: sliceA1,
+      });
+      yield* h.activate({ kind: 'ACTIVATE', revisionId: retyped.revisionId, validationId: ready.validationId }, tenant);
+      const [newSummer, newWinter] = requested.map(({ unitId }) => unitId);
+      expect(pointers(h.store())).toEqual([
+        { categoryUnitId: summerCategories, contentUnitId: newSummer, sliceId: sliceA1 },
+        { categoryUnitId: summerCategories, contentUnitId: newSummer, sliceId: sliceA2 },
+        { categoryUnitId: servingUnit(h.store(), winter, 'CATEGORIES'), contentUnitId: newWinter, sliceId: sliceB1 },
+      ]);
+
+      // A group the candidate no longer answers loses its pointer at the activation.
+      const off = yield* h.save(
+        tenantOptions({ autocompleteLimits: { content: 0 }, fullSearch: { content: false } }),
+        tenant,
+      );
+      yield* h.establish(off.revisionId, tenant);
+      expect(pointers(h.store()).map(({ contentUnitId }) => contentUnitId)).toEqual([null, null, null]);
+    }),
+  );
+
+  it.effect('adopts newer defaults only once the units they change serve, keeping every override as it was', () =>
+    Effect.gen(function* adoptWithRebuild() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions({}), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      // Summer states the v1 Content text default explicitly and overrides autocomplete; winter inherits everything.
+      const contentTextOff = { enabled: false, key: { kind: 'CONTENT_TEXT' } } as const;
+      const shop = yield* h.save(summerOptions({ autocompleteEnabled: false, fields: [contentTextOff] }), summerTarget);
+      yield* h.establish(shop.revisionId, summerTarget);
+      const [summerContent, winterContent] = [
+        servingUnit(h.store(), summer, 'CONTENT'),
+        servingUnit(h.store(), winter, 'CONTENT'),
+      ];
+      const version = BusinessDefaultsCatalog.currentVersion;
+      const adoption = yield* h.save({ section: 'DEFAULTS_ADOPTION', version }, tenant);
+
+      // Only winter's Content profile changes (its text joins): its unit is requested, no Product lane is, and the
+      // adoption waits while the old units keep answering.
+      const mark = h.statements.length;
+      const blocked = yield* h.validate(adoption.revisionId, tenant);
+      expect([blocked.outcome, blocked.problems]).toEqual(['BLOCKED', ['GROUP_GENERATION_REQUIRED']]);
+      expect(routineCalls(h.since(mark), REQUEST)).toEqual([]);
+      const requested = h.store().groupUnits.filter(({ state }) => state === 'REQUESTED');
+      expect(requested.map(({ group, storefrontAppId }) => `${storefrontAppId}:${group}`)).toEqual([
+        `${winter}:CONTENT`,
+      ]);
+      expect(
+        yield* Effect.flip(h.activate({ kind: 'ADOPT_DEFAULTS', validationId: blocked.validationId, version }, tenant)),
+      ).toBeInstanceOf(StaleValidation);
+      expect(h.generation()).toBe(2);
+
+      yield* h.verifyLanes();
+      const ready = yield* h.validate(adoption.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      yield* h.activate({ kind: 'ADOPT_DEFAULTS', validationId: ready.validationId, version }, tenant);
+      expect(h.generation()).toBe(3);
+      const contentPointer = (sliceId: string) =>
+        pointers(h.store()).find((pointer) => pointer.sliceId === sliceId)?.contentUnitId;
+      expect([contentPointer(sliceA1), contentPointer(sliceB1)]).toEqual([summerContent, requested[0]?.unitId]);
+      expect(contentPointer(sliceB1)).not.toBe(winterContent);
+
+      // The adopted revision resolves the new pin over the very layers the Tenant had.
+      const section = Schema.decodeUnknownSync(OptionsSectionSchema)(
+        storedSection(h.store(), adoption.revisionId, 'optionsFingerprint'),
+      );
+      const effective = (storefrontAppId: string) =>
+        resolveEffectivePolicy({
+          businessDefaults: discoveryDefaultsV2,
+          revisionId: adoption.revisionId,
+          scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag: 'en', storefrontAppId, tenantId }),
+          section,
+        }).pipe(
+          Effect.map(({ options }) => ({
+            autocomplete: options.autocompleteEnabled,
+            contentText: options.fields.find(({ key }) => key.kind === 'CONTENT_TEXT')?.enabled,
+          })),
+        );
+      expect(yield* effective(summer)).toEqual({ autocomplete: false, contentText: false });
+      expect(yield* effective(winter)).toEqual({ autocomplete: true, contentText: true });
+    }),
+  );
+
+  it.effect('refuses an activation whose validated unit no longer serves, and points at nothing', () =>
+    Effect.gen(function* refusesRetiredUnit() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      const before = pointers(h.store());
+      const retyped = yield* h.save(
+        tenantOptions({ fields: [{ key: { kind: 'CONTENT_TITLE' }, typo: false }] }),
+        tenant,
+      );
+      const ready = yield* h.readyValidation(retyped.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      // The runner retired one of the validated units after the validation.
+      const store = h.store();
+      store.groupUnits = store.groupUnits.filter(
+        ({ state, storefrontAppId, unitId }) =>
+          storefrontAppId !== winter || state !== 'SERVING' || unitId === servingUnit(store, winter, 'CATEGORIES'),
+      );
+      const mark = h.statements.length;
+      const activation = {
+        kind: 'ACTIVATE',
+        revisionId: retyped.revisionId,
+        validationId: ready.validationId,
+      } as const;
+      expect(yield* Effect.flip(h.activate(activation, tenant))).toBeInstanceOf(StaleValidation);
+      expect(routineCalls(h.since(mark), POINT_GROUP_UNITS)).toEqual([]);
+      expect(h.since(mark).at(-1)?.sql).toBe('ROLLBACK');
+      expect(pointers(h.store())).toEqual(before);
+    }),
+  );
+});
 
 describe('configuration lane routines', () => {
   const signatures = {
     [configurationLaneRoutines.inventory.name]: 'uuid',
     [configurationLaneRoutines.promote.name]: 'uuid, uuid, jsonb',
     [configurationLaneRoutines.request.name]: 'uuid, uuid, uuid, text, jsonb',
+    [configurationLaneRoutines.snapshot.name]: 'uuid',
   };
 
   it('renders tenant-only SECURITY DEFINER routines without a seller predicate', () => {
@@ -1080,7 +1885,31 @@ describe('configuration lane routines', () => {
       expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`);
       expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`);
     }
-    expect(CONFIGURATION_LANE_ROUTINE_SQL.split('--> statement-breakpoint')).toHaveLength(9);
+    expect(CONFIGURATION_LANE_ROUTINE_SQL.split('--> statement-breakpoint')).toHaveLength(21);
+    // The group unit routines take the seller, storefront and language only from the live slice they name.
+    const groupSignatures = {
+      [configurationLaneRoutines.groupUnits.name]: 'uuid',
+      [configurationLaneRoutines.pointGroupUnits.name]: 'uuid, uuid, uuid, uuid',
+      [configurationLaneRoutines.requestGroupUnit.name]: 'uuid, uuid, uuid, text, text, jsonb, text',
+    };
+    for (const [name, types] of Object.entries(groupSignatures)) {
+      const body = functionSql(name);
+      const signature = `commerce_search.${name}(${types})`;
+      expect(body).toContain(tenantOnlyGuard);
+      expect(body).toContain('LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp');
+      expect(body).not.toMatch(/selling_legal_entity_id = \$/u);
+      expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`);
+      expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`);
+    }
+    // A pointer names only a serving unit of its group, and the pointed units are held on their own rows.
+    const point = functionSql(configurationLaneRoutines.pointGroupUnits.name);
+    expect(point).toContain("u.group_kind = 'CATEGORIES' AND u.state = 'SERVING'");
+    expect(point).toContain("u.group_kind = 'CONTENT' AND u.state = 'SERVING'");
+    expect(point).toMatch(/held AS \(\s+UPDATE commerce_search\.discovery_group_units u SET held_until = /u);
+    expect(point).toContain('AND ($3 IS NULL OR EXISTS (SELECT 1 FROM held h WHERE h.unit_id = $3))');
+    expect(functionSql(configurationLaneRoutines.requestGroupUnit.name)).toContain(
+      "'REQUESTED', '{}'::jsonb, clock_timestamp() + interval '1 day'",
+    );
     const inventory = functionSql(configurationLaneRoutines.inventory.name);
     expect(inventory).toContain(
       'RETURNS TABLE (slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb, metric_layout jsonb)',
@@ -1090,6 +1919,11 @@ describe('configuration lane routines', () => {
     );
     expect(inventory).toContain("WHERE s.tenant_id = $1 AND s.state <> 'RETIRED'");
     expect(inventory).toContain('FOR SHARE OF s');
+    // The snapshot returns the inventory's rows from the same query and takes no row lock at all.
+    const snapshot = functionSql(configurationLaneRoutines.snapshot.name);
+    expect(returnedQuery(snapshot)).toBe(returnedQuery(inventory));
+    expect(snapshot.slice(0, snapshot.indexOf('$routine$'))).toBe(inventory.slice(0, inventory.indexOf('$routine$')));
+    expect(snapshot).not.toMatch(/\bFOR (?:SHARE|UPDATE|NO KEY UPDATE|KEY SHARE)\b|PERFORM/u);
     const promote = functionSql(configurationLaneRoutines.promote.name);
     expect(promote).toContain("l.lane_id = $2 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $3");
     expect(promote).toContain('FOR UPDATE OF s;');

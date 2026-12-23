@@ -33,7 +33,10 @@ const unavailable = (cause: unknown) =>
   );
 
 export const isOrderFinalizationPricingContext = (contextRef: string): boolean =>
-  /^ccc:order-finalization:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(contextRef);
+  // Customer Context names the context by its Purchase Approval Request: `approval-request:<proposal>:<revision>`.
+  /^ccc:order-finalization:approval-request:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:[1-9]\d*$/iu.test(
+    contextRef,
+  );
 
 /** The finalized buyer is the subject the owner read acts for; any other buyer is another customer's evidence. */
 export const finalizationBuyerMatchesSubject = (buyerPrincipalId: string, subjectPrincipalId: string): boolean =>
@@ -42,6 +45,18 @@ export const finalizationBuyerMatchesSubject = (buyerPrincipalId: string, subjec
 /** Only the Order module, acting for its buyer, may read finalization evidence (DESIGN D8). */
 export const finalizationCallerMatches = (actor?: { readonly appId: string }): boolean =>
   actor?.appId === 'commerce-order';
+
+/**
+ * The final Cart Quotation is also requested by the buyer itself, as its own request without a module actor
+ * (orchestrator ruling 13 Dec 2026, "Order chain triggers"). Every other check stays: the final candidate must name
+ * that buyer and the request must equal Cart's immutable handoff.
+ */
+export const finalQuotationCallerMatches = (actor?: { readonly appId: string }): boolean =>
+  actor === undefined || finalizationCallerMatches(actor);
+
+/** Who may obtain owner evidence: the Order module for its buyer, or for the final Quotation also the buyer itself. */
+const FinalizationCallersSchema = Schema.Literals(['order', 'order-or-buyer']);
+export type FinalizationCallers = typeof FinalizationCallersSchema.Type;
 
 const sameBinding = Schema.toEquivalence(PricingCommitmentConfirmationBindingSchema);
 const sameRequest = Schema.toEquivalence(CurrentPricingDecisionRequestSchema);
@@ -55,9 +70,19 @@ export const pricingFinalizationOwnerGateways = Effect.fn('PricingFinalization.o
   scope: OperationalScope,
   compositionRevision: string,
   crypto: SecureRandom.SecureRandom['Service'],
+  callers: FinalizationCallers = 'order',
 ) {
-  if (!finalizationCallerMatches(readVerifiedGatewayActor(scope))) {
-    return yield* unavailable('The caller is not the Order module acting for its buyer');
+  const actor = readVerifiedGatewayActor(scope);
+  const admitted =
+    callers === 'order'
+      ? finalizationCallerMatches(actor)
+      : finalQuotationCallerMatches(actor) && scope.impersonatedByPrincipalId === undefined;
+  if (!admitted) {
+    return yield* unavailable(
+      callers === 'order'
+        ? 'The caller is not the Order module acting for its buyer'
+        : 'The caller is neither the buyer nor the Order module acting for it',
+    );
   }
   if (scope.legalEntityId === undefined) {
     return yield* unavailable('A Selling Legal Entity is required for the owner gateway');
@@ -193,7 +218,7 @@ export const verifyFinalCartQuotationRequest = Effect.fn('PricingFinalization.ve
     if (input.candidateHash === undefined) {
       return yield* unavailable('Final Cart candidate hash is required');
     }
-    const owners = yield* pricingFinalizationOwnerGateways(scope, compositionRevision, crypto);
+    const owners = yield* pricingFinalizationOwnerGateways(scope, compositionRevision, crypto, 'order-or-buyer');
     const candidateRef = yield* Schema.decodeUnknownEffect(FinalCartCandidateRefSchema)({
       moduleId: 'commerce.cart',
       resourceId: input.candidateRef,

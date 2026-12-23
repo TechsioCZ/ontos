@@ -47,7 +47,10 @@
  *
  * The existing `product_inventory_epochs` fence is untouched.
  */
-import type { CatalogDiscoveryFenceDependency } from './discovery-fence-dependencies.ts';
+import type {
+  CatalogDiscoveryFenceDependency,
+  CatalogDiscoveryFenceSharedKey,
+} from './discovery-fence-dependencies.ts';
 import { CATALOG_DISCOVERY_FENCE_DEPENDENCIES } from './discovery-fence-dependencies.ts';
 
 export const CATALOG_DISCOVERY_FENCE_EPOCH_TABLE = 'search_source_epochs';
@@ -234,6 +237,32 @@ const codeHistoryJoin = (table: string, head: string, key: string) => {
     ) AS ${NAMED} (${quoted(PRODUCT_ID)})`;
 };
 
+/**
+ * Category authority is read along assignment paths, including every ancestor. A grant can also match
+ * by member Variant, so only an exact Category target is covered by the subtree. Revisions inherit the
+ * immutable head's target regardless of decision state; a missing head must still emit an unkeyed row.
+ */
+const sharedTargetSql = (key: CatalogDiscoveryFenceSharedKey) => {
+  if (key.kind !== 'CATEGORY_AUTHORITY') {
+    return { id: key.kind === 'CLASSIFICATION' ? 'NULL::uuid' : source(key.column), joins: '' };
+  }
+  const revision = key.source === 'GRANT_REVISION';
+  const target = revision ? HEAD : SRC;
+  const category = `${target}."resource_type" = 'commerce.catalog.product-category'`;
+  const predicate =
+    key.source === 'LABEL'
+      ? category
+      : `${category}
+      AND ${target}."scope" = 'B2C_GUEST_DISCOVERY'
+      AND ${target}."member_variant_id" IS NULL AND ${target}."attribute_definition_id" IS NULL
+      AND ((${target}."field" = 'CATEGORY_IDENTITY' AND ${target}."language" IS NULL)
+        OR (${target}."field" = 'CATEGORY_LABEL' AND ${target}."language" IS NOT NULL))`;
+  return {
+    id: `CASE WHEN ${predicate} THEN ${target}."resource_id" END`,
+    joins: revision ? lineageJoin(HEAD, 'discovery_field_grants', 'grant_id', 'grant_id') : '',
+  };
+};
+
 const parentSql = (dependency: CatalogDiscoveryFenceDependency) => {
   const { parent } = dependency;
   if (parent.kind === 'PRODUCT_COLUMN') {
@@ -257,7 +286,12 @@ const parentSql = (dependency: CatalogDiscoveryFenceDependency) => {
       product: `CASE src."target_kind" WHEN 'PRODUCT' THEN src."target_id" WHEN 'VARIANT' THEN variant."product_id" ELSE package."product_id" END`,
     };
   }
-  return { joins: '', product: 'NULL::uuid' };
+  const target = parent.key === undefined ? undefined : sharedTargetSql(parent.key);
+  return {
+    joins: target?.joins ?? '',
+    product: 'NULL::uuid',
+    shared: target === undefined ? '' : `, ${target.id} AS "shared_id"`,
+  };
 };
 
 /**
@@ -305,12 +339,12 @@ const lineageLockSql = (dependency: CatalogDiscoveryFenceDependency, transitions
 const sharedKeyOf = ({ parent }: CatalogDiscoveryFenceDependency) =>
   parent.kind === 'SHARED_FAMILY' ? parent.key : undefined;
 
+const sharedKindSql = (key: CatalogDiscoveryFenceSharedKey) =>
+  key.kind === 'CATEGORY_AUTHORITY' ? `CASE WHEN changed."shared_id" IS NOT NULL THEN 'CATEGORY' END` : `'${key.kind}'`;
+
 /** The rows of one transition table, optionally without the rows whose image the other one repeats. */
 const changedSelect = (dependency: CatalogDiscoveryFenceDependency, transition: string, unchangedIn?: string) => {
-  const { joins, product } = parentSql(dependency);
-  const key = sharedKeyOf(dependency);
-  const shared =
-    key === undefined ? '' : `, ${key.kind === 'CLASSIFICATION' ? 'NULL::uuid' : source(key.column)} AS "shared_id"`;
+  const { joins, product, shared = '' } = parentSql(dependency);
   const rows = `SELECT src."tenant_id" AS "tenant_id", ${product} AS "product_id"${shared}\n    FROM ${transition} AS src${joins}`;
   return unchangedIn === undefined
     ? rows
@@ -321,12 +355,16 @@ const changedSelect = (dependency: CatalogDiscoveryFenceDependency, transition: 
  * Pending impact rows of one statement: one per touched Product (or one shared marker) and tenant. A keyed
  * shared dependency writes one marker per changed shared entity, naming it.
  */
-const recordSql = (dependency: CatalogDiscoveryFenceDependency, selects: readonly string[]) => {
+const recordSql = (
+  dependency: CatalogDiscoveryFenceDependency,
+  selects: readonly string[],
+  family = `'${dependency.family}'`,
+) => {
   const key = sharedKeyOf(dependency);
   const columns = key === undefined ? '' : ' "shared_kind", "shared_id",';
-  const values = key === undefined ? '' : ` '${key.kind}', changed."shared_id",`;
+  const values = key === undefined ? '' : ` ${sharedKindSql(key)}, changed."shared_id",`;
   return `INSERT INTO ${IMPACTS} ("tenant_id", "family", "impact_kind", "product_id",${columns} "statement_id")
-  SELECT DISTINCT changed."tenant_id", '${dependency.family}',
+  SELECT DISTINCT changed."tenant_id", ${family},
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
     changed."product_id",${values} v_statement_id
   FROM (
@@ -334,9 +372,24 @@ const recordSql = (dependency: CatalogDiscoveryFenceDependency, selects: readonl
   ) AS changed;`;
 };
 
+const insertSql = (dependency: CatalogDiscoveryFenceDependency, provenance: boolean) => {
+  if (provenance && dependency.table === 'products') {
+    return recordSql(
+      dependency,
+      [
+        `SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id", src."lifecycle_state"
+    FROM ${NEW_ROWS} AS src`,
+      ],
+      `CASE WHEN changed."lifecycle_state" = 'DRAFT' THEN 'DRAFT_PRODUCT_INSERT' ELSE '${dependency.family}' END`,
+    );
+  }
+  return recordSql(dependency, [changedSelect(dependency, NEW_ROWS)]);
+};
+
 const triggerFunctionSql = (
   dependency: CatalogDiscoveryFenceDependency,
   create = 'CREATE',
+  provenance = true,
 ) => `${create} FUNCTION ${qualified(catalogDiscoveryFenceFunctionName(dependency.table))}()
 RETURNS trigger
 ${DEFINER_HEADER}
@@ -354,7 +407,7 @@ BEGIN
     )
   RETURNING frame."statement_id" INTO STRICT v_statement_id;
   IF TG_OP = 'INSERT' THEN
-  ${lineageLockSql(dependency, [NEW_ROWS])}${recordSql(dependency, [changedSelect(dependency, NEW_ROWS)])}
+  ${lineageLockSql(dependency, [NEW_ROWS])}${insertSql(dependency, provenance)}
   ELSIF TG_OP = 'DELETE' THEN
   ${lineageLockSql(dependency, [OLD_ROWS])}${recordSql(dependency, [changedSelect(dependency, OLD_ROWS)])}
   ELSE
@@ -514,7 +567,7 @@ ON TABLE ${qualified(table)} FROM PUBLIC, ontos_runtime;`,
 ];
 
 /** Statements of the custom migration, in execution order. Rendered only from the closed Catalog map. */
-export const catalogDiscoveryFenceStatements = (): readonly string[] => [
+const fenceStatements = (provenance: boolean): readonly string[] => [
   lockSql,
   ...stampTables.flatMap(stampPrivilegeSql),
   `REVOKE ALL ON SEQUENCE ${RESERVATIONS} FROM PUBLIC, ontos_runtime;`,
@@ -535,24 +588,35 @@ export const catalogDiscoveryFenceStatements = (): readonly string[] => [
   revokePublicSql(CATALOG_DISCOVERY_FENCE_BOUNDARY_FUNCTION, BOUNDARY_SIGNATURE),
   grantExecuteSql(CATALOG_DISCOVERY_FENCE_BOUNDARY_FUNCTION, BOUNDARY_SIGNATURE),
   ...DEPENDENCIES.flatMap((dependency) => [
-    triggerFunctionSql(dependency),
+    triggerFunctionSql(dependency, 'CREATE', provenance),
     revokePublicSql(catalogDiscoveryFenceFunctionName(dependency.table), NO_ARGUMENTS),
     enterTriggerSql(dependency.table),
     ...OPERATIONS.map((operation) => triggerSql(dependency.table, operation)),
   ]),
 ];
 
-/** The body to paste under the header line of the generated `--custom` migration. */
-export const catalogDiscoveryFenceMigrationSql = (): string =>
-  catalogDiscoveryFenceStatements().join(`\n${CATALOG_DISCOVERY_FENCE_STATEMENT_BREAKPOINT}\n`);
+/** Current definitions for the live database verifier. */
+export const catalogDiscoveryFenceStatements = (): readonly string[] => fenceStatements(true);
 
-/** The dependencies whose markers name a shared entity (custom migration `search-impact-shared-keys`). */
-export const CATALOG_DISCOVERY_FENCE_KEYED_TABLES: readonly string[] = DEPENDENCIES.flatMap((dependency) =>
-  sharedKeyOf(dependency) === undefined ? [] : [dependency.table],
-);
+/** The base migration predates draft insert provenance. */
+export const catalogDiscoveryFenceMigrationSql = (): string =>
+  fenceStatements(false).join(`\n${CATALOG_DISCOVERY_FENCE_STATEMENT_BREAKPOINT}\n`);
+
+/** The dependencies whose markers can name a shared entity. */
+const keyedDependencies = DEPENDENCIES.filter((dependency) => sharedKeyOf(dependency) !== undefined);
+export const CATALOG_DISCOVERY_FENCE_KEYED_TABLES: readonly string[] = keyedDependencies.map(({ table }) => table);
 
 /** The keyed trigger functions, replaced in place; their triggers and grants are unchanged. */
+const replaceFunctionsSql = (dependencies: readonly CatalogDiscoveryFenceDependency[]) =>
+  dependencies
+    .map((dependency) => triggerFunctionSql(dependency, 'CREATE OR REPLACE'))
+    .join(`\n${CATALOG_DISCOVERY_FENCE_STATEMENT_BREAKPOINT}\n`);
+
 export const catalogDiscoveryFenceSharedKeyMigrationSql = (): string =>
-  DEPENDENCIES.flatMap((dependency) =>
-    sharedKeyOf(dependency) === undefined ? [] : [triggerFunctionSql(dependency, 'CREATE OR REPLACE')],
-  ).join(`\n${CATALOG_DISCOVERY_FENCE_STATEMENT_BREAKPOINT}\n`);
+  replaceFunctionsSql(keyedDependencies.filter((dependency) => sharedKeyOf(dependency)?.kind !== 'CATEGORY_AUTHORITY'));
+
+export const catalogDiscoveryFenceCategoryAuthorityMigrationSql = (): string =>
+  replaceFunctionsSql(keyedDependencies.filter((dependency) => sharedKeyOf(dependency)?.kind === 'CATEGORY_AUTHORITY'));
+
+export const catalogDiscoveryFenceDraftInsertMigrationSql = (): string =>
+  replaceFunctionsSql(DEPENDENCIES.filter(({ table }) => table === 'products'));

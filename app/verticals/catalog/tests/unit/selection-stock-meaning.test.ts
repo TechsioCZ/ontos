@@ -1,4 +1,9 @@
-import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
+import {
+  CatalogSelectionSchema,
+  PackageDefinitionSelectionRevisionSchema,
+  ProductSelectionRevisionSchema,
+  VariantSelectionRevisionSchema,
+} from '@app/catalog-selection-contracts/catalog-selection';
 import {
   CatalogSelectionEvidenceSchema,
   CatalogSelectionValidEvidenceSchema,
@@ -64,7 +69,9 @@ const refused = (status: 'INDETERMINATE' | 'INVALID') =>
 type PreparedSources = Extract<CatalogQuantityPreparation, { readonly status: 'PREPARED' }>['sources'];
 const noPackageDefinition = Option.getOrUndefined(Option.none<NonNullable<PreparedSources['packageDefinition']>>());
 
-const prepared = (overrides: { changed?: boolean; unitId?: string } = {}): CatalogQuantityPreparation => ({
+const prepared = (
+  overrides: { changed?: boolean; unitId?: string } = {},
+): Extract<CatalogQuantityPreparation, { status: 'PREPARED' }> => ({
   divisible: false,
   quantity: {
     changed: overrides.changed ?? false,
@@ -82,7 +89,7 @@ const prepared = (overrides: { changed?: boolean; unitId?: string } = {}): Catal
   selection,
   sources: {
     packageDefinition: noPackageDefinition,
-    product: { resourceRef: request.selection.productRef, revision: valid.membership.variant.revision },
+    product: Schema.decodeUnknownSync(ProductSelectionRevisionSchema)({ resourceRef: productRef, revision: 3 }),
     targetDivisibilityRevision: 4,
     unitRuleRevision: 2,
     variant: { resourceRef: request.selection.variantRef, revision: valid.membership.variant.revision },
@@ -109,7 +116,8 @@ const ask = (source: SelectionStockMeaningSource, input: SelectionStockMeaningRe
 
 it.effect('states the meaning of a plain Variant with the revisions it rests on', () =>
   Effect.gen(function* stated() {
-    expect(yield* ask(sourceWith(valid))).toEqual({
+    const statedMeaning = yield* ask(sourceWith(valid));
+    expect(statedMeaning).toEqual({
       assessedAt: at,
       exactSelectionMeaning: { id: `catalog-variant:${variantRef.resourceId}`, kind: 'PRODUCT_VARIANT' },
       outcome: 'STATED',
@@ -121,6 +129,7 @@ it.effect('states the meaning of a plain Variant with the revisions it rests on'
         'commerce.catalog.product-type:99999999-9999-4999-8999-999999999990@1',
       ],
     });
+    expect(yield* ask(sourceWith(valid), { ...request, amount: '2.00' })).toEqual(statedMeaning);
   }),
 );
 
@@ -131,16 +140,97 @@ it.effect('states no meaning for a selection that is not Current or cannot be ve
   }),
 );
 
-it.effect('derives no meaning for a Package Option, Set or configured selection', () =>
+const packageRef = catalogRef('package-definition', '66666666-6666-4666-8666-666666666666');
+const packageCase = (revision: number) => {
+  const content = Schema.decodeUnknownSync(PackageDefinitionSelectionRevisionSchema)({
+    resourceRef: packageRef,
+    revision,
+  });
+  const input = Schema.decodeUnknownSync(SelectionStockMeaningRequestSchema)({
+    ...request,
+    selection: { ...selection, packageOption: { contentRevision: content, optionRef: packageRef } },
+  });
+  const evidence = Schema.decodeUnknownSync(CatalogSelectionValidEvidenceSchema)({
+    ...valid,
+    basis: [...valid.basis, { role: 'PACKAGE_CONTENT', source: content }],
+    selection: input.selection,
+  });
+  const base = prepared();
+  const preparation = {
+    ...base,
+    quantity: { ...base.quantity, targetId: packageRef.resourceId },
+    selection: input.selection,
+    sources: { ...base.sources, packageDefinition: content },
+  };
+  return { evidence, input, preparation };
+};
+
+it.effect('publishes neither package nor loose Variant stock for exact or stale package evidence', () =>
+  Effect.gen(function* unpublishedPackage() {
+    const { evidence, input, preparation } = packageCase(7);
+    for (const source of [
+      sourceWith(evidence, preparation),
+      sourceWith(packageCase(5).evidence, preparation),
+      sourceWith(valid),
+    ]) {
+      expect(yield* ask(source, input)).toEqual({ outcome: 'MEANING_NOT_PUBLISHED' });
+    }
+  }),
+);
+
+it.effect('does not state Variant stock from evidence or quantity prepared for another selection', () =>
+  Effect.gen(function* otherSelection() {
+    const other = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+      productRef,
+      variantRef: catalogRef('variant', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+    });
+    const variant = { ...valid.membership.variant, resourceRef: other.variantRef };
+    const evidence = Schema.decodeUnknownSync(CatalogSelectionValidEvidenceSchema)({
+      ...valid,
+      basis: valid.basis.map((entry) => (entry.role === 'VARIANT' ? { ...entry, source: variant } : entry)),
+      membership: { ...valid.membership, variant },
+      selection: other,
+    });
+    const base = prepared();
+    const preparation = {
+      ...base,
+      quantity: { ...base.quantity, targetId: other.variantRef.resourceId },
+      selection: other,
+      sources: { ...base.sources, variant },
+    };
+    for (const source of [sourceWith(evidence), sourceWith(valid, preparation), sourceWith(evidence, preparation)]) {
+      expect((yield* ask(source)).outcome).not.toBe('STATED');
+    }
+  }),
+);
+
+it.effect('does not state Variant stock when prepared revisions, Unit target, rule or amount disagree', () =>
+  Effect.gen(function* inconsistentPreparation() {
+    const base = prepared();
+    const { quantity, sources } = base;
+    const product = Schema.decodeUnknownSync(ProductSelectionRevisionSchema)({ resourceRef: productRef, revision: 4 });
+    const variant = Schema.decodeUnknownSync(VariantSelectionRevisionSchema)({ resourceRef: variantRef, revision: 6 });
+    for (const preparation of [
+      { ...base, sources: { ...sources, product } },
+      { ...base, sources: { ...sources, variant } },
+      { ...base, quantity: { ...quantity, targetId: productRef.resourceId } },
+      { ...base, quantity: { ...quantity, unitRuleRevision: 3 } },
+      { ...base, quantity: { ...quantity, requested: '4' } },
+      { ...base, quantity: { ...quantity, resulting: '4' } },
+    ]) {
+      expect((yield* ask(sourceWith(valid, preparation))).outcome).not.toBe('STATED');
+    }
+  }),
+);
+
+it.effect('derives no meaning for a Set or configured selection', () =>
   Effect.gen(function* composite() {
     const definition = {
       resourceRef: catalogRef('configuration-definition', '55555555-5555-4555-8555-555555555555'),
       revision: 1,
     };
-    const packageRef = catalogRef('package-definition', '66666666-6666-4666-8666-666666666666');
     for (const extra of [
       { configuration: { choices: [], definition, productRef, variantRef } },
-      { packageOption: { contentRevision: { resourceRef: packageRef, revision: 1 }, optionRef: packageRef } },
       {
         setComposition: {
           resourceRef: catalogRef('set-composition', '77777777-7777-4777-8777-777777777777'),

@@ -1,4 +1,9 @@
 import {
+  CounterpartyCoverageBuildRequestSchema,
+  CounterpartyCoverageSliceSchema,
+} from '@app/assortment-contracts/counterparty-discovery-coverage';
+import type { CounterpartyCoverageBuildRequest } from '@app/assortment-contracts/counterparty-discovery-coverage';
+import {
   GUEST_COVERAGE_PARSE_OPTIONS,
   GuestCoverageBuildRejectionSchema,
   GuestCoverageBuildRequestSchema,
@@ -10,7 +15,6 @@ import type {
   GuestCoverageBuildRejection,
   GuestCoverageBuildRequest,
   GuestCoverageBuildResponse,
-  GuestCoverageSlice,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
   DiscoveryClassificationInactiveSchema,
@@ -28,21 +32,28 @@ import {
 } from '../../shared/domain/decision-contracts.ts';
 import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 import {
-  GuestCoverageApplicabilitySchema,
+  CoverageCounterpartyRefSchema,
+  CoverageApplicabilitySchema,
   GuestCoverageMemberSchema,
+  coverageCounterpartyRef,
   guestCoverageProofId,
   isCoverageIntervalCurrent,
 } from '../../shared/domain/guest-coverage-set.ts';
 import { discoveryClassificationFromObservation } from '../adapters/discovery-category-classification.ts';
 import { GuestBuildOwnerUnavailable, isGuestBuildCatalogBasis } from '../adapters/guest-build-owner-calls.ts';
-import type { GuestBuildOwnerCalls, GuestBuildSliceBasis } from '../adapters/guest-build-owner-calls.ts';
+import type { CoverageSliceBasis, GuestBuildOwnerCalls } from '../adapters/guest-build-owner-calls.ts';
+import { audienceOfColumns, coverageSliceColumns, sameCoverageSlice } from './coverage-audience.ts';
+import type { CoverageAudience, CoverageBuildRequest, CoverageSlice } from './coverage-audience.ts';
 import type { DecisionSetReadTransaction } from './decision-set-reader.ts';
 import {
   decideGuestVisibilityNow,
+  evaluateCounterpartyBuildBatch,
   evaluateGuestBuildBatch,
+  readCounterpartyPolicyValidity,
+  readCounterpartyDecisionSetSnapshot,
   readGuestPolicyValidity,
 } from './discovery-build-decisions.ts';
-import type { GuestBuildProduct, GuestPolicyContext } from './discovery-build-decisions.ts';
+import type { CounterpartyPolicyContext, GuestBuildProduct, GuestPolicyContext } from './discovery-build-decisions.ts';
 import { publishedGuestCoverageRejection } from './guest-coverage-basis.ts';
 import type { GuestCoverageBuildBasis } from './guest-coverage-basis.ts';
 import {
@@ -73,9 +84,40 @@ const UNVERIFIABLE = { outcome: 'UNVERIFIABLE', step: 'STATUS' } as const;
 const STALE = { outcome: 'STALE', step: 'STATUS' } as const;
 
 const reject = (reason: GuestCoverageBuildRejection) => new GuestBuildRejected({ reason });
+
+/** The policy context of a slice, tagged with the audience whose policy decides it. */
+type SlicePolicy =
+  | { readonly audience: 'COUNTERPARTY'; readonly context: CounterpartyPolicyContext }
+  | { readonly audience: 'GUEST'; readonly context: GuestPolicyContext };
+
+/** The decisions of one build page and the policy generation and window they were made under. */
+interface CoverageBuildBatch {
+  readonly decisions: readonly { readonly outcome: string; readonly productRef: CatalogProductRef }[];
+  readonly policyEpoch: string;
+  readonly validUntil: DateTime.Utc | undefined;
+}
+
+/** The decisions of one build page under the policy of the slice's own audience. */
+const evaluateCoverageBuildBatch = (
+  transaction: DecisionSetReadTransaction,
+  policy: SlicePolicy,
+  products: readonly GuestBuildProduct[],
+): Effect.Effect<CoverageBuildBatch, Effect.Error<ReturnType<typeof evaluateGuestBuildBatch>>> =>
+  policy.audience === 'COUNTERPARTY'
+    ? evaluateCounterpartyBuildBatch(transaction, policy.context, products)
+    : evaluateGuestBuildBatch(transaction, policy.context, products);
+
+/** The policy generation and window of the slice's own audience, also for an empty Catalog cover. */
+const readCoveragePolicyValidity = (
+  transaction: DecisionSetReadTransaction,
+  policy: SlicePolicy,
+): Effect.Effect<Omit<CoverageBuildBatch, 'decisions'>, Effect.Error<ReturnType<typeof readGuestPolicyValidity>>> =>
+  policy.audience === 'COUNTERPARTY'
+    ? readCounterpartyPolicyValidity(transaction, policy.context)
+    : readGuestPolicyValidity(transaction, policy.context);
 const rejectWith = (reason: GuestCoverageBuildRejection) => () => reject(reason);
 
-type Request<Step extends GuestCoverageBuildRequest['step']> = Extract<GuestCoverageBuildRequest, { step: Step }>;
+type Request<Step extends CoverageBuildRequest['step']> = Extract<CoverageBuildRequest, { step: Step }>;
 type ProductRefs = Request<'PAGE'>['productRefs'];
 type RepositoryFactory = typeof guestCoverageRepositoryForTransaction;
 type StoreFailure = Effect.Error<ReturnType<RepositoryFactory>>;
@@ -119,7 +161,11 @@ const customerContextModule = 'commerce.customer-context';
  * The slice dimensions exactly as Customer Context attested them, never as a caller wrote them. The storefront is
  * the Storefront Registry application UUID of the owner material; the app slug only selects the slice.
  */
-const sliceRefs = ({ storefrontApplicationId, tuple }: GuestBuildSliceBasis) => ({
+type GuestSliceIdentity = Pick<CoverageSliceBasis, 'basisKey' | 'storefrontApplicationId'> & {
+  readonly tuple: Pick<CoverageSliceBasis['tuple'], 'channel' | 'marketId' | 'sellingLegalEntityId' | 'tenantId'>;
+};
+
+const sliceRefs = ({ storefrontApplicationId, tuple }: GuestSliceIdentity) => ({
   channelRef: ownerRef(tuple.tenantId, 'commerce.channel', 'commerce.channel.channel', tuple.channel),
   commerceMarketRef: ownerRef(
     tuple.tenantId,
@@ -141,64 +187,127 @@ const sliceRefs = ({ storefrontApplicationId, tuple }: GuestBuildSliceBasis) => 
   ),
 });
 
+const SliceTrustedContextSchema = Schema.Struct({
+  ...AssortmentTrustedCommerceContextSchema.fields,
+  commerceMarketRef: AssortmentOwnerResourceRefSchema,
+  storefrontRef: AssortmentOwnerResourceRefSchema,
+});
 const GuestBuildPolicyContextSchema = Schema.toType(
-  Schema.Struct({
-    subject: AssortmentGuestPurchaseContextSchema,
-    trustedContext: Schema.Struct({
-      ...AssortmentTrustedCommerceContextSchema.fields,
-      commerceMarketRef: AssortmentOwnerResourceRefSchema,
-      storefrontRef: AssortmentOwnerResourceRefSchema,
-    }),
-  }),
+  Schema.Struct({ subject: AssortmentGuestPurchaseContextSchema, trustedContext: SliceTrustedContextSchema }),
 );
 const decodePolicyContext = Schema.decodeUnknownEffect(GuestBuildPolicyContextSchema);
-const decodeApplicability = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageApplicabilitySchema));
+const CounterpartyBuildPolicyContextSchema = Schema.toType(
+  Schema.Struct({
+    subject: Schema.Struct({
+      kind: Schema.Literal('IDENTIFIED'),
+      subject: Schema.Struct({ counterpartyRef: CoverageCounterpartyRefSchema, kind: Schema.Literal('COUNTERPARTY') }),
+    }),
+    trustedContext: SliceTrustedContextSchema,
+  }),
+);
+const decodeCounterpartyPolicyContext = Schema.decodeUnknownEffect(CounterpartyBuildPolicyContextSchema);
+const decodeApplicability = Schema.decodeUnknownEffect(Schema.toType(CoverageApplicabilitySchema));
 const decodeSliceBasisKey = Schema.decodeUnknownEffect(GuestCoverageSealSchema.fields.sliceBasisKey);
 const decodeMember = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageMemberSchema));
 const decodeProductRef = Schema.decodeUnknownEffect(CatalogProductRefSchema);
 const decodeSeal = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageSealSchema));
-const decodeSlice = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageSliceSchema));
-const decodeRequest = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageBuildRequestSchema));
+const decodeGuestSlice = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageSliceSchema));
+const decodeCounterpartySlice = Schema.decodeUnknownEffect(Schema.toType(CounterpartyCoverageSliceSchema));
+const decodeGuestRequest = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageBuildRequestSchema));
+const decodeCounterpartyRequest = Schema.decodeUnknownEffect(Schema.toType(CounterpartyCoverageBuildRequestSchema));
+/** A request of one audience never decodes as the other's: each audience has its own exact wire. */
+const decodeRequest = (
+  audience: CoverageAudience,
+  request: CoverageBuildRequest,
+): Effect.Effect<CoverageBuildRequest, Schema.SchemaError> =>
+  audience === 'GUEST'
+    ? decodeGuestRequest(request, GUEST_COVERAGE_PARSE_OPTIONS)
+    : decodeCounterpartyRequest(request, GUEST_COVERAGE_PARSE_OPTIONS);
 const decodeResponse = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageBuildResponseSchema));
 const isInactive = Schema.is(DiscoveryClassificationInactiveSchema);
 
 /**
+ * The Guest policy context of one slice at `operationAt`: the slice dimensions as the owner attested them, and the
+ * Customer Context material basis as the Guest evidence (a build has no Guest admission, and no policy reads it).
+ */
+const guestPolicyContext = (slice: GuestSliceIdentity, operationAt: DateTime.Utc) => {
+  const { tenantId } = slice.tuple;
+  return decodePolicyContext({
+    subject: {
+      guestEvidence: {
+        evidenceRef: ownerRef(
+          tenantId,
+          customerContextModule,
+          'commerce.customer-context.guest-material-basis',
+          slice.basisKey,
+        ),
+        ownerModuleId: customerContextModule,
+      },
+      kind: 'GUEST_PURCHASE_CONTEXT',
+    },
+    trustedContext: { ...sliceRefs(slice), operationTime: operationAt, tenantId },
+  }).pipe(Effect.map((context): GuestPolicyContext => context));
+};
+
+/**
+ * The policy context of one slice at `operationAt` for its own audience: the Guest of the slice, or the one identified
+ * Counterparty of the slice, with the slice dimensions exactly as the owner attested them.
+ */
+const slicePolicyContext = (
+  slice: GuestSliceIdentity,
+  counterpartyId: string | null,
+  operationAt: DateTime.Utc,
+): Effect.Effect<SlicePolicy, Schema.SchemaError> => {
+  if (counterpartyId === null) {
+    return guestPolicyContext(slice, operationAt).pipe(
+      Effect.map((context): SlicePolicy => ({ audience: 'GUEST', context })),
+    );
+  }
+  const { tenantId } = slice.tuple;
+  return decodeCounterpartyPolicyContext({
+    subject: {
+      kind: 'IDENTIFIED',
+      subject: { counterpartyRef: coverageCounterpartyRef(tenantId, counterpartyId), kind: 'COUNTERPARTY' },
+    },
+    trustedContext: { ...sliceRefs(slice), operationTime: operationAt, tenantId },
+  }).pipe(Effect.map((context): SlicePolicy => ({ audience: 'COUNTERPARTY', context })));
+};
+
+/** The applicability every proof of one slice is bound to: its audience and its attested dimensions. */
+const sliceApplicability = (slice: GuestSliceIdentity, counterpartyId: string | null) => {
+  const { tenantId } = slice.tuple;
+  const dimensions = { ...sliceRefs(slice), decisionPurpose: 'VISIBILITY', tenantId };
+  return decodeApplicability(
+    counterpartyId === null
+      ? { ...dimensions, subjectClass: 'GUEST' }
+      : {
+          ...dimensions,
+          counterpartyRef: coverageCounterpartyRef(tenantId, counterpartyId),
+          subjectClass: 'COUNTERPARTY',
+        },
+  );
+};
+
+/**
  * Everything the build derives from the Customer Context basis it obtained itself: the Guest policy context of
  * the slice, the applicability every proof is bound to, the slice key and the end of the material interval.
- * The Guest evidence is the material basis: a build has no Guest admission, and no policy reads it.
  */
 const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* sliceBases(
-  basis: GuestBuildSliceBasis,
+  basis: CoverageSliceBasis,
+  counterpartyId: string | null,
   operationAt: DateTime.Utc,
 ) {
-  const { tenantId } = basis.tuple;
-  const refs = sliceRefs(basis);
-  const [context, applicability, sliceBasisKey] = yield* Effect.all(
+  const [policy, applicability, sliceBasisKey] = yield* Effect.all(
     [
-      decodePolicyContext({
-        subject: {
-          guestEvidence: {
-            evidenceRef: ownerRef(
-              tenantId,
-              customerContextModule,
-              'commerce.customer-context.guest-material-basis',
-              basis.basisKey,
-            ),
-            ownerModuleId: customerContextModule,
-          },
-          kind: 'GUEST_PURCHASE_CONTEXT',
-        },
-        trustedContext: { ...refs, operationTime: operationAt, tenantId },
-      }),
-      decodeApplicability({ ...refs, decisionPurpose: 'VISIBILITY', subjectClass: 'GUEST', tenantId }),
+      slicePolicyContext(basis, counterpartyId, operationAt),
+      sliceApplicability(basis, counterpartyId),
       decodeSliceBasisKey(basis.basisKey),
     ],
     { concurrency: 1 },
   ).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
-  const policyContext: GuestPolicyContext = context;
   return {
     applicability,
-    context: policyContext,
+    policy,
     sliceBasisKey,
     sliceEnd: basis.interval.validUntil,
     storefrontApplicationId: basis.storefrontApplicationId,
@@ -207,22 +316,68 @@ const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* slic
 type SliceBases = Effect.Success<ReturnType<typeof sliceBases>>;
 
 /**
- * Which of `productRefs` the Guest policy of the slice `basis` names admits at `operationAt`, decided under the same
- * Guest policy context a build of that slice uses (`decideGuestVisibilityNow`).
+ * Which of `productRefs` the Guest policy of the slice admits at `operationAt`, decided under the same Guest policy
+ * context a build of that slice uses (`decideGuestVisibilityNow`). The slice is either the Customer Context basis a
+ * verification obtained or the stored build of a seal, which carries the same dimensions and basis key.
  */
 export const decideSliceVisibilityNow = Effect.fn('GuestCoverageEvaluator.decideSliceVisibilityNow')(
   function* decideSliceVisibilityNow(
     transaction: DecisionSetReadTransaction,
-    basis: GuestBuildSliceBasis,
+    slice: GuestSliceIdentity,
     operationAt: DateTime.Utc,
     productRefs: readonly CatalogProductRef[],
   ) {
-    const { context } = yield* sliceBases(basis, operationAt);
+    const context = yield* guestPolicyContext(slice, operationAt).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
     return yield* decideGuestVisibilityNow(transaction, context, productRefs);
   },
 );
 
+/** Every possible positive must be covered by an exact Product ALLOW in the immutable publication.
+ * Boundaries can narrow this population, never add to it. Refuse open-ended or unclassified selectors. */
+export const decideCompanyPublication = Effect.fn('GuestCoverageEvaluator.decideCompanyPublication')(
+  function* decideCompanyPublication(
+    transaction: DecisionSetReadTransaction,
+    slice: CoverageSliceBasis,
+    counterpartyId: string,
+    operationAt: DateTime.Utc,
+    productRefs: readonly CatalogProductRef[],
+  ) {
+    const policy = yield* slicePolicyContext(slice, counterpartyId, operationAt);
+    if (policy.audience !== 'COUNTERPARTY') {
+      return Option.none();
+    }
+    const { candidates, decideProduct, policyEpoch, validUntil } = yield* readCounterpartyDecisionSetSnapshot(
+      transaction,
+      policy.context,
+    );
+    const published = new Set<string>(productRefs.map(({ resourceId }) => resourceId));
+    if (
+      candidates.some(
+        ({ effect, selector }) =>
+          selector.kind !== 'PRODUCT' ||
+          selector.productRef.tenantId !== slice.tuple.tenantId ||
+          (effect === 'ALLOW' && !published.has(selector.productRef.resourceId)),
+      )
+    ) {
+      return Option.none();
+    }
+    const decisions = yield* Effect.forEach(productRefs, (product) => decideProduct(product), { concurrency: 1 });
+    if (decisions.some(({ outcome }) => outcome === 'UNESTABLISHED')) {
+      return Option.none();
+    }
+    return Option.some({
+      eligibleProductIds: decisions.flatMap(({ outcome, productRef }) =>
+        outcome === 'ELIGIBLE' ? [productRef.resourceId] : [],
+      ),
+      policyEpoch,
+      validUntil,
+    });
+  },
+);
+
 interface Environment {
+  /** The one audience the entrypoint builds for; a build of the other audience is unknown to it. */
+  readonly audience: CoverageAudience;
   readonly isCatalogBasis: (stamp: string) => boolean;
   readonly operationAt: DateTime.Utc;
   readonly owners: GuestBuildOwnerCalls;
@@ -235,7 +390,7 @@ interface Environment {
 
 const eligibleSlice = Effect.fn('GuestCoverageEvaluator.eligibleSlice')(function* eligibleSlice(
   env: Environment,
-  slice: GuestCoverageSlice,
+  slice: CoverageSlice,
 ) {
   const sliceAnswer = yield* env.owners.sliceBasis(slice);
   return yield* Match.valueTags(sliceAnswer, {
@@ -244,16 +399,31 @@ const eligibleSlice = Effect.fn('GuestCoverageEvaluator.eligibleSlice')(function
   });
 });
 
-const eligibleBases = (env: Environment, slice: GuestCoverageSlice) =>
-  eligibleSlice(env, slice).pipe(Effect.flatMap((basis) => sliceBases(basis, env.operationAt)));
+const eligibleBases = (env: Environment, slice: CoverageSlice) =>
+  eligibleSlice(env, slice).pipe(
+    Effect.flatMap((basis) => sliceBases(basis, coverageSliceColumns(slice).counterpartyId, env.operationAt)),
+  );
 
-const storedSlice = (build: CoverageBuildRow) =>
-  decodeSlice({
+/** The stored slice of a build of the entrypoint's own audience; a build of the other audience is unknown here. */
+const storedSlice = Effect.fn('GuestCoverageEvaluator.storedSlice')(function* storedSlice(
+  env: Environment,
+  build: CoverageBuildRow,
+) {
+  if (audienceOfColumns(build) !== env.audience) {
+    return yield* reject(BUILD_UNKNOWN);
+  }
+  const columns = {
     channel: build.channel,
     languageTag: build.languageTag,
     marketId: build.marketId,
     storefrontAppId: build.storefrontAppId,
-  }).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+  };
+  const decoded: Effect.Effect<CoverageSlice, Schema.SchemaError> =
+    build.counterpartyId === null
+      ? decodeGuestSlice(columns)
+      : decodeCounterpartySlice({ ...columns, counterpartyId: build.counterpartyId });
+  return yield* decoded.pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
+});
 
 /** The stored build and the fresh owner material name the same Storefront Registry application. */
 const sameApplication = (build: Pick<CoverageBuildRow, 'storefrontApplicationId'>, bases: SliceBases) =>
@@ -348,7 +518,7 @@ interface StagedPart {
   readonly classificationBasis: string;
   readonly ordinal: number;
   readonly part: ClassifiedPart;
-  readonly slice: GuestCoverageSlice;
+  readonly slice: CoverageSlice;
 }
 
 interface Evaluation {
@@ -390,7 +560,7 @@ const positivesOf = (
   env: Environment,
   bases: SliceBases,
   input: StagedPart,
-  batch: Effect.Success<ReturnType<typeof evaluateGuestBuildBatch>>,
+  batch: CoverageBuildBatch,
   validUntil: DateTime.Utc,
 ) =>
   Effect.forEach(
@@ -430,7 +600,7 @@ const evaluateAndStage = Effect.fn('GuestCoverageEvaluator.evaluateAndStage')(fu
   const [batch] = yield* Effect.all(
     [
       env.transact((transaction) =>
-        evaluateGuestBuildBatch(transaction, bases.context, input.part.products).pipe(
+        evaluateCoverageBuildBatch(transaction, bases.policy, input.part.products).pipe(
           Effect.mapError(rejectWith(POLICY_UNAVAILABLE)),
         ),
       ),
@@ -457,7 +627,7 @@ const evaluateAndStage = Effect.fn('GuestCoverageEvaluator.evaluateAndStage')(fu
     Effect.fn('GuestCoverageEvaluator.stageUnderFence')(function* stageUnderFence(
       transaction: DecisionSetReadTransaction,
     ) {
-      const validity = yield* readGuestPolicyValidity(transaction, bases.context).pipe(
+      const validity = yield* readCoveragePolicyValidity(transaction, bases.policy).pipe(
         Effect.mapError(rejectWith(POLICY_UNAVAILABLE)),
       );
       if (validity.policyEpoch !== batch.policyEpoch || !sameEnd(validity.validUntil, batch.validUntil)) {
@@ -520,7 +690,7 @@ const page = Effect.fn('GuestCoverageEvaluator.page')(function* page(env: Enviro
   if (build?.buildKind !== 'COVER') {
     return yield* reject(BUILD_UNKNOWN);
   }
-  const slice = yield* storedSlice(build);
+  const slice = yield* storedSlice(env, build);
   const [bases, part] = yield* Effect.all([eligibleBases(env, slice), classifyPart(env, request.productRefs)], {
     concurrency: 1,
   });
@@ -566,12 +736,9 @@ const impactedSet = Effect.fn('GuestCoverageEvaluator.impactedSet')(function* im
     : yield* reject(BUILD_INCONSISTENT);
 });
 
-/** IMPACTED names the complete changed set between the stored previous seal and the target basis. */
-const sameSlice = (build: CoverageBuildRow, slice: GuestCoverageSlice) =>
-  build.channel === slice.channel &&
-  build.languageTag === slice.languageTag &&
-  build.marketId === slice.marketId &&
-  build.storefrontAppId === slice.storefrontAppId;
+/** The stored build is exactly this slice of this audience. */
+const sameSlice = (build: CoverageBuildRow, slice: CoverageSlice) =>
+  sameCoverageSlice(build, coverageSliceColumns(slice));
 
 type StoredSeal = NonNullable<Effect.Success<ReturnType<typeof readGuestCoverageSeal>>>;
 
@@ -636,7 +803,7 @@ const sealUnderFence = Effect.fn('GuestCoverageEvaluator.sealUnderFence')(functi
   request: Request<'SEAL'>,
   transaction: DecisionSetReadTransaction,
 ) {
-  const validity = yield* readGuestPolicyValidity(transaction, bases.context).pipe(
+  const validity = yield* readCoveragePolicyValidity(transaction, bases.policy).pipe(
     Effect.mapError(rejectWith(POLICY_UNAVAILABLE)),
   );
   const repo = yield* GuestCoverageRepository;
@@ -665,7 +832,7 @@ const seal = Effect.fn('GuestCoverageEvaluator.seal')(function* seal(env: Enviro
   if (build?.buildKind !== 'COVER') {
     return yield* reject(BUILD_UNKNOWN);
   }
-  const bases = yield* eligibleBases(env, yield* storedSlice(build));
+  const bases = yield* eligibleBases(env, yield* storedSlice(env, build));
   yield* requireSameApplication(build, bases);
   const row = yield* env.store((transaction) => sealUnderFence(env, bases, request, transaction));
   const published = yield* publishedSeal(row).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
@@ -685,11 +852,12 @@ const readStatus = Effect.fn('GuestCoverageEvaluator.readStatus')(function* read
     : undefined;
 });
 
-const statusBases = (env: Environment, slice: GuestCoverageSlice) =>
+const statusBases = (env: Environment, slice: CoverageSlice) =>
   env.owners.sliceBasis(slice).pipe(
     Effect.flatMap((sliceAnswer) =>
       Match.valueTags(sliceAnswer, {
-        ELIGIBLE: ({ basis }) => sliceBases(basis, env.operationAt).pipe(Effect.option),
+        ELIGIBLE: ({ basis }) =>
+          sliceBases(basis, coverageSliceColumns(slice).counterpartyId, env.operationAt).pipe(Effect.option),
         NOT_APPLICABLE: () => Effect.succeed(Option.none<SliceBases>()),
       }),
     ),
@@ -715,7 +883,7 @@ const status = Effect.fn('GuestCoverageEvaluator.status')(function* status(
         return Option.none();
       }
       const policy = Option.isSome(bases)
-        ? yield* readGuestPolicyValidity(transaction, bases.value.context)
+        ? yield* readCoveragePolicyValidity(transaction, bases.value.policy)
         : undefined;
       return Option.some({ build: stored.build, policy, record: stored.seal });
     }),
@@ -752,21 +920,24 @@ const asOwnerUnavailable = <E>(failure: E) =>
     : new GuestBuildOwnerUnavailable({ cause: failure, reason: 'The coverage store could not answer the build' });
 
 /**
- * One build operation of the projection workload. The request is decoded strictly again, so a caller can never
- * hand Assortment a Customer Context basis, a slice key or classification material: Assortment obtains each of
- * them itself, with a fresh delegated assertion per owner call, and never inside a local transaction. Every
- * non-retryable outcome is a typed answer; only a retryable owner or store failure fails.
+ * One build operation of the projection workload for one audience. The request is decoded strictly again with that
+ * audience's own wire, so a caller can never hand Assortment a Customer Context basis, a slice key or classification
+ * material, nor continue a build of the other audience: Assortment obtains each of them itself, with a fresh delegated
+ * assertion per owner call, and never inside a local transaction. Every non-retryable outcome is a typed answer; only
+ * a retryable owner or store failure fails.
  */
-export const resolveGuestBuildCoverageWith = Effect.fn('GuestCoverageEvaluator.resolve')(function* resolve<
+const resolveCoverageBuild = Effect.fn('GuestCoverageEvaluator.resolve')(function* resolve<
   Transaction extends DecisionSetReadTransaction,
 >(
-  request: GuestCoverageBuildRequest,
+  audience: CoverageAudience,
+  request: CoverageBuildRequest,
   scope: OperationalScope,
   owners: GuestBuildOwnerCalls,
   transact: GuestBuildTransact<Transaction>,
   repositoryFor: GuestBuildRepositoryFor<Transaction>,
 ) {
   const env: Environment = {
+    audience,
     isCatalogBasis: (stamp) => isGuestBuildCatalogBasis(scope, stamp),
     operationAt: yield* DateTime.now,
     owners,
@@ -780,7 +951,7 @@ export const resolveGuestBuildCoverageWith = Effect.fn('GuestCoverageEvaluator.r
       ),
     transact: (work) => transact(work),
   };
-  const decoded = yield* decodeRequest(request, GUEST_COVERAGE_PARSE_OPTIONS).pipe(Effect.option);
+  const decoded = yield* decodeRequest(audience, request).pipe(Effect.option);
   if (Option.isNone(decoded)) {
     const refused: GuestCoverageBuildResponse =
       request.step === 'STATUS'
@@ -822,6 +993,27 @@ export const resolveGuestBuildCoverageWith = Effect.fn('GuestCoverageEvaluator.r
   return built;
 });
 
+/** One Guest build operation: the public Guest of a B2C slice. */
+export const resolveGuestBuildCoverageWith = <Transaction extends DecisionSetReadTransaction>(
+  request: GuestCoverageBuildRequest,
+  scope: OperationalScope,
+  owners: GuestBuildOwnerCalls,
+  transact: GuestBuildTransact<Transaction>,
+  repositoryFor: GuestBuildRepositoryFor<Transaction>,
+) => resolveCoverageBuild('GUEST', request, scope, owners, transact, repositoryFor);
+
+/**
+ * One Counterparty build operation: the set of exactly one Counterparty on a B2B slice. A Counterparty build only ever
+ * continues a Counterparty build of the same Counterparty, and its seal states that Counterparty's Products only.
+ */
+export const resolveCounterpartyBuildCoverageWith = <Transaction extends DecisionSetReadTransaction>(
+  request: CounterpartyCoverageBuildRequest,
+  scope: OperationalScope,
+  owners: GuestBuildOwnerCalls,
+  transact: GuestBuildTransact<Transaction>,
+  repositoryFor: GuestBuildRepositoryFor<Transaction>,
+) => resolveCoverageBuild('COUNTERPARTY', request, scope, owners, transact, repositoryFor);
+
 /** The production binding: the seller-scoped coverage store of the build read's own transaction. */
 export const resolveGuestBuildCoverage = (
   request: GuestCoverageBuildRequest,
@@ -829,3 +1021,11 @@ export const resolveGuestBuildCoverage = (
   owners: GuestBuildOwnerCalls,
   transact: GuestBuildTransact,
 ) => resolveGuestBuildCoverageWith(request, scope, owners, transact, guestCoverageRepositoryForTransaction);
+
+/** The production binding of a company build: the same seller-scoped coverage store, keyed by the company. */
+export const resolveCounterpartyBuildCoverage = (
+  request: CounterpartyCoverageBuildRequest,
+  scope: OperationalScope,
+  owners: GuestBuildOwnerCalls,
+  transact: GuestBuildTransact,
+) => resolveCounterpartyBuildCoverageWith(request, scope, owners, transact, guestCoverageRepositoryForTransaction);

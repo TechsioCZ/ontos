@@ -1,11 +1,11 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Effect, Match, Schema, Stream } from 'effect';
+import { Effect, Match, Option, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import type { MediaAssetRef } from '../../resources/media-asset.ts';
 import { representationCapability } from './capabilities.ts';
 import type { RepresentationTextAdapter } from './capabilities.ts';
-import { RepresentationExtractionFailure } from './extraction-error.ts';
+import { extractionFailure as fail } from './extraction-error.ts';
 import type { ExtractionFailureReason } from './extraction-error.ts';
 import { representationIdentityKey } from './contracts.ts';
 import type {
@@ -17,9 +17,11 @@ import type {
 } from './contracts.ts';
 import { MalformedCsvCell, malformedCsvCellLocus, representationFragmentLocus } from './fragment-locus.ts';
 import type { MalformedCsvCellLocus } from './fragment-locus.ts';
+import { extractHtml, RepresentationHtmlTokenizer } from './html-extraction.ts';
 import { representationUseBarrier, snapshotRepresentationIdentity } from './source.ts';
 import type { RepresentationSourceState, RepresentationUseObservation } from './source.ts';
 
+export { RepresentationHtmlTokenizer } from './html-extraction.ts';
 export { representationFragmentLocus } from './fragment-locus.ts';
 
 const utf8Signature = '\uFEFF';
@@ -74,13 +76,9 @@ export type DeterministicExtractionOutcome =
         | 'governed_byte_read_unavailable'
         | 'authority_unready'
         | 'adapter_missing'
-        | 'html_parser_missing'
         | 'model_not_activated'
         | 'incompatible_extractor';
     };
-
-const fail = (reason: NonCsvFailureReason, cause?: unknown) =>
-  Object.assign(new RepresentationExtractionFailure({ cause, reason }), { reason });
 
 type DeterministicExtractionFailure = ReturnType<typeof fail>;
 
@@ -261,10 +259,35 @@ const extractCsv = Effect.fn('Representations.extractCsv')(function* extractCsv(
   return fragments;
 });
 
-const extractWithAdapter = (adapter: RepresentationTextAdapter, text: string, limits: RepresentationExtractionLimits) =>
+export const textExtractionCapability = (identity: RepresentationIdentity) => {
+  const capability = representationCapability(identity.format, identity.kind);
+  if (capability.kind === 'unavailable') {
+    return { kind: 'unready', reason: capability.reason } as const;
+  }
+  if (
+    identity.generation.extractorId !== capability.extractorId ||
+    identity.generation.extractorVersion !== capability.extractorVersion
+  ) {
+    return { kind: 'unready', reason: 'incompatible_extractor' } as const;
+  }
+  return capability;
+};
+
+const resolveAdapter = (adapter: RepresentationTextAdapter) =>
   Match.value(adapter).pipe(
-    Match.when('txt', () => extractTxt(text, limits)),
-    Match.when('csv', () => extractCsv(text, limits)),
+    Match.when('txt', () => Effect.succeed(extractTxt)),
+    Match.when('csv', () => Effect.succeed(extractCsv)),
+    Match.when('html', () =>
+      Effect.serviceOption(RepresentationHtmlTokenizer).pipe(
+        Effect.map(
+          Option.match({
+            onNone: () => null,
+            onSome: (tokenizer) => (text: string, limits: RepresentationExtractionLimits) =>
+              extractHtml(text, limits.maxFragments, tokenizer),
+          }),
+        ),
+      ),
+    ),
     Match.exhaustive,
   );
 
@@ -286,15 +309,13 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
     if (representationUseBarrier(input.source, identity.scope, identity.source, input.observation) !== undefined) {
       return { kind: 'unready', reason: 'authority_unready' } as const;
     }
-    const capability = representationCapability(identity.format, identity.kind);
-    if (capability.kind === 'unavailable') {
-      return { kind: 'unready', reason: capability.reason } as const;
+    const capability = textExtractionCapability(identity);
+    if (capability.kind === 'unready') {
+      return capability;
     }
-    if (
-      identity.generation.extractorId !== capability.extractorId ||
-      identity.generation.extractorVersion !== capability.extractorVersion
-    ) {
-      return { kind: 'unready', reason: 'incompatible_extractor' } as const;
+    const extract = yield* resolveAdapter(capability.adapter);
+    if (extract === null) {
+      return { kind: 'unready', reason: 'adapter_missing' } as const;
     }
     if (reader === null) {
       return { kind: 'unready', reason: 'governed_byte_read_unavailable' } as const;
@@ -321,7 +342,7 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
       if (text.length > limits.maxCharacters) {
         return yield* fail('character_limit');
       }
-      const fragments = yield* extractWithAdapter(capability.adapter, text, limits);
+      const fragments = yield* extract(text, limits);
       return {
         content: { fragments, kind: 'text_extraction', provenance: 'machine_extraction' },
         identityKey: representationIdentityKey(identity),

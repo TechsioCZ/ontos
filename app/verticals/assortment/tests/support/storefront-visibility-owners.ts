@@ -40,7 +40,15 @@ export interface OwnerWorld {
   readonly marketRevision: number;
   /** What Catalog states of the asked Selection, Unit and Quantity, and the revision a stated meaning rests on. */
   readonly meaning: 'SELECTION_NOT_CURRENT' | 'STATED';
+  readonly meaningId?: string;
   readonly meaningRevision: number;
+  readonly meaningSources?: readonly [string, ...string[]];
+  readonly meaningTimes?: (
+    now: DateTime.Utc,
+  ) => Pick<
+    Extract<typeof SelectionStockMeaningResponseSchema.Type, { outcome: 'STATED' }>,
+    'assessedAt' | 'validUntil'
+  >;
   readonly products: ReadonlyMap<string, CatalogProductFact>;
   /** The Channels the application states as open to anyone for publication; it states none by default. */
   readonly publicChannels?: readonly ('B2B' | 'B2C')[];
@@ -225,16 +233,25 @@ export const classificationAnswer = (
 };
 
 const meaningAnswer = (world: OwnerWorld, { selection }: SelectionStockMeaningRequest) =>
-  answered(
-    SelectionStockMeaningResponseSchema,
-    world.meaning === 'STATED'
-      ? {
-          assessedAt: '2030-01-01T00:00:00.000Z',
-          exactSelectionMeaning: { id: `catalog-variant:${selection.variantRef.resourceId}`, kind: 'PRODUCT_VARIANT' },
-          outcome: 'STATED',
-          sourceRevisionRefs: [`commerce.catalog.variant:${selection.variantRef.resourceId}@${world.meaningRevision}`],
-        }
-      : { outcome: world.meaning },
+  DateTime.now.pipe(
+    Effect.flatMap((now) =>
+      answered(
+        SelectionStockMeaningResponseSchema,
+        world.meaning === 'STATED'
+          ? {
+              ...(world.meaningTimes?.(now) ?? { assessedAt: DateTime.formatIso(now) }),
+              exactSelectionMeaning: {
+                id: world.meaningId ?? `catalog-variant:${selection.variantRef.resourceId}`,
+                kind: 'PRODUCT_VARIANT',
+              },
+              outcome: 'STATED',
+              sourceRevisionRefs: world.meaningSources ?? [
+                `commerce.catalog.variant:${selection.variantRef.resourceId}@${world.meaningRevision}`,
+              ],
+            }
+          : { outcome: world.meaning },
+      ),
+    ),
   );
 
 export const OwnerCallSchema = Schema.Literals([

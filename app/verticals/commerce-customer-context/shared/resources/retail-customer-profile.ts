@@ -68,4 +68,7 @@ export const retailCustomerProfileResourceDescriptor = {
   key: 'commerce.customer-context.retail-customer-profile',
   label: 'Retail Customer Profile',
   owningModuleId: 'commerce.customer-context',
+  recordPage: {
+    none: 'Customer Context reads a retail customer only together with its purchasing subject, never by the profile alone.',
+  },
 } as const satisfies OntosResourceType;

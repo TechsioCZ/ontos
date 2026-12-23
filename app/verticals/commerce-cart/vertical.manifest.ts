@@ -10,15 +10,19 @@ import {
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
+import { commerceCartReadOpenSelectionPopulationPermission } from './shared/permissions/commerce-cart-read-open-selection-population.ts';
 // <generated-module-manifest-imports>
 import { cartResourceDescriptor } from './shared/resources/cart.ts';
 import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
-import { commerceCartReadOpenSelectionPopulationPermission } from './shared/permissions/commerce-cart-read-open-selection-population.ts';
 import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts';
 import { FinalCartCandidateApi } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
 import { finalCartCandidateResourceDescriptor } from './shared/resources/final-cart-candidate.ts';
 import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candidate.action.ts';
 import { initializePopulationAuthorityAction } from './src/actions/initialize-population-authority.action.ts';
+import { MarketAffectedUseApi } from '@app/commerce-cart-finalization-contracts/market-affected-use';
+import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
+import { OpenSelectionImpactBasisApi } from './shared/apis/open-selection-impact-basis.ts';
+import { openSelectionImpactBasisRead } from './src/api/open-selection-impact-basis.read.ts';
 import { OpenSelectionPopulationApi } from '@app/commerce-cart-contracts/open-selection-population';
 import { PreapprovalCartObservationApi } from '@app/commerce-cart-contracts/preapproval-cart-observation';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
@@ -68,6 +72,8 @@ export const commerceCartManifest = defineOntosModuleManifest({
     api: {
       // <generated-module-manifest-apis>
       'final-cart-candidate': FinalCartCandidateApi,
+      'market-affected-use': MarketAffectedUseApi,
+      'open-selection-impact-basis': OpenSelectionImpactBasisApi,
       'open-selection-population': OpenSelectionPopulationApi,
       'preapproval-cart-observation': PreapprovalCartObservationApi,
       // </generated-module-manifest-apis>
@@ -82,6 +88,16 @@ export const commerceCartManifest = defineOntosModuleManifest({
       // </generated-module-manifest-components>
     },
     events: [],
+    operationContracts: [
+      // <generated-module-manifest-operation-contracts>
+      { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
+      {
+        apiKey: 'open-selection-impact-basis',
+        operationKey: 'openSelectionImpactBasis.execute',
+        registration: openSelectionImpactBasisRead,
+      },
+      // </generated-module-manifest-operation-contracts>
+    ],
     reports: [
       // <generated-module-manifest-reports>
       // </generated-module-manifest-reports>

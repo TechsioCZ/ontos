@@ -6,7 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./current-pricing-alternatives": "./src/apis/current-pricing-alternatives.ts",
     "./current-pricing-decision": "./src/apis/current-pricing-decision.ts",
+    "./current-pricing-alternatives/client": "./src/api/current-pricing-alternatives-client.ts",
     "./current-pricing-decision/client": "./src/api/current-pricing-decision-client.ts",
     "./current-supported-currencies": "./src/apis/current-supported-currencies.ts",
     "./current-supported-currencies/client": "./src/api/current-supported-currencies-client.ts",
@@ -84,6 +86,7 @@
   "ontosContractOwner": {
     "appId": "pricing",
     "moduleApis": [
+      "current-pricing-alternatives",
       "current-pricing-decision",
       "current-supported-currencies",
       "price-definition",

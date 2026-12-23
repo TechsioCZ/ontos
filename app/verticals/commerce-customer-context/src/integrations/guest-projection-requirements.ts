@@ -1,3 +1,4 @@
+import { b2bProjectionMarketTupleOperation } from '@app/commerce-market-catalog/api/b2b-projection-market-tuple';
 import { guestProjectionMarketTupleOperation } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import type { OntosOperationRequirementSchema, OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -54,3 +55,55 @@ export const guestProjectionOperationRequirements = calls.map((call) => ({
   key: call.operationRequirementKey,
   provider: call.provider,
 })) satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+
+export const b2bProjectionBasisEntrypoint = 'commerce.customer-context.api.b2b-discovery-slice-basis';
+
+/**
+ * The B2B basis asks the Storefront Registry under its own requirement: the same registered workload call as the Guest
+ * basis, answered for the B2B Channel.
+ */
+export const b2bProjectionRegistryCall = {
+  ...guestProjectionRegistryCall,
+  operationRequirementKey: 'commerce.customer-context.requirement.b2b-projection-storefront',
+} as const;
+
+/**
+ * The B2B basis asks Market Catalog for the exact B2B tuple through Market's B2B read, a declaration of its own: the
+ * Guest basis can never obtain B2B Market facts, and the B2B basis never obtains Guest ones.
+ */
+export const b2bProjectionMarketCall = {
+  audience: 'commerce-market-catalog',
+  declarationKey: 'commerce.market-catalog.b2b-projection-market-tuple.read',
+  evidence: 'commerce.market-catalog.evidence.b2b-projection-market-tuple',
+  legalEntityScope: 'required',
+  operationRequirementKey: 'commerce.customer-context.requirement.b2b-projection-market-tuple',
+  provider: b2bProjectionMarketTupleOperation.provider,
+} as const;
+
+const b2bCalls = [b2bProjectionRegistryCall, b2bProjectionMarketCall];
+
+export const b2bProjectionOperationRequirements = b2bCalls.map((call) => ({
+  callers: [
+    { declarationKey: call.declarationKey, kind: 'registered', legalEntityScope: 'subject', pinPrincipal: false },
+  ],
+  condition: 'commerce.customer-context.condition.b2b-discovery-slice-basis-required',
+  entrypointKey: b2bProjectionBasisEntrypoint,
+  evidence: [call.evidence],
+  key: call.operationRequirementKey,
+  provider: call.provider,
+})) satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+
+/**
+ * The B2B basis's Market call, registered for each discovery build source. Its Registry call is the Guest basis's
+ * registration, answered for the B2B Channel.
+ */
+export const b2bProjectionWorkloadCalls = Object.values(guestProjectionSourceWorkloads).map((sourceWorkloadKey) => ({
+  audience: b2bProjectionMarketCall.audience,
+  declarationKey: b2bProjectionMarketCall.declarationKey,
+  entrypointKey: b2bProjectionMarketCall.provider.entrypointKey,
+  jobKey: guestProjectionJobKey,
+  legalEntityScope: b2bProjectionMarketCall.legalEntityScope,
+  schemaVersion: b2bProjectionMarketCall.provider.schemaVersion,
+  sourceWorkloadKey,
+  workloadKey,
+})) satisfies readonly OntosRegisteredWorkloadCallInput[];

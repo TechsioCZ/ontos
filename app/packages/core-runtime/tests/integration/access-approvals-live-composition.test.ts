@@ -83,6 +83,8 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  *   production execution, the owner handler, crash recovery and HTTP belong to the Action lane.
  */
 const migrationName = '20261103093547_authorization-v2-access-intent';
+/** The release's retirement column (`retired_json`), which the access store reads with every release. */
+const retirementMigrationName = '20261212150000_access-capability-retirement';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const TENANT = TenantIdSchema.make(uid(1));
@@ -251,6 +253,11 @@ const replaceDatabase = (configuration: DatabaseConfigValue, database: string): 
 const applyAccessMigration = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyAccessMigrationEffect() {
     const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
+    // Only the column: the rest of that migration extends the release actor's trigger, which this schema lacks.
+    const [retirementColumn = ''] = readMigrationStatements(
+      new URL('../../drizzle/', import.meta.url),
+      retirementMigrationName,
+    );
     const statements = [
       'create schema core',
       'create table core.tenants (tenant_id uuid primary key)',
@@ -293,6 +300,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
        end
        $$`,
       ...migration,
+      retirementColumn,
       ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',
       'grant select on all tables in schema core to ontos_runtime',

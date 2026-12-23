@@ -1,3 +1,5 @@
+import { answerAccount } from './bff/search-account.ts';
+import { accountPath } from './search/account-wire.ts';
 import type { ConnectionValue, StorefrontDeploymentValue } from '@app/storefront-foundation/host/deployment';
 import { normalizeRequestPath } from '@app/storefront-foundation/address';
 import {
@@ -50,6 +52,7 @@ export const storefrontServerLayer = D24Reader.connectionLayer.pipe(
       connectionLayer,
       StorefrontSecurity.layer,
       FetchHttpClient.layer,
+      Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'error' }),
       SecureRandom.layerWebCrypto,
       Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       Kdf.layerWebCrypto,
@@ -156,6 +159,10 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   const query = pageQuery(profile, request);
   if (Predicate.isNumber(query)) {
     return refuse(query);
+  }
+  // Session revocation must still run when catalog resolution is down.
+  if (new URL(request.url).pathname === accountPath) {
+    return Option.some(yield* answerAccount(profile, request).pipe(withNewD24Page(3)));
   }
   const outcome = yield* fetchPage(query, profile);
   if (Result.isFailure(outcome)) {

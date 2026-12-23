@@ -1,6 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { CommerceSourceProcessingEligibility } from '../../src/integrations/source-processing-eligibility.ts';
 import { ReadPermissionDenied } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { createActionCollector, getActionHandler } from '@app/core-runtime/testing/actions';
 import { Effect, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -229,7 +230,7 @@ it.effect('rejects source workload manual paths before any native or Party servi
     }
     expect(calls).toBe(0);
     expect(collector.snapshot().domainEvents).toHaveLength(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provide([NodeCrypto.layer, UnrecordedStaffWritersLive])),
 );
 it('rejects postal content in immutable minimal original receipts', () => {
   const receipt = {

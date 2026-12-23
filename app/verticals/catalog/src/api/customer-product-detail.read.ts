@@ -6,7 +6,7 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { BigDecimal, Effect, Option } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import {
   CustomerProductDetailRequestSchema,
@@ -15,10 +15,24 @@ import {
 import type {
   CustomerProductDetailRequest,
   CustomerProductDetailResponse,
+  CustomerVariantAxisValueItem,
+  CustomerVariantAxisValueKey,
 } from '@app/catalog-customer-product-contracts/customer-product-detail';
 
+import type {
+  CustomerAttributeValueId,
+  CustomerMeasurementUnitId,
+  CustomerVariantAxisId,
+} from '@app/catalog-customer-product-contracts/customer-product';
+
 import { customerProductReadsForScope } from '../persistence/customer-product-reads.ts';
-import type { CustomerProductReads } from '../persistence/customer-product-reads.ts';
+import type {
+  CustomerAxisLabels,
+  CustomerMeasurementForm,
+  CustomerProductReads,
+  CustomerRecordedAxisItem,
+  CustomerRecordedVariant,
+} from '../persistence/customer-product-reads.ts';
 
 /** One answer for absent, inactive and not Catalog-ready, so hidden Products are not disclosed. */
 const notFound = () =>
@@ -32,6 +46,213 @@ const unavailable = <Cause>(cause: Cause) => {
   Object.defineProperty(error, 'cause', { configurable: true, value: cause });
   return error;
 };
+
+/** One axis value with its items in the customer form, before any label is attached. */
+type DisclosedItem =
+  | { readonly kind: 'CONTROLLED'; readonly valueId: CustomerAttributeValueId }
+  | { readonly amount: string; readonly kind: 'MEASUREMENT'; readonly unitId: CustomerMeasurementUnitId }
+  | { readonly kind: 'SPECIAL'; readonly state: 'NONE' | 'NOT_APPLICABLE' | 'UNKNOWN' };
+
+interface DisclosedValue {
+  readonly items: readonly DisclosedItem[];
+  readonly key: CustomerVariantAxisValueKey;
+}
+
+/** One axis with each listed Variant's value on it, in the listed order. */
+interface CandidateAxis {
+  readonly axisId: CustomerVariantAxisId;
+  readonly values: readonly {
+    readonly items: readonly CustomerRecordedAxisItem[];
+    readonly key: CustomerVariantAxisValueKey;
+  }[];
+}
+
+/**
+ * The axes, in Catalog's axis order, on which every listed Variant has exactly one value whose stored items have a
+ * customer form and are not text, and on which the listed Variants do not all have the same value: only such an axis
+ * tells listed Variants apart. Only listed Variants are read, so nothing of an unlisted one shows.
+ */
+const candidateAxesOf = (listed: readonly CustomerRecordedVariant[]) => {
+  const axisIds = [...new Set(listed.flatMap(({ axisValues }) => axisValues.map(({ axisId }) => axisId)))];
+  const carriedOn = (axisId: CustomerVariantAxisId) =>
+    listed.map(({ axisValues }) => axisValues.filter((value) => value.axisId === axisId));
+  const candidates = axisIds.flatMap((axisId): CandidateAxis[] => {
+    const told = carriedOn(axisId).flatMap(([value, ...rest]) =>
+      value?.items === undefined || rest.length > 0 || value.items.some(({ kind }) => kind === 'TEXT')
+        ? []
+        : [{ items: value.items, key: value.key }],
+    );
+    return told.length === listed.length && new Set(told.map(({ key }) => key)).size > 1
+      ? [{ axisId, values: told }]
+      : [];
+  });
+  // A stored item no owner write produces: its axis is left out and the Product keeps the whole-Variant choice.
+  const unreadable = axisIds.filter((axisId) =>
+    carriedOn(axisId).some((carried) => carried.some(({ items }) => items === undefined)),
+  );
+  return { candidates, unreadable };
+};
+
+/** What Catalog lets a Guest see of the candidate axes' values, read only as far as they need it. */
+interface Disclosure {
+  readonly controlled: ReadonlySet<string>;
+  readonly granted: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly measurements: ReadonlyMap<string, CustomerMeasurementForm>;
+}
+
+const disclosedItem = (
+  axisId: CustomerVariantAxisId,
+  item: CustomerRecordedAxisItem,
+  { controlled, measurements }: Disclosure,
+): Option.Option<DisclosedItem> => {
+  if (item.kind === 'CONTROLLED') {
+    return controlled.has(item.valueId) ? Option.some(item) : Option.none();
+  }
+  if (item.kind === 'MEASUREMENT') {
+    const form = measurements.get(axisId);
+    return form === undefined
+      ? Option.none()
+      : form(item).pipe(Option.map(({ amount, unitId }) => ({ amount, kind: item.kind, unitId })));
+  }
+  return item.kind === 'SPECIAL' ? Option.some(item) : Option.none();
+};
+
+const kindRank = { CONTROLLED: 1, MEASUREMENT: 0, SPECIAL: 2 } as const;
+const specialRank = { NONE: 0, NOT_APPLICABLE: 1, UNKNOWN: 2 } as const;
+const textOrder = (left: string, right: string) => {
+  if (left === right) {
+    return 0;
+  }
+  return left < right ? -1 : 1;
+};
+const amountOrder = (left: string, right: string) =>
+  Option.match(Option.all([BigDecimal.fromString(left), BigDecimal.fromString(right)]), {
+    onNone: () => textOrder(left, right),
+    onSome: ([a, b]) => BigDecimal.Order(a, b),
+  });
+
+const itemOrder = (left: DisclosedItem, right: DisclosedItem): number => {
+  if (left.kind !== right.kind) {
+    return kindRank[left.kind] - kindRank[right.kind];
+  }
+  if (left.kind === 'MEASUREMENT' && right.kind === 'MEASUREMENT') {
+    return amountOrder(left.amount, right.amount) || textOrder(left.unitId, right.unitId);
+  }
+  if (left.kind === 'CONTROLLED' && right.kind === 'CONTROLLED') {
+    return textOrder(left.valueId, right.valueId);
+  }
+  return left.kind === 'SPECIAL' && right.kind === 'SPECIAL' ? specialRank[left.state] - specialRank[right.state] : 0;
+};
+
+/**
+ * Catalog keeps the allowed values of an axis as a set, with no order of its own, so values are stated in an order
+ * of the values themselves: measurements by exact amount, then Controlled Attribute Values by id, then the special
+ * states. The order does not depend on which Variants are listed or how they sort.
+ */
+const valueOrder = (left: DisclosedValue, right: DisclosedValue): number => {
+  for (let index = 0; index < Math.min(left.items.length, right.items.length); index += 1) {
+    const [a, b] = [left.items[index], right.items[index]];
+    const order = a === undefined || b === undefined ? 0 : itemOrder(a, b);
+    if (order !== 0) {
+      return order;
+    }
+  }
+  return left.items.length - right.items.length || textOrder(left.key, right.key);
+};
+
+/**
+ * A candidate axis whose every value Catalog discloses: each listed Variant's value on it is granted for display, each
+ * Controlled Attribute Value is in effect, and each measurement has the form its unit binding publishes. Otherwise none.
+ */
+const disclosedAxis = (
+  axis: CandidateAxis,
+  variantIds: readonly string[],
+  disclosure: Disclosure,
+): Option.Option<{ readonly axisId: CustomerVariantAxisId; readonly values: readonly DisclosedValue[] }> => {
+  if (!variantIds.every((variantId) => disclosure.granted.get(variantId)?.has(axis.axisId) === true)) {
+    return Option.none();
+  }
+  return Option.all(
+    axis.values.map(({ items, key }) =>
+      Option.all(items.map((item) => disclosedItem(axis.axisId, item, disclosure))).pipe(
+        Option.map((disclosed) => ({ items: disclosed, key })),
+      ),
+    ),
+  ).pipe(
+    Option.map((values) => ({
+      axisId: axis.axisId,
+      values: [...new Map(values.map((value) => [value.key, value])).values()].toSorted(valueOrder),
+    })),
+  );
+};
+
+/** Labels go only where Catalog approved and granted one in exactly the requested locale; none is borrowed. */
+const labelledItem = (item: DisclosedItem, labels: CustomerAxisLabels): CustomerVariantAxisValueItem => {
+  if (item.kind === 'CONTROLLED') {
+    const label = labels.values.get(item.valueId);
+    return label === undefined ? item : { ...item, label };
+  }
+  if (item.kind === 'MEASUREMENT') {
+    const unitLabel = labels.units.get(item.unitId);
+    return unitLabel === undefined ? item : { ...item, unitLabel };
+  }
+  return item;
+};
+
+const labelled = (
+  axes: readonly { readonly axisId: CustomerVariantAxisId; readonly values: readonly DisclosedValue[] }[],
+  labels: CustomerAxisLabels,
+) =>
+  axes.map(({ axisId, values }) => {
+    const axisLabel = labels.axes.get(axisId);
+    const axis = {
+      axisId,
+      values: values.map(({ items, key }) => ({ items: items.map((item) => labelledItem(item, labels)), key })),
+    };
+    return axisLabel === undefined ? axis : { ...axis, label: axisLabel };
+  });
+
+const itemsOf = (axes: readonly CandidateAxis[]) =>
+  axes.flatMap(({ axisId, values }) => values.flatMap(({ items }) => items.map((item) => ({ axisId, item }))));
+
+/** The axes Catalog discloses of the candidates, reading each owner fact only for the axes and values that need it. */
+const disclosedAxesOf = Effect.fn('CustomerProductDetailRead.disclosedAxes')(function* disclosedAxesOf(
+  services: CustomerProductReads,
+  candidates: readonly CandidateAxis[],
+  variantIds: CustomerRecordedVariant['variantId'][],
+  locale: string,
+) {
+  if (candidates.length === 0) {
+    return [];
+  }
+  const items = itemsOf(candidates);
+  const valueIds = [...new Set(items.flatMap(({ item }) => (item.kind === 'CONTROLLED' ? [item.valueId] : [])))];
+  const measured = [...new Set(items.flatMap(({ axisId, item }) => (item.kind === 'MEASUREMENT' ? [axisId] : [])))];
+  // One transaction connection: the reads stay sequential.
+  const [granted, controlled, measurements] = yield* Effect.all(
+    [
+      services.axisValueGrants(
+        variantIds,
+        candidates.map(({ axisId }) => axisId),
+      ),
+      services.disclosedControlledValues(valueIds),
+      services.axisMeasurements(measured),
+    ],
+    { concurrency: 1 },
+  );
+  const disclosure: Disclosure = { controlled, granted, measurements };
+  const disclosed = candidates.flatMap((axis) => Option.toArray(disclosedAxis(axis, variantIds, disclosure)));
+  if (disclosed.length === 0) {
+    return [];
+  }
+  const shown = disclosed.flatMap(({ values }) => values.flatMap(({ items: carried }) => carried));
+  const labels = yield* services.axisLabels(locale, {
+    axisIds: disclosed.map(({ axisId }) => axisId),
+    unitIds: [...new Set(shown.flatMap((item) => (item.kind === 'MEASUREMENT' ? [item.unitId] : [])))],
+    valueIds: [...new Set(shown.flatMap((item) => (item.kind === 'CONTROLLED' ? [item.valueId] : [])))],
+  });
+  return labelled(disclosed, labels);
+});
 
 export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.read')(
   function* readCustomerProductDetail(
@@ -47,32 +268,45 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
       return yield* notFound();
     }
     const summary = yield* services.summary(input.productId, input.locale).pipe(Effect.mapError(unavailable));
-    const variantIds = yield* services.recordedVariantIds(input.productId).pipe(Effect.mapError(unavailable));
+    const recorded = yield* services.recordedVariants(input.productId).pipe(Effect.mapError(unavailable));
     // A verified Current absence of recorded combinations is an answer; an unverifiable read has already failed above.
-    if (variantIds.length === 0) {
+    if (recorded.length === 0) {
       return { ...summary, variants: [] };
     }
+    const listed = recorded.toSorted((left, right) => (left.variantId < right.variantId ? -1 : 1));
+    const variantIds = listed.map(({ variantId }) => variantId);
+    const { candidates, unreadable } = candidateAxesOf(listed);
+    if (unreadable.length > 0) {
+      yield* Effect.logWarning('A recorded Variant Axis value has no customer form', { axisIds: unreadable });
+    }
     // One transaction connection: the reads stay sequential.
-    const [units, facts, packs] = yield* Effect.all(
+    const [units, facts, axes, packs] = yield* Effect.all(
       [
         services.variantUnits(variantIds),
         services.variantFacts(input.productId, variantIds, input.locale),
+        disclosedAxesOf(services, candidates, variantIds, input.locale),
         services.variantPackageOptions(variantIds, input.locale),
       ],
       { concurrency: 1 },
     ).pipe(Effect.mapError(unavailable));
-    return {
-      ...summary,
-      variants: variantIds.toSorted().map((variantId) => {
-        const unit = units.get(variantId);
-        const name = facts.get(variantId)?.name;
-        const listed = { variantId };
-        const named = name === undefined ? listed : { ...listed, name };
-        const measured = unit === undefined ? named : { ...named, unitId: unit.unitId, unitLabel: unit.label };
-        const packageOptions = packs.get(variantId);
-        return packageOptions === undefined ? measured : { ...measured, packageOptions };
-      }),
-    };
+    const variants = listed.map(({ axisValues, variantId }) => {
+      const unit = units.get(variantId);
+      const name = facts.get(variantId)?.name;
+      const named = name === undefined ? { variantId } : { name, variantId };
+      const described =
+        axes.length === 0
+          ? named
+          : {
+              ...named,
+              axisValues: axes.flatMap(({ axisId }) =>
+                axisValues.flatMap((value) => (value.axisId === axisId ? [{ axisId, key: value.key }] : [])),
+              ),
+            };
+      const measured = unit === undefined ? described : { ...described, unitId: unit.unitId, unitLabel: unit.label };
+      const packageOptions = packs.get(variantId);
+      return packageOptions === undefined ? measured : { ...measured, packageOptions };
+    });
+    return axes.length === 0 ? { ...summary, variants } : { ...summary, variantAxes: axes, variants };
   },
 );
 

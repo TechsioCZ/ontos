@@ -115,7 +115,6 @@ const candidate = {
         uses: ['FACET', 'MATCH'],
       },
     ],
-    revision: { assignments: 4, hierarchy: 9 },
   },
   description: { locale: 'cs-CZ', revision: 5, text: 'Kovové kladivo s dřevěnou násadou.', uses: ['DISPLAY', 'MATCH'] },
   docDigest: digest('a'),
@@ -129,7 +128,7 @@ const candidate = {
   vector: {
     attributes: present('1'),
     brand: present('2'),
-    classification: { assignments: 4, hierarchy: 9 },
+    classification: present('8'),
     codes: present('3'),
     localized: { revision: 5, state: 'PRESENT' },
     measurementUnits: present('4'),
@@ -142,14 +141,14 @@ const candidate = {
 const establishedEmptyCandidate = {
   ...candidate,
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+  categories: { ancestors: [], direct: [] },
   productValues: [],
   variants: [],
   vector: {
     ...candidate.vector,
     attributes: empty('1'),
     brand: empty('2'),
-    classification: { assignments: 0, hierarchy: 0 },
+    classification: empty('8'),
     codes: empty('3'),
     measurementUnits: empty('4'),
     members: empty('5'),
@@ -244,9 +243,8 @@ it('rejects a brand claim, a category path or a recorded member that no public-f
       categories: {
         ancestors: [{ ancestorRef: hardwareRef, uses: ['FACET'], viaDirectCategories: [toolsRef] }],
         direct: [{ categoryRef: toolsRef, uses: ['FACET'] }],
-        revision: { assignments: 1, hierarchy: 0 },
       },
-      vector: { ...establishedEmptyCandidate.vector, classification: { assignments: 1, hierarchy: 0 } },
+      vector: { ...establishedEmptyCandidate.vector, classification: present('8') },
     },
     {
       variants: [unlocalizedMember],
@@ -713,9 +711,7 @@ it('rejects a candidate that is not ACTIVE, has no title, or whose vector names 
   expect(() =>
     decodeRow({ ...candidate, vector: { ...candidate.vector, localized: { state: 'ESTABLISHED_ABSENT' } } }),
   ).toThrow();
-  expect(() =>
-    decodeRow({ ...candidate, vector: { ...candidate.vector, classification: { assignments: 5, hierarchy: 9 } } }),
-  ).toThrow();
+  expect(() => decodeRow({ ...candidate, vector: { ...candidate.vector, classification: empty('8') } })).toThrow();
   expect(() =>
     decodeRow({
       ...candidate,
@@ -797,7 +793,7 @@ it('retains the exact current lookup target with independent Variant and option 
   ).toEqual([false, true, false, false]);
 });
 
-it('requires a single Tenant and an established assignment revision on standalone classification', () => {
+it('requires a single Tenant and carries no tenant-wide revision on standalone classification', () => {
   const decodeClassification = Schema.decodeUnknownSync(
     CatalogSearchPublicClassificationSchema,
     CATALOG_SEARCH_PARSE_OPTIONS,
@@ -823,7 +819,7 @@ it('requires a single Tenant and an established assignment revision on standalon
       ],
     }),
   ).toThrow();
-  expect(() => decodeClassification({ ...categories, revision: { assignments: 0, hierarchy: 9 } })).toThrow();
+  expect(() => decodeClassification({ ...categories, revision: { assignments: 4, hierarchy: 9 } })).toThrow();
 });
 
 it('reconciles visible observations by source subject, definition and revision', () => {

@@ -2,6 +2,7 @@ import type { CatalogSearchRefIdentity } from '@app/catalog-selection-contracts/
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import type { CoreSearchResourceRef } from '@app/core-runtime';
 import {
+  CODE_PREFIX,
   CURRENT_EXACT_CODE,
   EXACT_PUBLIC_TITLE,
   HISTORICAL_CODE,
@@ -10,7 +11,11 @@ import {
 } from '@app/core-runtime/search/retrieval/contracts';
 import type { RetrievalEvidence, RetrievalSourceBasis } from '@app/core-runtime/search/retrieval/contracts';
 import type { MergedRetrievalHit } from '@app/core-runtime/search/retrieval/merge';
-import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import {
+  coreSearchStableDigest,
+  coreSearchStableJson,
+  coreSearchStructuredExactTitle,
+} from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredHit,
   CoreSearchStructuredOccurrenceDecision,
@@ -131,6 +136,12 @@ const codeEvidence = (
   ) {
     return undefined;
   }
+  // A code the query starts is never an exact one, whatever its state.
+  if (hit.codePrefix === true) {
+    return code.kind === 'sku' || code.kind === 'gtin'
+      ? { attributedRef, basis, codeKind: code.kind, kind: CODE_PREFIX, locator: entity }
+      : undefined;
+  }
   if (code.kind === 'sku' && code.state === 'historical') {
     return { attributedRef, basis, kind: HISTORICAL_CODE, locator: entity };
   }
@@ -161,7 +172,7 @@ export const structuredMatchEvidence = (
     if (slot === undefined || id === undefined || !slot.roles.includes(match.role)) {
       return undefined;
     }
-    const exactTitle = hit.tier === 'exact_title' && basis.field === 'PRODUCT_TITLE';
+    const exactTitle = coreSearchStructuredExactTitle(hit) && basis.field === 'PRODUCT_TITLE';
     const mechanism = exactTitle ? EXACT_PUBLIC_TITLE : slot.mechanism;
     return { basis, kind: lexical, locator: entity, mechanism, slots: [id] };
   }
@@ -237,15 +248,14 @@ const uniqueOccurrence = <Kind extends 'code' | 'text'>(
       )
     : Option.none();
 
-/** The text fact Core decided for one role of a slot over every qualifying occurrence of that role; ambiguity is no witness. */
 const textObservation = (
   hit: CoreSearchStructuredHit,
   documentRevision: string,
   slot: number,
   role: string,
-  decision: CoreSearchStructuredOccurrenceDecision | undefined,
+  source: Option.Option<DiscoveryTextOccurrence>,
 ): Option.Option<StructuredMatchObservation> =>
-  uniqueOccurrence(hit, decision, 'text').pipe(
+  source.pipe(
     Option.filter((text) => text.role === role),
     Option.flatMap((text) =>
       Option.all({
@@ -271,7 +281,42 @@ const textObservation = (
     ),
   );
 
-/** One observation per role of a slot, from the decision Core made for that role; a slot without them is undisclosed. */
+/**
+ * The observations of one role of a slot, from the decision Core made for that role. An ambiguous
+ * role is decided again over the reasons the shopper may see: a reason on a Variant whose identity
+ * may not be shown is set aside first, so it changes nothing in the answer (no Variant, count, gap
+ * or order), and the rest are read as Core reads all of them. One reason left is that reason;
+ * several name one Variant each, only when each is on its own Variant. A Product-level reason among
+ * several, two reasons on one Variant, or an occurrence the projection does not write leaves the
+ * role undisclosed. None of this is a preselection.
+ */
+const roleObservations = (
+  hit: CoreSearchStructuredHit,
+  revision: string,
+  slot: number,
+  role: string,
+  decision: CoreSearchStructuredOccurrenceDecision | undefined,
+): readonly Option.Option<StructuredMatchObservation>[] => {
+  if (decision?.kind !== 'ambiguous') {
+    return [textObservation(hit, revision, slot, role, uniqueOccurrence(hit, decision, 'text'))];
+  }
+  const seen: DiscoveryTextOccurrence[] = [];
+  for (const occurrence of decision.occurrences) {
+    const decoded = decodeDiscoveryOccurrence(occurrence, hit.document.ref);
+    if (Option.isNone(decoded) || decoded.value.kind !== 'text' || decoded.value.role !== role) {
+      return [Option.none()];
+    }
+    if (decoded.value.member?.display !== false) {
+      seen.push(decoded.value);
+    }
+  }
+  const variants = seen.flatMap(({ member }) => (member === undefined ? [] : [discoveryRefKey(member.ref)]));
+  const distinct = seen.length === 1 || (variants.length === seen.length && new Set(variants).size === seen.length);
+  return seen.length > 0 && distinct
+    ? seen.map((text) => textObservation(hit, revision, slot, role, Option.some(text)))
+    : [Option.none()];
+};
+
 const slotObservations = (
   hit: CoreSearchStructuredHit,
   documentRevision: string,
@@ -279,7 +324,7 @@ const slotObservations = (
   { occurrences, roles }: NonNullable<CoreSearchStructuredHit['slots']>[number],
 ): readonly Option.Option<StructuredMatchObservation>[] =>
   occurrences?.length === roles.length
-    ? roles.map((role, index) => textObservation(hit, documentRevision, slot, role, occurrences[index]))
+    ? roles.flatMap((role, index) => roleObservations(hit, documentRevision, slot, role, occurrences[index]))
     : [Option.none()];
 
 /**
@@ -337,7 +382,7 @@ const codeObservation = (
 
 /**
  * The attested matches of one page row, read from the occurrence evidence Core returns for page
- * rows only: one entry per role of every lexical slot and one for the code matches. `none` is a
+ * rows only: one entry per resolved text reason and one for the code matches. `none` is a
  * match whose source is ambiguous, undeclared, not a reason or not one the Commerce projection
  * writes; it is never disclosed.
  */
@@ -374,7 +419,7 @@ const publicTarget = (
     return Option.none();
   }
   const { value } = decoded;
-  if (evidence.kind === CURRENT_EXACT_CODE || evidence.kind === HISTORICAL_CODE) {
+  if (evidence.kind === CURRENT_EXACT_CODE || evidence.kind === HISTORICAL_CODE || evidence.kind === CODE_PREFIX) {
     const matching = hit.codeTargets.filter(
       (entry) => coreSearchStableJson(entry.evidence) === coreSearchStableJson(evidence),
     );
@@ -433,6 +478,7 @@ export const toPublicMatchEvidence = (hit: DiscoveryEvidenceHit, grants: readonl
     };
     const reason = Match.value(evidence).pipe(
       Match.discriminatorsExhaustive('kind')({
+        [CODE_PREFIX]: ({ codeKind }) => ({ ...entry, codeKind }),
         [CURRENT_EXACT_CODE]: ({ codeKind }) => ({ ...entry, codeKind }),
         [HISTORICAL_CODE]: () => ({ ...entry, codeKind: 'sku' }),
         lexical: () => (isPublicField(basis.field) ? { ...entry, field: basis.field } : entry),

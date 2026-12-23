@@ -82,7 +82,15 @@ const ownerAttemptsOf = {
   'me.read': () => 2,
   'products.detail': (ownerCalls: number) => Math.max(ownerCalls, routingOwnerAttempts(false)),
   'products.list': () => 2 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
+  /**
+   * A priced Retail listing repeats the proof and Search calls. Beside stock it also asks Availability, in the Market's
+   * display purchasing context its pricing already issued, so the priced and stocked listing bounds every other.
+   */
+  'search.list': (ownerCalls: number) => ownerCalls + 2,
 } as const satisfies Partial<Record<ChannelRouteKey, (ownerCalls: number) => number>>;
+
+/** What stock adds to a priced listing: one Availability set read. A priced listing that asks no stock needs less. */
+export const LISTING_STOCK_OWNER_ATTEMPTS = 1;
 
 const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf)));
 
@@ -151,6 +159,7 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'retail-profile.read': declared('retail-profile.read'),
       'search.full': declared('search.full'),
       'search.list': declared('search.list'),
+      'search.preview': declared('search.preview'),
       'search.suggestions': declared('search.suggestions'),
     },
     () => gaps.length === 0,
@@ -164,6 +173,21 @@ export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => 
   const calls = channelEndpoints[routeKey].annotations.ownerOperations.length;
   return hasOwnerAttempts(routeKey) ? ownerAttemptsOf[routeKey](calls) : calls;
 };
+
+const listingRouteKey: ChannelRouteKey = 'search.list';
+
+/**
+ * The owner attempts one listing question checks before it asks any owner. Only a priced listing that also asks stock
+ * needs the route's whole budget; a priced listing alone, and a Guest or unpriced stocked one, fit one Availability read
+ * fewer, so a deployment still budgeted for them answers them as before.
+ */
+export const listingQuestionOwnerAttempts = ({
+  priced,
+  stocked,
+}: {
+  readonly priced: boolean;
+  readonly stocked: boolean;
+}): number => channelRouteOwnerAttempts(listingRouteKey) - (priced && stocked ? 0 : LISTING_STOCK_OWNER_ATTEMPTS);
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 
@@ -187,8 +211,16 @@ const ChannelRouteLimitSchema = Schema.Struct({
   maxOwnerAttempts: positive,
 });
 
+/**
+ * The fewest owner attempts a route may be deployed with: its declared owner attempts. Only the listing and Full Search
+ * may be deployed below their priced or stocked budget: a question without prices or stock, a Guest's or a business
+ * buyer's, needs Registry, proof and Search. A stocked or priced question checks its full budget when it is asked.
+ */
+const minimumOwnerAttempts = (routeKey: ChannelRouteKey) =>
+  routeKey === listingRouteKey || routeKey === 'search.full' ? 3 : channelRouteOwnerAttempts(routeKey);
+
 const attemptBudgetCovers = (routeKey: ChannelRouteKey, { maxOwnerAttempts }: { readonly maxOwnerAttempts: number }) =>
-  maxOwnerAttempts >= channelRouteOwnerAttempts(routeKey);
+  maxOwnerAttempts >= minimumOwnerAttempts(routeKey);
 const attemptBudgetMessage = 'An owner attempt budget must cover the owner calls of its route';
 
 export const ChannelRouteLimitsSchema = Schema.Record(Schema.Literals(channelRouteKeys), ChannelRouteLimitSchema).check(

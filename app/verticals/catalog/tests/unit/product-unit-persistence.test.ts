@@ -1,4 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -153,7 +154,7 @@ describe('Product Unit persistence', () => {
           }),
         ],
       ]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('rejects cross-tenant identity before database access', () =>
@@ -178,7 +179,7 @@ describe('Product Unit persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('rejects stale rule revision without writes', () =>
@@ -204,7 +205,7 @@ describe('Product Unit persistence', () => {
           Match.orElse(() => -1),
         ),
       ).toBe(3);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('retires without changing the prior exact step and rounding', () =>
@@ -242,7 +243,7 @@ describe('Product Unit persistence', () => {
           }),
         ],
       ]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('fails closed when Current target basis is absent', () =>

@@ -28,12 +28,13 @@ const identityFlag = '--identities';
 const passwords = new Map(DATABASE_IDENTITIES.map(({ role }) => [role, Redacted.make('fixture')]));
 
 const normalizeSql = (sql: string): string => sql.replaceAll('"', '').replaceAll(/\s+/gu, ' ').trim().toLowerCase();
-const ownerGrants = readMigrationStatements(
-  new URL('../../verticals/catalog/drizzle/', import.meta.url),
-  '20261021181412_catalog_gateway_assertion_redemptions',
-)
-  .map((statement) => normalizeSql(statement).replace(/;$/u, ''))
-  .filter((statement) => /^(?:grant|revoke) /u.test(statement));
+const migrationGrants = (migration: string): readonly string[] =>
+  readMigrationStatements(new URL('../../verticals/catalog/drizzle/', import.meta.url), migration)
+    .map((statement) => normalizeSql(statement).replace(/;$/u, ''))
+    .filter((statement) => /^(?:grant|revoke) /u.test(statement));
+const ownerGrants = migrationGrants('20261021181412_catalog_gateway_assertion_redemptions');
+// Catalog's standard symbol facts: the runtime reads them and only a migration writes them.
+const referenceGrants = migrationGrants('20261217123903_standard-symbol-conversions');
 const broadGrant = 'grant select, insert, update, delete on all tables in schema catalog to ontos_runtime';
 const defaultGrant =
   'alter default privileges in schema catalog grant select, insert, update, delete on tables to ontos_runtime';
@@ -45,7 +46,15 @@ const expectOwnerGrants = (statements: readonly string[]): void => {
     /^(?:grant|revoke) .* on table catalog\.gateway_assertion_redemptions /u.test(statement),
   );
   expect(ledgerGrants).toEqual(ownerGrants);
-  for (const statement of ledgerGrants) {
+  const tableGrants = statements.filter((statement) =>
+    /^(?:grant|revoke) .* on table catalog\.standard_symbol_conversions /u.test(statement),
+  );
+  expect(referenceGrants).toEqual([
+    'revoke all on table catalog.standard_symbol_conversions from public, ontos_runtime',
+    'grant select on table catalog.standard_symbol_conversions to ontos_runtime',
+  ]);
+  expect(tableGrants).toEqual(referenceGrants);
+  for (const statement of [...ledgerGrants, ...tableGrants]) {
     expect(statements.indexOf(statement)).toBeGreaterThan(statements.indexOf(defaultGrant));
   }
 };
@@ -104,6 +113,7 @@ const makeCatalog = () => {
               ['trust.gateway_scope_grants', trustExists],
               ['trust.gateway_audience_roles', trustExists],
               ['catalog.gateway_assertion_redemptions', tableExists],
+              ['catalog.standard_symbol_conversions', tableExists],
               ['commerce_market_catalog.market_retirement_admissions', marketTableExists],
             ]).get(values[0]) === true,
         },
@@ -133,8 +143,8 @@ const makeCatalog = () => {
           settings: ['assortment_runtime', 'shell_gateway_issuer', 'party_registry_runtime'].some(
             (role) => role === values[0],
           )
-            ? 'log_parameter_max_length=0,log_parameter_max_length_on_error=0'
-            : '',
+            ? 'jit=off,log_parameter_max_length=0,log_parameter_max_length_on_error=0'
+            : 'jit=off',
         },
       ];
     }
@@ -183,7 +193,11 @@ it.effect(
     catalog.tableExists = false;
     yield* bootstrap();
     expect(
-      catalog.statements.some((statement) => statement.includes('on table catalog.gateway_assertion_redemptions')),
+      catalog.statements.some(
+        (statement) =>
+          statement.includes('on table catalog.gateway_assertion_redemptions') ||
+          statement.includes('on table catalog.standard_symbol_conversions'),
+      ),
     ).toBe(false);
     expectMarketFenceGrants(catalog.statements);
 

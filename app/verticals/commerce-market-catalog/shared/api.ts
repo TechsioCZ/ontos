@@ -11,6 +11,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 import { ActivateMarketActionApi } from './apis/activate-market-action.ts';
 import { AssociateStorefrontActionApi } from './apis/associate-storefront-action.ts';
 import { AssortmentFixtureMarketAssociationApi } from './apis/assortment-fixture-market-association.ts';
+import { B2bProjectionMarketTupleApi } from './apis/b2b-projection-market-tuple.ts';
 import { CreateMarketActionApi } from './apis/create-market-action.ts';
 import { CurrentMarketCatalogApi } from './apis/current-market-catalog.ts';
 import { EligibleMarketTuplesApi } from './apis/eligible-market-tuples.ts';
@@ -24,6 +25,7 @@ import { ResolveCommerceMarketApi } from '@app/commerce-market-catalog-contracts
 import { RetireMarketActionApi } from './apis/retire-market-action.ts';
 import { ReviseMarketDefinitionActionApi } from './apis/revise-market-definition-action.ts';
 import { ReviseStorefrontAssociationActionApi } from './apis/revise-storefront-association-action.ts';
+import { StaffMarketEligibilityApi } from '@app/commerce-market-catalog-contracts/staff-market-eligibility';
 import { SuspendMarketActionApi } from './apis/suspend-market-action.ts';
 import { VerifyMarketEligibilityV1Api } from './apis/verify-market-eligibility-v1.ts';
 // </generated-governed-http-api-imports>
@@ -57,6 +59,7 @@ export const commerceMarketCatalogApi = HttpApi.make('CommerceMarketCatalogApi')
   .addHttpApi(ActivateMarketActionApi)
   .addHttpApi(AssociateStorefrontActionApi)
   .addHttpApi(AssortmentFixtureMarketAssociationApi)
+  .addHttpApi(B2bProjectionMarketTupleApi)
   .addHttpApi(CreateMarketActionApi)
   .addHttpApi(CurrentMarketCatalogApi)
   .addHttpApi(EligibleMarketTuplesApi)
@@ -70,6 +73,7 @@ export const commerceMarketCatalogApi = HttpApi.make('CommerceMarketCatalogApi')
   .addHttpApi(RetireMarketActionApi)
   .addHttpApi(ReviseMarketDefinitionActionApi)
   .addHttpApi(ReviseStorefrontAssociationActionApi)
+  .addHttpApi(StaffMarketEligibilityApi)
   .addHttpApi(SuspendMarketActionApi)
   .addHttpApi(VerifyMarketEligibilityV1Api)
   // </generated-governed-http-api-additions>

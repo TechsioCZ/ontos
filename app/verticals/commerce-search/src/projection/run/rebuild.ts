@@ -1,10 +1,10 @@
 import { GuestCoverageBuildIdSchema } from '@app/assortment-contracts/guest-discovery-coverage';
-import type {
-  GuestCoverageBuildResponse,
-  GuestCoverageSeal,
-  GuestCoverageSlice,
-} from '@app/assortment-contracts/guest-discovery-coverage';
-import { catalogSearchBasisStamp, sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { GuestCoverageBuildResponse, GuestCoverageSeal } from '@app/assortment-contracts/guest-discovery-coverage';
+import {
+  CATALOG_SEARCH_REF_LIMIT,
+  catalogSearchBasisStamp,
+  sameCatalogSearchBasis,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import { catalogSearchSourceResponseMatchesRequest } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import { CoreSearchProjectionUnavailable, coreSearchGenerationPageFingerprint } from '@app/core-runtime';
 import type {
@@ -18,9 +18,14 @@ import { Clock, DateTime, Effect, Option, Predicate, Result, Schema } from 'effe
 
 import { buildDiscoveryDocument } from '../document/build.ts';
 import type { DiscoveryDocumentInput } from '../document/build.ts';
+import { completeCatalogRows } from '../owner-sources/catalog-rows.ts';
+import type { RunStallCode, RunStallOwner } from '../../database/run-stall.ts';
+import { DiscoveryOwnerUnavailable } from '../owner-sources/discovery-owner-unavailable.ts';
 import type { makeDiscoveryBuildSources } from '../owner-sources/clients.ts';
+import { beginRequest, statusRequest } from '../slice/coverage.ts';
+import type { DiscoveryCoverageBuildRequest, DiscoveryCoverageSlice } from '../slice/coverage.ts';
 import { encodeDiscoveryLaneCoverage } from './activation-proof.ts';
-import { catchUpDiscoveryLane } from './catch-up.ts';
+import { catchUpDiscoveryLane, invalidatedSince } from './catch-up.ts';
 import type { DiscoveryCatchUpPorts, DiscoveryStagingCatchUp } from './catch-up.ts';
 import {
   advanceDiscoveryCheckpoint,
@@ -34,7 +39,6 @@ import { discoveryProjectionUnit } from './registration.ts';
 import type { DiscoveryActivationRunEvidence } from './registration.ts';
 import type { RunState } from './run-state.ts';
 
-const pageLimit = 30;
 const begin = 'BEGIN';
 const page = 'PAGE';
 const seal = 'SEAL';
@@ -63,7 +67,13 @@ type RunStateWrite<K extends 'finishRun' | 'recordRunPage' | 'sealLane' | 'stage
 
 type CoreStore = Pick<CoreSearchProjectionStoreService, 'readGenerationForWorker' | 'rebuildGeneration'>;
 type Activation = ReturnType<CoreStore['rebuildGeneration']>;
-type OwnerSources = Pick<ReturnType<typeof makeDiscoveryBuildSources>, 'catalog' | 'coverage'>;
+/** Catalog, and the coverage build of exactly the run's own audience (the Guest slice or one company's). */
+interface OwnerSources {
+  readonly catalog: ReturnType<typeof makeDiscoveryBuildSources>['catalog'];
+  readonly coverage: (
+    request: DiscoveryCoverageBuildRequest,
+  ) => Effect.Effect<GuestCoverageBuildResponse, ReturnType<typeof unavailable>>;
+}
 
 export interface DiscoveryRebuildPorts {
   readonly catchUp?: DiscoveryCatchUpPorts;
@@ -103,6 +113,8 @@ export interface DiscoveryRebuildPorts {
     basis: CatalogPage['basis'],
     proof: GuestCoverageSeal,
   ) => Effect.Effect<readonly DateTime.Utc[], ReturnType<typeof unavailable>>;
+  /** Count one more failed attempt of the run's current stall: staff evidence that never fails the run. */
+  readonly recordStall: (runId: string, stall: RunStall) => Effect.Effect<void>;
   readonly state: {
     readonly finishRun: (input: Parameters<RunState['finishRun']>[0]) => RunStateWrite<'finishRun'>;
     readonly recordRunPage: (
@@ -135,7 +147,7 @@ export interface ClaimedDiscoveryRun {
   readonly sellingLegalEntityId: string;
   /** The delivery controls deferral before starting the next whole page. */
   readonly shouldDefer: Effect.Effect<boolean>;
-  readonly slice: GuestCoverageSlice;
+  readonly slice: DiscoveryCoverageSlice;
 }
 
 const rejectsBuild = (response: GuestCoverageBuildResponse, step: typeof begin | typeof page | typeof seal) =>
@@ -155,7 +167,7 @@ const startBuild = Effect.fn('CommerceSearch.startDiscoveryBuild')(function* sta
     return yield* invalidDiscoveryRun('Invalid Assortment build version');
   }
   {
-    const started = yield* owners.coverage({ buildId, buildVersion, catalogBasis, slice, step: begin });
+    const started = yield* owners.coverage(beginRequest(slice, { buildId, buildVersion, catalogBasis }));
     if (rejectsBuild(started, begin)) {
       return restart;
     }
@@ -205,7 +217,13 @@ const prepareDocuments = Effect.fn('CommerceSearch.prepareDiscoveryDocuments')(f
 });
 
 const matchesCatalogScope = ({ basis, rows }: CatalogPage, { context, slice }: ClaimedDiscoveryRun) =>
-  basis.tenantId === context.tenantId && basis.locale === slice.languageTag && rows.length <= pageLimit;
+  basis.tenantId === context.tenantId && basis.locale === slice.languageTag && rows.length <= CATALOG_SEARCH_REF_LIMIT;
+
+const matchesCatalogPage = (
+  request: Parameters<OwnerSources['catalog']>[0],
+  answer: CatalogPage,
+  run: ClaimedDiscoveryRun,
+) => matchesCatalogScope(answer, run) && catalogSearchSourceResponseMatchesRequest(request, answer);
 
 const matchesOwnerPage = (response: StagedPage, buildId: string, pageOrdinal: number) =>
   response.buildId === buildId && response.pageOrdinal === pageOrdinal;
@@ -233,8 +251,8 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
   }
   const request =
     prior === undefined
-      ? ({ _tag: root, limit: pageLimit, locale: slice.languageTag } as const)
-      : ({ _tag: 'AFTER', ...prior.cursor, limit: pageLimit } as const);
+      ? ({ _tag: root, limit: CATALOG_SEARCH_REF_LIMIT, locale: slice.languageTag } as const)
+      : ({ _tag: 'AFTER', ...prior.cursor, limit: CATALOG_SEARCH_REF_LIMIT } as const);
   const answer = yield* owners.catalog(request);
   if (Predicate.isTagged(answer, restart)) {
     if (!matchesCatalogRestart(request, answer, run)) {
@@ -245,9 +263,13 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
   if (!Predicate.isTagged(answer, page)) {
     return yield* unavailable('Catalog did not return a discovery page');
   }
-  const { basis, interval, position, rows } = answer;
-  if (!matchesCatalogScope(answer, run)) {
+  const { basis, interval, position } = answer;
+  if (!matchesCatalogPage(request, answer, run)) {
     return yield* invalidDiscoveryRun('Discovery Catalog page does not match the claimed slice');
+  }
+  const rows = yield* completeCatalogRows(owners.catalog, answer);
+  if (rows === null) {
+    return { outcome: restart } as const;
   }
   const buildId = yield* Schema.decodeEffect(GuestCoverageBuildIdSchema)(run.runId);
   const catalogBasis = catalogSearchBasisStamp(basis);
@@ -283,6 +305,7 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
     cursorAfter: {
       coverage: { basis, interval, position },
       fence,
+      indexedResourceIds: documents.map(({ ref }) => ref.resourceId),
       observations: discoveryPageObservations(basis, rows),
     },
     documentCount: documents.length,
@@ -328,6 +351,15 @@ interface StageCursor {
   readonly pending: DiscoveryPageReceipt | null;
   readonly progress: CoreSearchGenerationProgress;
 }
+
+/** A pending legacy page must still reproduce its entire receipt, including the exact document fingerprint. */
+const matchesPendingPage = (pending: DiscoveryPageReceipt, receipt: DiscoveryPageReceipt) => {
+  const { indexedResourceIds: _ids, ...legacyCursor } = receipt.cursorAfter;
+  const expected =
+    pending.cursorAfter.indexedResourceIds === undefined ? { ...receipt, cursorAfter: legacyCursor } : receipt;
+  return coreSearchStableJson(pending) === coreSearchStableJson(expected);
+};
+
 const stagePages = Effect.fn('CommerceSearch.stageDiscoveryPages')(function* stagePages(
   run: ClaimedDiscoveryRun,
   ports: DiscoveryRebuildPorts,
@@ -354,7 +386,7 @@ const stagePages = Effect.fn('CommerceSearch.stageDiscoveryPages')(function* sta
       if (recorded.length !== 1) {
         return yield* unavailable('Discovery page receipt was not written under the run lease');
       }
-    } else if (coreSearchStableJson(pending) !== coreSearchStableJson(receipt)) {
+    } else if (!matchesPendingPage(pending, receipt)) {
       return { ...state, outcome: restart } as const;
     }
     const written =
@@ -394,18 +426,14 @@ const checkOwnerCurrentness = Effect.fn('CommerceSearch.checkDiscoveryOwnerCurre
   if (now >= proof.validUntil.epochMilliseconds) {
     return false;
   }
-  const fresh = yield* owners.catalog({ _tag: root, limit: pageLimit, locale: run.slice.languageTag });
+  const fresh = yield* owners.catalog({ _tag: root, limit: CATALOG_SEARCH_REF_LIMIT, locale: run.slice.languageTag });
   if (!Predicate.isTagged(fresh, page) || 'afterProductId' in fresh.interval || !matchesCatalogScope(fresh, run)) {
     return yield* unavailable('Cannot verify the current Catalog basis for discovery activation');
   }
   if (!sameCatalogSearchBasis(fresh.basis, terminalBasis)) {
     return false;
   }
-  const answer = yield* owners.coverage({
-    seal: { digest: proof.digest, setId: proof.setId },
-    slice: run.slice,
-    step: statusStep,
-  });
+  const answer = yield* owners.coverage(statusRequest(run.slice, { digest: proof.digest, setId: proof.setId }));
   if (answer.step === statusStep && answer.outcome === 'STALE') {
     return false;
   }
@@ -424,7 +452,7 @@ const checkOwnerCurrentness = Effect.fn('CommerceSearch.checkDiscoveryOwnerCurre
 });
 
 const canCatchUp = (current: GenerationRead, fence: DiscoveryRunFence, generationKey: string, basePageCount: number) =>
-  BigInt(current.invalidationRevision) > BigInt(fence.invalidationRevision) &&
+  invalidatedSince(current, fence.invalidationRevision) &&
   (current.activeGenerationKey === generationKey ||
     (current.stage?.generationKey === generationKey && current.stage.nextPage === basePageCount));
 
@@ -438,6 +466,10 @@ const readCommittedDiscoveryGeneration = Effect.fn('CommerceSearch.readCommitted
     const { context, generationKey, laneId, rebuildVersion } = run;
     const unit = yield* discoveryProjectionUnit({ laneId, tenantId: context.tenantId });
     const committed = yield* core.readGenerationForWorker(unit, context);
+    // The publication is immutable. A newer invalidation can never be covered by retrying this seal.
+    if (invalidatedSince(committed, invalidationRevision)) {
+      return abandoned;
+    }
     if (
       committed.activeGenerationKey !== generationKey ||
       committed.rebuildVersion !== rebuildVersion ||
@@ -498,12 +530,15 @@ const applyDiscoveryPublication = Effect.fn('CommerceSearch.applyDiscoveryPublic
   if (!published && !(yield* checkOwnerCurrentness(run, ports.owners, payload.catalogBasis, proof))) {
     return abandoned;
   }
-  yield* readCommittedDiscoveryGeneration(
+  const committed = yield* readCommittedDiscoveryGeneration(
     run,
     ports.core,
     payload.coreActiveRevision,
     payload.coreInvalidationRevision,
   );
+  if (committed === abandoned) {
+    return abandoned;
+  }
   if (published) {
     return activated;
   }
@@ -579,6 +614,9 @@ const publishDiscoveryRun = Effect.fn('CommerceSearch.publishDiscoveryRun')(func
     ],
     { concurrency: 1 },
   );
+  if (committed === abandoned) {
+    return abandoned;
+  }
   const deadline = earliestHorizon(horizons);
   const publication = {
     payload: {
@@ -681,8 +719,9 @@ const activateDiscoveryRun = Effect.fn('CommerceSearch.activateDiscoveryRun')(fu
   const proof = evidence.build.result.seal;
   const baseEvidence = evidence;
   const catchUp = Effect.fn('CommerceSearch.catchUpCompletedDiscoveryRun')(function* catchUp() {
-    if (ports.catchUp === undefined) {
-      return yield* unavailable('Discovery catch-up ports are unavailable');
+    // A company lane is never patched forward: it is rebuilt against a fresh seal of its own company.
+    if (ports.catchUp === undefined || slice.channel !== 'B2C') {
+      return abandoned;
     }
     const resume = yield* ports.readCatchUp(run);
     const input = {
@@ -871,16 +910,33 @@ const continueDiscoveryStage = Effect.fn('CommerceSearch.continueDiscoveryStage'
   return staged;
 });
 
+/** The class and owner of one failed attempt; a failure that is not an owner's declared one is UNKNOWN. */
+export interface RunStall {
+  readonly code: RunStallCode;
+  readonly owner: Option.Option<RunStallOwner>;
+}
+
+// It shares the tag of every projection unavailability, so its own fields tell it apart.
+const isOwnerFailure = Schema.is(Schema.Struct(DiscoveryOwnerUnavailable.fields));
+const stallOf = (failure: Effect.Error<ReturnType<typeof advanceRun>>): RunStall =>
+  isOwnerFailure(failure)
+    ? { code: failure.failure, owner: Option.some(failure.owner) }
+    : { code: 'UNKNOWN', owner: Option.none() };
+
 /** Work on one already claimed lane; the delivery owns allocating versions, claiming and scheduling continuation. */
-export const resumeDiscoveryRun = Effect.fn('CommerceSearch.resumeDiscoveryRun')(function* resume(
+const advanceRun = Effect.fn('CommerceSearch.resumeDiscoveryRun')(function* resume(
   run: ClaimedDiscoveryRun,
   ports: DiscoveryRebuildPorts,
 ) {
   const { context, generationKey, laneId, runId, runnerId } = run;
   const unit = yield* discoveryProjectionUnit({ laneId, tenantId: context.tenantId });
   const finish = Effect.fnUntraced(function* finishRun(status: typeof abandoned | typeof activated) {
-    if ((yield* ports.readClaimStatus(run)) === abandoned) {
+    const current = yield* ports.readClaimStatus(run);
+    if (current === abandoned) {
       return abandoned;
+    }
+    if (current === activated && status === abandoned) {
+      return yield* invalidDiscoveryRun('A superseded replay cannot abandon an activated discovery run');
     }
     const result = yield* Effect.result(ports.state.finishRun({ runId, runnerId, status }));
     if (Result.isSuccess(result) && result.success.length === 1 && result.success[0]?.applied === true) {
@@ -940,3 +996,7 @@ export const resumeDiscoveryRun = Effect.fn('CommerceSearch.resumeDiscoveryRun')
   const completed = yield* activateDiscoveryRun(run, ports, fence, checkpoint, progress);
   return completed === deferred ? deferred : yield* finish(completed);
 });
+
+/** A failed attempt also records why the run stalls; that record never changes the attempt's own failure. */
+export const resumeDiscoveryRun = (run: ClaimedDiscoveryRun, ports: DiscoveryRebuildPorts) =>
+  advanceRun(run, ports).pipe(Effect.tapError((failure) => ports.recordStall(run.runId, stallOf(failure))));

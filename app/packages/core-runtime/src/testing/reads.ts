@@ -71,6 +71,7 @@ export interface ReadTestHarnessOptions {
    * workload branch as not selected.
    */
   readonly selectedWorkloads?: readonly string[];
+  readonly sessionSubjectVerifier?: ReadRuntimeOptions['sessionSubjectVerifier'];
 }
 
 const scopeValuesSchema = Schema.Tuple([Schema.String, Schema.String]);
@@ -349,6 +350,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       authorize: (_transaction, input) =>
         Effect.succeed(options.onOwnerAuthorization?.(input) ?? options.ownerAuthorizationDecision ?? 'denied'),
     },
+    sessionSubjectVerifier: options.sessionSubjectVerifier,
   };
   if (options.applicationComposition !== undefined) {
     runtimeOptions = { ...runtimeOptions, applicationComposition: options.applicationComposition };

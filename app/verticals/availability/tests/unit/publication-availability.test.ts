@@ -108,7 +108,8 @@ interface StatedMeaning {
   };
 }
 const stated = {
-  exactSelectionMeaning: { id: `catalog-variant:${variantId}`, kind: 'PRODUCT_VARIANT' as const },
+  // The Catalog states the exact meaning the inventory fixture binds the Variant under.
+  exactSelectionMeaning: { id: 'variant-meaning', kind: 'PRODUCT_VARIANT' as const },
 };
 const quantified = (meaning: StatedMeaning) =>
   Schema.decodeUnknownSync(CatalogPublicationSourceResponseSchema)({
@@ -139,7 +140,11 @@ const positionSet = Schema.decodeUnknownSync(CurrentRelevantStockPositionSetResp
   completeness: {
     observedAt: at,
     ownerRevision: 'set-1',
-    scope: { kind: 'EXACT_PREDICATE', predicateRef: 'positions' },
+    scope: {
+      declaredScopeRef: 'inventory-item-unit-backend-current-positions:v1:controlled',
+      kind: 'SAFELY_BROADER_SCOPE',
+      predicateRef: 'positions',
+    },
   },
   outcome: 'COMPLETE',
   positionRefs: [position.position.ref],
@@ -158,7 +163,7 @@ const shared = Schema.decodeUnknownSync(StockSharingEligibilityResolutionRespons
         tenantId,
       },
     ],
-    contextEvidenceRef: 'association-1',
+    contextEvidenceRef: 'commerce.market-catalog.storefront-association:association-1:r1',
     outcome: 'ELIGIBLE',
     positionRef: position.position.ref,
     rule: 'POSITIVE_CURRENT_RELATION_UNION',
@@ -187,7 +192,10 @@ const stocked = (
               exactSelectionMeaning: demand.exactSelectionMeaning,
               purchaseDemandOccurrenceId: demand.purchaseDemandOccurrenceId,
               quantity: demand.quantity,
-              stockItem: position.stockItem,
+              stockItem: {
+                ...position.stockItem,
+                exactSelectionMeaning: { ...position.stockItem.exactSelectionMeaning, ...meaning },
+              },
               unitRef,
             },
           }),

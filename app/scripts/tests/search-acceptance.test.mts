@@ -21,12 +21,14 @@ import {
   missingEvidence,
   missingFile,
   missingInfrastructure,
+  missingOwner,
   processFailure,
 } from '../search-evidence/inventory-h.mts';
 import { acceptanceInventoryJ } from '../search-evidence/inventory-j.mts';
 import { decodeSearchEvidenceLine, searchEvidenceRowKey } from '../search-evidence/schema.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
+const processingFile = 'search-representation-processing.test.ts';
 const appRoot = fileURLToPath(new URL('../..', import.meta.url));
 const script = fileURLToPath(new URL('../search-acceptance.mts', import.meta.url));
 const dryRun = '--dry-run';
@@ -42,6 +44,7 @@ const defaultOptions = {
 };
 const pass = 'PASS';
 const fail = 'FAIL';
+const invalidManifest = 'Invalid or missing trusted run manifest';
 const blocked = 'BLOCKED';
 const notRun = 'NOT RUN';
 const selected = 'selected';
@@ -76,6 +79,7 @@ const summaryLine = Schema.decodeUnknownEffect(
 );
 const visibleProduct = 'visible-product';
 const artifactRef = 'artifacts/native/h1-guest.jsonl';
+const ownerContractVersions = { assortment: 'v1' };
 const basis = {
   configRevision: 'guest-config-1',
   projectionRevision: 'generation-1',
@@ -88,6 +92,8 @@ const entries = [
   ...coreAcceptanceScenariosH.map(({ entry }) => entry),
   ...acceptanceInventoryJ,
 ];
+const h1Retail = 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION';
+const h1B2b = 'commerce/#1704/H1-02/d24-b2b/NATIVE_COMPOSITION';
 const h1Guest = 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION';
 const coreSql = 'core/#1676/CORE-SQL/runtime-role/POSTGRESQL';
 const restart = 'commerce/#1704/H1-07/restart/POSTGRESQL';
@@ -106,6 +112,7 @@ const unitTests = 'tests/unit';
 const commerceDirectory = 'verticals/commerce-search';
 const coreDirectory = 'packages/core-runtime';
 const lexicalFile = 'lexical-plan.test.ts';
+const queryGroupsFile = 'query-groups.test.ts';
 const lexicalReference = 'commerce/#1708/H5-R03/reference/UNIT_REFERENCE';
 const blankReference = 'commerce/#1707/H4-01/reference/UNIT_REFERENCE';
 const subjectChange = 'commerce/#1705/H2-05/d24-subject-changed/NATIVE_COMPOSITION';
@@ -125,6 +132,7 @@ const proofFixture = (
     readonly outcomeCode?: string | undefined;
     readonly recordRef?: string;
     readonly reportedKey?: string;
+    readonly reportedVersions?: Readonly<Record<string, string>>;
     readonly scope?: (typeof entries)[number]['scopedFixtureRefs'];
     readonly status?: typeof pass | typeof fail;
   } = {},
@@ -153,21 +161,19 @@ const proofFixture = (
         },
       ],
       inventoryRevision: options.inventoryRevision ?? searchAcceptanceInventoryRevision,
-      scenarios: { [key]: { artifactRefs: [artifactRef], disabledFeatures: [] } },
+      scenarios: { [key]: { artifactRefs: [artifactRef], disabledFeatures: [], ownerContractVersions } },
     };
-    const observedSafeFields = {
-      fixtureRecordRefs: [options.recordRef ?? visibleProduct],
-      httpStatus: 200,
-      outcomeCode: options.outcomeCode,
-      total: 1,
-    };
+    const observedSafeFields =
+      options.outcomeCode === undefined
+        ? { fixtureRecordRefs: [options.recordRef ?? visibleProduct], httpStatus: 200, total: 1 }
+        : { outcomeCode: options.outcomeCode };
     const executed = {
       ...identity,
       ...runBasis,
       artifactRef: options.artifact ?? artifactRef,
       caseCount: 1,
       observedSafeFields,
-      ownerContractVersions: { assortment: 'v1' },
+      ownerContractVersions: options.reportedVersions ?? ownerContractVersions,
       scopedFixtureRefs: options.scope ?? identity.scopedFixtureRefs,
     };
     const row =
@@ -293,9 +299,10 @@ describe('Search acceptance evidence runner', () => {
         const keys = rows.map(searchEvidenceRowKey);
         expect(new Set(keys).size).toBe(keys.length);
         expect(rows.some(({ status }) => status === pass)).toBe(false);
-        expect(
-          rows.filter(({ issue, status }) => [1686, 1698, 1699].includes(issue) && status === blocked),
-        ).toHaveLength(3);
+        // Owner notice intake is no longer blocked on a decision; without row evidence it is simply not run.
+        const intake = rows.filter(({ scenarioId }) => scenarioId === 'OWNER-SIGNAL-INTAKE');
+        expect(intake.map(({ issue }) => issue).toSorted((left, right) => left - right)).toEqual([1686, 1698, 1699]);
+        expect(intake.every(({ status }) => status === notRun)).toBe(true);
         expect(summaries.map(({ id }) => id)).toEqual(
           expect.arrayContaining([
             'core-foundation',
@@ -329,13 +336,100 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('requires separate native evidence for each Current company binding', () =>
+    runWithNode(
+      Effect.gen(function* companyRows() {
+        for (const key of [
+          h1B2b,
+          'commerce/#1705/H2-02/d24-b2b-a/NATIVE_COMPOSITION',
+          'commerce/#1705/H2-02/d24-b2b-b/NATIVE_COMPOSITION',
+        ]) {
+          const unchecked = yield* invoke([proof, scenarioFlag, key]);
+          const { rows } = yield* readOutput(unchecked.stdout);
+          expect(rows.find((row) => searchEvidenceRowKey(row) === key)).toMatchObject({
+            reasonCode: missingEvidence,
+            scopedFixtureRefs: { subjectClass: 'b2b' },
+            status: notRun,
+          });
+          const fixture = yield* proofFixture(key);
+          const result = yield* invoke(fixture.args);
+          expect(result.status, result.stderr).toBe(0);
+          const admitted = yield* readOutput(result.stdout);
+          expect(admitted.rows.filter(({ status }) => status === pass).map(searchEvidenceRowKey)).toEqual([key]);
+        }
+      }),
+    ),
+  );
+  it.effect('requires evidence for Current Retail and admits it only for the H1 owner journey', () =>
+    runWithNode(
+      Effect.gen(function* inspectRetailProof() {
+        const unchecked = yield* invoke([proof, scenarioFlag, h1Retail]);
+        expect(unchecked.status).toBe(1);
+        const { rows } = yield* readOutput(unchecked.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === h1Retail)).toMatchObject({
+          reasonCode: missingEvidence,
+          scopedFixtureRefs: { subjectClass: 'retail' },
+          status: notRun,
+        });
+        const fixture = yield* proofFixture(h1Retail);
+        const result = yield* invoke(fixture.args);
+        expect(result.status, result.stderr).toBe(0);
+        const admitted = yield* readOutput(result.stdout);
+        expect(admitted.rows.filter(({ status }) => status === pass).map(searchEvidenceRowKey)).toEqual([h1Retail]);
+        expect(admitted.summaries).toContainEqual({ id: businessAcceptance, kind: 'summary', status: blocked });
+        const stale = yield* proofFixture(h1Retail, {
+          inventoryRevision: searchAcceptanceInventoryRevision.replace(
+            commerceAcceptanceInventoryHRevision,
+            'd26-h-v4',
+          ),
+        });
+        const rejected = yield* invoke(stale.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain(invalidManifest);
+      }),
+    ),
+  );
+
+  it.effect('requires fresh native evidence for localized Content without unblocking recovery or capacity', () =>
+    runWithNode(
+      Effect.gen(function* inspectContentProof() {
+        const localized = 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION';
+        const unchecked = yield* invoke([proof, scenarioFlag, localized]);
+        expect(unchecked.status).toBe(1);
+        const { rows } = yield* readOutput(unchecked.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === localized)).toMatchObject({
+          reasonCode: missingEvidence,
+          status: notRun,
+        });
+        for (const key of [
+          'commerce/#1707/H4-12/worker/NATIVE_COMPOSITION',
+          'commerce/#1708/H5-F01/content/CAPACITY',
+        ]) {
+          expect(rows.find((row) => searchEvidenceRowKey(row) === key)).toMatchObject({
+            reasonCode: 'OWNER_PREREQUISITE',
+            status: blocked,
+          });
+        }
+        const stale = yield* proofFixture(localized, {
+          inventoryRevision: searchAcceptanceInventoryRevision.replace(
+            commerceAcceptanceInventoryHRevision,
+            'd26-h-v8',
+          ),
+        });
+        const rejected = yield* invoke(stale.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain(invalidManifest);
+      }),
+    ),
+  );
+
   it.effect('exits nonzero on selected failed, blocked or unexecuted proof', () =>
     runWithNode(
       Effect.gen(function* inspectNonPassingProofs() {
         const fixture = yield* proofFixture(h1Guest, { status: fail });
         const failed = yield* invoke(fixture.args);
         const unexecuted = yield* invoke([proof, scenarioFlag, fixture.scenario]);
-        const dependency = yield* invoke([proof, scenarioFlag, 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION']);
+        const dependency = yield* invoke([proof, scenarioFlag, 'commerce/#1705/H2-02/d24-retail/NATIVE_COMPOSITION']);
         const results = [
           [failed, fail],
           [unexecuted, notRun],
@@ -376,6 +470,24 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('refuses stale owner versions and a typed D24 PASS without its observed outcome before emitting rows', () =>
+    runWithNode(
+      Effect.gen(function* inspectNativeClaims() {
+        const stale = yield* proofFixture(h1Guest, { reportedVersions: { assortment: 'v0' } });
+        const missing = yield* proofFixture('commerce/#1707/H4-03/d24/NATIVE_COMPOSITION');
+        for (const [fixture, reason] of [
+          [stale, 'STALE_ARTIFACT'],
+          [missing, 'UNSAFE_OBSERVATION'],
+        ] as const) {
+          const result = yield* invoke(fixture.args);
+          expect(result.status).toBe(1);
+          expect(result.stdout).toBe('');
+          expect(result.stderr).toContain(reason);
+        }
+      }),
+    ),
+  );
+
   it.effect('selects the J provider blocker and rejects an H-only manifest', () =>
     runWithNode(
       Effect.gen(function* inspectCombinedInventory() {
@@ -397,7 +509,7 @@ describe('Search acceptance evidence runner', () => {
         const rejected = yield* invoke(stale.args);
         expect(rejected.status).toBe(1);
         expect(rejected.stdout).toBe('');
-        expect(rejected.stderr).toContain('Invalid or missing trusted run manifest');
+        expect(rejected.stderr).toContain(invalidManifest);
       }),
     ),
   );
@@ -434,15 +546,11 @@ describe('Search acceptance evidence runner', () => {
         const { rows, summaries } = yield* readOutput(result.stdout);
         const d24 = rows.find((row) => searchEvidenceRowKey(row) === subjectChange);
         expect(d24).toMatchObject({
-          dependencyIssue: 1626,
-          dependencyOwner: 'Commerce Customer Context / Assortment',
+          reasonCode: missingEvidence,
           scopedFixtureRefs: { subjectClass: 'b2b' },
-          status: blocked,
+          status: notRun,
         });
-        expect(summaries).toContainEqual(selectedSummary(blocked));
-        expect(d24?.status === blocked ? d24.unblocksWhen : undefined).toContain(
-          'replay the old Guest result and continuation',
-        );
+        expect(summaries).toContainEqual(selectedSummary(notRun));
         const browser = rows.find(
           ({ scenarioId, variant }) => scenarioId === 'H2-05' && variant === 'd25-subject-changed',
         );
@@ -452,9 +560,9 @@ describe('Search acceptance evidence runner', () => {
         });
         expect(browser?.status === blocked ? browser.unblocksWhen : undefined).toContain('Current new B2B binding');
         const fixture = yield* proofFixture(subjectChange);
-        const rejected = yield* invoke(fixture.args);
-        expect(rejected.status).toBe(1);
-        expect(rejected.stderr).toContain(knownMissing);
+        const transition = yield* invoke(fixture.args);
+        expect(transition.status, transition.stderr).toBe(0);
+        expect((yield* readOutput(transition.stdout)).summaries).toContainEqual(selectedSummary(pass));
         yield* Effect.forEach(['revoked', 'locale-changed'], (variant) =>
           Effect.gen(function* admitIndependentTransition() {
             const independent = yield* proofFixture(`commerce/#1705/H2-05/d24-${variant}/NATIVE_COMPOSITION`);
@@ -463,6 +571,30 @@ describe('Search acceptance evidence runner', () => {
             expect((yield* readOutput(accepted.stdout)).summaries).toContainEqual(selectedSummary(pass));
           }),
         );
+      }),
+    ),
+  );
+
+  it.effect('requires independent Guest evidence for private preview even when hidden-pair evidence exists', () =>
+    runWithNode(
+      Effect.gen(function* checkPreviewProducer() {
+        const preview = 'commerce/#1705/H2-09/d24/NATIVE_COMPOSITION';
+        const unchecked = yield* invoke([proof, scenarioFlag, preview]);
+        expect(unchecked.status).toBe(1);
+        const { rows } = yield* readOutput(unchecked.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === preview)).toMatchObject({
+          fixtureId: 'disclosure-isolation',
+          reasonCode: missingEvidence,
+          routeOrOperation: 'storefrontSearch',
+          scopedFixtureRefs: { subjectClass: 'guest' },
+          status: notRun,
+        });
+        const relabelled = yield* proofFixture(preview, {
+          reportedKey: 'commerce/#1705/H2-03/d24/NATIVE_COMPOSITION',
+        });
+        const rejected = yield* invoke(relabelled.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stdout).toBe('');
       }),
     ),
   );
@@ -481,6 +613,8 @@ describe('Search acceptance evidence runner', () => {
         expect(native?.proof).toEqual({ files: [] });
         const coreCases = [
           ['J2-07', 'search-coverage.test.ts'],
+          ['J3-03', 'search-structured-evaluate.test.ts'],
+          ['J5-03', processingFile],
           ['J5-05', 'search-representations.test.ts'],
         ] as const;
         const coreKeys = yield* Effect.forEach(([id, file]: (typeof coreCases)[number]) =>
@@ -493,13 +627,66 @@ describe('Search acceptance evidence runner', () => {
         yield* Effect.forEach(([key, file, outcomeCode]: (typeof coreKeys)[number]) =>
           checkProducer(core, key, file, outcomeCode),
         )(coreKeys);
+        // Replay already placed the same file on disk. A project exclusion must still block automatic extraction.
+        const derivative = yield* Effect.fromNullishOr(
+          entries.find((entry) => entry.consumer === 'core' && entry.scenarioId === 'J4-02'),
+        );
+        yield* checkProducer(core, searchEvidenceRowKey(derivative), processingFile, undefined, true);
+        const html = yield* Effect.fromNullishOr(
+          entries.find(
+            (entry) =>
+              entry.consumer === 'core' && entry.scenarioId === 'J5-FORMAT' && entry.routeOrOperation === 'html-text',
+          ),
+        );
+        const htmlKey = searchEvidenceRowKey(html);
+        yield* checkProducer(core, htmlKey, 'search-representations.test.ts', undefined, true);
+        yield* checkProducer(core, htmlKey, processingFile, undefined, true);
       }),
     ),
   );
 
-  it.effect('requires focused discovery even for a suite assertion without proof files', () =>
+  it.effect('discovers the exact Core Media PostgreSQL producer only for selected proof', () =>
     runWithNode(
-      Effect.gen(function* checkFilelessDiscovery() {
+      Effect.gen(function* checkMediaDiscovery() {
+        const core = yield* discoveryFixture(coreDirectory, 'integration');
+        const media = 'core-media-acceptance-pg.test.ts';
+        const file = `tests/integration/${media}`;
+        const entry = yield* Effect.fromNullishOr(
+          entries.find((row) => row.consumer === 'core' && row.scenarioId === 'J4-04'),
+        );
+        const scenario = searchEvidenceRowKey(entry);
+        const fixture = yield* proofFixture(scenario, { outcomeCode: entry.outcomeCodes[0] });
+        const options = { ...defaultOptions, proof: true, scenario };
+        const imported = { ...options, evidence: fixture.evidenceFile, manifest: fixture.manifestFile };
+        const assertMissing = Effect.gen(function* missingMedia() {
+          expect((yield* core.run(imported).pipe(Effect.flip)).message).toBe(knownMissing);
+          const result = yield* core.run(options);
+          expect(result.diagnostics[0]?.command).toContain(`tests/integration/${oracleFile}`);
+          const row = scenarioRow(result, scenario);
+          expect(row).toMatchObject({ reasonCode: missingFile, status: blocked });
+          expect(row?.status === blocked ? row.unblocksWhen : undefined).toContain(file);
+        });
+        yield* core.write(oracleFile);
+        yield* core.configure([]);
+        yield* assertMissing;
+        yield* core.write(media);
+        yield* core.configure([media]);
+        yield* assertMissing;
+        yield* core.configure([]);
+        const accepted = yield* core.run(imported);
+        expect(accepted.exitCode).toBe(0);
+        expect(accepted.diagnostics[0]?.command).toContain(file);
+        expect(scenarioRow(accepted, scenario)?.status).toBe(pass);
+        const unrelated = yield* core.run({ ...options, scenario: oracleScenario });
+        expect(unrelated.diagnostics[0]?.command).toContain(`tests/integration/${oracleFile}`);
+        expect(unrelated.diagnostics[0]?.command).not.toContain(file);
+      }),
+    ),
+  );
+
+  it.effect('rejects a missing reference producer even when another Commerce unit test is discovered', () =>
+    runWithNode(
+      Effect.gen(function* checkRelevanceDiscovery() {
         const commerce = yield* discoveryFixture(commerceDirectory, 'unit', false);
         yield* commerce.configure([]);
         const scenario = 'commerce/#1708/H5-R01/reference/UNIT_REFERENCE';
@@ -517,9 +704,39 @@ describe('Search acceptance evidence runner', () => {
         yield* commerce.createTestDirectory;
         yield* assertMissing;
         yield* commerce.write(facetsFile);
+        yield* assertMissing;
+        yield* commerce.write('discovery-relevance.test.ts');
         const accepted = yield* commerce.run(imported);
         expect(accepted.exitCode).toBe(0);
         expect(scenarioRow(accepted, scenario)?.status).toBe(pass);
+      }),
+    ),
+  );
+
+  it.effect('requires the actual code probe and target release files only for the corresponding reference cases', () =>
+    runWithNode(
+      Effect.gen(function* inspectCodeProducers() {
+        const commerce = yield* discoveryFixture(commerceDirectory, 'unit');
+        yield* commerce.configure([]);
+        yield* commerce.write(facetsFile);
+        const result = yield* commerce.run({ ...defaultOptions, commerce: true, native: true, proof: true });
+        for (const [issue, id, producer] of [
+          [1704, 'H1-03', queryGroupsFile],
+          [1704, 'H1-04', queryGroupsFile],
+          [1706, 'H3-01', lexicalFile],
+          [1706, 'H3-02', queryGroupsFile],
+          [1706, 'H3-03', queryGroupsFile],
+        ] as const) {
+          const prefix = `commerce/#${issue}/${id}`;
+          const reference = scenarioRow(result, `${prefix}/reference/UNIT_REFERENCE`);
+          expect(reference).toMatchObject({ reasonCode: missingFile, status: blocked });
+          expect(reference?.status === blocked ? reference.unblocksWhen : '').toContain(producer);
+          expect(scenarioRow(result, `${prefix}/d24/NATIVE_COMPOSITION`)).toMatchObject({
+            reasonCode: missingEvidence,
+            status: notRun,
+          });
+        }
+        yield* checkProducer(commerce, 'commerce/#1704/H1-03/reference/UNIT_REFERENCE', queryGroupsFile);
       }),
     ),
   );
@@ -650,6 +867,55 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('blocks H1-09 even after a successful focused suite, except for dry-run exit status', () =>
+    runWithNode(
+      Effect.gen(function* checkMandatoryPort() {
+        const scenario = 'commerce/#1704/H1-09/d24/NATIVE_COMPOSITION';
+        const env = { ...provisioned, ...(yield* recordingPnpm) };
+        for (const flags of [[], [proof], [dryRun]]) {
+          const result = yield* invoke([...flags, scenarioFlag, scenario], env);
+          expect(result.status, result.stderr).toBe(flags.includes(dryRun) ? 0 : 1);
+          const { rows, summaries } = yield* readOutput(result.stdout);
+          const row = rows.find((item) => searchEvidenceRowKey(item) === scenario);
+          expect(row).toMatchObject({
+            dependencyIssue: 1694,
+            dependencyOwner: 'Catalog / Category',
+            reasonCode: missingOwner,
+            status: blocked,
+          });
+          expect(row?.status === blocked ? row.unblocksWhen : undefined).toContain(
+            'exact Current public Category from a D24 search hit',
+          );
+          expect(summaries).toContainEqual(selectedSummary(blocked));
+        }
+        const injected = yield* proofFixture(scenario);
+        const rejected = yield* invoke(injected.args);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain(knownMissing);
+      }),
+    ),
+  );
+
+  it.effect('keeps Category open and H1-09 blocked independently of D24 group discovery', () =>
+    runWithNode(
+      Effect.gen(function* checkCategoryOpen() {
+        const groups = yield* proofFixture('commerce/#1704/H1-05/d24/NATIVE_COMPOSITION');
+        const result = yield* invoke(groups.args);
+        expect(result.status, result.stderr).toBe(0);
+        const { rows } = yield* readOutput(result.stdout);
+        expect(rows.find((row) => searchEvidenceRowKey(row) === groups.scenario)?.status).toBe(pass);
+        for (const variant of ['H1-09/d24', 'H1-05/category']) {
+          const key = `commerce/#1704/${variant}/NATIVE_COMPOSITION`;
+          expect(rows.find((row) => searchEvidenceRowKey(row) === key)).toMatchObject({
+            dependencyIssue: 1694,
+            reasonCode: missingOwner,
+            status: blocked,
+          });
+        }
+      }),
+    ),
+  );
+
   it.effect('keeps unmodified-default and D25 browser proof separate from configured Products', () =>
     runWithNode(
       Effect.gen(function* checkDefaultGroups() {
@@ -661,15 +927,23 @@ describe('Search acceptance evidence runner', () => {
         const { rows } = yield* readOutput(result.stdout);
         const defaults = rows.filter(({ variant }) => variant === 'd24-default-groups');
         expect(defaults.map(({ scenarioId }) => scenarioId)).toEqual(['H1-06', 'H3-12', 'H5-R08']);
-        for (const row of defaults) {
-          expect(row).toMatchObject({
+        expect(defaults.map(({ status }) => status)).toEqual([notRun, blocked, notRun]);
+        for (const variant of ['d24-default-groups', 'd24-products-only']) {
+          expect(rows.find((row) => row.scenarioId === 'H3-12' && row.variant === variant)).toMatchObject({
+            dependencyIssue: 1815,
             status: blocked,
           });
-          expect(row.status === blocked ? row.dependencyOwner : undefined).toMatch(/Catalog \/ Category.*D23 Content/u);
-          expect(row.status === blocked ? row.unblocksWhen : undefined).toContain(
-            'real Full Search and suggestions relays under unmodified defaults',
-          );
+          expect(rows.find((row) => row.scenarioId === 'H5-R08' && row.variant === variant)).toMatchObject({
+            status: notRun,
+          });
         }
+        const stale = yield* proofFixture(defaultKey, {
+          inventoryRevision: searchAcceptanceInventoryRevision.replace(
+            commerceAcceptanceInventoryHRevision,
+            'd26-h-v9',
+          ),
+        });
+        expect((yield* invoke(stale.args)).stderr).toContain(invalidManifest);
         expect(rows.find(({ scenarioId, variant }) => variant === 'd25' && scenarioId === 'H1-06')).toMatchObject({
           dependencyOwner: 'D25 Storefront',
           status: blocked,
@@ -944,8 +1218,6 @@ describe('Search acceptance evidence runner', () => {
         expect(rows.find((row) => searchEvidenceRowKey(row) === guestKey)?.status).toBe(pass);
         const required = rows.filter(({ scenarioId }) => scenarioId === 'H2-02');
         expect(required.filter((row) => row.status === blocked).map((row) => row.variant)).toEqual([
-          'd24-b2b-a',
-          'd24-b2b-b',
           'd24-retail',
           'd24-shared-fallback',
         ]);

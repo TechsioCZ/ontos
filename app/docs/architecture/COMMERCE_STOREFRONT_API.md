@@ -123,7 +123,7 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 54 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
+(optional) on all 58 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
 `Ontos-Guest-Session` (optional) on localized product purchases, anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
 on every operation. The two documentation routes are tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
@@ -195,7 +195,7 @@ _Implemented_ for every published route.
   A read whose input is free text a person typed is a `POST` of the whole question as one strict JSON body to a
   plural noun. It answers `200`, never `201` or `Location`, takes no `Idempotency-Key`, `ETag` or `If-Match`, and has
   no query string and no part of the question in its path. Only a `publicRead` in a `read` group may be one; the
-  route table marks it `body: 'question'` (a guest endpoint sent as `POST`). The three Search routes are the only
+  route table marks it `body: 'question'` (a read sent as `POST`). The four Search routes are the only
   questions; see [Search](#search).
 
 **Where the shipped routes differ from these rules.** The interface is frozen as shipped
@@ -601,7 +601,8 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
 | under `{p}/default-addresses/{billing,delivery}`                 |                                         |                                    |
 | `GET access-grants`                                              | `counterparty-commerce-access-list`     | `counterparty.access.read`         |
 | `POST access-grants`                                             | `grant-counterparty-commerce-access`    | `counterparty.access.manage`       |
-| `DELETE access-grants/{grantId}`                                 | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
+| `DELETE access-grants/{grantId}`                                 | `counterparty-commerce-access-list`,    | `counterparty.access.read` and     |
+|                                                                  | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
 | `POST invitations`                                               | `create-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `POST invitations/{invitationId}/deliveries?scope=`              | `resend-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `GET invitations/{invitationId}?scope=`                          | `counterparty-access-invitation-read`   | `counterparty.access.read`         |
@@ -1003,7 +1004,16 @@ cookie, and none is created. Responses carry allowlisted identity, `name`, `desc
 notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
 with its identifier, the `unitId` its quantity is stated in and that Unit's `unitLabel`, and its `name`
 in exactly the requested locale. Each of the last three is absent where Catalog holds none (no other
-language is substituted). They carry no content, price or availability: those are the Variant routes
+language is substituted). Where the listed Variants differ on Current Variant Axes whose values Catalog discloses, the
+detail also states `variantAxes` (in Catalog's axis order: `axisId`, a `label` only where Catalog approved and granted
+one for display in exactly the requested locale, and exactly the `values` the listed Variants carry, at least two,
+each a `key` and its `items`) and each Variant's `axisValues` (its `key` on every axis). A value is disclosed only as
+Search may publish it: with a current `VARIANT_AXIS_VALUE` grant for `DISPLAY` on every listed Variant, a Controlled
+Attribute Value in effect and ACTIVE or RETIRED, and a measurement as its exact `amount` in the `unitId` its discovery
+unit binding publishes (with that Unit's granted `unitLabel`), never the stored symbol; an axis of text is never
+stated. A value only an unlisted Variant carries is never named, and the valid combinations are exactly those of the
+listed Variants. A `key` is opaque: an HMAC of Catalog's own value identity under a key derived from
+`ONTOS_STOREFRONT_CURSOR_KEY`, bound to the Tenant, Product and axis, the same on every request and in every locale. They carry no content, price or availability: those are the Variant routes
 `GET products/{productId}/variants/{variantId}/availability` (`products.availability`,
 [availability](#availability-of-a-variant)) and `.../price` (`products.price`, [display price](#price)), and
 [Content](#content) has its own routes. A missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other
@@ -1387,7 +1397,8 @@ product destinations. If optional enrichment is unavailable, render a label with
 
 ## Search
 
-_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`), `B2C` only, anonymous. The routes are
+_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`): anonymous on `B2C` by default, and on `B2B`
+the signed-in representative of one company. The routes are
 mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is proposed; the owner of ADR-0037 decides it.
 
 | Route                     | Route key            | Commerce Search read            |
@@ -1395,25 +1406,177 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
 | `POST product-searches`   | `search.list`        | `storefront-product-search`     |
 | `POST searches`           | `search.full`        | `storefront-search`             |
 | `POST search-suggestions` | `search.suggestions` | `storefront-search-suggestions` |
+| `POST search-previews`    | `search.preview`     | `guest-preview`                 |
 
 - **Admission and carrier.** Admission is that of every public read; Storefront Registry's Current application is
-  asked first. Commerce Search is then asked once with the edge's delegated assertion: actor the edge, subject the
+  asked first. Commerce Search is asked with the edge's delegated assertion: actor the edge, subject the
   storefront client Principal, `subjectWorkloads` `commerce.storefront-client`, the token's seller scope (ruling
   M-2 of #1599). There is no separate Guest enrollment.
+- **Signed-in Retail discovery** (#1627). Every `B2C` question accepts `retail: { marketId, retailProfileId }`;
+  `b2b` excludes it and `B2B` refuses it (`STOREFRONT_CHANNEL_FORBIDDEN`). The edge requires
+  `Ontos-Customer-Session` on each such request, bypasses Guest sharing, and asks Customer Context for a fresh
+  discovery proof under the customer credential. Search receives that proof and Market, not the session or a
+  caller-selected principal, admits the profile again and answers only the Products Assortment discloses for it;
+  Categories and Content stay public, and a question that asks for no Product discloses none. Search types Customer
+  Context's denial of that admission (`SIGNED_IN_SELECTION_DENIED`), which is `PROFILE_ACCESS_DENIED`; its `403`
+  stays the storefront's, `STOREFRONT_NOT_PERMITTED`. Both exchanges use the same generated request correlation. A
+  session header alone does not select Retail. A body that names `retail`, even malformed, is a Retail question: the
+  session is verified before the question is decoded, as on the listing. Failed admission never retries as Guest.
+- **Business buyer** (#1626, #1627). On `B2B` every question carries `b2b: { counterpartyId, marketId }` and
+  `Ontos-Customer-Session`; `B2B` has no Guest question and `b2b` is refused on `B2C` (`STOREFRONT_CHANNEL_FORBIDDEN`).
+  Like Retail, the request bypasses Guest sharing (no shared Registry answer or storefront search read assertion,
+  neither used nor filled), and the edge asks Customer Context for a fresh proof under the customer credential that
+  the session acts for that company on this storefront and Market; a company the session does not hold is `403`
+  `PROFILE_ACCESS_DENIED`. Search receives `b2b: { counterpartyId, discoveryProof, marketId }`, admits the buyer again
+  and serves only that company's index; its `403` for a buyer is `PROFILE_ACCESS_DENIED`, never
+  `STOREFRONT_NOT_PERMITTED`. No prices, so `b2b` excludes `retail`, a price range and a price order. A question takes
+  3 owner attempts (Registry, proof, Search); a Full Search or suggestions route deployed with a Guest's 2 refuses a
+  buyer as `STOREFRONT_CONFIGURATION_UNAVAILABLE` before the proof.
+- **One-unit prices.** Only signed-in `search.list` accepts `retail.pricing: "one_unit"`. It requires no cursor,
+  a complete page of 1–24 Products and at most 30 owner selections. At launch this limit applies before `filters.price`,
+  even when the range would keep just one Product. Count only matches visible to this customer. Beyond the limit,
+  price orders and ranges answer HTTP 413 `REQUEST_TOO_LARGE`, never a partial page or another order; the shop asks
+  the shopper to narrow the search to sort or filter by price. After discovery the edge reads storefront
+  and customer purchasing contexts, requests customer Pricing alternatives (`commerce.pricing.alternatives.read`),
+  then refreshes the discovery proof and repeats Search before release. This takes 8 owner attempts including
+  Registry, versus a minimum of 3 for unpriced signed-in discovery, and 9 when the same question also asks `stock`.
+  Each item's `prices[]` holds the released prices of its one price domain: the selections Search names relevant for
+  its Product (`priceCohorts`, named on every priced answer), and of an `exactTarget` that choice alone (an exact
+  choice Search did not name among them is refused, never priced from a sibling). Each entry states `variantId`,
+  optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`, `evaluatedAt` and `DISPLAY_ONLY`,
+  `PRE_TAX`, `PRICED`. Missing prices never mean zero and establish no availability. Pricing answers each purchase:
+  with its price, or in `noApplicablePrice` when it proved there is none for this customer. An absence is held to a
+  price's instants (alternatives read schema version 2): proven within its own evaluation, proven again after the
+  answer's cut when it was proven earlier, so the whole answer holds at one instant, and valid only until its own
+  `nextApplicabilityBoundary`, the earliest of a price of its exact key starting, any other material of its proof
+  changing, the customer context's `validTo` and the Catalog lease. An absence that cannot be confirmed at the cut
+  makes the answer `unavailable`. A Product whose domain has no released price answers `prices: []` beside the priced
+  ones, without `pricing`: Pricing proved none, or Catalog hands over no relevant choice to price. When the Pricing
+  step alone releases no price, the edge answers the first verified observation's Products without `prices[]` and with
+  `pricing: { state: "unavailable" }`, without the renewed observation, recorded as `PARTIAL` with a closed
+  `partialReason` (`ontos_storefront_partial_total` by route and reason): Shell issued no Pricing grant to this edge
+  (`pricing_grant_unavailable`), Pricing refused (`pricing_denied`, its 401/403), answered `incomplete`
+  (`pricing_incomplete`), was out, answered `unavailable` or did not answer within its share of the deadline
+  (`pricing_unavailable`; the share ends `PRICING_ANSWER_RESERVE_MILLIS`, 250 ms, before the read window, so the page
+  can still be answered), or answered what does not pair with the purchases asked (`pricing_mismatch`: foreign,
+  substituted or missing occurrences or another currency, possibly another customer's answer, logged at error level).
+  A refusal and an outage give the same answer to the byte, headers included: no delay of Pricing's is kept. Every
+  gate that decides which Products the customer sees held before Pricing was asked; a refused or failed discovery
+  proof, storefront or customer purchasing context, Shell refusing the customer's own session, binding or company for
+  Pricing, and Pricing's 400, 404, 409 or 422 (a request or profile problem) still refuse as before, and a price
+  range, a price order or the Price facet range, which need the prices, answer `CUSTOMER_DATA_UNAVAILABLE`: a Price
+  facet is never bounded from a partial set of prices.
+- **Price range and price order** (E-PRICE-BASIS/A, #1687/#1696). Only that priced request accepts
+  `filters.price` (`min`/`max`, inclusive) and `sort: PRICE_ASC | PRICE_DESC`; a Guest or unpriced one is
+  `REQUEST_INVALID`. Search admits them only where the storefront's effective configuration offers them (a price
+  sort in `allowedSorts`, the Price facet for a range) and names, per Product, its relevant selections
+  (`MATCHING_SELECTIONS`: the Variants Core matched after every other condition; `STRICT_COMPATIBILITY` with an
+  exact code match: that target; `PRODUCT_LEVEL`: all). What an item shows is what it is ordered and ranged by: after
+  Pricing, the edge applies `orderRetailListingByPrice` of `@app/commerce-search-contracts` over each item's price
+  domain without its selections Pricing proved have no price, so a Product's metric is the lowest price it shows,
+  known only when they share one Unit and currency. A Product that shows no price has no minimum and is never priced
+  at zero; the range and both orders use that same minimum over the complete answer; a Product without one is last in
+  both orders and never matches a range, ties go by Product id, in every answer alike: where no Product shows a price,
+  the order is by Product id and a range matches nothing. Every selection of every domain must have been answered by
+  Pricing; minima in more than one Unit or currency are refused (`CUSTOMER_DATA_UNAVAILABLE`). A range answers
+  `total` of what remains and counts its facet groups under it (see "Facet counts under live filters"). Search
+  computes no price, and Core holds none. Search names the
+  relevant Variants from the member keys Core matched. The Price facet setting admits the range and never turns the
+  storefront's other facet counts off. Search says per priced answer whether the Price facet is offered
+  (`retailPricing.priceFacet`: facets asked and the Price facet enabled, never merely a price sort); only then does
+  the edge add to counted groups one `{ key: { kind: "price" }, kind: "range", min, max, currencyCode, unitId }` group
+  (`retailPriceBounds`), so a range control can be drawn. `min` and `max` are the lowest and highest Product minimum
+  of the complete answer before any price range, in the one basis they share, over exactly the prices each item shows;
+  a Product that shows none is left out. It is the minimum the range and both orders compare, so choosing `min` to
+  `max` as the range keeps every Product that shows a price. No Product showing a price, or minima in more than one
+  basis, state no group, and the Products still answer. Beside a range the group still states the minima before
+  it, so a range control keeps its bounds; an answer the range leaves empty states none. A priced question with no match answers empty results
+  without asking Pricing; one with more matches than one priced page holds answers `REQUEST_TOO_LARGE` (not retryable:
+  narrow the question), and so does one whose Products Catalog verified have more selections the customer may see than
+  one priced batch holds (30): the Retail roster is read in full like any selection read, Catalog answers `too_many`
+  from it before any price is read, Search (still within its pricing deadline and Catalog basis) releases the page
+  without `retailPricing` and with `retailPricingDeclined: "TOO_MANY_SELECTIONS"`, and no Pricing is asked.
+- **Offered orders and price policy** (#1687 E5-F16, #1767 I4-F05, #1768 I5-F09). Every listing answer states
+  `sorts`: the storefront's effective `allowedSorts` a storefront may ask, in configured order (`runProductListing`).
+  Search offers `PRICE_ASC` and `PRICE_DESC` only to a priced Retail question, and the edge drops them again when
+  Pricing released no price (`pricing: unavailable`). Search also states its effective `priceAvailabilityPolicy` on
+  every listing; the edge answers it as `metricScope` exactly when the question asked `retail.pricing` or `stock`.
+- **Stock** (#1687, #1696, #1767; #874). B2C `stock: { marketId }` is asked on `search.list` and `search.full`,
+  never with `b2b`, and with `retail` only in its Market. Search returns the Catalog roster of
+  relevant non-package Variants and their Units, and keeps no stock. The edge reads Customer Context’s display
+  purchasing context and asks Availability `current-availability-set` once per page. Each item’s `stock` carries a
+  Product state (`IN_STOCK` if a Variant is, `OUT_OF_STOCK` if all are, else `UNKNOWN`) and per Variant a state and
+  an amount in that Variant’s own Unit, never summed. A `filters.stock` filter (`inStock`, `minimum`) applies only
+  over a complete answer (no `nextCursor`, `total` equal to `items`), with `total` the matches; otherwise it answers
+  `REQUEST_TOO_LARGE`, as does a `too_many` roster or a page with more than 30 Variants. A complete faceted answer
+  adds one `{ count, key: { kind: "stock" }, kind: "in_stock" }` group: the Products it would have with `inStock`
+  added; under a stock filter its other groups are counted as _Facet counts under live filters_ says. When
+  Availability is down the answer states `stock: { state: "unavailable" }` without item stock, or answers
+  `PRODUCT_DATA_UNAVAILABLE` under a stock filter. `search.list` needs 9 owner attempts for a priced question that
+  also asks stock (`listingQuestionOwnerAttempts`) and 8 for every other priced or stocked question; `search.full`
+  needs 5 for a stocked question. Below that, only the questions that need more answer
+  `STOREFRONT_CONFIGURATION_UNAVAILABLE`. Nothing is cached.
+- **Stock beside prices** (#1767 §D.3, §D.4, §G; #1687 E5-F07). A signed-in `retail.pricing: "one_unit"` listing
+  may also ask `stock`. Search names the stock roster from the priced Catalog roster, with the same policy as the price
+  cohorts (`listingStockRoster`), so Catalog is asked once. After the renewed observation the edge asks Availability
+  once, within the priced answer's window, in the Market's display purchasing context the pricing already issued for
+  this request. One order of evaluation follows (`listing-live-filters.ts`): prices are paired with the whole verified
+  page, then `filters.stock` keeps what passes (`stockedDomain`), and only then are the minimum, `filters.price` and a
+  price order taken over what stayed. Under `MATCHING_SELECTIONS` a Product keeps only the Variant selections of its
+  price domain whose own Variant passes; a package never passes, as Availability states stock per Variant in its own
+  Unit; a Product with none left fails, and the item shows exactly the prices of what stayed. Under `PRODUCT_LEVEL` a
+  Product passes when a Variant it lists passes and keeps its whole domain, so its minimum may be another Variant's,
+  each price naming its own. UNKNOWN never passes; an unknown price never matches a range. An `exactTarget` keeps that
+  choice alone under either policy, as the published `prices` promise: whether a Product-level policy should price an
+  exact code hit by the whole Product (#1767 §D.4) is an open owner question, because it would change what the
+  published `prices`, `filters.price` and price orders mean. A counted answer adds the in_stock group, counted like
+  every other count (`inStockCount`): the Products the answer would have with `inStock` added, stock first, then the
+  minimum and the range, never the returned page's stock states (under a stock filter, every Product of the answer).
+  An Availability outage answers `stock: unavailable` without a stock filter and `PRODUCT_DATA_UNAVAILABLE` under one;
+  a Pricing outage keeps the stock filter and answers `pricing: unavailable` only while Products remain.
+- **Facet counts under live filters** (#1685 E3-F15, #1767 I4-F07, #1768 I5-F06, #1687 E5-F07). The customer's
+  price range and stock filter narrow the complete answer at the edge, so Search's own counts, taken before them, never
+  reach the answer. With `facets: true` the edge asks the first observation `metricFacets: "evaluate"`, and Search
+  answers, for each counted value, the Products and relevant selections the answer would have with that value added
+  (`query/metric-facet-hypotheses.ts`): one Core read of the page's own filters with the value added (OR inside a
+  facet, AND across), in the page's snapshot and under the same Retail access, naming only Products of the page and
+  their selections and stocked Variants by the same functions as the page (`retailPriceCohorts`,
+  `listingStockRoster`). The edge counts each value with the same filters in the same order as the answer
+  (`listing-metric-facets.ts`: exact choice, stock filter, minimum, range), leaves zero counts out, counts a selected
+  value as `total`, and states groups it cannot count in `facets.uncounted` (values without numbers, never zero): a
+  ticked group where another value could bring in a Product outside the page (Core's own prospective count exceeds
+  `total`), a value whose exact target or stocked Variants differ from the page's, a measured range group, or a group
+  whose reads do not fit the budget of `METRIC_FACET_READS_MAXIMUM` (24) Core reads per answer, spent group by group in
+  counted order; the renewed observation reads none. A failed or moved read, a Product dropped at release or a page
+  that is not complete names no hypotheses, and the groups answer `unavailable`. The reads make no owner call and keep
+  nothing. Counts for a ticked group that would need Products beyond the one-page answer wait for priced paging.
+- **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
+  from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
+  observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.
+  Core checks the exact index and restricts facets, counts, matching, typo correction, ordering and cursors to
+  approved IDs; `[]` admits nothing. Search rechecks before release and fails closed on missing or mismatched
+  inventory, incomplete or stale evidence, or changed approval. Discovery alone grants no private visibility, B2B access or prices.
 - **The question.** Every member of the question, filters, sort, `locale`, `limit` and `cursor` included, is in the
   body. The edge maps it member by member to Search's request (`locale` to `languageTag`, `limit` to `pageSize`)
   and checks it with Search's published codec before any Search credential is taken: a question Search would refuse
   is `400` `REQUEST_INVALID`. An undeclared body member is refused, never dropped.
 - **The answer.** The edge projects Search's answer field by field to its own schemas (`items`, `nextCursor`,
   `total` only when exact); nothing of Search's contract is passed through. A question without searchable text is
-  `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Product listing is
+  `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Full Search `results`
+  answer states `groupOrder`, the three groups in the order the configuration it was computed under gives them (Products,
+  Categories, Content by default; suggestions answer their groups as a list in that same order). It lists a disabled
+  or empty group in its place, so it tells nothing the keyed groups do not. Only `results` carries it: the `200`
+  `empty_query` answer and every refusal state no order. A Product listing is
   not `products.list`: that one is the unfiltered catalogue page, this one searches, filters, sorts and counts.
+  An optional `exactTarget` names a uniquely resolved current Variant or Package Option. Never infer one from
+  match reasons or substitute a different selection.
 - Each hit carries a verified link or an explicit link-unavailable outcome. When Search supplies
   no destination evidence, the edge reports `TEMPORARILY_UNAVAILABLE`. Each group holds at most 24
   hits. An oversized group fails the request before any partial results reach the caller.
 - **Failure.** A cursor of a result Search no longer serves is `409` `SEARCH_RESTART_REQUIRED`: start again from the
   first page. Search that does not answer, or answers what the edge cannot state, is `503` `SEARCH_UNAVAILABLE`
   (retryable, with the delay Search stated for its declared outage). Neither Problem repeats the question.
+- **Preview** (#1772 I9; B2C Guest or Retail, B2B company). Signed-in requests bind the selection in the staff receipt and require its own session proof as for Full Search. A staff member with `commerce.search.preview.authorize` asks Commerce Search's `staff-preview-authorize` for one exact request and receives a single-use receipt that lives 30 seconds. The storefront backend sends that receipt with the same `executionNonce`, `revisionId`, `query`, `locale`, `limit` and `explain` to `POST search-previews`. The edge adds the storefront of the token, rebuilds Search's request member by member (`pageSize` only when `limit` is sent, `purpose` `empty_query` only for a blank query), and asks `guest-preview` on a fresh delegation, never the shared storefront search read (ADR-0034, amendment of 11 December 2026). The correlation id is generated as for every question; the receipt is sealed to the request, not to a correlation. Search's refusal of a used, expired or foreign receipt is `403` `STOREFRONT_NOT_PERMITTED`. The answer is `comparison` (each side's group order, Product ids and total), `explanation` (one Product on each side) or `empty_query`. Nothing is cached or kept, no shopper sees it, and the live configuration does not change. No staff surface hands a receipt to a storefront backend yet.
 - **Privacy of the question.** The question appears nowhere but in the body: not in the path, the query string, a
   response header, a Problem, a span attribute or a log line. The correlation id of a question is always generated and
   an inbound `x-correlation-id` or trace context is ignored ([Correlation and redaction](#correlation-and-redaction)).

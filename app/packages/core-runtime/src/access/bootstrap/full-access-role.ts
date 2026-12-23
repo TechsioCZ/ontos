@@ -28,8 +28,9 @@ export const widestSelectorOf = (entry: CatalogSnapshotEntry): RecordSelector =>
 
 /**
  * "Full access" as a role template over one pinned catalog: every capability of the catalog, with every
- * mode it declares and the widest selector it declares. Nothing is invented — a capability of a later
- * release never joins this role silently (guarantee 2), and a capability this catalog does not declare
+ * mode it declares and the widest selector it declares. Nothing is invented — a later release reaches this role
+ * only through the release step's follow of an unchanged template (install/release-full-access.ts), and a
+ * capability this catalog does not declare
  * cannot be named.
  *
  * Every capability is named as a switch rather than reached through a level row: a row would hand out

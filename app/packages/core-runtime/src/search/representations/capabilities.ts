@@ -1,7 +1,7 @@
 import { Match, Schema } from 'effect';
 import type { RepresentationFormat, RepresentationKind } from './contracts.ts';
 
-export const RepresentationTextAdapterSchema = Schema.Literals(['txt', 'csv']);
+export const RepresentationTextAdapterSchema = Schema.Literals(['txt', 'csv', 'html']);
 export type RepresentationTextAdapter = typeof RepresentationTextAdapterSchema.Type;
 
 export type RepresentationCapability =
@@ -13,7 +13,7 @@ export type RepresentationCapability =
     }
   | {
       readonly kind: 'unavailable';
-      readonly reason: 'adapter_missing' | 'html_parser_missing' | 'model_not_activated';
+      readonly reason: 'adapter_missing' | 'model_not_activated';
     };
 
 export const REPRESENTATION_FORMATS = [
@@ -36,7 +36,7 @@ const unavailable: RepresentationCapability = { kind: 'unavailable', reason: 'ad
 export const DETERMINISTIC_TEXT_CAPABILITIES = {
   csv: { adapter: 'csv', extractorId: 'core.search.csv', extractorVersion: '1', kind: 'deterministic' },
   docx: unavailable,
-  html: { kind: 'unavailable', reason: 'html_parser_missing' },
+  html: { adapter: 'html', extractorId: 'core.search.html', extractorVersion: '1', kind: 'deterministic' },
   jpeg: unavailable,
   odt: unavailable,
   pdf: unavailable,

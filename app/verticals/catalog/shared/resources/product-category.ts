@@ -15,4 +15,5 @@ export const productCategoryResourceDescriptor = {
   key: 'commerce.catalog.product-category',
   label: 'Product Category',
   owningModuleId: 'commerce.catalog',
+  recordPage: { none: 'Catalog has no detail read for a product category, only its change history.' },
 } as const satisfies OntosResourceType;

@@ -24,6 +24,7 @@ import {
   StorefrontAdministrationAuditEvidenceSchema,
   rejectStorefrontCommand,
   storefrontDataAccessEvidence,
+  storefrontApplicationChangedMessage,
   storefrontOutboxMessage,
   storefrontRecordedAt,
 } from './storefront-action-support.ts';
@@ -147,6 +148,7 @@ export const handleReviseStorefrontApplication = Effect.fn('ReviseStorefrontAppl
       event,
       storefrontOutboxMessage('commerce.storefront-registry.storefront-application-revised.v1', eventPayload),
     );
+    yield* context.addOutboxMessage(event, storefrontApplicationChangedMessage);
   }
   return result;
 });

@@ -1,11 +1,9 @@
-import { Cause, Config, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { deriveSearchCursorKeys, GatewaySearchCursorKeys } from '@app/shared-contracts/gateway-context-server';
+import { Cause, Context, Effect, Layer, Redacted, Schema } from 'effect';
 
-const HKDF = 'HKDF';
-const RAW = 'raw';
-const SHA256 = 'SHA-256';
 export const CURSOR_ENCRYPTION_ALGORITHM = 'AES-GCM';
 export const CURSOR_BINDING_ALGORITHM = 'HMAC';
-export const CURSOR_KEY_DERIVATION_INFO = 'commerce.search.cursor.v1';
+export { SEARCH_CURSOR_KEY_INFO as CURSOR_KEY_DERIVATION_INFO } from '@app/shared-contracts/gateway-context-server';
 const CURSOR_CRYPTO_TIMEOUT = '2 seconds';
 
 export const cursorCrypto = <A>(prepare: () => () => Promise<A>) =>
@@ -49,57 +47,8 @@ export interface CursorKeyringConfiguration {
 
 const deriveKey = Effect.fnUntraced(function* deriveKey(entry: CursorKeyringConfiguration['credentials'][number]) {
   const id = yield* Schema.decodeUnknownEffect(KeyIdSchema)(entry.id);
-  const material = yield* cursorCrypto(() =>
-    globalThis.crypto.subtle.importKey.bind(
-      globalThis.crypto.subtle,
-      RAW,
-      new TextEncoder().encode(Redacted.value(entry.credential)),
-      HKDF,
-      false,
-      ['deriveBits'],
-    ),
-  );
-  // One HKDF expansion, disjoint halves for encryption and request authentication.
-  const bits = yield* cursorCrypto(() =>
-    globalThis.crypto.subtle.deriveBits.bind(
-      globalThis.crypto.subtle,
-      { hash: SHA256, info: new TextEncoder().encode(CURSOR_KEY_DERIVATION_INFO), name: HKDF, salt: new Uint8Array() },
-      material,
-      512,
-    ),
-  );
-  const [encryption, binding] = yield* Effect.all(
-    [
-      cursorCrypto(() =>
-        globalThis.crypto.subtle.importKey.bind(
-          globalThis.crypto.subtle,
-          RAW,
-          bits.slice(0, 32),
-          CURSOR_ENCRYPTION_ALGORITHM,
-          false,
-          ['encrypt', 'decrypt'],
-        ),
-      ),
-      cursorCrypto(() =>
-        globalThis.crypto.subtle.importKey.bind(
-          globalThis.crypto.subtle,
-          RAW,
-          bits.slice(32),
-          { hash: SHA256, name: CURSOR_BINDING_ALGORITHM },
-          false,
-          ['sign'],
-        ),
-      ),
-    ],
-    { concurrency: 2 },
-  ).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        new Uint8Array(bits).fill(0);
-      }),
-    ),
-  );
-  return { binding: Redacted.make(binding), encryption: Redacted.make(encryption), id };
+  const keys = yield* deriveSearchCursorKeys(entry.credential).pipe(Effect.timeout(CURSOR_CRYPTO_TIMEOUT));
+  return { ...keys, id };
 });
 
 /** The keyring of these credentials; a missing, duplicate or empty credential is not a keyring. */
@@ -132,23 +81,12 @@ export const makeCursorKeyring = Effect.fn('CursorKeyring.makeCursorKeyring')(
 export const cursorKeyringLayer = (configuration: CursorKeyringConfiguration) =>
   Layer.effect(CursorKeyring, makeCursorKeyring(configuration));
 
-/** The variable a Commerce Search host reads its provisioned module credential from. */
-const MODULE_CREDENTIAL_VARIABLE = 'ONTOS_GATEWAY_MODULE_API_KEY';
-const moduleKeyId = 'module';
-
-/**
- * The keyring of the host's provisioned Commerce Search module credential (PLAN §1): none when the host has no
- * credential, so its pages carry no `next`; a provisioned credential that derives no key fails the host instead.
- * No secret is added and no key is ever generated.
- */
-export const moduleCursorKeyring = Effect.gen(function* moduleCursorKeyring() {
-  const credential = yield* Config.option(Config.Redacted(MODULE_CREDENTIAL_VARIABLE));
-  if (Option.isNone(credential)) {
-    return Option.none<ActiveCursorKeyring>();
-  }
-  const keyring = yield* makeCursorKeyring({
-    activeKeyId: moduleKeyId,
-    credentials: [{ credential: credential.value, id: moduleKeyId }],
-  });
-  return Option.some(keyring);
-});
+/** Fail closed without exposing provider or WebCrypto diagnostics to the storefront. */
+export const moduleCursorKeyring = GatewaySearchCursorKeys.pipe(
+  Effect.flatMap(({ read }) => read),
+  Effect.catchTags({
+    ConfigError: () => new CursorKeyringUnavailable(),
+    TimeoutError: () => new CursorKeyringUnavailable(),
+    UnknownError: () => new CursorKeyringUnavailable(),
+  }),
+);

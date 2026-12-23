@@ -1,18 +1,19 @@
-import { DateTime, Effect } from 'effect';
+import { Effect } from 'effect';
 
 import { commerceSearchIdentityKey } from '@app/commerce-search-contracts/domain/discovery-result';
 import type { CommerceSearchResultIdentity } from '@app/commerce-search-contracts/domain/identity';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
+import type { DiscoveryGroupKind } from '../projection/groups/units.ts';
 import {
   readVerifiedDiscoveryPage,
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
   withPublicationRestart,
-  withBoundOptionalGroupRelease,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
-import { categories, content, copyAdapterBinding, explicitSetting, prepareOptionalGroup } from './full-search.ts';
-import type { OptionalGroupReaders } from './full-search.ts';
+import { withStorefrontFastPath } from './fast-path.ts';
+import { explicitSetting, groupOwnerInstalled } from './full-search.ts';
 import { assembleProducts, ensureGroupRelease, productGroup, productQueryInput } from './listing.ts';
 import type {
   BindingError,
@@ -22,14 +23,23 @@ import type {
   GroupResponse,
   ProductQueryOptions,
 } from './listing.ts';
-import { unavailableCoreQuery } from './order.ts';
+import { refuseCoreQuery, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
+import { SUGGESTION_LIMIT_MAXIMA } from '../configuration/policy/effective.ts';
 import { decodeSuggestions } from './request.ts';
 import type { StorefrontSuggestionsRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 const categoryGroup = 'CATEGORIES';
 const contentGroup = 'CONTENT';
 const suppressed = { limit: 0, state: 'disabled' } as const;
+const limitsWithinPlatformBounds = (limits: {
+  readonly categories: number;
+  readonly content: number;
+  readonly products: number;
+}) =>
+  limits.products <= SUGGESTION_LIMIT_MAXIMA.products &&
+  limits.categories <= SUGGESTION_LIMIT_MAXIMA.categories &&
+  limits.content <= SUGGESTION_LIMIT_MAXIMA.content;
 const ready = <Hit extends { readonly identity: CommerceSearchResultIdentity }>(
   hits: readonly Hit[],
   limit: number,
@@ -44,46 +54,23 @@ const ready = <Hit extends { readonly identity: CommerceSearchResultIdentity }>(
   return { hits: [...unique.values()].slice(0, limit), state: 'ready' as const };
 };
 
-/**
- * One optional group of suggestions: suppressed at limit 0, refused without its owner, or its owner's hits up to the
- * limit, read when the returned effect runs.
- */
-const prepareSuggestionGroup = <E, R>(
-  group: typeof categories | typeof content,
-  limit: number,
-  {
-    binding,
-    intent,
-    readers,
-    states,
-  }: {
-    readonly binding: Parameters<typeof prepareOptionalGroup>[2];
-    readonly intent: Parameters<typeof prepareOptionalGroup>[1];
-    readonly readers: OptionalGroupReaders<E, R>;
-    readonly states: Parameters<typeof prepareOptionalGroup>[4];
-  },
-) =>
-  limit === 0
-    ? Effect.succeed(Effect.succeed(suppressed))
-    : prepareOptionalGroup(group, intent, binding, limit, states, readers).pipe(
-        Effect.map(Effect.map((hits) => ready(hits, limit))),
-      );
+const groupOwnersInstalled = (states: CommerceSearchCapabilityStates, categoryLimit: number, contentLimit: number) =>
+  (categoryLimit <= 0 || groupOwnerInstalled(states, categoryGroup)) &&
+  (contentLimit <= 0 || groupOwnerInstalled(states, contentGroup));
 
-export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
+export const runSuggestions: <E, R>(
   request: typeof StorefrontSuggestionsRequestSchema.Encoded,
   options: ProductQueryOptions<E, R>,
   context: GroupQueryContext,
-  readers?: OptionalGroupReaders<GroupError, GroupEnv>,
-) => Effect.Effect<GroupResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv | GroupEnv> =
-  Effect.fnUntraced(function* execute<E, R, GroupError, GroupEnv>(
+) => Effect.Effect<GroupResponse, E | GroupReaderError | BindingError, R | GroupReaderEnv> = Effect.fnUntraced(
+  function* execute<E, R>(
     request: typeof StorefrontSuggestionsRequestSchema.Encoded,
     options: ProductQueryOptions<E, R>,
     context: GroupQueryContext,
-    readers: OptionalGroupReaders<GroupError, GroupEnv> = {},
   ): Effect.fn.Return<
     Effect.Success<ReturnType<typeof mapDiscoveryOutcome>>,
     E | GroupReaderError | BindingError,
-    R | GroupReaderEnv | GroupEnv
+    R | GroupReaderEnv
   > {
     const intent = yield* decodeSuggestions(request);
     const suggestions = Effect.fnUntraced(function* suggestions(runContext: typeof context) {
@@ -99,67 +86,43 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
           : yield* mapDiscoveryOutcome(intent, { kind: 'disabled', setting });
       }
       const { categories: categoryLimit, content: contentLimit, products: productLimit } = autocompleteLimits;
-      if (productLimit > 24) {
+      if (!limitsWithinPlatformBounds(autocompleteLimits)) {
         return yield* unavailableCoreQuery();
       }
-      // A group refused without its owner answers before any owner call; the two owner calls are independent.
-      const prepareGroups = Effect.fnUntraced(function* prepareGroups() {
-        const registry = yield* CommerceSearchCapabilities;
-        const states = yield* registry.read;
-        const read = { binding, intent, readers, states };
-        const [categoryRead, contentRead] = yield* Effect.all(
-          [
-            prepareSuggestionGroup(categories, categoryLimit, read),
-            prepareSuggestionGroup(content, contentLimit, read),
-          ],
-          { concurrency: 1 },
-        );
-        // Two independent owner calls: neither answer decides whether the other is asked.
-        const groupsRead = Effect.all([categoryRead, contentRead], { concurrency: 2 }).pipe(
-          Effect.map(([categoryResult, contentResult]) => ({ categoryResult, contentResult })),
-        );
-        return { groupsRead };
-      });
-      const readGroups = () => prepareGroups().pipe(Effect.flatMap(({ groupsRead }) => groupsRead));
-      const resolveProfileMetrics = () => {
-        const { configuration, discovery } = copyAdapterBinding(binding);
-        return options.resolveTerms(discovery, configuration);
-      };
-      const optionalOnly =
-        productLimit === 0 && (categoryLimit > 0 || contentLimit > 0)
-          ? yield* resolveProfileMetrics().pipe(
-              Effect.flatMap(({ metrics }) =>
-                withBoundOptionalGroupRelease(
-                  { ...binding, profileMetrics: Object.values(metrics) },
-                  runContext,
-                  readGroups,
-                ),
-              ),
-            )
-          : undefined;
-      // With Products asked, the Category and Content owners are asked beside Assortment's coverage call instead of
-      // before the Product query; their refusal still answers the request ahead of the Product query's own outcome.
-      const groupReads = productLimit === 0 ? undefined : yield* Effect.cached((yield* prepareGroups()).groupsRead);
-      const besideCoverage =
-        groupReads === undefined
-          ? undefined
-          : Effect.exit(groupReads).pipe(
-              Effect.provideContext(yield* Effect.context<Effect.Services<NonNullable<typeof groupReads>>>()),
-            );
-      const input = productQueryInput(intent, options, productLimit, false);
-      const result =
-        groupReads === undefined || besideCoverage === undefined
-          ? undefined
-          : yield* runBoundDiscoveryQuery({ ...input, besideCoverage }, binding, runContext).pipe(
-              Effect.catchTag('RestartRequired', unavailableCoreQuery),
-              Effect.tapError(() => groupReads),
-            );
-      const { categoryResult, contentResult } =
-        optionalOnly?.value ??
-        (groupReads === undefined ? { categoryResult: suppressed, contentResult: suppressed } : yield* groupReads);
-      const observation = result === undefined ? undefined : readVerifiedDiscoveryPage(result.verifiedPage);
-      const productResult =
-        observation === undefined ? suppressed : ready(yield* assembleProducts(observation), productLimit);
+      const registry = yield* CommerceSearchCapabilities;
+      const states = yield* registry.read;
+      if (!groupOwnersInstalled(states, categoryLimit, contentLimit)) {
+        return yield* refuseCoreQuery('GroupReaderMissing');
+      }
+      const ask: Partial<Record<DiscoveryGroupKind, number>> = {};
+      if (categoryLimit > 0) {
+        ask.CATEGORIES = categoryLimit;
+      }
+      if (contentLimit > 0) {
+        ask.CONTENT = contentLimit;
+      }
+      const askEmpty = ask.CATEGORIES === undefined && ask.CONTENT === undefined;
+      if (productLimit === 0 && askEmpty) {
+        const groups = {
+          [categoryGroup]: { group: categoryGroup, result: suppressed },
+          [contentGroup]: { group: contentGroup, result: suppressed },
+          [productGroup]: { group: productGroup, result: suppressed },
+        };
+        return yield* mapDiscoveryOutcome(intent, {
+          groups: groupOrder.map((group) => groups[group]),
+          kind: intent.kind,
+        });
+      }
+      const productInput = productQueryInput(intent, options, Math.max(productLimit, 1), false);
+      const released = yield* runBoundDiscoveryQuery(
+        askEmpty ? productInput : { ...productInput, groups: ask },
+        binding,
+        runContext,
+      ).pipe(Effect.catchTag('RestartRequired', unavailableCoreQuery));
+      const observation = readVerifiedDiscoveryPage(released.verifiedPage);
+      const productResult = productLimit === 0 ? suppressed : ready(yield* assembleProducts(observation), productLimit);
+      const categoryResult = categoryLimit === 0 ? suppressed : ready(released.groups?.categories ?? [], categoryLimit);
+      const contentResult = contentLimit === 0 ? suppressed : ready(released.groups?.content ?? [], contentLimit);
       const groups = {
         [categoryGroup]: { group: categoryGroup, result: categoryResult },
         [contentGroup]: { group: contentGroup, result: contentResult },
@@ -169,17 +132,21 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
         groups: groupOrder.map((group) => groups[group]),
         kind: intent.kind,
       });
-      if (observation !== undefined) {
-        yield* ensureGroupRelease(observation);
-      } else if (optionalOnly !== undefined) {
-        const at = yield* DateTime.now;
-        if (!optionalOnly.proof.allowsReleaseAt(at)) {
-          return yield* unavailableCoreQuery();
-        }
-      }
+      yield* ensureGroupRelease(observation);
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
-      withPublicationRestart(runContext, suggestions),
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* suggestions(context);
+    }
+    return yield* withStorefrontFastPath(
+      intent.languageTag,
+      context,
+      options.requestedMarketId,
+      suggestions,
+      withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+        withPublicationRestart(runContext, suggestions),
+      ),
     );
-  });
+  },
+);

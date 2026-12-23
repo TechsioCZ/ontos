@@ -94,10 +94,12 @@ const ResponseSchema = Schema.Union([
     buyer: Schema.Struct(identity),
     buyerPrincipalId: PrincipalIdSchema,
     buyerSessions: humanSessions,
+    cartFinalizer: moduleServiceIdentity,
     catalog: moduleServiceIdentity,
     cccReader: moduleServiceIdentity,
     marketRelay: moduleServiceIdentity,
     operation: Schema.Literal('SERVICE_KEYS_CREATED'),
+    orderWorker: moduleServiceIdentity,
     pricingIssuer: moduleServiceIdentity,
     protocol: Schema.Literal(protocol),
     tenantId: TenantIdSchema,
@@ -223,7 +225,7 @@ const produceService = Effect.fn('PreproposalIdentity.produceService')(function*
   };
 });
 
-/** Answers the one CREATE_SERVICE_KEYS command with the buyer's own key and four managed service keys. */
+/** Answers the one CREATE_SERVICE_KEYS command with the buyer's own key and six managed service keys. */
 const createServiceKeys = <OutputError>(
   setup: IdentitySetup<OutputError>,
   command: Extract<IdentityCommand, { readonly operation: 'CREATE_SERVICE_KEYS' }>,
@@ -268,6 +270,8 @@ const createServiceKeys = <OutputError>(
     const pricingIssuer = yield* produceService(setup, operator, 'pricing-issuer');
     const catalog = yield* produceService(setup, operator, 'catalog');
     const marketRelay = yield* produceService(setup, operator, 'market-relay');
+    const cartFinalizer = yield* produceService(setup, operator, 'cart-finalizer');
+    const orderWorker = yield* produceService(setup, operator, 'order-worker');
     // A second sign-in stays in the Tenant: no Legal Entity is selected on that session.
     const tenantSession = yield* authentication.signIn(email, password, new Headers({ origin }));
     const tenantContext = yield* authentication.resolveTenantContext(
@@ -286,6 +290,8 @@ const createServiceKeys = <OutputError>(
       pricingIssuer.principalId,
       catalog.principalId,
       marketRelay.principalId,
+      cartFinalizer.principalId,
+      orderWorker.principalId,
     ];
     if (new Set([principal.principalId, ...servicePrincipals]).size !== servicePrincipals.length + 1) {
       return yield* unavailable('distinct-service-identities');
@@ -301,10 +307,12 @@ const createServiceKeys = <OutputError>(
         legalEntity: { authContextRef: principal.authContextRef, legalEntityId: principal.legalEntityId },
         tenant: { authContextRef: tenantContext.principal.authContextRef },
       },
+      cartFinalizer,
       catalog,
       cccReader,
       marketRelay,
       operation: 'SERVICE_KEYS_CREATED',
+      orderWorker,
       pricingIssuer,
       protocol,
       tenantId: principal.tenantId,
@@ -321,7 +329,7 @@ const decodeCommand = (line: string) =>
 
 /**
  * The identity protocol: it creates the buyer's provider user, answers exactly one CREATE_SERVICE_KEYS
- * command with the buyer's own key and four managed service keys, and ends only on STOP.
+ * command with the buyer's own key and six managed service keys, and ends only on STOP.
  */
 export const runPreproposalIdentityProtocol = <InputError, OutputError>(
   participants: PreproposalIdentityParticipants,

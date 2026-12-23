@@ -1,4 +1,9 @@
 import { Option, Result, Schema } from 'effect';
+import {
+  catalogQuantityPredicate,
+  matchesConvertedAmount,
+  pricingLeaseEnd,
+} from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type {
   CatalogQuantityHandoff,
   CatalogQuantityHandoffReady,
@@ -45,33 +50,6 @@ const sameRef = (left: CatalogResourceRef, right: CatalogResourceRef): boolean =
   left.resourceType === right.resourceType &&
   left.resourceId === right.resourceId &&
   left.tenantId === right.tenantId;
-
-const positiveDecimal = (value: string): { readonly coefficient: bigint; readonly scale: number } | null => {
-  if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(value)) {
-    return null;
-  }
-  const [whole = '', fraction = ''] = value.split('.');
-  const coefficient = BigInt(`${whole}${fraction}`);
-  return coefficient > 0n ? { coefficient, scale: fraction.length } : null;
-};
-
-const matchesConvertedAmount = (
-  quantity: Extract<QuantityNormalization, { status: 'VALID' }>,
-  content: Extract<PackageResolution, { status: 'VALID' }>,
-  revision: PackageContentRevision,
-): boolean => {
-  const count = positiveDecimal(quantity.resulting);
-  const perPackage = positiveDecimal(revision.amount);
-  const total = positiveDecimal(content.amount);
-  return (
-    count !== null &&
-    count.scale === 0 &&
-    perPackage !== null &&
-    total !== null &&
-    count.coefficient * perPackage.coefficient * 10n ** BigInt(total.scale) ===
-      total.coefficient * 10n ** BigInt(perPackage.scale)
-  );
-};
 
 const matchesPackageSubject = (
   selection: CatalogSelection,
@@ -267,26 +245,23 @@ export interface CatalogQuantityHandoffBasisFacts {
   readonly variantRevision: number;
 }
 
-const xorBigInt = (left: bigint, right: bigint): bigint => {
-  let leftRemainder = left;
-  let place = 1n;
-  let result = 0n;
-  let rightRemainder = right;
-  while (leftRemainder > 0n || rightRemainder > 0n) {
-    if (leftRemainder % 2n !== rightRemainder % 2n) {
-      result += place;
+// Catalog fingerprints mix Unicode code points, not UTF-8 bytes. Only the low 21 bits can
+// change. Compute their signed delta in exact Number arithmetic, leaving the upper bits intact.
+const mixCodePoint = (hash: bigint, point: number): bigint => {
+  const low = Number(BigInt.asUintN(21, hash));
+  let delta = 0;
+  for (let bit = 1; bit <= point; bit *= 2) {
+    if (Math.floor(point / bit) % 2 === 1) {
+      delta += Math.floor(low / bit) % 2 === 0 ? bit : -bit;
     }
-    leftRemainder /= 2n;
-    rightRemainder /= 2n;
-    place *= 2n;
   }
-  return result;
+  return hash + BigInt(delta);
 };
 
 const fingerprint = (value: string): string => {
   let hash = 14_695_981_039_346_656_037n;
   for (const character of value) {
-    hash = xorBigInt(hash, BigInt(character.codePointAt(0) ?? 0));
+    hash = mixCodePoint(hash, character.codePointAt(0) ?? 0);
     hash = BigInt.asUintN(64, hash * 1_099_511_628_211n);
   }
   return hash.toString(16).padStart(16, '0');
@@ -383,7 +358,7 @@ const quantityOwnerMetadata = (input: {
     ownerRevision,
     scope: {
       kind: 'EXACT_PREDICATE',
-      predicateRef: `commerce.catalog.quantity-preparation:${selectionKey}:${input.current.purpose}:${input.quantity.requested}`,
+      predicateRef: catalogQuantityPredicate(selectionKey, input.current.purpose, input.quantity.requested),
     },
   };
   if (input.current.status === 'OBSERVED' && input.current.validUntil !== undefined) {
@@ -473,6 +448,35 @@ const buildCatalogPackageFacts = (input: {
   return facts;
 };
 
+export const isPlainPackageSelection = (selection: CatalogSelection): boolean =>
+  selection.packageOption !== undefined &&
+  selection.configuration === undefined &&
+  selection.setComposition === undefined;
+
+/** A reread can confirm a package cutoff but cannot turn missing or inconsistent metadata into a lease. */
+export const packagePricingLeaseEnd = ({ completeness, evidence, ownerRevision }: CatalogQuantityHandoffReady) => {
+  const { assessedAt, validUntil } = evidence;
+  return evidence.purpose === 'PRICING' &&
+    validUntil !== undefined &&
+    assessedAt < validUntil &&
+    validUntil <= pricingLeaseEnd(assessedAt) &&
+    completeness.nextApplicabilityBoundary === validUntil &&
+    completeness.observedAt === assessedAt &&
+    completeness.ownerRevision === ownerRevision
+    ? validUntil
+    : undefined;
+};
+
+const pricingQuantityFacts = (current: CatalogSelectionCurrentFacts): CatalogSelectionCurrentFacts =>
+  current.status === 'OBSERVED' &&
+  current.purpose === 'PRICING' &&
+  current.validUntil === undefined &&
+  current.selection.configuration === undefined &&
+  current.selection.packageOption === undefined &&
+  current.selection.setComposition === undefined
+    ? { ...current, validUntil: pricingLeaseEnd(current.assessedAt) }
+    : current;
+
 /**
  * Assembles Commerce-facing quantity facts from exact owner-issued Current facts, a verified
  * Package/Unit basis, and a normalization result. It emits only a product validity or
@@ -484,9 +488,10 @@ export const assembleCatalogQuantityHandoff = (input: {
   readonly quantity: QuantityNormalization;
   readonly selection: CatalogSelection;
 }): CatalogQuantityHandoff => {
+  const current = pricingQuantityFacts(input.current);
   const evidence = assessCatalogSelection({
     assessedAt: input.current.assessedAt,
-    current: input.current,
+    current,
     purpose: input.current.purpose,
     selection: input.selection,
   });
@@ -524,7 +529,7 @@ export const assembleCatalogQuantityHandoff = (input: {
     ...handoff,
     ...quantityOwnerMetadata({
       basis: input.basis,
-      current: input.current,
+      current,
       quantity: handoff.quantity,
       selection: input.selection,
     }),

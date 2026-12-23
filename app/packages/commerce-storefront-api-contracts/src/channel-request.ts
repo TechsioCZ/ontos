@@ -60,7 +60,7 @@ export class StorefrontChannelRequest extends Context.Service<
     readonly change?: StorefrontCustomerChange;
     readonly channel: StorefrontChannel;
     readonly correlationId: string;
-    /** Present only for an admitted customer route, after the presented session was proven. */
+    /** Present only after session verification on a customer route or an explicit Retail Product listing. */
     readonly customer?: StorefrontCustomerAccess;
     /** A fresh credential for the storefront workload at one owner; refused as a public problem. */
     readonly delegate: (

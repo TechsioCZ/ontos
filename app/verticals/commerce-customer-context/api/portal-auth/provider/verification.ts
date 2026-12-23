@@ -111,26 +111,29 @@ const absoluteExpiry = (record: Pick<CommercePortalAuthAuthoritativeSession, 'cr
     : Number.NaN;
 };
 
+/** Common provider liveness bound for the Core verifier and a subsequent signed-in discovery recheck. */
+export const liveCommerceSessionEnd = (record: CommercePortalAuthAuthoritativeSession, now: number) => {
+  const createdAt = epochMillis(record.createdAt);
+  const expiresAt = Math.min(epochMillis(record.expiresAt), absoluteExpiry(record));
+  return Number.isFinite(createdAt) &&
+    Number.isFinite(expiresAt) &&
+    createdAt <= now &&
+    expiresAt > now &&
+    !activeBan(record, now) &&
+    record.emailVerified
+    ? Option.some(expiresAt)
+    : Option.none();
+};
+
 const isLiveSession = (
   record: CommercePortalAuthAuthoritativeSession,
   request: VerifyExternalAuthenticationRequest,
   now: number,
-): boolean => {
-  const createdAt = epochMillis(record.createdAt);
-  const expiresAt = epochMillis(record.expiresAt);
-  return (
-    record.providerSubjectId === request.providerSubjectId &&
-    request.authenticationNamespaceId === COMMERCE_AUTHENTICATION_NAMESPACE_ID &&
-    request.subjectType === 'user' &&
-    Number.isFinite(createdAt) &&
-    Number.isFinite(expiresAt) &&
-    createdAt <= now &&
-    absoluteExpiry(record) > now &&
-    expiresAt > now &&
-    !activeBan(record, now) &&
-    record.emailVerified
-  );
-};
+): boolean =>
+  record.providerSubjectId === request.providerSubjectId &&
+  request.authenticationNamespaceId === COMMERCE_AUTHENTICATION_NAMESPACE_ID &&
+  request.subjectType === 'user' &&
+  Option.isSome(liveCommerceSessionEnd(record, now));
 
 /**
  * A presented credential must prove the exact session and subject the request claims. A reference

@@ -78,6 +78,7 @@ const personaAuthentication = (principals: ReadonlyMap<string, TrustedPrincipalC
     availableTenants: () => unsupported('availableTenants'),
     createFixtureUser: () => unsupported('createFixtureUser'),
     currentSession: () => unsupported('currentSession'),
+    readShellSession: () => unsupported('readShellSession'),
     resolveShellContext: () => unsupported('resolveShellContext'),
     resolveTenantContext: (headers) =>
       Effect.succeed(
@@ -668,7 +669,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 yield* hidden;
               }),
             ),
-          { bootstrapCatalog: beforePartyTitle },
+          { bootstrapCatalog: beforePartyTitle, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );
@@ -777,7 +778,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 yield* hidden;
               }),
             ),
-          { bootstrapCatalog: beforePartyTitle },
+          { bootstrapCatalog: beforePartyTitle, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );
@@ -975,7 +976,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('ALLOWED');
               }),
             ),
-          { bootstrapCatalog: olderBuild },
+          { bootstrapCatalog: olderBuild, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );
@@ -1021,7 +1022,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
                 expect(yield* mayRead(accessCase, RESERVATION_READ, 'member')).toBe('DENIED');
               }),
             ),
-          { bootstrapCatalog: olderBuild },
+          { bootstrapCatalog: olderBuild, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );

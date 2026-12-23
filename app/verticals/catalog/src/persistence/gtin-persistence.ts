@@ -1,4 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { codeHolderTargets, writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -58,13 +60,16 @@ const GtinPersistenceOutcomeSchema = Schema.Union([
 ]);
 export type GtinPersistenceOutcome = typeof GtinPersistenceOutcomeSchema.Type;
 
+/** Every GTIN change writes the staff search entries of the records the GTIN named and names (Core's staff writers). */
+type GtinChange<Input> = (
+  input: Input,
+) => Effect.Effect<GtinPersistenceOutcome, GtinPersistenceUnavailable, CoreSearchStaffWriters>;
+
 export interface GtinPersistence {
-  readonly confirm: (input: ConfirmGtinInput) => Effect.Effect<GtinPersistenceOutcome, GtinPersistenceUnavailable>;
-  readonly correct: (input: CorrectGtinInput) => Effect.Effect<GtinPersistenceOutcome, GtinPersistenceUnavailable>;
-  readonly markUnresolved: (
-    input: GtinLifecycleInput,
-  ) => Effect.Effect<GtinPersistenceOutcome, GtinPersistenceUnavailable>;
-  readonly retire: (input: GtinLifecycleInput) => Effect.Effect<GtinPersistenceOutcome, GtinPersistenceUnavailable>;
+  readonly confirm: GtinChange<ConfirmGtinInput>;
+  readonly correct: GtinChange<CorrectGtinInput>;
+  readonly markUnresolved: GtinChange<GtinLifecycleInput>;
+  readonly retire: GtinChange<GtinLifecycleInput>;
 }
 
 const unavailable = (cause?: unknown): GtinPersistenceUnavailable => {
@@ -315,6 +320,8 @@ export const gtinPersistenceForScope = (transaction: ScopedTransaction, scope: O
         variantId: target.variantId,
       })
       .pipe(Effect.mapError(unavailable));
+    // The records the GTIN named before and names now change their staff search entries in this same transaction.
+    yield* writeSellableStaffEntries(transaction, scope, codeHolderTargets([existing, target]), unavailable);
     return { _tag: transition, revision } as const;
   });
   const confirm: GtinPersistence['confirm'] = Effect.fn('GtinPersistence.confirm')(function* confirm(input) {

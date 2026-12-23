@@ -424,6 +424,92 @@ const fixtureEffect = () =>
   });
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured generation persistence', (suite) => {
+  suite.effect('pages a pinned PostgreSQL rebuild in ordinal order and detects overflow and missing entries', () =>
+    Effect.gen(function* readRebuildPages() {
+      yield* installSearchTestAuthority();
+      const fixture = yield* fixtureEffect();
+      const {
+        admin,
+        context,
+        postgres: { projectionStore },
+        product,
+        unit,
+      } = fixture;
+      const ops = generationOps(fixture, projectionStore, generationOne);
+      yield* ops.begin('1');
+      const documents = [
+        product('zulu', 'Seat'),
+        { ...product('alpha', 'Box'), sourceRevision: 'rev-2' },
+        product('middle', title),
+      ];
+      yield* ops.activate(yield* ops.stage(documents));
+      const page = { expectedActiveRevision: '1', expectedInvalidationRevision: '0', limit: 2, offset: 0, unit };
+      const read = (offset: number) => projectionStore.readRebuildPageForWorker({ ...page, offset }, context);
+      expect(yield* read(0)).toEqual([
+        { resourceId: 'zulu', sourceRevision: 'rev-1' },
+        { resourceId: 'alpha', sourceRevision: 'rev-2' },
+      ]);
+      expect(yield* read(2)).toEqual([{ resourceId: 'middle', sourceRevision: 'rev-1' }]);
+      expect(yield* read(3)).toEqual([]);
+      expect(yield* read(2_147_483_647)).toEqual([]);
+      expect(yield* failed(projectionStore.readRebuildPageForWorker(page, { ...context }))).toBe(invalid);
+      yield* Effect.flip(projectionStore.readRebuildPageForWorker({ ...page, expectedActiveRevision: '0' }, context));
+      yield* Effect.flip(
+        projectionStore.readRebuildPageForWorker({ ...page, expectedInvalidationRevision: '1' }, context),
+      );
+      const before = yield* projectionStore.readGenerationForWorker(unit, context);
+      const moved = yield* admin.unsafe(
+        `update core.search_structured_entries set entry_ordinal = 3
+         where tenant_id = $1 and resource_id = $2 and entry_ordinal = 2 returning resource_id`,
+        [unit.tenantId, 'middle'],
+      );
+      expect(moved).toHaveLength(1);
+      expect(yield* projectionStore.readGenerationForWorker(unit, context)).toEqual(before);
+      expect(yield* read(3)).toBe('drift');
+      expect(yield* read(2)).toBe('drift');
+      const deleted = yield* admin.unsafe(
+        'delete from core.search_structured_entries where tenant_id = $1 and resource_id = $2 returning resource_id',
+        [unit.tenantId, 'middle'],
+      );
+      expect(deleted).toHaveLength(1);
+      expect(yield* projectionStore.readGenerationForWorker(unit, context)).toEqual(before);
+      expect(yield* read(2)).toBe('drift');
+    }),
+  );
+  suite.effect('fences stale rebuild readers before reporting a tombstoned document at an intact ordinal', () =>
+    Effect.gen(function* readTombstonedPage() {
+      yield* installSearchTestAuthority();
+      const fixture = yield* fixtureEffect();
+      const {
+        admin,
+        context,
+        postgres: { projectionStore },
+        unit,
+      } = fixture;
+      yield* seed(fixture, id);
+      const page = { expectedActiveRevision: '1', expectedInvalidationRevision: '0', limit: 1, offset: 0, unit };
+      const read = (request = page) => projectionStore.readRebuildPageForWorker(request, context);
+      expect(yield* read()).toEqual([{ resourceId: id, sourceRevision: 'rev-1' }]);
+      const before = yield* projectionStore.readGenerationForWorker(unit, context);
+      const tombstoned = yield* admin.unsafe(
+        `update core.search_index_entries set deleted = true
+         where tenant_id = $1 and source_resource_id = $2 and not deleted returning search_index_entry_id`,
+        [unit.tenantId, id],
+      );
+      expect(tombstoned).toHaveLength(1);
+      const intact = yield* admin.unsafe(
+        `select 1 from core.search_structured_entries e
+         join core.search_structured_scopes s using (tenant_id, scope_id)
+         where e.tenant_id = $1 and e.resource_id = $2 and e.entry_ordinal = 0 and s.next_entry_ordinal = 1`,
+        [unit.tenantId, id],
+      );
+      expect(intact).toHaveLength(1);
+      expect(yield* projectionStore.readGenerationForWorker(unit, context)).toEqual(before);
+      expect(yield* read()).toBe('drift');
+      expect(yield* failed(read({ ...page, expectedActiveRevision: '0' }))).toBe(unavailable);
+      expect(yield* failed(read({ ...page, expectedInvalidationRevision: '1' }))).toBe(unavailable);
+    }),
+  );
   suite.effect('matches memory on generation fences and preserves delete replay', () =>
     installSearchTestAuthority().pipe(Effect.andThen(fixtureEffect()), Effect.flatMap(checkFences)),
   );

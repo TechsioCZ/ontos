@@ -9,9 +9,12 @@ import { expect, it } from 'effect-rstest';
 import {
   PricingFinalizationAuthorityUnavailable,
   finalizationBuyerMatchesSubject,
+  finalQuotationCallerMatches,
   finalizationCallerMatches,
   pricingFinalizationOwnerGateways,
+  verifyFinalCartQuotationRequest,
 } from '../../src/integrations/order-finalization-owner-gateways.ts';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { makeFinalCartCandidateWire } from '@app/commerce-cart-finalization-contracts/testing/final-cart-candidate';
 import { makeIssue788Binding, makeIssue788CommercialTotal } from './support/issue-788-confirmation.fixture.ts';
 import { makeOwnerTransport, ownerBearer, ownerTransportConfiguration } from './support/owner-transport.fixture.ts';
@@ -88,6 +91,71 @@ it('admits finalization owner evidence only through the Order module actor', () 
   expect(finalizationCallerMatches({ appId: 'commerce-customer-context' })).toBe(false);
   expect(finalizationCallerMatches({ appId: 'commerce-order-other' })).toBe(false);
   expect(finalizationCallerMatches()).toBe(false);
+});
+
+it('admits the final Quotation request from the buyer itself or the Order module, never another module', () => {
+  expect(finalQuotationCallerMatches()).toBe(true);
+  expect(finalQuotationCallerMatches({ appId: 'commerce-order' })).toBe(true);
+  expect(finalQuotationCallerMatches({ appId: 'commerce-customer-context' })).toBe(false);
+  expect(finalQuotationCallerMatches({ appId: 'pricing' })).toBe(false);
+});
+
+/** The final Quotation request exactly as the buyer sends it for Cart's immutable handoff of `buyerPrincipalId`. */
+const quotationRequest = (buyerPrincipalId: string) => {
+  const wire = makeFinalCartCandidateWire({ buyerPrincipalId, candidateHash, candidateId, legalEntityId, tenantId });
+  return {
+    candidateHash,
+    candidateRef: candidateId,
+    currentDecision: Schema.decodeUnknownSync(CurrentPricingDecisionRequestSchema)(wire.pricing),
+  };
+};
+
+const verifyQuotationRequest = (
+  input: ReturnType<typeof quotationRequest>,
+  transport: ReturnType<typeof makeOwnerTransport>,
+) =>
+  overTransport(
+    SecureRandom.SecureRandom.pipe(
+      Effect.flatMap((crypto) => verifyFinalCartQuotationRequest(input, scopeFor(), revision, crypto)),
+    ),
+    transport,
+  );
+
+it.layer(NodeCrypto.layer)('the buyer requests the final Quotation of its own final Cart', (suite) => {
+  suite.effect("admits the buyer's own request for its own final candidate's exact handoff", () =>
+    Effect.gen(function* admitsBuyer() {
+      const transport = makeOwnerTransport(revision, [candidateRoute(buyer)]);
+      const candidate = yield* verifyQuotationRequest(quotationRequest(buyer), transport);
+      expect(candidate.buyerPrincipalId).toBe(buyer);
+      expect(transport.requestsTo('/reads/final-cart-candidate')).toHaveLength(1);
+    }),
+  );
+
+  suite.effect("refuses the buyer's request for another buyer's final Cart", () =>
+    Effect.gen(function* refusesForeignCart() {
+      const transport = makeOwnerTransport(revision, [candidateRoute(otherBuyer)]);
+      const failure = yield* Effect.flip(verifyQuotationRequest(quotationRequest(otherBuyer), transport));
+      expect(failure).toBeInstanceOf(PricingFinalizationAuthorityUnavailable);
+      expect(failure).toHaveProperty('cause', 'Cart returned a different immutable final candidate for this buyer');
+    }),
+  );
+
+  suite.effect("refuses a request that differs from Cart's immutable handoff", () =>
+    Effect.gen(function* refusesMismatchedHandoff() {
+      const transport = makeOwnerTransport(revision, [candidateRoute(buyer)]);
+      const request = quotationRequest(buyer);
+      const changed = {
+        ...request,
+        currentDecision: {
+          ...request.currentDecision,
+          decision: { ...request.currentDecision.decision, currencyCode: 'EUR' },
+        },
+      };
+      const failure = yield* Effect.flip(verifyQuotationRequest(changed, transport));
+      expect(failure).toBeInstanceOf(PricingFinalizationAuthorityUnavailable);
+      expect(failure).toHaveProperty('cause', 'Quotation input differs from the immutable final Cart handoff');
+    }),
+  );
 });
 
 it.layer(NodeCrypto.layer)('Order finalization owner gateways act for the buyer through the Order module', (suite) => {

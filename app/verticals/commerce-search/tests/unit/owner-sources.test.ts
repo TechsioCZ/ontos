@@ -1,11 +1,13 @@
 import { SealGuestDiscoveryCoverageRequestSchema } from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import { CatalogSearchPricingRequestSchema } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { CatalogSearchSelectionsRequestSchema } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { CatalogSearchSourceRequestSchema } from '@app/catalog-selection-contracts/catalog-search-source';
 import { GuestDiscoverySliceBasisRequestSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import type { GatewayDelegationRequest } from '@app/shared-contracts/gateway-context-server';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClientError } from 'effect/http';
 
 import { makeDiscoveryBuildSources } from '../../src/projection/owner-sources/clients.ts';
 import {
@@ -40,12 +42,17 @@ const context = attestOutboxWorkerHandlerContext({ ...delivery, correlationId: c
 const unavailable = { _tag: 'UNAVAILABLE' } as const;
 
 const expected = [
+  ['commerce-customer-context', 'commerce.customer-context', 'b2b-discovery-counterparties'],
+  ['commerce-customer-context', 'commerce.customer-context', 'b2b-discovery-slice-basis'],
   ['catalog', 'commerce.catalog', 'catalog-search-source'],
+  ['catalog', 'commerce.catalog', 'catalog-search-pricing'],
+  ['catalog', 'commerce.catalog', 'catalog-search-selections'],
+  ['assortment', 'commerce.assortment', 'seal-counterparty-discovery-coverage'],
   ['assortment', 'commerce.assortment', 'seal-guest-discovery-coverage'],
   ['commerce-customer-context', 'commerce.customer-context', 'guest-discovery-slice-basis'],
 ] as const;
 
-it('registers exactly the three seller-scoped owner reads for the Search worker', () => {
+it('registers exactly the seller-scoped owner reads of the Guest and company indexes for the Search worker', () => {
   expect(discoveryBuildWorkloadCalls).toEqual(
     expected.map(([audience, moduleId, read]) => ({
       audience,
@@ -90,25 +97,60 @@ it.effect('acquires a fresh worker assertion for every execution and sends only 
       limit: 2,
       locale: 'cs-CZ',
     });
+    const batch = {
+      expectedBasis: {
+        incarnation: delivery.messageId,
+        inventoryEpoch: '1',
+        locale: 'cs-CZ',
+        schemaVersion: '1',
+        sourceEpoch: '2',
+        tenantId,
+      },
+      productRefs: [
+        { moduleId: 'commerce.catalog', resourceId: marketId, resourceType: 'commerce.catalog.product', tenantId },
+      ],
+    };
+    const selectionsInput = yield* Schema.decodeUnknownEffect(CatalogSearchSelectionsRequestSchema)(batch);
+    const pricingInput = yield* Schema.decodeUnknownEffect(CatalogSearchPricingRequestSchema)({
+      ...batch,
+      amount: '1',
+    });
     const coverageInput = yield* Schema.decodeUnknownEffect(SealGuestDiscoveryCoverageRequestSchema)({
       seal: { digest: `v1-${'a'.repeat(64)}`, setId: tenantId },
       slice,
       step: 'STATUS',
     });
     const sliceInput = yield* Schema.decodeUnknownEffect(GuestDiscoverySliceBasisRequestSchema)(slice);
-    const answers = [unavailable, { outcome: 'STALE', step: 'STATUS' }, { outcome: 'NOT_APPLICABLE' }];
+    const answers = [
+      unavailable,
+      { kind: 'incomplete' },
+      { kind: 'unavailable' },
+      { outcome: 'STALE', step: 'STATUS' },
+      { outcome: 'NOT_APPLICABLE' },
+    ];
     const fetch: typeof globalThis.fetch = (input, init) => {
       const attempt = requests.push(new Request(input, init));
       return Promise.resolve(Response.json(answers[(attempt - 1) % answers.length]));
     };
     const calls = Effect.all([
       sources.catalog(catalogInput),
+      sources.catalogPricing(pricingInput),
+      sources.catalogSelections(selectionsInput),
       sources.coverage(coverageInput),
       sources.sliceBasis(sliceInput),
     ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     expect(yield* calls).toEqual(answers);
     expect(yield* calls).toEqual(answers);
-    const destinations = [...expected, ...expected];
+    // The Guest build reads, in the order the sources were called.
+    const guestReads = [
+      'catalog-search-source',
+      'catalog-search-pricing',
+      'catalog-search-selections',
+      'seal-guest-discovery-coverage',
+      'guest-discovery-slice-basis',
+    ];
+    const guest = guestReads.flatMap((read) => expected.filter((entry) => entry[2] === read));
+    const destinations = [...guest, ...guest];
     expect(delegation).toEqual(
       destinations.map(([audience, moduleId, read]) => ({
         audience,
@@ -171,5 +213,86 @@ it.effect('uses the delivery message ID for both delegation and the owner read w
 
     expect(delegation).toEqual([delivery.messageId]);
     expect(requests.map(({ headers }) => headers.get(correlationHeader))).toEqual([delivery.messageId]);
+  }),
+);
+
+const problem = (status: number) => ({
+  detail: 'owner detail',
+  retryable: true,
+  status,
+  title: 'Owner problem',
+  type: `https://owner.example.test/problems/${status}`,
+});
+const catalogSources = () =>
+  makeDiscoveryBuildSources({ context, legalEntityId }, () =>
+    Effect.succeed({
+      apiBaseUrl: 'https://catalog.example.test/owner-api',
+      authorization: 'Bearer delegated' as const,
+      compositionRevision: 'resolved-release',
+      expiresAt: 1_800_000_000,
+    }),
+  );
+const failedCatalogRead = (fetch: typeof globalThis.fetch) =>
+  Schema.decodeUnknownEffect(CatalogSearchSourceRequestSchema)({ _tag: 'ROOT', limit: 2, locale: 'cs-CZ' }).pipe(
+    Effect.flatMap((input) => catalogSources().catalog(input)),
+    Effect.provideService(FetchHttpClient.Fetch, fetch),
+    Effect.flip,
+  );
+
+it.effect(
+  'classifies every status an owner answers where its client returns it, and keeps that failure as the cause',
+  () =>
+    Effect.gen(function* classifyOwnerStatuses() {
+      const classes = [
+        [400, 'INVALID'],
+        [401, 'REFUSED'],
+        [403, 'REFUSED'],
+        [404, 'NOT_FOUND'],
+        [405, 'INVALID'],
+        [409, 'CONFLICT'],
+        [410, 'NOT_FOUND'],
+        [411, 'INVALID'],
+        [422, 'REFUSED'],
+        [428, 'CONFLICT'],
+        [429, 'UNAVAILABLE'],
+        [500, 'INTERNAL'],
+        [502, 'UNAVAILABLE'],
+        [503, 'UNAVAILABLE'],
+        [504, 'TIMEOUT'],
+        [418, 'UNKNOWN'],
+      ] as const;
+      for (const [status, failure] of classes) {
+        const answer = yield* failedCatalogRead(() =>
+          Promise.resolve(
+            Response.json(problem(status), { headers: { 'content-type': 'application/problem+json' }, status }),
+          ),
+        );
+        expect(answer, String(status)).toMatchObject({
+          code: 'core_search_projection_unavailable',
+          failure,
+          owner: 'catalog',
+        });
+        // The owner's own failure stays the cause: here the client's status error with the owner's response.
+        expect(HttpClientError.isHttpClientError(answer.cause), String(status)).toBe(true);
+      }
+      const declared = yield* failedCatalogRead(() =>
+        Promise.resolve(
+          Response.json(
+            { ...problem(503), _tag: 'CatalogSearchSourceUnavailableProblem' },
+            { headers: { 'content-type': 'application/problem+json' }, status: 503 },
+          ),
+        ),
+      );
+      expect(declared.cause).toMatchObject(problem(503));
+    }),
+);
+
+it.effect('classifies an owner that cannot be reached as unavailable and a malformed answer as invalid', () =>
+  Effect.gen(function* classifyTransport() {
+    const unreachable = yield* failedCatalogRead(() => Promise.reject(new TypeError('connection refused')));
+    expect(unreachable).toMatchObject({ failure: 'UNAVAILABLE', owner: 'catalog' });
+    expect(HttpClientError.isHttpClientError(unreachable.cause)).toBe(true);
+    const malformed = yield* failedCatalogRead(() => Promise.resolve(Response.json({ unexpected: true })));
+    expect(malformed).toMatchObject({ failure: 'INVALID', owner: 'catalog' });
   }),
 );

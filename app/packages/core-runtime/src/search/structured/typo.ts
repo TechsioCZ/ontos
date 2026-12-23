@@ -56,12 +56,16 @@ export const TYPO_MAX_PROBE_TOKENS = 8;
  */
 export const TYPO_MAX_KEYS_PER_TOKEN = 529;
 
-const codePointLength = (text: string): number => lexicalCodePoints(text).length;
+const codePointLength = (text: string): number =>
+  /[\u{10000}-\u{10FFFF}]/u.test(text) ? lexicalCodePoints(text).length : text.length;
 
 /** Vocabulary rule: a folded letters-only token of 5 to 32 code points. */
 export const isTypoVocabularyToken = (token: LexicalToken): boolean => {
+  if (!token.expandable) {
+    return false;
+  }
   const length = codePointLength(token.normalized);
-  return token.expandable && length >= STRUCTURED_TYPO_MIN_CODE_POINTS && length <= STRUCTURED_TYPO_MAX_CODE_POINTS;
+  return length >= STRUCTURED_TYPO_MIN_CODE_POINTS && length <= STRUCTURED_TYPO_MAX_CODE_POINTS;
 };
 
 /** Deletions indexed for a vocabulary term: one below 9 code points, two from 9. */
@@ -78,9 +82,16 @@ export const typoDeleteStrings = (text: string, deletions: TypoDeletions): reado
   for (let depth = 0; depth < deletions; depth += 1) {
     const next = new Set<string>();
     for (const value of level) {
-      const points = lexicalCodePoints(value);
-      for (let index = 0; index < points.length; index += 1) {
-        next.add(points.toSpliced(index, 1).join(''));
+      // Deleting any copy in one run gives the same result. Slice by UTF-16 offsets but advance
+      // by code point, and iterate the new string again at the next depth.
+      let offset = 0;
+      let previous: string | undefined;
+      for (const point of value) {
+        if (point !== previous) {
+          next.add(value.slice(0, offset) + value.slice(offset + point.length));
+        }
+        previous = point;
+        offset += point.length;
       }
     }
     level = [...next];
@@ -122,28 +133,31 @@ const xorByte = (left: number, right: number): number => {
   return result;
 };
 
-/** Folds `bytes` into an FNV-1a 64-bit state: xor the byte into the low bits, multiply modulo 2^64. */
-const fnv1a = (state: FnvState, bytes: Uint8Array): FnvState => {
+/** ASCII code points are their UTF-8 bytes. Avoid allocating an encoded array for every ASCII delete. */
+const fnv1a = (state: FnvState, text: string): FnvState => {
   let { high, low } = state;
-  for (const byte of bytes) {
+  const bytes = /\P{ASCII}/u.test(text) ? utf8ToBytes(text) : undefined;
+  const length = bytes?.length ?? text.length;
+  for (let index = 0; index < length; index += 1) {
+    const byte = bytes?.[index] ?? text.codePointAt(index) ?? 0;
     const lowByte = low % BYTE_RANGE;
     const mixed = low - lowByte + xorByte(lowByte, byte);
     // Every intermediate stays below 2^43, so each product and sum is exact.
     const product = mixed * FNV_PRIME_LOW;
     const carry = Math.floor(product / UINT32_RANGE);
-    high = (high * FNV_PRIME_LOW + mixed * FNV_PRIME_HIGH_FACTOR + carry) % UINT32_RANGE;
+    const upper = high * FNV_PRIME_LOW + mixed * FNV_PRIME_HIGH_FACTOR + carry;
+    high = upper - Math.floor(upper / UINT32_RANGE) * UINT32_RANGE;
     low = product - carry * UINT32_RANGE;
   }
   return { high, low };
 };
 
 /** The state after the scope id and the separator: every key of one scope starts from it. */
-const scopeKeyState = (scopeId: string): FnvState =>
-  fnv1a(FNV_OFFSET_BASIS, utf8ToBytes(`${scopeId}${TYPO_KEY_SALT_SEPARATOR}`));
+const scopeKeyState = (scopeId: string): FnvState => fnv1a(FNV_OFFSET_BASIS, `${scopeId}${TYPO_KEY_SALT_SEPARATOR}`);
 
 /** The key of a delete string from its scope state, reinterpreted as a signed int64 for SQL `bigint`. */
 const keyFrom = (scope: FnvState, deleteString: string): bigint => {
-  const { high, low } = fnv1a(scope, utf8ToBytes(deleteString));
+  const { high, low } = fnv1a(scope, deleteString);
   return BigInt.asIntN(KEY_BITS, BigInt(high) * HALF_RANGE + BigInt(low));
 };
 
@@ -158,7 +172,11 @@ export const typoDeleteKey = (scopeId: string, deleteString: string): bigint =>
 
 const distinctKeys = (scopeId: string, deleteStrings: readonly string[]): readonly bigint[] => {
   const scope = scopeKeyState(scopeId);
-  return [...new Set(deleteStrings.map((deleteString) => keyFrom(scope, deleteString)))];
+  const keys = new Set<bigint>();
+  for (const value of deleteStrings) {
+    keys.add(keyFrom(scope, value));
+  }
+  return [...keys];
 };
 
 /** The `delete_keys` of one vocabulary term, distinct. */
@@ -184,7 +202,10 @@ export const typoQueryKeys = (scopeId: string, normalized: string, budget: TypoD
   if (!isTypoProbeToken(normalized, budget)) {
     return [];
   }
-  const prefix = lexicalCodePoints(normalized).slice(0, STRUCTURED_TYPO_MAX_CODE_POINTS).join('');
+  const prefix =
+    normalized.length <= STRUCTURED_TYPO_MAX_CODE_POINTS
+      ? normalized
+      : lexicalCodePoints(normalized).slice(0, STRUCTURED_TYPO_MAX_CODE_POINTS).join('');
   return distinctKeys(scopeId, typoDeleteStrings(prefix, budget));
 };
 
@@ -263,14 +284,34 @@ const verifyTypoTerms = (input: TypoVerification): readonly TypoMatch[] => {
  * `frequencies`, or zero) takes no place; then distance ascending, document frequency descending,
  * term in code point order.
  */
-const rankTypoTerms = (matches: readonly TypoMatch[], frequencies: ReadonlyMap<string, number>): readonly TypoTerm[] =>
-  matches
-    .flatMap(({ distance, term }): TypoTerm[] => {
-      const documentFrequency = frequencies.get(term) ?? 0;
-      return documentFrequency > 0 ? [{ distance, documentFrequency, term }] : [];
-    })
-    .toSorted(compareTypoTerms)
-    .slice(0, STRUCTURED_TYPO_TERMS_PER_TOKEN);
+const rankTypoTerms = (
+  matches: readonly TypoMatch[],
+  frequencies: ReadonlyMap<string, number>,
+): readonly TypoTerm[] => {
+  const ranked: TypoTerm[] = [];
+  for (const { distance, term } of matches) {
+    const documentFrequency = frequencies.get(term) ?? 0;
+    if (documentFrequency <= 0 || Number.isNaN(documentFrequency)) {
+      continue;
+    }
+    const candidate: TypoTerm = { distance, documentFrequency, term };
+    let position = 0;
+    for (const existing of ranked) {
+      if (compareTypoTerms(candidate, existing) >= 0) {
+        position += 1;
+      } else {
+        break;
+      }
+    }
+    if (position < STRUCTURED_TYPO_TERMS_PER_TOKEN) {
+      ranked.splice(position, 0, candidate);
+      if (ranked.length > STRUCTURED_TYPO_TERMS_PER_TOKEN) {
+        ranked.pop();
+      }
+    }
+  }
+  return ranked;
+};
 
 /** The largest reported frequency of each distinct term. */
 const frequenciesOf = (candidates: readonly TypoCandidate[]): ReadonlyMap<string, number> => {
@@ -282,7 +323,7 @@ const frequenciesOf = (candidates: readonly TypoCandidate[]): ReadonlyMap<string
 };
 
 interface TypoProbe {
-  readonly budget: 1 | 2;
+  readonly budget: TypoDeletions;
   readonly keys: readonly bigint[];
 }
 
@@ -351,7 +392,13 @@ const discoverTypoTerms = Effect.fn('CoreSearch.structured.discoverTypoTerms')(f
   probes: ReadonlyMap<string, TypoProbe>,
   context: Pick<TypoVerification, 'exceptions' | 'lexicon' | 'prefix'>,
 ): Effect.fn.Return<TypoDiscovery, CoreSearchProjectionUnavailableError> {
-  const keys = [...new Set([...probes.values()].flatMap((probe) => probe.keys))];
+  const allKeys = new Set<bigint>();
+  for (const probe of probes.values()) {
+    for (const key of probe.keys) {
+      allKeys.add(key);
+    }
+  }
+  const keys = [...allKeys];
   if (keys.length === 0) {
     return { frequencies: new Map(), verified: new Map() };
   }
@@ -360,9 +407,13 @@ const discoverTypoTerms = Effect.fn('CoreSearch.structured.discoverTypoTerms')(f
     return { frequencies, verified: verifyProbes(probes, frequencies.keys(), context) };
   }
   const verified = verifyProbes(probes, yield* typo.source.lookupTerms(keys), context);
-  const survivors = [...new Set([...verified.values()].flatMap((matches) => matches.map(({ term }) => term)))].toSorted(
-    compareCoreSearchText,
-  );
+  const survivorTerms = new Set<string>();
+  for (const matches of verified.values()) {
+    for (const { term } of matches) {
+      survivorTerms.add(term);
+    }
+  }
+  const survivors = [...survivorTerms].toSorted(compareCoreSearchText);
   const counted = survivors.length === 0 ? [] : yield* typo.source.countVisible(survivors);
   return { frequencies: frequenciesOf(counted), verified };
 });

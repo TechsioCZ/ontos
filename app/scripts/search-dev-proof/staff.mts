@@ -1,15 +1,27 @@
 import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
+import { HttpApiClient } from 'effect/http-api';
 
 import { ExplainAccessResponseSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import {
   CurrentSessionSchema,
   OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
+  ShellAuthenticationApi,
+  ShellAuthenticationRequiredProblemSchema,
   ShellCompositionSchema,
+  ShellSelectionRequiredProblemSchema,
+  ShellTargetForbiddenProblemSchema,
+  SignInResponseSchema,
+  SignOutResponseSchema,
+  shellAuthenticationApiContract,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
-import type { OntosSearchResponse } from '../../apps/shell-super-app/shared/browser-api.ts';
+import type {
+  OntosSearchResponse,
+  OntosSearchResult,
+  OntosSearchSuggestionsResponse,
+} from '../../apps/shell-super-app/shared/browser-api.ts';
 import { recordMarker } from '../search-local/seed-data.mts';
-import { signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { PROOF_ACCOUNT_KEYS } from './config.mts';
 import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts';
@@ -31,9 +43,9 @@ import type { ListAccess, ProofRecord, SeededProduct, SeedResult } from './seed.
 
 /*
  * OntOS Search on DEV, exactly as the Shell's own browser asks it: each service account signs in through the Shell
- * (`/auth/sign-in`, session cookie, `/auth/session`, `/shell/composition`) and searches through the Shell's one
- * discovery read (`POST /shell/search`): the full word for the result page, the word's prefix for the as-you-type
- * suggestions (staff search has no separate suggestion read). Whether a record must be visible is not assumed: the
+ * (`/auth/sign-in`, session cookie, `/auth/session`, `/shell/composition`) and searches through both Shell
+ * reads: the full word at POST /shell/search and its prefix at POST /shell/search-suggestions.
+ * Whether a record must be visible is not assumed: the
  * Shell's own access explanation (`POST /shell/access/explain`, asked by demo-owner about each person) answers whether
  * the person holds the owner's LIST capability. A person without it, demo-norole and the other tenant's account must
  * get no hit or suggestion of that record. Then one record is renamed and one archived through their owners, and the
@@ -43,8 +55,6 @@ import type { ListAccess, ProofRecord, SeededProduct, SeedResult } from './seed.
 const SIGN_IN = 'sign-in';
 const ACCESS = 'access';
 const SEARCH = 'staff-search';
-/** A refusal that reveals nothing: the request was not answered with search results at all. */
-const REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 403]);
 
 /** One account signed in through the Shell, as its browser would be. */
 export interface StaffBrowser {
@@ -57,16 +67,31 @@ export interface StaffBrowser {
 
 const signInAccount = (shellOrigin: string, account: ProofAccount) =>
   Effect.gen(function* signInOne() {
-    const step = `${account.email} signs in`;
-    const browser = yield* openShellBrowser(shellOrigin);
+    const step = `${account.key} account signs in`;
+    const browser = yield* Effect.acquireRelease(openShellBrowser(shellOrigin), (opened) =>
+      Effect.gen(function* signOut() {
+        const reply = yield* shellPost(opened, '/auth/sign-out', {}).pipe(Effect.timeoutOption('10 seconds'));
+        if (Option.isNone(reply) || Option.isNone(decodeAnswer(SignOutResponseSchema, reply.value))) {
+          yield* record(
+            check('cleanup', `${account.key} account signs out`, 'FAIL', { expected: 'confirmed sign-out' }),
+          );
+        }
+      }),
+    );
     const signedIn = yield* shellPost(browser, '/auth/sign-in', {
       email: account.email,
       password: Redacted.value(account.password),
     });
-    if (signedIn.status !== 200) {
+    const signIn = decodeAnswer(SignInResponseSchema, signedIn);
+    if (
+      signedIn.status !== 200 ||
+      Option.isNone(signIn) ||
+      signIn.value.identity.tenantId !== account.tenantId ||
+      signIn.value.identity.principalId !== account.principalId
+    ) {
       yield* record(
         check(SIGN_IN, step, 'FAIL', {
-          expected: 'HTTP 200',
+          expected: 'HTTP 200 with the configured tenant and principal',
           fields: { problem: problemOf(signedIn) },
           ...statusField(signedIn),
         }),
@@ -81,6 +106,10 @@ const signInAccount = (shellOrigin: string, account: ProofAccount) =>
     const tenantId = Option.match(session, {
       onNone: () => null,
       onSome: (current) => ('identity' in current ? current.identity.tenantId : null),
+    });
+    const principalId = Option.match(session, {
+      onNone: () => null,
+      onSome: (current) => ('identity' in current ? current.identity.principalId : null),
     });
     const legalEntityId = session.pipe(
       Option.flatMap((current) =>
@@ -99,13 +128,15 @@ const signInAccount = (shellOrigin: string, account: ProofAccount) =>
     const passes =
       state === account.expectedState &&
       tenantId === account.tenantId &&
+      principalId === account.principalId &&
       (account.expectedState === 'access_blocked' || Option.isSome(compositionRevision));
     yield* record(
       check(SIGN_IN, step, passes ? 'PASS' : 'FAIL', {
-        expected: `${account.expectedState} in tenant ${account.tenantId}`,
+        expected: `${account.expectedState} in tenant ${account.tenantId} as the configured principal`,
         fields: {
           composition: compositionState,
           legalEntityId: Option.getOrNull(legalEntityId),
+          principalMatches: principalId === account.principalId,
           state,
           tenantId,
         },
@@ -138,10 +169,7 @@ type DemoAccountKey = (typeof DEMO_ACCOUNTS)[number];
 export type AccessOracle = ReadonlyMap<DemoAccountKey, ReadonlyMap<string, boolean>>;
 
 /** One record staff search is judged on. */
-interface SearchedRecord {
-  readonly resourceId: string;
-  readonly resourceType: string;
-}
+type SearchedRecord = Pick<ProofRecord, 'moduleId' | 'resourceId' | 'resourceType'>;
 
 /** One access question: the capability alone, or, when it selects records, the capability on one record. */
 interface AccessQuestion {
@@ -228,19 +256,43 @@ export const explainListAccess = (
     return oracle;
   });
 
-/** One staff search as this browser; a session without a composition uses the owner's revision. */
-const search = (staff: StaffBrowser, ownerRevision: string, query: string) =>
-  shellPost(staff.browser, '/shell/search', {
-    compositionRevision: Option.getOrElse(staff.compositionRevision, () => ownerRevision),
-    query,
-  });
+const StaffSearchModeSchema = Schema.Literals(['full', 'suggestions']);
+export type StaffSearchMode = typeof StaffSearchModeSchema.Type;
 
-const hitOf = (answer: OntosSearchResponse, resourceId: string) =>
-  answer.results.find((result) => result.ref.resourceId === resourceId);
+/** A session without a composition uses the owner's revision. */
+export const staffSearchRequest = (
+  staff: StaffBrowser,
+  ownerRevision: string,
+  query: string,
+  mode: StaffSearchMode,
+  invalidLanguage = false,
+) => {
+  const base = { compositionRevision: Option.getOrElse(staff.compositionRevision, () => ownerRevision), query };
+  const request = invalidLanguage ? { ...base, languageTag: '!' } : base;
+  return mode === 'suggestions'
+    ? shellPost(staff.browser, '/shell/search-suggestions', { ...request, purpose: mode })
+    : shellPost(staff.browser, '/shell/search', request);
+};
+
+const strictBody = <A, I>(schema: Schema.Codec<A, I>) =>
+  Schema.decodeUnknownOption(Schema.fromJsonString(schema), { onExcessProperty: 'error' });
+const decodeFull = strictBody(OntosSearchResponseSchema);
+const decodeSuggestions = strictBody(OntosSearchSuggestionsResponseSchema);
+const decodeRefusal = strictBody(
+  Schema.Union([
+    ShellAuthenticationRequiredProblemSchema,
+    ShellTargetForbiddenProblemSchema,
+    ShellSelectionRequiredProblemSchema,
+  ]),
+);
+
+const inTenant = (rows: readonly OntosSearchResult[], tenantId: string) =>
+  rows.every(({ ref }) => ref.tenantId === tenantId);
 
 const VISIBLE = 'visible';
 const NOT_VISIBLE = 'not-visible';
-const ExpectationSchema = Schema.Literals([NOT_VISIBLE, VISIBLE]);
+const ABSENT = 'absent';
+const ExpectationSchema = Schema.Literals([NOT_VISIBLE, VISIBLE, ABSENT]);
 type Expectation = typeof ExpectationSchema.Type;
 
 interface SearchJudgement {
@@ -248,58 +300,95 @@ interface SearchJudgement {
   readonly passes: boolean;
 }
 
-/**
- * A visible record is a hit of the answer. A not-visible one is no hit and, when `exactCount`, no count either (the
- * word is the run's own, so any count at all would be this record); a 401/403 refusal also reveals nothing.
- */
-const judge = (
+const evidenceOf = (page: OntosSearchResponse | OntosSearchSuggestionsResponse): ProofFields =>
+  'results' in page
+    ? {
+        partial: page.partial,
+        reports: page.reports.map((report) => `${report.moduleId}:${report.state}`).join(',') || 'none',
+        results: page.results.length,
+        total: page.total ?? null,
+      }
+    : { suggestions: page.suggestions.length };
+
+const emptyPage = (page: OntosSearchResponse | OntosSearchSuggestionsResponse) =>
+  'results' in page
+    ? page.results.length === 0 && (page.total ?? 0) === 0 && page.next === undefined
+    : page.suggestions.length === 0;
+
+const denied = (answer: Exchange): SearchJudgement => {
+  const refusal = decodeRefusal(answer.body);
+  return {
+    fields: { problem: Option.isSome(refusal) ? refusal.value._tag : 'invalid refusal' },
+    passes:
+      Option.isSome(refusal) &&
+      refusal.value.status === answer.status &&
+      (answer.status !== 409 || refusal.value.type === 'https://ontos.dev/problems/legal-entity-selection-required'),
+  };
+};
+
+/** A refusal can prove access denial, never a successful search after an owner change. */
+export const judgeStaffAnswer = (
+  mode: StaffSearchMode,
   answer: Exchange,
-  resourceId: string,
+  target: SearchedRecord,
   expectation: Expectation,
   exactCount: boolean,
+  tenantId: string,
 ): SearchJudgement => {
-  const decoded = decodeAnswer(OntosSearchResponseSchema, answer);
+  if (answer.status !== 200) {
+    return expectation === NOT_VISIBLE ? denied(answer) : { fields: { problem: 'search not answered' }, passes: false };
+  }
+  const decoded: Option.Option<OntosSearchResponse | OntosSearchSuggestionsResponse> =
+    mode === 'full' ? decodeFull(answer.body) : decodeSuggestions(answer.body);
   if (Option.isNone(decoded)) {
-    const refused =
-      (answer.status !== null && REFUSAL_STATUSES.has(answer.status)) ||
-      (answer.status === 409 && problemOf(answer) === 'Legal-entity selection required');
-    return { fields: { problem: problemOf(answer) }, passes: expectation === NOT_VISIBLE && refused };
+    return { fields: { problem: `invalid ${mode} answer` }, passes: false };
   }
   const page = decoded.value;
-  const hit = hitOf(page, resourceId);
-  const fields = {
-    hit: hit !== undefined,
-    partial: page.partial,
-    reports: page.reports.map((report) => `${report.moduleId}:${report.state}`).join(',') || 'none',
-    results: page.results.length,
-    title: hit?.title ?? null,
-    total: page.total,
-  };
+  const rows = 'results' in page ? page.results : page.suggestions;
+  if (!inTenant(rows, tenantId)) {
+    return { fields: { problem: 'foreign tenant' }, passes: false };
+  }
+  if (
+    expectation === ABSENT &&
+    'reports' in page &&
+    page.reports.some(
+      (report) =>
+        report.moduleId === target.moduleId &&
+        (report.resourceType === undefined || report.resourceType === target.resourceType),
+    )
+  ) {
+    return { fields: { problem: 'target not searched' }, passes: false };
+  }
+  const hit = rows.find(
+    ({ ref }) =>
+      ref.moduleId === target.moduleId &&
+      ref.resourceType === target.resourceType &&
+      ref.resourceId === target.resourceId,
+  );
   return {
-    fields,
-    passes:
-      expectation === VISIBLE
-        ? hit !== undefined
-        : hit === undefined && (!exactCount || (page.total === 0 && page.results.length === 0)),
+    fields: { ...evidenceOf(page), hit: hit !== undefined, title: hit?.title ?? null },
+    passes: expectation === VISIBLE ? hit !== undefined : hit === undefined && (!exactCount || emptyPage(page)),
   };
 };
 
 const searchCheck = (
+  mode: StaffSearchMode,
   staff: StaffBrowser,
   ownerRevision: string,
   step: string,
   query: string,
-  resourceId: string,
+  target: SearchedRecord,
   expectation: Expectation,
   exactCount: boolean,
 ) =>
   Effect.gen(function* searchOnce() {
-    const answer = yield* search(staff, ownerRevision, query);
-    const { fields, passes } = judge(answer, resourceId, expectation, exactCount);
+    const answer = yield* staffSearchRequest(staff, ownerRevision, query, mode);
+    const { fields, passes } = judgeStaffAnswer(mode, answer, target, expectation, exactCount, staff.account.tenantId);
     yield* record(
       check(SEARCH, step, passes ? 'PASS' : 'FAIL', {
-        expected: expectation === VISIBLE ? `${resourceId} among the hits` : 'no hit or suggestion of that record',
-        fields: { ...fields, query },
+        expected:
+          expectation === VISIBLE ? `${target.resourceId} among the hits` : 'no hit or suggestion of that record',
+        fields: { ...fields, mode, query },
         ...statusField(answer),
       }),
     );
@@ -370,22 +459,21 @@ const partyRoleChecks = (config: DevProofConfig, oracle: AccessOracle, records: 
     }
   });
 
-interface VisibilityInput {
-  /** Whether a not-visible answer must also have no count: true for the run's own words. */
-  readonly exactCount: boolean;
+interface VisibilityInput extends SearchedRecord {
   readonly label: string;
   readonly oracle: AccessOracle;
   readonly ownerRevision: string;
   /** The query a person types for the full search; its prefix is the suggestions query. */
   readonly query: string;
-  readonly resourceId: string;
-  readonly resourceType: string;
+  /** The other tenant can have unrelated matches for ordinary words, but never for this run's own markers. */
+  readonly seeded: boolean;
   readonly signedIn: Partial<Record<ProofAccountKey, StaffBrowser>>;
 }
 
-/** Full search and suggestions of one record for every signed-in account. */
-const visibilityChecks = (input: VisibilityInput) =>
+/** Check all accounts. Only two positive owner hits establish a baseline for a subsequent change. */
+export const visibilityChecks = (input: VisibilityInput) =>
   Effect.gen(function* visibility() {
+    let ownerFound = false;
     for (const key of PROOF_ACCOUNT_KEYS) {
       const staff = input.signedIn[key];
       const expectation = expectationOf(input.oracle, key, input);
@@ -399,26 +487,33 @@ const visibilityChecks = (input: VisibilityInput) =>
         );
         continue;
       }
+      const exactCount = key === 'norole' || (key === 'otherTenant' && input.seeded);
       const verb = expectation.value === VISIBLE ? 'finds' : 'does not find';
-      yield* searchCheck(
+      const full = yield* searchCheck(
+        'full',
         staff,
         input.ownerRevision,
         `${who} ${verb} ${input.label} (full search)`,
         input.query,
-        input.resourceId,
+        input,
         expectation.value,
-        input.exactCount,
+        exactCount,
       );
-      yield* searchCheck(
+      const suggestions = yield* searchCheck(
+        'suggestions',
         staff,
         input.ownerRevision,
         `${who} ${verb} ${input.label} (suggestions)`,
         typedPrefix(input.query),
-        input.resourceId,
+        input,
         expectation.value,
-        input.exactCount,
+        exactCount,
       );
+      if (key === 'owner') {
+        ownerFound = expectation.value === VISIBLE && full && suggestions;
+      }
     }
+    return ownerFound;
   });
 
 /** One record already in the OntOS Demo tenant: demo-owner's first hit of the query. */
@@ -434,8 +529,10 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
   Effect.gen(function* existing() {
     const found: ExistingRecord[] = [];
     for (const query of queries) {
-      const answer = yield* search(owner, ownerRevision, query);
-      const decoded = decodeAnswer(OntosSearchResponseSchema, answer);
+      const answer = yield* staffSearchRequest(owner, ownerRevision, query, 'full');
+      const decoded = decodeFull(answer.body).pipe(
+        Option.filter((page) => answer.status === 200 && inTenant(page.results, owner.account.tenantId)),
+      );
       const first = decoded.pipe(Option.flatMap((page) => Option.fromUndefinedOr(page.results[0])));
       yield* record(
         check(SEARCH, `existing record for "${query}"`, Option.isSome(first) ? 'PASS' : 'FAIL', {
@@ -448,7 +545,8 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
         }),
       );
       if (Option.isSome(first)) {
-        found.push({ query, resourceId: first.value.ref.resourceId, resourceType: first.value.ref.resourceType });
+        const { moduleId, resourceId, resourceType } = first.value.ref;
+        found.push({ moduleId, query, resourceId, resourceType });
       }
     }
     if (queries.length === 0) {
@@ -467,6 +565,7 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
 
 export interface StaffProofInput {
   readonly config: DevProofConfig;
+  readonly enter: (phase: 'seed' | 'access' | 'staff-search') => void;
   readonly existingQueries: readonly string[];
   readonly runId: string;
   readonly signedIn: Partial<Record<ProofAccountKey, StaffBrowser>>;
@@ -480,7 +579,7 @@ export interface StaffProofResult {
   readonly ownerRevision: string;
   readonly product: Option.Option<SeededProduct>;
   readonly renameCategory: SeedResult['renameCategory'];
-  /** The record the timings search for (the run's Product, else any run record). */
+  /** The run Product's base name remains indexed after the storefront's localized rename. */
   readonly timedRecord: Option.Option<ProofRecord>;
 }
 
@@ -491,6 +590,22 @@ export const MODULE_ACTIVATION_NEED =
   'Actions, the Obchod / Sklad / Finance roles granted the LIST reads each person should search, and demo-sales and ' +
   'demo-finance holding tenant-wide party.registry.party.search and party.registry.party-search-identity.read.';
 
+/** Share the authenticated browser's cookie jar: the sign-in scope owns the session. */
+export const ownerSession = ({ account, browser }: StaffBrowser, compositionRevision: string) =>
+  HttpApiClient.makeWith(ShellAuthenticationApi, {
+    baseUrl: `${browser.origin}${shellAuthenticationApiContract.apiPrefix}`,
+    httpClient: browser.client,
+  }).pipe(
+    Effect.map((client): StaffSession => ({
+      client,
+      compositionRevision,
+      email: account.email,
+      principalId: account.principalId,
+      shellOrigin: browser.origin,
+      tenantId: account.tenantId,
+    })),
+  );
+
 export const runStaffProof = (input: StaffProofInput) =>
   Effect.gen(function* staffProof() {
     const { owner } = input.signedIn;
@@ -500,52 +615,57 @@ export const runStaffProof = (input: StaffProofInput) =>
       return Option.none<StaffProofResult>();
     }
     const { value: revision } = ownerRevision;
-    const account = input.config.accounts.owner;
-    const actor = yield* ownerStep(
-      'seed',
-      `${account.email} governed-Action session`,
-      signIn('seed', input.config.shellOrigin, { email: account.email, password: account.password }),
-      (session) => ({ compositionRevision: session.compositionRevision, principalId: session.principalId }),
-    );
-    if (Option.isNone(actor)) {
-      return Option.none<StaffProofResult>();
-    }
-    const seeded = yield* seedRun({ runId: input.runId, session: actor.value, token: input.token });
+    const actor = yield* ownerSession(owner, revision);
+    input.enter('seed');
+    const seeded = yield* seedRun({ runId: input.runId, session: actor, token: input.token });
     if (seeded.records.length < 4) {
       yield* needOnDev(MODULE_ACTIVATION_NEED);
     }
+    input.enter(SEARCH);
     const existing = yield* findExisting(input.existingQueries, owner, revision);
+    input.enter(ACCESS);
     const oracle = yield* explainListAccess(input.config, owner, [...existing, ...seeded.records]);
     yield* partyRoleChecks(input.config, oracle, seeded.records);
+    input.enter(SEARCH);
     for (const existingRecord of existing) {
       yield* visibilityChecks({
-        exactCount: false,
         label: `existing ${existingRecord.resourceType} "${existingRecord.query}"`,
+        moduleId: existingRecord.moduleId,
         oracle,
         ownerRevision: revision,
         query: existingRecord.query,
         resourceId: existingRecord.resourceId,
         resourceType: existingRecord.resourceType,
+        seeded: false,
         signedIn: input.signedIn,
       });
     }
+    const witnessed = new Set<ProofRecord>();
     for (const proofRecord of seeded.records) {
-      yield* visibilityChecks({
-        exactCount: false,
+      const ownerFound = yield* visibilityChecks({
         label: `run ${proofRecord.kind} "${proofRecord.marker}"`,
+        moduleId: proofRecord.moduleId,
         oracle,
         ownerRevision: revision,
         query: proofRecord.marker,
         resourceId: proofRecord.resourceId,
         resourceType: proofRecord.resourceType,
+        seeded: true,
         signedIn: input.signedIn,
       });
+      if (ownerFound) {
+        witnessed.add(proofRecord);
+      }
     }
 
     // Rename in the same commit: the Party's new word finds it at once, its old word no longer does.
     const party = seeded.records.find(({ kind }) => kind === 'party');
-    if (party === undefined || Option.isNone(seeded.renameParty)) {
-      yield* record(check(SEARCH, 'rename reaches staff search', 'BLOCKED', { expected: 'the run Party' }));
+    if (party === undefined || !witnessed.has(party) || Option.isNone(seeded.renameParty)) {
+      yield* record(
+        check(SEARCH, 'rename reaches staff search', 'BLOCKED', {
+          expected: 'the owner finds the run Party in both reads before rename',
+        }),
+      );
     } else {
       const renamed = recordMarker(input.token, 0, true);
       const done = yield* ownerStep(
@@ -558,30 +678,43 @@ export const runStaffProof = (input: StaffProofInput) =>
       );
       if (Option.isSome(done)) {
         yield* searchCheck(
+          'full',
           owner,
           revision,
           `renamed party found by "${renamed}" (full search)`,
           renamed,
-          party.resourceId,
+          party,
           VISIBLE,
           false,
         );
         yield* searchCheck(
+          'suggestions',
           owner,
           revision,
           `renamed party found by "${typedPrefix(renamed)}" (suggestions)`,
           typedPrefix(renamed),
-          party.resourceId,
+          party,
           VISIBLE,
           false,
         );
         yield* searchCheck(
+          'full',
           owner,
           revision,
-          `old title "${party.marker}" no longer finds the party`,
+          `old title "${party.marker}" no longer finds the party (full search)`,
           party.marker,
-          party.resourceId,
-          NOT_VISIBLE,
+          party,
+          ABSENT,
+          false,
+        );
+        yield* searchCheck(
+          'suggestions',
+          owner,
+          revision,
+          `old title "${typedPrefix(party.marker)}" no longer finds the party (suggestions)`,
+          typedPrefix(party.marker),
+          party,
+          ABSENT,
           false,
         );
       }
@@ -589,70 +722,77 @@ export const runStaffProof = (input: StaffProofInput) =>
 
     // Archive in the same commit: the Project leaves staff search with its owner's commit.
     const project = seeded.records.find(({ kind }) => kind === 'project');
-    if (project === undefined || Option.isNone(seeded.archiveProject)) {
-      yield* record(check(SEARCH, 'archive leaves staff search', 'BLOCKED', { expected: 'the run Project' }));
+    if (project === undefined || !witnessed.has(project) || Option.isNone(seeded.archiveProject)) {
+      yield* record(
+        check(SEARCH, 'archive leaves staff search', 'BLOCKED', {
+          expected: 'the owner finds the run Project in both reads before archive',
+        }),
+      );
     } else {
       const done = yield* ownerStep(SEARCH, `archive project "${project.marker}"`, seeded.archiveProject.value, () => ({
         resourceId: project.resourceId,
       }));
       if (Option.isSome(done)) {
         yield* searchCheck(
+          'full',
           owner,
           revision,
           `archived project gone for "${project.marker}" (full search)`,
           project.marker,
-          project.resourceId,
-          NOT_VISIBLE,
+          project,
+          ABSENT,
           false,
         );
         yield* searchCheck(
+          'suggestions',
           owner,
           revision,
           `archived project gone for "${typedPrefix(project.marker)}" (suggestions)`,
           typedPrefix(project.marker),
-          project.resourceId,
-          NOT_VISIBLE,
+          project,
+          ABSENT,
           false,
         );
       }
     }
     // Scheduled retirement: a Market retiring tomorrow is still current today, so staff search keeps finding it.
+    input.enter('seed');
     const market = yield* seedRetiringMarket({
       legalEntityId: input.config.demoTenant.legalEntityId,
       runId: input.runId,
-      session: actor.value,
+      session: actor,
       token: input.token,
     });
+    input.enter(SEARCH);
     if (Option.isNone(market)) {
       yield* record(
         check(SEARCH, 'market retiring tomorrow is found today', 'BLOCKED', { expected: 'the run Market' }),
       );
     } else {
       yield* searchCheck(
+        'full',
         owner,
         revision,
         `market retiring ${DateTime.formatIso(market.value.retiresAt)} found today by "${market.value.marker}" (full search)`,
         market.value.marker,
-        market.value.resourceId,
+        market.value,
         VISIBLE,
         false,
       );
       yield* searchCheck(
+        'suggestions',
         owner,
         revision,
         `market retiring ${DateTime.formatIso(market.value.retiresAt)} found today by "${typedPrefix(market.value.marker)}" (suggestions)`,
         typedPrefix(market.value.marker),
-        market.value.resourceId,
+        market.value,
         VISIBLE,
         false,
       );
     }
-    const timedRecord = Option.orElse(
-      Option.fromUndefinedOr(seeded.records.find(({ kind }) => kind === 'product')),
-      () => Option.fromUndefinedOr(seeded.records.find(({ kind }) => kind !== 'project' && kind !== 'party')),
-    );
+    const timedRecord = Option.fromUndefinedOr(seeded.records.find(({ kind }) => kind === 'product'));
     return Option.some<StaffProofResult>({
-      actor: actor.value,
+      actor,
       owner,
       ownerRevision: revision,
       product: seeded.product,
@@ -660,5 +800,3 @@ export const runStaffProof = (input: StaffProofInput) =>
       timedRecord,
     });
   });
-
-export { search as staffSearchRequest };

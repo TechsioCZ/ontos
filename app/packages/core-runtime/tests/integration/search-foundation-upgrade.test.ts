@@ -19,7 +19,7 @@ import {
   CS_MORPHOLOGY_ANALYZER_VERSION,
   CS_MORPHOLOGY_DICTIONARY_ID,
 } from '../../src/search/lexical/morphology/cs-lexicon.ts';
-import { CzechMorphologyDictionaryLive } from '../../src/search/lexical/morphology/live.ts';
+import { czechMorphologyDictionaryLayer } from '../../src/search/lexical/morphology/live.ts';
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
 import { CoreSearchProjectionStore } from '../../src/search/projection-store.ts';
 import type { CoreSearchProjectionRegistration } from '../../src/search/projection.ts';
@@ -116,6 +116,9 @@ const RUNTIME_LOGINS = `do $$
     end if;
     if not exists (select 1 from pg_roles where rolname = 'assortment_runtime') then
       create role assortment_runtime login nosuperuser nobypassrls;
+    end if;
+    if not exists (select 1 from pg_roles where rolname = 'assortment_worker') then
+      create role assortment_worker login nosuperuser nobypassrls;
     end if;
   end $$`;
 
@@ -379,7 +382,7 @@ const productionStores = Effect.fn('SearchFoundationUpgradeTest.productionStores
     workers: [{ producerModuleKey: products.module, topic: productsTopic, workerKey: productsWorker }],
     writerModuleKey: products.writer,
   };
-  const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
+  const morphology = yield* Layer.build(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]));
   const stores = Layer.merge(
     makeCoreSearchProjectionStoreLive([registration]),
     makeCoreSearchStructuredStoreLive([registration]),

@@ -306,6 +306,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'read_symmy_job_execution',
     'read_symmy_job_lifecycle',
     'read_symmy_job_notification_wake',
+    'read_symmy_job_staff_facts',
     'read_symmy_privacy_execution',
     'read_symmy_sync_lifecycle',
     'record_symmy_media_asset',

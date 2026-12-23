@@ -1,5 +1,9 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import {
+  compareCoreSearchText,
+  coreSearchStableDigest,
+  coreSearchStableJson,
+} from '@app/core-runtime/search/structured/contracts';
 import { Context, Effect, Layer, Option, Ref } from 'effect';
 import type { LexiconRule, LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import type { MerchandisingRule } from '../../shared/configuration/merchandising.ts';
@@ -10,10 +14,10 @@ import type { ConfigurationNotFound, ConfigurationPersistenceUnavailable } from 
 import { validateMerchandising } from '../configuration/merchandising/rules.ts';
 import type { ValidatedMerchandisingRuleSet } from '../configuration/merchandising/rules.ts';
 import type { makeConfigurationRepository } from '../configuration/persistence/configuration-persistence.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../configuration/policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../configuration/policy/defaults.ts';
 import { resolveEffectivePolicy } from '../configuration/policy/effective.ts';
 import type { EffectivePolicy } from '../configuration/policy/effective.ts';
-import type { BusinessDefaults, OptionsSectionSchema } from '../configuration/policy/schema.ts';
+import type { OptionsSectionSchema } from '../configuration/policy/schema.ts';
 import type { DiscoveryContext } from './context.ts';
 import { queryUnavailable } from './slice-directory.ts';
 
@@ -33,7 +37,11 @@ interface ActiveConfigurationRow {
 }
 export interface QueryConfigurationReads {
   readonly loadActive: () => Effect.Effect<Option.Option<ActiveConfigurationRow>, ConfigurationReadError>;
-  readonly loadHead: () => Effect.Effect<{ readonly activeGeneration: number }, ConfigurationReadError>;
+  /** The Tenant's head: its active generation and the business defaults it runs on before its first activation. */
+  readonly loadHead: () => Effect.Effect<
+    { readonly activeGeneration: number; readonly initialDefaultsVersion: string },
+    ConfigurationReadError
+  >;
   readonly loadRetirements: (
     ruleIds: readonly string[],
   ) => Effect.Effect<readonly { readonly ruleId: string }[], ConfigurationReadError>;
@@ -60,10 +68,15 @@ export interface EffectiveSearchConfiguration extends EffectivePolicy {
   readonly capabilitiesRevision: string;
   readonly generation: number;
   readonly lexicon: readonly LexiconRule[];
+  /** The stable digest of `lexicon`, which cursors bind; written once when the configuration is assembled. */
+  readonly lexiconRevision: string;
   readonly merchandising: ValidatedMerchandisingRuleSet;
 }
 
-const configurationBasis = ({ provenance, ...rest }: Omit<EffectiveSearchConfiguration, 'basis'>): string =>
+const configurationBasis = ({
+  provenance,
+  ...rest
+}: Omit<EffectiveSearchConfiguration, 'basis' | 'lexiconRevision'>): string =>
   coreSearchStableJson({
     ...rest,
     provenance: [...provenance.entries()].toSorted(([left], [right]) => compareCoreSearchText(left, right)),
@@ -81,16 +94,6 @@ export const EffectiveConfigurationCacheLive = Layer.effect(
 );
 const emptySection = { layers: [], schemaVersion: 1 } as const;
 const cacheKey = (parts: readonly string[]): string => parts.map((part) => `${part.length}:${part}`).join('');
-
-interface BusinessDefaultsCatalog {
-  readonly currentVersion: string;
-  readonly documents: ReadonlyMap<string, BusinessDefaults>;
-}
-
-const productionDefaults: BusinessDefaultsCatalog = {
-  currentVersion: BUSINESS_DEFAULTS_VERSION,
-  documents: new Map([[BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1]]),
-};
 
 export type ConfigurationSelector =
   | { readonly kind: 'active' }
@@ -122,34 +125,38 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
     { configurationGeneration, guest }: DiscoveryContext,
     repository: QueryConfigurationReads,
     scope: OperationalScope,
-    defaults: BusinessDefaultsCatalog = productionDefaults,
+    defaults: typeof BusinessDefaultsCatalog = BusinessDefaultsCatalog,
     selector: ConfigurationSelector = activeSelector,
   ) {
     const { revision: capabilitiesRevision } = yield* CommerceSearchCapabilities;
     const { languageTag, storefrontAppId, tenantId } = guest;
     const configurationScope = { languageTag, storefrontAppId, tenantId };
     const unavailable = (cause?: unknown) => queryUnavailable(scope, 'QueryProjectionUnavailable', cause);
-    const { activeGeneration: generation } = yield* repository.loadHead().pipe(Effect.catch(unavailable));
+    const { activeGeneration: generation, initialDefaultsVersion } = yield* repository
+      .loadHead()
+      .pipe(Effect.catch(unavailable));
     if (generation !== configurationGeneration) {
       return yield* unavailable();
     }
     const key = cacheKey([tenantId, String(generation), storefrontAppId, languageTag, capabilitiesRevision]);
-    const cache = selector.kind === activeSelector.kind ? yield* EffectiveConfigurationCache : undefined;
-    if (cache !== undefined) {
-      const cached = (yield* Ref.get(cache)).get(key);
-      if (cached !== undefined) {
-        return cached;
-      }
+    const cache = yield* EffectiveConfigurationCache;
+    const cached = (yield* Ref.get(cache)).get(key);
+    // A revision selector names the generation's active revision exactly when it names the revision this entry was
+    // resolved for: the release recheck asks for the revision the serving lane was read under, and a revision's
+    // sections never change once written. Any other revision under the same head is resolved on its own and never
+    // stored, so reading a proposal cannot answer the active configuration.
+    if (cached !== undefined && (selector.kind === activeSelector.kind || cached.revisionId === selector.revisionId)) {
+      return cached;
     }
     const selectedRevision = Option.getOrUndefined(
       yield* selectRevision(selector, generation, repository, unavailable),
     );
-    const revisionId = selectedRevision ?? defaults.currentVersion;
+    const revisionId = selectedRevision ?? initialDefaultsVersion;
     const revision =
       selectedRevision === undefined
         ? undefined
         : yield* repository.loadRevision(revisionId).pipe(Effect.catch(unavailable));
-    const businessDefaults = defaults.documents.get(revision?.businessDefaultsVersion ?? defaults.currentVersion);
+    const businessDefaults = defaults.documents.get(revision?.businessDefaultsVersion ?? initialDefaultsVersion);
     if (businessDefaults === undefined) {
       return yield* unavailable();
     }
@@ -190,9 +197,18 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       { concurrency: 1 },
     ).pipe(Effect.catch(unavailable));
     const { policy, ...sectionsResolved } = resolved;
+    // This serving pipeline executes lexical queries only. A capability declaration cannot prove that
+    // this request ran the configured retrieval paths, even for an optional group or a preview.
+    if (policy.options.semanticEnabled) {
+      return yield* unavailable();
+    }
     const assembled = { ...policy, ...sectionsResolved, capabilitiesRevision, generation };
-    const configuration: EffectiveSearchConfiguration = { ...assembled, basis: configurationBasis(assembled) };
-    if (cache !== undefined) {
+    const configuration: EffectiveSearchConfiguration = {
+      ...assembled,
+      basis: configurationBasis(assembled),
+      lexiconRevision: coreSearchStableDigest(assembled.lexicon),
+    };
+    if (selector.kind === activeSelector.kind) {
       yield* Ref.update(cache, (current) => {
         const next = new Map([...current, [key, configuration]]);
         const oldest = next.keys().next();

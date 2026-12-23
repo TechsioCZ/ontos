@@ -1,4 +1,5 @@
 import {
+  CoreSearchDigestSchema,
   CoreSearchStructuredCursorSchema,
   coreSearchStableJson,
   isCoreSearchPostgresText,
@@ -38,8 +39,8 @@ const uuid = Schema.String.check(
 /**
  * In-flight only. The caller supplies canonical validated intent (without continuation or request
  * correlation) and freshly admitted scope/owner stamps. This is not an admission or owner verifier.
- * Include every material effective predicate, sort, result mode and plan in intent; object key order
- * is canonicalized, array order is preserved. No query or plan is carried in the encrypted payload.
+ * Bind the canonical intent before resolving lane-local filters. The encrypted request digest binds
+ * the compiled predicates, sort and result mode without exposing a query or plan.
  */
 export const CursorBindingSchema = Schema.Struct({
   group: Schema.Literals(['product', 'category', 'content']),
@@ -87,6 +88,7 @@ const PayloadSchema = Schema.Struct({
   cursor: CoreSearchStructuredCursorSchema,
   expiresAt: instant,
   issuedAt: instant,
+  requestDigest: Schema.Union([CoreSearchDigestSchema, Schema.Null]),
 }).check(
   Schema.makeFilter(
     ({ expiresAt, issuedAt }) => expiresAt > issuedAt && expiresAt - issuedAt <= MAX_DISCOVERY_CURSOR_AGE_MS,
@@ -118,6 +120,7 @@ const authenticatedHeader = Effect.fnUntraced(function* authenticatedHeader(bind
 export interface SealDiscoveryCursorInput {
   readonly binding: CursorBindingInput;
   readonly cursor: CoreSearchStructuredCursorInput;
+  readonly requestDigest?: string;
   readonly validUntil?: DateTime.Utc;
 }
 
@@ -133,8 +136,9 @@ export const sealDiscoveryCursor = Effect.fnUntraced(
     if (expiresAt <= issuedAt) {
       return yield* new CursorSealUnavailable();
     }
+    const { cursor, requestDigest = null } = input;
     const [binding, payload] = yield* Effect.all(
-      [decodeBinding(input.binding), encodePayload({ cursor: input.cursor, expiresAt, issuedAt })],
+      [decodeBinding(input.binding), encodePayload({ cursor, expiresAt, issuedAt, requestDigest })],
       { concurrency: 1 },
     ).pipe(Effect.catchTag('SchemaError', () => new CursorSealInvalid()));
     const additionalData = yield* authenticatedHeader(binding, active);
@@ -172,8 +176,8 @@ const decodeCanonicalBytes = Effect.fnUntraced(function* decodeCanonicalBytes(va
 });
 
 /** Re-admit D24 and recheck all owners before calling; successful decryption is never a grant. */
-export const openDiscoveryCursor = Effect.fnUntraced(
-  function* openDiscoveryCursor(input: OpenDiscoveryCursorInput) {
+export const authenticateDiscoveryCursor = Effect.fnUntraced(
+  function* authenticateDiscoveryCursor(input: OpenDiscoveryCursorInput) {
     const { active } = yield* CursorKeyring;
     const token = yield* Schema.decodeUnknownEffect(TokenSchema)(input.token);
     const [, id = '', encodedNonce = '', encodedCiphertext = ''] = token.split(SEPARATOR);
@@ -200,11 +204,16 @@ export const openDiscoveryCursor = Effect.fnUntraced(
       ),
     );
     const payload = yield* decodePayload(new TextDecoder().decode(decrypted));
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
-    if (payload.issuedAt > now || payload.expiresAt <= now) {
-      return yield* new RestartRequired();
-    }
-    return payload.cursor;
+    const checkLifetime = Effect.gen(function* checkLifetime() {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      return payload.issuedAt > now || payload.expiresAt <= now ? yield* new RestartRequired() : undefined;
+    });
+    yield* checkLifetime;
+    // Dictionary resolution can take time. Release the keyset only for the same, still-live plan.
+    return (requestDigest: string | null) =>
+      payload.requestDigest === requestDigest
+        ? Effect.as(checkLifetime, payload.cursor)
+        : Effect.fail(new RestartRequired());
   },
   Effect.catchTags({
     EncodingError: () => new RestartRequired(),
@@ -213,3 +222,6 @@ export const openDiscoveryCursor = Effect.fnUntraced(
     UnknownError: () => new RestartRequired(),
   }),
 );
+
+export const openDiscoveryCursor = (input: OpenDiscoveryCursorInput) =>
+  authenticateDiscoveryCursor(input).pipe(Effect.flatMap((open) => open(null)));

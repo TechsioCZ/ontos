@@ -271,7 +271,17 @@ interface RedeemedGatewayProvenance {
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
   readonly scopeAssertion?: GatewayScopeAssertion | undefined;
+  readonly storefrontSearchRead?: VerifiedStorefrontSearchRead | undefined;
   readonly workload?: RegisteredGatewayWorkload | undefined;
+}
+
+/**
+ * A storefront search read assertion (`STOREFRONT_SEARCH_READ_USE` of `@app/shared-contracts`): the one assertion a
+ * receiver accepts more than once, until `expiresAtEpochSeconds`. `jti` names it for the receiver's reuse of its admission.
+ */
+export interface VerifiedStorefrontSearchRead {
+  readonly expiresAtEpochSeconds: number;
+  readonly jti: string;
 }
 
 const GatewayScopeAssertionSchema = Schema.Struct({
@@ -312,29 +322,35 @@ const attachPrincipalContextProvenance = <Context extends TrustedPrincipalContex
   return Object.isFrozen(context) ? Object.freeze(carrier) : carrier;
 };
 
+const isProvenanceCarrier = Schema.is(PrincipalContextProvenanceCarrierSchema);
+const isTrustedPrincipalContext = Schema.is(TrustedPrincipalContextSchema);
+const isOperationalLegalEntityCarrier = Schema.is(OperationalLegalEntityCarrierSchema);
+
 const readPrincipalContextProvenance = <Context>(
   context: Context,
   token: PrincipalContextProvenanceToken,
 ): PrincipalContextProvenance | undefined => {
-  if (!Schema.is(PrincipalContextProvenanceCarrierSchema)(context)) {
+  if (!isProvenanceCarrier(context)) {
     return undefined;
   }
+  // Most reads ask for a provenance the context does not carry: the seal answers that before the shape is checked.
   const provenance = readPrincipalContextProvenanceSeal(context);
-  if (!Schema.is(TrustedPrincipalContextSchema)(context)) {
+  if (provenance?.token !== token) {
+    return undefined;
+  }
+  if (!isTrustedPrincipalContext(context)) {
     // A derived operational scope carries the signed company separately from the tenant-local system Principal.
-    const workload = provenance?.redeemedGateway?.workload;
+    const workload = provenance.redeemedGateway?.workload;
     if (
       workload?.legalEntityId === undefined ||
-      !Schema.is(OperationalLegalEntityCarrierSchema)(context) ||
+      !isOperationalLegalEntityCarrier(context) ||
       context.legalEntityId !== workload.legalEntityId ||
-      !Schema.is(TrustedPrincipalContextSchema)(
-        Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId')),
-      )
+      !isTrustedPrincipalContext(Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId')))
     ) {
       return undefined;
     }
   }
-  return provenance?.token === token ? provenance : undefined;
+  return provenance;
 };
 
 const hasSystemProvenance = <Context>(context: Context): boolean =>
@@ -596,6 +612,33 @@ export const readVerifiedGatewayRouteScope = <Context>(context: Context): Regist
 export const readVerifiedGatewayRecovery = <Context>(context: Context): RegisteredGatewayRecovery | undefined =>
   readRedeemedGatewayProvenance(context)?.workload?.recovery;
 
+/**
+ * Marks a verified gateway context as a storefront search read. Only the gateway verifier calls it, for an assertion
+ * whose signed claims state that use; it never stands in for the verification itself.
+ */
+export const trustStorefrontSearchReadPrincipalContext = <Context extends TrustedPrincipalContext>(
+  context: Context,
+  read: VerifiedStorefrontSearchRead,
+): Context => {
+  const redeemedGateway = readRedeemedGatewayProvenance(context);
+  if (redeemedGateway === undefined || redeemedGateway.actor === undefined) {
+    return failProvenanceInvariant('A storefront search read requires a verified delegated gateway context');
+  }
+  return Object.freeze(
+    attachPrincipalContextProvenance(context, {
+      redeemedGateway: Object.freeze({
+        ...redeemedGateway,
+        storefrontSearchRead: Object.freeze({ expiresAtEpochSeconds: read.expiresAtEpochSeconds, jti: read.jti }),
+      }),
+      token: redeemedGatewayProvenance,
+    }),
+  );
+};
+
+/** The storefront search read this exact verified context was admitted with, if it is one. */
+export const readVerifiedStorefrontSearchRead = <Context>(context: Context): VerifiedStorefrontSearchRead | undefined =>
+  readRedeemedGatewayProvenance(context)?.storefrontSearchRead;
+
 export const isVerifiedGatewayPrincipalContext = <Context>(context: Context): boolean =>
   hasRedeemedGatewayProvenance(context);
 
@@ -650,7 +693,7 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
   }
   const redeemedGateway = readRedeemedGatewayProvenance(source);
   if (redeemedGateway !== undefined) {
-    return trustVerifiedGatewayPrincipalContext(
+    const trusted = trustVerifiedGatewayPrincipalContext(
       context,
       redeemedGateway.compositionRevision,
       redeemedGateway.scopeAssertion,
@@ -660,6 +703,9 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
       redeemedGateway.privacyDispatch,
       redeemedGateway.organizationGovernanceRead,
     );
+    return redeemedGateway.storefrontSearchRead === undefined
+      ? trusted
+      : trustStorefrontSearchReadPrincipalContext(trusted, redeemedGateway.storefrontSearchRead);
   }
   const recoveryActionRegistration = readSupportRecoveryAction(source);
   if (recoveryActionRegistration !== null) {

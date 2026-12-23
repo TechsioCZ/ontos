@@ -107,6 +107,7 @@ const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const customerItemKey = 'customer-0';
 const privacyApiPrefix = '/privacy-api';
 const partyCreateEffectKey = 'party-create';
+const retailProfileEffectKey = 'retail-profile';
 /** The name update: it calls no owner when Party states that the supplied facts agree. */
 const partyNamesEffectKey = 'party-names';
 const symmyAppId = 'symmy-integration';
@@ -943,7 +944,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     );
     expect(completed.map(({ effect_key }) => effect_key)).toContain(partyCreateEffectKey);
     const partyEffect = completed.find(({ effect_key }) => effect_key === partyCreateEffectKey);
-    const profileEffect = completed.find(({ effect_key }) => effect_key === 'retail-profile');
+    const profileEffect = completed.find(({ effect_key }) => effect_key === retailProfileEffectKey);
     assert.isOk(partyEffect);
     assert.isOk(profileEffect);
     // The lost response left the create-party indeterminate at the observed version. Its first recovery
@@ -1286,7 +1287,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       ),
     );
     const secondPartyEffect = secondEffects.find(({ effect_key }) => effect_key === partyCreateEffectKey);
-    const secondProfileEffect = secondEffects.find(({ effect_key }) => effect_key === 'retail-profile');
+    const secondProfileEffect = secondEffects.find(({ effect_key }) => effect_key === retailProfileEffectKey);
     assert.isOk(secondPartyEffect);
     assert.isOk(secondProfileEffect);
     const secondParty = yield* Schema.decodeUnknownEffect(partyReceiptSchema)(secondPartyEffect.owner_receipt);
@@ -1385,6 +1386,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     expect(Object.fromEntries(changedEffects.map((row) => [row.effect_key, row.outcome_status]))).toMatchObject({
       [partyCreateEffectKey]: 'accepted_no_change',
       [partyNamesEffectKey]: 'accepted_change',
+      [retailProfileEffectKey]: 'accepted_no_change',
     });
     const [keptName] = yield* admin<{
       first_name: string;

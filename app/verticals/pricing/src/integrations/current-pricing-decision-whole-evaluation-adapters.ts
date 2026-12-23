@@ -127,10 +127,14 @@ import type { CatalogQuantityBasisCompatibilityPort } from './catalog-quantity-b
 import { catalogQuantityBasisCompatibilityPortFromEnvironment } from './catalog-quantity-basis-compatibility.ts';
 import type { CatalogPricingPurposeEquivalencePort } from './catalog-pricing-purpose-equivalence.ts';
 import { catalogPricingPurposeEquivalencePortFromEnvironment } from './catalog-pricing-purpose-equivalence.ts';
-import { commercePriceGroupResolutionPortFromEnvironment } from './commerce-price-group-resolution.ts';
+import {
+  commercePriceGroupResolutionPortFromEnvironment,
+  resolveAlternativeAssignments,
+} from './commerce-price-group-resolution.ts';
 import { currentPricingDecisionExternalOwnerEvidencePortFromEnvironment } from './current-pricing-decision-external-owner-evidence-live.ts';
 import { priceGroupCompatibilityPortFromEnvironment } from './price-group-compatibility.ts';
 import {
+  currentPricingAlternativesRequirements,
   requirePricingCatalogOperation,
   requirePricingPriceGroupOperation,
   requirePricingPromotionOperation,
@@ -550,7 +554,7 @@ export const makeCurrentPricingDecisionAttemptSource = (
       },
     );
     const lines = yield* Effect.forEach(request.decision.lines, buildSourceLine, { concurrency: 16 });
-    const candidateRef = currentPricingDecisionCandidateRef(request);
+    const candidateRef = trusted.candidateRef ?? currentPricingDecisionCandidateRef(request);
     const runId = `${candidateRef}:run:${request.decision.operationTime}`;
     const attemptId = `${runId}:attempt:${ordinal}`;
     const completedAt = DateTime.formatIso(yield* DateTime.now);
@@ -2682,6 +2686,10 @@ const scopedAdapters = (
                     Effect.andThen(() => catalogEquivalence.resolve(input)),
                   ),
               };
+        const assignments =
+          requirements === currentPricingAlternativesRequirements
+            ? resolveAlternativeAssignments(commercePriceGroup)
+            : commercePriceGroup;
         const interpreter = makePriceGroupInterpretationService({
           commerce:
             requirements === undefined
@@ -2689,7 +2697,7 @@ const scopedAdapters = (
               : {
                   resolve: (input) =>
                     requirePricingPriceGroupOperation(requirements.profilePriceGroup, 'COMMERCE_ASSIGNMENT').pipe(
-                      Effect.andThen(() => commercePriceGroup.resolve(input)),
+                      Effect.andThen(() => assignments.resolve(input)),
                     ),
                 },
           compatibility:

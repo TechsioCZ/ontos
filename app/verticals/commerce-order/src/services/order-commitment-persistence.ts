@@ -10,6 +10,8 @@ import { DateTime, Effect, Option, Schema, Predicate } from 'effect';
 import { Hex } from 'effect/encoding';
 import {
   CommittedOrderSchema,
+  isCommittableAttemptStatus,
+  isProposalOpenAt,
   OrderAcceptanceBundleSchema,
   OrderCommitmentRejected,
   OrderCommitmentStateSchema,
@@ -112,6 +114,10 @@ const resourceRef = <Kind extends 'acceptance-bundle' | 'commitment-attempt' | '
 ) => ({ moduleId: orderModuleId, resourceId, resourceType: `commerce.order.${kind}` as const, tenantId });
 
 const { bundleHash: _bundleHash, ...bundleIdentityFields } = OrderAcceptanceBundleSchema.fields;
+const CommittedOrderJsonSchema = Schema.StructWithRest(
+  Schema.Struct({ acceptedAt: Schema.toEncoded(CommittedOrderSchema.fields.acceptedAt) }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
 const BundleIdentitySchema = Schema.Struct(bundleIdentityFields);
 const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
   Schema.Union([
@@ -215,7 +221,7 @@ const proofMatchesPreparedOrder = (
   const { proof } = evidence;
   return !(
     state.attempt.revision !== input.expectedRevision ||
-    !['READY', 'PRECOMMIT_FAILED'].includes(state.attempt.status) ||
+    !isCommittableAttemptStatus(state.attempt.status) ||
     evidence.request.status !== 'APPROVED' ||
     !sameRef(evidence.request.requestRef, state.bundle.approvalRequestRef) ||
     !sameRef(proof.revalidationRef, input.revalidationRef) ||
@@ -785,11 +791,11 @@ export const makeOrderCommitmentPersistence = (
       // Pricing and Customer Context verify a preparation on behalf of its buyer, never another subject.
       yield* requireBuyerSubject(scope.principalId, attempt.buyerPrincipalId);
       const state = yield* loadForBuyer(binding, attempt.buyerPrincipalId);
-      if (state.order !== null || (state.attempt.status !== 'READY' && state.attempt.status !== 'PRECOMMIT_FAILED')) {
+      if (state.order !== null || !isCommittableAttemptStatus(state.attempt.status)) {
         return yield* conflict();
       }
       const now = yield* DateTime.now;
-      if (DateTime.toEpochMillis(now) >= DateTime.toEpochMillis(state.bundle.proposal.expiresAt)) {
+      if (!isProposalOpenAt(state.bundle.proposal.expiresAt, now)) {
         return yield* rejected('order_commitment_ineligible', 'The prepared proposal has expired');
       }
       return state;
@@ -1048,7 +1054,10 @@ export const makeOrderCommitmentPersistence = (
       bundleVersion: acceptanceBundleVersion,
     }).pipe(Effect.mapError(unavailable));
     const bundle: OrderAcceptanceBundle = { ...unsignedBundle, bundleHash };
-    const snapshot = yield* Schema.encodeEffect(OrderAcceptanceBundleSchema)(bundle).pipe(Effect.mapError(unavailable));
+    // Pricing evidence contains native UTC values even in the domain schema's Encoded form.
+    const snapshot = yield* Schema.encodeEffect(Schema.toCodecJson(OrderAcceptanceBundleSchema))(bundle).pipe(
+      Effect.mapError(unavailable),
+    );
     yield* transaction
       .insert(acceptanceBundles)
       .values({
@@ -1087,7 +1096,7 @@ export const makeOrderCommitmentPersistence = (
       if (
         state.attempt.revision !== input.expectedRevision ||
         state.order !== null ||
-        !['READY', 'PRECOMMIT_FAILED'].includes(state.attempt.status)
+        !isCommittableAttemptStatus(state.attempt.status)
       ) {
         return yield* conflict();
       }
@@ -1200,7 +1209,10 @@ export const makeOrderCommitmentPersistence = (
       consumptionStatus: _consumptionStatus,
       orderNumber: _orderNumber,
       ...snapshot
-    } = yield* Schema.encodeEffect(CommittedOrderSchema)(order).pipe(Effect.mapError(unavailable));
+    } = yield* Schema.encodeEffect(Schema.toCodecJson(CommittedOrderSchema))(order).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(CommittedOrderJsonSchema)),
+      Effect.mapError(unavailable),
+    );
     const ownerScope = yield* scoped();
     yield* transaction
       .insert(committedOrders)
@@ -1302,7 +1314,7 @@ export const makeOrderCommitmentPersistence = (
     }
     if (
       input.mode === 'REVALIDATION'
-        ? state.order !== null || !['READY', 'PRECOMMIT_FAILED'].includes(state.attempt.status)
+        ? state.order !== null || !isCommittableAttemptStatus(state.attempt.status)
         : state.order === null ||
           input.orderRef === undefined ||
           !sameRef(state.order.orderRef, input.orderRef) ||
@@ -1524,7 +1536,7 @@ export const makeOrderCommitmentPersistence = (
       }
       return yield* proofProgress(existing.value);
     }
-    if (state.order !== null || !['READY', 'PRECOMMIT_FAILED'].includes(state.attempt.status)) {
+    if (state.order !== null || !isCommittableAttemptStatus(state.attempt.status)) {
       return yield* conflict();
     }
     const prior = yield* transaction
@@ -1548,7 +1560,7 @@ export const makeOrderCommitmentPersistence = (
     const now = yield* DateTime.now;
     // Proof work for an expired proposal or Quotation could only fail; it is never enqueued.
     if (
-      DateTime.toEpochMillis(now) >= DateTime.toEpochMillis(state.bundle.proposal.expiresAt) ||
+      !isProposalOpenAt(state.bundle.proposal.expiresAt, now) ||
       DateTime.toEpochMillis(now) >=
         DateTime.toEpochMillis(DateTime.makeUnsafe(state.bundle.finalization.pricing.quotation.validity.validUntil))
     ) {

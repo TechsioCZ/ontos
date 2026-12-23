@@ -1,6 +1,8 @@
+import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
+  CoreSearchStaffAliasWriteInput,
   CoreSearchStaffEpochState,
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWriterTransaction,
@@ -8,11 +10,11 @@ import type {
 import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import { and, asc, eq, gt, inArray, notExists, sql } from 'drizzle-orm';
-import { Context, Effect, Schema } from 'effect';
+import { Context, Effect, Option, Schema } from 'effect';
 
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
-import { parties, partyAliases } from '../db/schema.ts';
+import { counterparties, parties, partyAliases } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import {
   backfillPartyStaffIndexEntry,
@@ -321,6 +323,23 @@ const changeEpoch = Effect.fn('PartyStaffIndex.changeEpoch')(function* changeEpo
   );
 });
 
+/** The tag and reason of the staff failure a Party failure carries, for the log; never its record data. */
+const staffFailureOf = (failure: PartyPersistenceUnavailableError): string => {
+  const cause: unknown = Object.getOwnPropertyDescriptor(failure, 'cause')?.value;
+  const tagged = Schema.decodeUnknownOption(
+    Schema.Struct({ _tag: Schema.String, reason: Schema.optional(Schema.String) }),
+  )(cause);
+  const sqlState = Option.match(findPostgresFailure(cause), { onNone: () => '', onSome: ({ code }) => ` (${code})` });
+  return Option.match(tagged, {
+    onNone: () => `${failure.reason}${sqlState}`,
+    onSome: ({ _tag, reason }) => `${_tag}: ${reason ?? ''}${sqlState}`,
+  });
+};
+
+/** One alias write of the Party unit on the writer of the owner transaction. */
+const aliasWrite = (input: CoreSearchStaffAliasWriteInput, scope: OperationalScope) =>
+  CoreSearchStaffWriter.pipe(Effect.flatMap((writer) => writer.alias(input, scope)));
+
 /**
  * Refreshes the staff entry of the canonical Party of `partyId` in the owner's business
  * transaction: locks the Party and its canonical Party, allocates their entry revisions, reads the
@@ -349,7 +368,11 @@ const refreshPartyStaffEntry = Effect.fn('PartyStaffIndex.refresh')(function* re
   const writes: StaffWrite[] = [
     ...(canonicalId === partyId || mergedRevision === undefined
       ? []
-      : [tombstonePartyStaffIndexEntry(partyId, mergedRevision, undefined, scope)]),
+      : [
+          tombstonePartyStaffIndexEntry(partyId, mergedRevision, undefined, scope),
+          // The Counterparties that named the merged Party name the Party it was merged into.
+          aliasWrite({ moved: { from: partyId, to: canonicalId }, unit: partyStaffIndexUnit }, scope),
+        ]),
     ...(source === undefined
       ? []
       : [
@@ -362,6 +385,49 @@ const refreshPartyStaffEntry = Effect.fn('PartyStaffIndex.refresh')(function* re
     yield* writeEntries(transaction, writes);
   }
 });
+
+/**
+ * Names the canonical Party of `partyId` by the Counterparty `counterpartyId` in the Party staff unit, in the
+ * transaction that establishes the Counterparty: an entry related to the Counterparty (an Order's buyer) is found by
+ * the Party's name, under the Party's own staff search rules.
+ */
+const aliasCounterparty = Effect.fn('PartyStaffIndex.aliasCounterparty')(function* aliasCounterparty(
+  transaction: PartyStaffIndexTransaction,
+  scope: OperationalScope,
+  counterpartyId: string,
+  partyId: string,
+) {
+  yield* Effect.gen(function* alias() {
+    yield* requireScope(transaction, scope);
+    const canonicalId = yield* resolveCanonicalPartyId(transaction, scope.tenantId, partyId);
+    yield* writeEntries(transaction, [
+      aliasWrite({ aliases: [{ aliasKey: counterpartyId, recordKey: canonicalId }], unit: partyStaffIndexUnit }, scope),
+    ]);
+  }).pipe(
+    // A refused alias fails the Counterparty's commit; the refusal is named in the log, never its record data.
+    Effect.tapError((failure) =>
+      Effect.logError('A Counterparty staff search alias failed').pipe(
+        Effect.annotateLogs({ staffSearchFailure: staffFailureOf(failure) }),
+      ),
+    ),
+  );
+});
+
+/** Names the canonical Party of a Party by one of its Counterparties, in the business transaction it is bound to. */
+export type AliasCounterparty = (
+  counterpartyId: string,
+  partyId: string,
+) => Effect.Effect<void, PartyPersistenceUnavailableError>;
+
+/** The Counterparty aliases of the Party staff unit of an Action's business transaction (`aliasCounterparty`). */
+export const partyCounterpartyAliasesForTransaction = Effect.fn('PartyStaffIndex.aliasesForTransaction')(
+  function* partyCounterpartyAliasesForTransaction(transaction: PartyStaffIndexTransaction, scope: OperationalScope) {
+    const context = yield* Effect.context<CoreSearchStaffWriters>();
+    const alias: AliasCounterparty = (counterpartyId, partyId) =>
+      aliasCounterparty(transaction, scope, counterpartyId, partyId).pipe(Effect.provideContext(context));
+    return alias;
+  },
+);
 
 /** Refreshes the entry of the canonical Party of a Party id in the business transaction it is bound to. */
 export type IndexParty = (partyId: string) => Effect.Effect<void, PartyPersistenceUnavailableError>;
@@ -403,6 +469,8 @@ export type PartyStaffIndexTransactionRunner<DriverError, DriverRequirements> = 
 
 /** What the governed rebuild driver supplies. */
 export interface PartyStaffIndexRebuild<DriverError, DriverRequirements> {
+  /** The tenant's Legal Entities: their Counterparties are read in each one's own scope. */
+  readonly companies: Effect.Effect<readonly string[], DriverError, DriverRequirements>;
   /** The trusted tenant-wide scope of the rebuild. */
   readonly scope: OperationalScope;
   readonly transaction: PartyStaffIndexTransactionRunner<DriverError, DriverRequirements>;
@@ -470,6 +538,91 @@ const backfillAndFlip = Effect.fn('PartyStaffIndex.backfillAndFlip')(function* b
   );
 });
 
+/** Counterparties one alias page reads and names in one owner transaction. */
+const ALIAS_PAGE_SIZE = 500;
+
+/**
+ * One page of a company's Counterparties after `afterCounterpartyId` (ascending), each named as an alias of its
+ * canonical Party, in the company's own scope. Answers the page's Counterparty ids.
+ */
+const aliasPage = Effect.fn('PartyStaffIndex.aliasPage')(function* aliasPage(
+  transaction: PartyStaffIndexTransaction,
+  scope: OperationalScope,
+  afterCounterpartyId: string | null,
+) {
+  yield* requireScope(transaction, scope);
+  const { legalEntityId, tenantId } = scope;
+  const page = yield* transaction
+    .select({ counterpartyId: counterparties.counterpartyId, partyId: counterparties.partyId })
+    .from(counterparties)
+    .where(
+      and(
+        eq(counterparties.tenantId, tenantId),
+        legalEntityId === undefined ? undefined : eq(counterparties.legalEntityId, legalEntityId),
+        afterCounterpartyId === null ? undefined : gt(counterparties.counterpartyId, afterCounterpartyId),
+      ),
+    )
+    .orderBy(asc(counterparties.counterpartyId))
+    .limit(ALIAS_PAGE_SIZE)
+    .pipe(Effect.mapError(sourceUnavailable));
+  const resolved = yield* Effect.forEach(
+    [...new Set(page.map(({ partyId }) => partyId))],
+    (partyId) => Effect.map(resolveCanonicalPartyId(transaction, tenantId, partyId), (id) => [partyId, id] as const),
+    { concurrency: 1 },
+  );
+  const canonical = new Map(resolved);
+  if (page.length > 0) {
+    const aliases = page.map(({ counterpartyId, partyId }) => ({
+      aliasKey: counterpartyId,
+      recordKey: canonical.get(partyId) ?? partyId,
+    }));
+    yield* writeEntries(transaction, [aliasWrite({ aliases, unit: partyStaffIndexUnit }, scope)]);
+  }
+  return page.map(({ counterpartyId }) => counterpartyId);
+});
+
+/**
+ * Names every Counterparty of the Tenant as an alias of its canonical Party, company by company, once per unit
+ * incarnation: a later Counterparty is named by the transaction that creates it, a merge moves the aliases.
+ */
+const buildCounterpartyAliases = Effect.fn('PartyStaffIndex.buildAliases')(function* buildCounterpartyAliases<
+  DriverError,
+  DriverRequirements,
+>(rebuild: PartyStaffIndexRebuild<DriverError, DriverRequirements>) {
+  const { scope, transaction } = rebuild;
+  const state = yield* transaction(scope, (owner) =>
+    requireScope(owner, scope).pipe(
+      Effect.andThen(
+        CoreSearchStaffWriters.pipe(
+          Effect.flatMap((writers) => writers.forTransaction(owner)),
+          Effect.flatMap((writer) => writer.alias({ unit: partyStaffIndexUnit }, scope)),
+          Effect.mapError(staffWriteUnavailable),
+        ),
+      ),
+    ),
+  );
+  if (state.complete) {
+    return;
+  }
+  const aliasFrom = (
+    companyScope: OperationalScope,
+    after: string | null,
+  ): Effect.Effect<void, DriverError | PartyPersistenceUnavailableError, DriverRequirements> =>
+    transaction(companyScope, (owner) => aliasPage(owner, companyScope, after)).pipe(
+      Effect.flatMap((ids) => {
+        const last = ids.at(-1);
+        return ids.length < ALIAS_PAGE_SIZE || last === undefined ? Effect.void : aliasFrom(companyScope, last);
+      }),
+    );
+  yield* Effect.forEach(yield* rebuild.companies, (legalEntityId) => aliasFrom({ ...scope, legalEntityId }, null), {
+    concurrency: 1,
+    discard: true,
+  });
+  yield* transaction(scope, (owner) =>
+    writeEntries(owner, [aliasWrite({ complete: true, unit: partyStaffIndexUnit }, scope)]),
+  );
+});
+
 /**
  * The first build of the Party unit Core provisioned for the Tenant: exactly a rebuild, but it opens
  * or resumes its building epoch while the unit has never served (`begin-first`). A unit already
@@ -493,8 +646,7 @@ export const firstBuildPartyStaffIndex = Effect.fn('PartyStaffIndex.firstBuild')
     ),
   );
   const { buildingEpoch, servingEpoch } = opened;
-  if (buildingEpoch === undefined) {
-    return opened;
-  }
-  return yield* backfillAndFlip(rebuild, servingEpoch, buildingEpoch);
+  const built = buildingEpoch === undefined ? opened : yield* backfillAndFlip(rebuild, servingEpoch, buildingEpoch);
+  yield* buildCounterpartyAliases(rebuild);
+  return built;
 });

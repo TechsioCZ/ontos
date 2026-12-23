@@ -1,6 +1,6 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 
 import type { AvailabilityConsumerRequest } from '../../shared/domain/availability-consumer-contract.ts';
 import type {
@@ -12,7 +12,10 @@ import type { AvailabilityOwnerVerificationRequest } from '../../shared/domain/a
 import { AvailabilityOwnerQualificationSchema } from '../../shared/domain/availability-decision.ts';
 import type { AvailabilityEvaluationInput } from '../../shared/domain/availability-decision.ts';
 import type { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
-import type { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
+import type {
+  AvailabilityCatalogOwner,
+  AvailabilityExactSelectionMeaning,
+} from '../../shared/domain/availability-catalog-owner.ts';
 import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { AvailabilityOwnerEvidenceUnavailable } from '../../shared/domain/availability-owner-ports.ts';
@@ -182,26 +185,48 @@ const policyEvidence = (
   validFrom: requiredAt,
 });
 
+type BackendRead = AvailabilityInventoryReads['backendConfiguration'];
+
+/** A set opens against one backend. Only its initial candidates share the read, never verification or retries. */
+export const openingBackendForSet = Effect.fnUntraced(function* openingBackendForSet(
+  read: BackendRead,
+  customerConfigurationId: Parameters<BackendRead>[0]['customerConfigurationId'],
+) {
+  const backend = yield* Effect.cached(Effect.suspend(() => read({ customerConfigurationId })));
+  const opening: BackendRead = (request) =>
+    request.customerConfigurationId === customerConfigurationId ? backend : read(request);
+  return opening;
+});
+
 /**
  * The consumer owner of one governed execution: the trusted scope, the published owner reads and nothing retained.
  * Every use reads Current facts again, so an earlier result never authorizes a later one.
  */
-export const availabilityConsumerOwnerService = ({
-  assortment,
-  catalog,
-  customerConfigurationId,
-  inventory,
-  purchasingContext: context,
-  scope,
-}: AvailabilityOwnerExecution) => {
+export const availabilityConsumerOwnerService = (
+  {
+    assortment,
+    catalog,
+    customerConfigurationId,
+    inventory,
+    purchasingContext: context,
+    scope,
+  }: AvailabilityOwnerExecution,
+  backendConfiguration: BackendRead = inventory.backendConfiguration,
+) => {
+  const opening = { ...inventory, backendConfiguration };
   const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
     subject: AvailabilitySubject,
-    previousCompleteness?: AvailabilityPreviousCompleteness,
+    reads: AvailabilityInventoryReads,
+    verification?: {
+      readonly exactSelectionMeaning: AvailabilityExactSelectionMeaning;
+      readonly previousCompleteness: AvailabilityPreviousCompleteness;
+    },
   ) {
     if (Option.isNone(customerConfigurationId)) {
       return yield* new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' });
     }
-    const exactSelectionMeaning = yield* catalog.resolveStockMeaning({ subject });
+    const exactSelectionMeaning =
+      verification === undefined ? yield* catalog.resolveStockMeaning({ subject }) : verification.exactSelectionMeaning;
     const question = {
       customerConfigurationId: customerConfigurationId.value,
       demandOccurrenceId: `availability:${scope.correlationId}`.slice(0, 300),
@@ -210,8 +235,8 @@ export const availabilityConsumerOwnerService = ({
       subject,
     };
     return yield* availabilityInventoryEvidenceService(
-      inventory,
-      previousCompleteness === undefined ? question : { ...question, previousCompleteness },
+      reads,
+      verification === undefined ? question : { ...question, previousCompleteness: verification.previousCompleteness },
     );
   });
 
@@ -249,9 +274,10 @@ export const availabilityConsumerOwnerService = ({
   const verifyInventory = Effect.fn('AvailabilityConsumerOwner.verifyInventory')(function* verifyInventory(
     { evidence, subject, useBoundary }: AvailabilityOwnerVerificationRequest,
     completeness: AvailabilityPreviousCompleteness,
+    exactSelectionMeaning: AvailabilityExactSelectionMeaning,
     attested: readonly AvailabilityMaterialEvidence[],
   ) {
-    const snapshot = yield* collect(subject, completeness);
+    const snapshot = yield* collect(subject, inventory, { exactSelectionMeaning, previousCompleteness: completeness });
     if (snapshot.set?.previousProof !== 'CURRENT') {
       return invalid('STOCK_POSITION_SET_CHANGED');
     }
@@ -285,21 +311,28 @@ export const availabilityConsumerOwnerService = ({
     completeness: AvailabilityPreviousCompleteness,
   ) {
     const question: AvailabilityAttestationRequest = { scope, subject: input.subject, useBoundary: input.useBoundary };
-    const attestations = yield* Effect.all(
+    const [contextAnswer, catalogAnswer, assortmentAnswer] = yield* Effect.all(
       [context.attest(question), catalog.attest(question), assortment.attest(question)] as const,
       { concurrency: 3 },
     );
-    const attested: AvailabilityMaterialEvidence[] = [];
-    const refusals: string[] = [];
-    for (const attestation of attestations) {
-      Match.value(attestation).pipe(
-        Match.tag('CURRENT', ({ materialEvidence }) => attested.push(materialEvidence)),
-        Match.tag('NOT_CURRENT', ({ reason }) => refusals.push(reason)),
-        Match.exhaustive,
-      );
+    if (Predicate.isTagged(contextAnswer, 'NOT_CURRENT')) {
+      return invalid(contextAnswer.reason);
     }
-    const [refusal] = refusals;
-    return refusal === undefined ? yield* verifyInventory(input, completeness, attested) : invalid(refusal);
+    if (Predicate.isTagged(catalogAnswer, 'NOT_CURRENT')) {
+      return invalid(catalogAnswer.reason);
+    }
+    if (Predicate.isTagged(assortmentAnswer, 'NOT_CURRENT')) {
+      return invalid(assortmentAnswer.reason);
+    }
+    const { exactSelectionMeaning, materialEvidence } = catalogAnswer;
+    if (materialEvidence.owner !== 'CATALOG' || materialEvidence.evidenceRef !== exactSelectionMeaning.id) {
+      return invalid('CATALOG_EVIDENCE_MISMATCH');
+    }
+    return yield* verifyInventory(input, completeness, exactSelectionMeaning, [
+      contextAnswer.materialEvidence,
+      materialEvidence,
+      assortmentAnswer.materialEvidence,
+    ]);
   });
 
   const verify = (input: AvailabilityOwnerVerificationRequest) =>
@@ -310,8 +343,10 @@ export const availabilityConsumerOwnerService = ({
     );
 
   return {
-    readCurrent: ({ subject, useBoundary }) =>
-      collect(subject).pipe(Effect.map((snapshot) => evaluationInput(snapshot, subject, useBoundary))),
+    readCurrent: ({ phase, subject, useBoundary }) =>
+      collect(subject, phase === 'opening' ? opening : inventory).pipe(
+        Effect.map((snapshot) => evaluationInput(snapshot, subject, useBoundary)),
+      ),
     resolve,
     verify,
   } satisfies ConsumerOwner;

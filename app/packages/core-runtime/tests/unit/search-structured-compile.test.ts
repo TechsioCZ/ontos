@@ -25,6 +25,7 @@ import {
 import {
   CoreSearchStructuredPageRequestSchema,
   CoreSearchStructuredProfileSchema,
+  coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '../../src/search/structured/contracts.ts';
 import type {
@@ -335,11 +336,11 @@ it.effect('compiles a browse request to no lexical parts', () =>
   }),
 );
 
-it.effect('puts word prefix in the direct tier and keeps exact-only tokens out of it', () =>
+it.effect('puts word prefix in the direct tier and finds codes while they are typed', () =>
   Effect.gen(function* direct() {
     const holder = titled('Držák na stěnu TR-001');
     const prefix = yield* compile({ lexical: lexicalOf('drz') });
-    expect(rendered(prefix)).toEqual(["'t:drz' | 'x:drz' | 't:drz':*"]);
+    expect(rendered(prefix)).toEqual(["'t:drz' | 'x:drz' | 't:drz':* | 'x:drz':*"]);
     expect(prefix.edges).toEqual([{ end: 1, leaves: [0, 0, 0, 0], start: 0 }]);
     expect(prefix.tierFormulas.map(({ mechanism }) => mechanism)).toEqual(['direct', 'morphology', 'synonym', 'typo']);
     expect(prefix.tierFormulas[0]?.formula).toEqual({ index: 0, kind: 'leaf' });
@@ -352,11 +353,40 @@ it.effect('puts word prefix in the direct tier and keeps exact-only tokens out o
     // A one code point token matches exactly only.
     expect(rendered(yield* compile({ lexical: lexicalOf('d') }))).toEqual(["'t:d' | 'x:d'"]);
 
-    // The word prefix of "tr" must not reach the code-like token; the equal token does.
-    expect(bestTier(yield* compile({ lexical: lexicalOf('tr') }), holder)).toBeNull();
     const code = yield* compile({ lexical: lexicalOf('tr-001') });
-    expect(rendered(code)).toEqual(["'t:tr-001' | 'x:tr-001'"]);
+    expect(rendered(code)).toEqual(["'t:tr-001' | 'x:tr-001' | 'x:tr-001':*"]);
     expect(bestTier(code, holder)).toBe('direct');
+    // A code, order number or identifier is found while it is typed, in any case: from its first letters ("kv", "KVX",
+    // "KVX-" typed up to its connector), mixed ("Kvx20") and whole. A word prefix reaches the code it starts.
+    const typed = yield* compile({ lexical: lexicalOf('kvx20') });
+    expect(rendered(typed)).toEqual(["'t:kvx20' | 'x:kvx20' | 'x:kvx20':*"]);
+    expect(rendered(yield* compile({ lexical: lexicalOf('KVX') }))).toEqual([
+      "'t:kvx' | 'x:kvx' | 't:kvx':* | 'x:kvx':*",
+    ]);
+    const order = titled('Objednávka KVX2025-0001');
+    const tiers: (LexicalTierMechanism | null)[] = [];
+    for (const query of ['kv', 'KVX', 'KVX-', 'kvx2', 'Kvx20', 'kvx2025', 'KVX2025-00', 'kvx21', 'vx20']) {
+      tiers.push(bestTier(yield* compile({ lexical: lexicalOf(query) }), order));
+    }
+    expect(tiers).toEqual(['direct', 'direct', 'direct', 'direct', 'direct', 'direct', 'direct', null, null]);
+    expect(bestTier(yield* compile({ lexical: lexicalOf('tr') }), holder)).toBe('direct');
+    expect(bestTier(yield* compile({ lexical: lexicalOf('tr-00') }), holder)).toBe('direct');
+    // A connector is part of a code, as in exact code lookup: "KVX-20" starts "KVX-2025", never "KVX2025".
+    const dashed = titled('Kabel KVX-2025');
+    const separated: (LexicalTierMechanism | null)[] = [];
+    for (const [query, document] of [
+      ['KVX-20', dashed],
+      ['KVX-20', order],
+      ['kvx20', dashed],
+    ] as const) {
+      separated.push(bestTier(yield* compile({ lexical: lexicalOf(query) }), document));
+    }
+    expect(separated).toEqual(['direct', null, null]);
+    // A number prefix starts numbers and codes; a Czech word prefix folds its diacritics and reaches the inflected word.
+    expect(bestTier(yield* compile({ lexical: lexicalOf('20') }), titled('Faktura 2025'))).toBe('direct');
+    expect(bestTier(yield* compile({ lexical: lexicalOf('25') }), titled('Faktura 2025'))).toBeNull();
+    expect(bestTier(yield* compile({ lexical: lexicalOf('stě') }), holder)).toBe('direct');
+    expect(bestTier(yield* compile({ lexical: lexicalOf('Drža') }), holder)).toBe('direct');
   }),
 );
 
@@ -364,8 +394,8 @@ it.effect('admits attested inflection from the morphology level on, never below'
   Effect.gen(function* morphology() {
     const compiled = yield* compile({ lexical: lexicalOf('stena', { morphology: true }) });
     expect(rendered(compiled)).toEqual([
-      "'t:stena' | 'x:stena' | 't:stena':*",
-      "'t:stena' | 'x:stena' | 't:stena':* | 'm:c'",
+      "'t:stena' | 'x:stena' | 't:stena':* | 'x:stena':*",
+      "'t:stena' | 'x:stena' | 't:stena':* | 'x:stena':* | 'm:c'",
     ]);
     expect(compiled.edges[0]?.leaves).toEqual([0, 1, 1, 1]);
     expect(bestTier(compiled, titled('Stěna obývací'))).toBe('direct');
@@ -393,6 +423,7 @@ it.effect('excludes direct occurrences from a morphology-first leaf but not the 
       { kind: 'lexeme', prefix: false, text: 't:stena' },
       { kind: 'lexeme', prefix: false, text: 'x:stena' },
       { kind: 'lexeme', prefix: true, text: 't:stena' },
+      { kind: 'lexeme', prefix: true, text: 'x:stena' },
     ] as const;
     const item = { kind: 'lexeme', prefix: false, text: 'm:c' } as const;
     expect(compiled.leaves).toEqual([
@@ -551,7 +582,7 @@ it.effect('renders the prefilter with the scope prefix and member phrases as con
     const single = yield* compile({ lexical: lexicalOf('drz') });
     expect(
       single.prefilter === undefined ? null : renderTsQuery(single.prefilter, structuredScopePrefix(scopeId)),
-    ).toBe("'7|t:drz' | '7|x:drz' | '7|t:drz':* | '7|u:drz' | '7|y:drz' | '7|u:drz':*");
+    ).toBe("'7|t:drz' | '7|x:drz' | '7|t:drz':* | '7|x:drz':* | '7|u:drz' | '7|y:drz' | '7|u:drz':* | '7|y:drz':*");
 
     const phrase = yield* compile({
       lexical: lexicalOf('na stenu', {
@@ -646,17 +677,17 @@ it.effect('fails with LexicalTooComplex over the leaf and prefilter caps', () =>
     expect(Schema.is(LexicalTooComplex)(leaves) && leaves.code).toBe('expansions');
 
     // 64 direct and 64 morphology leaves fit; with 32 attested lexemes per token the prefilter of
-    // 64 * (3 + 32) * 2 operands does not.
+    // 64 * (4 + 32) * 2 operands does not.
     const operands = yield* failure(
       compile({ lexical: lexicalOf('x', { morphology: true, slots: wideSlots(2) }) }, { lexicon: crowded(32) }),
     );
     expect(Schema.is(LexicalTooComplex)(operands) && operands.code).toBe('work');
 
-    // Exactly the leaf cap compiles: each leaf is three document operands and three member ones.
+    // Exactly the leaf cap compiles: each leaf is four document operands (two equal, two prefix) and four member ones.
     const fitting = yield* compile({ lexical: lexicalOf('x', { slots: wideSlots(4) }) });
     expect(fitting.leaves).toHaveLength(STRUCTURED_MAX_LEAVES);
-    expect(countTsQueryOperands(fitting.prefilter ?? { kind: 'false' })).toBe(STRUCTURED_MAX_LEAVES * 6);
-    expect(STRUCTURED_MAX_LEAVES * 6).toBeLessThanOrEqual(STRUCTURED_MAX_PREFILTER_OPERANDS);
+    expect(countTsQueryOperands(fitting.prefilter ?? { kind: 'false' })).toBe(STRUCTURED_MAX_LEAVES * 8);
+    expect(STRUCTURED_MAX_LEAVES * 8).toBeLessThanOrEqual(STRUCTURED_MAX_PREFILTER_OPERANDS);
 
     // prepareLexicalQuery owns slot validation; its failures pass through.
     const duplicate = yield* failure(
@@ -676,7 +707,7 @@ it.effect('fails with LexicalTooComplex over the leaf and prefilter caps', () =>
 it.effect('resolves filters, counts and order to dictionary keys and canonical decimals', () =>
   Effect.gen(function* resolve() {
     const compiled = yield* compile({
-      codes: { compatibility: 'strict', probes: ['TR-001', '0012'] },
+      codes: { compatibility: 'strict', prefix: false, probes: ['TR-001', '0012'] },
       counts: [
         { facet: 'color', kind: 'terms', limit: 10, values: ['red'] },
         { facet: 'size', kind: 'terms', limit: 5 },
@@ -692,7 +723,12 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
       ],
       order: { direction: 'asc', kind: 'metric', members: 'all', metric: 'price' },
     });
-    expect(compiled.codes).toEqual({ compatibility: 'strict', probes: ['TR-001', '0012'] });
+    expect(compiled.codes).toEqual({ compatibility: 'strict', prefixes: [], probes: ['TR-001', '0012'] });
+    // With prefix lookup each probe of two or more code points is one folded range; one character is exact only.
+    const prefixed = yield* compile({
+      codes: { compatibility: 'broad', prefix: true, probes: ['KVX20', 'x', 'kvx20'] },
+    });
+    expect(prefixed.codes?.prefixes).toEqual([{ from: 'kvx20', to: 'kvx21' }]);
     expect(compiled.filters).toEqual([
       {
         facet: 'color',
@@ -725,11 +761,12 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
         kind: 'range',
         unit: 'cm',
       },
-      // Another unit of the same facet is another target: never converted, never the same bit.
+      // Another unit of the same facet is another target for uniqueness, but the count still lifts
+      // the range filter of its facet in whatever unit it was asked in; units are never converted.
       {
         facet: 'length',
         facetUnit: structuredFacetUnitKey('length', 'mm'),
-        filterIndex: null,
+        filterIndex: 1,
         kind: 'range',
         unit: 'mm',
       },
@@ -773,6 +810,36 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
   }),
 );
 
+it.effect('lifts the range filter of its facet for a range count in any unit', () =>
+  Effect.gen(function* lift() {
+    const compiled = yield* compile({
+      counts: [{ buckets: ['60', '70'], facet: 'length', kind: 'range', unit: 'mm' }],
+      filters: [{ facet: 'length', kind: 'range', min: { inclusive: true, value: '10.50' }, unit: 'cm' }],
+      order: { kind: 'name' },
+    });
+    expect(compiled.filters).toEqual([
+      {
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'cm'),
+        kind: 'range',
+        min: { inclusive: true, value: '10.5' },
+        unit: 'cm',
+      },
+    ]);
+    // The count in mm lifts the cm range filter of the same facet; units are never converted.
+    expect(compiled.counts).toEqual([
+      {
+        buckets: ['60', '70'],
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'mm'),
+        filterIndex: 0,
+        kind: 'range',
+        unit: 'mm',
+      },
+    ]);
+  }),
+);
+
 it.effect('fingerprints what decides the sequence and nothing else', () =>
   Effect.gen(function* fingerprint() {
     const price = (value: string): Partial<CoreSearchStructuredPageRequestInput> => ({
@@ -796,7 +863,7 @@ it.effect('fingerprints what decides the sequence and nothing else', () =>
       compile({ ...price('299'), binding: 'configuration-2' }),
       compile({ ...price('299'), lexical: lexicalOf('stenu') }),
       compile({ ...price('299'), lexical: lexicalOf('stena', { prefix: false }) }),
-      compile({ ...price('299'), codes: { compatibility: 'broad', probes: ['0012'] } }),
+      compile({ ...price('299'), codes: { compatibility: 'broad', prefix: false, probes: ['0012'] } }),
       compile({ ...price('299'), order: { ...relevance, classWeights: { A: 900, B: 300, C: 100, D: 10 } } }),
       compile({ ...price('299'), unit: { ...unit, projection: { ...unit.projection, sliceKey: 'store-two/cs' } } }),
       compile(price('299'), { scope: principal('40000000-0000-4000-8000-000000000007') }),
@@ -1042,10 +1109,10 @@ const operandsOf = (compiled: CompiledStructuredQuery, known: ReadonlyMap<string
 
 it.effect('counts the facet markers the scope really has against the operand cap', () =>
   Effect.gen(function* markerCap() {
-    // 64 alternatives of three direct and 28 morphology probes, each with its member form.
+    // 64 alternatives of four direct and 27 morphology probes, each with its member form.
     const lexical = lexicalOf('x', { morphology: true, slots: wideSlots(2) });
-    const textOperands = 64 * (3 + 28) * 2;
-    const options = { lexicon: crowded(28) };
+    const textOperands = 64 * (4 + 27) * 2;
+    const options = { lexicon: crowded(27) };
     const room = STRUCTURED_MAX_PREFILTER_OPERANDS - textOperands;
     expect(room).toBe(32);
 
@@ -1080,7 +1147,7 @@ const byteHeavyLexical = (width: number) => {
   const slot = (index: number): Slot => {
     const phrase = (alternative: number): Slot['alternatives'][number] => ({
       kind: 'phrase',
-      text: Array.from({ length: 8 }, () => String.fromCodePoint(0x4e_00 + index * 2 + alternative).repeat(width)).join(
+      text: Array.from({ length: 7 }, () => String.fromCodePoint(0x4e_00 + index * 2 + alternative).repeat(width)).join(
         ' ',
       ),
     });
@@ -1093,10 +1160,10 @@ it.effect('reserves the maximum scope prefix when compiling the lexical prefilte
   Effect.forEach(['1', '9223372036854775807'], (activeScopeId) =>
     Effect.gen(function* lexicalPrefilterBytes() {
       const options = { scopeId: activeScopeId };
-      // 64 phrases × 8 words × 6 probes; adding one three-byte character to every word crosses the byte cap.
-      const accepted = yield* compile({ lexical: byteHeavyLexical(108) }, options);
-      expect(countTsQueryOperands(accepted.prefilter ?? { kind: 'false' })).toBe(3072);
-      const refused = yield* failure(compile({ lexical: byteHeavyLexical(109) }, options));
+      // 64 phrases × 7 words × 8 probes; adding one three-byte character to every word crosses the byte cap.
+      const accepted = yield* compile({ lexical: byteHeavyLexical(91) }, options);
+      expect(countTsQueryOperands(accepted.prefilter ?? { kind: 'false' })).toBe(3584);
+      const refused = yield* failure(compile({ lexical: byteHeavyLexical(92) }, options));
       expect(Schema.is(LexicalTooComplex)(refused) && refused.code).toBe('work');
     }),
   ),
@@ -1192,7 +1259,46 @@ it.effect('preserves literal replacement characters and well-formed surrogate pa
     expect(rendered(replacement)).toEqual(["'t:http://shop.example/a\uFFFD' | 'x:http://shop.example/a\uFFFD'"]);
     const pair = yield* compile({ lexical: lexicalOf('http://shop.example/\u{1F600}', { prefix: false }) });
     expect(pair.queryKey).toBe('http://shop.example/\u{1F600}');
-    const probes = yield* compile({ codes: { compatibility: 'strict', probes: ['TR-\uFFFD', 'TR-\u{1F600}'] } });
+    const probes = yield* compile({
+      codes: { compatibility: 'strict', prefix: false, probes: ['TR-\uFFFD', 'TR-\u{1F600}'] },
+    });
     expect(probes.codes?.probes).toEqual(['TR-\uFFFD', 'TR-\u{1F600}']);
+  }),
+);
+
+it.effect('shares one leaf for every expression that is equal in every part', () =>
+  Effect.gen(function* internEqualExpressions() {
+    // Both slots carry the same attested word, so both edges have the same expression at each of
+    // the four lexical levels: eight level expressions become two leaves, not one per edge and level.
+    const compiled = yield* compile({ lexical: lexicalOf('televizor televizor', { morphology: true, typo: true }) });
+    const expected = [0, 1, 1, 1];
+    expect(compiled.edges.map(({ leaves }) => leaves)).toEqual([expected, expected]);
+    expect(compiled.leaves).toHaveLength(2);
+    // Interning compares every part of an expression: no two leaves are equal.
+    expect(new Set(compiled.leaves.map((leaf) => coreSearchStableJson(leaf))).size).toBe(2);
+  }),
+);
+
+it.effect('scores a leaf that covers two slots with the same restriction in both', () =>
+  Effect.gen(function* sharedRestrictedLeaf() {
+    // The synonym edge `led tv` to `televizor` spans slots 0 and 1, so both slots' score queries
+    // contain its leaf, restricted to the same weight classes and with the same member form.
+    const compiled = yield* compile({ lexical: lexicalOf('led tv', { morphology: true, rules: [tvRule] }) });
+    const scoreItems = (slot: number, level: number): readonly (readonly string[])[] =>
+      (compiled.scoreQueries[slot]?.[level] ?? []).map((query) =>
+        query.kind === 'or' ? query.items.map((item) => renderTsQuery(item)) : [renderTsQuery(query)],
+      );
+    const atSynonymLevel = 2;
+    // Slot 0 carries edge 0 and the synonym edge, slot 1 edge 1 and the synonym edge, in edge order:
+    // per weight class, the synonym leaf and its member form are the last two items of both.
+    const synonymItems = (slot: number) => scoreItems(slot, atSynonymLevel).map((items) => items.slice(2));
+    expect(scoreItems(0, atSynonymLevel).map((items) => items.length)).toEqual([4, 4, 4]);
+    expect(scoreItems(1, atSynonymLevel).map((items) => items.length)).toEqual([4, 4, 4]);
+    expect(synonymItems(0)).toEqual([
+      ["'t:televizor':A | 'x:televizor':A | 'm:k':A", "'u:televizor':A | 'y:televizor':A | 'n:k':A"],
+      ["'t:televizor':AB | 'x:televizor':AB | 'm:k':AB", "'u:televizor':AB | 'y:televizor':AB | 'n:k':AB"],
+      ["'t:televizor':ABC | 'x:televizor':ABC | 'm:k':ABC", "'u:televizor':ABC | 'y:televizor':ABC | 'n:k':ABC"],
+    ]);
+    expect(synonymItems(1)).toEqual(synonymItems(0));
   }),
 );

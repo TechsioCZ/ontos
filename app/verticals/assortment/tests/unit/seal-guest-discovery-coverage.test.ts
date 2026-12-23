@@ -281,6 +281,7 @@ const memoryStore = () => {
           row = {
             ...value,
             ...coverageScope,
+            counterpartyId: value.counterpartyId ?? null,
             previousDigest: value.previousDigest ?? null,
             previousSetId: value.previousSetId ?? null,
             recordedAt,

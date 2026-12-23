@@ -16,6 +16,7 @@ import {
   StorefrontAdministrationPersistenceUnavailable,
   administrationPersistenceUnavailable,
   storefrontDataAccessEvidence,
+  storefrontApplicationChangedMessage,
   storefrontOutboxMessage,
   storefrontRecordedAt,
 } from './storefront-action-support.ts';
@@ -84,6 +85,7 @@ const handleChangeStorefrontLanguage = Effect.fn('StorefrontLanguage.change')(fu
       subjectResourceType: storefrontApplicationRef.resourceType,
     });
     yield* context.addOutboxMessage(event, storefrontOutboxMessage(eventType, payloadJson));
+    yield* context.addOutboxMessage(event, storefrontApplicationChangedMessage);
   }
   return { changed, generation, previousRevision, revision, storefrontApplicationRef };
 });

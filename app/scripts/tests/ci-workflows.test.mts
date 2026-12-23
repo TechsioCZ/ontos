@@ -24,6 +24,7 @@ import { CiTemplatesSchema, ciPlanOutputs, planCiChecks, taskDirectory } from '.
 
 const START_INTEGRATION_WORKERS = 'bash scripts/ci/start-integration-workers.sh';
 const RESTORE_INTEGRATION_WORKERS = 'bash scripts/ci/restore-integration-workers.sh';
+const INTEGRATION_IMAGES_STEP_ID = 'integration-images';
 const INTEGRATION_WORKERS_STEP_ID = 'integration-workers';
 const INTEGRATION_DATABASE_ARTIFACT = 'integration-database';
 const BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/shell-super-app test:e2e';
@@ -1784,9 +1785,7 @@ it('runs every static contract check on exactly one row of the static contracts 
   ).toEqual([]);
   const api = job.steps.flatMap(({ parallel }) => parallel ?? []).filter(({ run }) => run.includes(' pnpm api:check'));
   expect(api).toHaveLength(1);
-  expect(api[0]?.run).toBe(
-    'mise exec -- pnpm check:module-contracts\nNODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check\n',
-  );
+  expect(api[0]?.run).toBe('NODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check');
   // Every check, including each member of the parallel group, names exactly one row. A check with no
   // row condition would run on all of them, and one naming a row that does not exist would never run.
   const shared = new Set(['Harden Runner', 'Checkout', INSTALL_APP_STEP]);
@@ -1805,11 +1804,14 @@ it('runs every static contract check on exactly one row of the static contracts 
   }
   // No row is empty: an empty row would only pay the install.
   expect(sorted([...selected.keys()])).toEqual(sorted([...rows]));
-  // The i18n scanner walks source directories module contract generation mutates, so they share a row,
-  // in that order.
-  const i18nRow = [...selected.values()].find((names) => names.includes('I18n Boundaries')) ?? [];
-  expect(i18nRow.indexOf('Module Contract Generation')).toBeGreaterThanOrEqual(0);
-  expect(i18nRow.indexOf('Module Contract Generation')).toBeLessThan(i18nRow.indexOf('I18n Boundaries'));
+  // Module contract generation writes and deletes scratch bundles inside verticals, and every scanner of the job walks
+  // those directories: generation runs alone, before the parallel group of checks.
+  const generation = job.steps.findIndex(({ name }) => name === 'Module Contract Generation');
+  const group = job.steps.findIndex(({ parallel }) => parallel !== undefined);
+  expect(generation).toBeGreaterThanOrEqual(0);
+  expect(generation).toBeLessThan(group);
+  expect(job.steps.filter(({ parallel }) => parallel !== undefined)).toHaveLength(1);
+  expect(job.steps.slice(group + 1).filter(({ name }) => name !== undefined)).toEqual([]);
 });
 
 it('restores same-run Node metadata for the unit shards that execute public contract fixtures', () => {
@@ -1950,6 +1952,29 @@ const shardFilters = (shard: Pick<IntegrationShard, 'tasks'>) => [
 const rootRow = (shard: Pick<IntegrationShard, 'tasks'>) =>
   (shard.tasks ?? []).some((task) => task.startsWith('root:'));
 
+it('isolates public Docker pulls for the entire integration job before background preparation', () => {
+  const { jobs } = readGateWorkflow();
+  for (const job of [SERVICE_INTEGRATION_JOB, TOPOLOGY_PROOF_JOB, BROWSER_INTEGRATION_JOB, OWNER_INTEGRATION_JOB]) {
+    const { steps } = Schema.decodeUnknownSync(IntegrationRunnerSchema)(jobs[job]);
+    const setup = steps.findIndex(({ run }) => run?.includes('DOCKER_CONFIG=') === true);
+    expect(setup, job).toBeGreaterThan(-1);
+    expect(setup, job).toBeLessThan(steps.findIndex(({ background }) => background === true));
+    expect(steps[setup]?.if, job).toBeUndefined();
+    expect(steps[setup]?.['continue-on-error'], job).toBeUndefined();
+    const pull = steps.find(({ id }) => id === INTEGRATION_IMAGES_STEP_ID);
+    expect(pull?.run, job).toBe('docker compose pull');
+    expect(pull?.if, job).toBeUndefined();
+    expect(pull?.['continue-on-error'], job).toBeUndefined();
+    expect(steps[setup]?.run?.trim(), job).toBe(
+      'config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"\necho "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"',
+    );
+    expect(
+      steps.some(({ env }) => env?.['DOCKER_CONFIG'] !== undefined),
+      job,
+    ).toBe(false);
+  }
+});
+
 it('overlaps independent integration preparations and joins their failures before the first consumer', () => {
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
   const { steps } = jobs[OWNER_INTEGRATION_JOB];
@@ -1960,7 +1985,7 @@ it('overlaps independent integration preparations and joins their failures befor
   const workers = steps.findIndex(({ run }) => run === START_INTEGRATION_WORKERS);
   const services = named(START_INTEGRATION_SERVICES_STEP);
   for (const [id, consumer] of [
-    ['integration-images', Math.min(workers, services)],
+    [INTEGRATION_IMAGES_STEP_ID, Math.min(workers, services)],
     [NATIVE_ARTIFACTS_STEP_ID, named('Derive the fresh built Composition for native owner fixtures')],
   ] as const) {
     const launch = steps.findIndex((step) => step.id === id);
@@ -1999,7 +2024,7 @@ it('overlaps independent integration preparations and joins their failures befor
     for (const [id, gh, docker, unpack, status, output] of [
       [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'gh preparation output'],
       [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, unpackOutput],
-      ['integration-images', '0', '29', '0', 29, 'docker preparation output'],
+      [INTEGRATION_IMAGES_STEP_ID, '0', '29', '0', 29, 'docker preparation output'],
       [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, unpackOutput],
     ] as const) {
       const step = steps.find((candidate) => candidate.id === id);

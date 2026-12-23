@@ -14,13 +14,15 @@ class ApprovalNativeTestFailed extends Schema.TaggedError<ApprovalNativeTestFail
 
 const freshProof = 'fresh-proof';
 const genuineApproval = 'genuine-approval';
+const orderChain = 'order-chain';
+const testTimeouts = { [freshProof]: '180000', [genuineApproval]: '600000', [orderChain]: '1200000' };
 
 // Load configuration through the application-owned parsers. Credentials stay in the child
 // environment; they are never printed, written into receipts, or passed as command arguments.
 const cli = Command.make(
   'approval-native-tests',
   {
-    testCase: Flag.Literals('case', [freshProof, genuineApproval]).pipe(Flag.withDefault(freshProof)),
+    testCase: Flag.Literals('case', [freshProof, genuineApproval, orderChain]).pipe(Flag.withDefault(freshProof)),
     testName: Flag.String('name').pipe(Flag.withDefault('')),
   },
   ({ testCase, testName }) =>
@@ -36,9 +38,13 @@ const cli = Command.make(
         TMPDIR: Config.String('TMPDIR').pipe(Config.withDefault('/tmp')),
       });
       const preproposal =
-        testCase === genuineApproval
+        testCase === genuineApproval || testCase === orderChain
           ? yield* Config.all({
               ONTOS_APPROVAL_NATIVE: Config.Boolean('ONTOS_APPROVAL_NATIVE').pipe(Config.map(String)),
+              ONTOS_ORDER_CHAIN_NATIVE: Config.Boolean('ONTOS_ORDER_CHAIN_NATIVE').pipe(
+                Config.withDefault(false),
+                Config.map(String),
+              ),
               ONTOS_PREPROPOSAL_NATIVE: Config.Boolean('ONTOS_PREPROPOSAL_NATIVE').pipe(Config.map(String)),
               ONTOS_PREPROPOSAL_SOURCE_DATABASE: Config.schema(
                 Schema.String.check(Schema.isPattern(/^ontos_test_[a-z0-9_]+$/u)),
@@ -67,24 +73,39 @@ const cli = Command.make(
         SPICEDB_PRESHARED_KEY: permissions.preSharedKey,
         ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: permissions.deploymentEnvironment,
       };
+      // The Order chain is a root proof across verticals; the approval proofs are Customer Context's own.
+      const rstest =
+        testCase === orderChain
+          ? [
+              'pnpm',
+              'exec',
+              'rstest',
+              'run',
+              '--project',
+              'integration',
+              'scripts/integration/order-chain-native.test.mts',
+            ]
+          : [
+              'pnpm',
+              '--filter',
+              '@app/commerce-customer-context',
+              'exec',
+              'rstest',
+              'run',
+              '--project',
+              'integration',
+              testCase === freshProof
+                ? 'tests/integration/purchase-approval-fresh-proof-postgres.test.ts'
+                : 'tests/integration/preproposal-basis-postgres.test.ts',
+            ];
       const child = yield* ChildProcess.make(
         'mise',
         [
           'exec',
           '--',
-          'pnpm',
-          '--filter',
-          '@app/commerce-customer-context',
-          'exec',
-          'rstest',
-          'run',
-          '--project',
-          'integration',
-          testCase === freshProof
-            ? 'tests/integration/purchase-approval-fresh-proof-postgres.test.ts'
-            : 'tests/integration/preproposal-basis-postgres.test.ts',
+          ...rstest,
           '--testTimeout',
-          testCase === freshProof ? '180000' : '600000',
+          testTimeouts[testCase],
           ...(testName.length === 0 ? [] : ['-t', testName]),
         ],
         {

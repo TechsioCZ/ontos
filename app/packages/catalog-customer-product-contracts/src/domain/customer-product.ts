@@ -18,6 +18,24 @@ export const CustomerUnitIdSchema = Schema.String.check(Schema.isUUID(), Schema.
 );
 export type CustomerUnitId = typeof CustomerUnitIdSchema.Type;
 
+/** The `resourceId` of the Catalog Attribute Definition a Product uses as one of its Variant Axes. */
+export const CustomerVariantAxisIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerVariantAxisId'),
+);
+export type CustomerVariantAxisId = typeof CustomerVariantAxisIdSchema.Type;
+
+/** The Catalog Controlled Attribute Value `resourceId`. */
+export const CustomerAttributeValueIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerAttributeValueId'),
+);
+export type CustomerAttributeValueId = typeof CustomerAttributeValueIdSchema.Type;
+
+/** The Catalog measurement Unit `resourceId` a Variant Axis value is bound to for display. */
+export const CustomerMeasurementUnitIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerMeasurementUnitId'),
+);
+export type CustomerMeasurementUnitId = typeof CustomerMeasurementUnitIdSchema.Type;
+
 /** The Catalog Package Definition `resourceId` of a Package Option. */
 export const CustomerPackageDefinitionIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
   Schema.brand('CatalogCustomerPackageDefinitionId'),

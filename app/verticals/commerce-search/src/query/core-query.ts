@@ -18,6 +18,7 @@ import {
   facetValueKey,
 } from '@app/commerce-search-contracts/domain/facets';
 import type { FacetDecimal, FacetValue } from '@app/commerce-search-contracts/domain/facets';
+import { isStorefrontPriceSort } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { ValidatedMerchandisingRuleSet } from '../configuration/merchandising/rules.ts';
 import type { EffectivePolicy } from '../configuration/policy/effective.ts';
 import { facetSelectionKeyText, lexicalTierOrder } from '../configuration/policy/schema.ts';
@@ -37,7 +38,7 @@ import { lexicalTokensFitCore } from './lexical-plan.ts';
 import type { LexicalPlan } from './lexical-plan.ts';
 import { rankAdjustments } from './merchandising.ts';
 import type { MerchandisingSelectorTerms } from './merchandising.ts';
-import { RELEVANCE, invalidCoreQuery, resolveDiscoveryOrder, unavailableCoreQuery } from './order.ts';
+import { RELEVANCE, invalidCoreQuery, refuseCoreQuery, resolveDiscoveryOrder, unavailableCoreQuery } from './order.ts';
 import type { DiscoveryMetricBindings } from './order.ts';
 import { QUERY_PARSE_OPTIONS } from './request.ts';
 import type { DiscoveryIntent, ListingIntent } from './request.ts';
@@ -96,6 +97,11 @@ export interface BuildCoreQueryInput {
   readonly pageSize: number;
   readonly policy: Pick<EffectivePolicy, 'options' | 'scope'>;
   readonly profileFingerprint: string;
+  /**
+   * The admitted Retail question releases the customer's own one-unit prices for a complete answer. Only then can the
+   * price metric order or narrow it, after Pricing; Core never holds a customer's price.
+   */
+  readonly retailPriced?: boolean;
   readonly unit: CoreSearchStructuredPageRequestInput['unit'];
 }
 
@@ -103,29 +109,30 @@ type Mutable<A> = { -readonly [Key in keyof A]: A[Key] };
 type RankInput = Mutable<Parameters<typeof rankAdjustments>[0]>;
 type SortInput = Mutable<Parameters<typeof resolveDiscoveryOrder>[0]>;
 type PageInput = Mutable<CoreSearchStructuredPageRequestInput>;
-type CoreSearchStructuredOrderAdjustments = Extract<PageInput['order'], { readonly kind: 'relevance' }>['adjustments'];
 
 const priceFacet = 'PRICE';
 const availabilityFacet = 'AVAILABILITY';
 const termsKind = 'terms';
 
-const facetEnabled = (selections: SearchOptions['facetSelections'], key: FacetSelectionKey): boolean => {
+export const facetSelection = (selections: SearchOptions['facetSelections'], key: FacetSelectionKey) => {
   const identity = facetSelectionKeyText(key);
   return (
-    selections.find((selection) => facetSelectionKeyText(selection.key) === identity)?.enabled ??
-    (key.kind === 'VARIANT_AXIS' &&
-      selections.some(({ enabled, key: entry }) => enabled && entry.kind === 'VARIANT_AXES'))
+    selections.find((selection) => facetSelectionKeyText(selection.key) === identity) ??
+    (key.kind === 'VARIANT_AXIS' ? selections.find((entry) => entry.key.kind === 'VARIANT_AXES') : undefined)
   );
 };
 
-const selectionKey = (key: DiscoveryFacetKey): FacetSelectionKey => {
+const facetEnabled = (selections: SearchOptions['facetSelections'], key: FacetSelectionKey): boolean =>
+  facetSelection(selections, key)?.enabled === true;
+
+export const selectionKey = (key: DiscoveryFacetKey): FacetSelectionKey => {
   if ('definitionRef' in key) {
     return { definitionRef: key.definitionRef, kind: key.kind === axisKind ? 'VARIANT_AXIS' : 'DESCRIPTIVE_ATTRIBUTE' };
   }
   return { kind: key.kind === brand ? 'BRAND' : 'CATEGORY' };
 };
 
-const countFacetKey = (facet: string, tenantId: string): DiscoveryFacetKey | undefined => {
+export const countFacetKey = (facet: string, tenantId: string): DiscoveryFacetKey | undefined => {
   if (facet === brand || facet === category) {
     return { kind: facet };
   }
@@ -142,11 +149,11 @@ const countFacetKey = (facet: string, tenantId: string): DiscoveryFacetKey | und
   if (!Schema.is(FacetAttributeDefinitionRefSchema)(definitionRef)) {
     return undefined;
   }
-  const key = { definitionRef, kind };
+  const key: DiscoveryFacetKey = { definitionRef, kind };
   return facetKeyOf(key) === facet ? key : undefined;
 };
 
-const inTenant = (value: DiscoveryFacetValue, tenantId: string): boolean =>
+export const inTenant = (value: DiscoveryFacetValue, tenantId: string): boolean =>
   Match.value(value).pipe(
     Match.discriminatorsExhaustive('kind')({
       brand: ({ brandRef }) => brandRef.tenantId === tenantId,
@@ -179,16 +186,16 @@ const sameValues = (resolved: readonly DiscoveryFacetValue[], requested: readonl
 const sameBound = (left: FacetDecimal | undefined, right: FacetDecimal | undefined) =>
   left === undefined || right === undefined ? left === right : compareFacetDecimals(left, right) === 0;
 
+/** Built once: a schema made per request is compiled again for every request. */
+const decodeDiscoveryFilters = Schema.decodeUnknownEffect(Schema.Array(DiscoveryFilterSchema), QUERY_PARSE_OPTIONS);
+
 const resolveListingFilters = Effect.fn('CommerceSearch.resolveListingFilters')(function* resolveListingFilters(
   listing: ListingIntent,
   terms: DiscoveryListingTerms,
   { options, scope }: BuildCoreQueryInput['policy'],
 ) {
   const { tenantId } = scope;
-  const resolved = yield* Schema.decodeUnknownEffect(
-    Schema.Array(DiscoveryFilterSchema),
-    QUERY_PARSE_OPTIONS,
-  )(terms.filters).pipe(Effect.mapError(invalidCoreQuery));
+  const resolved = yield* decodeDiscoveryFilters(terms.filters).pipe(Effect.mapError(invalidCoreQuery));
   const allowed = (key: DiscoveryFacetKey) => facetEnabled(options.facetSelections, selectionKey(key));
   if (
     resolved.some(
@@ -285,40 +292,50 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
 ) {
   const enabled = (key: FacetSelectionKey) => facetEnabled(policy.options.facetSelections, key);
   if (terms.metricFilters.some(({ metric }) => metric === metrics.availability)) {
-    return yield* enabled({ kind: availabilityFacet }) ? unavailableCoreQuery() : invalidCoreQuery();
+    return yield* enabled({ kind: availabilityFacet })
+      ? refuseCoreQuery('AvailabilityFilterUnsupported')
+      : invalidCoreQuery();
   }
   // The public listing has no metric-range selection; owner evidence may not introduce one.
   if (terms.metricFilters.length > 0) {
     return yield* invalidCoreQuery();
   }
-  const filters = yield* resolveListingFilters(listing, terms, policy);
+  // Only the no-selection path can bypass reconciliation. An owner may not invent predicates.
+  const filters =
+    listing.filters === undefined && Array.isArray(terms.filters) && terms.filters.length === 0
+      ? []
+      : yield* resolveListingFilters(listing, terms, policy);
+  if (listing.facets !== 'include' || terms.counts === unavailableCounts || terms.counts.length === 0) {
+    return { counts: [], filters };
+  }
   const { members } = memberPolicy(policy.options);
   const counts = yield* Effect.forEach(
-    listing.facets === 'include' && terms.counts !== unavailableCounts ? terms.counts : [],
+    terms.counts,
     (count): Effect.Effect<readonly EncodedCount[], ReturnType<typeof unavailableCoreQuery>> => {
       if (count.kind !== metricRange) {
         const key = countFacetKey(count.facet, policy.scope.tenantId);
         return Effect.succeed(key !== undefined && enabled(selectionKey(key)) ? [count] : []);
       }
       if (count.metric === metrics.availability) {
-        return enabled({ kind: availabilityFacet }) ? Effect.fail(unavailableCoreQuery()) : Effect.succeed([]);
+        return enabled({ kind: availabilityFacet })
+          ? refuseCoreQuery('AvailabilityCountUnsupported')
+          : Effect.succeed([]);
       }
       if (count.metric === metrics.price) {
         return Effect.succeed(enabled({ kind: priceFacet }) ? [{ ...count, members }] : []);
       }
-      return Effect.fail(unavailableCoreQuery());
+      return refuseCoreQuery('MetricCountUnsupported');
     },
     { concurrency: 1 },
   );
   return { counts: counts.flat(), filters };
 });
 
-const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* relevanceOrder(
-  { group, merchandising, now, policy }: BuildCoreQueryInput,
+/** The merchandising of a relevance order: its adjustments and, by index, the rule each was compiled from. */
+const rankedMerchandising = Effect.fnUntraced(function* rankedMerchandising(
+  { group, merchandising, now, policy: { scope } }: BuildCoreQueryInput,
   query: string | undefined,
 ) {
-  const { options, scope } = policy;
-  let adjustments: CoreSearchStructuredOrderAdjustments = [];
   if (group === 'PRODUCTS' && merchandising !== undefined) {
     const rankInput: RankInput = {
       languageTag: scope.languageTag,
@@ -331,8 +348,22 @@ const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* rele
     if (query !== undefined) {
       rankInput.query = query;
     }
-    adjustments = (yield* rankAdjustments(rankInput).pipe(Effect.mapError(unavailableCoreQuery))) ?? [];
+    const ranked = yield* rankAdjustments(rankInput).pipe(
+      Effect.catchTag('MerchandisingRejected', () => refuseCoreQuery('MerchandisingUnavailable')),
+    );
+    if (ranked !== undefined) {
+      return ranked;
+    }
   }
+  return { adjustments: [], ruleIds: [] };
+});
+
+const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* relevanceOrder(
+  input: BuildCoreQueryInput,
+  query: string | undefined,
+) {
+  const { options } = input.policy;
+  const { adjustments } = yield* rankedMerchandising(input, query);
   return {
     adjustments,
     classWeights: options.classWeights,
@@ -340,6 +371,34 @@ const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* rele
     priorities: lexicalTierOrder(options.tierOrder),
   } satisfies CoreSearchStructuredPageRequestInput['order'];
 });
+
+/**
+ * Each adjustment of the order `buildCoreQuery` built `request` with from `input`, by index, with the merchandising
+ * rule it was compiled from: the rule ids of the same compilation, from the same rules, instant, language and query.
+ * An order without adjustments names none; a rule id missing for an index is refused, never skipped.
+ */
+export const coreQueryAdjustmentRules = Effect.fn('CommerceSearch.coreQueryAdjustmentRules')(
+  function* coreQueryAdjustmentRules(input: BuildCoreQueryInput, request: CoreSearchStructuredPageRequest) {
+    const { intent } = input;
+    const { order } = request;
+    if (order.kind !== 'relevance' || order.adjustments.length === 0) {
+      return [];
+    }
+    const { ruleIds } = yield* rankedMerchandising(input, intent.purpose === 'text' ? intent.query : undefined);
+    if (ruleIds.length !== order.adjustments.length) {
+      return yield* unavailableCoreQuery();
+    }
+    const named: { readonly adjustment: (typeof order.adjustments)[number]; readonly ruleId: string }[] = [];
+    for (const [index, adjustment] of order.adjustments.entries()) {
+      const ruleId = ruleIds[index];
+      if (ruleId === undefined) {
+        return yield* unavailableCoreQuery();
+      }
+      named.push({ adjustment, ruleId });
+    }
+    return named;
+  },
+);
 
 const textEvidence = Effect.fn('CommerceSearch.coreTextEvidence')(function* textEvidence(input: BuildCoreQueryInput) {
   const { group, intent, lexicalPlan, policy } = input;
@@ -349,7 +408,11 @@ const textEvidence = Effect.fn('CommerceSearch.coreTextEvidence')(function* text
   // Whole-input exact code eligibility is decided apart from lexical representability.
   const [probe, ...otherProbes] = group === 'PRODUCTS' && query !== undefined ? detectCodes(query) : [];
   const { compatibility } = memberPolicy(policy.options);
-  const codes = probe === undefined ? undefined : { compatibility, probes: [probe, ...otherProbes] as const };
+  // A code is also found by its prefix as it is typed, under the same setting as a word prefix.
+  const codes =
+    probe === undefined
+      ? undefined
+      : { compatibility, prefix: policy.options.wordPrefixEnabled, probes: [probe, ...otherProbes] as const };
   const consistent = Match.value(lexicalPlan).pipe(
     Match.discriminatorsExhaustive('kind')({
       lexical: (planned) => planned.query === query?.trim(),
@@ -382,6 +445,16 @@ const queryOrder = Effect.fn('CommerceSearch.queryOrder')(function* queryOrder(
     policy: { options },
   } = input;
   const browseWithoutRanking = listing?.purpose === 'browse' && !hasTextEvidence;
+  if (listing !== undefined && isStorefrontPriceSort(listing.sort)) {
+    const { sort } = listing;
+    if (input.retailPriced !== true || !options.allowedSorts.some((allowed) => allowed === sort)) {
+      return yield* invalidCoreQuery();
+    }
+    // The complete answer is ordered by the customer's prices once Pricing released them; Core only finds it.
+    return hasTextEvidence
+      ? yield* relevanceOrder(input, query)
+      : ({ direction: 'asc', kind: 'name' } satisfies CoreSearchStructuredPageRequestInput['order']);
+  }
   const sortInput: SortInput = { browseWithoutRanking, hasTextEvidence, metrics, options };
   if (listing?.sort !== undefined) {
     sortInput.explicitSort = listing.sort;
@@ -393,7 +466,7 @@ const queryOrder = Effect.fn('CommerceSearch.queryOrder')(function* queryOrder(
     resolvedOrder?.sort === RELEVANCE &&
     (yield* relevanceOrder(input, query)).adjustments.length > 0
   ) {
-    return yield* unavailableCoreQuery();
+    return yield* refuseCoreQuery('RelevanceBrowseAdjusted');
   }
   return resolvedOrder !== undefined && 'order' in resolvedOrder
     ? resolvedOrder.order
@@ -415,6 +488,13 @@ export const buildCoreQuery = Effect.fn('CommerceSearch.buildCoreQuery')(functio
   }
   const listing = intent.kind === 'listing' ? intent : undefined;
   if (listing === undefined ? listingTerms !== undefined : group !== 'PRODUCTS' || listingTerms === undefined) {
+    return yield* invalidCoreQuery();
+  }
+  // A price range narrows only a priced Retail answer, and only where the Price facet is offered.
+  if (
+    listing?.filters?.price !== undefined &&
+    (input.retailPriced !== true || !facetEnabled(policy.options.facetSelections, { kind: priceFacet }))
+  ) {
     return yield* invalidCoreQuery();
   }
 

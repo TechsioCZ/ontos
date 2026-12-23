@@ -2,7 +2,6 @@ import {
   GuestCoverageBuildIdSchema,
   GuestCoverageBuildResponseSchema,
   GuestCoverageSealSchema,
-  GuestCoverageSliceSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
   CatalogSearchBasisSchema,
@@ -19,10 +18,19 @@ import { Clock, Context, DateTime, Effect, Option, Predicate, Result, Schema } f
 import { SecureRandom } from 'effect/crypto';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
-import type { DiscoveryBuildSourcesService } from '../owner-sources/clients.ts';
+import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
+import { desiredGroupUnits, groupUnitKey, groupUnitState } from '../groups/units.ts';
+import type { GroupUnitRow } from '../groups/units.ts';
+import type { CounterpartyDiscoverySources } from '../owner-sources/counterparty.ts';
+import { DiscoveryCoverageSliceSchema, audienceCoverage } from '../slice/coverage.ts';
+import type { DiscoveryCoverageSlice } from '../slice/coverage.ts';
 import { resumeDiscoveryRun } from '../run/rebuild.ts';
-import type { ClaimedDiscoveryRun, DiscoveryPublication, DiscoveryRebuildPorts } from '../run/rebuild.ts';
-import { discoveryProjectionRegistration, discoveryProjectionUnit } from '../run/registration.ts';
+import type { ClaimedDiscoveryRun, DiscoveryPublication, DiscoveryRebuildPorts, RunStall } from '../run/rebuild.ts';
+import {
+  discoveryGenerationReadRegistration,
+  discoveryProjectionRegistration,
+  discoveryProjectionUnit,
+} from '../run/registration.ts';
 import type { DiscoveryActivationEvidence, DiscoveryActivationRunEvidence } from '../run/registration.ts';
 import type { RunState } from '../run/run-state.ts';
 import type { RunStateService } from '../run/run-state-service.ts';
@@ -30,15 +38,14 @@ import { allocateDiscoveryProjectionVersion } from '../run/versions.ts';
 import type { RunnerSteps } from '../runner/run.ts';
 
 import { chooseLane, laneUnavailable } from './build.ts';
-import type { ClaimedLane, LaneBuildPorts, LaneClaim, LaneTarget } from './build.ts';
+import type { ClaimedLane, LaneBuildPorts, LaneClaim, LanePromotion, LaneTarget } from './build.ts';
 import type { DiscoveryLaneStores } from './core-store.ts';
-import { decodeLaneWork, resolveLaneDescriptor } from './descriptor.ts';
+import { decodeLaneWork, laneFacetBinding, laneMerchandisingHorizons, resolveLaneDescriptor } from './descriptor.ts';
 import type { LaneDescriptor, LaneWork, LaneWorkLane } from './descriptor.ts';
 
 type Unavailable = ReturnType<typeof laneUnavailable>;
 type StepInput = Parameters<RunnerSteps<never>['buildRequestedLanes']>[0];
 type LeaseScope = Parameters<Parameters<StepInput['withLease']>[0]>[0];
-type Owners = ReturnType<DiscoveryBuildSourcesService['Service']['forDelivery']>;
 type LaneSeal = Parameters<DiscoveryRebuildPorts['isLaneSealed']>[0];
 
 const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
@@ -64,7 +71,7 @@ const BaseRecordSchema = Schema.Struct({
     sellingLegalEntityId: Schema.String.pipe(Schema.brand('DiscoverySellingLegalEntityId')),
     tenantId: CoreSearchProjectionUnitSchema.fields.tenantId,
   }),
-  slice: GuestCoverageSliceSchema,
+  slice: DiscoveryCoverageSliceSchema,
   stage: Schema.Struct({
     acknowledgedFingerprint: Schema.String,
     expectedDocumentCount: Schema.Int,
@@ -204,6 +211,8 @@ const publicationOf = (
 /** The verified delivery and the services one lane-building turn works with. */
 export interface DeliveryLanes {
   readonly capabilities: CommerceSearchCapabilities['Service'];
+  /** The company owner reads; a company lane builds and verifies only through its own Counterparty coverage. */
+  readonly companies: CounterpartyDiscoverySources;
   readonly context: OutboxWorkerHandlerContext;
   readonly leaseDurationMs: number;
   readonly owners: Owners;
@@ -276,9 +285,9 @@ const claimRun = Effect.fn('CommerceSearch.claimDiscoveryLaneRun')(function* cla
 });
 
 /**
- * In one leased transaction: re-read the slice, request the descriptor's lane when it has none, and claim its
- * run. An open run of the lane at this epoch is resumed with its stored identity; otherwise a fresh run gets a
- * new run ID (the Assortment build ID), generation key and slice version.
+ * In one leased transaction, let request_lane arbitrate a missing or previously verified descriptor. The
+ * database keeps a current seal for promotion, but replaces a stale one with a fresh, claimable lane. A seal
+ * that expires between this read and promotion takes the same path on the next turn.
  */
 const claimInScope = Effect.fn('CommerceSearch.claimDiscoveryLane')(function* claimInScope(
   delivery: DeliveryLanes,
@@ -293,13 +302,14 @@ const claimInScope = Effect.fn('CommerceSearch.claimDiscoveryLane')(function* cl
   const state = delivery.runState.forScope(scope.routineInvoker, { runnerId });
   const reread = state.readLaneWork().pipe(Effect.flatMap(decodeLaneWork));
   const before = sliceOf(yield* reread, target.sliceId);
-  const requested = before !== undefined && chooseLane(before, descriptor, target.rebuild).kind === 'REQUEST';
+  const initial = before === undefined ? undefined : chooseLane(before, descriptor, target.rebuild).kind;
+  const requested = initial === 'REQUEST' || initial === 'PROMOTE';
   if (requested) {
     yield* state.requestLane({
       attributeRoleBindings: descriptor.attributeRoleBindings,
       laneId: yield* crypto.uuidV4(),
       profileFingerprint: descriptor.profileFingerprint,
-      sliceId: before.sliceId,
+      sliceId: target.sliceId,
     });
   }
   const slice = requested ? sliceOf(yield* reread, target.sliceId) : before;
@@ -350,15 +360,44 @@ const bindActivation =
   (current: Context.Context<never>) =>
     Context.add(current, CurrentLaneActivation, Option.some({ evidence, identity }));
 
+/** The Catalog read and the coverage build of exactly one lane's audience. */
+const laneOwners = (delivery: Pick<DeliveryLanes, 'companies' | 'owners'>, slice: DiscoveryCoverageSlice) => ({
+  catalog: delivery.owners.catalog,
+  coverage: audienceCoverage({ counterparty: delivery.companies.coverage, guest: delivery.owners.coverage }, slice),
+});
+
+/**
+ * Count one more failed attempt of the run's current stall in its own columns, over the attempts read in the same
+ * leased transaction. Staff evidence only: a refused or failed write is logged and never fails or replaces the run's
+ * own failure.
+ */
+const recordStall = (lease: Lease, runId: string, stall: RunStall) => {
+  const notRecorded = (code: 'run_stall_refused' | 'run_stall_unavailable', ...cause: readonly unknown[]) =>
+    Effect.logWarning('commerce-search.run-stall-not-recorded', ...cause).pipe(
+      Effect.annotateLogs({ code, runId, stall: stall.code }),
+    );
+  return lease((state) =>
+    state
+      .readRunStall({ runId })
+      .pipe(Effect.flatMap((expected) => state.recordRunStall({ ...stall, expected, runId }))),
+  ).pipe(
+    Effect.matchEffect({
+      onFailure: (cause) => notRecorded('run_stall_unavailable', cause),
+      onSuccess: (recorded) => (recorded ? Effect.void : notRecorded('run_stall_refused')),
+    }),
+  );
+};
+
 /** The rebuild ports of one claimed lane, every durable step in its own leased transaction. */
 const rebuildPorts = (
   delivery: DeliveryLanes,
   lease: Lease,
   core: DiscoveryRebuildPorts['core'],
+  descriptor: LaneDescriptor,
 ): DiscoveryRebuildPorts => ({
   core,
   isLaneSealed: (seal) => readWork(lease).pipe(Effect.map((work) => sealMatches(findLane(work, seal.laneId), seal))),
-  owners: delivery.owners,
+  owners: laneOwners(delivery, descriptor.slice),
   pinBase: (run, evidence) =>
     encodeBase(evidence).pipe(
       Effect.mapError((cause) => laneUnavailable('Discovery base cannot be encoded', cause)),
@@ -372,8 +411,20 @@ const rebuildPorts = (
   readClaimStatus: (run) => readClaimStatus(lease, run),
   readPages: (runId) => lease((state) => state.readRunPages({ runId })),
   readPublication: (run) => readPublication(lease, run),
-  // No merchandising edge is published to the build yet; the Assortment seal interval bounds the lane.
-  readReleaseHorizons: () => Effect.succeed([]),
+  readReleaseHorizons: Effect.fn('CommerceSearch.readLaneReleaseHorizons')(function* readLaneReleaseHorizons(run) {
+    const now = yield* Clock.currentTimeMillis;
+    const work = yield* readWork(lease);
+    if (work.activeGeneration !== descriptor.configurationGeneration) {
+      return yield* laneUnavailable('The active configuration moved during the lane build');
+    }
+    return yield* laneMerchandisingHorizons({
+      now,
+      slice: run.slice,
+      tenantId: delivery.seller.tenantId,
+      work,
+    });
+  }),
+  recordStall: (runId, stall) => recordStall(lease, runId, stall),
   state: {
     finishRun: (input) => lease((state) => state.finishRun(input)),
     recordRunPage: (input) => lease((state) => state.recordRunPage(input)),
@@ -409,8 +460,13 @@ const activeRunEvidence = (context: OutboxWorkerHandlerContext, [identity, curre
   );
 
 /** The activation evidence of one claimed lane, read back only inside its own activation call. */
-const activationEvidence = (delivery: DeliveryLanes, claim: ClaimedLane): DiscoveryActivationEvidence => {
-  const { context, owners } = delivery;
+const activationEvidence = (
+  delivery: DeliveryLanes,
+  claim: ClaimedLane,
+  slice: DiscoveryCoverageSlice,
+): DiscoveryActivationEvidence => {
+  const { context } = delivery;
+  const owners = laneOwners(delivery, slice);
   const laneId: string = claim.lane.laneId;
   const owningSlice = Option.some({ laneId, sliceId: claim.sliceId, state: claim.sliceState });
   return {
@@ -440,7 +496,7 @@ const buildLane = Effect.fn('CommerceSearch.buildDiscoveryLane')(function* build
     return yield* laneUnavailable('The discovery lane has no structured binding');
   }
   const core = yield* delivery.stores.forRegistration(
-    discoveryProjectionRegistration(structured, activationEvidence(delivery, claim)),
+    discoveryProjectionRegistration(structured, activationEvidence(delivery, claim, descriptor.slice)),
   );
   const run: ClaimedDiscoveryRun = {
     analyzerIdentity: descriptor.analyzerIdentity,
@@ -457,30 +513,80 @@ const buildLane = Effect.fn('CommerceSearch.buildDiscoveryLane')(function* build
     shouldDefer: Clock.currentTimeMillis.pipe(Effect.map((now) => now >= turn.deadlineMs)),
     slice: descriptor.slice,
   };
-  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core)).pipe(
+  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core, descriptor)).pipe(
     Effect.mapError(asUnavailable('Discovery lane build failed')),
   );
 });
 
-/** Promote a sealed lane under the active configuration generation; a lane that already serves is done. */
+/**
+ * Promote a sealed lane under the active configuration generation, together with the slice's group pointers: the
+ * lane serves only once every group unit the active configuration asks of its storefront and language serves (D26
+ * section 4), so a first slice or a successor serves nothing until all its parts do. A lane that already serves is
+ * done. A refused lane WAITS when one of those units does not serve yet; any other refusal is the caller's to retry.
+ */
 const promoteLane = Effect.fn('CommerceSearch.promoteDiscoveryLane')(function* promoteLane(
-  lease: Lease,
+  delivery: DeliveryLanes,
+  turn: Pick<Turn, 'lease'> & { readonly readUnits: Effect.Effect<readonly GroupUnitRow[], Unavailable> },
   promotion: { readonly descriptor: LaneDescriptor; readonly lane: LaneWorkLane },
 ) {
+  const { lease } = turn;
   const { descriptor, lane } = promotion;
+  const before = yield* readWork(lease);
+  const slices = before.slices.filter(({ lanes }) => lanes.some(({ laneId }) => laneId === lane.laneId));
+  const groupUnits = yield* desiredGroupUnits(delivery.capabilities, {
+    tenantId: delivery.seller.tenantId,
+    work: { ...before, slices },
+  });
   const promoted = yield* lease((state) =>
     state.promoteLane({
       attributeRoleBindings: descriptor.attributeRoleBindings,
       expectedConfigurationGeneration: descriptor.configurationGeneration,
       expectedProfileFingerprint: descriptor.profileFingerprint,
+      groupUnits,
       laneId: lane.laneId,
     }),
   );
   if (promoted.length === 1) {
-    return true;
+    return 'SERVING' satisfies LanePromotion;
   }
   const work = yield* readWork(lease);
-  return work.slices.some(({ servingLaneId }) => Option.contains(servingLaneId, lane.laneId));
+  if (work.slices.some(({ servingLaneId }) => Option.contains(servingLaneId, lane.laneId))) {
+    return 'SERVING' satisfies LanePromotion;
+  }
+  const serving = new Set(
+    (yield* turn.readUnits).flatMap((row) =>
+      row.state === 'SERVING' ? [groupUnitKey({ ...row, group: row.groupKind })] : [],
+    ),
+  );
+  return groupUnits.every((unit) => serving.has(groupUnitKey(unit)))
+    ? ('REFUSED' satisfies LanePromotion)
+    : ('WAITING' satisfies LanePromotion);
+});
+
+/** Compare the active generation, never a partially built replacement or the lexical profile alone. */
+const needsDocumentRebuild = Effect.fn('CommerceSearch.needsDocumentRebuild')(function* needsDocumentRebuild(
+  delivery: DeliveryLanes,
+  work: LaneWork,
+  slice: WorkSlice,
+) {
+  if (Option.isNone(slice.servingLaneId)) {
+    return true;
+  }
+  const { tenantId } = delivery.seller;
+  const [expected, unit, core] = yield* Effect.all(
+    [
+      laneFacetBinding(work, slice, tenantId),
+      discoveryProjectionUnit({ laneId: slice.servingLaneId.value, tenantId }).pipe(
+        Effect.mapError(asUnavailable('Invalid serving lane identity')),
+      ),
+      delivery.stores.forRegistration(discoveryGenerationReadRegistration),
+    ],
+    { concurrency: 1 },
+  );
+  const generation = yield* core
+    .readGenerationForWorker(unit, delivery.context)
+    .pipe(Effect.mapError(asUnavailable('Cannot read the serving document layout')));
+  return generation.facetDictionaryBinding !== expected;
 });
 
 /** The lane-building ports of one verified delivery turn. */
@@ -499,7 +605,18 @@ export const deliveryLaneBuildPorts = (
       ),
     describe: (work, slice) =>
       resolveLaneDescriptor(delivery.capabilities, { slice, tenantId: delivery.seller.tenantId, work }),
-    promote: (lane, descriptor) => promoteLane(lease, { descriptor, lane }),
+    needsDocumentRebuild: (work, slice) => needsDocumentRebuild(delivery, work, slice),
+    promote: (lane, descriptor) =>
+      promoteLane(
+        delivery,
+        {
+          lease,
+          readUnits: withLease((scope) => groupUnitState(scope.routineInvoker, runnerId).readUnits()).pipe(
+            Effect.mapError(asUnavailable('The group units are unavailable')),
+          ),
+        },
+        { descriptor, lane },
+      ),
     readWork: readWork(lease),
   };
 };

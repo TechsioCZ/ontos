@@ -30,7 +30,7 @@ import {
 } from '../../search-local/seed-data.mts';
 import { REALISTIC_PRODUCT_OFFSET, createProduct, seedRun } from '../../search-local/seed.mts';
 import type { SearchableRecord, SeedContext } from '../../search-local/seed.mts';
-import { decodePayload, signIn } from '../../search-local/session.mts';
+import { decodePayload, openShellClient, signInWithClient } from '../../search-local/session.mts';
 import type { StaffSession } from '../../search-local/session.mts';
 import { grantRunRole } from '../../search-local/staff-access.mts';
 import { setUpStorefront } from '../../search-local/storefront-setup.mts';
@@ -39,7 +39,8 @@ import { readPasswords } from './accounts.mts';
 import { buildCapacityManifest, capacityClientLimitsConfiguration, restrictedRoleAdmits } from './fixture.mts';
 import type { CapacitySeedFacts, SeededProduct, SeededRecord } from './fixture.mts';
 import { decodeCapacityFixtureManifest } from './manifest.mts';
-import { CapacityTargetError } from './targets.mts';
+import { CapacityTargetError, withStaffSessions } from './targets.mts';
+import type { RegisterSignOut } from './targets.mts';
 
 /*
  * Seeds the worst-case population of the DEV capacity job (P-8 G-CAPACITY) on one Tenant through the owners' governed
@@ -282,101 +283,115 @@ const fatal = (outcome: HarnessOutcome) => {
   return verdict === 'FAIL' || verdict === 'MISSING';
 };
 
-const seedOnTarget = (options: SeedOptions, projectionApiKey: Redacted.Redacted) =>
-  Effect.gen(function* seedTarget() {
-    const passwords = yield* readPasswords(options.accountsPath);
-    const password = passwords.get(options.ownerEmail);
-    if (password === undefined) {
-      return yield* new CapacityTargetError({ reason: 'the accounts file has no password for the owner' });
-    }
-    const signedIn = yield* runStep(
-      signIn(PHASE, options.origin, { email: options.ownerEmail, legalEntityId: options.legalEntityId, password }),
-      (session) => passed(PHASE, 'owner session', session.principalId),
-    );
-    if (Option.isNone(signedIn)) {
-      return yield* new CapacityTargetError({ reason: 'the owner cannot sign in' });
-    }
-    const session = signedIn.value;
-    const runId = yield* newRunId;
-    const token = runToken(runId);
-    const context: SeedContext = {
-      legalEntityId: options.legalEntityId,
-      runId,
-      session,
-      token,
-      worstCaseMembers: options.worstCaseMembers,
-    };
-    yield* Console.log(`seeding run ${runId}, token ${token}`);
-    const seeded = yield* seedRun(context);
-    const deep = yield* runStep(seedDeepChain(context, options.categoryDepth), ({ categoryIds }) =>
-      passed(PHASE, 'deep category chain', `${String(categoryIds.length)} levels`),
-    );
-    const restricted = yield* runStep(restrictAccount(session, runId, options.restrictedEmail), (assignmentId) =>
-      passed(PHASE, 'restricted staff role', `${options.restrictedEmail}: assignment ${assignmentId}`),
-    );
-    const seededCategoryIds = [
-      ...seeded.records.flatMap(({ kind, resourceId }) => (kind === 'category' ? [resourceId] : [])),
-      ...Option.toArray(deep).flatMap(({ categoryIds }) => categoryIds),
-    ];
-    // Before the projection is requested, so its first build already publishes every Category.
-    yield* runStep(grantCategoryDiscovery(context, seededCategoryIds), (granted) =>
-      passed(PHASE, 'category discovery', `${String(granted)} Categories`),
-    );
-    const setup = yield* setUpStorefront({
-      clientPrincipalId: Option.none(),
-      configurationAttempts: options.configurationAttempts,
-      languageTag: options.locale,
-      legalEntityId: options.legalEntityId,
-      market: seeded.market,
-      products: [...seeded.storefrontProducts, ...Option.toArray(deep).map(({ storefront }) => storefront)],
-      projectionApiKey: Option.some(projectionApiKey),
-      runId,
-      session,
-      worstCase: seeded.worstCase,
-    });
-    const failures = (yield* allOutcomes).filter(fatal);
-    if (
-      failures.length > 0 ||
-      Option.isNone(setup) ||
-      Option.isNone(deep) ||
-      Option.isNone(restricted) ||
-      Option.isNone(seeded.worstCaseProductId)
-    ) {
-      return yield* new CapacityTargetError({
-        reason: `${String(failures.length)} seeding steps did not pass; see the table above`,
+const reserveManifest = (options: SeedOptions) =>
+  FileSystem.FileSystem.pipe(Effect.flatMap((fs) => fs.open(options.manifestPath, { flag: 'wx', mode: 0o600 })));
+
+const seedOnTarget =
+  (options: SeedOptions, projectionApiKey: Redacted.Redacted) => (registerSignOut: RegisterSignOut) =>
+    Effect.gen(function* seedTarget() {
+      const passwords = yield* readPasswords(options.accountsPath);
+      const password = passwords.get(options.ownerEmail);
+      if (password === undefined) {
+        return yield* new CapacityTargetError({ reason: 'the accounts file has no password for the owner' });
+      }
+      const client = yield* openShellClient(options.origin);
+      yield* registerSignOut(client.authentication.signOut({}));
+      const signedIn = yield* runStep(
+        signInWithClient(client, PHASE, options.origin, {
+          email: options.ownerEmail,
+          legalEntityId: options.legalEntityId,
+          password,
+        }),
+        (session) => passed(PHASE, 'owner session', session.principalId),
+      );
+      if (Option.isNone(signedIn)) {
+        return yield* new CapacityTargetError({ reason: 'the owner cannot sign in' });
+      }
+      // Allow retries after credential errors, but never start a governed write without a private destination.
+      const output = yield* reserveManifest(options);
+      const session = signedIn.value;
+      const runId = yield* newRunId;
+      const token = runToken(runId);
+      const context: SeedContext = {
+        legalEntityId: options.legalEntityId,
+        runId,
+        session,
+        token,
+        worstCaseMembers: options.worstCaseMembers,
+      };
+      yield* Console.log(`seeding run ${runId}, token ${token}`);
+      const seeded = yield* seedRun(context);
+      const deep = yield* runStep(seedDeepChain(context, options.categoryDepth), ({ categoryIds }) =>
+        passed(PHASE, 'deep category chain', `${String(categoryIds.length)} levels`),
+      );
+      const restricted = yield* runStep(restrictAccount(session, runId, options.restrictedEmail), (assignmentId) =>
+        passed(PHASE, 'restricted staff role', `${options.restrictedEmail}: assignment ${assignmentId}`),
+      );
+      const seededCategoryIds = [
+        ...seeded.records.flatMap(({ kind, resourceId }) => (kind === 'category' ? [resourceId] : [])),
+        ...Option.toArray(deep).flatMap(({ categoryIds }) => categoryIds),
+      ];
+      // Before the projection is requested, so its first build already publishes every Category.
+      yield* runStep(grantCategoryDiscovery(context, seededCategoryIds), (granted) =>
+        passed(PHASE, 'category discovery', `${String(granted)} Categories`),
+      );
+      const setup = yield* setUpStorefront({
+        clientPrincipalId: Option.none(),
+        configurationAttempts: options.configurationAttempts,
+        languageTag: options.locale,
+        legalEntityId: options.legalEntityId,
+        market: seeded.market,
+        products: [...seeded.storefrontProducts, ...Option.toArray(deep).map(({ storefront }) => storefront)],
+        projectionApiKey: Option.some(projectionApiKey),
+        runId,
+        session,
+        worstCase: seeded.worstCase,
       });
-    }
-    const published = new Set(setup.value.productIds);
-    const records = seeded.records.map(seededRecord);
-    const products = seeded.records.filter(({ kind, resourceId }) => kind === 'product' && published.has(resourceId));
-    const root = records.find(({ kind }) => kind === 'category');
-    if (root === undefined) {
-      return yield* new CapacityTargetError({ reason: 'no realistic Category was seeded' });
-    }
-    return {
-      deep: { categoryIds: deep.value.categoryIds, leaf: deep.value.leaf, product: deep.value.product },
-      languageTag: options.locale,
-      legalEntityId: options.legalEntityId,
-      ownerEmail: options.ownerEmail,
-      records,
-      restrictedAssignmentId: restricted.value,
-      restrictedEmail: options.restrictedEmail,
-      rootCategoryId: root.resourceId,
-      storefrontAppId: setup.value.storefrontAppId,
-      storefrontProducts: products.map((record) => ({
-        marker: record.marker,
-        productId: record.resourceId,
-        title: realisticTitle(record),
-      })),
-      tenantId: session.tenantId,
-      token,
-      worstCase: {
-        codes: worstCaseCodes(token, 0, tokenSeed(token) % 10_000),
-        members: options.worstCaseMembers,
-        productId: seeded.worstCaseProductId.value,
-      },
-    } satisfies CapacitySeedFacts;
-  });
+      const failures = (yield* allOutcomes).filter(fatal);
+      if (
+        failures.length > 0 ||
+        Option.isNone(setup) ||
+        Option.isNone(deep) ||
+        Option.isNone(restricted) ||
+        Option.isNone(seeded.worstCase)
+      ) {
+        return yield* new CapacityTargetError({
+          reason: `${String(failures.length)} seeding steps did not pass; see the table above`,
+        });
+      }
+      const published = new Set(setup.value.productIds);
+      const records = seeded.records.map(seededRecord);
+      const products = seeded.records.filter(({ kind, resourceId }) => kind === 'product' && published.has(resourceId));
+      const root = records.find(({ kind }) => kind === 'category');
+      if (root === undefined) {
+        return yield* new CapacityTargetError({ reason: 'no realistic Category was seeded' });
+      }
+      const facts = {
+        deep: { categoryIds: deep.value.categoryIds, leaf: deep.value.leaf, product: deep.value.product },
+        languageTag: options.locale,
+        legalEntityId: options.legalEntityId,
+        ownerEmail: options.ownerEmail,
+        records,
+        restrictedAssignmentId: restricted.value,
+        restrictedEmail: options.restrictedEmail,
+        rootCategoryId: root.resourceId,
+        storefrontAppId: setup.value.storefrontAppId,
+        storefrontProducts: products.map((record) => ({
+          marker: record.marker,
+          productId: record.resourceId,
+          title: realisticTitle(record),
+        })),
+        tenantId: session.tenantId,
+        token,
+        worstCase: {
+          codes: worstCaseCodes(token, 0, tokenSeed(token) % 10_000),
+          members: options.worstCaseMembers,
+          productId: seeded.worstCase.value.productId,
+          variantId: seeded.worstCase.value.variantId,
+        },
+      } satisfies CapacitySeedFacts;
+      return { facts, output };
+    });
 
 /** A lowercase UUID derived from a label, so a dry run is reproducible and names no real record. */
 const syntheticId = (label: string) => {
@@ -430,6 +445,7 @@ const syntheticFacts = (options: SeedOptions): CapacitySeedFacts => {
       codes: worstCaseCodes(token, 0, tokenSeed(token) % 10_000),
       members: options.worstCaseMembers,
       productId: syntheticId('worst-case'),
+      variantId: syntheticId('worst-case-variant'),
     },
   };
 };
@@ -437,16 +453,21 @@ const syntheticFacts = (options: SeedOptions): CapacitySeedFacts => {
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const seedCapacity = Effect.fn('SearchCapacity.seed')(function* seedCapacity(options: SeedOptions) {
-  const facts = options.dryRun
-    ? syntheticFacts(options)
-    : yield* seedOnTarget(
-        options,
-        yield* Config.Redacted('ONTOS_CAPACITY_PROJECTION_API_KEY').pipe(
-          Effect.mapError(
-            () =>
-              new CapacityTargetError({
-                reason: 'Set ONTOS_CAPACITY_PROJECTION_API_KEY to the projection requester key',
-              }),
+  const {
+    failedSignOuts,
+    value: { facts, output },
+  } = options.dryRun
+    ? { failedSignOuts: 0, value: { facts: syntheticFacts(options), output: yield* reserveManifest(options) } }
+    : yield* withStaffSessions(
+        seedOnTarget(
+          options,
+          yield* Config.Redacted('ONTOS_CAPACITY_PROJECTION_API_KEY').pipe(
+            Effect.mapError(
+              () =>
+                new CapacityTargetError({
+                  reason: 'Set ONTOS_CAPACITY_PROJECTION_API_KEY to the projection requester key',
+                }),
+            ),
           ),
         ),
       );
@@ -454,11 +475,13 @@ const seedCapacity = Effect.fn('SearchCapacity.seed')(function* seedCapacity(opt
   const text = `${yield* encodeJson(manifest)}\n`;
   // The written manifest is exactly what the job decodes: a seeding that produced something else fails here.
   yield* decodeCapacityFixtureManifest(text).pipe(
-    Effect.mapError((issue) => new CapacityTargetError({ reason: `the built manifest is invalid: ${issue.message}` })),
+    Effect.mapError(() => new CapacityTargetError({ reason: 'the built manifest is invalid' })),
   );
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.writeFileString(options.manifestPath, text);
-  yield* Console.log(
+  yield* output.writeAll(new TextEncoder().encode(text));
+  if (failedSignOuts > 0) {
+    return yield* new CapacityTargetError({ reason: 'seed manifest saved but staff sign-out was not confirmed' });
+  }
+  return yield* Console.log(
     [
       `${options.dryRun ? 'dry run: ' : ''}manifest ${manifest.fixtureId} with ${String(manifest.questions.length)} questions written to ${options.manifestPath}`,
       `storefront application ${facts.storefrontAppId} of tenant ${facts.tenantId}`,
@@ -504,7 +527,10 @@ const cli = Command.make(
       ...flags,
       categoryDepth: Math.max(1, flags.categoryDepth),
       worstCaseMembers: Math.min(WORST_CASE_MEMBERS, Math.max(1, flags.worstCaseMembers)),
-    }).pipe(Effect.tapError((failure) => Console.error(`Search capacity seeding: ${failure.message}`))),
+    }).pipe(
+      Effect.scoped,
+      Effect.tapError((failure) => Console.error(`Search capacity seeding: ${failure.message}`)),
+    ),
 );
 
 if (import.meta.main) {

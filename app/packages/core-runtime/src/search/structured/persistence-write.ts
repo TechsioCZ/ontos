@@ -18,6 +18,7 @@ import type { OperationalScope } from '../../operations/context.ts';
 import {
   CORE_SEARCH_STAFF_NO_EPOCH,
   CoreSearchStaffEntryWriteSchema,
+  CoreSearchStaffAliasWriteSchema,
   CoreSearchStaffEpochCommandSchema,
   coreSearchStaffRegistrationFingerprint,
   coreSearchStaffUnitKey,
@@ -793,6 +794,34 @@ const staffChangeEpochRoutine = defineScopedRoutine({
   schema: STAFF_ROUTINE_SCHEMA,
 });
 
+const TEXT_ARRAY_PARAMETER = { nullable: true, source: 'input', type: 'text[]' } as const;
+const NULLABLE_TEXT_PARAMETER = { nullable: true, source: 'input', type: 'text' } as const;
+
+/**
+ * The alias keys of a unit's records (`core.search_structured_staff_alias`): written and moved under the admission
+ * of every staff routine and the unit's registration; it answers whether the unit's aliases are complete.
+ */
+const staffAliasRoutine = defineScopedRoutine({
+  name: 'search_structured_staff_alias',
+  ownerModuleKey: STAFF_OWNER_MODULE,
+  parameters: [
+    TENANT_PARAMETER,
+    BIGINT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_ARRAY_PARAMETER,
+    TEXT_ARRAY_PARAMETER,
+    NULLABLE_TEXT_PARAMETER,
+    NULLABLE_TEXT_PARAMETER,
+    { source: 'input', type: 'boolean' },
+  ] as const,
+  resultSchema: Schema.Struct({ search_structured_staff_alias: Schema.Boolean }),
+  routineKey: 'core.search-structured.staff-alias',
+  schema: STAFF_ROUTINE_SCHEMA,
+});
+
 /**
  * The SQLSTATE every staff routine raises for a unit Core has not provisioned (no unit row of the
  * writer in the scope): the typed refusal `CoreSearchStaffNotProvisioned`, never a retry.
@@ -822,6 +851,7 @@ const STAFF_OUTSIDE_TRANSACTION = 'Core Search staff write names another tenant 
 const ERROR_ON_EXCESS = { onExcessProperty: 'error' } as const;
 const decodeStaffWrite = Schema.decodeUnknownResult(CoreSearchStaffEntryWriteSchema, ERROR_ON_EXCESS);
 const decodeStaffEpochCommand = Schema.decodeUnknownResult(CoreSearchStaffEpochCommandSchema, ERROR_ON_EXCESS);
+const decodeStaffAliasWrite = Schema.decodeUnknownResult(CoreSearchStaffAliasWriteSchema, ERROR_ON_EXCESS);
 const decodeProjectionDocument = Schema.decodeUnknownResult(CoreSearchProjectionDocumentSchema, ERROR_ON_EXCESS);
 
 /** The typed refusal of a write to `unit` (or of a writer without any unit) before Core provisioned it. */
@@ -852,8 +882,9 @@ const staffRoutineFailure =
         if (code === CORE_SEARCH_STAFF_NOT_PROVISIONED_SQLSTATE) {
           return notProvisioned(unit);
         }
+        // The refusal names its SQLSTATE: it says which rule refused, never any data.
         return isDatabaseGuardRefusal({ code }) || Option.isNone(decodeDatabaseDriverFailure({ code }))
-          ? structuredInvalid(STAFF_REFUSED)
+          ? structuredInvalid(`${STAFF_REFUSED} (SQLSTATE ${code})`)
           : structuredUnavailable(code);
       },
     });
@@ -908,6 +939,11 @@ export interface CoreSearchStaffWriterDeployment {
    * registration never reaches a unit; a unit without one is `CoreSearchStaffNotProvisioned`.
    */
   readonly registrationFingerprints: ReadonlyMap<string, string>;
+  /**
+   * The units each deployed unit (by `coreSearchStaffUnitKey`) declares as related (`relations`), by unit key: an
+   * upsert relates its entry only to entries of these units. Absent: no unit declares any.
+   */
+  readonly relations?: ReadonlyMap<string, ReadonlySet<string>>;
   /** The staff corpus scope (one generation) of the deployment. */
   readonly scopeId: typeof CoreSearchStructuredScopeIdSchema.Type;
   /** The one writer module key composition binds this writer to; no payload can name another. */
@@ -1007,6 +1043,13 @@ const staffWriter = (
 ): CoreSearchStaffWriterService => {
   const { binding, executor, registrationFingerprints, scopeId, writerModuleKey } = input;
   const { profile } = binding;
+  /** Whether every related entry of `upsert` is of a unit its registration declares. */
+  const relationsDeclared = (upsert: StaffUpsert, unit: StaffUnit): boolean => {
+    const declared = input.relations?.get(coreSearchStaffUnitKey(unit));
+    return (upsert.columns.related ?? []).every(
+      (related) => declared?.has(coreSearchStaffUnitKey(related.unit)) === true,
+    );
+  };
 
   const invoke = <
     RowSchema extends Schema.ConstraintDecoder<object>,
@@ -1116,6 +1159,11 @@ const staffWriter = (
       );
       const { registrationFingerprint, unit } = yield* Effect.fromResult(admit(writeUnit(decoded), scope));
       const upsert = decoded.kind === 'upsert' ? decoded : undefined;
+      if (upsert !== undefined && !relationsDeclared(upsert, unit)) {
+        return yield* structuredInvalid(
+          'Core Search staff entry names a related unit its registration does not declare',
+        );
+      }
       const attribution = writeAttribution(decoded) ?? null;
       // Under a company scope a write names that company or no company; its unit's company scope
       // and the stored owner of every target are judged by the routine on the locked rows.
@@ -1189,7 +1237,36 @@ const staffWriter = (
     },
   );
 
-  return { changeEpoch, write };
+  const alias: CoreSearchStaffWriterService['alias'] = Effect.fn('CoreSearchStaffWriter.alias')(
+    function* writeStaffAlias(aliasInput, scope) {
+      const decoded = yield* Effect.fromResult(
+        decodeStaffAliasWrite(aliasInput).pipe(
+          Result.mapError(() => structuredInvalid('Core Search staff alias write is invalid')),
+        ),
+      );
+      const aliases = decoded.aliases ?? [];
+      if (new Set(aliases.map(({ aliasKey }) => aliasKey)).size !== aliases.length) {
+        return yield* structuredInvalid('Core Search staff alias write names an alias key twice');
+      }
+      const { registrationFingerprint, unit } = yield* Effect.fromResult(admit(decoded.unit, scope));
+      const rows = yield* invoke(unit, staffAliasRoutine, [
+        scopeId,
+        unit.moduleId,
+        unit.resourceType,
+        unit.writerModuleKey,
+        registrationFingerprint,
+        aliases.length === 0 ? null : aliases.map(({ aliasKey }) => aliasKey),
+        aliases.length === 0 ? null : aliases.map(({ recordKey }) => recordKey),
+        decoded.moved?.from ?? null,
+        decoded.moved?.to ?? null,
+        decoded.complete ?? false,
+      ]);
+      const [row] = rows;
+      return { complete: row?.search_structured_staff_alias === true };
+    },
+  );
+
+  return { alias, changeEpoch, write };
 };
 
 /**
@@ -1293,6 +1370,21 @@ const deployedRegistrationFingerprints = (
     ),
   );
 
+/** The units each unit of `writerModuleKey` declares as related, by `coreSearchStaffUnitKey`. */
+const deployedRelations = (deployment: CoreSearchStaffWritersDeployment): ReadonlyMap<string, ReadonlySet<string>> =>
+  new Map(
+    deployment.registrations.flatMap((registration): [string, ReadonlySet<string>][] =>
+      registration.unit.writerModuleKey === deployment.writerModuleKey
+        ? [
+            [
+              coreSearchStaffUnitKey(registration.unit),
+              new Set((registration.relations ?? []).map(coreSearchStaffUnitKey)),
+            ],
+          ]
+        : [],
+    ),
+  );
+
 /**
  * The staff writers of one owner (`CoreSearchStaffWritersService`), bound to the writer module key
  * and the registrations composition gives it and to the lexicons of the composition environment:
@@ -1312,6 +1404,7 @@ export const makeCoreSearchStaffWriters = Effect.fn('CoreSearchStaffWriters.make
             binding,
             executor: transaction,
             registrationFingerprints: deployedRegistrationFingerprints(deployment, binding.fingerprint),
+            relations: deployedRelations(deployment),
             scopeId,
             writerModuleKey,
           }),

@@ -18,7 +18,6 @@ const PLANNED_READS = [
   'content-changes',
   'published-wording',
   'content-media-current',
-  'published-content-search',
 ];
 const exportTargets: Readonly<Record<string, string>> = packageJson.exports;
 

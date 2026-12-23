@@ -19,6 +19,7 @@ import { ContentChangesRequestSchema } from '@app/content-contracts/content-chan
 import type { ContentChangeEntry } from '@app/content-contracts/content-changes';
 import { executeContentChangesWithAuthorization } from '@app/content-contracts/content-changes/client';
 import { PublishedContentRequestSchema } from '@app/content-contracts/published-content';
+import { namedCatalog } from '@app/content-contracts/published-projection';
 import type { PublishedContentRequest } from '@app/content-contracts/published-content';
 import { executePublishedContentWithAuthorization } from '@app/content-contracts/published-content/client';
 import { PublishedContentSetRequestSchema } from '@app/content-contracts/published-content-set';
@@ -34,7 +35,6 @@ import { contentOutcomeRefusals, mapContentReadFailure } from '../ingress/conten
 import { contentPositionKey, openContentPosition, sealContentPosition } from '../ingress/content-position.ts';
 import { contentCredential, contentTargetOf } from '../ingress/content-scope.ts';
 import {
-  namedCatalog,
   namesVariant,
   projectContent,
   publicSubject,

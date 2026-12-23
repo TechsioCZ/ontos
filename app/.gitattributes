@@ -1,0 +1,2 @@
+# pnpm patches copy upstream bytes; their context lines start with a space before tab-indented code.
+patches/*.patch -whitespace

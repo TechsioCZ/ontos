@@ -4,6 +4,7 @@ import type { CapabilityIdentity, IssuedRetrievalRanking } from './session-inter
 import type { RetrievalAuthoritySnapshot, RetrievalEvidence, RetrievalGroupPolicy } from './contracts.ts';
 import {
   CURRENT_EXACT_CODE,
+  CODE_PREFIX,
   HISTORICAL_CODE,
   RetrievalGroupPolicySchema,
   RetrievalRankedGroupSchema,
@@ -36,7 +37,7 @@ const freezeEvidence = (evidence: RetrievalEvidence): void => {
     Object.freeze(evidence.locator.region);
   }
   Object.freeze(evidence.locator);
-  if (evidence.kind === CURRENT_EXACT_CODE || evidence.kind === HISTORICAL_CODE) {
+  if (evidence.kind === CURRENT_EXACT_CODE || evidence.kind === HISTORICAL_CODE || evidence.kind === CODE_PREFIX) {
     Object.freeze(evidence.attributedRef);
   }
   if (evidence.kind === 'lexical') {

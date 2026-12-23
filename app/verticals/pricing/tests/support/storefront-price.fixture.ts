@@ -70,8 +70,7 @@ export const seedStorefrontPrice = Effect.fn(function* seedStorefrontPrice(
     readonly variantId: string;
   },
 ) {
-  const { amount, currencyCode, effectiveFrom, marketId } = input;
-  const actionInvocationId = yield* uuid;
+  const { currencyCode, marketId } = input;
   const priceId = yield* uuid;
   const catalogRef = (resourceType: string, resourceId: string) => ({
     moduleId: 'commerce.catalog',
@@ -107,51 +106,111 @@ export const seedStorefrontPrice = Effect.fn(function* seedStorefrontPrice(
           },
     unitBasis,
   });
-  const monetaryAmount = { amount, currencyCode };
-  const sourceAssertion = yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)({
-    lineage: { kind: 'INITIAL' },
-    mapping: { mappingContractRef: SOURCE, mappingContractVersion: '1' },
-    originalAssertion: { monetaryAmount, monetaryBoundary: 'PRE_TAX', unitBasis: identityKey.unitBasis },
-    sourceAssertionId: yield* uuid,
-    sourceAuthority: { sourceAuthorityRef: SOURCE, sourceAuthorityVersion: '1' },
-    sourceRecord: {
-      sourceChangeCorrelation: actionInvocationId,
-      sourceRecordRef: priceId,
-      sourceRecordVersion: '1',
-      sourceSystem: { ownerModuleId: PRICING, sourceSystemRef: SOURCE },
-    },
-    timing: { importedAt: effectiveFrom, ownerBusinessEffectiveAt: effectiveFrom, sourceEffectiveAt: effectiveFrom },
+  const reason = 'Revise storefront unit price';
+  const evidence = Effect.fn(function* evidence(
+    amount: string,
+    trustedOperationAt: Date,
+    key: typeof identityKey,
+    predecessor?: string,
+  ) {
+    const effectiveFrom = trustedOperationAt.toISOString();
+    const actionInvocationId = yield* uuid;
+    const monetaryAmount = { amount, currencyCode };
+    const sourceAssertion = yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)({
+      lineage:
+        predecessor === undefined
+          ? { kind: 'INITIAL' }
+          : { kind: 'SUPERSESSION', reason, supersededSourceAssertionId: predecessor },
+      mapping: { mappingContractRef: SOURCE, mappingContractVersion: '1' },
+      originalAssertion: { monetaryAmount, monetaryBoundary: 'PRE_TAX', unitBasis: key.unitBasis },
+      sourceAssertionId: yield* uuid,
+      sourceAuthority: { sourceAuthorityRef: SOURCE, sourceAuthorityVersion: '1' },
+      sourceRecord: {
+        sourceChangeCorrelation: actionInvocationId,
+        sourceRecordRef: predecessor === undefined ? priceId : `price-revision:${actionInvocationId}`,
+        sourceRecordVersion: '1',
+        sourceSystem: { ownerModuleId: PRICING, sourceSystemRef: SOURCE },
+      },
+      timing: { importedAt: effectiveFrom, ownerBusinessEffectiveAt: effectiveFrom, sourceEffectiveAt: effectiveFrom },
+    });
+
+    const prepared = preparePriceSourceEvidence({
+      actingPrincipalId: scope.principalId,
+      effectiveFrom,
+      identityKey: key,
+      monetaryAmount,
+      sourceAssertion,
+      tenantId: scope.tenantId,
+      trustedOperationAt,
+    });
+    if (prepared.outcome !== 'READY_FOR_CANONICAL_WRITE') {
+      return yield* new StorefrontPriceFixtureFailure({ stage: `Price source ${prepared.outcome}` });
+    }
+    return {
+      command: {
+        actionInvocationId,
+        effectiveFrom,
+        monetaryAmount,
+        requestCorrelationId: actionInvocationId,
+        sourceEvidence: prepared.evidence,
+        trustedOperationAt,
+      },
+      sourceAssertionId: sourceAssertion.sourceAssertionId,
+    };
   });
-  const trustedOperationAt = DateTime.toDateUtc(DateTime.makeUnsafe(effectiveFrom));
-  const prepared = preparePriceSourceEvidence({
-    actingPrincipalId: scope.principalId,
-    effectiveFrom,
-    identityKey,
-    monetaryAmount,
-    sourceAssertion,
+  const priceRef = {
+    moduleId: PRICING,
+    resourceId: priceId,
+    resourceType: 'commerce.pricing.price',
     tenantId: scope.tenantId,
-    trustedOperationAt,
-  });
-  if (prepared.outcome !== 'READY_FOR_CANONICAL_WRITE') {
-    return yield* new StorefrontPriceFixtureFailure({ stage: `Price source ${prepared.outcome}` });
-  }
+  } as const;
+  const trustedOperationAt = DateTime.toDateUtc(DateTime.makeUnsafe(input.effectiveFrom));
+  const initial = yield* evidence(input.amount, trustedOperationAt, identityKey);
   const prices = yield* pricePersistenceForScope(transaction, scope);
   const { outcome } = yield* prices.define({
     actingPrincipalId: scope.principalId,
-    actionInvocationId,
-    effectiveFrom,
+    ...initial.command,
     identityKey,
-    monetaryAmount,
-    priceRef: {
-      moduleId: PRICING,
-      resourceId: priceId,
-      resourceType: 'commerce.pricing.price',
-      tenantId: scope.tenantId,
-    },
+    priceRef,
     reason: 'Composed storefront price proof',
-    requestCorrelationId: actionInvocationId,
-    sourceEvidence: prepared.evidence,
-    trustedOperationAt,
   });
-  return outcome === 'CREATED' ? priceId : yield* new StorefrontPriceFixtureFailure({ stage: `Price ${outcome}` });
+  if (outcome !== 'CREATED') {
+    return yield* new StorefrontPriceFixtureFailure({ stage: `Price ${outcome}` });
+  }
+  const revise = Effect.fn(function* revise(
+    currentTransaction: ScopedTransactionExecutor,
+    nextAmount: string,
+    at: Date,
+  ) {
+    const owner = yield* pricePersistenceForScope(currentTransaction, scope);
+    const read = yield* owner.readSchedule(priceRef, at);
+    if (
+      read.outcome !== 'PRICE_SCHEDULE_CURRENT' ||
+      read.schedule.current === undefined ||
+      read.schedule.scheduleRevision !== 1
+    ) {
+      return yield* new StorefrontPriceFixtureFailure({ stage: 'Expected seeded current price' });
+    }
+    const { current } = read.schedule;
+    const next = yield* evidence(nextAmount, at, current.definition.identityKey, initial.sourceAssertionId);
+    const result = yield* owner.revise({
+      ...next.command,
+      actingPrincipalId: scope.principalId,
+      expectedCurrent: {
+        effectivePeriod: current.effectivePeriod,
+        priceRef,
+        revision: current.definition.revision.revision,
+        revisionId: current.definition.revision.revisionId,
+        scheduleRevision: read.schedule.scheduleRevision,
+      },
+      intent: 'VALUE_ONLY_CURRENT',
+      priceRef,
+      reason,
+    });
+    if (result.outcome !== 'REVISED') {
+      return yield* new StorefrontPriceFixtureFailure({ stage: `Revision ${result.outcome}` });
+    }
+    return result;
+  });
+  return { priceId, revise, sourceAssertionId: initial.sourceAssertionId };
 });

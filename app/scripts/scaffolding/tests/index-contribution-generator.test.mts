@@ -740,6 +740,7 @@ const staffCorpus = Effect.fn('staffCorpus')(function* staffCorpus(
   const writer = corpus.writer(moduleId);
   const received: CoreSearchStaffEntryWriteInput[] = [];
   const port: CoreSearchStaffWriterService = {
+    alias: writer.alias,
     changeEpoch: writer.changeEpoch,
     write: (input, writeScope) =>
       Effect.suspend(() => {
@@ -774,7 +775,7 @@ const receivedValues = (received: readonly CoreSearchStaffEntryWriteInput[]) =>
       : [],
   );
 
-const byCode = (code: string) => ({ codes: { compatibility: 'strict', probes: [code] } }) as const;
+const byCode = (code: string) => ({ codes: { compatibility: 'strict', prefix: false, probes: [code] } }) as const;
 
 /* Scenarios over the loaded generated module ------------------------------------------------ */
 
@@ -1149,6 +1150,22 @@ describe('staff index contribution generator', () => {
     }),
   );
 
+  it.effect('keeps the governed path on each fact and gate while binding its unique leaf on the writer', () =>
+    Effect.gen(function* governedPaths() {
+      const fieldPath = 'address.origin.postalAddress';
+      const { mutations } = yield* plan({ repeated: [fieldPath], secondary: [fieldPath], title: 'address.label' });
+      const writer = written(mutations, contributionFile);
+      expect(writer).toContain("['address.label', staffIndexField(fields, 'label')]");
+      expect(writer).toContain(`['${fieldPath}', staffIndexField(fields, 'postalAddress')]`);
+      expect(writer).toContain('readonly postalAddress?: readonly PartyNicknamesStaffIndexOccurrence[]');
+      expect(written(mutations, registrationsFile)).toContain(`field: '${fieldPath}', gates: []`);
+      expect(yield* refusal({ secondary: [fieldPath, 'billing.postal-address'] })).toBe(true);
+      expect(yield* refusal({ title: 'address..label' })).toBe(true);
+      expect(yield* refusal({ title: 'address./label' })).toBe(true);
+      expect(yield* refusal({ title: 'address.src.label' })).toBe(true);
+    }),
+  );
+
   it.effect('refuses an undeclarable mapping', () =>
     Effect.gen(function* refuses() {
       expect(yield* refusal({ secondary: [TITLE_FIELD] })).toBe(true);
@@ -1473,6 +1490,29 @@ describe('staff index scaffold command', () => {
 
 const STAFF_WRITER_SUFFIX = '.staff-index.ts';
 const isListAccessColumn = Schema.is(Schema.Literals(STAFF_INDEX_LIST_ACCESS_COLUMNS));
+/** The owner visibility function of an owner-checked unit, as its registration slot entry names it. */
+const ownerVisibilityOf = (slotEntry: string | undefined): IndexContributionScaffoldConfig['ownerVisibility'] => {
+  const sqlFunction =
+    slotEntry === undefined
+      ? undefined
+      : /\bownerVisibility: \{\s*sqlFunction: '(?<sqlFunction>[^']+)'\s*\}/u.exec(
+          normalizeGeneratedSlotEntry(slotEntry),
+        )?.groups?.['sqlFunction'];
+  return sqlFunction === undefined ? undefined : { sqlFunction };
+};
+
+/** The related units of a writer, by relation name, as its generated `<name>StaffIndexRelated` constant names them. */
+const relationsOf = (writer: string): IndexContributionScaffoldConfig['relations'] =>
+  [
+    ...writer.matchAll(
+      /^ {2}(?<name>\w+): \{ moduleId: '(?<moduleId>[^']+)', resourceType: '(?<resourceType>[^']+)', writerModuleKey: '[^']+' \},$/gmu,
+    ),
+  ].map(({ groups }) => ({
+    moduleId: groups?.['moduleId'] ?? '',
+    name: (groups?.['name'] ?? '').replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`),
+    resourceType: groups?.['resourceType'] ?? '',
+  }));
+
 const DERIVED_DIMENSIONS: ReadonlySet<string> = new Set([
   LEGAL_ENTITY_DIMENSION,
   RECORD_KEY_DIMENSION,
@@ -1543,7 +1583,10 @@ const ownerConfig = (owner: string, name: string) =>
         ? undefined
         : `./${path.posix.join(path.posix.dirname(STAFF_SEARCH_REGISTRATIONS_FILE), specifier)}`;
     const repeated = [fields.title, ...fields.secondary, ...fields.body].filter((field) =>
-      new RegExp(`readonly \\$?${toCamelCase(field)}\\??: readonly \\w+Occurrence\\[\\]`, 'u').test(writer),
+      new RegExp(
+        `readonly \\$?${toCamelCase(field.slice(field.lastIndexOf('.') + 1))}\\??: readonly \\w+Occurrence\\[\\]`,
+        'u',
+      ).test(writer),
     );
     const resolved: IndexContributionScaffoldConfig = {
       body: fields.body,
@@ -1554,6 +1597,7 @@ const ownerConfig = (owner: string, name: string) =>
       listAccess: registered.dimensions.filter(isListAccessColumn),
       name,
       otherDimensions: registered.dimensions.filter((dimension) => !DERIVED_DIMENSIONS.has(dimension)),
+      relations: relationsOf(writer),
       repeated,
       // A resource slug has no dot: the unit's resource type ends with it.
       resource: resourceType.slice(resourceType.lastIndexOf('.') + 1),
@@ -1568,7 +1612,8 @@ const ownerConfig = (owner: string, name: string) =>
       ...resolved,
       listRead: { fieldGates: listRead.fieldGates, module, read },
     };
-    return bound;
+    const ownerVisibility = ownerVisibilityOf(slotEntry);
+    return ownerVisibility === undefined ? bound : { ...bound, ownerVisibility };
   });
 
 describe('committed staff writers', () => {

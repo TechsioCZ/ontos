@@ -23,7 +23,12 @@ it('fails closed instead of remapping purchase Units in existing measured choice
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
 const unitId = '33333333-3333-4333-8333-333333333333';
-const unitRef = { moduleId: 'commerce.catalog', resourceId: unitId, resourceType: 'commerce.catalog.unit', tenantId };
+const unitRef = {
+  moduleId: 'commerce.catalog',
+  resourceId: unitId,
+  resourceType: 'commerce.catalog.unit',
+  tenantId,
+} as const;
 const evidence = { actionInvocationId: '44444444-4444-4444-8444-444444444444', principalId };
 const scope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -136,6 +141,68 @@ describe('Configuration Unit revision chain', () => {
       });
       expect((yield* persistence.retire({ ...evidence, payload: retire })).status).toBe('RETIRED');
       expect((yield* persistence.readCurrent(unitId, new Date('2026-11-10T00:00:00Z'))).status).toBe('RETIRED');
+    }),
+  );
+  it.effect("records a merchant's exact base conversion on the revision, never across dimensions", () =>
+    Effect.gen(function* recordsBase() {
+      // @ts-expect-error Mock covers the scoped Drizzle select/insert chains used here.
+      const persistence = configurationUnitPersistenceForScope(fixture(), scope);
+      expect((yield* persistence.create({ ...evidence, payload: createPayload })).status).toBe('CREATED');
+      const metreId = '55555555-5555-4555-8555-555555555555';
+      const base = { denominator: '100', numerator: '1', revision: 1, unitRef: { ...unitRef, resourceId: metreId } };
+      const revise = (overrides: Partial<typeof ReviseConfigurationUnitPayloadSchema.Encoded>) =>
+        Schema.decodeUnknownSync(ReviseConfigurationUnitPayloadSchema)({
+          base,
+          dimension: 'length',
+          effectiveFrom: '2026-10-01T00:00:00.000Z',
+          evidenceRefs: ['owner:engineering:2'],
+          expectedRevision: 1,
+          meaning: 'Centimetre, one hundredth of a metre',
+          reason: 'Merchant conversion',
+          unitRef,
+          ...overrides,
+        });
+      expect((yield* persistence.revise({ ...evidence, payload: revise({ base: { ...base, unitRef } }) })).status).toBe(
+        'INVALID',
+      );
+      expect((yield* persistence.revise({ ...evidence, payload: revise({ dimension: 'mass' }) })).status).toBe(
+        'INVALID',
+      );
+      expect((yield* persistence.revise({ ...evidence, payload: revise({}) })).status).toBe('REVISED');
+      const current = yield* persistence.readCurrent(unitId, new Date('2026-10-10T00:00:00Z'));
+      expect(current.status === 'CONFIRMED' ? current.revision.base : undefined).toEqual({
+        denominator: '100',
+        numerator: '1',
+        revision: 1,
+        unitId: metreId,
+      });
+      // A revision that does not name its base keeps the recorded conversion.
+      const { base: _kept, ...withoutBase } = revise({
+        effectiveFrom: '2026-11-01T00:00:00.000Z',
+        expectedRevision: 2,
+        meaning: 'Centimetre, reworded',
+      });
+      expect((yield* persistence.revise({ ...evidence, payload: withoutBase })).status).toBe('REVISED');
+      const carried = yield* persistence.readCurrent(unitId, new Date('2026-11-10T00:00:00Z'));
+      expect(carried.status === 'CONFIRMED' ? [carried.revision.revision, carried.revision.base?.unitId] : []).toEqual([
+        3,
+        metreId,
+      ]);
+      // Only an explicit NONE removes it.
+      const removal = revise({ base: 'NONE', effectiveFrom: '2026-12-01T00:00:00.000Z', expectedRevision: 3 });
+      expect((yield* persistence.revise({ ...evidence, payload: removal })).status).toBe('REVISED');
+      const removed = yield* persistence.readCurrent(unitId, new Date('2026-12-10T00:00:00Z'));
+      expect(removed.status === 'CONFIRMED' ? [removed.revision.revision, removed.revision.base] : []).toEqual([
+        4,
+        undefined,
+      ]);
+      const before = yield* persistence.readCurrent(unitId, new Date('2026-09-10T00:00:00Z'));
+      expect(before.status === 'CONFIRMED' && before.revision.base === undefined).toBe(true);
+      for (const numerator of ['0', '0.00', '-1', '1e2']) {
+        expect(Schema.is(ReviseConfigurationUnitPayloadSchema)({ ...revise({}), base: { ...base, numerator } })).toBe(
+          false,
+        );
+      }
     }),
   );
 });

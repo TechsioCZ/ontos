@@ -23,6 +23,8 @@ import type {
   IndexContributionScaffoldResult,
   StaffIndexListAccessColumn,
   StaffIndexListReadConfig,
+  StaffIndexOwnerVisibilityConfig,
+  StaffIndexRelationConfig,
 } from './governed-contribution/index-contribution.mts';
 import actionBoundaryGenerator from './microvertical-action-boundary/scaffold.mts';
 import microverticalPageGenerator from './microvertical-page/scaffold.mts';
@@ -122,6 +124,8 @@ const LIST_ACCESS_FLAG = 'list-access';
 const LIST_READ_FLAG = 'list-read';
 const FIELD_GATES_FLAG = 'field-gates';
 const OTHER_DIMENSIONS_FLAG = 'other-dimensions';
+const OWNER_VISIBILITY_FLAG = 'owner-visibility';
+const RELATIONS_FLAG = 'relations';
 const REPEATED_FLAG = 'repeated';
 const SECONDARY_FLAG = 'secondary';
 const TITLE_FLAG = 'title';
@@ -220,12 +224,14 @@ interface ParsedScaffoldFlags {
   readonly name: string | undefined;
   readonly operation: string | undefined;
   readonly otherDimensions: string | undefined;
+  readonly ownerVisibility: string | undefined;
   readonly page: string | undefined;
   readonly policy: string | undefined;
   readonly principalResolver: string | undefined;
   readonly producer: string | undefined;
   readonly proposalOnly: boolean;
   readonly provider: string | undefined;
+  readonly relations: string | undefined;
   readonly repeated: string | undefined;
   readonly requestFilters: string | undefined;
   readonly requestServices: string | undefined;
@@ -617,6 +623,27 @@ const staffIndexListRead = (listRead: string | undefined, fieldGates: string | u
     });
     const bound: StaffIndexListReadConfig = { fieldGates: gates, module, read };
     return bound;
+  });
+
+/** The owner's published visibility function of `--owner-visibility <schema>.<function>`. */
+const staffIndexOwnerVisibility = (ownerVisibility: string | undefined) =>
+  Effect.gen(function* staffIndexOwnerVisibilityEffect() {
+    const bound: StaffIndexOwnerVisibilityConfig | undefined =
+      ownerVisibility === undefined ? undefined : { sqlFunction: ownerVisibility };
+    return bound !== undefined && ownerVisibility?.split('.').length !== 2
+      ? yield* failScaffolding('--owner-visibility must be <schema>.<function>')
+      : bound;
+  });
+
+/** The related units of `--relations <name>=<module>/<resource type>,...`. */
+const staffIndexRelations = (relations: string | undefined) =>
+  Effect.forEach(commaSeparated(relations), (relation) => {
+    const [name = '', target = ''] = relation.split('=');
+    const [moduleId = '', resourceType = ''] = target.split('/');
+    const parsed: StaffIndexRelationConfig = { moduleId, name, resourceType };
+    return name === '' || moduleId === '' || resourceType === '' || target.split('/').length !== 2
+      ? failScaffolding('--relations must be <name>=<module>/<resource type>,...')
+      : Effect.succeed(parsed);
   });
 
 const commandDefinitions = {
@@ -1263,6 +1290,8 @@ Options:
       LIST_READ_FLAG,
       'name',
       OTHER_DIMENSIONS_FLAG,
+      OWNER_VISIBILITY_FLAG,
+      RELATIONS_FLAG,
       REPEATED_FLAG,
       'resource',
       SECONDARY_FLAG,
@@ -1270,12 +1299,14 @@ Options:
       'vertical',
     ],
     generator: indexContributionGenerator,
-    help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>] [--list-read <module>#<export> --field-gates <field>=<gate>+<gate>,...]
+    help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>] [--list-read <module>#<export> --field-gates <field>=<gate>+<gate>,...] [--owner-visibility <schema>.<function>] [--relations <name>=<module>/<resource type>,...]
 
 Contribute one resource type of an owner MicroVertical to the unified OntOS Search staff corpus: registers the unit in
 src/staff-search.registrations.ts (UI-free; the module manifest spreads it into publicSurface.staffSearch and the API and
 worker hosts read it there) and, for a unit Core indexes, generates src/search/<name>.staff-index.ts with the typed entry
 and the Core staff writer operations (upsert, tombstone, backfill, begin and flip of a rebuild epoch).
+Use the full governed field path (e.g. address.origin.postalAddress) for facts and field gates. The writer
+uses the leaf (postalAddress) as its input member, so every mapped field must have a distinct member name.
 
 Required flags:
   --vertical <vertical>              Existing generated vertical folder (lower-kebab-case)
@@ -1293,9 +1324,14 @@ Options:
   --repeated <fields>                Comma-separated text field keys a record lists several values of
   --list-access <columns>            Comma-separated list-access columns: ${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(', ')}
   --other-dimensions <dimensions>    Comma-separated further visibility dimensions Core Access does not evaluate
-  --list-read <module>#<export>      The governed staff LIST read of the unit: ./relative owner module and its Read export;
-                                     required for an indexed unit (without it the unit is never indexed)
+  --list-read <module>#<export>      The governed staff read of the unit (its LIST read, or its detail read when the owner
+                                     lists it nowhere): ./relative owner module and its Read export; required for an
+                                     indexed unit (without it the unit is never indexed)
   --field-gates <gates>              With --list-read: every mapped field once as field=gate+gate (field= attests no gate)
+  --owner-visibility <function>      The owner's published staff visibility function, <schema>.<function>: the unit is
+                                     owner-checked and indexed although Core Access does not evaluate its other dimensions
+  --relations <relations>            Units of other owners an entry may be related to, as name=<module>/<resource type>:
+                                     the entry also matches what an admitted related entry matches
   --help                             Show this help without writing
 `,
     requiredFlags: [
@@ -1321,6 +1357,8 @@ Options:
           return yield* failScaffolding(`--list-access may contain only ${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(', ')}`);
         }
         const listRead = yield* staffIndexListRead(flags.listRead, flags.fieldGates);
+        const ownerVisibility = yield* staffIndexOwnerVisibility(flags.ownerVisibility);
+        const relations = yield* staffIndexRelations(flags.relations);
         const config: IndexContributionScaffoldConfig = {
           body: commaSeparated(flags.body),
           exactLookup: exactLookup === 'true',
@@ -1331,6 +1369,8 @@ Options:
           listRead,
           name: flags.name ?? '',
           otherDimensions: commaSeparated(flags.otherDimensions),
+          ownerVisibility,
+          relations,
           repeated: commaSeparated(flags.repeated),
           resource: flags.resource ?? '',
           secondary: commaSeparated(flags.secondary),
@@ -1449,12 +1489,14 @@ const parseFlags = (
       name: parsed.get('name'),
       operation: parsed.get('operation'),
       otherDimensions: parsed.get(OTHER_DIMENSIONS_FLAG),
+      ownerVisibility: parsed.get(OWNER_VISIBILITY_FLAG),
       page: parsed.get('page'),
       policy: parsed.get('policy'),
       principalResolver: parsed.get(PRINCIPAL_RESOLVER_FLAG),
       producer: parsed.get('producer'),
       proposalOnly,
       provider: parsed.get('provider'),
+      relations: parsed.get(RELATIONS_FLAG),
       repeated: parsed.get(REPEATED_FLAG),
       requestFilters: parsed.get(REQUEST_FILTERS_FLAG),
       requestServices: parsed.get(REQUEST_SERVICES_FLAG),
@@ -1525,12 +1567,14 @@ const cliFlags = {
   name: optionalTextFlag('name'),
   operation: optionalTextFlag('operation'),
   otherDimensions: optionalTextFlag(OTHER_DIMENSIONS_FLAG),
+  ownerVisibility: optionalTextFlag(OWNER_VISIBILITY_FLAG),
   page: optionalTextFlag('page'),
   policy: optionalTextFlag('policy'),
   principalResolver: optionalTextFlag(PRINCIPAL_RESOLVER_FLAG),
   producer: optionalTextFlag('producer'),
   proposalOnly: Flag.Boolean(PROPOSAL_ONLY_FLAG).pipe(Flag.withDefault(false)),
   provider: optionalTextFlag('provider'),
+  relations: optionalTextFlag(RELATIONS_FLAG),
   repeated: optionalTextFlag(REPEATED_FLAG),
   requestFilters: optionalTextFlag(REQUEST_FILTERS_FLAG),
   requestServices: optionalTextFlag(REQUEST_SERVICES_FLAG),

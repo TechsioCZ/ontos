@@ -19,7 +19,9 @@
     "./prepared-order-pricing-binding": "./src/apis/prepared-order-pricing-binding.ts",
     "./prepared-order-pricing-binding/client": "./src/api/prepared-order-pricing-binding-client.ts",
     "./prepared-order-approval-binding": "./src/apis/prepared-order-approval-binding.ts",
-    "./prepared-order-approval-binding/client": "./src/api/prepared-order-approval-binding-client.ts"
+    "./prepared-order-approval-binding/client": "./src/api/prepared-order-approval-binding-client.ts",
+    "./market-affected-use": "./src/apis/market-affected-use.ts",
+    "./market-affected-use/client": "./src/api/market-affected-use-client.ts"
   },
   "scripts": {
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
@@ -37,6 +39,7 @@
       "committed-order-approval-evidence",
       "prepared-order-pricing-binding",
       "prepared-order-approval-binding",
+      "market-affected-use",
       "buyer-invoices"
     ],
     "moduleId": "commerce.order",

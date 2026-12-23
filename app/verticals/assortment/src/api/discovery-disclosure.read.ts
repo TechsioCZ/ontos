@@ -4,14 +4,29 @@ import {
   guestStorefrontDiscoveryContextOperation,
   GuestStorefrontDiscoveryContextRequestSchema,
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import type {
+  GuestStorefrontDiscoveryContext,
+  GuestStorefrontDiscoveryContextResponse,
+} from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import {
+  signedInStorefrontDiscoveryContextOperation,
+  SignedInStorefrontDiscoveryContextRequestSchema,
+} from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import type {
+  SignedInStorefrontDiscoveryContext,
+  SignedInStorefrontDiscoveryContextResponse,
+} from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
   isVerifiedGatewayPrincipalContext,
+  readVerifiedGatewayActor,
+  readVerifiedGatewayCompositionRevision,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor, ReadHandlerUnavailable } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { callAnswer, declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -19,8 +34,15 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import {
   DiscoveryDisclosureRequestSchema,
   DiscoveryDisclosureResponseSchema,
+  SignedInDiscoveryDisclosureRequestSchema,
+  SignedInDiscoveryDisclosureResponseSchema,
+  partitionsSignedInDiscoveryRequest,
 } from '@app/assortment-contracts/discovery-disclosure';
-import type { DiscoveryDisclosureRequest } from '@app/assortment-contracts/discovery-disclosure';
+import type {
+  DiscoveryDisclosureRequest,
+  SignedInDiscoveryDisclosureRequest,
+} from '@app/assortment-contracts/discovery-disclosure';
+import { isCanonicalAssortmentOwnerId } from '../../shared/domain/canonical-references.ts';
 import { CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentDiscoveryDisclosureContextSchema } from '../../shared/domain/disclosure-contracts.ts';
@@ -32,8 +54,9 @@ import { discoveryDisclosureRequirementKeys } from '../adapters/discovery-disclo
 import { readDecisionSetFenceToken } from '../services/decision-set-proof.ts';
 import {
   discoveryDisclosureUnavailable,
-  guestDiscoveryNeedsClassification,
+  discoveryNeedsClassification,
   produceDiscoveryDisclosure,
+  readRetailPolicyWindow,
 } from '../services/discovery-disclosure.service.ts';
 import { readAssortmentGuestVisibilityPopulationV1 } from '../services/guest-candidates.ts';
 
@@ -49,6 +72,7 @@ const discoveryDisclosureEntrypoint = defineTenantModuleEntrypoint({
 const discoveryDisclosureCalls = {
   classification: declaredCall(guestProductClassificationOperation, discoveryDisclosureRequirementKeys.classification),
   guest: declaredCall(guestStorefrontDiscoveryContextOperation, discoveryDisclosureRequirementKeys.guest),
+  signedIn: declaredCall(signedInStorefrontDiscoveryContextOperation, discoveryDisclosureRequirementKeys.signedIn),
 };
 
 interface DiscoveryDisclosureServices {
@@ -66,19 +90,38 @@ const denied = () =>
     reason: 'Storefront discovery is outside the trusted scope',
   });
 
-/** The Registry application UUID Customer Context renewed for this admission; a slug is never a storefront ref. */
-const admittedApplicationId = (
-  admitted: GuestStorefrontDiscoveryContext,
-): Effect.Effect<string, ReadHandlerUnavailable> =>
-  admitted.materialBasis === undefined
-    ? Effect.fail(discoveryDisclosureUnavailable())
-    : Effect.succeed(admitted.materialBasis.storefrontApplicationId);
+type Admission = GuestStorefrontDiscoveryContext | SignedInStorefrontDiscoveryContext;
+const isSignedInRequest = Schema.is(SignedInDiscoveryDisclosureRequestSchema);
 
-const trustedDisclosureContext = (
-  admitted: GuestStorefrontDiscoveryContext,
-  storefrontApplicationId: string,
-  operationAt: DateTime.Utc,
-) => {
+const matchesDiscoverySubject = (admitted: Admission, signedIn: SignedInDiscoveryDisclosureRequest | undefined) => {
+  if (signedIn === undefined) {
+    return 'guestEvidence' in admitted;
+  }
+  return (
+    'evidenceRef' in admitted &&
+    !('guestEvidence' in admitted) &&
+    admitted.visibility === 'PUBLIC' &&
+    admitted.subject.kind === 'RETAIL' &&
+    admitted.subject.profileId === admitted.retailProfileId &&
+    admitted.evidenceRef === signedIn.evidenceRef &&
+    [
+      admitted.marketId,
+      admitted.storefrontApplicationId,
+      admitted.subject.profileId,
+      admitted.principalId,
+      admitted.subject.bindingId,
+    ].every(isCanonicalAssortmentOwnerId)
+  );
+};
+
+/** The Registry application UUID Customer Context renewed for this admission; a slug is never a storefront ref. */
+const admittedApplicationId = (admitted: Admission): Effect.Effect<string, ReadHandlerUnavailable> => {
+  const applicationId =
+    'guestEvidence' in admitted ? admitted.materialBasis?.storefrontApplicationId : admitted.storefrontApplicationId;
+  return applicationId === undefined ? Effect.fail(discoveryDisclosureUnavailable()) : Effect.succeed(applicationId);
+};
+
+const trustedDisclosureContext = (admitted: Admission, storefrontApplicationId: string, operationAt: DateTime.Utc) => {
   const { tenantId } = admitted;
   const reference = (moduleId: string, resourceType: string, resourceId: string) => ({
     moduleId,
@@ -87,7 +130,7 @@ const trustedDisclosureContext = (
     tenantId,
   });
   if (
-    admitted.guestEvidence.evidenceRef.tenantId !== tenantId ||
+    ('guestEvidence' in admitted && admitted.guestEvidence.evidenceRef.tenantId !== tenantId) ||
     DateTime.Order(operationAt, admitted.evaluatedAt) < 0 ||
     (admitted.nextApplicabilityBoundary !== undefined &&
       DateTime.Order(operationAt, admitted.nextApplicabilityBoundary) >= 0)
@@ -96,10 +139,20 @@ const trustedDisclosureContext = (
   }
   return Schema.decodeUnknownEffect(Schema.toType(AssortmentDiscoveryDisclosureContextSchema))({
     decisionPurpose: 'VISIBILITY',
-    subject: {
-      guestEvidence: admitted.guestEvidence,
-      kind: 'GUEST_PURCHASE_CONTEXT',
-    },
+    subject:
+      'guestEvidence' in admitted
+        ? { guestEvidence: admitted.guestEvidence, kind: 'GUEST_PURCHASE_CONTEXT' }
+        : {
+            kind: 'IDENTIFIED',
+            subject: {
+              kind: 'RETAIL_CUSTOMER_PROFILE',
+              profileRef: reference(
+                'commerce.customer-context',
+                'commerce.customer-context.retail-customer-profile',
+                admitted.subject.profileId,
+              ),
+            },
+          },
     trustedContext: {
       channelRef: reference('commerce.channel', 'commerce.channel.channel', admitted.channel),
       commerceMarketRef: reference('commerce.market-catalog', 'commerce.market-catalog.market', admitted.marketId),
@@ -115,7 +168,7 @@ const trustedDisclosureContext = (
   }).pipe(Effect.mapError(discoveryDisclosureUnavailable));
 };
 
-const admittedContext = (admitted: GuestStorefrontDiscoveryContext, operationAt: DateTime.Utc) =>
+const admittedContext = (admitted: Admission, operationAt: DateTime.Utc) =>
   admittedApplicationId(admitted).pipe(
     Effect.flatMap((storefrontApplicationId) =>
       trustedDisclosureContext(admitted, storefrontApplicationId, operationAt),
@@ -134,10 +187,23 @@ const admitDiscovery = Effect.fn('AssortmentDiscoveryDisclosureRead.admit')(func
     storefrontAppId: trustedStorefrontId,
     tenantId,
   };
-  const request = yield* Schema.decodeUnknownEffect(Schema.toType(GuestStorefrontDiscoveryContextRequestSchema))(
-    input.marketId === undefined ? requestedScope : { ...requestedScope, marketId: input.marketId },
-  ).pipe(Effect.mapError(discoveryDisclosureUnavailable));
-  const ownerAdmission = callAnswer(yield* context.call('guest', request));
+  let ownerAdmission: Option.Option<
+    GuestStorefrontDiscoveryContextResponse | SignedInStorefrontDiscoveryContextResponse
+  >;
+  const signedIn = isSignedInRequest(input) ? input : undefined;
+  if (signedIn === undefined) {
+    const request = yield* Schema.decodeUnknownEffect(Schema.toType(GuestStorefrontDiscoveryContextRequestSchema))(
+      input.marketId === undefined ? requestedScope : { ...requestedScope, marketId: input.marketId },
+    ).pipe(Effect.mapError(discoveryDisclosureUnavailable));
+    ownerAdmission = callAnswer(yield* context.call('guest', request));
+  } else {
+    const request = yield* Schema.decodeUnknownEffect(Schema.toType(SignedInStorefrontDiscoveryContextRequestSchema))({
+      ...requestedScope,
+      discoveryProof: signedIn.discoveryProof,
+      marketId: signedIn.marketId,
+    }).pipe(Effect.mapError(discoveryDisclosureUnavailable));
+    ownerAdmission = callAnswer(yield* context.call('signedIn', request));
+  }
   if (Option.isNone(ownerAdmission) || ownerAdmission.value.outcome === 'UNAVAILABLE') {
     return yield* discoveryDisclosureUnavailable();
   }
@@ -145,22 +211,31 @@ const admitDiscovery = Effect.fn('AssortmentDiscoveryDisclosureRead.admit')(func
     return yield* denied();
   }
   const admitted = ownerAdmission.value.context;
+  // Assortment discloses to a Guest or a Retail subject only; a Counterparty admission discloses nothing here yet.
+  if (admitted.channel === 'B2B') {
+    return yield* discoveryDisclosureUnavailable();
+  }
+  const now = yield* DateTime.now;
   if (
+    DateTime.Order(now, admitted.evaluatedAt) < 0 ||
+    (admitted.nextApplicabilityBoundary !== undefined &&
+      DateTime.Order(now, admitted.nextApplicabilityBoundary) >= 0) ||
     admitted.tenantId !== tenantId ||
     admitted.storefrontAppId !== trustedStorefrontId ||
     admitted.sellingLegalEntityId !== legalEntityId ||
     admitted.channel !== input.channel ||
     admitted.languageTag !== Intl.getCanonicalLocales(input.languageTag)[0] ||
-    (input.marketId !== undefined && admitted.marketId !== input.marketId)
+    (input.marketId !== undefined && admitted.marketId !== input.marketId) ||
+    !matchesDiscoverySubject(admitted, signedIn)
   ) {
     return yield* discoveryDisclosureUnavailable();
   }
-  return { admitted, request };
+  return admitted;
 });
 
 const observeClassification = Effect.fn('AssortmentDiscoveryDisclosureRead.observeClassification')(function* observe(
   context: DiscoveryDisclosureContext,
-  admitted: GuestStorefrontDiscoveryContext,
+  admitted: Admission,
   productRef: CatalogProductRef,
 ) {
   const classification = callAnswer(
@@ -191,31 +266,44 @@ const observeClassification = Effect.fn('AssortmentDiscoveryDisclosureRead.obser
   return { facts: { categoryClassification }, observation, productRef };
 });
 
-const readmittedDiscovery = Effect.fn('AssortmentDiscoveryDisclosureRead.readmit')(function* readmit(
-  context: DiscoveryDisclosureContext,
-  request: typeof GuestStorefrontDiscoveryContextRequestSchema.Type,
-  admitted: GuestStorefrontDiscoveryContext,
-) {
-  const finalAdmission = callAnswer(yield* context.call('guest', request));
-  if (Option.isNone(finalAdmission) || finalAdmission.value.outcome !== 'ADMITTED') {
-    return yield* discoveryDisclosureUnavailable();
+const sameAdmission = (admitted: Admission, current: Admission): boolean => {
+  // Both observations already match the relayed scope and request. The actor is not the purchasing subject.
+  if (current.marketId !== admitted.marketId || DateTime.Order(current.evaluatedAt, admitted.evaluatedAt) < 0) {
+    return false;
   }
-  const current = finalAdmission.value.context;
-  if (
-    current.tenantId !== admitted.tenantId ||
-    current.storefrontAppId !== admitted.storefrontAppId ||
-    current.sellingLegalEntityId !== admitted.sellingLegalEntityId ||
-    current.channel !== admitted.channel ||
-    current.marketId !== admitted.marketId ||
-    current.languageTag !== admitted.languageTag ||
-    current.subject.subjectRef !== admitted.subject.subjectRef ||
-    current.materialBasis === undefined ||
-    current.materialBasis.storefrontApplicationId !== admitted.materialBasis?.storefrontApplicationId
-  ) {
-    return yield* discoveryDisclosureUnavailable();
+  if ('guestEvidence' in admitted) {
+    return (
+      'guestEvidence' in current &&
+      current.subject.subjectRef === admitted.subject.subjectRef &&
+      current.materialBasis !== undefined &&
+      current.materialBasis.storefrontApplicationId === admitted.materialBasis?.storefrontApplicationId
+    );
   }
-  return current;
-});
+  return (
+    'evidenceRef' in current &&
+    current.evidenceRef === admitted.evidenceRef &&
+    current.principalId === admitted.principalId &&
+    current.subject.profileId === admitted.subject.profileId &&
+    current.subject.bindingId === admitted.subject.bindingId &&
+    current.storefrontApplicationId === admitted.storefrontApplicationId
+  );
+};
+
+const isTrustedSearchRelay = (input: DiscoveryDisclosureRequest, context: DiscoveryDisclosureContext) => {
+  const { scope } = context;
+  return (
+    isVerifiedGatewayPrincipalContext(scope) &&
+    readVerifiedGatewayActor(scope)?.appId === 'commerce-search' &&
+    scope.authMethod === 'api_key' &&
+    scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID &&
+    scope.authBindingId !== undefined &&
+    scope.impersonatedByPrincipalId === undefined &&
+    (!isSignedInRequest(input) ||
+      (readVerifiedGatewayWorkload(scope) === undefined &&
+        readVerifiedGatewayCompositionRevision(scope) === context.execution.compositionRevision &&
+        Schema.is(Schema.String.check(Schema.isUUID()))(scope.correlationId)))
+  );
+};
 
 const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run')(function* run(
   input: DiscoveryDisclosureRequest,
@@ -224,26 +312,22 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   const { scope } = context;
   const { legalEntityId, tenantId, trustedStorefrontId } = scope;
   if (
-    !isVerifiedGatewayPrincipalContext(scope) ||
-    scope.authMethod !== 'api_key' ||
-    input.channel !== 'B2C' ||
+    !isTrustedSearchRelay(input, context) ||
+    !Schema.is(DiscoveryDisclosureRequestSchema)(input) ||
     legalEntityId === undefined ||
     trustedStorefrontId === undefined ||
     input.productRefs.some(
       (product) =>
         product.tenantId !== tenantId ||
+        !isCanonicalAssortmentOwnerId(product.resourceId) ||
         product.moduleId !== 'commerce.catalog' ||
         product.resourceType !== 'commerce.catalog.product',
     )
   ) {
     return yield* denied();
   }
-  const { admitted, request } = yield* admitDiscovery(input, context, {
-    legalEntityId,
-    storefrontAppId: trustedStorefrontId,
-    tenantId,
-  });
-  const storefrontApplicationId = yield* admittedApplicationId(admitted);
+  const relay = { legalEntityId, storefrontAppId: trustedStorefrontId, tenantId };
+  const admitted = yield* admitDiscovery(input, context, relay);
   const productRefs = yield* Schema.decodeUnknownEffect(Schema.Array(CatalogProductRefSchema))(input.productRefs).pipe(
     Effect.mapError(discoveryDisclosureUnavailable),
   );
@@ -254,9 +338,7 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
       : yield* context
           .transaction(({ transaction }, { operationAt }) =>
             admittedContext(admitted, operationAt).pipe(
-              Effect.flatMap((resolved) =>
-                guestDiscoveryNeedsClassification(transaction, scope, resolved, firstProduct),
-              ),
+              Effect.flatMap((resolved) => discoveryNeedsClassification(transaction, scope, resolved, firstProduct)),
             ),
           )
           .pipe(Effect.mapError(discoveryDisclosureUnavailable));
@@ -267,27 +349,32 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
       })
     : [];
   const products = requiresClassification ? classified : productRefs.map((productRef) => ({ facts: {}, productRef }));
-  const { policyGeneration, result } = yield* context
+  const { policyBoundary, policyGeneration, result } = yield* context
     .transaction(
       Effect.fn('AssortmentDiscoveryDisclosureRead.persist')(function* persist({ transaction }, { operationAt }) {
         const [resolved, generation] = yield* Effect.all(
           [admittedContext(admitted, operationAt), readDecisionSetFenceToken(transaction)],
           { concurrency: 1 },
         );
-        // Customer Context renews the Registry application UUID a Binding stores, so the SHARED population is
-        // narrowed by that exact application: a Binding of another application never enters it.
+        // Validate every current SHARED scope before exact SQL filtering can hide a legacy DENY.
+        // The population is not an eligibility decision: Retail still resolves its full identified set.
         const population = yield* readAssortmentGuestVisibilityPopulationV1(transaction, {
           channelResourceId: admitted.channel,
           includeScheduled: false,
           marketResourceId: admitted.marketId,
           operationTime: operationAt,
-          storefrontResourceId: Option.some(storefrontApplicationId),
+          storefrontResourceId: Option.some(yield* admittedApplicationId(admitted)),
         });
         if (population.generation !== generation) {
           return yield* discoveryDisclosureUnavailable();
         }
-        const disclosure = yield* produceDiscoveryDisclosure(transaction, scope, resolved, products);
-        return { policyGeneration: generation, result: disclosure };
+        const retail = 'guestEvidence' in admitted ? undefined : admitted;
+        const nextChange =
+          retail === undefined
+            ? undefined
+            : yield* readRetailPolicyWindow(transaction, operationAt, retail.subject.profileId);
+        const disclosure = yield* produceDiscoveryDisclosure(transaction, scope, resolved, products, retail);
+        return { policyBoundary: nextChange, policyGeneration: generation, result: disclosure };
       }),
     )
     .pipe(Effect.mapError(discoveryDisclosureUnavailable));
@@ -315,23 +402,36 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   );
   const [current, currentGeneration] = yield* Effect.all(
     [
-      readmittedDiscovery(context, request, admitted),
+      admitDiscovery(input, context, relay),
       context
         .transaction(({ transaction }) => readDecisionSetFenceToken(transaction))
         .pipe(Effect.mapError(discoveryDisclosureUnavailable)),
     ],
     { concurrency: 1 },
   );
-  if (currentGeneration !== policyGeneration) {
+  if (currentGeneration !== policyGeneration || !sameAdmission(admitted, current)) {
     return yield* discoveryDisclosureUnavailable();
   }
   const now = yield* DateTime.now;
   if (
-    [admitted.nextApplicabilityBoundary, current.nextApplicabilityBoundary].some(
+    DateTime.Order(now, current.evaluatedAt) < 0 ||
+    [admitted.nextApplicabilityBoundary, current.nextApplicabilityBoundary, policyBoundary].some(
       (boundary) => boundary !== undefined && DateTime.Order(now, boundary) >= 0,
     )
   ) {
     return yield* discoveryDisclosureUnavailable();
+  }
+  if (isSignedInRequest(input)) {
+    const policy = policyBoundary === undefined ? { policyGeneration } : { policyBoundary, policyGeneration };
+    const signed = yield* Schema.decodeUnknownEffect(Schema.toType(SignedInDiscoveryDisclosureResponseSchema))({
+      ...result,
+      ...policy,
+      admission: current,
+    }).pipe(Effect.mapError(discoveryDisclosureUnavailable));
+    if (!partitionsSignedInDiscoveryRequest(input, signed)) {
+      return yield* discoveryDisclosureUnavailable();
+    }
+    return readAnswer(signed, { resultCount: signed.inclusions.length });
   }
   const payload = yield* Schema.decodeUnknownEffect(Schema.toType(DiscoveryDisclosureResponseSchema))(result).pipe(
     Effect.mapError(discoveryDisclosureUnavailable),
@@ -343,7 +443,8 @@ export const discoveryDisclosureRead = defineRead(
   {
     accessActor: {
       callers: ['commerce-search'],
-      reason: 'Evaluate only Current product disclosure for the relayed public Guest shop request.',
+      reason:
+        'Evaluate public Product disclosure for the relayed storefront and the exact customer context verified by Customer Context.',
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     },

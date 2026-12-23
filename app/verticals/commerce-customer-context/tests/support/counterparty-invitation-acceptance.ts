@@ -170,7 +170,11 @@ export const revokeCounterpartyInvitationRecipientAccess = Effect.fnUntraced(
 );
 
 /** The Commerce rows an invitation hangs off, written with the owner role under the scenario scope. */
-const seedCommerceCounterparty = (fixture: EnrollmentAcceptanceFixture, realm: CounterpartyInvitationRealm) =>
+const seedCommerceCounterparty = (
+  fixture: EnrollmentAcceptanceFixture,
+  realm: CounterpartyInvitationRealm,
+  administrator: boolean,
+) =>
   fixture.admin
     .transaction((transaction) =>
       Effect.gen(function* insertCounterpartyRows() {
@@ -194,6 +198,9 @@ const seedCommerceCounterparty = (fixture: EnrollmentAcceptanceFixture, realm: C
           `,
           'objects',
         );
+        if (!administrator) {
+          return;
+        }
         // The grantor's owner-ledger authority: the claim re-verifies it twice, before and after
         // staging the recipient's grants, and refuses the claim outright when it is missing.
         yield* transaction.execute(
@@ -239,6 +246,11 @@ export const makeCounterpartyInvitationRealm = Effect.fnUntraced(function* makeC
   fixture: EnrollmentAcceptanceFixture,
   /** The Party Registry Counterparty the Commerce profile hangs off, when a suite also seeds it there. */
   counterpartyResourceId = `counterparty-${randomUUID()}`,
+  /**
+   * Whether the inviter already holds the Counterparty's owner-ledger `counterparty.access.manage` grant. Without it the
+   * Counterparty has no access administrator yet, which is what its first administrator's bootstrap starts from.
+   */
+  administrator = true,
 ) {
   const realm: CounterpartyInvitationRealm = {
     counterpartyPurchasingProfileId: randomUUID(),
@@ -253,7 +265,7 @@ export const makeCounterpartyInvitationRealm = Effect.fnUntraced(function* makeC
     tenantId: fixture.scope.tenantId,
   };
   yield* seedCounterpartyInvitationCoreRealm(realm);
-  yield* Effect.acquireRelease(seedCommerceCounterparty(fixture, realm), () =>
+  yield* Effect.acquireRelease(seedCommerceCounterparty(fixture, realm, administrator), () =>
     removeCommerceCounterparty(fixture, realm),
   );
   // The administrator who manages this Counterparty's access is a member of the company with a role of

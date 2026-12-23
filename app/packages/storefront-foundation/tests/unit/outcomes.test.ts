@@ -62,11 +62,26 @@ it('distrusts a code the contract does not declare for the operation', () => {
   });
 });
 
-it('allows a customer session refusal only where the contract declares it, which is no public read', () => {
-  for (const operation of D24_OPERATIONS.filter((name) => name !== 'retail-product-price.read')) {
+it('allows a customer session refusal exactly where the contract declares it', () => {
+  for (const operation of D24_OPERATIONS) {
     for (const code of ['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID', 'CUSTOMER_SESSION_REQUIRED'] as const) {
-      expect(dispositionOf(operation, code).kind).not.toBe('SESSION_REFUSED');
+      expect(dispositionOf(operation, code).kind === 'SESSION_REFUSED').toBe(
+        DECLARED_CODES.get(operation)?.has(code) === true,
+      );
     }
   }
+  expect(dispositionOf('me.read', 'CUSTOMER_SESSION_EXPIRED')).toEqual({ kind: 'SESSION_REFUSED' });
   expect(dispositionOf('retail-product-price.read', 'CUSTOMER_SESSION_INVALID')).toEqual({ kind: 'SESSION_REFUSED' });
+  expect(dispositionOf('search.suggestions', 'CUSTOMER_SESSION_REQUIRED')).toEqual({ kind: 'SESSION_REFUSED' });
+  expect(dispositionOf('products.detail', 'CUSTOMER_SESSION_REQUIRED').kind).not.toBe('SESSION_REFUSED');
+});
+
+it('reads the three Search questions of the published document', () => {
+  for (const id of ['search.full', 'search.list', 'search.suggestions'] as const) {
+    expect(DECLARED_CODES.has(id)).toBe(true);
+  }
+  const declaredForFull = DECLARED_CODES.get('search.full');
+  expect(declaredForFull?.has('SEARCH_UNAVAILABLE')).toBe(true);
+  expect(declaredForFull?.has('REQUEST_INVALID')).toBe(true);
+  expect(declaredForFull?.has('SEARCH_RESTART_REQUIRED')).toBe(true);
 });

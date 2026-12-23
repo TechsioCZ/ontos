@@ -1,6 +1,6 @@
 import type { OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
 
-import { guestBuildWorkloadCalls } from './adapters/guest-build-owner-calls.ts';
+import { counterpartyBuildWorkloadCalls, guestBuildWorkloadCalls } from './adapters/guest-build-owner-calls.ts';
 
 const commerceAssortmentSymmyFixtureCurrentness = 'commerce.assortment.symmy-fixture-currentness';
 const commerceAssortmentSymmyFixtureRuleImport = 'commerce.assortment.symmy-fixture-rule-import';
@@ -14,6 +14,8 @@ const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
 export const assortmentRegisteredWorkloadCalls = [
   // seal-guest-discovery-coverage.read.ts — the Catalog classification and Customer Context slice-basis calls of one build operation
   ...guestBuildWorkloadCalls,
+  // seal-counterparty-discovery-coverage.read.ts — the Customer Context B2B slice-basis call of one company build operation
+  ...counterpartyBuildWorkloadCalls,
   // publication-disclosure.read.ts — the Catalog classification call of a public feed or sitemap build, relayed
   // from Channel Publication's builder; no worker runs in Assortment, so the job stays the builder's.
   {

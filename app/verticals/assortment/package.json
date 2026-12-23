@@ -66,6 +66,7 @@
     "@app/commerce-market-catalog-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
+    "@app/party-registry-currentness-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
     "@effect/opentelemetry": "4.2.1",

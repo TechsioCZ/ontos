@@ -19,8 +19,8 @@ export type AvailabilityCatalogRead = (
 const owner = 'CATALOG' as const;
 const { answerOf, unverifiable } = ownerFailures(owner);
 
-const meaningSchema = Schema.toType(
-  CatalogToStockBindingResolutionRequestSchema.fields.demand.fields.exactSelectionMeaning,
+const decodeMeaning = Schema.decodeUnknownEffect(
+  Schema.toType(CatalogToStockBindingResolutionRequestSchema.fields.demand.fields.exactSelectionMeaning),
 );
 
 /**
@@ -54,10 +54,13 @@ export const availabilityCatalogOwnerService = (readMeaning: AvailabilityCatalog
       if (answer.outcome !== 'STATED') {
         return { _tag: 'NOT_CURRENT' as const, reason: `CATALOG_${answer.outcome}` };
       }
+      const exactSelectionMeaning = yield* decodeMeaning(answer.exactSelectionMeaning).pipe(
+        Effect.mapError(unverifiable),
+      );
       const materialEvidence = {
         businessAt: useBoundary.requiredAt,
         contractRef: 'commerce.catalog.api.selection-stock-meaning@1',
-        evidenceRef: answer.exactSelectionMeaning.id,
+        evidenceRef: exactSelectionMeaning.id,
         invalidationConditions: ['CATALOG_SELECTION_CHANGED', 'CATALOG_UNIT_RULE_CHANGED'],
         observedAt: answer.assessedAt,
         owner,
@@ -66,6 +69,7 @@ export const availabilityCatalogOwnerService = (readMeaning: AvailabilityCatalog
       };
       return {
         _tag: 'CURRENT' as const,
+        exactSelectionMeaning,
         materialEvidence:
           answer.validUntil === undefined ? materialEvidence : { ...materialEvidence, validUntil: answer.validUntil },
       };
@@ -77,9 +81,7 @@ export const availabilityCatalogOwnerService = (readMeaning: AvailabilityCatalog
       if (answer.outcome !== 'STATED') {
         return yield* unverifiable(answer.outcome);
       }
-      return yield* Schema.decodeUnknownEffect(meaningSchema)(answer.exactSelectionMeaning).pipe(
-        Effect.mapError(unverifiable),
-      );
+      return yield* decodeMeaning(answer.exactSelectionMeaning).pipe(Effect.mapError(unverifiable));
     }),
   };
 };

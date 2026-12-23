@@ -1,6 +1,6 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, gt } from 'drizzle-orm';
 import type { Effect as EffectType } from 'effect';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
@@ -174,6 +174,30 @@ const mapCreateError = (locationRef: StockLocationRef, cause: unknown) => {
   );
   return Option.isSome(matched) ? reject(locationRef, 'IDENTITY_CONFLICT') : unavailable(cause);
 };
+
+/**
+ * At most `limit` Stock Locations of the installed Tenant after `afterStockLocationId`, in id order: the pages
+ * the OntOS Search staff first build backfills.
+ */
+export const listStockLocationPage = (
+  transaction: ScopedTransaction,
+  afterStockLocationId: string | undefined,
+  limit: number,
+): EffectType.Effect<readonly StockLocation[], StockLocationPersistenceUnavailable> =>
+  transaction
+    .select()
+    .from(inventoryStockLocations)
+    .where(
+      afterStockLocationId === undefined
+        ? undefined
+        : gt(inventoryStockLocations.stockLocationId, afterStockLocationId),
+    )
+    .orderBy(asc(inventoryStockLocations.stockLocationId))
+    .limit(limit)
+    .pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap((rows) => Effect.forEach(rows, decodeRow, { concurrency: 1 })),
+    );
 
 /** Concrete owner-local Drizzle adapter; its transaction is installed only after governed scope validation. */
 export const stockLocationPersistenceForScope = (

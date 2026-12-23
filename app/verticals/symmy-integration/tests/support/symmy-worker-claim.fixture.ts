@@ -123,7 +123,9 @@ const compositionModule = (contract: ModuleContract) => {
   const sha256 = compositionFixtureContentDigest(contractDocument);
   const { appId } = contract.deployment;
   return {
-    allowedContributions: [],
+    allowedContributions: Object.values(contract.manifest.publicSurface.shellContributions).flatMap((items) =>
+      items.map(({ contributionKey }) => contributionKey),
+    ),
     backend: { baseUrl: `https://${appId}.example.test/`, transport: 'node-http' as const },
     contract: { sha256, url: `https://${appId}.example.test/.well-known/ontos-module-manifest.json` },
     contractDocument,

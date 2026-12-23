@@ -1,4 +1,4 @@
-import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
+import type { ActionHandlerContext, DomainEventContractMap, OutboxMessage } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
 
 import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
@@ -12,6 +12,17 @@ import type {
   CategoryPersistence,
 } from '../persistence/category-persistence.ts';
 import { CategoryPersistenceUnavailable } from '../persistence/category-persistence.ts';
+import {
+  outboxProducerModuleKey,
+  outboxTopic,
+  OutboxPayloadSchema as CategoryChangedPayloadSchema,
+} from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
+import type { OutboxPayload as CategoryChangedPayload } from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
+
+const CATEGORY_CHANGED_EVENT_TYPE = 'commerce.catalog.product-category-changed.v1';
+/** Every Category Action records the same one owner notice for Search and other observers. */
+export const categoryDomainEvents = { [CATEGORY_CHANGED_EVENT_TYPE]: CategoryChangedPayloadSchema } as const;
+type CategoryChangeKind = CategoryChangedPayload['changeKind'];
 
 export const CategoryAuditEvidenceSchema = Schema.Struct({ reason: CategoryReasonSchema });
 
@@ -139,6 +150,42 @@ export const recordCategoryAccess = Effect.fn('CategoryAction.recordAccess')(fun
   });
 });
 
+/**
+ * The Category change notice: a hierarchy change names its Category and the hierarchy revision it produced,
+ * an assignment change also names its one Product and the assignment revision. It is recorded as the one
+ * Domain Event of the Action and linked to its Outbox Message, so it commits with the change or not at all.
+ */
+export const categoryChangeNotice = (
+  tenantId: string,
+  changeKind: CategoryChangeKind,
+  result: typeof CategoryMutationResultSchema.Type | typeof CategoryAssignmentResultSchema.Type,
+): CategoryChangedPayload =>
+  'category' in result
+    ? { categoryRef: result.category.categoryRef, changeKind, revision: result.hierarchyRevision, tenantId }
+    : {
+        categoryRef: result.categoryRef,
+        changeKind,
+        productRef: result.productRef,
+        revision: result.assignmentRevision,
+        tenantId,
+      };
+
+export const recordCategoryChange = Effect.fn('CategoryAction.recordChange')(function* recordCategoryChange(
+  context: CategoryContext<typeof categoryDomainEvents>,
+  notice: CategoryChangedPayload,
+  createMessage: (payload: CategoryChangedPayload) => OutboxMessage,
+) {
+  const event = yield* context.addDomainEvent({
+    eventType: CATEGORY_CHANGED_EVENT_TYPE,
+    payloadJson: notice,
+    producerModuleKey: MODULE_KEY,
+    subjectModuleKey: MODULE_KEY,
+    subjectResourceId: notice.categoryRef.resourceId,
+    subjectResourceType: CATEGORY_RESOURCE_TYPE,
+  });
+  yield* context.addOutboxMessage(event, createMessage(notice));
+});
+
 export const recordCategoryEvent = Effect.fn('CategoryAction.recordEvent')(function* recordCategoryEvent<
   Events extends DomainEventContractMap,
 >(
@@ -146,8 +193,9 @@ export const recordCategoryEvent = Effect.fn('CategoryAction.recordEvent')(funct
   eventType: keyof Events & string,
   resourceId: string,
   payloadJson: Schema.Schema.Type<typeof Schema.Json>,
+  notice: CategoryChangedPayload | undefined,
 ) {
-  yield* context.addDomainEvent({
+  const event = yield* context.addDomainEvent({
     eventType,
     payloadJson,
     producerModuleKey: MODULE_KEY,
@@ -155,6 +203,13 @@ export const recordCategoryEvent = Effect.fn('CategoryAction.recordEvent')(funct
     subjectResourceId: resourceId,
     subjectResourceType: CATEGORY_RESOURCE_TYPE,
   });
+  if (notice !== undefined) {
+    yield* context.addOutboxMessage(event, {
+      payloadJson: notice,
+      producerModuleKey: outboxProducerModuleKey,
+      topic: outboxTopic,
+    });
+  }
 });
 
 export { categoryPersistenceForScope as categoryPersistenceServiceFactory } from '../persistence/category-persistence.ts';

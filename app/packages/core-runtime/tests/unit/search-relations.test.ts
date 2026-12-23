@@ -201,6 +201,77 @@ it.effect('edge, used-field and owner-basis gates independently block influence 
   }),
 );
 
+const edgeVersion = (value: OwnerRelationship) => `${value.relationId}@${value.revision}:${value.sourceBasis}`;
+
+it.effect('an inferred relationship requires Current fixture owner confirmation of its exact basis', () =>
+  Effect.gen(function* confirmInferredRelationship() {
+    const { a, b, c, d, edge, fixture, input } = yield* fixtures;
+    const prior = yield* edge(a, b);
+    const proposal = { ...prior, sourceBasis: 'inference:proposal:1' };
+    const descendant = yield* edge(b, c);
+    const survivor = yield* edge(a, d);
+    const confirmed = new Set([prior, descendant, survivor].map(edgeVersion));
+    const deniedBases = new Set<string>();
+    const authorize: RelationshipPolicy['authorizeCurrent'] = (target) => {
+      if (target.kind === 'owner-basis' && !confirmed.has(edgeVersion(target.edge))) {
+        deniedBases.add(edgeVersion(target.edge));
+        return Effect.succeed('denied');
+      }
+      return Effect.succeed('allowed');
+    };
+    const f = fixture([proposal, descendant, survivor], authorize);
+    const pending = yield* f.traverse(input);
+    expect(deniedBases).toEqual(new Set([edgeVersion(proposal)]));
+    expect(f.reads.map(({ source }) => source.resourceId)).toEqual(['a', 'd']);
+    expect(ids(pending)).toEqual(['d']);
+    expect(pending).toEqual(yield* fixture([descendant, survivor], authorize).traverse(input));
+
+    confirmed.add(edgeVersion(proposal));
+    const result = yield* f.traverse(input);
+    expect(result.kind).toBe('bounded');
+    expect(ids(result)).toEqual(['b', 'c', 'd']);
+    if (result.kind !== 'unavailable') {
+      expect(
+        result.hits
+          .find((hit) => hit.ref.resourceId === 'c')
+          ?.paths.map((path) => path.map((step) => [edgeVersion(step.edge), step.direction])),
+      ).toEqual([
+        [
+          [edgeVersion(proposal), 'forward'],
+          [edgeVersion(descendant), 'forward'],
+        ],
+      ]);
+    }
+  }),
+);
+
+it.effect('replaying an unchanged projection after owner revocation has the same effect as omitting the edge', () =>
+  Effect.gen(function* replayRevokedRelationship() {
+    const { a, b, c, d, edge, fixture, input } = yield* fixtures;
+    const revoked = yield* edge(a, b);
+    const descendant = yield* edge(b, c);
+    const survivor = yield* edge(a, d);
+    const projection = [revoked, descendant, survivor];
+    const current = new Set(projection.map(edgeVersion));
+    const rejected = new Set<string>();
+    const f = fixture(projection, (target) => {
+      if (target.kind === 'owner-basis' && !current.has(edgeVersion(target.edge))) {
+        rejected.add(edgeVersion(target.edge));
+        return Effect.succeed('denied');
+      }
+      return Effect.succeed('allowed');
+    });
+    expect(ids(yield* f.traverse(input))).toEqual(['b', 'c', 'd']);
+    const replayStart = f.reads.length;
+    current.delete(edgeVersion(revoked));
+    const replay = yield* f.traverse(input);
+    expect(rejected).toEqual(new Set([edgeVersion(revoked)]));
+    expect(ids(replay)).toEqual(['d']);
+    expect(replay).toEqual(yield* fixture([descendant, survivor]).traverse(input));
+    expect(f.reads.slice(replayStart).map(({ source }) => source.resourceId)).toEqual(['a', 'd']);
+  }),
+);
+
 it.effect('rechecks the prior path before expansion when Current relation authorization is revoked', () =>
   Effect.gen(function* relationsScenario4() {
     const { a, b, c, edge, fixture, input } = yield* fixtures;

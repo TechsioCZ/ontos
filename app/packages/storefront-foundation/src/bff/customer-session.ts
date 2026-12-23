@@ -11,15 +11,27 @@ import { readCookie } from './cookies.ts';
  */
 const SESSION_VALUE = /^[\w.~+/=-]{8,1024}$/u;
 
+// A portal credential is exactly one Cookie pair. Only its token's Base64 punctuation may be escaped.
+const portalSession = /^(?:__Secure-)?commerce-portal\.session_token=(?:[\w.~+/=-]|%2B|%2F|%3D){8,1024}$/u;
+const decodePortal = Option.liftThrowable(decodeURIComponent);
+
 /** Whether a text is shaped like a session reference, and so safe to send as a header value. */
-export const isSessionReference = (value: string): boolean => SESSION_VALUE.test(value);
+export const isSessionReference = (value: string): boolean => SESSION_VALUE.test(value) || portalSession.test(value);
 
 /** The session a request's own cookie carries, if it carries exactly one valid one; anything else is no session. */
 export const sessionOfCookie = (header: string | null): Option.Option<Redacted.Redacted> => {
   const read = readCookie(header, CUSTOMER_SESSION_COOKIE);
-  return read.outcome === 'PRESENT' && read.value.pipe(Redacted.value, isSessionReference)
-    ? Option.some(read.value)
-    : Option.none();
+  if (read.outcome !== 'PRESENT') {
+    return Option.none();
+  }
+  const raw = Redacted.value(read.value);
+  if (SESSION_VALUE.test(raw)) {
+    return Option.some(read.value);
+  }
+  return decodePortal(raw).pipe(
+    Option.filter((pair) => portalSession.test(pair) && encodeURIComponent(pair) === raw),
+    Option.map(Redacted.make),
+  );
 };
 
 export interface CustomerSessionService {
@@ -29,8 +41,7 @@ export interface CustomerSessionService {
 
 /**
  * Where a signed-in visitor's session comes from. Public reads never ask it and never carry what it returns; only a
- * protected read does, and one that finds none is refused, never answered as a Guest. Signing in is another issue's
- * work, so this library ships no implementation that issues one.
+ * protected read does, and one that finds none is refused, never answered as a Guest.
  */
 export class CustomerSessionPort extends Context.Service<CustomerSessionPort, CustomerSessionService>()(
   '@app/storefront-foundation/bff/customer-session/CustomerSessionPort',

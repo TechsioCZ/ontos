@@ -2,6 +2,7 @@ import { Result } from 'effect';
 
 import type { CapabilityKey } from '../ids.ts';
 import type { AccessChangeKind, AccessRisk, CatalogSnapshot, CatalogSnapshotEntry, RecordSelector } from '../model.ts';
+import { retiredKeysOf } from '../model.ts';
 import { compareText, highestRisk } from './compare.ts';
 import type { AccessChangesError } from './errors.ts';
 import { accessChangesError } from './errors.ts';
@@ -288,6 +289,7 @@ export const diffCatalogSnapshots = (
   }
   const previousIndex = snapshotIndex(previous);
   const currentIndex = snapshotIndex(current);
+  const retired = retiredKeysOf(current);
   const successors = new Set(current.entries.flatMap((entry) => lineageParents(entry)));
   const drafts = [
     ...current.entries
@@ -296,7 +298,8 @@ export const diffCatalogSnapshots = (
     ...previous.entries
       .toSorted((left, right) => compareText(left.key, right.key))
       .flatMap((entry) => {
-        const draft = currentIndex.has(entry.key) ? undefined : removedDraft(entry, successors);
+        const draft =
+          currentIndex.has(entry.key) || retired.has(entry.key) ? undefined : removedDraft(entry, successors);
         return draft === undefined ? [] : [draft];
       }),
   ];

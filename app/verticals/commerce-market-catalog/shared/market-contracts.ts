@@ -1,8 +1,9 @@
-import { DateTime, Schema } from 'effect';
+import { Schema } from 'effect';
 
 import {
   boundedText,
   positiveRevision,
+  EffectivePeriodSchema,
   EligibleMarketTupleSchema,
   MarketChannelSchema,
   MarketSupportedLocalesSchema,
@@ -16,7 +17,9 @@ import { MarketDefinitionRevisionRefSchema } from './resources/market-definition
 import { StorefrontAssociationRefSchema } from './resources/storefront-association.ts';
 
 export {
+  EffectivePeriodSchema,
   EligibleMarketTupleSchema,
+  InitialMarketLifecycleSchema,
   MarketChannelSchema,
   MarketResolutionOutcomeSchema,
   MarketStoredLocaleSchema,
@@ -27,6 +30,7 @@ export {
   StorefrontRefSchema,
 } from '@app/commerce-market-catalog-contracts/market-resolution';
 export type {
+  EffectivePeriod,
   EligibleMarketTuple,
   MarketResolutionOutcome,
 } from '@app/commerce-market-catalog-contracts/market-resolution';
@@ -38,20 +42,6 @@ const shortCode = Schema.String.check(
 );
 export const MarketLifecycleSchema = Schema.Literals(['ACTIVE', 'SUSPENDED', 'RETIRED']);
 export type MarketLifecycle = typeof MarketLifecycleSchema.Type;
-
-export const InitialMarketLifecycleSchema = Schema.Literals(['ACTIVE', 'SUSPENDED']);
-
-export const EffectivePeriodSchema = Schema.Struct({
-  endsAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
-  startsAt: Schema.DateTimeUtcFromString,
-}).check(
-  Schema.makeFilter(({ endsAt, startsAt }) =>
-    endsAt === undefined || DateTime.toEpochMillis(endsAt) > DateTime.toEpochMillis(startsAt)
-      ? undefined
-      : { issue: 'endsAt must be later than startsAt', path: ['endsAt'] },
-  ),
-);
-export type EffectivePeriod = typeof EffectivePeriodSchema.Type;
 
 export const JurisdictionRefSchema = Schema.Struct({
   code: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(40), Schema.isTrimmed()),
@@ -136,6 +126,10 @@ export const EligibleMarketTupleSetSchema = Schema.Struct({
   completenessEvidence: OwnerVerifiableSetCompletenessEvidenceSchema,
   effectiveAt: Schema.DateTimeUtcFromString,
   evaluatedAt: Schema.DateTimeUtcFromString,
+  /**
+   * Present only for a seller-restricted question without a purchasing subject (the `guest-or-unrestricted`
+   * predicate), on B2C or B2B: true when that predicate held unchanged from `effectiveAt` through the observation.
+   */
   guestPredicateCoveredToObservation: Schema.optionalKey(Schema.Boolean),
   /** The Market of each tuple once, as its definition revision states it. */
   markets: EligibleMarketSchema.pipe(Schema.Array, Schema.optionalKey),

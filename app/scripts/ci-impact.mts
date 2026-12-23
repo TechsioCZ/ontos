@@ -358,6 +358,21 @@ export const planCiChecks = (input: {
     );
   const affectedDirectories = new Set(affected.map(({ directory }) => directory));
   const rootAffected = affectedDirectories.has('.');
+  const verticalAffected = (owner: string) => affectedDirectories.has(`verticals/${owner}`);
+  const discoveryAffected =
+    rootAffected ||
+    affectedDirectories.has(SHELL_DIRECTORY) ||
+    [
+      'assortment',
+      'catalog',
+      'commerce-cart',
+      'commerce-customer-context',
+      'commerce-market-catalog',
+      'commerce-search',
+      'commerce-storefront-api',
+      'content',
+      'storefront-registry',
+    ].some(verticalAffected);
   // Each task names its owner, so the task list alone decides what an affected plan keeps.
   const selectedIntegration = templates.integration.flatMap((entry): readonly IntegrationEntry[] => {
     // A row that is neither a package suite nor the browser suite proves the deployment bootstrap or the
@@ -373,6 +388,18 @@ export const planCiChecks = (input: {
     }
     const proofAffected = entry['proof-packages']?.some((name) => affectedNames.has(name)) === true;
     const tasks = (entry.tasks ?? []).filter((task) => {
+      // Native discovery loads published bundles outside the root dependency graph.
+      if (
+        task === 'root:scripts/integration/commerce-search-discovery.test.mts' ||
+        task === 'root:scripts/integration/commerce-search-metrics.test.mts'
+      ) {
+        return (
+          discoveryAffected || ['availability', 'inventory', 'pricing', 'price-group-catalog'].some(verticalAffected)
+        );
+      }
+      if (task === 'root:scripts/integration/commerce-search-b2b-discovery.test.mts') {
+        return discoveryAffected || verticalAffected('party-registry');
+      }
       if (
         task.startsWith('root:') ||
         ['whole:migrations', 'whole:customer-readback', 'whole:customer-roundtrip', 'whole:pricing-routes'].includes(

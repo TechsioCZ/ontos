@@ -19,7 +19,10 @@ import { assignConsentPortalRolesAction } from './src/actions/assign-consent-por
 import { assignCounterpartyPriceGroupAction } from './src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerGroupAction } from './src/actions/assign-customer-group.action.ts';
 import { assignCustomerPriceGroupAction } from './src/actions/assign-customer-price-group.action.ts';
+import { assortmentRetailProfileCurrentRead } from './src/api/assortment-retail-profile-current.read.ts';
 import { attributeGuestRetailCustomerAction } from './src/actions/attribute-guest-retail-customer.action.ts';
+import { b2bDiscoveryCounterpartiesRead } from './src/api/b2b-discovery-counterparties.read.ts';
+import { b2bDiscoverySliceBasisRead } from './src/api/b2b-discovery-slice-basis.read.ts';
 import { bindRetailPortalProfileAction } from './src/actions/bind-retail-portal-profile.action.ts';
 import { bootstrapCounterpartyAccessAdministratorAction } from './src/actions/bootstrap-counterparty-access-administrator.action.ts';
 import { changeCounterpartyPurchaseLimitAction } from './src/actions/change-counterparty-purchase-limit.action.ts';
@@ -90,6 +93,7 @@ import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-r
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
 import { marketRetirementReservationRecoveryRead } from './src/api/market-retirement-reservation-recovery.read.ts';
@@ -163,6 +167,7 @@ import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-re
 import { setCustomerProfileNoteAction } from './src/actions/set-customer-profile-note.action.ts';
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
+import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
 import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
@@ -276,6 +281,12 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'assortment-retail-profile-current': () =>
+        import('@app/commerce-customer-context-contracts/assortment-retail-profile-current/client'),
+      'b2b-discovery-counterparties': () =>
+        import('@app/commerce-customer-context-contracts/b2b-discovery-counterparties/client'),
+      'b2b-discovery-slice-basis': () =>
+        import('@app/commerce-customer-context-contracts/b2b-discovery-slice-basis/client'),
       'commerce-quantity-policy-current': () => import('./src/api/commerce-quantity-policy-current-client.ts'),
       'commerce-quantity-resolution': () => import('./src/api/commerce-quantity-resolution-client.ts'),
       'counterparty-access-invitation-read': () => import('./src/api/counterparty-access-invitation-read-client.ts'),
@@ -333,6 +344,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'guest-storefront-discovery-context': () =>
         import('@app/commerce-customer-context-contracts/guest-storefront-discovery-context/client'),
       'invoice-recipient-resolution': () => import('./src/api/invoice-recipient-resolution-client.ts'),
+      'issue-storefront-discovery-proof': () =>
+        import('@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client'),
       'market-affected-use-assessment': () =>
         import('@app/customer-market-retirement-contracts/market-affected-use-assessment/client'),
       'market-bootstrap-policy-current': () => import('./src/api/market-bootstrap-policy-current-client.ts'),
@@ -382,6 +395,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'saved-address-source-bindings': () =>
         import('@app/commerce-customer-context-contracts/saved-address-source-bindings/client'),
       'saved-address-source-receipt': () => import('./src/api/saved-address-source-receipt-client.ts'),
+      'signed-in-storefront-discovery-context': () =>
+        import('@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context/client'),
       'source-profile-subject': () => import('./src/api/source-profile-subject-client.ts'),
       'storefront-purchasing-context': () => import('./src/api/storefront-purchasing-context-client.ts'),
       'verify-effective-customer-group-membership-set-v1': () =>
@@ -450,6 +465,9 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     savedAddressListRead,
     verifyRetailPurchasingSubjectCurrentV1Read,
     // <generated-module-registration-reads>
+    assortmentRetailProfileCurrentRead,
+    b2bDiscoveryCounterpartiesRead,
+    b2bDiscoverySliceBasisRead,
     counterpartyInvitationAssessmentRead,
     counterpartyInvitationHistoryVisibilityRead,
     counterpartyInvitationReleaseRead,
@@ -474,6 +492,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     guestPaymentTermsResolutionRead,
     guestStorefrontDiscoveryContextRead,
     invoiceRecipientResolutionRead,
+    issueStorefrontDiscoveryProofRead,
     marketAffectedUseAssessmentRead,
     marketBootstrapResolutionRead,
     marketRetirementReservationRecoveryRead,
@@ -495,6 +514,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     retailPortalPermissionStatesRead,
     savedAddressSourceBindingsRead,
     savedAddressSourceReceiptRead,
+    signedInStorefrontDiscoveryContextRead,
     sourceProfileSubjectRead,
     storefrontPurchasingContextRead,
     verifyEffectiveCustomerGroupMembershipSetV1Read,

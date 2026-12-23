@@ -17,6 +17,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { OrganizationBusinessApplicabilityCurrentSchema } from '@app/privacy/api/organization-business-applicability';
 import { CommerceOrganizationBusinessEligibility } from '../../src/integrations/organization-business-eligibility.ts';
@@ -132,6 +133,7 @@ import { nativeTestDatabaseContainer } from '../support/native-test-database.ts'
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
+  Layer.provideMerge(UnrecordedStaffWritersLive),
 );
 
 const journalFingerprint = Effect.fn('GroupArchive.journalFingerprint')(function* journalFingerprint(connection: {

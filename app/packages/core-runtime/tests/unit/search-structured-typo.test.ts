@@ -83,6 +83,38 @@ it('generates every distinct delete string by code point', () => {
   expect(typoDeleteStrings('a\u{1F600}b', 1)).toEqual(['a\u{1F600}b', '\u{1F600}b', 'ab', 'a\u{1F600}']);
 });
 
+it('keeps repeated-run deletes distinct and bounded while preserving first-occurrence order', () => {
+  expect(typoDeleteStrings('aaaabab', 2)).toEqual([
+    'aaaabab',
+    'aaabab',
+    'aaaaab',
+    'aaaabb',
+    'aaaaba',
+    'aabab',
+    'aaaab',
+    'aaabb',
+    'aaaba',
+    'aaaaa',
+  ]);
+  expect(typoDeleteStrings('a\u{1F600}\u{1F600}b', 2)).toEqual([
+    'a\u{1F600}\u{1F600}b',
+    '\u{1F600}\u{1F600}b',
+    'a\u{1F600}b',
+    'a\u{1F600}\u{1F600}',
+    '\u{1F600}b',
+    '\u{1F600}\u{1F600}',
+    'ab',
+    'a\u{1F600}',
+  ]);
+  expect(typoDeleteStrings('abcdef\uD800x\uDC00', 2)).toContain('abcdef');
+  const repeated = 'a'.repeat(32);
+  expect(typoDeleteStrings(repeated, 2)).toEqual([repeated, 'a'.repeat(31), 'a'.repeat(30)]);
+  expect(typoIndexKeys(scopeId, repeated)).toEqual(
+    typoDeleteStrings(repeated, 2).map((text) => typoDeleteKey(scopeId, text)),
+  );
+  expect(typoQueryKeys(scopeId, 'a'.repeat(34), 2)).toEqual(typoQueryKeys(scopeId, repeated, 2));
+});
+
 it('indexes one deletion below 9 code points and two from 9, within the design bound', () => {
   expect(typoIndexDeletions('mleko')).toBe(1);
   expect(typoIndexDeletions('abcdefgh')).toBe(1);
@@ -310,7 +342,7 @@ it.effect('selects from the shared-key candidates exactly the ranked, capped ter
 it.effect('verifies distance, drops exceptions and dead terms, and ranks by distance, frequency, bytes', () =>
   Effect.gen(function* verification() {
     // In order: the token itself (distance 0), distance 2 over budget 1, three real typos, a term
-    // retired from the slice, an exception, an unrelated key collision, a duplicate row of lower frequency.
+    // retired from the slice, an invalid count, an exception, an unrelated key collision, a duplicate row of lower frequency.
     const candidates: readonly TypoCandidate[] = [
       { documentFrequency: 50, term: 'mleko' },
       { documentFrequency: 3, term: 'mlekem' },
@@ -318,6 +350,7 @@ it.effect('verifies distance, drops exceptions and dead terms, and ranks by dist
       { documentFrequency: 9, term: 'mleku' },
       { documentFrequency: 40, term: 'mlekو' },
       { documentFrequency: 0, term: 'mlekx' },
+      { documentFrequency: Number.NaN, term: 'mlekz' },
       { documentFrequency: 99, term: 'mleky' },
       { documentFrequency: 99, term: 'kolac' },
       { documentFrequency: 2, term: 'mleka' },
@@ -328,6 +361,41 @@ it.effect('verifies distance, drops exceptions and dead terms, and ranks by dist
       { distance: 1, documentFrequency: 9, term: 'mleku' },
     ]);
     expect(yield* selectedTerms('mleko', candidates, { typo: { kind: 'disabled' } })).toEqual([]);
+  }),
+);
+
+it.effect('separates real edits from equal-multiset and same-key candidates across both budgets', () =>
+  Effect.gen(function* boundedEdits() {
+    // Long token (budget 2): two disjoint transpositions and edits within a shared prefix or suffix
+    // are real matches; the reversed anagram shares every code point and is not.
+    const long: readonly TypoCandidate[] = [
+      { documentFrequency: 3, term: 'bacdefgihj' },
+      { documentFrequency: 2, term: 'bacdefghij' },
+      { documentFrequency: 5, term: 'abcdefghij' },
+      { documentFrequency: 4, term: 'abcdefgh' },
+      { documentFrequency: 1, term: 'abcdefghijk' },
+      { documentFrequency: 9, term: 'jihgfedcba' },
+    ];
+    expect(yield* selectedTerms('abcdefghij', long)).toEqual([
+      { distance: 1, documentFrequency: 2, term: 'bacdefghij' },
+      { distance: 1, documentFrequency: 1, term: 'abcdefghijk' },
+      { distance: 2, documentFrequency: 4, term: 'abcdefgh' },
+      { distance: 2, documentFrequency: 3, term: 'bacdefgihj' },
+    ]);
+    // Medium token (budget 1): a transposition and an insertion match, the exact term and an
+    // anagram do not.
+    const medium: readonly TypoCandidate[] = [
+      { documentFrequency: 5, term: 'melko' },
+      { documentFrequency: 4, term: 'mleka' },
+      { documentFrequency: 9, term: 'kolme' },
+      { documentFrequency: 3, term: 'mlekoo' },
+      { documentFrequency: 6, term: 'mleko' },
+    ];
+    expect(yield* selectedTerms('mleko', medium)).toEqual([
+      { distance: 1, documentFrequency: 5, term: 'melko' },
+      { distance: 1, documentFrequency: 4, term: 'mleka' },
+      { distance: 1, documentFrequency: 3, term: 'mlekoo' },
+    ]);
   }),
 );
 

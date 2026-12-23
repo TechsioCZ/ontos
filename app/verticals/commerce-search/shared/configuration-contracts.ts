@@ -1,11 +1,14 @@
 import { Schema } from 'effect';
 import type { SchemaAST } from 'effect';
 
-import { CapabilityKeySchema, CommerceSearchCapabilityStatesSchema } from '../src/capabilities/registry.ts';
+import { CapabilityKeySchema, CommerceSearchCapabilityStatesSchema } from './configuration/capabilities.ts';
 import { ValueOriginSchema } from '../src/configuration/policy/effective.ts';
+import { LANE_RECLAMATION_FAILURES } from '../src/database/lane-reclamation-failures.ts';
+import { RUN_STALL_CODES, RUN_STALL_OWNERS } from '../src/database/run-stall.ts';
 import { ActivateTenantSearchConfigurationPayloadSchema } from './actions/activate-tenant-search-configuration.ts';
 import { ProjectionWorkTupleSchema } from './actions/request-search-projection-work.ts';
-import { ConfigurationCounterSchema, ConfigurationRecordIdSchema } from './actions/save-search-configuration-draft.ts';
+import { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
+import { ConfigurationCounterSchema } from './actions/save-search-configuration-draft.ts';
 import { ValidationVerdictSchema } from './actions/validate-search-configuration.ts';
 import {
   ConfigurationScopeSchema,
@@ -94,6 +97,7 @@ const supportedValues = <const Values extends readonly SchemaAST.LiteralValue[]>
   Schema.Tuple(values.map((value) => Schema.Literal(value)));
 const toggleValues = supportedValues([false, true]);
 const nonNegativeBounds = Schema.Struct({ minimum: Schema.Literal(0) });
+const suggestionBounds = Schema.Struct({ maximum: Schema.Literal(24), minimum: Schema.Literal(0) });
 
 export const CapabilitiesViewSchema = effectiveGeneration({
   capabilitiesRevision: RevisionText,
@@ -102,7 +106,12 @@ export const CapabilitiesViewSchema = effectiveGeneration({
   scope: ConfigurationScopeSchema,
   supported: Schema.Struct({
     autocompleteEnabled: toggleValues,
-    autocompleteLimits: nonNegativeBounds,
+    autocompleteLimits: Schema.Struct({
+      categories: suggestionBounds,
+      content: suggestionBounds,
+      products: suggestionBounds,
+      total: Schema.Struct({ maximum: Schema.Literal(72), minimum: Schema.Literal(0) }),
+    }),
     classWeights: Schema.Struct({ maximum: Schema.Literal(1000), minimum: Schema.Literal(0) }),
     facetSelections: Schema.Struct({ enabled: toggleValues, order: nonNegativeBounds }),
     fields: Schema.Struct({
@@ -147,20 +156,64 @@ export const ActivationStatusSchema = Schema.Union([
   Schema.Struct({ state: Schema.Literal('UNVERIFIED'), target: ConfigurationTargetSchema }),
 ]);
 
+/**
+ * The current stall of a RUNNING run (#1697 section D): failed attempts since its last staged page, the class and owner
+ * of the last failure, when it happened and the pages the run keeps. Staff evidence only; no storefront read uses it.
+ */
+const ProjectionRunStallSchema = Schema.Struct({
+  code: Schema.Literals(RUN_STALL_CODES),
+  failedAttempts: Schema.Int.check(Schema.isGreaterThan(0)),
+  lastAttemptAt: Instant,
+  owner: Schema.optionalKey(Schema.Literals(RUN_STALL_OWNERS)),
+  pagesStaged: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
 const ProjectionRunSchema = Schema.Struct({
+  failure: Schema.optionalKey(ProjectionRunStallSchema),
   finishedAt: Schema.optionalKey(Instant),
   laneId: Id,
   runId: Id,
   startedAt: Instant,
   status: Schema.Literals(['RUNNING', 'ACTIVATED', 'ABANDONED']),
 });
+/**
+ * The physical removal of a retired slice's lane (#1703): `PENDING` until its Core unit holds no row of the company or
+ * Guest tuple, then `RECLAIMED`. A lane whose last step failed names why and when it is tried again; any step that
+ * works clears its failed attempts.
+ */
+const ProjectionLaneReclamationSchema = Schema.Struct({
+  failedAttempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  failure: Schema.optionalKey(Schema.Literals(LANE_RECLAMATION_FAILURES)),
+  retryAt: Schema.optionalKey(Instant),
+  state: Schema.Literals(['PENDING', 'RECLAIMED']),
+});
 const ProjectionLaneSchema = Schema.Struct({
   laneId: Id,
   profileFingerprint: RevisionText,
+  /** Present on every retired lane of a retired slice: the lanes whose stored index is removed. */
+  reclamation: Schema.optionalKey(ProjectionLaneReclamationSchema),
   state: Schema.Literals(['REQUESTED', 'VERIFIED', 'SERVING', 'RETIRED']),
+});
+/**
+ * A live group unit (D26 design section 4): the Category or Content index of one storefront, language and group
+ * profile. A unit serves once its first build activated; `rebuilding` while a build of it is staged.
+ */
+const ProjectionGroupUnitSchema = Schema.Struct({
+  coveredAt: Schema.optionalKey(Instant),
+  groupKind: Schema.Literals(['CATEGORIES', 'CONTENT']),
+  languageTag: ProjectionWorkTupleSchema.fields.languageTag,
+  profileFingerprint: RevisionText,
+  rebuilding: Schema.Boolean,
+  skippedCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  state: Schema.Literals(['REQUESTED', 'SERVING']),
+  storefrontAppId: ProjectionWorkTupleSchema.fields.storefrontAppId,
+  unitId: Id,
 });
 const ProjectionSliceSchema = Schema.Struct({
   ...ProjectionWorkTupleSchema.fields,
+  /** The serving Category unit; set only while that unit serves. */
+  categoryUnitId: Schema.optionalKey(Id),
+  /** The serving Content unit; set only while that unit serves. */
+  contentUnitId: Schema.optionalKey(Id),
   freshness: Schema.Literals([ready, 'STALE', 'UNVERIFIED']),
   lanes: Schema.Array(ProjectionLaneSchema),
   lastVerifiedAt: Schema.optionalKey(Instant),
@@ -170,6 +223,7 @@ const ProjectionSliceSchema = Schema.Struct({
   state: Schema.Literals(['PLANNED', 'BUILDING', 'ACTIVE', 'RETIRED']),
 });
 export const ProjectionStatusSchema = Schema.Struct({
+  groupUnits: Schema.Array(ProjectionGroupUnitSchema),
   nextReconciliationAt: Schema.optionalKey(Instant),
   reconciliationIntervalMs: PositiveInteger,
   runnerHeartbeatAt: Schema.optionalKey(Instant),

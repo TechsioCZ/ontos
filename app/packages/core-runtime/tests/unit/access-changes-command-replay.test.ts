@@ -2,6 +2,7 @@ import { Context, Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
+import { FULL_ACCESS_ROLE_TEMPLATE_KEY } from '../../src/access/bootstrap/full-access-role.ts';
 import type { AdoptionPlan } from '../../src/access/changes/adoption.ts';
 import { makeAccessChangesCommands } from '../../src/access/changes/commands.ts';
 import { stableUuid } from '../../src/access/catalog/stable-id.ts';
@@ -838,6 +839,24 @@ it.effect('refuses a Decline while the tenant release handoff cannot be proven c
     );
     expect(calls).toEqual([]);
   }),
+);
+
+it.effect(
+  'keeps an item only the unchanged Full access role held out of every batch and names it unchangeable nowhere',
+  () =>
+    Effect.gen(function* followedOnly() {
+      yield* TestClock.setTime(instant(6).getTime());
+      const base = roleState({ cells: [cell(KEY)] });
+      const following = {
+        ...base,
+        revision: { ...base.revision, provenance: 'template' as const, templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY },
+      };
+      const { commands } = harness({ roles: [following] });
+      const [listed] = (yield* commands.read(scope)).items;
+      expect([listed?.suggestedRoleIds, listed?.batchEligible, listed?.unchangeableRoleIds]).toEqual([[], false, []]);
+      // The harness Tenant installs no module, so the view claims no automatic effect.
+      expect([listed?.automaticRoleIds, listed?.automaticPendingRoleIds]).toEqual([[], []]);
+    }),
 );
 
 it.effect('names the Roles a new capability cannot change and keeps the item out of a batch', () =>

@@ -198,6 +198,10 @@ export const CurrentStorefrontApplicationUnavailableSchema = Schema.Struct({
   retryable: Schema.Boolean,
 });
 
+/**
+ * The application exists, but no registration revision is applicable at the requested instant: it is not yet valid or
+ * its applicability has ended. A settled owner answer about that instant, never an outage (that is `UNAVAILABLE`).
+ */
 export const CurrentStorefrontApplicationUnverifiableSchema = Schema.Struct({
   ...requestIdentity,
   outcome: Schema.Literal('UNVERIFIABLE'),

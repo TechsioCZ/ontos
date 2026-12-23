@@ -22,7 +22,7 @@ it.live(
           const { runStandalonePreproposalNativeTest } = yield* Effect.promise(
             async () => await import('../support/preproposal-native-bootstrap.ts'),
           );
-          yield* runStandalonePreproposalNativeTest(false);
+          yield* runStandalonePreproposalNativeTest('basis');
           return;
         }
         const { makeRegisteredPreproposalNativeFixture, runRegisteredPreproposalBasisChain } = yield* Effect.promise(
@@ -109,7 +109,7 @@ it.live(
           const { runStandalonePreproposalNativeTest } = yield* Effect.promise(
             async () => await import('../support/preproposal-native-bootstrap.ts'),
           );
-          yield* runStandalonePreproposalNativeTest(true);
+          yield* runStandalonePreproposalNativeTest('approval');
           return;
         }
         const { makeRegisteredPreproposalNativeFixture, runRegisteredPreproposalBasisChain } = yield* Effect.promise(

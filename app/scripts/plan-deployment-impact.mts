@@ -269,7 +269,8 @@ const INFRASTRUCTURE_PHASES = {
 } as const;
 
 /** The committed declaration set a release is published from, whatever directory the repository root is. */
-const CATALOG_ARTIFACT_PATH = /(?:^|\/)topology\/authorization-catalog(?:\/[a-f0-9]{64})?\.json$/u;
+const CATALOG_ARTIFACT_PATH =
+  /(?:^|\/)topology\/(?:authorization-catalog(?:\/[a-f0-9]{64})?|access-catalog-retirements)\.json$/u;
 
 const GIT_EXECUTABLE = '/usr/bin/git';
 const PACKAGE_MANIFEST = 'package.json';
@@ -1090,7 +1091,7 @@ const isMigrationChange = (changedPath: string): boolean =>
   /(?:^|\/)(?:drizzle(?:-auth)?\/|drizzle(?:\.auth)?\.config\.ts$|schema\.ts$|prepare-[^/]+-migration\.mts$|verify-(?:auth-)?db-schema\.mts$)/u.test(
     changedPath,
   ) ||
-  /^(?:scripts\/run-zerops-migrator\.mjs|scripts\/authorization-catalog-publish\.mts|scripts\/verify-application-db-schema\.mts|scripts\/postgres\/(?:bootstrap-runtime-role\.mts|runtime-role-bootstrap\.mts|bootstrap-spicedb-database\.mts|database-login-roles\.mts|database-role-manifest\.mts|runtime-role-grants\.mts|docker-init-runtime-role\.sh))$/u.test(
+  /^(?:scripts\/run-zerops-migrator\.mjs|scripts\/(?:authorization-catalog-publish|access-catalog-retirements|release-full-access|release-staff-search)\.mts|scripts\/verify-application-db-schema\.mts|scripts\/postgres\/(?:bootstrap-runtime-role\.mts|runtime-role-bootstrap\.mts|bootstrap-spicedb-database\.mts|database-login-roles\.mts|database-role-manifest\.mts|runtime-role-grants\.mts|docker-init-runtime-role\.sh))$/u.test(
     changedPath,
   ) ||
   // The publish step and the migrator's reminder read the catalog the migrator artifact carries.

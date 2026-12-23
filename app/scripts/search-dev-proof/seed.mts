@@ -1,15 +1,20 @@
-import { Clock, DateTime, Effect, Match, Option } from 'effect';
+import { Clock, DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
 
 import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { CreateProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-category.ts';
 import { CreateProductPayloadSchema } from '../../verticals/catalog/shared/actions/create-product.ts';
+import {
+  DISCOVERY_FIELD_GRANT_CHANGE,
+  GovernDiscoveryAuthorityPayloadSchema,
+} from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
 import { RenameProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/rename-product-category.ts';
 import { executeAddProductCategoryAssignmentWithAuthorization } from '../../verticals/catalog/src/api/add-product-category-assignment-action-client.ts';
 import { executeCreateProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/create-product-category-action-client.ts';
 import { executeRenameProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/rename-product-category-action-client.ts';
 import { executeCreateProductWithAuthorization } from '../../verticals/catalog/src/api/create-product-action-client.ts';
+import { executeGovernDiscoveryAuthorityWithAuthorization } from '../../verticals/catalog/src/api/govern-discovery-authority-action-client.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import {
   CreatePartyPayloadSchema,
@@ -67,12 +72,14 @@ export const LIST_ACCESS = new Map<string, ListAccess>([
 export interface ProofRecord {
   readonly kind: 'category' | 'party' | 'product' | 'project';
   readonly marker: string;
+  readonly moduleId: string;
   readonly resourceId: string;
   readonly resourceType: string;
 }
 
 /** The run's Product as Catalog created it, for the storefront to publish and rename. */
 export interface SeededProduct {
+  readonly assignedCategoryId?: string;
   readonly marker: string;
   readonly ordinal: number;
   readonly productId: string;
@@ -106,6 +113,8 @@ const PARTY_NAME = 'Železářství Kůň s.r.o.';
 const PARTY_REGISTRY = 'party-registry';
 const CATALOG = 'catalog';
 const PROJECTS = 'projects';
+const sameProduct = Schema.toEquivalence(AddProductCategoryAssignmentPayloadSchema.fields.productRef);
+const sameCategory = Schema.toEquivalence(AddProductCategoryAssignmentPayloadSchema.fields.categoryRef);
 const CATEGORY_NAME = 'Šroubováky';
 export const PRODUCT_NAME = 'Šroubovák nerezový';
 const PROJECT_NAME = 'Rekonstrukce dílny';
@@ -146,7 +155,7 @@ export const ownerStep = <A, R>(
   });
 
 /** Party Registry's command client takes the correlation inside its options; this adapts it to one call shape. */
-const partyCommand =
+export const partyCommand =
   <Payload, Success, Failure, Requirements>(
     command: (
       payload: Payload,
@@ -230,6 +239,7 @@ const seedParty = (context: SeedContext, marker: string) =>
         record: {
           kind: 'party',
           marker,
+          moduleId: partyRef.moduleId,
           resourceId: partyRef.resourceId,
           resourceType: partyRef.resourceType,
         } satisfies ProofRecord,
@@ -251,7 +261,17 @@ const seedCategory = (context: SeedContext, marker: string) =>
       schema: CreateProductCategoryPayloadSchema,
       session: context.session,
       step: 'category',
-    }),
+    }).pipe(
+      Effect.filterOrFail(
+        ({ category, changed }) =>
+          changed &&
+          category.categoryRef.tenantId === context.session.tenantId &&
+          category.name === `${CATEGORY_NAME} ${marker}` &&
+          category.lifecycle === 'ACTIVE' &&
+          category.revision === 1,
+        () => stepFailed(PHASE, 'category', 'a new active run Category', 'mismatched creation receipt'),
+      ),
+    ),
     (created) => ({ resourceId: created.category.categoryRef.resourceId }),
   ).pipe(
     Effect.map((created) =>
@@ -261,6 +281,7 @@ const seedCategory = (context: SeedContext, marker: string) =>
           record: {
             kind: 'category',
             marker,
+            moduleId: category.categoryRef.moduleId,
             resourceId: category.categoryRef.resourceId,
             resourceType: category.categoryRef.resourceType,
           } satisfies ProofRecord,
@@ -312,6 +333,9 @@ const seedProduct = (context: SeedContext, marker: string) =>
         step: 'product',
       });
       const { productRef } = created.product;
+      if (productRef.tenantId !== context.session.tenantId || created.product.name !== `${PRODUCT_NAME} ${marker}`) {
+        return yield* stepFailed(PHASE, 'product', 'the run Product', 'mismatched creation receipt');
+      }
       // The facts are at revision 0 before their first set; the storefront rename expects 1.
       yield* governedAction({
         audience: CATALOG,
@@ -342,6 +366,7 @@ const seedProduct = (context: SeedContext, marker: string) =>
         record: {
           kind: 'product',
           marker,
+          moduleId: productRef.moduleId,
           resourceId: productRef.resourceId,
           resourceType: productRef.resourceType,
         } satisfies ProofRecord,
@@ -384,10 +409,63 @@ const seedProject = (context: SeedContext, marker: string) =>
         record: {
           kind: 'project',
           marker,
+          moduleId: 'projects.core',
           resourceId: projectId,
           resourceType: 'projects.project',
         } satisfies ProofRecord,
       })),
+    );
+  });
+
+const grantCategoryFacet = (
+  context: SeedContext,
+  categoryRef: typeof AddProductCategoryAssignmentPayloadSchema.fields.categoryRef.Type,
+) =>
+  Effect.gen(function* grant() {
+    const step = 'category facet';
+    const { resourceId, resourceType, tenantId } = categoryRef;
+    return yield* ownerStep(
+      PHASE,
+      `grant guest facet for category ${resourceId}`,
+      governedAction({
+        audience: CATALOG,
+        candidate: {
+          changes: [
+            {
+              decision: {
+                effectiveFrom: yield* isoNow,
+                revision: 1,
+                state: 'GRANTED',
+                target: {
+                  field: 'CATEGORY_IDENTITY',
+                  resourceId,
+                  resourceType,
+                  scope: 'B2C_GUEST_DISCOVERY',
+                  tenantId,
+                },
+                use: 'FACET',
+              },
+              evidenceRefs: [`${OWNER_ACTOR}:${context.runId}`],
+              expectedRevision: 0,
+              kind: DISCOVERY_FIELD_GRANT_CHANGE,
+            },
+          ],
+          reason: reason(context),
+        },
+        execute: executeGovernDiscoveryAuthorityWithAuthorization,
+        idempotencyKey: idempotencyKey(context, step),
+        phase: PHASE,
+        schema: GovernDiscoveryAuthorityPayloadSchema,
+        session: context.session,
+        step,
+      }).pipe(
+        Effect.filterOrFail(
+          ({ changes }) =>
+            changes.length === 1 && changes[0].kind === DISCOVERY_FIELD_GRANT_CHANGE && changes[0].revision === 1,
+          () => stepFailed(PHASE, step, 'one field grant at revision 1', 'mismatched authority receipt'),
+        ),
+      ),
+      ({ changes }) => ({ grantId: changes[0].id, resourceId }),
     );
   });
 
@@ -402,34 +480,60 @@ export const seedRun = (context: SeedContext) =>
     const party = yield* seedParty(context, marker(ORDINAL.party));
     const category = yield* seedCategory(context, marker(ORDINAL.category));
     const product = yield* seedProduct(context, marker(ORDINAL.product));
+    let assignedCategoryId: string | undefined;
+    let assignedCategory: typeof category = Option.none();
     if (Option.isSome(category) && Option.isSome(product)) {
-      // The Product hangs under the run Category, so the Category rename is a shared change that reaches it.
-      yield* ownerStep(
+      const { categoryRef } = category.value;
+      const { productRef } = product.value;
+      const step = 'category assignment';
+      const assignment = yield* ownerStep(
         PHASE,
         `assign product "${product.value.product.marker}" to category "${category.value.record.marker}"`,
         governedAction({
           audience: CATALOG,
           candidate: {
-            categoryRef: category.value.categoryRef,
-            productRef: product.value.productRef,
+            categoryRef,
+            productRef,
             reason: reason(context),
           },
           execute: executeAddProductCategoryAssignmentWithAuthorization,
-          idempotencyKey: idempotencyKey(context, 'category assignment'),
+          idempotencyKey: idempotencyKey(context, step),
           phase: PHASE,
           schema: AddProductCategoryAssignmentPayloadSchema,
           session: context.session,
-          step: 'category assignment',
-        }),
+          step,
+        }).pipe(
+          Effect.flatMap((assigned) =>
+            assigned.changed &&
+            assigned.assignmentRevision > 0 &&
+            sameProduct(assigned.productRef, productRef) &&
+            sameCategory(assigned.categoryRef, categoryRef)
+              ? Effect.succeed(assigned)
+              : Effect.fail(
+                  stepFailed(PHASE, step, 'the run Product and Category refs', 'mismatched first assignment receipt'),
+                ),
+          ),
+        ),
         (assigned) => ({ assignmentRevision: assigned.assignmentRevision }),
       );
+      if (Option.isSome(assignment)) {
+        assignedCategory = category;
+        const grant = yield* grantCategoryFacet(context, categoryRef);
+        if (Option.isSome(grant)) {
+          assignedCategoryId = categoryRef.resourceId;
+        }
+      }
     }
     const project = yield* seedProject(context, marker(ORDINAL.project));
     return {
       archiveProject: project.pipe(Option.map(({ archive }) => archive)),
-      product: product.pipe(Option.map((created) => created.product)),
+      product: product.pipe(
+        Option.map((created): SeededProduct =>
+          assignedCategoryId === undefined ? created.product : { ...created.product, assignedCategoryId },
+        ),
+      ),
       records: [...recordOf(party), ...recordOf(category), ...recordOf(product), ...recordOf(project)],
-      renameCategory: category.pipe(Option.map(({ rename }) => rename)),
+      renameCategory: assignedCategory.pipe(Option.map(({ rename }) => rename)),
       renameParty: party.pipe(Option.map(({ rename }) => rename)),
     } satisfies SeedResult;
   });

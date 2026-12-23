@@ -334,6 +334,10 @@ const main = (requirementsPath, verifyOnly) =>
           verification: owner.verify ? 'verified' : owner.verification,
         })),
       });
+      // Staff search must be ready before traffic. Access follows only after live publication.
+      if (requirements.mode === 'all') {
+        yield* runAppScript('scripts/release-staff-search.mts');
+      }
       return yield* serveReadiness(yield* migratorPort);
     }).pipe(Effect.tapCause((cause) => Effect.logError(Cause.pretty(cause)))),
   );

@@ -39,7 +39,7 @@ interface TextJudgment {
 }
 
 export interface BusinessCase {
-  readonly codes?: { readonly compatibility: 'strict' | 'broad'; readonly probe: string };
+  readonly codes?: { readonly compatibility: 'strict' | 'broad'; readonly prefix?: boolean; readonly probe: string };
   readonly countSizes?: readonly [string, ...string[]];
   readonly matchedMembers?: number;
   readonly order?: 'asc' | 'desc' | 'relevance';
@@ -119,6 +119,8 @@ const within = (value: number | null, range: BusinessCase['range']) =>
 
 const matchesWidth = (member: BusinessMember, width: BusinessSelection['width']) =>
   width === undefined || (member.width?.unit === width.unit && member.width.value >= width.min);
+/** A code prefix compares ASCII letters case-insensitively and needs at least two characters. */
+const folded = (value: string) => value.replaceAll(/[A-Z]/gu, (letter) => letter.toLowerCase());
 const evidenceFor = (fact: BusinessFact, test: BusinessCase, selection: BusinessSelection, text?: TextJudgment) => {
   const { available, colors, sizes, width } = selection;
   const members = fact.members ?? [];
@@ -129,26 +131,53 @@ const evidenceFor = (fact: BusinessFact, test: BusinessCase, selection: Business
       matchesWidth(member, width) &&
       (available !== true || test.policy === 'all' || member.available),
   );
-  const codes = (fact.codes ?? []).filter(({ value }) => value === test.codes?.probe);
-  const compatible = (member?: string) =>
-    codes.some((code) => test.codes?.compatibility === 'broad' || code.member === undefined || code.member === member);
+  const probe = test.codes?.probe;
+  const exactCodes = (fact.codes ?? []).filter(({ value }) => value === probe);
+  const prefixCodes = (fact.codes ?? []).filter(
+    ({ value }) =>
+      test.codes?.prefix === true &&
+      probe !== undefined &&
+      (probe.match(/./gsu)?.length ?? 0) >= 2 &&
+      folded(value).startsWith(folded(probe)),
+  );
+  const incidentOn = (member?: string) => (code: { readonly member?: string }) =>
+    test.codes?.compatibility === 'broad' || code.member === undefined || code.member === member;
+  const compatible = (member?: string) => [...exactCodes, ...prefixCodes].some(incidentOn(member));
   const browse = test.text === undefined && test.codes === undefined;
   const matching = witnesses.filter(({ id }) => browse || text !== undefined || compatible(id));
   const productOnly =
     members.length === 0 && unrestricted(colors) && unrestricted(sizes) && available !== true && width === undefined;
   const admitted = matching.length > 0 || (productOnly && (browse || text !== undefined || compatible()));
   const memberIds = matching.map(({ id }) => id);
-  const codeMatches = codes
-    .filter(({ member }) => test.codes?.compatibility === 'broad' || member === undefined || memberIds.includes(member))
-    .map(({ value: _value, ...evidence }) => evidence);
-  return { admitted, codeMatches, matching, memberIds, text };
+  const onHit = ({ member }: { readonly member?: string }) =>
+    test.codes?.compatibility === 'broad' || member === undefined || memberIds.includes(member);
+  const exact = exactCodes.filter(onHit);
+  // A hit lists its exact codes; one without any lists the least code the probe starts.
+  const [least] = prefixCodes
+    .filter(onHit)
+    .toSorted(
+      (left, right) =>
+        compare(left.kind, right.kind) ||
+        compare(left.value, right.value) ||
+        compare(left.state, right.state) ||
+        compare(left.target, right.target),
+    );
+  const listed = exact.length > 0 || least === undefined ? exact : [least];
+  const codePrefix = exact.length === 0 && listed.length > 0;
+  const codeMatches = listed.map(({ value: _value, ...evidence }) => evidence);
+  return { admitted, codeMatches, codePrefix, exact, matching, memberIds, text };
 };
 
 const qualify = (fact: BusinessFact, test: BusinessCase, selection: BusinessSelection, judgment?: TextJudgment) => {
   if (!admitsProduct(fact, test, selection)) {
     return [];
   }
-  const { admitted, codeMatches, matching, memberIds, text } = evidenceFor(fact, test, selection, judgment);
+  const { admitted, codeMatches, codePrefix, exact, matching, memberIds, text } = evidenceFor(
+    fact,
+    test,
+    selection,
+    judgment,
+  );
   const members = fact.members ?? [];
   const price =
     members.length === 0
@@ -158,27 +187,26 @@ const qualify = (fact: BusinessFact, test: BusinessCase, selection: BusinessSele
     return [];
   }
   const metric = test.order === 'asc' || test.order === 'desc' || test.range !== undefined;
-  const historical = codeMatches.some(({ state }) => state === 'historical');
+  const historical = exact.some(({ state }) => state === 'historical');
   const tier = (test.priorities ?? ordinaryOrder).find(
     (candidate) =>
       candidate === text?.lexical ||
       (text?.exactTitle === true && candidate === exactTitle) ||
       (historical && candidate === historicalCode),
   );
-  return [
-    {
-      codeMatches,
-      id: fact.id,
-      matchedMembers: memberIds.slice(0, test.matchedMembers),
-      price: metric ? price : undefined,
-      protected: test.order === 'relevance' && codeMatches.some(({ state }) => state === 'current'),
-      // All judged scoring slots in this fixture match the class-A title field.
-      score: (text?.slots.length ?? 0) * 1000,
-      slots: text?.slots,
-      tier,
-      title: fact.title,
-    },
-  ];
+  const hit = {
+    codeMatches,
+    id: fact.id,
+    matchedMembers: memberIds.slice(0, test.matchedMembers),
+    price: metric ? price : undefined,
+    protected: test.order === 'relevance' && exact.some(({ state }) => state === 'current'),
+    // All judged scoring slots in this fixture match the class-A title field.
+    score: (text?.slots.length ?? 0) * 1000,
+    slots: text?.slots,
+    tier,
+    title: fact.title,
+  };
+  return [codePrefix ? { ...hit, codePrefix: true as const } : hit];
 };
 
 /** Issue judgments supply only lexical evidence; membership, witnesses, minima and counts come from raw facts. */

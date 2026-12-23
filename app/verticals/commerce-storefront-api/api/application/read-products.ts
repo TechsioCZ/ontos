@@ -7,12 +7,12 @@ import type {
   StorefrontProductsListQuery,
 } from '@app/commerce-storefront-api-contracts/products';
 import {
-  projectProductDetail,
   projectProductAvailability,
   projectProductAvailabilityAnswer,
   projectProductList,
   projectProductPrice,
 } from '../ingress/product-projection.ts';
+import { publicDetail } from './read-page.ts';
 import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
@@ -217,8 +217,13 @@ export const answerAvailability = Effect.fn('ProductsIngress.availability')(func
   request: VariantPurchase,
   channel: StorefrontChannelRequestContext,
 ) {
-  const { finishBy, purchase, purchasingContext } = yield* visiblePurchase(request, channel, 'products.availability');
-  const answer = yield* readProductAvailability(channel, purchasingContext, purchase, finishBy);
+  const { finishBy, marketId, purchase, purchasingContext } = yield* visiblePurchase(
+    request,
+    channel,
+    'products.availability',
+  );
+  // Stock is asked only for the Market Assortment decided and the purchasing context was issued for.
+  const answer = yield* readProductAvailability(channel, purchasingContext, { ...purchase, marketId }, finishBy);
   return projectProductAvailabilityAnswer(purchase.productId, projectProductAvailability(purchase, answer));
 });
 
@@ -227,7 +232,7 @@ export const answerPublicB2bDetail = Effect.fn('ProductsIngress.publicB2bDetail'
   channel: StorefrontChannelRequestContext,
 ) {
   const visible = yield* readVisibleProduct(channel, { ...request.query, productId: request.params.productId });
-  const detail = projectProductDetail(visible.product);
+  const detail = yield* publicDetail(channel, visible.product);
   return { ...detail, channel: 'B2B' as const };
 });
 

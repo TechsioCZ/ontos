@@ -18,7 +18,7 @@ import {
   observeDiscoveryIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 
-describe('native Discovery fixture oracle', () => {
+describe('Discovery fixture oracle', () => {
   it('pins immutable expectations to a fixture ID and revision', () => {
     const revisions = discoveryExpectedFacts['guest-czech-mug'];
     const { 1: facts } = revisions;
@@ -28,18 +28,43 @@ describe('native Discovery fixture oracle', () => {
     expect(Object.isFrozen(revisions)).toBe(true);
     expect(Object.isFrozen(facts)).toBe(true);
     expect(Object.isFrozen(facts.intent)).toBe(true);
-    expect(Object.isFrozen(facts.title)).toBe(true);
-    expect(Object.isFrozen(facts.title.visibleProducts)).toBe(true);
-    expect(Object.isFrozen(facts.exactSku)).toBe(true);
-    expect(facts).toEqual({
-      exactSku: { product: 'permitted', variantHint: 'permittedVariant' },
-      intent: {
-        hiddenTitle: 'Horní hrnek - skrytý',
-        languageTag: 'cs',
-        permittedSku: 'NATIVE-MUG-CS-001',
-        permittedTitle: 'Horní hrnek - viditelný',
-      },
-      title: { query: 'Horní hrnek', visibleProducts: ['permitted'] },
+    for (const question of [facts.title, facts.exactSku, facts.packageGtin]) {
+      expect(Object.isFrozen(question)).toBe(true);
+      expect(Object.isFrozen(question.visibleProducts)).toBe(true);
+      expect(Object.isFrozen(question.codeMatches)).toBe(true);
+    }
+    expect(Object.isFrozen(facts.exactSku.codeMatches[0])).toBe(true);
+    expect(Object.isFrozen(facts.exactSku.exactTarget)).toBe(true);
+    expect(facts.intent).toStrictEqual({
+      hiddenTitle: 'Horní hrnek - skrytý',
+      languageTag: 'cs-CZ',
+      permittedSku: 'NATIVE-MUG-CS-001',
+      permittedTitle: 'Horní hrnek - viditelný',
+    });
+  });
+
+  it('expects only the permitted Product and reserves the exact Variant and Current SKU reason for H1-03', () => {
+    const {
+      1: { exactSku, title },
+    } = discoveryExpectedFacts['guest-czech-mug'];
+    expect(exactSku).toStrictEqual({
+      codeMatches: [{ code: 'SKU', historical: false, kind: 'code' }],
+      exactTarget: { kind: 'variant', variantId: 'permittedVariant' },
+      query: 'NATIVE-MUG-CS-001',
+      visibleProducts: ['permitted'],
+    });
+    expect(title).toStrictEqual({ codeMatches: [], query: 'Horní hrnek', visibleProducts: ['permitted'] });
+  });
+
+  it('expects a Current packaging GTIN to identify only the permitted Product', () => {
+    const {
+      1: { packageGtin },
+    } = discoveryExpectedFacts['guest-czech-mug'];
+    expect(Object.isFrozen(packageGtin.codeMatches[0])).toBe(true);
+    expect(packageGtin).toStrictEqual({
+      codeMatches: [{ code: 'GTIN', historical: false, kind: 'code' }],
+      query: '4006381333931',
+      visibleProducts: ['permitted'],
     });
   });
 
@@ -64,8 +89,19 @@ const pendingDelivery = {
   lease_delivery_id: 'fixture-lease-holder',
   lease_settlement: 'failed',
   lease_status: 'pending',
+  projection_revision: '00000000-0000-4000-8000-000000000005:1:3:0',
   request_settlement: 'completed',
   request_status: 'done',
+};
+const deferredDelivery = {
+  ...pendingDelivery,
+  idle: true,
+  lease_settlement: 'deferred',
+  projection_revision: '00000000-0000-4000-8000-000000000005:2:4:0',
+};
+const idleObservation = {
+  deliveryId: deferredDelivery.lease_delivery_id,
+  projectionRevision: deferredDelivery.projection_revision,
 };
 
 describe('native Discovery runner observation', () => {
@@ -85,13 +121,11 @@ describe('native Discovery runner observation', () => {
     Effect.gen(function* waitForFreshDeferral() {
       const start = yield* Clock.currentTimeMillis;
       const read = Clock.currentTimeMillis.pipe(
-        Effect.map((now) => [
-          now - start >= 46_000 ? { ...pendingDelivery, idle: true, lease_settlement: 'deferred' } : pendingDelivery,
-        ]),
+        Effect.map((now) => [now - start >= 46_000 ? deferredDelivery : pendingDelivery]),
       );
       const running = yield* observeDiscoveryIdle(read, 55_000).pipe(Effect.forkChild);
       yield* TestClock.adjust('46 seconds');
-      expect(yield* Fiber.join(running)).toBe('fixture-lease-holder');
+      expect(yield* Fiber.join(running)).toStrictEqual(idleObservation);
     }),
   );
 
@@ -122,12 +156,10 @@ describe('native Discovery runner observation', () => {
                 });
           }),
       ).pipe(Effect.forkChild);
-      const read = Effect.sync(() => [
-        polls > 1 ? { ...pendingDelivery, idle: true, lease_settlement: 'deferred' } : pendingDelivery,
-      ]);
+      const read = Effect.sync(() => [polls > 1 ? deferredDelivery : pendingDelivery]);
       const observer = yield* observeDiscoveryIdle(read, 500).pipe(Effect.forkChild);
       yield* TestClock.adjust('200 millis');
-      expect(yield* Fiber.join(observer)).toBe(pendingDelivery.lease_delivery_id);
+      expect(yield* Fiber.join(observer)).toStrictEqual(idleObservation);
       yield* Fiber.interrupt(worker);
     }),
   );

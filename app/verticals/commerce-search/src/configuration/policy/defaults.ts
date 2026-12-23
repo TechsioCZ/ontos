@@ -27,7 +27,7 @@ const builtInFacet = (
  * retrieval is off, with EXPAND as the membership mode it gets once it is explicitly enabled.
  * Descriptive attributes are neither searched nor faceted until a Tenant opts them in. Category
  * and Content fields are weighted inside their own group; the Category description and Content text
- * are off, as no group owner matches them yet. A semantic-only match ranks below every
+ * remain off for Tenants pinned to v1. A semantic-only match ranks below every
  * other ordinary tier.
  */
 export const discoveryDefaultsV1: BusinessDefaults = {
@@ -69,4 +69,24 @@ export const discoveryDefaultsV1: BusinessDefaults = {
   },
   schemaVersion: 1,
   version: BUSINESS_DEFAULTS_VERSION,
+};
+
+/** Only Current published Content text is eligible. Catalog publishes Category labels, not descriptions. */
+export const discoveryDefaultsV2: BusinessDefaults = {
+  ...discoveryDefaultsV1,
+  options: {
+    ...discoveryDefaultsV1.options,
+    fields: discoveryDefaultsV1.options.fields.map((field) =>
+      field.key.kind === 'CONTENT_TEXT' ? { ...field, enabled: true } : field,
+    ),
+  },
+  version: 'ontos-commerce-search-defaults-v2',
+};
+export interface DefaultsCatalog {
+  readonly currentVersion: string;
+  readonly documents: ReadonlyMap<string, BusinessDefaults>;
+}
+export const BusinessDefaultsCatalog: DefaultsCatalog = {
+  currentVersion: discoveryDefaultsV2.version,
+  documents: new Map([discoveryDefaultsV1, discoveryDefaultsV2].map((document) => [document.version, document])),
 };

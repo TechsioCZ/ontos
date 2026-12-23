@@ -16,6 +16,7 @@
     { "path": "../catalog-selection-contracts" },
     { "path": "../commerce-customer-context-contracts" },
     { "path": "../core-runtime" },
-    { "path": "../shared-contracts" }
+    { "path": "../shared-contracts" },
+    { "path": "../storefront-registry-contracts" }
   ]
 }

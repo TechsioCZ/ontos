@@ -116,6 +116,7 @@ export const pricingMcpContribution = defineOntosMcpContribution({
     'commitment-confirmation-verification': 'hidden',
     'contractual-discount-result-lookup': 'hidden',
     'currency-support-result-lookup': 'hidden',
+    'current-pricing-alternatives': 'hidden',
     'current-pricing-decision': {
       title: {
         cs: 'Aktuální cenové posouzení',

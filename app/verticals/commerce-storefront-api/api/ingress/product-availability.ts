@@ -1,8 +1,11 @@
 import { CurrentAvailabilityRequestSchema } from '@app/availability-contracts/current-availability';
 import { executeCurrentAvailabilityWithAuthorization } from '@app/availability-contracts/current-availability/client';
+import { availabilityMaterialOwners } from '@app/availability-contracts/current-availability-values';
+import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
 import type { StorefrontPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { StorefrontGuestSessionRefSchema } from '@app/commerce-storefront-api-contracts/request-headers';
+import { Clock, DateTime, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
 import type { ProductAvailabilityQuestion } from './product-projection.ts';
@@ -14,12 +17,105 @@ const catalogRef = (resourceType: string, resourceId: string, tenantId: string) 
   tenantId,
 });
 
-/** Availability's own answer about the exact purchase, as the storefront workload, for the issued context. */
+const sameSelection = Schema.toEquivalence(CurrentAvailabilityRequestSchema.fields.selection);
+const sameQuantity = Schema.toEquivalence(CurrentAvailabilityRequestSchema.fields.quantity);
+type VisibleQuestion = ProductAvailabilityQuestion & { readonly marketId: string };
+type Decision = AvailabilityConsumerResponse['currentDecision'];
+type IssuedView = Extract<StorefrontPurchasingContextView, { outcome: 'ISSUED' }>;
+
+export const millis = (instant: string) => {
+  const parsed = DateTime.make(instant);
+  return Option.isSome(parsed) && DateTime.formatIso(parsed.value) === instant
+    ? DateTime.toEpochMillis(parsed.value)
+    : Number.NaN;
+};
+
+const currentMaterials = (
+  { evaluatedAt, materialEvidence: entries, purchasingContext }: Decision,
+  view: IssuedView,
+  evaluated: number,
+  received: number,
+) =>
+  entries.length === availabilityMaterialOwners.length &&
+  availabilityMaterialOwners.every((owner) => entries.some((entry) => entry.owner === owner)) &&
+  entries.every(
+    ({ businessAt, evidenceRef, observedAt, owner, sourceRevisionRefs, validFrom, validUntil }) =>
+      // Inventory can observe stock after CCC sets the evaluation time, but never after receipt.
+      millis(observedAt) <= received &&
+      millis(businessAt) <= received &&
+      (owner !== 'COMMERCE_PURCHASING_CONTEXT' ||
+        (evidenceRef === purchasingContext.verificationRef &&
+          sourceRevisionRefs.length === 2 &&
+          sourceRevisionRefs[0] === purchasingContext.contextRevision &&
+          businessAt === evaluatedAt &&
+          validFrom === view.operationTime &&
+          validUntil === view.validUntil &&
+          evaluated <= millis(observedAt))) &&
+      millis(validFrom) <= evaluated &&
+      (validUntil === undefined || received < millis(validUntil)),
+  );
+
+const isGuestSession = Schema.is(StorefrontGuestSessionRefSchema);
+
+export const sameGuest = (
+  channel: StorefrontChannelRequestContext,
+  { accessDecision, actor, subject }: NonNullable<IssuedView['purchasingContext']>,
+) =>
+  actor.kind === 'GUEST' &&
+  subject.kind === 'GUEST' &&
+  actor.guestSessionRef === subject.guestSessionRef &&
+  actor.guestEvidenceRef === subject.guestEvidenceRef &&
+  (channel.guestSessionRef === undefined
+    ? actor.guestSessionRef === `ccc:display-only:no-guest-session:${accessDecision.decisionRevision}` &&
+      actor.guestEvidenceRef === `ccc:display-only:no-owner-evidence:${accessDecision.decisionRevision}`
+    : channel.guestSessionRef === actor.guestSessionRef &&
+      isGuestSession(actor.guestSessionRef) &&
+      actor.guestEvidenceRef === actor.guestSessionRef.replace('ccc:guest-session:', 'ccc:guest-evidence:'));
+
+export const sameContext = (
+  channel: StorefrontChannelRequestContext,
+  view: IssuedView,
+  { contextRef, contextRevision, dimensions, scope }: Decision['purchasingContext'],
+) =>
+  contextRef === view.marketContextRef &&
+  contextRevision === view.purchasingContext?.contextRevision &&
+  scope.tenantId === channel.tenantId &&
+  scope.channelId === view.channelId &&
+  scope.legalEntityId === view.sellingLegalEntityId &&
+  scope.marketId === view.marketId &&
+  dimensions !== undefined &&
+  dimensions.ownerRef === contextRef &&
+  dimensions.ownerRevisionRef === contextRevision &&
+  dimensions.cartRef === undefined &&
+  dimensions.choicesEvidenceRef === undefined &&
+  dimensions.locale === undefined &&
+  dimensions.storefrontRef === channel.storefrontAppId;
+
+/** Bind the decoded answer to the complete owner question, including optional Catalog selection dimensions. */
 const askAvailability = Effect.fn('ProductsIngress.availability')(function* askAvailability(
   channel: StorefrontChannelRequestContext,
-  contextResolutionRef: string,
-  { packageOption, productId, quantity, unitId, variantId }: ProductAvailabilityQuestion,
+  view: IssuedView,
+  { marketId, packageOption, productId, quantity, unitId, variantId }: VisibleQuestion,
+  started: number,
+  finishBy: number,
 ) {
+  const { purchasingContext: issued } = view;
+  const ready = yield* Clock.currentTimeMillis;
+  const operationTime = millis(view.operationTime);
+  const until = Math.min(finishBy, millis(view.validUntil));
+  if (
+    issued === undefined ||
+    view.marketId !== marketId ||
+    issued.contextRef !== view.marketContextRef ||
+    view.channelId !== channel.channel ||
+    view.channelId !== 'B2C' ||
+    view.sellingLegalEntityId !== channel.sellingLegalEntityId ||
+    issued.currencyResolution.currencyCode !== view.currencyCode ||
+    !sameGuest(channel, issued) ||
+    !(started <= ready && channel.startedAtMillis <= operationTime && operationTime <= ready && ready < until)
+  ) {
+    return Option.none();
+  }
   const { tenantId } = channel;
   const loose = {
     productRef: catalogRef('commerce.catalog.product', productId, tenantId),
@@ -32,19 +128,47 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
   };
   const payload = yield* Schema.decodeUnknownEffect(CurrentAvailabilityRequestSchema)({
     // Availability resolves the reference with Customer Context; it states no context fact of its own.
-    contextResolutionRef,
+    contextResolutionRef: issued.contextRef,
     quantity: { amount: quantity, unitRef: catalogRef('commerce.catalog.product-unit', unitId, tenantId) },
     representedInBundle: false,
     requestedUse: 'INFORMATIONAL',
     selection: packageOption === undefined ? loose : { ...loose, packageOption: packOf(packageOption) },
   });
   const delegation = yield* channel.delegate('availability');
-  return yield* executeCurrentAvailabilityWithAuthorization(
+  const sent = yield* Clock.currentTimeMillis;
+  if (!(ready <= sent && sent < until)) {
+    return Option.none();
+  }
+  const answer = yield* executeCurrentAvailabilityWithAuthorization(
     payload,
     Redacted.value(delegation.authorization),
     channel.correlationId,
     { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
-  ).pipe(Effect.provideContext(channelOutboundTransport));
+  ).pipe(Effect.provideContext(channelOutboundTransport), Effect.timeout(Duration.millis(until - sent)));
+  const received = yield* Clock.currentTimeMillis;
+  const decision = answer.currentDecision;
+  const evaluated = millis(decision.evaluatedAt);
+  // CCC resolves the issued reference again for Availability. That resolution, not issuance, dates the use.
+  return Option.some(answer).pipe(
+    Option.filter(
+      () =>
+        sent <= evaluated &&
+        evaluated <= received &&
+        received < until &&
+        decision.useBoundary.requiredAt === decision.evaluatedAt &&
+        decision.useBoundary.kind === payload.requestedUse &&
+        decision.authority === 'INFORMATIONAL_ONLY' &&
+        decision.currentness === 'OWNER_VERIFIED_CURRENT' &&
+        answer.bundleDisposition === 'NOT_REPRESENTED' &&
+        answer.originalDecision === undefined &&
+        decision.purchasingContext.verificationRef ===
+          `ccc:display-only:verification:${issued.accessDecision.decisionRevision}` &&
+        sameContext(channel, view, decision.purchasingContext) &&
+        sameSelection(payload.selection, decision.selection) &&
+        sameQuantity(payload.quantity, decision.quantity) &&
+        currentMaterials(decision, view, evaluated, received),
+    ),
+  );
 });
 
 /**
@@ -57,14 +181,18 @@ export const readProductAvailability = Effect.fn('ProductsIngress.optionalAvaila
 >(
   channel: StorefrontChannelRequestContext,
   purchasingContext: Effect.Effect<StorefrontPurchasingContextView, ContextError, ContextRequirements>,
-  question: ProductAvailabilityQuestion,
+  question: VisibleQuestion,
   finishBy: number,
 ) {
-  const remaining = Math.max(0, finishBy - (yield* Clock.currentTimeMillis));
+  const started = yield* Clock.currentTimeMillis;
+  if (!(channel.startedAtMillis <= started && started < finishBy)) {
+    return Option.none();
+  }
+  const remaining = finishBy - started;
   return yield* purchasingContext.pipe(
     Effect.flatMap((view) =>
-      view.outcome === 'ISSUED' && view.purchasingContext !== undefined
-        ? askAvailability(channel, view.purchasingContext.contextRef, question).pipe(Effect.map(Option.some))
+      view.outcome === 'ISSUED'
+        ? askAvailability(channel, view, question, started, finishBy)
         : Effect.logWarning('No purchasing context was issued for the optional availability', {
             outcome: view.outcome,
           }).pipe(Effect.as(Option.none())),

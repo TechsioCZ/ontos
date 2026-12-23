@@ -15,6 +15,7 @@ import { captureCatalogActionResult } from '../persistence/catalog-action-result
 import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
+  categoryChangeNotice,
   categoryEventPayload,
   categoryPersistenceServiceFactory,
   crossTenantFailure,
@@ -64,6 +65,7 @@ export const handleReactivateProductCategory = Effect.fn('ReactivateProductCateg
         'commerce.catalog.product-category-reactivated.v1',
         outcome.category.categoryRef.resourceId,
         categoryEventPayload(result),
+        categoryChangeNotice(context.scope.tenantId, 'REACTIVATED', result),
       );
     }
     return result;

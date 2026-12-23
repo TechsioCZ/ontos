@@ -23,13 +23,13 @@ import { AssociateStorefrontPayloadSchema } from '../../verticals/commerce-marke
 import { executeAssociateStorefrontWithAuthorization } from '../../verticals/commerce-market-catalog/src/api/associate-storefront-action-client.ts';
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { RequestSearchProjectionWorkPayloadSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
-import { SaveSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
-import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
+import { SaveStorefrontSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
+import { ValidateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verticals/commerce-search/src/api/request-search-projection-work-action-client.ts';
 import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
-import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
-import { executeValidateSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
+import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
+import { executeValidateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-storefront-search-configuration-action-client.ts';
 import { RegisterStorefrontApplicationPayloadSchema } from '../../verticals/storefront-registry/shared/actions/register-storefront-application.ts';
 import { RegisterStorefrontClientBindingPayloadSchema } from '../../verticals/storefront-registry/shared/actions/storefront-client-binding.ts';
 import { executeRegisterStorefrontApplicationWithAuthorization } from '../../verticals/storefront-registry/src/api/register-storefront-application-action-client.ts';
@@ -75,8 +75,15 @@ const TENANT_KEY_STEP = 'owner api key for the tenant context';
 const SHELL = 'shell-super-app';
 const CONFIGURATION_STEP = 'storefront search configuration';
 const isFailed = Schema.is(FailedOutcomeSchema);
-/** Validation problems that clear on their own: the storefront's first slice and its profile lanes are still building. */
-const BUILDING_PROBLEMS: ReadonlySet<string> = new Set(['NO_ACTIVE_SLICE', 'PROFILE_GENERATION_REQUIRED']);
+/**
+ * Validation problems that clear on their own: the storefront's first slice, its profile lanes and its Category and
+ * Content units are still building.
+ */
+const BUILDING_PROBLEMS: ReadonlySet<string> = new Set([
+  'GROUP_GENERATION_REQUIRED',
+  'NO_ACTIVE_SLICE',
+  'PROFILE_GENERATION_REQUIRED',
+]);
 const ASSOCIATION_STEP = 'storefront market association';
 
 export type StorefrontMarket = Pick<typeof CreateMarketResultSchema.Type, 'definitionRevisionRef' | 'marketRef'>;
@@ -494,9 +501,9 @@ const configurationHead = (input: StorefrontSetupInput) => {
 };
 
 /**
- * The storefront's own search configuration, saved, validated and activated through Search's Actions. It turns off
- * what no installed owner can answer here: the Category and Content groups of Full Search and suggestions (no
- * `catalog.category-public` or `content.publication` reader) and price-matched selections (no `pricing.listing-price`).
+ * The storefront's own search configuration, saved, validated and activated through Search's Actions. It serves the
+ * Category and Content groups of Full Search and suggestions (Catalog's public Categories, Content's publications), and
+ * turns off what no installed owner can answer here: price-matched selections (no `pricing.listing-price`).
  * Validation needs an ACTIVE slice of the storefront and the profile lanes it requests, so it is repeated while they
  * are still building.
  */
@@ -512,8 +519,7 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
           {
             kind: 'STOREFRONT',
             options: {
-              autocompleteLimits: { categories: 0, content: 0 },
-              fullSearch: { categories: false, content: false },
+              fullSearch: { categories: true, content: true },
               priceAvailabilityPolicy: 'PRODUCT_LEVEL',
             },
             storefrontAppId,
@@ -521,10 +527,10 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
         ],
         target,
       },
-      execute: executeSaveSearchConfigurationDraftWithAuthorization,
+      execute: executeSaveStorefrontSearchConfigurationDraftWithAuthorization,
       idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} draft`),
       phase: PHASE,
-      schema: SaveSearchConfigurationDraftPayloadSchema,
+      schema: SaveStorefrontSearchConfigurationDraftPayloadSchema,
       session: input.session,
       step: `${CONFIGURATION_STEP} draft`,
     });
@@ -534,10 +540,10 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
         governedAction({
           audience: SEARCH,
           candidate: { expectedGeneration: head.generation, revisionId: saved.revisionId, target },
-          execute: executeValidateSearchConfigurationWithAuthorization,
+          execute: executeValidateStorefrontSearchConfigurationWithAuthorization,
           idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} validate ${String(count)}`),
           phase: PHASE,
-          schema: ValidateSearchConfigurationPayloadSchema,
+          schema: ValidateStorefrontSearchConfigurationPayloadSchema,
           session: input.session,
           step: `${CONFIGURATION_STEP} validate`,
         }),

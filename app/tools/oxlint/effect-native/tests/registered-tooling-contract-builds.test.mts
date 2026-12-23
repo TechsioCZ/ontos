@@ -12,10 +12,23 @@ describe('registered tooling ownership', () => {
     try {
       writeFileSync(path.join(owner, 'package.json'), '{"scripts":{"check":"node ./main.mts"}}');
       writeFileSync(path.join(owner, 'main.mts'), 'export const main = 1;\n');
-      mkdirSync(path.join(owner, '.ontos-contract-AbC123'));
-      writeFileSync(path.join(owner, '.ontos-contract-AbC123', 'entry.mts'), 'export const = ');
+      const bundle = path.join(
+        owner,
+        'verticals',
+        'catalog',
+        '.codex',
+        'module-contract-bundles',
+        '.ontos-contract-AbC123',
+      );
+      mkdirSync(bundle, { recursive: true });
+      writeFileSync(path.join(bundle, 'entry.mts'), 'export const = ');
 
       expect(registeredToolingPackageOwner(path.join(owner, 'main.mts'))).toBe(owner);
+
+      const lookalike = path.join(owner, '.ontos-contract-AbC123');
+      mkdirSync(lookalike);
+      writeFileSync(path.join(lookalike, 'entry.mts'), 'export const = ');
+      expect(registeredToolingPackageOwner(path.join(owner, 'main.mts'))).toBeNull();
     } finally {
       rmSync(owner, { force: true, recursive: true });
     }

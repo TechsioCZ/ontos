@@ -1,3 +1,4 @@
+import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -6,6 +7,7 @@ import {
   sameOperation,
   widensSurface,
 } from '../../src/access/changes/catalog-diff.ts';
+import { CatalogRetirementSchema, CatalogSnapshotSchema, StoredCatalogSnapshotSchema } from '../../src/access/model.ts';
 import { entry, failureOf, snapshot, succeeded } from './access-changes-fixtures.ts';
 
 const previous = snapshot(
@@ -218,6 +220,52 @@ it('reports the risk of a split parent and of a removed capability', () => {
   expect(drafts.find(({ kind }) => kind === 'removed')?.previousRisk).toBe('critical');
   // A split waits for review: it never carries the parent's cells.
   expect(drafts.find(({ kind }) => kind === 'split')?.carriesCells).toBe(false);
+});
+
+it('never carries a retired grant through a rename, split or merge', () => {
+  const gone = entry({ key: 'test.party.gone' });
+  const retired = [{ key: gone.key, moduleKey: gone.moduleKey, reason: 'Obsolete', retiredIn: 'v2' }];
+  for (const schema of [CatalogSnapshotSchema, StoredCatalogSnapshotSchema]) {
+    const valid = Schema.is(schema);
+    expect(valid(current)).toBe(true);
+    expect(valid({ ...current, retired })).toBe(true);
+    for (const lineage of [
+      { renamedFrom: [gone.key] },
+      { splitFrom: gone.key },
+      { renamedFrom: ['test.party.other', gone.key] },
+    ]) {
+      const release = snapshot([entry({ key: 'test.party.successor', lineage })], 50);
+      expect(valid(release)).toBe(true);
+      expect(valid({ ...release, retired })).toBe(false);
+    }
+  }
+});
+
+it('excludes release line and field separators from both retirement text fields', () => {
+  const gone = entry({ key: 'test.party.gone' });
+  const retirement = { key: gone.key, moduleKey: gone.moduleKey, reason: 'Obsolete, replaced', retiredIn: 'v2' };
+  const valid = Schema.is(CatalogRetirementSchema);
+  expect(valid(retirement)).toBe(true);
+  for (const separator of ['\n', '\u001F']) {
+    expect(valid({ ...retirement, reason: `Obsolete${separator}` })).toBe(false);
+    expect(valid({ ...retirement, retiredIn: `v2${separator}` })).toBe(false);
+  }
+});
+
+it('omits only explicit retirements from removal review and still reviews broader access', () => {
+  const gone = entry({ key: 'test.party.gone' });
+  const silent = entry({ key: 'test.party.silent' });
+  const before = snapshot([gone, silent, entry({ key: 'test.party.risk', risk: 'routine' })], 1);
+  const after = {
+    ...snapshot([entry({ key: 'test.party.risk', risk: 'sensitive' })], 2),
+    retired: [{ key: gone.key, moduleKey: gone.moduleKey, reason: 'Obsolete', retiredIn: 'v2' }],
+  };
+  expect(
+    succeeded(diffCatalogSnapshots(before, after)).map(({ capabilityKey, kind }) => [capabilityKey, kind]),
+  ).toEqual([
+    ['test.party.risk', 'risk_changed'],
+    ['test.party.silent', 'removed'],
+  ]);
 });
 
 it('requires individual review when an owner changes meaning without changing the key or risk', () => {

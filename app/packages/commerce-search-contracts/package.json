@@ -2,16 +2,23 @@
   "name": "@app/commerce-search-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Commerce Search-owned public storefront discovery contracts (listing, Full Search, suggestions) and generated clients.",
+  "description": "Commerce Search-owned public storefront discovery contracts (listing, Full Search, suggestions) and generated clients, and the staff-authorized Guest preview read.",
   "type": "module",
   "exports": {
+    "./domain/company-selection": "./src/domain/company-selection.ts",
+    "./domain/configuration-identity": "./src/domain/configuration-identity.ts",
     "./domain/discovery-result": "./src/domain/discovery-result.ts",
     "./domain/facets": "./src/domain/facets.ts",
+    "./domain/full-search-intent": "./src/domain/full-search-intent.ts",
     "./domain/identity": "./src/domain/identity.ts",
     "./domain/match-reasons": "./src/domain/match-reasons.ts",
+    "./domain/preview": "./src/domain/preview.ts",
+    "./domain/retail-price-order": "./src/domain/retail-price-order.ts",
     "./domain/storefront-link": "./src/domain/storefront-link.ts",
     "./domain/storefront-search": "./src/domain/storefront-search.ts",
     "./domain/target-hint": "./src/domain/target-hint.ts",
+    "./guest-preview": "./src/apis/guest-preview.ts",
+    "./guest-preview/client": "./src/api/guest-preview-client.ts",
     "./storefront-product-search": "./src/apis/storefront-product-search.ts",
     "./storefront-product-search/client": "./src/api/storefront-product-search-client.ts",
     "./storefront-search": "./src/apis/storefront-search.ts",
@@ -28,6 +35,7 @@
     "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@app/storefront-registry-contracts": "workspace:*",
     "effect": "4.2.1"
   },
   "devDependencies": {
@@ -38,6 +46,7 @@
   "ontosContractOwner": {
     "appId": "commerce-search",
     "moduleApis": [
+      "guest-preview",
       "storefront-product-search",
       "storefront-search",
       "storefront-search-suggestions"

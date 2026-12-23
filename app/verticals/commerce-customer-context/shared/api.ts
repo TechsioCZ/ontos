@@ -24,7 +24,10 @@ import { AssignConsentPortalRolesActionApi } from './apis/assign-consent-portal-
 import { AssignCounterpartyPriceGroupActionApi } from './apis/assign-counterparty-price-group-action.ts';
 import { AssignCustomerGroupActionApi } from './apis/assign-customer-group-action.ts';
 import { AssignCustomerPriceGroupActionApi } from './apis/assign-customer-price-group-action.ts';
+import { AssortmentRetailProfileCurrentApi } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
 import { AttributeGuestRetailCustomerActionApi } from './apis/attribute-guest-retail-customer-action.ts';
+import { B2bDiscoveryCounterpartiesApi } from '@app/commerce-customer-context-contracts/b2b-discovery-counterparties';
+import { B2bDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
 import { BindRetailPortalProfileActionApi } from './apis/bind-retail-portal-profile-action.ts';
 import { BootstrapCounterpartyAccessAdministratorActionApi } from './apis/bootstrap-counterparty-access-administrator-action.ts';
 import { ChangeCounterpartyPurchaseLimitActionApi } from './apis/change-counterparty-purchase-limit-action.ts';
@@ -99,6 +102,7 @@ import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resol
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
 import { IssueGuestSessionActionApi } from './apis/issue-guest-session-action.ts';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { MarketBootstrapPolicyCurrentApi } from './apis/market-bootstrap-policy-current.ts';
 import { MarketBootstrapResolutionApi } from './apis/market-bootstrap-resolution.ts';
@@ -176,6 +180,7 @@ import { SavedAddressSourceReceiptApi } from './apis/saved-address-source-receip
 import { SetCustomerProfileNoteActionApi } from './apis/set-customer-profile-note-action.ts';
 import { SetDefaultBillingAddressActionApi } from './apis/set-default-billing-address-action.ts';
 import { SetDefaultDeliveryDestinationActionApi } from './apis/set-default-delivery-destination-action.ts';
+import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { SourceProfileSubjectApi } from './apis/source-profile-subject.ts';
 import { StartPortalEnrollmentActionApi } from './apis/start-portal-enrollment-action.ts';
 import { StorefrontPurchasingContextApi } from './apis/storefront-purchasing-context.ts';
@@ -312,9 +317,14 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof GrantCounterpartyCommerceAccessActionApi
   | typeof GrantRetailPortalPermissionActionApi
   | typeof GuestAttributionStatusApi
+  | typeof AssortmentRetailProfileCurrentApi
+  | typeof B2bDiscoveryCounterpartiesApi
+  | typeof B2bDiscoverySliceBasisApi
   | typeof GuestDiscoverySliceBasisApi
   | typeof GuestPaymentTermsResolutionApi
   | typeof GuestStorefrontDiscoveryContextApi
+  | typeof IssueStorefrontDiscoveryProofApi
+  | typeof SignedInStorefrontDiscoveryContextApi
   | typeof InvoiceRecipientResolutionApi
   | typeof MarketAffectedUseAssessmentApi
   | typeof MarketBootstrapPolicyCurrentApi
@@ -423,7 +433,10 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(AssignCounterpartyPriceGroupActionApi)
   .addHttpApi(AssignCustomerGroupActionApi)
   .addHttpApi(AssignCustomerPriceGroupActionApi)
+  .addHttpApi(AssortmentRetailProfileCurrentApi)
   .addHttpApi(AttributeGuestRetailCustomerActionApi)
+  .addHttpApi(B2bDiscoveryCounterpartiesApi)
+  .addHttpApi(B2bDiscoverySliceBasisApi)
   .addHttpApi(BindRetailPortalProfileActionApi)
   .addHttpApi(BootstrapCounterpartyAccessAdministratorActionApi)
   .addHttpApi(ChangeCounterpartyPurchaseLimitActionApi)
@@ -498,6 +511,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(GuestStorefrontDiscoveryContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)
   .addHttpApi(IssueGuestSessionActionApi)
+  .addHttpApi(IssueStorefrontDiscoveryProofApi)
   .addHttpApi(MarketAffectedUseAssessmentApi)
   .addHttpApi(MarketBootstrapPolicyCurrentApi)
   .addHttpApi(MarketBootstrapResolutionApi)
@@ -575,6 +589,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(SetCustomerProfileNoteActionApi)
   .addHttpApi(SetDefaultBillingAddressActionApi)
   .addHttpApi(SetDefaultDeliveryDestinationActionApi)
+  .addHttpApi(SignedInStorefrontDiscoveryContextApi)
   .addHttpApi(SourceProfileSubjectApi)
   .addHttpApi(StartPortalEnrollmentActionApi)
   .addHttpApi(StorefrontPurchasingContextApi)

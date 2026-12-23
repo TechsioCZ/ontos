@@ -16,6 +16,7 @@ import { StockLocationPersistenceUnavailable } from '../../shared/domain/stock-l
 import { StockLocationSchema } from '../../shared/domain/stock-location.ts';
 import { StockLocationRefSchema } from '../../shared/resources/stock-location.ts';
 import { stockLocationPersistenceForScope } from '../persistence/stock-location-repository.ts';
+import { stockLocationStaffSearchedPersistence } from '../services/inventory-staff-index.service.ts';
 import type { StockLocationPersistence } from '../persistence/stock-location-repository.ts';
 
 export {
@@ -42,12 +43,16 @@ const identityUnavailable = (cause: unknown) =>
     reason: `Stock Location identity is unavailable: ${String(cause)}`,
   });
 
+/** The Stock Location persistence of the create Action and the fresh identity of the new Stock Location. */
+export interface CreateStockLocationServices extends Pick<StockLocationPersistence, 'create'> {
+  readonly newStockLocationId: Effect.Effect<string>;
+}
+
 export const handleCreateStockLocation = Effect.fn('CreateStockLocationAction.handle')(function* handle(
   payload: CreateStockLocationPayload,
-  context: ActionHandlerContext<typeof domainEvents, Pick<StockLocationPersistence, 'create'>>,
+  context: ActionHandlerContext<typeof domainEvents, CreateStockLocationServices>,
 ) {
-  const crypto = yield* SecureRandom.SecureRandom;
-  const resourceId = yield* crypto.uuidV4();
+  const resourceId = yield* context.services.newStockLocationId;
   const ref = yield* Schema.decodeEffect(StockLocationRefSchema)({
     moduleId: MODULE_KEY,
     resourceId,
@@ -118,7 +123,16 @@ export const createStockLocationAction = defineAction(
     schemaVersion: '1',
   },
   handleCreateStockLocation,
-  (transaction, scope) => Effect.succeed(stockLocationPersistenceForScope(transaction, scope)),
+  Effect.fn('CreateStockLocationAction.services')(function* createStockLocationServices(transaction, scope) {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const persistence = yield* stockLocationStaffSearchedPersistence(
+      transaction,
+      scope,
+      stockLocationPersistenceForScope(transaction, scope),
+    );
+    const services: CreateStockLocationServices = { create: persistence.create, newStockLocationId: crypto.uuidV4() };
+    return services;
+  }),
 );
 
 // <generated-outbox-message-exports>

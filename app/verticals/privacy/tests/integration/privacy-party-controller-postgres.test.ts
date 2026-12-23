@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   ActionAlreadyCommitted,
   loadDatabaseConfig,
@@ -1052,6 +1053,7 @@ for (const arrangement of ['PERSON', 'ORGANIZATION', 'LEGAL_ENTITY', 'MIXED'] as
     `keeps ${arrangement} Controller identity across actual Party/Privacy producers, native transition, replay and governed reload`,
     () =>
       proveControllerArrangement(arrangement).pipe(
+        Effect.provide(UnrecordedStaffWritersLive),
         Effect.provide(publicProofServices),
         Effect.provide(NodeHttpServer.layerTest),
       ),

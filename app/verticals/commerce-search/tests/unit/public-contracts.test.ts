@@ -12,7 +12,7 @@ import {
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
 } from '../../shared/actions/request-search-projection-work.ts';
-import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
+import type { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
 import { ValidateSearchConfigurationResultSchema } from '../../shared/actions/validate-search-configuration.ts';
 import {
   ActivationStatusSchema,
@@ -47,11 +47,8 @@ import {
   StorefrontSuggestionsResponseSchema,
 } from '@app/commerce-search-contracts/domain/storefront-search';
 
-import {
-  commerceSearchCapabilitiesRevision,
-  commerceSearchCapabilityKeys,
-  commerceSearchCapabilityStates,
-} from '../../src/capabilities/registry.ts';
+import { commerceSearchCapabilitiesRevision, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { commerceSearchCapabilityKeys } from '../../shared/configuration/capabilities.ts';
 import { fingerprintConfigurationSection } from '../../src/configuration/lifecycle/fingerprint.ts';
 import { makeConfigurationRepository } from '../../src/configuration/persistence/configuration-persistence.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -115,6 +112,13 @@ const effectiveDefaults = {
 const currentView = { ...effectiveDefaults, draftVersion: 0, options: discoveryDefaultsV1.options, provenance: {} };
 const toggles = [false, true];
 const nonNegative = { minimum: 0 };
+const suggestionBound = { maximum: 24, minimum: 0 };
+const suggestionBounds = {
+  categories: suggestionBound,
+  content: suggestionBound,
+  products: suggestionBound,
+  total: { maximum: 72, minimum: 0 },
+};
 const capabilityView = {
   ...effectiveDefaults,
   capabilitiesRevision: commerceSearchCapabilitiesRevision,
@@ -122,7 +126,7 @@ const capabilityView = {
   installed: commerceSearchCapabilityStates,
   supported: {
     autocompleteEnabled: toggles,
-    autocompleteLimits: nonNegative,
+    autocompleteLimits: suggestionBounds,
     classWeights: { maximum: 1000, minimum: 0 },
     facetSelections: { enabled: toggles, order: nonNegative },
     fields: { enabled: toggles, typo: toggles, weightClasses: WeightClassSchema.literals },
@@ -178,7 +182,7 @@ describe('Commerce Search public contracts', () => {
     expect(decodedPages([1, 24])).toEqual([true, true, true, true]);
     expect(decodedPages([0, 25, 1.5]).some(Boolean)).toBe(false);
     expect(Option.isNone(full({ ...request, tenantId: 'another tenant' }))).toBe(true);
-    expect(Option.isNone(listing({ ...request, sort: 'PRICE_ASC' }))).toBe(true);
+    expect(Option.isNone(listing({ ...request, sort: 'RATING' }))).toBe(true);
     expect(Option.isSome(listing({ ...request, sort: 'TITLE_ASC' }))).toBe(true);
     const suggest = Schema.decodeUnknownOption(StorefrontSuggestionsRequestSchema, STOREFRONT_SEARCH_PARSE_OPTIONS);
     expect(Option.isSome(suggest(request))).toBe(true);
@@ -213,10 +217,16 @@ describe('Commerce Search public contracts', () => {
     const result = {
       categories: { state: 'disabled' },
       content: { hits: [], state: 'ready' },
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
       products,
       state: 'results',
     };
     expect(Option.isSome(full(result))).toBe(true);
+    expect(Option.isSome(full({ ...result, groupOrder: ['CONTENT', 'CATEGORIES', 'PRODUCTS'] }))).toBe(true);
+    for (const groupOrder of [undefined, [], ['PRODUCTS', 'CATEGORIES'], ['PRODUCTS', 'PRODUCTS', 'CONTENT']]) {
+      expect(Option.isNone(full({ ...result, groupOrder }))).toBe(true);
+    }
+    expect(Option.isNone(full({ ...result, groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT', 'STAFF'] }))).toBe(true);
     expect(Option.isSome(full({ ...result, products: { ...products, total: { kind: 'exact', value: 1 } } }))).toBe(
       true,
     );
@@ -227,9 +237,17 @@ describe('Commerce Search public contracts', () => {
       expect(Option.isSome<unknown>(decode({ state: 'restart_required' }))).toBe(true);
       expect(Option.isNone<unknown>(decode({ reason: 'generation changed', state: 'restart_required' }))).toBe(true);
     }
-    expect(Option.isSome(listing({ appliedSort: 'RELEVANCE', products: { hits: [hit] }, state: 'results' }))).toBe(
-      true,
-    );
+    expect(
+      Option.isSome(
+        listing({
+          appliedSort: 'RELEVANCE',
+          metricScope: 'MATCHING_SELECTIONS',
+          products: { hits: [hit] },
+          sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+          state: 'results',
+        }),
+      ),
+    ).toBe(true);
   });
 
   it('only accepts explicitly scoped projection work and returns its request ID', () => {
@@ -447,6 +465,15 @@ describe('Commerce Search public contracts', () => {
         }),
       ),
     ).toBe(true);
+    for (const autocompleteLimits of [
+      { ...suggestionBounds, products: { maximum: 25, minimum: 0 } },
+      { ...suggestionBounds, total: { maximum: 73, minimum: 0 } },
+      nonNegative,
+    ]) {
+      expect(
+        Option.isNone(decode({ ...capabilityView, supported: { ...capabilityView.supported, autocompleteLimits } })),
+      ).toBe(true);
+    }
   });
 
   it('reports requested lanes without runs and the reconciliation schedule independently of the heartbeat', () => {
@@ -464,6 +491,7 @@ describe('Commerce Search public contracts', () => {
       state: 'ACTIVE',
     };
     const status = {
+      groupUnits: [],
       nextReconciliationAt: next,
       reconciliationIntervalMs: 900_000,
       runnerHeartbeatAt: instant,

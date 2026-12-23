@@ -152,7 +152,7 @@ describe('Merchandising validation', () => {
 
   it.effect('accepts 64 adjustments but rejects 65 simultaneous adjustments instead of truncating', () =>
     Effect.gen(function* scenario() {
-      expect(yield* rankAdjustments(input(yield* validate(manyRules(64))))).toHaveLength(64);
+      expect((yield* rankAdjustments(input(yield* validate(manyRules(64)))))?.adjustments).toHaveLength(64);
       expect(codeOf(yield* validateMerchandising({ rules: manyRules(65), tenantId }).pipe(Effect.flip))).toBe(
         'ADJUSTMENT_LIMIT',
       );
@@ -169,7 +169,7 @@ describe('Merchandising validation', () => {
         ...pin(id, 20, selector.ref.resourceId, index),
         startsAt: 9000,
       }));
-      const adjustments = yield* rankAdjustments(input(yield* validate(rules.slice(0, 20)), 9000));
+      const adjustments = (yield* rankAdjustments(input(yield* validate(rules.slice(0, 20)), 9000)))?.adjustments;
       const order = yield* decodeOrder(adjustments ?? []);
       expect(order.kind).toBe('relevance');
       expect(adjustments).toHaveLength(20);
@@ -217,7 +217,7 @@ describe('Merchandising validation', () => {
         startsAt: index * 1000,
       }));
       expect((yield* validate(rules)).rules).toHaveLength(200);
-      expect(yield* rankAdjustments(input(yield* validate(rules)))).toHaveLength(1);
+      expect((yield* rankAdjustments(input(yield* validate(rules))))?.adjustments).toHaveLength(1);
       expect(
         codeOf(yield* validateMerchandising({ rules: [...rules, boost('extra')], tenantId }).pipe(Effect.flip)),
       ).toBe('INVALID_RULES');
@@ -237,14 +237,16 @@ describe('Core rank adjustment compilation', () => {
         },
         { ...pin('hammer'), condition: { languageTag: 'cs', manuallyAuthoredText: 'kladivo' } },
       ]);
-      expect(yield* rankAdjustments(input(rules, 999))).toStrictEqual([]);
-      expect(yield* rankAdjustments({ ...input(rules, 1000), query: 'vrtacka' })).toStrictEqual([
-        { amount: 100, kind: 'boost', selector: { kind: 'resources', resourceIds: [productId] } },
-      ]);
-      expect(yield* rankAdjustments({ ...input(rules, 1999), query: 'kladivo' })).toStrictEqual([
-        { kind: 'pin', order: 0, resourceId: productId },
-      ]);
-      expect(yield* rankAdjustments(input(rules, 2000))).toStrictEqual([]);
+      expect((yield* rankAdjustments(input(rules, 999)))?.adjustments).toStrictEqual([]);
+      expect(yield* rankAdjustments({ ...input(rules, 1000), query: 'vrtacka' })).toStrictEqual({
+        adjustments: [{ amount: 100, kind: 'boost', selector: { kind: 'resources', resourceIds: [productId] } }],
+        ruleIds: ['season'],
+      });
+      expect(yield* rankAdjustments({ ...input(rules, 1999), query: 'kladivo' })).toStrictEqual({
+        adjustments: [{ kind: 'pin', order: 0, resourceId: productId }],
+        ruleIds: ['hammer'],
+      });
+      expect((yield* rankAdjustments(input(rules, 2000)))?.adjustments).toStrictEqual([]);
       expect(codeOf(yield* rankAdjustments({ ...input(rules), tenantId: otherProductId }).pipe(Effect.flip))).toBe(
         'TENANT_MISMATCH',
       );
@@ -283,7 +285,10 @@ describe('Core rank adjustment compilation', () => {
           selector: { kind: 'CATEGORY', ref: ref(otherProductId, 'commerce.catalog.product-category') },
         },
       ];
-      const adjustments = yield* rankAdjustments(input(yield* validate(rules)));
+      const ranked = yield* rankAdjustments(input(yield* validate(rules)));
+      // Each adjustment names the rule it was compiled from, by index.
+      expect(ranked?.ruleIds).toStrictEqual(['a', 'b', 'c', 'd']);
+      const adjustments = ranked?.adjustments;
       expect(adjustments).toStrictEqual([
         { kind: 'pin', order: 19, resourceId: productId },
         { amount: 100, kind: 'boost', selector: { kind: 'resources', resourceIds: [otherProductId] } },
@@ -314,7 +319,7 @@ describe('Core rank adjustment compilation', () => {
       const eligible = new Set([otherProductId, baselineLeader]);
       yield* Effect.forEach([drafts, drafts.toReversed()], (rules) =>
         Effect.gen(function* checkOrder() {
-          const order = yield* decodeOrder((yield* rankAdjustments(input(yield* validate(rules)))) ?? []);
+          const order = yield* decodeOrder((yield* rankAdjustments(input(yield* validate(rules))))?.adjustments ?? []);
           expect(order.kind).toBe('relevance');
           if (order.kind === 'relevance') {
             expect(order.adjustments).toStrictEqual([
@@ -354,8 +359,10 @@ describe('Core rank adjustment compilation', () => {
                   { kind: 'pin', order: 0, resourceId: otherProductId },
                   { amount: 1000, kind: 'bury', selector: { kind: 'resources', resourceIds: [productId] } },
                 ];
-            expect(yield* rankAdjustments(input(yield* validate(drafts)))).toStrictEqual(expected);
-            expect(yield* rankAdjustments(input(yield* validate(drafts.toReversed())))).toStrictEqual(expected);
+            expect((yield* rankAdjustments(input(yield* validate(drafts))))?.adjustments).toStrictEqual(expected);
+            expect((yield* rankAdjustments(input(yield* validate(drafts.toReversed()))))?.adjustments).toStrictEqual(
+              expected,
+            );
           }),
         { concurrency: 1 },
       );
@@ -367,16 +374,19 @@ describe('Core rank adjustment compilation', () => {
       const rules = [
         { ...boost('a'), condition: { languageTag: 'cs', manuallyAuthoredText: ' AKU   VRTÁČKA '.trim() } },
       ];
-      expect(yield* rankAdjustments({ ...input(yield* validate(rules)), query: 'aku vrtacka' })).toHaveLength(1);
-      expect(yield* rankAdjustments({ ...input(yield* validate(rules)), query: 'aku vrtacka baterie' })).toStrictEqual(
-        [],
-      );
+      expect((yield* rankAdjustments({ ...input(yield* validate(rules)), query: 'aku vrtacka' }))?.ruleIds).toEqual([
+        'a',
+      ]);
       expect(
-        yield* rankAdjustments({ ...input(yield* validate(rules)), languageTag: 'en', query: 'aku vrtacka' }),
+        (yield* rankAdjustments({ ...input(yield* validate(rules)), query: 'aku vrtacka baterie' }))?.adjustments,
+      ).toStrictEqual([]);
+      expect(
+        (yield* rankAdjustments({ ...input(yield* validate(rules)), languageTag: 'en', query: 'aku vrtacka' }))
+          ?.adjustments,
       ).toStrictEqual([]);
       const { query: omitted, ...withoutQuery } = input(yield* validate(rules));
       expect(omitted).toBe('vrtačka');
-      expect(yield* rankAdjustments(withoutQuery)).toStrictEqual([]);
+      expect((yield* rankAdjustments(withoutQuery))?.adjustments).toStrictEqual([]);
     }),
   );
 
@@ -388,7 +398,7 @@ describe('Core rank adjustment compilation', () => {
         selectorTerms: { ...selectorTerms, brandFacet: 'bad\u0000facet' },
       }).pipe(Effect.flip);
       expect(codeOf(error)).toBe('INVALID_ADJUSTMENT');
-      expect(yield* rankAdjustments(input(yield* validate([])))).toStrictEqual([]);
+      expect(yield* rankAdjustments(input(yield* validate([])))).toStrictEqual({ adjustments: [], ruleIds: [] });
     }),
   );
 });

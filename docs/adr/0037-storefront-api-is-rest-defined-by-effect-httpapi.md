@@ -34,6 +34,13 @@ status: accepted
 > or a typed target in one language after disclosure checks. Private address history and
 > publication inventory remain Registry Reads. The earlier operation counts are historical.
 
+> **Amendment accepted on 20 December 2026: [the Guest preview question](#amendment-20-december-2026-the-guest-preview-question).**
+> One additive B2C route, `POST /storefront/v1/search-previews` (`search.preview`), approved by the product owner for
+> #1599. No other route, field, status, header or problem code changes.
+
+> **Amendment of 20 December 2026 (OD2): [signed-in preview audiences](#amendment-20-december-2026-signed-in-preview-audiences-od2).**
+> The same route also serves a signed-in Retail shopper or business buyer through optional members only.
+
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
 code. The REST surface, its OpenAPI document and its documentation are artifacts derived from that definition,
@@ -434,6 +441,56 @@ the other business reads, for `B2C` and `B2B`.
 **Consequences.** Five operations gain an optional parameter and one operation is added; OpenAPI, the baseline, the
 examples and both Storefront API documents change with them. A non-Tenant change position cannot be compared or
 incremented by a storefront, only kept and returned. The Registry owner reviews the added `accessActor`.
+
+## Amendment, 20 December 2026: the Guest preview question
+
+> **Status.** `accepted` by the product owner on 20 December 2026, as the answer to question 1 of the #1599 delivery
+> (Commerce Search): ship the Guest preview route in this pull request, built with Effect HttpApi and documented in the
+> REST documentation Effect generates. Nothing is posted on GitHub. This is the approval of a new route that this ADR
+> requires.
+
+A staff member preparing a search configuration draft sees what a Guest would be answered under the draft next to what
+Guests are answered now, on the real storefront, without any key leaving its service. Commerce Search issues the staff
+member a single-use receipt for one exact request; only the storefront edge presents it, as the storefront backend's
+Guest question.
+
+- **Route.** `POST /storefront/v1/search-previews`, operationId `search.preview`, a question in the form of
+  [decision 8](#amendment-questions-proposed): `publicRead`, actor `guest`, Channel `B2C` only, the whole question as
+  one strict JSON body (`executionNonce`, `revisionId`, `receipt`, `query`, `locale`, optional `limit` and `explain`),
+  answering `200` with `empty_query`, `comparison` (live and proposed: group order, Product ids, total) or
+  `explanation`.
+- **No new problem code, header or status.** A receipt Commerce Search refuses (foreign, used, expired or issued for
+  another request) answers the existing `403` `STOREFRONT_NOT_PERMITTED`; the route declares the existing anonymous
+  Search codes.
+- **Not a storefront search read.** The edge relays it to Commerce Search's `guest-preview` read on a fresh
+  delegation, never on the short-lived read assertion of the
+  [ADR-0034 amendment of 11 December 2026](0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read).
+  Nothing is cached; the answer carries `cache-control: no-store`.
+- **The receipt.** It lives 30 seconds, is used once and is sealed to the Tenant, the selling company, the release and
+  the exact request, not to a correlation id: the edge generates its own correlation id for every question.
+- **Interface.** The Storefront OpenAPI document, the released contract baseline and the consumer table are
+  regenerated from the definition and gain this one operation only; every other operation is unchanged. Every
+  deployment's `ONTOS_STOREFRONT_ROUTE_LIMITS` holds a `search.preview` entry with at least 2 owner attempts (the
+  Current-application check at Storefront Registry and the Commerce Search read).
+
+## Amendment, 20 December 2026: signed-in preview audiences (OD2)
+
+> **Status.** Taken by the #1599 delivery as decision OD2 on 20 December 2026 (the preview route may serve a signed-in
+> Retail shopper or business buyer) and reported to the owner. It widens the preview question of the amendment above
+> by optional members only.
+
+- **Audiences.** `search.preview` serves the Guest and a signed-in Retail shopper on `B2C` and a business buyer on
+  `B2B` (actors `guest`, `retail`, `b2b`). The body gains the optional `retail` (`marketId`, `retailProfileId`) or
+  `b2b` (`counterpartyId`, `marketId`) selection of Full Search, never both; the route gains the optional
+  `Ontos-Customer-Session`, required with either, and the Customer Context codes of Full Search. A body without them is
+  the Guest question, answered as before; the B2B Channel has no Guest question.
+- **The selection is the customer's, never staff authority.** Commerce Search seals the selection's channel, Market and
+  profile or company into the receipt. The edge proves the selection under the presented session through Customer
+  Context, as for Full Search, and Commerce Search admits that proof only for the sealed profile or company.
+- **Refusals.** A receipt Commerce Search refuses still answers `403` `STOREFRONT_NOT_PERMITTED` for every audience; a
+  session that does not hold the selection answers the `403` `PROFILE_ACCESS_DENIED` of Full Search.
+- **Interface.** `search.preview` needs at least 3 owner attempts (Storefront Registry, the Customer Context proof,
+  Commerce Search); a deployment set to 2 raises it before this release starts.
 
 ## Considered options
 

@@ -8541,11 +8541,190 @@
                           ],
                           "additionalProperties": false
                         },
+                        "variantAxes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "axisId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "label": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4000
+                              },
+                              "values": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "items": {
+                                      "type": "array",
+                                      "items": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "controlled"
+                                                ]
+                                              },
+                                              "label": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 4000
+                                              },
+                                              "valueId": {
+                                                "type": "string",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                "format": "uuid",
+                                                "allOf": [
+                                                  {
+                                                    "pattern": "^[^A-Z]*$"
+                                                  }
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "valueId"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "amount": {
+                                                "type": "string",
+                                                "maxLength": 128,
+                                                "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "measurement"
+                                                ]
+                                              },
+                                              "unitId": {
+                                                "type": "string",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                "format": "uuid",
+                                                "allOf": [
+                                                  {
+                                                    "pattern": "^[^A-Z]*$"
+                                                  }
+                                                ]
+                                              },
+                                              "unitLabel": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 4000
+                                              }
+                                            },
+                                            "required": [
+                                              "amount",
+                                              "kind",
+                                              "unitId"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "special"
+                                                ]
+                                              },
+                                              "state": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "NONE",
+                                                  "NOT_APPLICABLE",
+                                                  "UNKNOWN"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "state"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        ]
+                                      },
+                                      "minItems": 1,
+                                      "maxItems": 1000
+                                    },
+                                    "key": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "items",
+                                    "key"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 2,
+                                "maxItems": 200
+                              }
+                            },
+                            "required": [
+                              "axisId",
+                              "values"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "minItems": 1,
+                          "maxItems": 32
+                        },
                         "variants": {
                           "type": "array",
                           "items": {
                             "type": "object",
                             "properties": {
+                              "axisValues": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "axisId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "key": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "axisId",
+                                    "key"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 1,
+                                "maxItems": 32
+                              },
                               "name": {
                                 "type": "string",
                                 "minLength": 1,
@@ -9856,11 +10035,190 @@
                               ],
                               "additionalProperties": false
                             },
+                            "variantAxes": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "axisId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid",
+                                    "allOf": [
+                                      {
+                                        "pattern": "^[^A-Z]*$"
+                                      }
+                                    ]
+                                  },
+                                  "label": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 4000
+                                  },
+                                  "values": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "items": {
+                                          "type": "array",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "controlled"
+                                                    ]
+                                                  },
+                                                  "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 4000
+                                                  },
+                                                  "valueId": {
+                                                    "type": "string",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                    "format": "uuid",
+                                                    "allOf": [
+                                                      {
+                                                        "pattern": "^[^A-Z]*$"
+                                                      }
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind",
+                                                  "valueId"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "amount": {
+                                                    "type": "string",
+                                                    "maxLength": 128,
+                                                    "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                                  },
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "measurement"
+                                                    ]
+                                                  },
+                                                  "unitId": {
+                                                    "type": "string",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                    "format": "uuid",
+                                                    "allOf": [
+                                                      {
+                                                        "pattern": "^[^A-Z]*$"
+                                                      }
+                                                    ]
+                                                  },
+                                                  "unitLabel": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 4000
+                                                  }
+                                                },
+                                                "required": [
+                                                  "amount",
+                                                  "kind",
+                                                  "unitId"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "special"
+                                                    ]
+                                                  },
+                                                  "state": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "NONE",
+                                                      "NOT_APPLICABLE",
+                                                      "UNKNOWN"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind",
+                                                  "state"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            ]
+                                          },
+                                          "minItems": 1,
+                                          "maxItems": 1000
+                                        },
+                                        "key": {
+                                          "type": "string",
+                                          "pattern": "^[0-9a-f]{64}$"
+                                        }
+                                      },
+                                      "required": [
+                                        "items",
+                                        "key"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "minItems": 2,
+                                    "maxItems": 200
+                                  }
+                                },
+                                "required": [
+                                  "axisId",
+                                  "values"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "minItems": 1,
+                              "maxItems": 32
+                            },
                             "variants": {
                               "type": "array",
                               "items": {
                                 "type": "object",
                                 "properties": {
+                                  "axisValues": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "axisId": {
+                                          "type": "string",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                          "format": "uuid",
+                                          "allOf": [
+                                            {
+                                              "pattern": "^[^A-Z]*$"
+                                            }
+                                          ]
+                                        },
+                                        "key": {
+                                          "type": "string",
+                                          "pattern": "^[0-9a-f]{64}$"
+                                        }
+                                      },
+                                      "required": [
+                                        "axisId",
+                                        "key"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "minItems": 1,
+                                    "maxItems": 32
+                                  },
                                   "name": {
                                     "type": "string",
                                     "minLength": 1,
@@ -14184,11 +14542,190 @@
                       ],
                       "additionalProperties": false
                     },
+                    "variantAxes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "axisId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4000
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "items": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "controlled"
+                                            ]
+                                          },
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 4000
+                                          },
+                                          "valueId": {
+                                            "type": "string",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                            "format": "uuid",
+                                            "allOf": [
+                                              {
+                                                "pattern": "^[^A-Z]*$"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "valueId"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "amount": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "measurement"
+                                            ]
+                                          },
+                                          "unitId": {
+                                            "type": "string",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                            "format": "uuid",
+                                            "allOf": [
+                                              {
+                                                "pattern": "^[^A-Z]*$"
+                                              }
+                                            ]
+                                          },
+                                          "unitLabel": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 4000
+                                          }
+                                        },
+                                        "required": [
+                                          "amount",
+                                          "kind",
+                                          "unitId"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "special"
+                                            ]
+                                          },
+                                          "state": {
+                                            "type": "string",
+                                            "enum": [
+                                              "NONE",
+                                              "NOT_APPLICABLE",
+                                              "UNKNOWN"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "state"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    ]
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 1000
+                                },
+                                "key": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                }
+                              },
+                              "required": [
+                                "items",
+                                "key"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 2,
+                            "maxItems": 200
+                          }
+                        },
+                        "required": [
+                          "axisId",
+                          "values"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1,
+                      "maxItems": 32
+                    },
                     "variants": {
                       "type": "array",
                       "items": {
                         "type": "object",
                         "properties": {
+                          "axisValues": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "axisId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "key": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                }
+                              },
+                              "required": [
+                                "axisId",
+                                "key"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 1,
+                            "maxItems": 32
+                          },
                           "name": {
                             "type": "string",
                             "minLength": 1,
@@ -32208,7 +32745,7 @@
               "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
             },
             "required": false,
-            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+            "description": "Ignored. The edge starts a new trace for each question."
           },
           {
             "name": "x-correlation-id",
@@ -32219,7 +32756,16 @@
               "pattern": "^[\\w.:-]+$"
             },
             "required": false,
-            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+            "description": "Ignored. The edge generates a new correlation id for each question."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Required with `retail` or `b2b`, and so on every question of the B2B Channel: a missing or unverified session is a 401. Ignored on a B2C question without either. Never logged."
           }
         ],
         "security": [
@@ -32311,7 +32857,7 @@
                                     "additionalProperties": false
                                   }
                                 ],
-                                "description": "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet."
+                                "description": "The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed."
                               },
                               "matches": {
                                 "type": "array",
@@ -32424,7 +32970,7 @@
                                   }
                                 ]
                               },
-                              "target": {
+                              "exactTarget": {
                                 "anyOf": [
                                   {
                                     "type": "object",
@@ -32489,7 +33035,227 @@
                                     ],
                                     "additionalProperties": false
                                   }
-                                ]
+                                ],
+                                "description": "Exact code match within this Product, not a purchase grant. A Variant link selects that Variant. A package match retains both IDs but links to the Product canonical without preselection."
+                              },
+                              "prices": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "authority": {
+                                      "type": "string",
+                                      "enum": [
+                                        "DISPLAY_ONLY"
+                                      ]
+                                    },
+                                    "packageOptionId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "quantity": {
+                                      "type": "string",
+                                      "enum": [
+                                        "1"
+                                      ]
+                                    },
+                                    "unitId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "variantId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "amount": {
+                                      "type": "string",
+                                      "maxLength": 80,
+                                      "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                    },
+                                    "currencyCode": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z]{3}$"
+                                    },
+                                    "evaluatedAt": {
+                                      "type": "string"
+                                    },
+                                    "outcome": {
+                                      "type": "string",
+                                      "enum": [
+                                        "PRICED"
+                                      ]
+                                    },
+                                    "taxBasis": {
+                                      "type": "string",
+                                      "enum": [
+                                        "PRE_TAX"
+                                      ]
+                                    },
+                                    "taxInclusive": {
+                                      "type": "object",
+                                      "properties": {
+                                        "amount": {
+                                          "type": "string",
+                                          "maxLength": 80,
+                                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                        },
+                                        "currencyCode": {
+                                          "type": "string",
+                                          "pattern": "^[A-Z]{3}$"
+                                        },
+                                        "reduction": {
+                                          "type": "object",
+                                          "properties": {
+                                            "endsAt": {
+                                              "type": "string"
+                                            },
+                                            "referenceAmount": {
+                                              "type": "string",
+                                              "maxLength": 80,
+                                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                            },
+                                            "startedAt": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "referenceAmount",
+                                            "startedAt"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "vatRatePercent": {
+                                          "type": "string",
+                                          "maxLength": 80,
+                                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "amount",
+                                        "currencyCode"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "packageId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "authority",
+                                    "quantity",
+                                    "unitId",
+                                    "variantId",
+                                    "amount",
+                                    "currencyCode",
+                                    "evaluatedAt",
+                                    "outcome",
+                                    "taxBasis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 30,
+                                "description": "Only on a signed-in `retail.pricing: \"one_unit\"` answer whose prices were released: the customer's own price of each relevant Variant and package of the Product, or of an `exactTarget` that choice alone; under `filters.stock` with `metricScope: MATCHING_SELECTIONS`, only of those that pass it. The same prices order it and match it against a price range. `[]`: this customer has no price for any of them, because Pricing proved there is none, or Catalog hands over none of them to price. Never zero, and no availability."
+                              },
+                              "stock": {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "enum": [
+                                      "IN_STOCK",
+                                      "OUT_OF_STOCK",
+                                      "UNKNOWN"
+                                    ]
+                                  },
+                                  "variants": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "available": {
+                                          "type": "object",
+                                          "properties": {
+                                            "amount": {
+                                              "type": "string",
+                                              "maxLength": 128,
+                                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                                            },
+                                            "unitId": {
+                                              "type": "string",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                              "format": "uuid",
+                                              "allOf": [
+                                                {
+                                                  "pattern": "^[^A-Z]*$"
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "amount",
+                                            "unitId"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "state": {
+                                          "type": "string",
+                                          "enum": [
+                                            "IN_STOCK",
+                                            "OUT_OF_STOCK",
+                                            "UNKNOWN"
+                                          ]
+                                        },
+                                        "variantId": {
+                                          "type": "string",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                          "format": "uuid",
+                                          "allOf": [
+                                            {
+                                              "pattern": "^[^A-Z]*$"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "state",
+                                        "variantId"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "maxItems": 30
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "variants"
+                                ],
+                                "additionalProperties": false,
+                                "description": "The informational stock of a Product now, never a reservation or purchase promise. `state` is IN_STOCK when a Variant is, OUT_OF_STOCK when all are, otherwise UNKNOWN. Each Variant states its stock and, only when proven, its amount in its own Unit, never summed across Variants."
                               }
                             },
                             "required": [
@@ -32874,6 +33640,104 @@
                                           "unitId"
                                         ],
                                         "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "count": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "key": {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "stock"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "in_stock"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "count",
+                                          "key",
+                                          "kind"
+                                        ],
+                                        "additionalProperties": false,
+                                        "description": "The number of Products a complete answer would have with `filters.stock.inStock` added, evaluated like the answer under its other filters and its `metricScope`, never recounted from the returned page; under `filters.stock`, every Product of the answer."
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "currencyCode": {
+                                            "type": "string",
+                                            "pattern": "^[A-Z]{3}$"
+                                          },
+                                          "key": {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "price"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "range"
+                                            ]
+                                          },
+                                          "max": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "min": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "unitId": {
+                                            "type": "string",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                            "format": "uuid",
+                                            "allOf": [
+                                              {
+                                                "pattern": "^[^A-Z]*$"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "currencyCode",
+                                          "key",
+                                          "kind",
+                                          "max",
+                                          "min",
+                                          "unitId"
+                                        ],
+                                        "additionalProperties": false,
+                                        "description": "Signed-in B2C listings with `retail.pricing: \"one_unit\"` and `facets: true` only, where the storefront offers the Price facet. `min` and `max` are the lowest and highest Product price of the answer under every other filter, `filters.stock` included and `filters.price` not, over the Products that have a price for this customer; Products without one are left out. A Product's price here is the one `filters.price` and both price sorts compare: the lowest comparable one-unit pre-tax price of its relevant Variants and packages, in one currency and Unit. Under broad Variant compatibility an exact code hit shows only its exact price in `items[].prices` while its relevant Variants are every matched one, so `min` can be a price no item shows. Choosing `min` to `max` as `filters.price` keeps every Product of the answer that has a price. Absent when no Product of the answer has a price or their prices share no currency and Unit."
                                       }
                                     ]
                                   }
@@ -32883,6 +33747,251 @@
                                   "enum": [
                                     "ready"
                                   ]
+                                },
+                                "uncounted": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "key": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "category"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "brand"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "attributeId": {
+                                                "type": "string",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                "format": "uuid",
+                                                "allOf": [
+                                                  {
+                                                    "pattern": "^[^A-Z]*$"
+                                                  }
+                                                ]
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "attribute"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "attributeId",
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        ]
+                                      },
+                                      "values": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "value": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "categoryId": {
+                                                      "type": "string",
+                                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                      "format": "uuid",
+                                                      "allOf": [
+                                                        {
+                                                          "pattern": "^[^A-Z]*$"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "category"
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "categoryId",
+                                                    "kind"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "brandId": {
+                                                      "type": "string",
+                                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                      "format": "uuid",
+                                                      "allOf": [
+                                                        {
+                                                          "pattern": "^[^A-Z]*$"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "brand"
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "brandId",
+                                                    "kind"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "controlled"
+                                                      ]
+                                                    },
+                                                    "valueId": {
+                                                      "type": "string",
+                                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                      "format": "uuid",
+                                                      "allOf": [
+                                                        {
+                                                          "pattern": "^[^A-Z]*$"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "valueId"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "text"
+                                                      ]
+                                                    },
+                                                    "text": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 500,
+                                                      "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "text"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "amount": {
+                                                      "type": "string",
+                                                      "maxLength": 128,
+                                                      "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                                    },
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "measurement"
+                                                      ]
+                                                    },
+                                                    "unitId": {
+                                                      "type": "string",
+                                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                      "format": "uuid",
+                                                      "allOf": [
+                                                        {
+                                                          "pattern": "^[^A-Z]*$"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "amount",
+                                                    "kind",
+                                                    "unitId"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "special"
+                                                      ]
+                                                    },
+                                                    "state": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "UNKNOWN",
+                                                        "NONE",
+                                                        "NOT_APPLICABLE"
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "state"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "value"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "key"
+                                    ],
+                                    "additionalProperties": false,
+                                    "description": "A facet group of an answer under `filters.price` or `filters.stock` whose counts cannot be stated exactly from that complete answer alone: choosing one of its values could bring in Products the answer does not hold, would need the stock of a Variant the answer did not read or another exact code target than an item shows, or counting the group would take more than 24 evaluations of the answer. A measured range group is always listed here under those filters, without values. Its values can still be chosen as filters; how many Products each would give is unknown, never zero."
+                                  }
                                 }
                               },
                               "required": [
@@ -32908,19 +34017,76 @@
                             }
                           ]
                         },
+                        "metricScope": {
+                          "type": "string",
+                          "enum": [
+                            "MATCHING_SELECTIONS",
+                            "PRODUCT_LEVEL"
+                          ],
+                          "description": "Present exactly when the question asked `retail.pricing` or `stock`: the storefront policy that the prices and stock of each item, a price order, `filters.price` and `filters.stock` follow. `MATCHING_SELECTIONS`: only the Variants and packages that match every other condition of the question. `PRODUCT_LEVEL`: the whole Product, so the lowest price or an in-stock Variant may be another Variant than the one a filter names; every price and every stock line names its own Variant or package. An item with an `exactTarget` shows the price of that choice alone under either policy."
+                        },
+                        "pricing": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Present only on a signed-in `retail.pricing: \"one_unit\"` answer whose prices could not be released now, whatever kept Pricing from answering: the Products are the complete verified page, none has `prices`, and a missing price is unknown, never zero. Retry later for prices."
+                        },
                         "sort": {
                           "type": "string",
                           "enum": [
                             "RELEVANCE",
                             "TITLE_ASC",
-                            "TITLE_DESC"
+                            "TITLE_DESC",
+                            "PRICE_ASC",
+                            "PRICE_DESC"
                           ]
+                        },
+                        "sorts": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "RELEVANCE",
+                              "TITLE_ASC",
+                              "TITLE_DESC",
+                              "PRICE_ASC",
+                              "PRICE_DESC"
+                            ]
+                          },
+                          "uniqueItems": true,
+                          "description": "The orders this storefront offers for this question, in its configured order: ask one as `sort`. `PRICE_ASC` and `PRICE_DESC` only on a signed-in `retail.pricing: \"one_unit\"` answer whose prices were released. Both orders and `filters.price` require all visible matches before the range to fit one page (at most 24 Products); otherwise the priced request answers REQUEST_TOO_LARGE."
                         },
                         "state": {
                           "type": "string",
                           "enum": [
                             "results"
                           ]
+                        },
+                        "stock": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Present only when stock was asked but Availability could not answer now: no item states stock, and a missing stock is unknown, never zero."
                         }
                       },
                       "required": [
@@ -33097,13 +34263,40 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Unlike `products.list`, the unfiltered catalogue page, it searches, filters, sorts and counts. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.",
+        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: \"unavailable\" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results). Under a price range each counted facet group states, per value, the number of Products the answer would have with that value added, by the same minimum and range, or is listed in `facets.uncounted` when no exact count can be stated from the answer; such counts are never taken from the returned page. With `facets: true`, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: \"price\" }, kind: \"range\" }` group: the lowest and highest of those Product minima before any price range, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `b2b` never combines with `retail`. B2C `stock: { marketId }` asks the stock of each listed Product now: a Product state and, per relevant Variant, its state and, only when proven, its amount in the own Unit of that Variant, never summed across Variants. Availability reads it once per page in the display purchasing context of the Market; it reserves and promises nothing. `filters.stock` (`inStock`, `minimum`) keeps only matching Products of a complete answer, and `total` counts them; an answer that does not fit one page, or a page that names more Variants than one Availability read holds (30), answers REQUEST_TOO_LARGE. When Availability cannot answer, the answer states `stock: { state: unavailable }` without item stock, or PRODUCT_DATA_UNAVAILABLE under a stock filter. UNKNOWN is never out of stock. Never with `b2b`. Beside `retail.pricing: \"one_unit\"` the same complete answer is filtered first by stock, then by price, under the answer's `metricScope`: with `MATCHING_SELECTIONS` a Product keeps only the Variants it shows that pass `filters.stock` (a package never passes: Availability states no stock for one), fails when none is left, and shows, orders and ranges by the prices of what is left; with `PRODUCT_LEVEL` a Product passes when any Variant it lists passes and keeps every price it shows. A complete answer that asked facets adds one in_stock count. Under `filters.stock` every counted group states, per value, the number of Products the answer would have with that value added under the same filters, or is listed in `facets.uncounted` when no exact count can be stated from the answer.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
+                  "b2b": {
+                    "type": "object",
+                    "properties": {
+                      "counterpartyId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "counterpartyId",
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices."
+                  },
                   "cursor": {
                     "type": "string",
                     "minLength": 1,
@@ -33307,6 +34500,65 @@
                           ]
                         },
                         "maxItems": 20
+                      },
+                      "price": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "max": {
+                                "type": "string",
+                                "maxLength": 128,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "min": {
+                                "type": "string",
+                                "maxLength": 128,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              }
+                            },
+                            "required": [
+                              "min"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "max": {
+                                "type": "string",
+                                "maxLength": 128,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "min": {
+                                "not": {}
+                              }
+                            },
+                            "required": [
+                              "max"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ],
+                        "description": "Signed-in B2C listings with `retail.pricing: \"one_unit\"` only. Matches a Product whose lowest one-unit pre-tax price among the `prices` it shows (those of its relevant Variants and packages; of an exact choice, that choice alone) lies within the bounds, both inclusive. A Product that shows no price (`prices: []`) never matches."
+                      },
+                      "stock": {
+                        "type": "object",
+                        "properties": {
+                          "inStock": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "minimum": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "description": "Requires `stock` and applies only over a complete answer of at most `limit` Products; a larger answer is REQUEST_TOO_LARGE. `inStock` keeps Products in stock. `minimum` keeps Products with an IN_STOCK Variant whose amount, in that Variant's Unit, is at least `minimum`. UNKNOWN never matches."
                       }
                     },
                     "additionalProperties": false
@@ -33326,13 +34578,64 @@
                     "type": "string",
                     "maxLength": 200
                   },
+                  "retail": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      },
+                      "pricing": {
+                        "type": "string",
+                        "enum": [
+                          "one_unit"
+                        ]
+                      },
+                      "retailProfileId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "marketId",
+                      "retailProfileId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: \"one_unit\"` requests authorized display prices, and only it allows a price range or price order. Omit pricing when using a cursor."
+                  },
                   "sort": {
                     "type": "string",
                     "enum": [
                       "RELEVANCE",
                       "TITLE_ASC",
-                      "TITLE_DESC"
+                      "TITLE_DESC",
+                      "PRICE_ASC",
+                      "PRICE_DESC"
                     ]
+                  },
+                  "stock": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "B2C only, never with `b2b`: asks the informational stock of each listed Product's Variants now, read by Availability in this Market's display purchasing context. Reserves nothing. With `retail`, the same Market; beside `retail.pricing` it is the stock of the Variants the prices are of."
                   }
                 },
                 "required": [
@@ -33365,10 +34668,13 @@
         },
         "x-ontos-audience": {
           "actors": [
-            "guest"
+            "guest",
+            "retail",
+            "b2b"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -33378,8 +34684,17 @@
         },
         "x-ontos-error-codes": [
           "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
           "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
           "REQUEST_LIMIT_EXCEEDED",
           "REQUEST_TOO_LARGE",
@@ -33391,12 +34706,17 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
-        "x-ontos-owner-attempt-budget": 2,
+        "x-ontos-owner-attempt-budget": 9,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.search.api.storefront-product-search"
+          "commerce.customer-context.api.issue-storefront-discovery-proof",
+          "commerce.search.api.storefront-product-search",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.customer-purchasing-context",
+          "commerce.pricing.api.current-pricing-alternatives",
+          "commerce.availability.api.current-availability-set"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront. With `stock`, Customer Context (storefront purchasing context) and Availability (commerce.availability.current-availability-set.read) admit the commerce.storefront-client workload."
       }
     },
     "/storefront/v1/searches": {
@@ -33427,7 +34747,7 @@
               "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
             },
             "required": false,
-            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+            "description": "Ignored. The edge starts a new trace for each question."
           },
           {
             "name": "x-correlation-id",
@@ -33438,7 +34758,16 @@
               "pattern": "^[\\w.:-]+$"
             },
             "required": false,
-            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+            "description": "Ignored. The edge generates a new correlation id for each question."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Required with `retail` or `b2b`, and so on every question of the B2B Channel: a missing or unverified session is a 401. Ignored on a B2C question without either. Never logged."
           }
         ],
         "security": [
@@ -33545,7 +34874,7 @@
                                             "additionalProperties": false
                                           }
                                         ],
-                                        "description": "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet."
+                                        "description": "The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed."
                                       },
                                       "name": {
                                         "type": "string",
@@ -33663,7 +34992,7 @@
                                             "additionalProperties": false
                                           }
                                         ],
-                                        "description": "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet."
+                                        "description": "The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed."
                                       },
                                       "name": {
                                         "type": "string",
@@ -33714,6 +35043,20 @@
                               "additionalProperties": false
                             }
                           ]
+                        },
+                        "groupOrder": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "PRODUCTS",
+                              "CATEGORIES",
+                              "CONTENT"
+                            ]
+                          },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "uniqueItems": true
                         },
                         "products": {
                           "type": "object",
@@ -33777,7 +35120,7 @@
                                         "additionalProperties": false
                                       }
                                     ],
-                                    "description": "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet."
+                                    "description": "The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed."
                                   },
                                   "matches": {
                                     "type": "array",
@@ -33890,7 +35233,7 @@
                                       }
                                     ]
                                   },
-                                  "target": {
+                                  "exactTarget": {
                                     "anyOf": [
                                       {
                                         "type": "object",
@@ -33955,7 +35298,84 @@
                                         ],
                                         "additionalProperties": false
                                       }
-                                    ]
+                                    ],
+                                    "description": "Exact code match within this Product, not a purchase grant. A Variant link selects that Variant. A package match retains both IDs but links to the Product canonical without preselection."
+                                  },
+                                  "stock": {
+                                    "type": "object",
+                                    "properties": {
+                                      "state": {
+                                        "type": "string",
+                                        "enum": [
+                                          "IN_STOCK",
+                                          "OUT_OF_STOCK",
+                                          "UNKNOWN"
+                                        ]
+                                      },
+                                      "variants": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "available": {
+                                              "type": "object",
+                                              "properties": {
+                                                "amount": {
+                                                  "type": "string",
+                                                  "maxLength": 128,
+                                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                                                },
+                                                "unitId": {
+                                                  "type": "string",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                  "format": "uuid",
+                                                  "allOf": [
+                                                    {
+                                                      "pattern": "^[^A-Z]*$"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "amount",
+                                                "unitId"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "state": {
+                                              "type": "string",
+                                              "enum": [
+                                                "IN_STOCK",
+                                                "OUT_OF_STOCK",
+                                                "UNKNOWN"
+                                              ]
+                                            },
+                                            "variantId": {
+                                              "type": "string",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                              "format": "uuid",
+                                              "allOf": [
+                                                {
+                                                  "pattern": "^[^A-Z]*$"
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "state",
+                                            "variantId"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 30
+                                      }
+                                    },
+                                    "required": [
+                                      "state",
+                                      "variants"
+                                    ],
+                                    "additionalProperties": false,
+                                    "description": "The informational stock of a Product now, never a reservation or purchase promise. `state` is IN_STOCK when a Variant is, OUT_OF_STOCK when all are, otherwise UNKNOWN. Each Variant states its stock and, only when proven, its amount in its own Unit, never summed across Variants."
                                   }
                                 },
                                 "required": [
@@ -33989,11 +35409,28 @@
                           "enum": [
                             "results"
                           ]
+                        },
+                        "stock": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Present only when stock was asked but Availability could not answer now: no item states stock, and a missing stock is unknown, never zero."
                         }
                       },
                       "required": [
                         "categories",
                         "content",
+                        "groupOrder",
                         "products",
                         "state"
                       ],
@@ -34166,17 +35603,71 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state.",
+        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content the anonymous visitor or the selected signed-in customer may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state; `groupOrder` names the three groups in the configured order. On the B2C Channel, `retail` with Ontos-Customer-Session on every page selects a Retail profile of the signed-in customer: Customer Context proves the selection, Commerce Search answers only the Products Assortment discloses for that profile, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `retail` never combines with `b2b`. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones. B2C `stock: { marketId }` asks the stock of each listed Product now: a Product state and, per relevant Variant, its state and, only when proven, its amount in the own Unit of that Variant, never summed across Variants. Availability reads it once per page in the display purchasing context of the Market; it reserves and promises nothing. `filters.stock` (`inStock`, `minimum`) keeps only matching Products of a complete answer, and `total` counts them; an answer that does not fit one page, or a page that names more Variants than one Availability read holds (30), answers REQUEST_TOO_LARGE. When Availability cannot answer, the answer states `stock: { state: unavailable }` without item stock, or PRODUCT_DATA_UNAVAILABLE under a stock filter. UNKNOWN is never out of stock. Never with `b2b`. Beside `retail.pricing: \"one_unit\"` the same complete answer is filtered first by stock, then by price, under the answer's `metricScope`: with `MATCHING_SELECTIONS` a Product keeps only the Variants it shows that pass `filters.stock` (a package never passes: Availability states no stock for one), fails when none is left, and shows, orders and ranges by the prices of what is left; with `PRODUCT_LEVEL` a Product passes when any Variant it lists passes and keeps every price it shows.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
+                  "b2b": {
+                    "type": "object",
+                    "properties": {
+                      "counterpartyId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "counterpartyId",
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices."
+                  },
                   "cursor": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1024
+                  },
+                  "filters": {
+                    "type": "object",
+                    "properties": {
+                      "stock": {
+                        "type": "object",
+                        "properties": {
+                          "inStock": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "minimum": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "description": "Requires `stock` and applies only over a complete answer of at most `limit` Products; a larger answer is REQUEST_TOO_LARGE. `inStock` keeps Products in stock. `minimum` keeps Products with an IN_STOCK Variant whose amount, in that Variant's Unit, is at least `minimum`. UNKNOWN never matches."
+                      }
+                    },
+                    "required": [
+                      "stock"
+                    ],
+                    "additionalProperties": false
                   },
                   "limit": {
                     "type": "integer",
@@ -34192,6 +35683,49 @@
                   "query": {
                     "type": "string",
                     "maxLength": 200
+                  },
+                  "retail": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      },
+                      "retailProfileId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "marketId",
+                      "retailProfileId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2C discovery for one Retail profile of the signed-in customer. Requires Ontos-Customer-Session on every request; refused on B2B. Omit for Guest discovery. Answers only what that profile may see, never prices."
+                  },
+                  "stock": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "B2C only, never with `b2b`: asks the informational stock of each listed Product's Variants now, read by Availability in this Market's display purchasing context. Reserves nothing. With `retail`, the same Market; beside `retail.pricing` it is the stock of the Variants the prices are of."
                   }
                 },
                 "required": [
@@ -34225,10 +35759,13 @@
         },
         "x-ontos-audience": {
           "actors": [
-            "guest"
+            "guest",
+            "retail",
+            "b2b"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -34238,8 +35775,17 @@
         },
         "x-ontos-error-codes": [
           "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
           "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
           "REQUEST_LIMIT_EXCEEDED",
           "REQUEST_TOO_LARGE",
@@ -34251,12 +35797,15 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
-        "x-ontos-owner-attempt-budget": 2,
+        "x-ontos-owner-attempt-budget": 5,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
-          "commerce.search.api.storefront-search"
+          "commerce.customer-context.api.issue-storefront-discovery-proof",
+          "commerce.search.api.storefront-search",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.availability.api.current-availability-set"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront. With `stock`, Customer Context (storefront purchasing context) and Availability (commerce.availability.current-availability-set.read) admit the commerce.storefront-client workload."
       }
     },
     "/storefront/v1/search-suggestions": {
@@ -34287,7 +35836,7 @@
               "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
             },
             "required": false,
-            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+            "description": "Ignored. The edge starts a new trace for each question."
           },
           {
             "name": "x-correlation-id",
@@ -34298,7 +35847,16 @@
               "pattern": "^[\\w.:-]+$"
             },
             "required": false,
-            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+            "description": "Ignored. The edge generates a new correlation id for each question."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Required with `retail` or `b2b`, and so on every question of the B2B Channel: a missing or unverified session is a 401. Ignored on a B2C question without either. Never logged."
           }
         ],
         "security": [
@@ -34418,7 +35976,7 @@
                                               "additionalProperties": false
                                             }
                                           ],
-                                          "description": "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet."
+                                          "description": "The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed."
                                         },
                                         "matches": {
                                           "type": "array",
@@ -34531,7 +36089,7 @@
                                             }
                                           ]
                                         },
-                                        "target": {
+                                        "exactTarget": {
                                           "anyOf": [
                                             {
                                               "type": "object",
@@ -34596,7 +36154,8 @@
                                               ],
                                               "additionalProperties": false
                                             }
-                                          ]
+                                          ],
+                                          "description": "Exact code match within this Product, not a purchase grant. A Variant link selects that Variant. A package match retains both IDs but links to the Product canonical without preselection."
                                         }
                                       },
                                       "required": [
@@ -34694,7 +36253,7 @@
                                               "additionalProperties": false
                                             }
                                           ],
-                                          "description": "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet."
+                                          "description": "The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed."
                                         },
                                         "name": {
                                           "type": "string",
@@ -34793,7 +36352,7 @@
                                               "additionalProperties": false
                                             }
                                           ],
-                                          "description": "The absolute https address of the hit as the owning storefront application confirmed it for this answer, or why there is none. A hit naming one Variant carries that Variant's own address (no navigationHint); otherwise navigationHint says whether the application used the Variant option the match named (applied) or opened the Product without it (not_applied). NO_ROUTE is a settled absence; TEMPORARILY_UNAVAILABLE is an absence of proof. A Content hit always answers TEMPORARILY_UNAVAILABLE, because no Content address can be confirmed for Search yet."
+                                          "description": "The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed."
                                         },
                                         "name": {
                                           "type": "string",
@@ -35005,13 +36564,40 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing.",
+        "description": "A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing. On the B2C Channel, `retail` with Ontos-Customer-Session on every page selects a Retail profile of the signed-in customer: Customer Context proves the selection, Commerce Search answers only the Products Assortment discloses for that profile, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `retail` never combines with `b2b`. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
+                  "b2b": {
+                    "type": "object",
+                    "properties": {
+                      "counterpartyId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "counterpartyId",
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices."
+                  },
                   "locale": {
                     "type": "string",
                     "minLength": 1,
@@ -35022,6 +36608,33 @@
                     "type": "string",
                     "maxLength": 200,
                     "minLength": 1
+                  },
+                  "retail": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      },
+                      "retailProfileId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "marketId",
+                      "retailProfileId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2C discovery for one Retail profile of the signed-in customer. Requires Ontos-Customer-Session on every request; refused on B2B. Omit for Guest discovery. Answers only what that profile may see, never prices."
                   }
                 },
                 "required": [
@@ -35055,10 +36668,13 @@
         },
         "x-ontos-audience": {
           "actors": [
-            "guest"
+            "guest",
+            "retail",
+            "b2b"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -35068,8 +36684,16 @@
         },
         "x-ontos-error-codes": [
           "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
           "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
           "REQUEST_LIMIT_EXCEEDED",
           "REQUEST_TOO_LARGE",
@@ -35080,12 +36704,959 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
-        "x-ontos-owner-attempt-budget": 2,
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.issue-storefront-discovery-proof",
           "commerce.search.api.storefront-search-suggestions"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
+      }
+    },
+    "/storefront/v1/search-previews": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "operationId": "search.preview",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "Ignored. The edge starts a new trace for each question."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "Ignored. The edge generates a new correlation id for each question."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Required with `retail` or `b2b`, and so on every question of the B2B Channel: a missing or unverified session is a 401. Ignored on a B2C question without either. Never logged."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "empty_query"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "live": {
+                          "type": "object",
+                          "properties": {
+                            "groupOrder": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCTS",
+                                  "CATEGORIES",
+                                  "CONTENT"
+                                ]
+                              },
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "uniqueItems": true
+                            },
+                            "productIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "maxItems": 24
+                            },
+                            "total": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "groupOrder",
+                            "productIds",
+                            "total"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "proposed": {
+                          "type": "object",
+                          "properties": {
+                            "groupOrder": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCTS",
+                                  "CATEGORIES",
+                                  "CONTENT"
+                                ]
+                              },
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "uniqueItems": true
+                            },
+                            "productIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "maxItems": 24
+                            },
+                            "total": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "groupOrder",
+                            "productIds",
+                            "total"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "comparison"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "live",
+                        "proposed",
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "live": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_in_answer"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "in_answer"
+                                  ]
+                                },
+                                "matches": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "match": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "field": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "ATTRIBUTE",
+                                                  "BRAND_NAME",
+                                                  "CATEGORY_TITLE",
+                                                  "PRODUCT_DESCRIPTION",
+                                                  "PRODUCT_TITLE",
+                                                  "VARIANT_AXIS_VALUE"
+                                                ]
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "text"
+                                                ]
+                                              },
+                                              "mechanism": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "DIRECT",
+                                                  "EXACT_TITLE",
+                                                  "MORPHOLOGY",
+                                                  "PREFIX",
+                                                  "SYNONYM",
+                                                  "TYPO"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "field",
+                                              "kind",
+                                              "mechanism"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "code": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "GTIN",
+                                                  "SKU"
+                                                ]
+                                              },
+                                              "historical": {
+                                                "type": "boolean"
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "code"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "code",
+                                              "historical",
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "filter": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "ATTRIBUTE",
+                                                  "BRAND",
+                                                  "CATEGORY"
+                                                ]
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "filter"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "filter",
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        ]
+                                      },
+                                      "queryTerms": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "match",
+                                      "queryTerms"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "merchandising": {
+                                  "type": "object",
+                                  "properties": {
+                                    "boosts": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "buries": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "clamped": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "boosts",
+                                    "buries",
+                                    "clamped"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "pinned": {
+                                  "type": "boolean"
+                                },
+                                "position": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 24
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "matches",
+                                "pinned",
+                                "position"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "proposed": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "not_in_answer"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "in_answer"
+                                  ]
+                                },
+                                "matches": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "match": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "field": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "ATTRIBUTE",
+                                                  "BRAND_NAME",
+                                                  "CATEGORY_TITLE",
+                                                  "PRODUCT_DESCRIPTION",
+                                                  "PRODUCT_TITLE",
+                                                  "VARIANT_AXIS_VALUE"
+                                                ]
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "text"
+                                                ]
+                                              },
+                                              "mechanism": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "DIRECT",
+                                                  "EXACT_TITLE",
+                                                  "MORPHOLOGY",
+                                                  "PREFIX",
+                                                  "SYNONYM",
+                                                  "TYPO"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "field",
+                                              "kind",
+                                              "mechanism"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "code": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "GTIN",
+                                                  "SKU"
+                                                ]
+                                              },
+                                              "historical": {
+                                                "type": "boolean"
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "code"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "code",
+                                              "historical",
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "filter": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "ATTRIBUTE",
+                                                  "BRAND",
+                                                  "CATEGORY"
+                                                ]
+                                              },
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "filter"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "filter",
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        ]
+                                      },
+                                      "queryTerms": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "match",
+                                      "queryTerms"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "merchandising": {
+                                  "type": "object",
+                                  "properties": {
+                                    "boosts": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "buries": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "clamped": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "boosts",
+                                    "buries",
+                                    "clamped"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "pinned": {
+                                  "type": "boolean"
+                                },
+                                "position": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 24
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "matches",
+                                "pinned",
+                                "position"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "explanation"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "live",
+                        "proposed",
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "A question (ADR-0037, decision 8, proposed): a staff member's draft of the search configuration compared with the live one for one query, as a Guest or with the authorized `retail` or `b2b` selection and its own Ontos-Customer-Session, sent as the JSON body of a POST that answers 200 and creates nothing. The staff member authorizes the exact request in Commerce Search and receives a single-use receipt that lives 30 seconds; the storefront backend sends it with the same `executionNonce`, `revisionId`, `query`, `locale`, `limit` and `explain`. Without `explain` both first pages are compared: each side's group order, Product ids and total. With `explain` naming one Product, each side states whether that page holds it, its position, whether a pin placed it, its matches with the query words that matched, and the merchandising rules that applied only when the receipt allows them. A receipt used again, expired, of another storefront or release, or for another request answers STOREFRONT_NOT_PERMITTED. Nothing is kept, no shopper sees a preview and the live configuration does not change.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "b2b": {
+                    "type": "object",
+                    "properties": {
+                      "counterpartyId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "counterpartyId",
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices."
+                  },
+                  "executionNonce": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid",
+                    "allOf": [
+                      {
+                        "pattern": "^[^A-Z]*$"
+                      }
+                    ]
+                  },
+                  "explain": {
+                    "type": "object",
+                    "properties": {
+                      "productId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "productId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 24
+                  },
+                  "locale": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                  },
+                  "query": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "receipt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  "retail": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      },
+                      "retailProfileId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid",
+                        "allOf": [
+                          {
+                            "pattern": "^[^A-Z]*$"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "marketId",
+                      "retailProfileId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Select signed-in B2C discovery for one Retail profile of the signed-in customer. Requires Ontos-Customer-Session on every request; refused on B2B. Omit for Guest discovery. Answers only what that profile may see, never prices."
+                  },
+                  "revisionId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid",
+                    "allOf": [
+                      {
+                        "pattern": "^[^A-Z]*$"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "executionNonce",
+                  "locale",
+                  "query",
+                  "receipt",
+                  "revisionId"
+                ],
+                "additionalProperties": false,
+                "description": "The exact request a staff member authorized in Commerce Search (staff-preview-authorize) and the receipt it answered. `executionNonce`, `revisionId`, `query`, `locale`, `limit`, `explain` and the `retail` or `b2b` selection must be those the receipt was issued for; the storefront is the one of the token."
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/search-routes.test.ts",
+              "rows": [
+                "RD-01"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest",
+            "retail",
+            "b2b"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
+          "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "SEARCH_UNAVAILABLE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 3,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.issue-storefront-discovery-proof",
+          "commerce.search.api.guest-preview"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront. Commerce Search admits the receipt once, within 30 seconds, for this Tenant, selling company, storefront and release, and only for the exact request a staff member with commerce.search.preview.authorize authorized."
       }
     },
     "/storefront/v1/markets": {

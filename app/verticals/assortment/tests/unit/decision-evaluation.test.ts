@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { expect, it } from 'effect-rstest';
 import { NodeCrypto } from '@effect/platform-node';
 import { ActionPermissionDenied } from '@app/core-runtime';
@@ -353,7 +354,7 @@ it.effect(
       expect(snapshot.permissionDenials).toHaveLength(1);
       expect(snapshot.stages).not.toContain('handler_executed');
       expect(snapshot.committed).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(UnrecordedStaffWritersLive)),
 );
 
 it.effect('never treats an actual ELIGIBLE decision as permission to execute registered Boundary administration', () =>
@@ -419,7 +420,7 @@ it.effect('never treats an actual ELIGIBLE decision as permission to execute reg
     expect(snapshot.permissionDenials).toHaveLength(1);
     expect(snapshot.stages).not.toContain('handler_executed');
     expect(snapshot.committed).toHaveLength(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(UnrecordedStaffWritersLive)),
 );
 
 it.effect('fails closed when injected Visibility ownership or evidence targets drift from the wire request', () =>

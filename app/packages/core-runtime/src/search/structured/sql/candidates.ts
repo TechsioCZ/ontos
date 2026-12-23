@@ -13,9 +13,14 @@ import {
   searchStructuredTypoTerms,
   searchStructuredUnits,
 } from '../../../db/schema.ts';
-import { isCoreSearchStaffCanonicalUuid } from '../../foundation/contracts.ts';
+import {
+  CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN,
+  isCoreSearchStaffCanonicalUuid,
+} from '../../foundation/contracts.ts';
 import type { CoreSearchStaffUnitInput } from '../../foundation/contracts.ts';
 import { STRUCTURED_MEMBER_LEXEME_NAMESPACES } from '../build.ts';
+import { STRUCTURED_CODE_FOLD_SQL } from '../code-prefix.ts';
+import type { StructuredCodePrefixRange } from '../code-prefix.ts';
 import { isCoreSearchPostgresText } from '../contracts.ts';
 import type { CoreSearchWeightClass } from '../contracts.ts';
 import type { StructuredPageWindow } from '../evaluate.ts';
@@ -39,7 +44,7 @@ import { planTsQuerySegments, renderTsQuery, simplifyTsQuery, tsQueryExclusions 
  * array literal, so a statement has the same shape for any number of elements and no driver type
  * inference is involved.
  *
- * Population. A public slice reads every entry of its scope; its slice is its visibility
+ * Population. A public slice reads its approved entries when supplied; otherwise its scope is its visibility
  * partition. A staff corpus reads only the entries of authorized units in their serving epoch that
  * the unit's company coverage admits (a legal entity among its companies, or no legal entity when
  * the unit is admitted tenant-wide) and whose list-access columns the caller's predicate for that
@@ -58,12 +63,15 @@ import { planTsQuerySegments, renderTsQuery, simplifyTsQuery, tsQueryExclusions 
  * real positions of one segment (consecutive segments overlap by the longest legal phrase), unless
  * an operand it needs positions of matches a positionless lexeme, or one of its exclusions is
  * undecidable on the logical vector: its item holds anywhere while an excluded lexeme is
- * positionless. The positionless parts are bounded presence probes of the actual operands; no read
- * builds a vector of the positionless lexemes.
+ * positionless. The positionless parts are probes of the actual operands on the positionless lexemes
+ * of a segment. Every condition on one logical vector is decided in one pass over its physical
+ * vectors (`structuredTextProbes`).
  */
 
 /** The tenant and the allocated scope every structured statement is confined to. */
 export interface StructuredSqlScope {
+  /** Proven public entry IDs. Omit for the whole slice; an empty set admits nothing. */
+  readonly approvedEntryIds?: readonly string[];
   /** Decimal text of `core.search_structured_scopes.scope_id`. */
   readonly scopeId: string;
   readonly tenantId: string;
@@ -118,6 +126,11 @@ export interface StructuredSqlAuthorizedUnit {
   readonly hiddenTitle: boolean;
   readonly hiddenWeightClasses: readonly CoreSearchWeightClass[];
   readonly legalEntityIds: readonly string[];
+  /**
+   * An owner-checked unit's visibility function and the principal it is asked for: an entry is
+   * admitted only when the function names its record (`CoreSearchStaffOwnerVisibility`).
+   */
+  readonly owner?: { readonly principalId: string; readonly sqlFunction: string };
   readonly predicate: ListAccessPredicate;
   /** The unit serves the decision only while it is registered under exactly this fingerprint. */
   readonly registrationFingerprint: string;
@@ -144,12 +157,22 @@ export interface StructuredSqlPlan {
   /** `structuredFacetUnitKey` to the id of the kind 3 key. */
   readonly numberKeyIds: ReadonlyMap<string, number>;
   readonly prefilter: TsQueryNode | undefined;
+  /**
+   * Present exactly for the group read of a unit whose profile `requiresPageEntries`: the page's scope as the page
+   * reads it, which must hold an entry of every resource id a candidate requires.
+   */
+  readonly requiredIn?: StructuredSqlScope;
   readonly scope: StructuredSqlScope;
   /** `structuredValueKey` to the id of the kind 2 key. */
   readonly termKeyIds: ReadonlyMap<string, number>;
   /** Present exactly for a staff corpus read. */
   readonly visibility?: StructuredSqlVisibility;
   readonly window: StructuredPageWindow;
+  /**
+   * Only beside `requiredIn`, when the group read withholds them: resource ids of the page's scope no candidate may
+   * require.
+   */
+  readonly withheld?: readonly string[];
 }
 
 const KIND_FALSE = 'false';
@@ -255,7 +278,7 @@ export const structuredTsQuerySql = (node: TsQueryNode, atom: (node: TsQueryNode
 
 /**
  * The caller columns of a population row: `hidden` (the mask) and `weights` (the visible classes
- * as `"char"[]`). Absent for a public slice, where nothing is hidden.
+ * as `"char"[]`). Absent when no unit can hide a weight class.
  */
 export interface StructuredCallerColumns {
   readonly hidden: SQL;
@@ -274,13 +297,16 @@ export const structuredVisibleWeightsSql = (hidden: SQL): SQL => {
   return sql`array_remove(array[${structuredSqlList(classes)}], null)::"char"[]`;
 };
 
-/** The caller columns of a relation that carries the `hidden` mask; none for a public read. */
+/** The caller columns of a relation that carries the `hidden` mask; none when all weights are visible. */
 export const structuredCallerColumns = (
   plan: Pick<StructuredSqlPlan, 'visibility'>,
   alias: string,
 ): StructuredCallerColumns | undefined => {
+  if (plan.visibility === undefined || !plan.visibility.units.some((unit) => unit.hiddenWeightClasses.length > 0)) {
+    return undefined;
+  }
   const hidden = structuredSqlColumn(alias, 'hidden');
-  return plan.visibility === undefined ? plan.visibility : { hidden, weights: structuredVisibleWeightsSql(hidden) };
+  return { hidden, weights: structuredVisibleWeightsSql(hidden) };
 };
 
 /** A stored vector as the caller sees it: without the positions of hidden weight classes. */
@@ -289,33 +315,76 @@ export const structuredCallerVectorSql = (vector: SQL, caller: StructuredCallerC
     ? vector
     : sql`(case when ${caller.hidden} & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 then ${vector} else ts_filter(${vector}, ${caller.weights}) end)`;
 
-/** Where a query is evaluated on the segments of one entry. */
-interface SegmentTarget {
-  readonly entry: SQL;
-  readonly kind: number;
-  /** The vector of segment `s` as it is read: `s.lexemes`, through the caller filter where one applies. */
-  readonly lexemes: SQL;
-  readonly member: SQL;
-  readonly prefix: string;
-  /** The namespaces whose lexemes are positionless (stripped) in this logical vector. */
-  readonly stripped: readonly string[];
-}
+/*
+ * Text probes. A text condition is decided by probes: one tsquery on one logical vector of a row
+ * (the full or short vector of an entry, the own vector of a member) in one mode: on the vector as
+ * the caller sees it, on the stored vector, or on its positionless lexemes. All probes of one target
+ * are evaluated in one pass over the physical vectors of its logical vector (the row vector, or the
+ * segments), a lateral relation whose `held` column lists the ordinals of the probes that hold in
+ * some physical vector; every condition on the target is an expression over `held`. A statement
+ * therefore has one subquery and one tsquery array parameter per target, whatever the number of
+ * query parts, slots, levels, weight classes and caller variants it decides.
+ */
 
-const SEGMENT_LEXEMES = sql`s.lexemes`;
+const PROBE_VIEW = 0;
+const PROBE_STORED = 1;
+const PROBE_POSITIONLESS = 2;
+type ProbeMode = typeof PROBE_POSITIONLESS | typeof PROBE_STORED | typeof PROBE_VIEW;
+
+const ALL_WEIGHTS = sql.raw(`'{a,b,c,d}'::"char"[]`);
 const FIRST_MEMBER = sql`0`;
 /** Positionless in the full vector: the member-level lexemes and the facet markers. */
 const FULL_STRIPPED: readonly string[] = [...STRUCTURED_MEMBER_LEXEME_NAMESPACES, STRUCTURED_LEXEME_FACET];
 const NOTHING_STRIPPED: readonly string[] = [];
 
-/** The segments `s` of the target's logical vector: the relation and its restriction. */
-const targetSegmentsSql = (target: SegmentTarget): SQL =>
-  sql`${searchStructuredTextSegments} s where s.entry_id = ${target.entry} and s.vector_kind = ${structuredSqlInteger(target.kind)} and s.member_ordinal = ${target.member}`;
+/** A tsquery array as one bound text parameter. */
+const structuredTsQueryArray = (texts: readonly string[]): SQL => sql`${structuredTextArrayLiteral(texts)}::tsquery[]`;
 
-const segmentAtomSql = (target: SegmentTarget, node: TsQueryNode): SQL =>
-  sql`exists (select 1 from ${targetSegmentsSql(target)} and ${target.lexemes} @@ ${structuredTsQueryParam(node, target.prefix)})`;
+/** One logical vector, as a relation of its physical vectors: columns `stored` and `segment` (a segment, not the row vector). */
+export interface StructuredTextTarget {
+  /** Alias of the lateral relation that holds `held`. */
+  readonly alias: string;
+  /** Absent where nothing is hidden. */
+  readonly caller?: StructuredCallerColumns;
+  /** Scope prefix of the vector's lexemes (the full vector), else empty. */
+  readonly prefix: string;
+  readonly rows: SQL;
+  /** The namespaces whose lexemes are positionless (stripped) in this logical vector. */
+  readonly stripped: readonly string[];
+}
+
+/** The probes of one target: conditions over its `held` column and the lateral pass that computes it. */
+export interface StructuredTextProbes {
+  /** Whether a query holds on the logical vector as the caller sees it. */
+  readonly holds: (node: TsQueryNode) => SQL;
+  /** ` cross join lateral (…) <alias>` evaluating every probe asked for so far; empty when none was. */
+  readonly lateral: () => SQL;
+  /** Whether a query holds on the stored logical vector, positionless lexemes included. */
+  readonly storedHolds: (node: TsQueryNode) => SQL;
+}
+
+/**
+ * The physical vectors of one logical vector of a row: the row vector `inline`, or the segments of
+ * `kind` and member ordinal `member` of entry `entry` when the row is segmented.
+ */
+export const structuredVectorRowsSql = (vector: {
+  readonly entry: SQL;
+  readonly inline: SQL;
+  readonly kind: number;
+  readonly member: SQL;
+  readonly segmented: SQL;
+}): SQL =>
+  sql`select s.lexemes as stored, true as segment from ${searchStructuredTextSegments} s where ${vector.segmented} and s.entry_id = ${vector.entry} and s.vector_kind = ${structuredSqlInteger(vector.kind)} and s.member_ordinal = ${vector.member} union all select ${vector.inline}, false where not ${vector.segmented}`;
+
+/**
+ * The own vectors of every member of entry `entry` with text, while `when` holds: each member's row
+ * vector, or its segments.
+ */
+export const structuredMemberVectorRowsSql = (entry: SQL, when: SQL): SQL =>
+  sql`select s.lexemes as stored, true as segment from ${searchStructuredMembers} w join ${searchStructuredTextSegments} s on s.entry_id = w.entry_id and s.vector_kind = ${structuredSqlInteger(STRUCTURED_VECTOR_MEMBER)} and s.member_ordinal = w.ordinal where ${when} and w.entry_id = ${entry} and w.segmented union all select w.lexemes, false from ${searchStructuredMembers} w where ${when} and w.entry_id = ${entry} and not w.segmented`;
 
 /** Whether a lexeme operand can match a lexeme of a stripped namespace of the target. */
-const strippable = (target: SegmentTarget, { prefix, text }: TsQueryLexemeNode): boolean =>
+const strippable = (target: StructuredTextTarget, { prefix, text }: TsQueryLexemeNode): boolean =>
   target.stripped.some((namespace) => text.startsWith(namespace) || (prefix && namespace.startsWith(text)));
 
 /** The lexeme operands whose own positions a positional node needs: not its excluded lexemes. */
@@ -329,151 +398,147 @@ const positionedOperands = (node: TsQueryNode): readonly TsQueryLexemeNode[] => 
   return 'items' in node ? node.items.flatMap(positionedOperands) : [];
 };
 
+/** Some of the operands, without weights: a probe of the positionless lexemes. */
+const bareOperands = (operands: readonly TsQueryLexemeNode[]): TsQueryNode => ({
+  items: operands.map(({ prefix, text }): TsQueryLexemeNode => ({ kind: KIND_LEXEME, prefix, text })),
+  kind: KIND_OR,
+});
+
 /**
- * A bounded Boolean probe: some operand matches a positionless lexeme of the target's logical
- * vector. Each segment that holds an operand is asked whether one of its matching lexemes has no
- * positions; no lexeme set is aggregated, however many lexemes a prefix reaches.
+ * The probes of `target`. The answer is `evaluateCoreSearchSegmentedQuery`'s: `and`, `or` and the
+ * constants combine across physical vectors and every other node is one probe that holds in some
+ * physical vector. On the row vector a positional node (phrase, exclusion) holds as PostgreSQL
+ * decides it; on segments it holds on the real positions of one segment (consecutive segments
+ * overlap by the longest legal phrase), unless an operand whose positions it needs matches a
+ * positionless lexeme, or one of its exclusions is undecidable on the logical vector (its item
+ * holds anywhere while an excluded lexeme is positionless). The positionless parts are probes of
+ * the actual operands on the positionless lexemes of a segment, made only where the operand's
+ * namespace can be stripped in this vector; a row vector has none.
  */
-const strippedPresentSql = (target: SegmentTarget, operands: readonly TsQueryLexemeNode[]): SQL => {
-  const bare = operands.map(({ prefix, text }): TsQueryLexemeNode => ({ kind: KIND_LEXEME, prefix, text }));
-  const matches = structuredSqlAny(
-    bare.map(({ prefix, text }) => {
-      const stored = [target.prefix, text].join('');
-      return prefix ? sql`starts_with(u.lexeme, ${stored}::text)` : sql`u.lexeme = ${stored}::text`;
-    }),
-  );
-  return sql`exists (select 1 from ${targetSegmentsSql(target)} and s.lexemes @@ ${structuredTsQueryParam({ items: bare, kind: KIND_OR }, target.prefix)} and exists (select 1 from unnest(s.lexemes) u where u.positions is null and ${matches}))`;
+export const structuredTextProbes = (target: StructuredTextTarget): StructuredTextProbes => {
+  const probes: { readonly mode: ProbeMode; readonly text: string }[] = [];
+  const ordinals = new Map<string, number>();
+  const held = sql.raw(`${target.alias}.held`);
+  const probe = (mode: ProbeMode, node: TsQueryNode): SQL => {
+    const text = renderTsQuery(node, target.prefix);
+    const key = [mode, text].join(ARRAY_SEPARATOR);
+    const ordinal = ordinals.get(key) ?? probes.push({ mode, text });
+    ordinals.set(key, ordinal);
+    return sql`(${structuredSqlInteger(ordinal)} = any(${held}))`;
+  };
+  const positional = (node: TsQueryNode): SQL => {
+    const undecided = positionedOperands(node).filter((operand) => strippable(target, operand));
+    const undecidable = [
+      ...(undecided.length === 0 ? [] : [probe(PROBE_POSITIONLESS, bareOperands(undecided))]),
+      ...tsQueryExclusions(node).flatMap(({ excluded, item }) => {
+        const stripped = excluded.filter((operand) => strippable(target, operand));
+        return stripped.length === 0
+          ? []
+          : [sql`(${probe(PROBE_POSITIONLESS, bareOperands(stripped))} and ${probe(PROBE_VIEW, item)})`];
+      }),
+    ];
+    const holds = probe(PROBE_VIEW, node);
+    return undecidable.length === 0 ? holds : sql`(${holds} and not ${structuredSqlAny(undecidable)})`;
+  };
+  const lateral = (): SQL => {
+    if (probes.length === 0) {
+      return sql.empty();
+    }
+    const view = structuredCallerVectorSql(sql`v.stored`, target.caller);
+    const positionless = probes.some(({ mode }) => mode === PROBE_POSITIONLESS)
+      ? sql`(case when v.segment then ts_delete(v.stored, tsvector_to_array(ts_filter(v.stored, ${ALL_WEIGHTS}))) end)`
+      : sql`null::tsvector`;
+    const modes = sql.raw(`'{${probes.map(({ mode }) => mode.toString()).join(ARRAY_SEPARATOR)}}'::integer[]`);
+    const matches = sql`(case p.mode when ${structuredSqlInteger(PROBE_VIEW)} then v.view @@ p.query when ${structuredSqlInteger(PROBE_STORED)} then v.stored @@ p.query else v.positionless @@ p.query end)`;
+    // Both subqueries stay apart: each vector is fetched and its caller view computed once, not once per
+    // probe. A stored vector is usually out of line; `||` with the empty vector leaves its value in memory.
+    const vectors = sql`select v.stored, ${view} as view, ${positionless} as positionless from (select v.stored || ''::tsvector as stored, v.segment from (${target.rows}) v offset 0) v offset 0`;
+    const matched = sql`select p.ordinal::integer as ordinal from unnest(${structuredTsQueryArray(probes.map(({ text }) => text))}, ${modes}) with ordinality p(query, mode, ordinal) where ${matches} offset 0`;
+    return sql` cross join lateral (select coalesce(array_agg(p.ordinal), '{}'::integer[]) as held from (${vectors}) v cross join lateral (${matched}) p) ${sql.raw(target.alias)}`;
+  };
+  return {
+    holds: (node) =>
+      structuredTsQuerySql(node, (atom) =>
+        atom.kind === KIND_PHRASE || atom.kind === KIND_EXCEPT ? positional(atom) : probe(PROBE_VIEW, atom),
+      ),
+    lateral,
+    storedHolds: (node) => probe(PROBE_STORED, node),
+  };
 };
 
-/**
- * A positional node (phrase, exclusion) on the segments, with the answer of
- * `evaluateCoreSearchSegmentedQuery`: it holds on the real positions of one segment (consecutive
- * segments overlap by the longest legal phrase), no operand whose positions it needs matches a
- * positionless lexeme (such an operand is undecidable), and no exclusion is undecidable on the
- * logical vector (its item holds anywhere while an excluded lexeme is positionless). The
- * positionless parts are bounded presence probes of the actual operands, made only where the
- * operand's namespace can be stripped in this vector; a segment is never overlaid with them.
- */
-const segmentPositionalSql = (target: SegmentTarget, node: TsQueryNode): SQL => {
-  const holds = segmentAtomSql(target, node);
-  const undecided = positionedOperands(node).filter((operand) => strippable(target, operand));
-  const undecidable = [
-    ...(undecided.length === 0 ? [] : [strippedPresentSql(target, undecided)]),
-    ...tsQueryExclusions(node).flatMap(({ excluded, item }) => {
-      const stripped = excluded.filter((operand) => strippable(target, operand));
-      return stripped.length === 0
-        ? []
-        : [sql`(${strippedPresentSql(target, stripped)} and ${segmentAtomSql(target, item)})`];
-    }),
-  ];
-  return undecidable.length === 0 ? holds : sql`(${holds} and not ${structuredSqlAny(undecidable)})`;
-};
-
-const segmentedHoldsSql = (node: TsQueryNode, target: SegmentTarget): SQL =>
-  structuredTsQuerySql(node, (atom) =>
-    atom.kind === KIND_PHRASE || atom.kind === KIND_EXCEPT
-      ? segmentPositionalSql(target, atom)
-      : segmentAtomSql(target, atom),
-  );
-
-/** What a text condition on an entry is evaluated with: the entry row alias and the caller columns. */
-export interface StructuredTextSource {
-  /** Absent where nothing is hidden. */
-  readonly caller?: StructuredCallerColumns;
-  /** Alias of a `search_structured_entries` row. */
-  readonly entry: string;
-}
-
-/** The text source of entry `entry` read with `caller`, when there is one. */
-export const structuredTextSource = (
-  entry: string,
-  caller: StructuredCallerColumns | undefined,
-): StructuredTextSource => (caller === undefined ? { entry } : { caller, entry });
-
-/**
- * Whether a document-namespace query holds on the document text as the caller sees it: the
- * scope-prefixed full vector (the short vector first, a cheaper sufficient test), or its segments.
- */
-export const structuredDocumentHoldsSql = (
+/** The full-vector target of entry row `entry` (scope prefix, positionless member lexemes and markers). */
+export const structuredFullTextTarget = (
   scope: StructuredSqlScope,
-  source: StructuredTextSource,
-  node: TsQueryNode,
-): SQL => {
-  const entry = sql.raw(source.entry);
-  const prefix = structuredScopePrefix(scope.scopeId);
-  const short = structuredCallerVectorSql(sql`${entry}.lex_short`, source.caller);
-  const full = structuredCallerVectorSql(sql`${entry}.lex_full`, source.caller);
-  const segmented = segmentedHoldsSql(node, {
-    entry: sql`${entry}.entry_id`,
-    kind: STRUCTURED_VECTOR_FULL,
-    lexemes: structuredCallerVectorSql(SEGMENT_LEXEMES, source.caller),
-    member: FIRST_MEMBER,
-    prefix,
-    stripped: FULL_STRIPPED,
-  });
-  return sql`(case when ${entry}.segmented then ${segmented} else (${short} @@ ${structuredTsQueryParam(node)} or ${full} @@ ${structuredTsQueryParam(node, prefix)}) end)`;
-};
-
-/** Whether a query holds on the short vector of the document (weight classes A to C), or its segments. */
-export const structuredShortHoldsSql = (source: StructuredTextSource, node: TsQueryNode): SQL => {
-  const entry = sql.raw(source.entry);
-  const segmented = segmentedHoldsSql(node, {
-    entry: sql`${entry}.entry_id`,
-    kind: STRUCTURED_VECTOR_SHORT,
-    lexemes: structuredCallerVectorSql(SEGMENT_LEXEMES, source.caller),
-    member: FIRST_MEMBER,
-    prefix: '',
-    stripped: NOTHING_STRIPPED,
-  });
-  const short = structuredCallerVectorSql(sql`${entry}.lex_short`, source.caller);
-  return sql`(case when ${entry}.segmented then ${segmented} else coalesce(${short} @@ ${structuredTsQueryParam(node)}, false) end)`;
-};
-
-/** Whether a query holds on the own text of member `member` (a `search_structured_members` alias). */
-export const structuredMemberHoldsSql = (
-  caller: StructuredCallerColumns | undefined,
-  member: string,
-  node: TsQueryNode,
-): SQL => {
-  const row = sql.raw(member);
-  const segmented = segmentedHoldsSql(node, {
-    entry: sql`${row}.entry_id`,
-    kind: STRUCTURED_VECTOR_MEMBER,
-    lexemes: structuredCallerVectorSql(SEGMENT_LEXEMES, caller),
-    member: sql`${row}.ordinal`,
-    prefix: '',
-    stripped: NOTHING_STRIPPED,
-  });
-  const lexemes = structuredCallerVectorSql(sql`${row}.lexemes`, caller);
-  return sql`(case when ${row}.segmented then ${segmented} else coalesce(${lexemes} @@ ${structuredTsQueryParam(node)}, false) end)`;
-};
-
-/** Whether some member of the entry holds the query on its own text. */
-export const structuredSomeMemberHoldsSql = (
-  caller: StructuredCallerColumns | undefined,
   entry: string,
-  node: TsQueryNode,
-): SQL =>
-  sql`exists (select 1 from ${searchStructuredMembers} w where w.entry_id = ${sql.raw(entry)}.entry_id and ${structuredMemberHoldsSql(caller, 'w', node)} offset 0)`;
-
-/** Whether some facet marker of `keyIds` is in the full vector: some member or the product carries the value. */
-export const structuredMarkerHoldsSql = (scope: StructuredSqlScope, entry: string, markers: TsQueryNode): SQL => {
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
   const row = sql.raw(entry);
-  const prefix = structuredScopePrefix(scope.scopeId);
-  // Markers are positionless: never read through the caller filter, which drops positionless lexemes.
-  const segmented = segmentAtomSql(
-    {
-      entry: sql`${row}.entry_id`,
-      kind: STRUCTURED_VECTOR_FULL,
-      lexemes: SEGMENT_LEXEMES,
-      member: FIRST_MEMBER,
-      prefix,
-      stripped: FULL_STRIPPED,
-    },
-    markers,
-  );
-  return sql`(case when ${row}.segmented then ${segmented} else coalesce(${row}.lex_full @@ ${structuredTsQueryParam(markers, prefix)}, false) end)`;
+  const rows = structuredVectorRowsSql({
+    entry: sql`${row}.entry_id`,
+    inline: sql`${row}.lex_full`,
+    kind: STRUCTURED_VECTOR_FULL,
+    member: FIRST_MEMBER,
+    segmented: sql`${row}.segmented`,
+  });
+  const target = { alias, prefix: structuredScopePrefix(scope.scopeId), rows, stripped: FULL_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
 };
+
+/** The short-vector target (weight classes A to C) of entry row `entry`. */
+export const structuredShortTextTarget = (
+  entry: string,
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
+  const row = sql.raw(entry);
+  const rows = structuredVectorRowsSql({
+    entry: sql`${row}.entry_id`,
+    inline: sql`${row}.lex_short`,
+    kind: STRUCTURED_VECTOR_SHORT,
+    member: FIRST_MEMBER,
+    segmented: sql`${row}.segmented`,
+  });
+  const target = { alias, prefix: '', rows, stripped: NOTHING_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
+};
+
+/** The own-text target of member row `member` (a `search_structured_members` alias). */
+export const structuredMemberTextTarget = (
+  member: string,
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
+  const row = sql.raw(member);
+  const rows = structuredVectorRowsSql({
+    entry: sql`${row}.entry_id`,
+    inline: sql`${row}.lexemes`,
+    kind: STRUCTURED_VECTOR_MEMBER,
+    member: sql`${row}.ordinal`,
+    segmented: sql`${row}.segmented`,
+  });
+  const target = { alias, prefix: '', rows, stripped: NOTHING_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
+};
+
+/**
+ * The target of the own texts of all members of entry `entry` together, read while `when` holds: a
+ * query part holds when it holds on some member's text.
+ */
+export const structuredSomeMemberTextTarget = (
+  entry: SQL,
+  when: SQL,
+  caller: StructuredCallerColumns | undefined,
+  alias: string,
+): StructuredTextTarget => {
+  const target = { alias, prefix: '', rows: structuredMemberVectorRowsSql(entry, when), stripped: NOTHING_STRIPPED };
+  return caller === undefined ? target : { ...target, caller };
+};
+
+/** The facet markers of value ids as one stored-vector probe: some member or the product carries the value. */
+export const structuredMarkerHoldsSql = (probes: StructuredTextProbes, markers: TsQueryNode): SQL =>
+  // Markers are positionless: never read through the caller filter, which drops positionless lexemes.
+  probes.storedHolds(markers);
 
 /* The visible population ---------------------------------------------------------------------- */
 
@@ -557,9 +622,23 @@ const coverageSql = (unit: StructuredSqlAuthorizedUnit): SQL => {
 };
 
 /**
+ * The owner's visibility of entry `e` of an owner-checked unit: its record is one the owner's function
+ * names for the principal, evaluated once per statement (an uncorrelated init plan) in the statement's
+ * snapshot. A name outside the function grammar admits nothing.
+ */
+const ownerVisibleSql = ({ principalId, sqlFunction }: NonNullable<StructuredSqlAuthorizedUnit['owner']>): SQL => {
+  if (!CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN.test(sqlFunction)) {
+    return SQL_FALSE;
+  }
+  const [schema = '', name = ''] = sqlFunction.split('.');
+  return sql`e.resource_id = any(array(select f.record_id from ${sql.identifier(schema)}.${sql.identifier(name)}(${principalId}::uuid) f(record_id)))`;
+};
+
+/**
  * Authorized unit `unit` admits entry `e` of unit `u`: the same identity registered under exactly
  * the registration the decision was taken under (`coreSearchStaffRegisteredAuthorization`), the
- * company coverage and the row predicate. A unit without company coverage admits nothing.
+ * company coverage, the row predicate and, for an owner-checked unit, the owner's visibility function.
+ * A unit without company coverage admits nothing.
  */
 const admitsSql = (unit: StructuredSqlAuthorizedUnit): SQL =>
   structuredSqlAll([
@@ -567,6 +646,7 @@ const admitsSql = (unit: StructuredSqlAuthorizedUnit): SQL =>
     sql`u.registration_fingerprint = ${unit.registrationFingerprint}::text`,
     coverageSql(unit),
     listAccessSql(unit.predicate),
+    ...(unit.owner === undefined ? [] : [ownerVisibleSql(unit.owner)]),
   ]);
 
 /** The hidden mask of one authorized unit. */
@@ -589,19 +669,73 @@ export interface StructuredPopulationSql {
 }
 
 /**
+ * The public resource index is unique on (tenant, scope, resource). With distinct published IDs,
+ * equal cardinality and membership of every entry prove equality. Read one extra key to detect
+ * an oversized corpus; neither unapproved ids nor document values leave the database.
+ */
+export const structuredPublicResourcesStatement = (
+  scope: StructuredSqlScope,
+  publishedResourceIds: readonly string[],
+  resourceIds: readonly string[],
+): SQL =>
+  sql`select count(*) = ${publishedResourceIds.length}::integer and bool_and(resource_id collate "C" = any(${structuredTextArray(publishedResourceIds)})) as approved,
+             coalesce(jsonb_agg(entry_id) filter (where resource_id collate "C" = any(${structuredTextArray(resourceIds)})), '[]'::jsonb) as approved_ids
+      from (select e.resource_id, e.entry_id from ${searchStructuredEntries} e
+            where ${structuredScopePredicate(scope, 'e')} and e.unit_id is null
+            limit ${publishedResourceIds.length + 1}::integer) corpus`;
+
+const populationIds = (scope: StructuredSqlScope, requested?: readonly string[]): readonly string[] | undefined => {
+  if (scope.approvedEntryIds === undefined) {
+    return requested;
+  }
+  const approved = new Set(scope.approvedEntryIds);
+  return requested === undefined ? [...approved] : [...new Set(requested)].filter((id) => approved.has(id));
+};
+
+/**
+ * A public entry `e` whose every required resource id has an entry of the page's scope `page`, one of its approved
+ * entries under a read constraint; an entry that requires none holds.
+ */
+const requirementsHeldSql = (page: StructuredSqlScope): SQL => {
+  const approved =
+    page.approvedEntryIds === undefined
+      ? sql.empty()
+      : sql` and pe.entry_id = any(${structuredUuidArray(page.approvedEntryIds)})`;
+  return sql` and not exists (select 1 from unnest(e.required_resource_ids) r(resource_id) where not exists (select 1 from ${searchStructuredEntries} pe where ${structuredScopePredicate(page, 'pe')} and pe.unit_id is null and pe.resource_id = r.resource_id${approved}))`;
+};
+
+/**
+ * A public entry `e` that requires none of the `withheld` resource ids; an entry that requires none (a null array)
+ * holds.
+ */
+const requirementsNotWithheldSql = (withheld: readonly string[]): SQL =>
+  sql` and (e.required_resource_ids is null or not (e.required_resource_ids && ${structuredTextArray(withheld)}))`;
+
+/** What a group read that requires page entries keeps: requirements `requiredIn` holds, none of them withheld. */
+const groupRequirementsSql = ({ requiredIn, withheld }: Pick<StructuredSqlPlan, 'requiredIn' | 'withheld'>): SQL => {
+  if (requiredIn === undefined) {
+    return sql.empty();
+  }
+  const held = requirementsHeldSql(requiredIn);
+  return withheld === undefined ? held : sql`${held}${requirementsNotWithheldSql(withheld)}`;
+};
+
+/**
  * The visible population of the scope, restricted by `restriction` (a condition on `e`). A staff
  * entry is visible when it is in the serving epoch of its unit and an authorized unit of the same
  * identity, taken under the unit's current registration, covers its legal entity (or its absence)
  * and admits its list-access columns; an entry of a unit no authorization names, of an
- * unregistered or re-registered unit or of another epoch is not.
+ * unregistered or re-registered unit or of another epoch is not. A group read that requires page
+ * entries (`requiredIn`) sees only the public entries whose requirements the page's scope holds and
+ * that require none of the resource ids it withholds (`withheld`).
  */
 export const structuredPopulationSql = (
-  plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
+  plan: Pick<StructuredSqlPlan, 'requiredIn' | 'scope' | 'visibility' | 'withheld'>,
   restriction: SQL,
-  entryIds?: readonly string[],
+  requested?: readonly string[],
 ): StructuredPopulationSql => {
   const { scope, visibility } = plan;
-  // In details, drive the population from the page keys, not a scan of all staff entries.
+  const entryIds = populationIds(scope, requested);
   const entries =
     entryIds === undefined
       ? sql`${searchStructuredEntries} e`
@@ -611,13 +745,14 @@ export const structuredPopulationSql = (
     return {
       columns: sql`0 as hidden, null::text as unit_key, null::text as module_key, null::text as resource_type`,
       from: entries,
-      where: sql`${inScope} and e.unit_id is null and ${restriction}`,
+      where: sql`${inScope} and e.unit_id is null and ${restriction}${groupRequirementsSql(plan)}`,
     };
   }
   const { units } = visibility;
-  const hidden = units.map(
-    (unit) => sql`(case when ${admitsSql(unit)} then ${structuredSqlInteger(structuredHiddenMask(unit))} else 0 end)`,
-  );
+  const hidden = units.flatMap((unit) => {
+    const bits = structuredHiddenMask(unit);
+    return bits === 0 ? [] : [sql`(case when ${admitsSql(unit)} then ${structuredSqlInteger(bits)} else 0 end)`];
+  });
   const unitKeys = units.map((unit) => sql`when ${unitIdentitySql(unit.unit)} then ${unit.unitKey}::text`);
   const mask = hidden.length === 0 ? SQL_ZERO : sql.join(hidden, SQL_BIT_OR);
   const unitKey = unitKeys.length === 0 ? SQL_NULL_TEXT : sql`(case ${sql.join(unitKeys, SQL_SPACE)} end)`;
@@ -638,35 +773,72 @@ export const structuredStaffUnitsStatement = (scope: StructuredSqlScope): SQL =>
 
 /* Exact codes and the candidate superset -------------------------------------------------------- */
 
+/** Whether code row `alias` equals one of the probes. */
+export const structuredCodeExactSql = (alias: string, probes: readonly string[]): SQL =>
+  sql`${sql.raw(alias)}.code_value = any(${structuredTextArray(probes)})`;
+
 /**
- * The exact code probe on the covering btree index: probed codes of the scope, grouped per entry
- * and member ordinal (null = product-level code), whether a current and whether a historical code
- * was probed. Columns: `entry_id, member_ordinal, cur, hist`.
+ * Whether code row `alias` starts with one of the prefixes: one range of the folded value per
+ * prefix, each a bounded scan of `core_search_structured_codes_prefix_idx`.
  */
-export const structuredCodeProbesSql = (scope: StructuredSqlScope, probes: readonly string[]): SQL =>
-  sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current') as cur, bool_or(k.state = 'historical') as hist from ${searchStructuredCodes} k where ${structuredScopePredicate(scope, 'k')} and k.code_value = any(${structuredTextArray(probes)}) group by k.entry_id, k.member_ordinal`;
+export const structuredCodePrefixSql = (alias: string, prefixes: readonly StructuredCodePrefixRange[]): SQL => {
+  const folded = sql.raw(STRUCTURED_CODE_FOLD_SQL(`${alias}.code_value`));
+  return structuredSqlAny(
+    prefixes.map(({ from, to }) =>
+      to === undefined
+        ? sql`${folded} >= ${from}::text`
+        : sql`(${folded} >= ${from}::text and ${folded} < ${to}::text)`,
+    ),
+  );
+};
+
+/**
+ * The code probe: the probed codes of the scope on the covering btree index and, with prefixes,
+ * the codes a probe starts on the prefix index, grouped per entry and member ordinal (null =
+ * product-level code): whether a current and whether a historical code equals a probe, and
+ * whether a code starts with one. Columns: `entry_id, member_ordinal, cur, hist, pre`.
+ */
+export const structuredCodeProbesSql = (
+  scope: StructuredSqlScope,
+  codes: NonNullable<CompiledStructuredQuery['codes']>,
+  requested?: readonly string[],
+): SQL => {
+  const exact = structuredCodeExactSql('k', codes.probes);
+  const scoped = structuredScopePredicate(scope, 'k');
+  const ids = populationIds(scope, requested);
+  const where = ids === undefined ? scoped : sql`${scoped} and k.entry_id = any(${structuredUuidArray(ids)})`;
+  if (codes.prefixes.length === 0) {
+    return sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current') as cur, bool_or(k.state = 'historical') as hist, false as pre from ${searchStructuredCodes} k where ${where} and ${exact} group by k.entry_id, k.member_ordinal`;
+  }
+  const prefix = structuredCodePrefixSql('k', codes.prefixes);
+  return sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current' and ${exact}) as cur, bool_or(k.state = 'historical' and ${exact}) as hist, bool_or(${prefix}) as pre from ${searchStructuredCodes} k where ${where} and (${exact} or ${prefix}) group by k.entry_id, k.member_ordinal`;
+};
 
 /**
  * The segmented entries that can satisfy `query` (column `entry_id`), a superset planned from the
  * query itself: `and` and phrases intersect, `or` unites, over the segment lookups of single
  * lexemes. Lexemes of one `and` may lie in different segments; nothing requires them to share one.
+ * The lookups are one relation over one tsquery array, whatever the number of query parts.
  */
 const segmentedCandidatesSql = (scope: StructuredSqlScope, query: TsQueryNode): SQL | undefined => {
   const prefix = structuredScopePrefix(scope.scopeId);
-  const tenant = structuredTenantParam(scope);
-  const scopeId = structuredScopeParam(scope);
+  const lookups: string[] = [];
   const planned = planTsQuerySegments<SQL>(query, {
     intersect: (sets) => sql`(${sql.join([...sets], SQL_INTERSECT)})`,
-    lookup: (lexemes) =>
-      sql`(select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, ${structuredTsQueryParam(lexemes, prefix)}) c)`,
+    lookup: (lexemes) => {
+      const ordinal = lookups.push(renderTsQuery(lexemes, prefix));
+      return sql`(select l.entry_id from lookup l where l.ordinal = ${structuredSqlInteger(ordinal)})`;
+    },
     unite: (sets) => sql`(${sql.join([...sets], SQL_UNION)})`,
   });
   if (planned.kind === 'none') {
     return undefined;
   }
-  return planned.kind === 'all'
-    ? sql`select g.entry_id from ${searchStructuredEntries} g where ${structuredScopePredicate(scope, 'g')} and g.segmented`
-    : sql`select x.entry_id from ${planned.set} x`;
+  if (planned.kind === 'all') {
+    return sql`select g.entry_id from ${searchStructuredEntries} g where ${structuredScopePredicate(scope, 'g')} and g.segmented`;
+  }
+  const lookup = sql`select l.ordinal::integer as ordinal, c.entry_id from unnest(${structuredTsQueryArray(lookups)}) with ordinality l(query, ordinal) cross join lateral core.search_structured_segment_candidates(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, l.query) c`;
+  return sql`(with lookup as (${lookup}) select x.entry_id from ${planned.set} x)`;
 };
 
 /**
@@ -682,6 +854,9 @@ export const structuredCandidatesSql = (
   plan: Pick<StructuredSqlPlan, 'compiled' | 'prefilter' | 'scope'>,
 ): SQL | undefined => {
   const { compiled, prefilter, scope } = plan;
+  if (scope.approvedEntryIds !== undefined) {
+    return undefined;
+  }
   const prefix = structuredScopePrefix(scope.scopeId);
   const parts: SQL[] = [];
   if (prefilter !== undefined && simplifyTsQuery(prefilter).kind !== KIND_FALSE) {
@@ -708,8 +883,35 @@ export const structuredCandidatesSql = (
  * Symmetric-delete lookup of `TypoCandidateSource` in a public slice: every term of the scope with
  * a positive document frequency that shares one of the delete keys. Columns: `term, doc_frequency`.
  */
-export const structuredTypoLookupStatement = (scope: StructuredSqlScope, keys: readonly bigint[]): SQL =>
-  sql`select t.term, t.doc_frequency from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`;
+export const structuredTypoLookupStatement = (scope: StructuredSqlScope, keys: readonly bigint[]): SQL => {
+  if (scope.approvedEntryIds !== undefined) {
+    const population = structuredPopulationSql({ scope }, SQL_TRUE);
+    const frequencies = sql`select x.term_id, count(distinct e.entry_id)::integer as doc_frequency from ${population.from} cross join lateral unnest(e.typo_term_ids) x(term_id) where ${population.where} group by x.term_id`;
+    return sql`select t.term, f.doc_frequency from (${frequencies}) f join ${searchStructuredTypoTerms} t on ${structuredScopePredicate(scope, 't')} and t.term_id = f.term_id where t.delete_keys && ${structuredBigintArray(keys)}`;
+  }
+  return sql`select t.term, t.doc_frequency from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`;
+};
+
+/** The typo probe keys of one group unit's public scope, and the unit's index among the read's groups. */
+export interface StructuredGroupTypoLookup {
+  readonly keys: readonly bigint[];
+  readonly ordinal: number;
+  readonly scope: StructuredSqlScope;
+}
+
+/**
+ * The typo lookups of the group units of one read as one statement: each public scope's dictionary terms sharing
+ * one of its keys, with their slice frequency (`structuredTypoLookupStatement` without a constraint). Columns:
+ * `ordinal`, `term`, `doc_frequency`.
+ */
+export const structuredGroupTypoLookupStatement = (lookups: readonly StructuredGroupTypoLookup[]): SQL =>
+  sql.join(
+    lookups.map(
+      ({ keys, ordinal, scope }) =>
+        sql`select ${ordinal}::integer as ordinal, t.term, t.doc_frequency from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`,
+    ),
+    sql` union all `,
+  );
 
 /**
  * Whether lexeme `lexeme` has a position of a visible weight class inside the span of a role of
@@ -730,27 +932,8 @@ const lexemeQuerySql = (text: SQL): SQL =>
 export const structuredStaffTypoTermsStatement = (scope: StructuredSqlScope, keys: readonly bigint[]): SQL =>
   sql`select t.term from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`;
 
-/**
- * `TypoStaffCandidateSource.countVisible` as one statement: the document frequency of each of the
- * named (verified) terms over the caller-visible population as the caller sees it; no other term
- * is counted. A visible entry counts when the term is one of its typo terms and, where the
- * admitting units hide weight classes, the term still occurs in a visible position of a
- * typo-enabled role (`coreSearchStaffCallerDocument`). The entries that contain the term are found
- * through the GIN lookups of `t:<term> | u:<term>`. Only terms with a positive frequency are
- * returned; a term only hidden entries carry is absent. Columns: `term, doc_frequency`.
- */
-export const structuredStaffTypoFrequencyStatement = (
-  plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
-  terms: readonly string[],
-  typoRoles: readonly number[],
-): SQL => {
-  const { scope } = plan;
-  const prefix = structuredScopePrefix(scope.scopeId);
-  const tenant = structuredTenantParam(scope);
-  const scopeId = structuredScopeParam(scope);
-  const population = structuredPopulationSql(plan, sql`e.entry_id = c.entry_id`);
+const typoVisibilitySql = (prefix: string, typoRoles: readonly number[], weights: SQL): SQL => {
   const roles = structuredIntegerArray(typoRoles);
-  const weights = structuredVisibleWeightsSql(sql`v.hidden`);
   const documentLexeme = sql`${prefix}::text || r.member_lexeme`;
   const segmentLexemes = sql`ts_filter(s.lexemes, ${weights})`;
   const documentSegment = lexemeInRolesSql(segmentLexemes, sql`v.role_spans`, SEGMENT_BASE, documentLexeme, roles);
@@ -771,14 +954,41 @@ export const structuredStaffTypoFrequencyStatement = (
   );
   const documentPresent = sql`(case when v.segmented then exists (select 1 from ${searchStructuredTextSegments} s where s.entry_id = v.entry_id and s.vector_kind = ${structuredSqlInteger(STRUCTURED_VECTOR_FULL)} and s.member_ordinal = 0 and ${documentSegment}) else ${documentRow} end)`;
   const memberPresent = sql`exists (select 1 from ${searchStructuredMembers} m where m.entry_id = v.entry_id and (case when m.segmented then exists (select 1 from ${searchStructuredTextSegments} s where s.entry_id = m.entry_id and s.vector_kind = ${structuredSqlInteger(STRUCTURED_VECTOR_MEMBER)} and s.member_ordinal = m.ordinal and ${memberSegment}) else ${memberRow} end))`;
-  const visible = sql`(v.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 or ${documentPresent} or ${memberPresent})`;
+  return sql` and (v.hidden & ${structuredSqlInteger(STRUCTURED_HIDDEN_TEXT_BITS)} = 0 or ${documentPresent} or ${memberPresent})`;
+};
+
+/**
+ * `TypoStaffCandidateSource.countVisible` as one statement: the document frequency of each of the
+ * named (verified) terms over the caller-visible population as the caller sees it; no other term
+ * is counted. A visible entry counts when the term is one of its typo terms and, where the
+ * admitting units hide weight classes, the term still occurs in a visible position of a
+ * typo-enabled role (`coreSearchStaffCallerDocument`). The entries that contain the term are found
+ * through the GIN lookups of `t:<term> | u:<term>`. Only terms with a positive frequency are
+ * returned; a term only hidden entries carry is absent. Columns: `term, doc_frequency`.
+ */
+export const structuredStaffTypoFrequencyStatement = (
+  plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
+  terms: readonly string[],
+  typoRoles: readonly number[],
+): SQL => {
+  const { scope } = plan;
+  const prefix = structuredScopePrefix(scope.scopeId);
+  const tenant = structuredTenantParam(scope);
+  const scopeId = structuredScopeParam(scope);
+  const population = structuredPopulationSql(plan, sql`e.entry_id = c.entry_id`);
+  const caller = structuredCallerColumns(plan, 'v');
+  const visible = caller === undefined ? sql.empty() : typoVisibilitySql(prefix, typoRoles, caller.weights);
   const documentTerm = lexemeQuerySql(sql`${prefix}::text || ${STRUCTURED_LEXEME_SURFACE}::text || w.term`);
   const memberTerm = lexemeQuerySql(sql`${prefix}::text || ${STRUCTURED_LEXEME_MEMBER_SURFACE}::text || w.term`);
   const query = sql`${documentTerm} || ${memberTerm}`;
   const named = sql`select w.term, w.term_id, ${query} as query, ${STRUCTURED_LEXEME_SURFACE}::text || w.term as member_lexeme from ${searchStructuredTypoTerms} w where ${structuredScopePredicate(scope, 'w')} and w.term = any(${structuredTextArray(terms)})`;
   const containing = sql`select c.entry_id from core.search_structured_candidates(${tenant}, ${scopeId}, r.query) c union select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, r.query) c`;
-  const entries = sql`select e.entry_id, e.segmented, e.lex_full, e.role_spans, e.typo_term_ids, ${population.columns} from ${population.from} where ${population.where}`;
-  return sql`select r.term, count(*)::integer as doc_frequency from (${named}) r cross join lateral (${containing}) c cross join lateral (${entries}) v where v.typo_term_ids @> array[r.term_id] and ${visible} group by r.term`;
+  const vectors =
+    caller === undefined
+      ? sql.empty()
+      : sql`, e.entry_id, e.segmented, e.lex_full, e.role_spans, ${population.columns}`;
+  const entries = sql`select e.typo_term_ids${vectors} from ${population.from} where ${population.where}`;
+  return sql`select r.term, count(*)::integer as doc_frequency from (${named}) r cross join lateral (${containing}) c cross join lateral (${entries}) v where v.typo_term_ids @> array[r.term_id]${visible} group by r.term`;
 };
 
 /**
@@ -795,11 +1005,17 @@ export const structuredStaffVisibleKeysStatement = (
 ): SQL => {
   const { scope } = plan;
   const prefix = structuredScopePrefix(scope.scopeId);
+  const markers = sql`unnest(${structuredIntegerArray(keyIds)}, ${structuredTextArray(keyIds.map((keyId) => renderTsQuery(markerQuery(keyId), prefix)))}) r(key_id, query)`;
+  if (scope.approvedEntryIds !== undefined) {
+    const bounded = structuredPopulationSql(plan, SQL_TRUE);
+    const vectors = structuredFullTextTarget(scope, 'e', undefined, 'v').rows;
+    return sql`select r.key_id from ${markers} where exists (select 1 from ${bounded.from} cross join lateral (${vectors}) v where ${bounded.where} and v.stored @@ r.query::tsquery)`;
+  }
   const tenant = structuredTenantParam(scope);
   const scopeId = structuredScopeParam(scope);
   const population = structuredPopulationSql(plan, sql`e.entry_id = c.entry_id`);
-  const carrying = sql`select c.entry_id from core.search_structured_candidates(${tenant}, ${scopeId}, r.query::tsquery) c union select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, r.query::tsquery) c`;
-  return sql`select r.key_id from unnest(${structuredIntegerArray(keyIds)}, ${structuredTextArray(keyIds.map((keyId) => renderTsQuery(markerQuery(keyId), prefix)))}) r(key_id, query) where exists (select 1 from (${carrying}) c where exists (select 1 from ${population.from} where ${population.where}))`;
+  const carrying = sql`select c.entry_id from core.search_structured_candidates(${tenant}, ${scopeId}, r.query::tsquery) c union all select c.entry_id from core.search_structured_segment_candidates(${tenant}, ${scopeId}, r.query::tsquery) c`;
+  return sql`select r.key_id from ${markers} where exists (select 1 from (${carrying}) c where exists (select 1 from ${population.from} where ${population.where}))`;
 };
 
 /** One dictionary key a request names: a term value (`valueKey`) or a numeric facet (`unitKey`). */

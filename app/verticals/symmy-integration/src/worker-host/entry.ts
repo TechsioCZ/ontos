@@ -37,6 +37,7 @@ import {
   outboxWorkerLayer as outboxWorkerDefinitionLayer,
   outboxWorkerRepositoryLive,
   outboxWorkerOwnerServicesLive,
+  symmyWorkerStaffWritersLive,
 } from './layer.ts';
 
 const privacyDispatchGatewayLive = Layer.effect(
@@ -89,7 +90,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
     ),
     outboxWorkerDefinitionLayer,
   ).pipe(
-    Layer.provideMerge(outboxWorkerOwnerServicesLive),
+    Layer.provideMerge(outboxWorkerOwnerServicesLive.pipe(Layer.provide(symmyWorkerStaffWritersLive))),
     Layer.provideMerge(privacyDispatchGatewayLive),
     Layer.provideMerge(SymmyCatalogPricingInventoryAdaptersLive),
     Layer.provideMerge(SymmyPartyCommerceAdaptersLive),

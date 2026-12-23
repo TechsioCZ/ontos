@@ -181,7 +181,7 @@ export const storefrontFullSearch = (
 /** A storefront search for one exact code: the strict code probe alone, in relevance order. */
 export const storefrontCodeSearch = (code: string): CoreSearchStructuredPageRequestInput =>
   storefrontBase(
-    { codes: { compatibility: 'strict', probes: [code] }, order: storefrontRelevance },
+    { codes: { compatibility: 'strict', prefix: false, probes: [code] }, order: storefrontRelevance },
     { matchedMembers: MATCHED_MEMBERS, total: true },
     STOREFRONT_PAGE_SIZE,
   );
@@ -217,7 +217,7 @@ const staffRequest = (
   pageSize: number,
 ): CoreSearchStructuredPageRequestInput => ({
   binding: STAFF_BINDING,
-  codes: { compatibility: 'strict', probes: [query] },
+  codes: { compatibility: 'strict', prefix: false, probes: [query] },
   counts: [],
   filters: [],
   include,

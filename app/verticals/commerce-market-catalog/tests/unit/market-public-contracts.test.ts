@@ -5,7 +5,7 @@ import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { matchesGuestMarketPredicate } from '@app/commerce-market-catalog/api/eligible-market-tuples';
+import { matchesMarketPredicate } from '@app/commerce-market-catalog/api/eligible-market-tuples';
 import {
   GuestProjectionMarketTupleExchangeSchema,
   guestProjectionMarketTupleOperation,
@@ -387,6 +387,7 @@ describe('Commerce Market public contracts', () => {
       'activate-market-action',
       'associate-storefront-action',
       'assortment-fixture-market-association',
+      'b2b-projection-market-tuple',
       'create-market-action',
       'current-market-catalog',
       'eligible-market-tuples',
@@ -400,6 +401,7 @@ describe('Commerce Market public contracts', () => {
       'retire-market-action',
       'revise-market-definition-action',
       'revise-storefront-association-action',
+      'staff-market-eligibility',
       'suspend-market-action',
       'verify-market-eligibility-v1',
     ]);
@@ -949,23 +951,29 @@ describe('Guest projection Market tuple publication', () => {
       expect(answer.result.outcome).toBe('GUEST_PROJECTION_MARKET_TUPLE_CURRENT');
       expect(answer.result).toEqual(resolveGuestProjectionMarketTuple(request, snapshot));
       expect(loads).toBe(1);
-      const predicate = { effectiveAt: ownerInstant, sellingLegalEntityRef: sellerRef, storefrontRef };
-      expect(matchesGuestMarketPredicate(snapshot.completenessEvidence, predicate)).toBe(true);
+      const predicate = {
+        channel: 'B2C' as const,
+        effectiveAt: ownerInstant,
+        sellingLegalEntityRef: sellerRef,
+        storefrontRef,
+      };
+      expect(matchesMarketPredicate(snapshot.completenessEvidence, predicate)).toBe(true);
+      expect(matchesMarketPredicate(snapshot.completenessEvidence, { ...predicate, channel: 'B2B' })).toBe(false);
       const wrongStorefront = { ...predicate, storefrontRef: { ...storefrontRef, appId: 'other-shop' } };
       const repeatedWrongEvidence = [snapshot.completenessEvidence, { ...snapshot.completenessEvidence }];
       expect(repeatedWrongEvidence[0]?.scope).toEqual(repeatedWrongEvidence[1]?.scope);
-      expect(repeatedWrongEvidence.map((evidence) => matchesGuestMarketPredicate(evidence, wrongStorefront))).toEqual([
+      expect(repeatedWrongEvidence.map((evidence) => matchesMarketPredicate(evidence, wrongStorefront))).toEqual([
         false,
         false,
       ]);
       expect(
-        matchesGuestMarketPredicate(snapshot.completenessEvidence, {
+        matchesMarketPredicate(snapshot.completenessEvidence, {
           ...predicate,
           sellingLegalEntityRef: { ...sellerRef, resourceId: foreignTenantId },
         }),
       ).toBe(false);
       expect(
-        matchesGuestMarketPredicate(snapshot.completenessEvidence, {
+        matchesMarketPredicate(snapshot.completenessEvidence, {
           ...predicate,
           effectiveAt: DateTime.add(ownerInstant, { milliseconds: 1 }),
         }),

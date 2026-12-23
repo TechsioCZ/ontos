@@ -77,6 +77,18 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
     en: 'Assortment and sales rules',
   },
   reads: {
+    'applicability-binding-detail': {
+      title: {
+        cs: 'Detail přiřazení pravidla sortimentu',
+        en: 'Assortment rule binding details',
+      },
+    },
+    'closed-assortment-boundary-detail': {
+      title: {
+        cs: 'Detail uzavřeného vymezení sortimentu',
+        en: 'Closed assortment boundary details',
+      },
+    },
     configuration: {
       title: {
         cs: 'Nastavení sortimentu',
@@ -98,14 +110,30 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Assortment purchase assessment',
       },
     },
+    'rule-revision-detail': {
+      title: {
+        cs: 'Detail revize pravidla sortimentu',
+        en: 'Assortment rule revision details',
+      },
+    },
     // System-workload build read of Search's discovery projection worker; never an agent tool.
+    'seal-counterparty-discovery-coverage': OntosMcpHidden,
     'seal-guest-discovery-coverage': OntosMcpHidden,
+    'stable-rule-detail': {
+      title: {
+        cs: 'Detail pravidla sortimentu',
+        en: 'Assortment rule details',
+      },
+    },
     // Owner-to-owner reads of the storefront channel; they answer only a verified storefront, never an agent.
     'storefront-product-listing': OntosMcpHidden,
     'storefront-product-visibility': OntosMcpHidden,
     'storefront-purchase-eligibility': OntosMcpHidden,
     // Storefront Guest verification of a sealed discovery coverage set; never an agent tool.
+    'verify-counterparty-discovery-coverage': OntosMcpHidden,
     'verify-guest-discovery-coverage': OntosMcpHidden,
+    // Search's live Guest policy decision for a page of a resealing lane; never an agent tool.
+    'decide-guest-discovery-now': OntosMcpHidden,
     visibility: {
       title: {
         cs: 'Posouzení viditelnosti sortimentu',

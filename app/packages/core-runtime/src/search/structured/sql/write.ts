@@ -3,6 +3,7 @@ import type { SQL } from 'drizzle-orm';
 import { Match, Result } from 'effect';
 
 import {
+  searchProjectionRebuilds,
   searchStructuredCodes,
   searchStructuredEntries,
   searchStructuredKeys,
@@ -19,6 +20,7 @@ import {
 import type { CoreSearchStaffEntryWriteColumnsSchema, CoreSearchVectorSegment } from '../../foundation/contracts.ts';
 import {
   coreSearchDocumentOccurrences,
+  coreSearchStaffRelatedRef,
   segmentCoreSearchFacetValues,
   segmentCoreSearchVector,
 } from '../../foundation/contracts.ts';
@@ -63,6 +65,7 @@ import {
   structuredSqlList,
   structuredTenantParam,
   structuredTextArray,
+  structuredTextArrayLiteral,
 } from './candidates.ts';
 import type { StructuredSqlScope } from './candidates.ts';
 
@@ -182,6 +185,8 @@ export interface StructuredEntryRow {
   readonly productNumValues: readonly string[];
   /** Ids of the product-level term values; empty when values are segmented. */
   readonly productValueIds: readonly number[];
+  /** Resource ids of the page's scope the entry requires; empty (stored as null) for none. */
+  readonly requiredResourceIds: readonly string[];
   readonly resourceId: string;
   /** `structuredRoleSpanTriples` of the document lexemes. */
   readonly roleSpans: readonly number[];
@@ -412,6 +417,22 @@ export const structuredScopeInsertStatement = (
 export const structuredScopeStatement = (unit: StructuredUnitColumns, generationKey: string): SQL =>
   sql`select s.scope_id::text as scope_id, s.profile_fingerprint, s.profile_json, s.next_key_id from ${searchStructuredScopes} s where ${structuredUnitPredicate(unit, 's')} and s.generation_key = ${generationKey}::text`;
 
+/**
+ * The read gate of up to two group units in one statement, one row per unit that has a rebuild row: `ordinal` (the
+ * unit's index in `units`), its fence (`coverage_verified`, `invalidation_revision`, `covered_invalidation_revision`),
+ * `active_revision`, the lexical scope its active generation began under (`lexical_scope`, as
+ * `coreSearchActiveLexicalScope` reads the stage) and the public scope row of the active generation (`scope_id`,
+ * `profile_fingerprint`, null when it has none). Revisions are decimal text.
+ */
+export const structuredGroupFenceStatement = (units: readonly StructuredUnitColumns[]): SQL =>
+  sql.join(
+    units.map(
+      (unit, ordinal) =>
+        sql`select ${ordinal}::integer as ordinal, r.coverage_verified, r.active_revision::text as active_revision, r.invalidation_revision::text as invalidation_revision, r.covered_invalidation_revision::text as covered_invalidation_revision, case when r.staging_json->>'generationKey' = r.active_generation_key then r.staging_json->>'lexicalScope' else r.staging_json->>'activeLexicalScope' end as lexical_scope, s.scope_id::text as scope_id, s.profile_fingerprint from ${searchProjectionRebuilds} r left join ${searchStructuredScopes} s on ${structuredUnitPredicate(unit, 's')} and s.generation_key = r.active_generation_key and s.corpus_kind = 'public' where ${structuredUnitPredicate(unit, 'r')}`,
+    ),
+    sql` union all `,
+  );
+
 /** Number of structured entries of the scope, for the activation and checkpoint checks. Column: `entries`. */
 export const structuredEntryCountStatement = (scope: StructuredSqlScope): SQL =>
   sql`select count(*)::integer as entries from ${searchStructuredEntries} e where ${structuredScopePredicate(scope, 'e')}`;
@@ -466,7 +487,7 @@ export const structuredEntriesInsertStatement = (
   rows: readonly StructuredPublicEntryRow[],
 ): SQL => {
   const prefix = structuredScopePrefix(scope.scopeId);
-  return sql`insert into ${searchStructuredEntries} (entry_id, tenant_id, scope_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_full, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint) select x.entry_id, ${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, x.resource_id, x.entry_ordinal, x.member_count, x.title_sort, x.title_key, x.segmented, case when x.lex_short_null then null else x.lex_short::tsvector end, case when x.lex_full_null then null else x.lex_full::tsvector end, x.role_spans::integer[], x.has_member_text, x.product_value_ids::integer[], x.product_num_ids::integer[], x.product_num_values::numeric[], x.values_segmented, x.product_metrics::numeric[], x.typo_term_ids::integer[], x.structured_fingerprint from unnest(${structuredSqlList(
+  return sql`insert into ${searchStructuredEntries} (entry_id, tenant_id, scope_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_full, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint, required_resource_ids) select x.entry_id, ${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, x.resource_id, x.entry_ordinal, x.member_count, x.title_sort, x.title_key, x.segmented, case when x.lex_short_null then null else x.lex_short::tsvector end, case when x.lex_full_null then null else x.lex_full::tsvector end, x.role_spans::integer[], x.has_member_text, x.product_value_ids::integer[], x.product_num_ids::integer[], x.product_num_values::numeric[], x.values_segmented, x.product_metrics::numeric[], x.typo_term_ids::integer[], x.structured_fingerprint, nullif(x.required_resource_ids::text[], '{}') from unnest(${structuredSqlList(
     [
       uuidArray(rows.map(({ entryId }) => entryId)),
       structuredTextArray(rows.map(({ resourceId }) => resourceId)),
@@ -486,8 +507,9 @@ export const structuredEntriesInsertStatement = (
       nestedArrays(rows.map(({ productMetrics }) => productMetrics)),
       nestedArrays(rows.map(({ typoTermIds }) => typoTermIds)),
       structuredTextArray(rows.map(({ structuredFingerprint }) => structuredFingerprint)),
+      structuredTextArray(rows.map(({ requiredResourceIds }) => structuredTextArrayLiteral(requiredResourceIds))),
     ],
-  )}) x(entry_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_short_null, lex_full, lex_full_null, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint)`;
+  )}) x(entry_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_short_null, lex_full, lex_full_null, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint, required_resource_ids)`;
 };
 
 /** Inserts the member rows of a batch. */
@@ -1116,6 +1138,7 @@ export const structuredDocumentRows = (
         productNumIds: inlineValues ? product.numbers.map(({ keyId }) => keyId) : [],
         productNumValues: inlineValues ? product.numbers.map(({ value }) => value ?? '') : [],
         productValueIds: inlineValues ? product.terms.map(({ keyId }) => keyId) : [],
+        requiredResourceIds: document.requiredResourceIds,
         resourceId: document.resourceId,
         roleSpans,
         segmented: !inlineText,
@@ -1227,6 +1250,10 @@ export const structuredStaffEntryJson = (input: {
     product_num_values: entry.productNumValues,
     product_value_ids: entry.productValueIds,
     record_key: columns.listAccess.recordKey,
+    related_refs:
+      columns.related === undefined || columns.related.length === 0
+        ? null
+        : [...new Set(columns.related.map(coreSearchStaffRelatedRef))].toSorted(compareCoreSearchText),
     role_spans: entry.roleSpans,
     segmented: entry.segmented,
     segments: rows.textSegments.map((segment) => ({

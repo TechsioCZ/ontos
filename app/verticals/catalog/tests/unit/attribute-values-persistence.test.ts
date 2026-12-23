@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 
@@ -508,6 +509,8 @@ describe('Controlled value persistence lifecycle', () => {
       expect((yield* assign(p2, 'assign-v2-active', v2)).state).toBe('SET');
       expect(writes.every(([table]) => table !== products && table !== productVariants)).toBe(true);
       expect(sets[0]).toMatchObject({ currentState: 'SET', productId: p1 });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    })
+      .pipe(Effect.provide(NodeCrypto.layer))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });

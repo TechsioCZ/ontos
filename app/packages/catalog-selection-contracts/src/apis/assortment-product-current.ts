@@ -38,6 +38,8 @@ export const AssortmentProductCurrentResponseSchema = Schema.Union([
     status: Schema.Literal('CURRENT'),
   }),
   Schema.Struct({ operation: observationOperation, status: Schema.Literal('UNAVAILABLE') }),
+  // The tenant has no Product by that reference, or it is not ACTIVE: a decided answer, never a transient one.
+  Schema.Struct({ operation: Schema.Literal('OBSERVE'), status: Schema.Literal('NOT_ACTIVE') }),
   Schema.Struct({ operation: Schema.Literal('VERIFY_CURRENT'), status: Schema.Literal('STALE') }),
 ]).annotate({ parseOptions: { onExcessProperty: 'error' } });
 export type AssortmentProductCurrentResponse = typeof AssortmentProductCurrentResponseSchema.Type;

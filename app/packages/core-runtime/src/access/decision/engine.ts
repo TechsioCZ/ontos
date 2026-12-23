@@ -135,10 +135,40 @@ export interface AccessCheckResult {
  * capability slot and the exact grant that fills it are never evaluated independently (D22).
  */
 export interface DecisionCheckPort {
+  /**
+   * `atLeastAsFresh` is the engine token of the tenant's last committed projection write: the snapshot is
+   * at least that new, so it holds every committed access write and may still come from the engine's
+   * caches. Without one the snapshot is fully consistent.
+   */
   readonly checkBulk: (
     items: readonly AccessCheckItem[],
+    atLeastAsFresh?: string,
   ) => Effect.Effect<readonly AccessCheckResult[], AccessDecisionUnavailable>;
 }
+
+/** Opaque tokens cannot be ordered. Only unanimous observations from one tenant bound the whole snapshot. */
+const tokenOf = (resolutions: readonly ActorResolution[]): string | undefined => {
+  const first = resolutions[0]?.resolved?.scope;
+  if (first?.projectionToken === undefined) {
+    return undefined;
+  }
+  return resolutions.every(
+    ({ resolved }) =>
+      resolved?.scope.tenantId === first.tenantId && resolved.scope.projectionToken === first.projectionToken,
+  )
+    ? first.projectionToken
+    : undefined;
+};
+
+/**
+ * The engine port that asks at least as fresh as `token`, the tenant's last committed projection write as the
+ * decision's own scope read saw it (`ResolvedAccessScope.projectionToken`): no read of its own. Without a token the
+ * engine answers fully consistent.
+ */
+export const checkAsOf = (check: DecisionCheckPort, token?: string): DecisionCheckPort =>
+  token === undefined
+    ? check
+    : { checkBulk: (items, atLeastAsFresh) => check.checkBulk(items, atLeastAsFresh ?? token) };
 
 /** The runtime binds the SpiceDB check transport through this service tag. */
 export class DecisionCheck extends Context.Service<DecisionCheck, DecisionCheckPort>()(
@@ -1247,7 +1277,10 @@ const decideAccessEffect: (
     request,
     resolved,
   });
-  const { engineFailed, evaluation } = yield* runSnapshot(check, planList(plans));
+  const { engineFailed, evaluation } = yield* runSnapshot(
+    checkAsOf(check, resolved.scope.projectionToken),
+    planList(plans),
+  );
   // A per-item engine error or a missing answer is an unavailable engine, never a denial (L1).
   if (engineFailed || evaluation === undefined) {
     return unavailableDecision();
@@ -1607,7 +1640,7 @@ const planGroup = Effect.fn('AccessDecision.planGroup')(function* planGroupProgr
     const snapshot = plannedByIndex.get(index)?.snapshot;
     return snapshot === undefined ? { decision: unavailableIntentDecision() } : { snapshot };
   });
-  return { entries, plans: planned.flatMap((result) => result.plans) };
+  return { entries, plans: planned.flatMap((result) => result.plans), resolutions };
 });
 
 const decideAccessManyEffect: (
@@ -1617,8 +1650,9 @@ const decideAccessManyEffect: (
   function* decideAccessManyProgram(check: DecisionCheckPort, groups: readonly DecisionBatchGroup[]) {
     const plannedGroups = yield* Effect.forEach(groups, (group) => planGroup(group), { concurrency: 4 });
     // ONE snapshot for every request's items: a batch can never be answered from two views.
+    const token = tokenOf(plannedGroups.flatMap(({ resolutions }) => resolutions));
     const { engineFailed, evaluation } = yield* runSnapshot(
-      check,
+      checkAsOf(check, token),
       plannedGroups.flatMap(({ plans }) => plans),
     );
     return plannedGroups.map(({ entries }) =>
@@ -2131,7 +2165,11 @@ const resolveListAccessEffect: (
   if (plannedSides === undefined) {
     return { decision: unavailableIntentDecision() };
   }
-  const snapshot = yield* listSnapshot(check, plannedSides, projectionScopeOf(prepared.resolved.scope));
+  const snapshot = yield* listSnapshot(
+    checkAsOf(check, prepared.resolved.scope.projectionToken),
+    plannedSides,
+    projectionScopeOf(prepared.resolved.scope),
+  );
   return finishList(prepared, plannedSides, snapshot);
 });
 
@@ -2239,7 +2277,9 @@ export const resolveListAccessMany: (
     const planned = yield* Effect.forEach(prepared, (list) => planListOf(preloaded, list), { concurrency: 1 });
     const items = planned.flatMap((list) => (list.kind === 'planned' ? list.plan.listItems : []));
     const answers =
-      items.length === 0 ? Option.some<readonly AccessCheckResult[]>([]) : yield* Effect.option(check.checkBulk(items));
+      items.length === 0
+        ? Option.some<readonly AccessCheckResult[]>([])
+        : yield* Effect.option(checkAsOf(check, tokenOf(resolutions)).checkBulk(items));
     const complete = answers.pipe(Option.filter((results) => results.length === items.length));
     let offset = 0;
     return planned.map((list): ListAccessResolution => {

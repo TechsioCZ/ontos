@@ -7,11 +7,12 @@ import {
 import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
 import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
 import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
-import { Config, Effect, Record, Schema } from 'effect';
+import { Config, Context, Effect, Record, Schema } from 'effect';
 
 export {
   CHANGE_BODY_CEILING_BYTES,
   CONTENT_VISIBILITY_BATCH_BUDGET,
+  LISTING_STOCK_OWNER_ATTEMPTS,
   PRODUCT_SCAN_PAGE_BUDGET,
   PRODUCT_SCAN_PAGE_SIZE,
   PRODUCT_SUMMARY_STEP,
@@ -19,6 +20,7 @@ export {
   ChannelRouteLimitsSchema,
   channelRouteKeys,
   channelRouteOwnerAttempts,
+  listingQuestionOwnerAttempts,
 } from '@app/commerce-storefront-api-contracts/deployment';
 export type {
   ChangeRouteKey,
@@ -33,6 +35,11 @@ export type {
  */
 const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicAction', 'publicRead']);
 export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
+
+export class AdmittedRouteDeadline extends Context.Service<
+  AdmittedRouteDeadline,
+  { readonly deadlineMillis: number; readonly maxOwnerAttempts: number; readonly routeKey: ChannelRouteKey }
+>()('@app/commerce-storefront-api/api/ingress/channel-routes/AdmittedRouteDeadline') {}
 
 interface ChannelRouteDeclaration {
   /**

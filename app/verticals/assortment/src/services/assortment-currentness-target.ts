@@ -1,12 +1,18 @@
 import type { OwnerAccessFacts } from '@app/core-runtime';
 import { Match, Option, Result, Schema } from 'effect';
+import { CreateClosedAssortmentBoundaryPayloadSchema } from '../../shared/actions/boundary-administration.ts';
+import type { CreateClosedAssortmentBoundaryPayload } from '../../shared/actions/boundary-administration.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
+  CreateRuleRevisionPayloadSchema,
+  ReplaceApplicabilityBindingPayloadSchema,
 } from '../../shared/actions/policy-administration.ts';
 import type {
   CreateApplicabilityBindingPayload,
   CreateRulePayload,
+  CreateRuleRevisionPayload,
+  ReplaceApplicabilityBindingPayload,
 } from '../../shared/actions/policy-administration.ts';
 import type { AssortmentConfigurationRequest } from '../../shared/domain/governed-read-contracts.ts';
 import { assortmentMeaningFingerprint } from '../../shared/domain/policy-fingerprint.ts';
@@ -43,6 +49,7 @@ export type AssortmentCurrentnessTarget =
   | Readonly<{
       readonly kind: 'assortment_rule';
       readonly mode: 'revision_create';
+      readonly proposal?: CreateRuleRevisionPayload;
       readonly selectorKind: string;
       readonly stableRule: AssortmentRecordRef;
     }>
@@ -58,9 +65,14 @@ export type AssortmentCurrentnessTarget =
       readonly binding: AssortmentRecordRef;
       readonly kind: 'assortment_binding';
       readonly mode: 'replace';
+      readonly proposal?: ReplaceApplicabilityBindingPayload;
       readonly ruleRevision: AssortmentRecordRef;
     }>
-  | Readonly<{ readonly kind: 'assortment_boundary'; readonly mode: 'create' }>
+  | Readonly<{
+      readonly kind: 'assortment_boundary';
+      readonly mode: 'create';
+      readonly proposal?: CreateClosedAssortmentBoundaryPayload;
+    }>
   | Readonly<{ readonly boundary: AssortmentRecordRef; readonly kind: 'assortment_boundary'; readonly mode: 'end' }>
   | Readonly<{
       readonly boundary: AssortmentRecordRef;
@@ -95,6 +107,9 @@ const proposedPayloadKey = `${CURRENTNESS}.proposedPayload`;
 const proposedFingerprintKey = `${CURRENTNESS}.proposedFingerprint`;
 const RuleProposal = Schema.fromJsonString(CreateRulePayloadSchema);
 const BindingProposal = Schema.fromJsonString(CreateApplicabilityBindingPayloadSchema);
+const RevisionProposal = Schema.fromJsonString(CreateRuleRevisionPayloadSchema);
+const ReplacementProposal = Schema.fromJsonString(ReplaceApplicabilityBindingPayloadSchema);
+const BoundaryProposal = Schema.fromJsonString(CreateClosedAssortmentBoundaryPayloadSchema);
 
 const appendProposalFacts = (
   facts: OwnerAccessFacts,
@@ -127,20 +142,28 @@ const bindingFacts = (
   if (value.mode === 'end') {
     return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.binding) };
   }
-  return {
+  const facts = {
     [kindKey]: value.kind,
     [modeKey]: value.mode,
     ...recordFacts(value.binding),
     ...secondaryRecordFacts(value.ruleRevision),
   };
+  return value.proposal === undefined
+    ? facts
+    : appendProposalFacts(facts, Schema.encodeResult(ReplacementProposal)(value.proposal));
 };
 
 const boundaryFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_boundary' }>,
-): OwnerAccessFacts =>
-  value.mode === 'create'
-    ? { [kindKey]: value.kind, [modeKey]: value.mode }
-    : { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.boundary) };
+): OwnerAccessFacts => {
+  if (value.mode !== 'create') {
+    return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.boundary) };
+  }
+  const facts = { [kindKey]: value.kind, [modeKey]: value.mode };
+  return value.proposal === undefined
+    ? facts
+    : appendProposalFacts(facts, Schema.encodeResult(BoundaryProposal)(value.proposal));
+};
 
 const ruleFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_rule' }>,
@@ -154,12 +177,15 @@ const ruleFacts = (
   if (value.mode === 'retire') {
     return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.stableRule) };
   }
-  return {
+  const facts = {
     [kindKey]: value.kind,
     [modeKey]: value.mode,
     [selectorKindKey]: value.selectorKind,
     ...recordFacts(value.stableRule),
   };
+  return value.proposal === undefined
+    ? facts
+    : appendProposalFacts(facts, Schema.encodeResult(RevisionProposal)(value.proposal));
 };
 
 /** The owner facts a descriptor declares so the overlay can ask its own Current question (O70). */
@@ -235,7 +261,14 @@ const boundaryTargetFromFacts = (
   mode: string | undefined,
 ): AssortmentCurrentnessTarget | undefined => {
   if (mode === 'create') {
-    return { kind: 'assortment_boundary', mode };
+    const encoded = verifiedProposalBytes(facts);
+    const proposal =
+      encoded === undefined
+        ? Option.none()
+        : Schema.decodeUnknownOption(BoundaryProposal, { onExcessProperty: 'error' })(encoded);
+    return Option.isSome(proposal)
+      ? { kind: 'assortment_boundary', mode, proposal: proposal.value }
+      : { kind: 'assortment_boundary', mode };
   }
   const boundary = recordFromFacts(facts);
   if (boundary === undefined) {
@@ -244,11 +277,22 @@ const boundaryTargetFromFacts = (
   return mode === 'end' || mode === 'replace' ? { boundary, kind: 'assortment_boundary', mode } : undefined;
 };
 
+const sameRecord = (left: AssortmentRecordRef, right: AssortmentRecordRef): boolean =>
+  left.moduleId === right.moduleId && left.resourceType === right.resourceType && left.resourceId === right.resourceId;
+
 const decodeRuleTarget = (facts: OwnerAccessFacts, mode: string | undefined, selectorKind: string) => {
   const target = ruleTargetFromFacts(facts, mode, selectorKind);
   const encoded = verifiedProposalBytes(facts);
-  if (target?.kind !== 'assortment_rule' || target.mode !== 'create' || encoded === undefined) {
+  if (target?.kind !== 'assortment_rule' || encoded === undefined || target.mode === 'retire') {
     return target;
+  }
+  if (target.mode === 'revision_create') {
+    const proposal = Schema.decodeUnknownOption(RevisionProposal, { onExcessProperty: 'error' })(encoded);
+    return Option.isSome(proposal) &&
+      proposal.value.selector.kind === facts[selectorKindKey] &&
+      sameRecord(proposal.value.stableRuleRef, target.stableRule)
+      ? { ...target, proposal: proposal.value }
+      : target;
   }
   const proposal = Schema.decodeUnknownOption(RuleProposal, { onExcessProperty: 'error' })(encoded);
   return Option.isSome(proposal) && proposal.value.selector.kind === selectorKind
@@ -259,20 +303,23 @@ const decodeRuleTarget = (facts: OwnerAccessFacts, mode: string | undefined, sel
 const decodeBindingTarget = (facts: OwnerAccessFacts, mode: string | undefined) => {
   const target = bindingTargetFromFacts(facts, mode);
   const encoded = verifiedProposalBytes(facts);
-  if (target?.kind !== 'assortment_binding' || target.mode !== 'create' || encoded === undefined) {
+  if (target?.kind !== 'assortment_binding' || encoded === undefined || target.mode === 'end') {
     return target;
+  }
+  if (target.mode === 'replace') {
+    const proposal = Schema.decodeUnknownOption(ReplacementProposal, { onExcessProperty: 'error' })(encoded);
+    return Option.isSome(proposal) &&
+      sameRecord(proposal.value.existingBindingRef, target.binding) &&
+      sameRecord(proposal.value.proposedRuleRevisionRef.sourceRef, target.ruleRevision)
+      ? { ...target, proposal: proposal.value }
+      : target;
   }
   const proposal = Schema.decodeUnknownOption(BindingProposal, { onExcessProperty: 'error' })(encoded);
   if (Option.isNone(proposal)) {
     return target;
   }
   const { sourceRef } = proposal.value.ruleRevisionRef;
-  return recordModuleKey in facts &&
-    sourceRef.moduleId === target.ruleRevision.moduleId &&
-    sourceRef.resourceType === target.ruleRevision.resourceType &&
-    sourceRef.resourceId === target.ruleRevision.resourceId
-    ? { ...target, proposal: proposal.value }
-    : target;
+  return sameRecord(sourceRef, target.ruleRevision) ? { ...target, proposal: proposal.value } : target;
 };
 
 /**
@@ -287,7 +334,7 @@ export const assortmentCurrentnessTargetFromFacts = (
     return undefined;
   }
   const mode = facts[modeKey];
-  const selectorKind = facts[selectorKindKey] ?? 'ALL';
+  const selectorKind = facts[selectorKindKey] ?? (mode === 'revision_create' ? '' : 'ALL');
   if (kind === 'assortment_decision') {
     return { kind };
   }
