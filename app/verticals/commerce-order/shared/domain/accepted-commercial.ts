@@ -4,7 +4,7 @@ import {
   PricingPublishedCommercialLineSchema,
 } from '@app/pricing-contracts/domain/commercial-total';
 import { decimalSumEquals } from '@app/pricing-contracts/domain/exact-decimal';
-import { DateTime, Option, Predicate, Schema } from 'effect';
+import { BigDecimal, DateTime, Option, Predicate, Schema } from 'effect';
 import type { AcceptedPurchase } from './accepted-purchase.ts';
 import {
   OrderFinalPurchaseEvidenceSchema,
@@ -62,8 +62,15 @@ const paymentSchema = Schema.Struct({
 
 // Only frozen commercial facts enter the Bundle. Pricing's Confirmation and lineage bind the resulting hash.
 export const AcceptedCommercialSchema = Schema.Struct({
+  checkoutNetTax: Schema.Array(
+    Schema.Struct({
+      exactAmount: text.check(Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d+)?$/u)),
+      taxableSupplyUnitId: text.pipe(Schema.brand('TaxableSupplyUnitId')),
+    }),
+  ),
   delivery: Schema.Union([deliverySchema, Schema.Null]),
   foreignEvidenceRef: text,
+  includedShippingTax: money,
   payable: money,
   payment: paymentSchema,
   precision: Schema.Literal(2),
@@ -87,8 +94,6 @@ export const AcceptedCommercialSchema = Schema.Struct({
   pricingResultRevision: revision,
   purchaseValue: OrderFinalPurchaseEvidenceSchema.fields.purchaseValue,
   tax: Schema.toEncoded(OrderTaxFinalizationEvidenceSchema),
-  // Checkout identifies the published VAT already included in a GROSS delivery charge.
-  includedShippingTax: money,
 });
 export type AcceptedCommercial = typeof AcceptedCommercialSchema.Type;
 
@@ -281,6 +286,49 @@ const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t
 };
 
 const minor = (value: string) => BigInt(value.replace('.', '')) * 10n ** BigInt(2 - (value.split('.')[1]?.length ?? 0));
+// ADR-0029: reconcile Checkout's NET share with each combined TAX contribution before rounding once.
+const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['handoff']['outcome']) => {
+  const allocations = decision.shippingAllocation?.unitAllocations;
+  if (allocations === undefined || allocations.length !== c.checkoutNetTax.length) {
+    return false;
+  }
+  const evidenceById = new Map(c.checkoutNetTax.map((item) => [item.taxableSupplyUnitId, item]));
+  const units = new Map(decision.units.map((unit) => [unit.taxableSupplyUnit.unitId, unit]));
+  const totals = new Map(result.units.map((item) => [item.taxableSupplyUnitId, item.exactTaxContribution]));
+  const amounts = [];
+  for (const { basisComponent, taxableSupplyUnitId: id } of allocations) {
+    const evidence = evidenceById.get(id);
+    const unit = units.get(id);
+    const total = totals.get(id);
+    if (
+      evidence === undefined ||
+      unit === undefined ||
+      total === undefined ||
+      !Predicate.isTagged(unit.treatment, 'TAXABLE')
+    ) {
+      return false;
+    }
+    const net = BigDecimal.fromStringUnsafe(evidence.exactAmount);
+    const rate = BigDecimal.fromStringUnsafe(unit.treatment.ratePercent);
+    const shipping = basisComponent.amount;
+    // (combined VAT - NET VAT) / allocated GROSS = rate / (100 + rate), without division.
+    const residual = BigInt(total.numerator) * 10n ** BigInt(net.scale) - net.value * BigInt(total.denominator);
+    if (
+      residual * BigInt(shipping.denominator) * (100n * 10n ** BigInt(rate.scale) + rate.value) !==
+      BigInt(shipping.numerator) * rate.value * BigInt(total.denominator) * 10n ** BigInt(net.scale)
+    ) {
+      return false;
+    }
+    evidenceById.delete(id);
+    amounts.push(net);
+  }
+  const rounded = BigDecimal.round(BigDecimal.sumAll(amounts), { mode: 'half-from-zero', scale: c.precision });
+  return BigDecimal.equals(
+    rounded,
+    BigDecimal.make(minor(result.purchaseTaxTotal.amount) - minor(c.includedShippingTax.amount), 2),
+  );
+};
+
 const payableMatches = (c: AcceptedCommercial, tax: FinalTax) => {
   const { decision, result } = tax.handoff.outcome;
   const included = c.includedShippingTax.amount;
@@ -288,7 +336,9 @@ const payableMatches = (c: AcceptedCommercial, tax: FinalTax) => {
   const vat = result.purchaseTaxTotal.amount;
   const gross = c.delivery?.amountBasis === 'GROSS' && decision.sellerVatRegime === 'VAT_PAYER';
   return (
-    (gross ? minor(included) <= minor(shipping) && minor(included) <= minor(vat) : minor(included) === 0n) &&
+    (gross
+      ? minor(included) <= minor(shipping) && grossTaxMatches(c, tax.handoff.outcome)
+      : c.checkoutNetTax.length === 0 && minor(included) === 0n) &&
     decimalSumEquals(c.payable.amount, [c.pricing.pricingNetCommercialTotal.amount, shipping, vat, `-${included}`])
   );
 };

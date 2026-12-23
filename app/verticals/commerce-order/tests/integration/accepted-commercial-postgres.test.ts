@@ -6,6 +6,7 @@ import {
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
 import { orderDetailRows } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
@@ -16,6 +17,25 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {
+  suite.effect('rejects a rehashed bundle charging GROSS shipping VAT twice', () =>
+    Effect.gen(function* repeatedVat() {
+      const scope = yield* freshScope;
+      const { prepare } = yield* directOrderInput(scope);
+      const { commercial } = prepare.bundle;
+      const bundle = {
+        ...prepare.bundle,
+        commercial: {
+          ...commercial,
+          includedShippingTax: { ...commercial.includedShippingTax, amount: '0' },
+          payable: { ...commercial.payable, amount: '1326.18' },
+        },
+      };
+      const binding = { ...prepare.binding, bundleHash: yield* directBundleHash(bundle) };
+      expect(yield* request(scope, (s) => s.prepare({ binding, bundle })).pipe(Effect.flip)).toMatchObject({
+        code: 'order_commitment_conflict',
+      });
+    }),
+  );
   for (const [basis, payable, tax] of [
     ['NET', '348.51', '49.51'],
     ['GROSS', '332', '47.02'],

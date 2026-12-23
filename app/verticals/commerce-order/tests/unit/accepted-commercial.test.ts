@@ -26,7 +26,17 @@ describe('Accepted commercial terms', () => {
     const p = purchaseFor('GUEST');
     const c = acceptedCommercial(p);
     const valid = (change: Partial<typeof c>) => isAcceptedCommercialValid({ ...c, ...change }, p, t);
-    expect(valid({ payable: { ...c.payable, amount: '1326.18' } })).toBe(false);
+    const forged = {
+      includedShippingTax: { ...c.includedShippingTax, amount: '0' },
+      payable: { ...c.payable, amount: '1326.18' },
+    };
+    expect(valid(forged)).toBe(false);
+    expect(
+      valid({ ...forged, checkoutNetTax: c.checkoutNetTax.map((item) => ({ ...item, exactAmount: '227.18' })) }),
+    ).toBe(false);
+    expect(valid({ checkoutNetTax: c.checkoutNetTax.map((item) => ({ ...item, exactAmount: '210.001' })) })).toBe(
+      false,
+    );
     expect(valid({ pricingResultRevision: 2 })).toBe(false);
     expect(valid({ purchaseValue: { ...c.purchaseValue, roundingRuleRevision: 'other' } })).toBe(false);
     expect(valid({ payment: { ...c.payment, method: 'CASH_ON_DELIVERY' } })).toBe(false);
