@@ -78,14 +78,14 @@ const fixtureCommand = (
     return yield* collectToolingProcess(
       ChildProcess.make(command, args, {
         cwd,
-        env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', HOME: cwd, PATH, ...env },
+        env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', PATH, ...env },
         extendEnv: false,
       }),
     );
   });
 
 const run = (cwd: string, script: string, env?: Readonly<Record<string, string>>) =>
-  fixtureCommand(cwd, '/bin/sh', [script], env);
+  fixtureCommand(cwd, '/bin/sh', script === UNPACK_SCRIPT ? [script, cwd] : [script], env);
 
 const git = (cwd: string, ...args: string[]) =>
   Effect.gen(function* fixtureGit() {
@@ -164,7 +164,7 @@ const packedRuntime = Effect.gen(function* packedRuntime() {
   expect(packed.stdout).toContain(`packed the app runtime tree into ${ARCHIVE}`);
   const www = yield* fs.makeTempDirectoryScoped({ prefix: 'app-release-www-' });
   yield* fs.makeDirectory(path.join(www, RELEASE));
-  const image = yield* fixtureCommand(build, '/bin/sh', [`${RELEASE}/store/unpack.sh`, '--prepare'], { HOME: www });
+  const image = yield* fixtureCommand(build, '/bin/sh', [`${RELEASE}/store/unpack.sh`, www, '--prepare']);
   expect(image.status, image.stderr).toBe(0);
   expect(yield* fs.exists(path.join(build, STORE_ARCHIVE))).toBe(false);
   for (const file of yield* fs.readDirectory(path.join(build, RELEASE))) {
@@ -262,7 +262,7 @@ it.live('rejects a corrupt dependency layer before freezing the runtime image', 
     yield* buildTree(build);
     expect((yield* run(build, `app/scripts/zerops/${PACK}`)).status).toBe(0);
     yield* fs.writeFileString(path.join(build, STORE_ARCHIVE), 'truncated');
-    const prepare = yield* fixtureCommand(build, '/bin/sh', [`${RELEASE}/store/unpack.sh`, '--prepare']);
+    const prepare = yield* fixtureCommand(build, '/bin/sh', [`${RELEASE}/store/unpack.sh`, build, '--prepare']);
     expect(prepare.status).toBe(1);
     expect(prepare.stderr).toContain('dependencies.tar.zst digest');
     expect(yield* fs.exists(path.join(build, STORE_IMAGE))).toBe(false);

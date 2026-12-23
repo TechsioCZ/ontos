@@ -6,7 +6,10 @@ set -eu
 
 release='.zerops-release'
 store='app/node_modules/.pnpm'
-image="${HOME:?}/.ontos-native-store"
+# Zerops sets HOME during prepare but not during init. Both phases must name the same image root.
+root="${1:?absolute native image root is required}"
+case "$root" in /*) ;; *) exit 1 ;; esac
+image="$root/.ontos-native-store"
 stamp='app/.zerops-release-digest'
 scratch='.zerops-release-unpack'
 archives='app outbox-worker-host'
@@ -48,11 +51,11 @@ extract() {
   rm -f "$status"
 }
 
-if [ "${1:-}" = --prepare ]; then
+if [ "${2:-}" = --prepare ]; then
   # addToRunPrepare is unpacked before the runtime image is frozen, not on each deployment.
   source_dir="$(dirname "$0")"
   check_archive "$source_dir/dependencies"
-  scratch="$(mktemp -d "$HOME/.ontos-store.XXXXXX")"
+  scratch="$(mktemp -d "$root/.ontos-store.XXXXXX")"
   extract "$source_dir/dependencies"
   [ -d "$scratch/$store" ] && [ ! -L "$scratch/$store" ] && [ ! -e "$image" ] || exit 1
   printf '%s\n' "$actual" >"$scratch/.identity"

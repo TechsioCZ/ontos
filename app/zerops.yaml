@@ -211,10 +211,10 @@ zerops:
       # GNU tar and zstd for the release archive (scripts/zerops/unpack-app-release.sh).
       prepareCommands:
         - sudo apk add --no-cache tar zstd
-        - sudo chown -R "$(id -u):$(id -g)" .zerops-release/store && sh .zerops-release/store/unpack.sh --prepare
+        - sudo chown -R "$(id -u):$(id -g)" .zerops-release/store && sh .zerops-release/store/unpack.sh /home/zerops --prepare
       # Every container start: unpack the release archive into app/ unless this release's tree is already complete.
       initCommands:
-        - sh .zerops-release/unpack.sh
+        - sh .zerops-release/unpack.sh /home/zerops
       ports:
         - port: 3000
           protocol: tcp
