@@ -28,10 +28,12 @@ const DependencySchema = Schema.Struct({
 export const SymmyReleasedJobEffectSchema = Schema.Struct({
   /** The owner Action the effect calls, under its effect id as the idempotency key. */
   actionKey: ActionKeySchema,
+  authContextRef: Schema.OptionFromNullOr(Schema.String),
   dependsOn: Schema.Array(DependencySchema),
   effectId: EffectIdSchema,
   effectKey: EffectKeySchema,
   executorPrincipalId: Schema.OptionFromNullOr(uuid),
+  expiredClaim: Schema.Boolean,
   itemId: ItemIdSchema,
   noReceipt: Schema.Boolean,
   ownerInvocationId: Schema.OptionFromNullOr(InvocationIdSchema),
@@ -172,7 +174,8 @@ const lockUnfinishedEffects = Effect.fn('SymmyAdministration.lockUnfinishedEffec
         .execute(
           sql`
       select e.effect_id as "effectId", e.effect_key as "effectKey", e.item_id as "itemId", e.state, e.version,
-        e.outcome->>'status' as status,
+        e.outcome->>'status' as status, e.owner_auth_context_ref as "authContextRef",
+        e.claim_token is not null and e.lease_until is not null and e.lease_until <= statement_timestamp() as "expiredClaim",
         e.claim_token is null and e.lease_until is null as unclaimed,
         e.owner_receipt is null as "noReceipt", e.owner_invocation_id::text as "ownerInvocationId",
         e.effect#>>'{ref,operation,entrypointKey}' as "actionKey",
@@ -203,11 +206,15 @@ const lockUnfinishedEffects = Effect.fn('SymmyAdministration.lockUnfinishedEffec
   const unfinished = effects.filter((effect) => effect.state !== 'settled');
   if (
     unfinished.length === 0 ||
-    effects.some((effect) => !effect.unclaimed) ||
-    unfinished.some((effect) => (effect.state !== 'planned' && effect.state !== 'indeterminate') || !effect.noReceipt)
+    effects.some((effect) => !effect.unclaimed && !(effect.state === 'attempting' && effect.expiredClaim)) ||
+    unfinished.some(
+      (effect) =>
+        (effect.state !== 'planned' && effect.state !== 'indeterminate' && effect.state !== 'attempting') ||
+        !effect.noReceipt,
+    )
   ) {
     return yield* refused(
-      'Every effect must be unclaimed, and every unfinished one planned or uncertain without an owner receipt',
+      'No active claim or unfinished owner receipt may remain; expired attempts require exact rejection evidence',
     );
   }
   return { effects, items, unfinished };
@@ -216,10 +223,12 @@ const lockUnfinishedEffects = Effect.fn('SymmyAdministration.lockUnfinishedEffec
 export const SymmyReleasedJobInvocationSchema = Schema.Struct({
   actionInvocationId: InvocationIdSchema,
   actionKey: ActionKeySchema,
+  authContextRef: Schema.OptionFromNullOr(Schema.String),
   /** What the owner's committed reply states as `changed`, when it states one. */
   changed: Schema.OptionFromNullOr(Schema.Boolean),
   // Every Symmy owner call is made under its effect id as the idempotency key.
   idempotencyKey: EffectIdSchema,
+  noReply: Schema.Boolean,
   principalId: Schema.OptionFromNullOr(uuid),
   requestHash: Schema.OptionFromNullOr(Schema.String),
   status: Schema.String,
@@ -231,14 +240,34 @@ type CommittedStatus = typeof CommittedStatusSchema.Type;
 interface ReleasedJobOwnerCalls {
   /** Per reconciled effect id: the owner invocation that committed it and the result its reply states. */
   readonly reconciled: ReadonlyMap<string, { readonly invocationId: string; readonly status: CommittedStatus }>;
+  readonly rejectedInvocationIds: readonly string[];
   /** Owner invocations still received and uncompleted, which the cancelled admission fence keeps from committing. */
   readonly uncommitted: readonly string[];
 }
 
+/** Called only after matching the effect id, executor and request hash in the same tenant. */
+const isTerminalPartyRejection = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>
+  effect.actionKey === 'party.registry.create-party' &&
+  effect.effectKey === 'party-create' &&
+  effect.dependsOn.length === 0 &&
+  invocation.actionKey === effect.actionKey &&
+  invocation.status === 'rejected' &&
+  !invocation.uncompleted &&
+  invocation.noReply &&
+  Option.isNone(invocation.changed) &&
+  effect.noReceipt &&
+  Option.isNone(effect.ownerInvocationId) &&
+  Option.isSome(effect.executorPrincipalId) &&
+  Option.isSome(effect.requestHash) &&
+  Option.isSome(effect.authContextRef) &&
+  effect.authContextRef.value === Option.getOrNull(invocation.authContextRef) &&
+  ((effect.state === 'indeterminate' && effect.unclaimed) || (effect.state === 'attempting' && effect.expiredClaim));
+
 /**
  * What the owner invocations under the unfinished effects' ids allow. One made exactly as its effect recorded it (the
  * effect's Action, executor and request) that committed a reply stating `changed` settles the effect as the worker's
- * recovery would have; one still received and uncompleted stays behind the cancelled admission fence. Anything else
+ * recovery would have. A terminal refusal of the pinned Party create is a denial, even if the final worker died
+ * holding its now expired claim. One still received and uncompleted stays behind the cancelled fence. Anything else
  * (a different, failed or second invocation, a committed reply without `changed`, a recorded invocation Core does not
  * hold) is none: its receipt must be reconciled by hand.
  */
@@ -295,10 +324,25 @@ export const releasedJobOwnerCalls = (
   );
   const callsUnder = (effectId: string) =>
     invocations.filter(({ idempotencyKey }) => idempotencyKey === effectId).length;
-  return committed.length + uncommitted.length === invocations.length &&
+  const rejected = new Map<string, string>();
+  for (const invocation of invocations) {
+    if (invocation.status !== 'rejected') {
+      continue;
+    }
+    const effect = Option.getOrUndefined(effectOf(invocation));
+    if (effect === undefined || callsUnder(effect.effectId) !== 1 || !isTerminalPartyRejection(effect, invocation)) {
+      return Option.none();
+    }
+    rejected.set(effect.effectId, invocation.actionInvocationId);
+  }
+  return committed.length + uncommitted.length + rejected.size === invocations.length &&
     committed.every(({ effectId }) => callsUnder(effectId) === 1) &&
-    unfinished.every((effect) => Option.isNone(effect.ownerInvocationId) || reconciled.has(effect.effectId))
-    ? Option.some({ reconciled, uncommitted })
+    unfinished.every(
+      (effect) =>
+        (effect.state !== 'attempting' || rejected.has(effect.effectId)) &&
+        (Option.isNone(effect.ownerInvocationId) || reconciled.has(effect.effectId)),
+    )
+    ? Option.some({ reconciled, rejectedInvocationIds: [...rejected.values()], uncommitted })
     : Option.none();
 };
 
@@ -320,8 +364,8 @@ const releasedEffectOutcome = (
  * terminal, so the native worker never runs the job again and its unfinished effects would stay open for good. The
  * admission fence is cancelled first, so no owner can commit any of them afterwards. An effect whose owner call
  * committed exactly as the effect recorded it settles from the owner's committed reply, as the worker's recovery would
- * have (`accepted_change` or `accepted_no_change`); any other committed, ended or differing owner invocation refuses
- * the settlement. Each other unfinished effect is settled as the worker would: `unsupported` behind a dependency that
+ * have (`accepted_change` or `accepted_no_change`). Except for a proven Party create rejection, any other ended
+ * or differing call refuses settlement. Each other effect settles as `unsupported` behind a dependency that
  * did not succeed, otherwise `denied`. Accepted work, Core invocations and every Outbox row stay as they are. The
  * caller MUST propagate failure to roll back its transaction.
  */
@@ -343,6 +387,7 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
       sql`
       select action_invocation_id as "actionInvocationId", action_key as "actionKey", idempotency_key as "idempotencyKey",
         principal_id::text as "principalId", request_hash as "requestHash", status,
+        auth_context_ref as "authContextRef", committed_reply_json is null as "noReply",
         completed_at is null as uncompleted,
         case when committed_reply_json->>'kind' = 'result'
             and jsonb_typeof(committed_reply_json#>'{encoded,changed}') = 'boolean'
@@ -359,7 +404,7 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
       'An owner invocation ended, differs or committed without a change result; reconcile its receipt instead of settling',
     );
   }
-  const { reconciled, uncommitted } = ownerCalls;
+  const { reconciled, rejectedInvocationIds, uncommitted } = ownerCalls;
   // A reconciled effect counts as the accepted dependency it is.
   const settlement = releasedJobSettlement(
     effects.map((effect) => {
@@ -379,10 +424,13 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
       const changed = yield* transaction.execute(
         sql`
       update symmy_integration.job_effects set state='settled', outcome=${outcome}, version=version+1,
+        claim_token=null, lease_until=null,
         owner_invocation_id=${committed?.invocationId ?? null}::uuid
       where tenant_id=${input.tenantId}::uuid and job_id=${input.jobId}::uuid
         and effect_id=${effect.effectId}::uuid and state=${effect.state} and version=${effect.version}
-        and claim_token is null and lease_until is null and owner_receipt is null
+        and ((claim_token is null and lease_until is null) or
+          (state='attempting' and claim_token is not null and lease_until <= statement_timestamp()))
+        and owner_receipt is null
         and owner_invocation_id is not distinct from ${Option.getOrNull(effect.ownerInvocationId)}::uuid
       returning effect_id
     `,
@@ -407,6 +455,7 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
     reconciledEffectIds: [...reconciled.keys()],
     reconciledInvocationIds: [...reconciled.values()].map(({ invocationId }) => invocationId),
     recordedBy,
+    rejectedInvocationIds,
     uncommittedInvocationIds: uncommitted,
     unsupportedEffectIds: outcomeOf('unsupported'),
   };

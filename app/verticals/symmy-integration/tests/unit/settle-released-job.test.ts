@@ -30,10 +30,12 @@ const effect = (
 ) =>
   Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
     actionKey: `fixture.${effectKey}`,
+    authContextRef: null,
     dependsOn,
     effectId: id(index),
     effectKey,
     executorPrincipalId: null,
+    expiredClaim: false,
     itemId,
     noReceipt: true,
     ownerInvocationId: null,
@@ -95,10 +97,12 @@ const invocationId = 'df5dd235-f3fd-4459-95f2-d266ba115da7';
 const pinnedConfirm = (ownerInvocationId: string | null = invocationId) =>
   Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
     actionKey: 'commerce.catalog.confirm-variant-combination',
+    authContextRef: null,
     dependsOn: [],
     effectId: id(1),
     effectKey: 'readiness-confirm',
     executorPrincipalId: executor,
+    expiredClaim: false,
     itemId: customer,
     noReceipt: true,
     ownerInvocationId,
@@ -112,8 +116,10 @@ const ownerCall = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.En
   Schema.decodeUnknownSync(SymmyReleasedJobInvocationSchema)({
     actionInvocationId: invocationId,
     actionKey: 'commerce.catalog.confirm-variant-combination',
+    authContextRef: null,
     changed: false,
     idempotencyKey: id(1),
+    noReply: false,
     principalId: executor,
     requestHash: ownerRequest,
     status: 'succeeded',
@@ -160,5 +166,62 @@ describe('a released Symmy job keeps what its owner committed', () => {
     // An uncommitted call under an effect with no recorded invocation stays fenced.
     const fenced = releasedJobOwnerCalls([pinnedConfirm(null)], [ownerCall({ status: 'received', uncompleted: true })]);
     expect(Option.getOrUndefined(fenced)?.uncommitted).toEqual([invocationId]);
+  });
+});
+
+describe('a dead customer import after Core rejected Party creation', () => {
+  const actionKey = 'party.registry.create-party';
+  const authContextRef = Option.some('pinned-authority');
+  const create = {
+    ...pinnedConfirm(null),
+    actionKey: Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema.fields.actionKey)(actionKey),
+    authContextRef,
+    effectKey: Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema.fields.effectKey)('party-create'),
+    expiredClaim: true,
+    state: 'attempting',
+    unclaimed: false,
+  };
+  const rejected = {
+    ...ownerCall({ actionKey, changed: null, status: 'rejected' }),
+    authContextRef,
+    noReply: true,
+  };
+  it('records the exact refusal and denies only the root after expiry or an uncertain attempt', () => {
+    for (const root of [create, { ...create, expiredClaim: false, state: 'indeterminate', unclaimed: true }]) {
+      const calls = Option.getOrUndefined(releasedJobOwnerCalls([root], [rejected]));
+      expect(calls?.rejectedInvocationIds).toEqual([invocationId]);
+      expect(calls?.reconciled.size).toBe(0);
+      expect(calls?.uncommitted).toEqual([]);
+      const dependent = effect(2, customer, 'counterparty-onboard', [on('party-create')]);
+      expect(Object.fromEntries(releasedJobSettlement([root, dependent], items))).toEqual({
+        [id(1)]: 'denied',
+        [id(2)]: 'unsupported',
+      });
+    }
+  });
+  it('never takes a live claim or infers a rejection from missing, differing or contradictory evidence', () => {
+    for (const root of [
+      { ...create, expiredClaim: false },
+      { ...create, noReceipt: false },
+      { ...create, ownerInvocationId: pinnedConfirm().ownerInvocationId },
+      { ...create, authContextRef: Option.none<string>() },
+      { ...create, effectKey: pinnedConfirm().effectKey },
+      { ...create, actionKey: pinnedConfirm().actionKey },
+    ]) {
+      expect(Option.isNone(releasedJobOwnerCalls([root], [rejected]))).toBe(true);
+    }
+    for (const calls of [
+      [],
+      [rejected, rejected],
+      [ownerCall()],
+      [{ ...rejected, status: 'failed' }],
+      [{ ...rejected, uncompleted: true }],
+      [{ ...rejected, authContextRef: Option.some('different') }],
+      [{ ...rejected, requestHash: Option.some('other') }],
+      [{ ...rejected, principalId: Option.none() }],
+      [{ ...rejected, noReply: false }],
+    ]) {
+      expect(Option.isNone(releasedJobOwnerCalls([create], calls))).toBe(true);
+    }
   });
 });
