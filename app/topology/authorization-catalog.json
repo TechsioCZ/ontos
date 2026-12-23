@@ -16959,35 +16959,6 @@
         },
         {
           "accessDeclaration": {
-            "meaningVersion": "scope.required",
-            "key": "commerce.order.order-summaries.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "order-summaries",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.order.api.order-summaries",
-            "moduleKey": "commerce.order",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "amountInput": "derived.purchaseValue",
             "ephemeral": true,
             "key": "commerce.order.order.commit",
@@ -17081,6 +17052,35 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.order.api.order-detail",
+            "moduleKey": "commerce.order",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.order.order.summary.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "order-summaries",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.order.api.order-summaries",
             "moduleKey": "commerce.order",
             "role": "api",
             "scope": "tenant"

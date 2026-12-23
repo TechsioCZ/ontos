@@ -37,7 +37,7 @@ const orderSummariesEntrypoint = defineTenantModuleEntrypoint({
 export const orderSummariesRead = defineRead(
   {
     accessDeclaration: {
-      key: 'commerce.order.order-summaries.read',
+      key: 'commerce.order.order.summary.read',
       kind: 'read',
       meaningVersion: 'scope.required',
       modes: ['run'],

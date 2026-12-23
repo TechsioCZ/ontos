@@ -660,7 +660,7 @@ const shown = (page: CoreSearchStaffPage): StaffPageShown => ({
 });
 
 /**
- * OntOS Search's staff page as each staff member is authorized: `ordersAndParties` holds `commerce.order.order.read`
+ * OntOS Search's staff page as each staff member is authorized: `ordersAndParties` holds `commerce.order.order.summary.read`
  * in the selling company and `party.registry.party-search-identity.read`, `ordersOnly` and `partiesOnly` just one,
  * `nothing` neither, and `otherCompany` the Order read in another company of the Tenant.
  */

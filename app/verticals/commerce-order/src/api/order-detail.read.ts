@@ -14,8 +14,7 @@ import type { OrderStaffRow } from '../services/order-staff-records.ts';
 
 /*
  * The governed staff read of one committed Order: a staff member of the Order's selling Legal Entity who holds
- * `commerce.order.order.read` opens it in that company (any other company's Order is not found). It is also the read
- * OntOS Search decides Order hits under.
+ * `commerce.order.order.read` opens it in that company (any other company's Order is not found).
  */
 
 /** The one operation the read needs: the committed Order of the session's company, if it has one. */

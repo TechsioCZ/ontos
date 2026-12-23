@@ -7,6 +7,7 @@ import { orderResourceDescriptor } from '../../shared/resources/order.ts';
 import { proofRequestResourceDescriptor } from '../../shared/resources/proof-request.ts';
 import { committedOrderApprovalEvidenceRead } from '../../src/api/committed-order-approval-evidence.read.ts';
 import { orderCommitmentStateRead } from '../../src/api/order-commitment-state.read.ts';
+import { orderSummariesRead } from '../../src/api/order-summaries.read.ts';
 import { orderDetailRead } from '../../src/api/order-detail.read.ts';
 import { orderFinalizationWorkRead } from '../../src/api/order-finalization-work.read.ts';
 import { preparedOrderApprovalBindingRead } from '../../src/api/prepared-order-approval-binding.read.ts';
@@ -22,7 +23,7 @@ const adoptionOf = (resourceType: string) => {
 };
 
 /*
- * F-3/F-4/F-8: the Order is indexed under its staff detail read `commerce.order.order.read`, decided in its selling
+ * F-3/F-4/F-8: the Order is indexed under its summary read `commerce.order.order.summary.read`, decided in its selling
  * Legal Entity. The other resource types are parts of one Order's work with no text of their own. Every Order read is
  * scoped to the selling Legal Entity.
  */
@@ -45,10 +46,11 @@ describe('Commerce Order staff search registration', () => {
     );
   });
 
-  it('indexes the Order under its staff detail read and has nothing to search in its work parts', () => {
+  it('indexes the Order under its scoped summary read and has nothing to search in its work parts', () => {
     expect(adoptionOf(orderResourceDescriptor.key)).toEqual({ kind: 'indexed' });
     const order = registrations.find(({ unit }) => unit.resourceType === orderResourceDescriptor.key);
-    expect(order?.listRead?.read).toBe(orderDetailRead);
+    expect(order?.listRead?.read).toBe(orderSummariesRead);
+    expect(orderSummariesRead.descriptor.accessKind).toBe('list');
     expect(orderDetailRead.descriptor.accessDeclaration?.key).toBe('commerce.order.order.read');
     for (const part of [
       acceptanceBundleResourceDescriptor,

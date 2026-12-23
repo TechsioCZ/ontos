@@ -34,7 +34,7 @@ import { commerceOrderManifest } from '../../vertical.manifest.ts';
 
 /*
  * The Order unit of the OntOS Search staff corpus, on Core's in-memory staff corpus (the oracle of the Core page
- * routines) with the registration the deployment publishes. A staff member granted `commerce.order.order.read` in the
+ * routines) with the registration the deployment publishes. A staff member granted `commerce.order.order.summary.read` in the
  * Order's selling Legal Entity finds it by a prefix of its number but never by its delivery city; without that grant, or with
  * another company selected, the page has no hit and a zero total. A changed Order is searched as changed by the next
  * page: its entry is written by the change itself, not caught up later.
@@ -97,7 +97,7 @@ if (orderRegistration === undefined) {
   throw new Error('Commerce Order registers no staff search unit for an Order');
 }
 
-/** A staff member whose `commerce.order.order.read` decision admits every Order of `legalEntityIds`. */
+/** A staff member whose `commerce.order.order.summary.read` decision admits every Order of `legalEntityIds`. */
 const grantedIn = (...legalEntityIds: readonly string[]): CoreSearchStaffAuthorization => ({
   units: [
     {
