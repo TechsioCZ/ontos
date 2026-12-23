@@ -21,8 +21,11 @@ const failure = (cause?: unknown) => {
 const sortedTableInventory = EffectArray.sort(COMMERCE_ORDER_TABLE_INVENTORY, Order.String);
 const expectedTriggers = [
   'order_attempt_no_delete',
+  'order_attempt_path',
   'order_attempt_transition',
   'order_bundles_immutable',
+  'order_cancellations_immutable',
+  'order_commit_path',
   'order_consumption_no_delete',
   'order_consumption_transition',
   'order_finalization_no_delete',
@@ -134,7 +137,7 @@ const verify = Effect.gen(function* verifyOrderSchema() {
     infrastructure.journal !== 1 ||
     !infrastructure.safe_role ||
     !infrastructure.safe_schema ||
-    infrastructure.policies !== 32 ||
+    infrastructure.policies !== 36 ||
     infrastructure.approval_unique !== 1 ||
     infrastructure.foreign_keys !== 7
   ) {

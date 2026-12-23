@@ -1,3 +1,4 @@
+import { orderCancellations } from './order-cancellations.ts';
 import { tenantLegalEntityRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
 import {
@@ -13,6 +14,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import type { Schema } from 'effect';
@@ -48,13 +50,17 @@ export const acceptanceBundles = commerceOrderSchema.table.withRLS(
   'acceptance_bundles',
   {
     ...scopeColumns(),
-    approvalRequestId: text('approval_request_id').notNull(),
+    approvalRequestId: text('approval_request_id'),
     bundleHash: text('bundle_hash').notNull(),
     bundleId: text('bundle_id').notNull(),
-    buyerPrincipalId: uuid('buyer_principal_id').notNull(),
+    buyerPrincipalId: uuid('buyer_principal_id'),
     snapshot: jsonb('snapshot').$type<Schema.Json>().notNull(),
   },
   (table) => [
+    check(
+      'order_bundle_path_ck',
+      sql`case when ${table.snapshot}->>'bundleVersion' = 'order-acceptance-bundle.v2' then ${table.approvalRequestId} is null and ${table.snapshot}#>>'{purchase,submissionId}' is not null and ${table.snapshot}#>>'{purchase,buyer,principalId}' is not distinct from ${table.buyerPrincipalId}::text else ${table.approvalRequestId} is not null and ${table.buyerPrincipalId} is not null end`,
+    ),
     unique('order_bundles_scope_id_uk').on(table.tenantId, table.legalEntityId, table.bundleId),
     unique('order_bundles_binding_uk').on(table.tenantId, table.legalEntityId, table.bundleId, table.bundleHash),
     check('order_bundles_hash_ck', sql`${table.bundleHash} ~ '^[a-f0-9]{64}$'`),
@@ -72,15 +78,23 @@ const commitmentTables = {
       attemptId: text('attempt_id').notNull(),
       bundleHash: text('bundle_hash').notNull(),
       bundleId: text('bundle_id').notNull(),
-      buyerPrincipalId: uuid('buyer_principal_id').notNull(),
+      buyerPrincipalId: uuid('buyer_principal_id'),
       commitmentCorrelationId: text('commitment_correlation_id').notNull(),
       createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
       orderId: text('order_id'),
       revision: integer('revision').notNull(),
       status: text('status').$type<'READY' | 'PRECOMMIT_FAILED' | 'CANCELLED' | 'COMMITTED'>().notNull(),
+      submissionId: text('submission_id'),
       updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
     },
     (table): PgTableExtraConfigValue[] => [
+      check(
+        'order_attempt_path_ck',
+        sql`case when ${table.submissionId} is null then ${table.buyerPrincipalId} is not null else ${table.submissionId} = ${table.commitmentCorrelationId} end`,
+      ),
+      uniqueIndex('order_attempt_submission_uk')
+        .on(table.tenantId, table.legalEntityId, table.submissionId)
+        .where(sql`${table.status} <> 'CANCELLED'`),
       unique('order_attempts_scope_id_uk').on(table.tenantId, table.legalEntityId, table.attemptId),
       unique('order_attempts_correlation_uk').on(
         table.tenantId,
@@ -114,8 +128,9 @@ const commitmentTables = {
     'committed_orders',
     {
       ...scopeColumns(),
-      approvalRequestId: text('approval_request_id').notNull(),
+      approvalRequestId: text('approval_request_id'),
       attemptId: text('attempt_id').notNull(),
+      submissionId: text('submission_id'),
       /** The snapshot's `committedAt`, as a column so that exports can filter and order on an index. */
       committedAt: timestamp('committed_at', { withTimezone: true }).notNull(),
       orderId: text('order_id').notNull(),
@@ -129,6 +144,11 @@ const commitmentTables = {
         .notNull(),
     },
     (table): PgTableExtraConfigValue[] => [
+      check(
+        'order_commit_path_ck',
+        sql`case when ${table.submissionId} is null then ${table.approvalRequestId} is not null else ${table.approvalRequestId} is null and ${table.submissionId} is not distinct from ${table.snapshot}#>>'{binding,submissionId}' end`,
+      ),
+      unique('order_orders_submission_uk').on(table.tenantId, table.legalEntityId, table.submissionId),
       unique('order_orders_scope_id_uk').on(table.tenantId, table.legalEntityId, table.orderId),
       unique('order_orders_attempt_uk').on(table.tenantId, table.legalEntityId, table.attemptId),
       unique('order_orders_approval_request_uk').on(table.tenantId, table.legalEntityId, table.approvalRequestId),
@@ -315,6 +335,7 @@ export const COMMERCE_ORDER_TABLES = [
   consumptionObligations,
   commitmentHistory,
   orderNumberSequences,
+  orderCancellations,
   orderInvoices,
 ] as const;
 export const COMMERCE_ORDER_TABLE_INVENTORY = [
@@ -326,6 +347,7 @@ export const COMMERCE_ORDER_TABLE_INVENTORY = [
   'consumption_obligations',
   'commitment_history',
   'order_number_sequences',
+  'order_cancellations',
   'order_invoices',
 ] as const;
 export const commerceOrderRelations = defineRelations({
@@ -336,6 +358,8 @@ export const commerceOrderRelations = defineRelations({
   consumptionObligations,
   finalizationIntents,
   gatewayAssertionRedemptions,
+  orderCancellations,
   orderInvoices,
   orderNumberSequences,
 });
+export { orderCancellations } from './order-cancellations.ts';
