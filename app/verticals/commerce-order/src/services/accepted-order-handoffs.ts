@@ -2,6 +2,7 @@ import { OriginalRecipientBindingSchema } from '@app/communications-contracts/co
 import { Effect, Match, Predicate, Schema } from 'effect';
 import { isAcceptedPurchaseValid } from '../../shared/domain/accepted-purchase.ts';
 import { isAcceptedCommercialValid } from '../../shared/domain/accepted-commercial.ts';
+import { DirectOrderSchema } from '../../shared/domain/direct-order.ts';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 import type { StoredAcceptedOrder } from './accepted-order-read.ts';
 import { acceptedOrderOf } from './accepted-order-read.ts';
@@ -111,6 +112,23 @@ export const acceptedOrderHandoff = Effect.fn('AcceptedOrder.handoff')(function*
       status: privacy === undefined ? 'UNRESOLVED' : 'PRIVACY_DECISION_REQUIRED',
     } as const;
   }
+  if (requested === 'PAYMENT') {
+    const { paymentAuthorizationId } = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ paymentAuthorizationId: DirectOrderSchema.fields.paymentAuthorizationId }),
+    )(row.snapshot).pipe(Effect.mapError((cause) => Object.defineProperty(unavailable(), 'cause', { value: cause })));
+    return {
+      ...common,
+      attemptId: row.attemptId,
+      authorizationId: paymentAuthorizationId,
+      collectionRef: payment.collectionRef,
+      method: payment.method,
+      methodRef: payment.methodRef,
+      methodRevision: payment.methodRevision,
+      payable,
+      paymentTerms: payment.resolution,
+      purpose: requested,
+    } as const;
+  }
   const result = Match.value(requested).pipe(
     Match.when('BILLING', (purpose) => {
       const tax = commercial.tax.result;
@@ -131,20 +149,6 @@ export const acceptedOrderHandoff = Effect.fn('AcceptedOrder.handoff')(function*
         tax: tax.handoff.outcome,
       } as const;
     }),
-    Match.when(
-      'PAYMENT',
-      (purpose) =>
-        ({
-          ...common,
-          collectionRef: payment.collectionRef,
-          method: payment.method,
-          methodRef: payment.methodRef,
-          methodRevision: payment.methodRevision,
-          payable,
-          paymentTerms: payment.resolution,
-          purpose,
-        }) as const,
-    ),
     Match.when('FULFILLMENT', (purpose) => {
       if (delivery === null || deliveryDestination.result !== 'DELIVERY_DESTINATION_RESOLVED') {
         return unavailable();

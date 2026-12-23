@@ -410,6 +410,7 @@ export const directOrderPersistence = (
     if (order !== null) {
       if (
         expectedRevision !== order.expectedRevision ||
+        order.paymentAuthorizationId !== proofs.payment.authorizationId ||
         order.requestId !== proofs.requestId ||
         order.proofSetId !== proofs.proofSetId
       ) {
@@ -441,6 +442,7 @@ export const directOrderPersistence = (
         resourceType: 'commerce.order.order',
         tenantId: owner.tenantId,
       },
+      paymentAuthorizationId: proofs.payment.authorizationId,
       proofSetId: proofs.proofSetId,
       recordedBy: scope.principalId,
       requestId: proofs.requestId,

@@ -149,6 +149,7 @@ export const DirectOrderSchema = Schema.Struct({
   ...MutateDirectSchema.fields,
   acceptedAt: Schema.DateTimeUtcFromString,
   committedAt: Schema.DateTimeUtcFromString,
+  paymentAuthorizationId: DirectProofsSchema.fields.payment.fields.authorizationId,
   proofSetId: DirectProofsSchema.fields.proofSetId,
   recordedBy: id,
   requestId: DirectProofsSchema.fields.requestId,

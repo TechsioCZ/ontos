@@ -78,6 +78,32 @@ it('requires a current source and all affected occurrences even at a zero tariff
   ).toBe(false);
 });
 
+it('binds payment on pickup to the selected place and its collection capability', () => {
+  const base = purchaseFor('RETAIL');
+  const p = Schema.decodeUnknownSync(Schema.toType(AcceptedPurchaseSchema))({
+    ...base,
+    deliveryDestination: {
+      ...base.deliveryDestination,
+      destination: {
+        kind: 'PICKUP',
+        place: { id: 'shop', kind: 'PickupPoint', owner: 'commerce.delivery', revision: 1, tenantId: base.tenantId },
+      },
+    },
+  });
+  const c = commercialScenario(p, 'free');
+  const collectionRef = 'pay-at-shop';
+  const pickup = Schema.decodeUnknownSync(AcceptedCommercialSchema)({
+    ...c,
+    delivery: { ...c.delivery, collectionRef, method: 'PICKUP' },
+    payment: { ...c.payment, collectionRef, method: 'PAY_ON_PICKUP_OR_ON_SITE', methodRef: 'pickup' },
+  });
+  expect(isAcceptedCommercialValid(pickup, p, t)).toBe(true);
+  expect(isAcceptedCommercialValid(pickup, base, t)).toBe(false);
+  expect(isAcceptedCommercialValid({ ...pickup, payment: { ...pickup.payment, collectionRef: 'other' } }, p, t)).toBe(
+    false,
+  );
+});
+
 it('preserves a deferred definition and rejects substituted purchase values', () => {
   const p = purchaseFor('COUNTERPARTY');
   const c = acceptedCommercial(p);
