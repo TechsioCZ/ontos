@@ -55,6 +55,7 @@ import {
   ExternalIdentityHttpConfigurationService,
 } from '../../api/auth/external-identity/configuration.ts';
 import { externalIdentityWorkloadAuthorizationLive } from '../../api/auth/external-identity/workload-authorization.ts';
+import { SessionRefusalObserver } from '../../api/auth/gateway-session-diagnostic.ts';
 import { GatewayDelegationError } from '../../api/auth/gateway-delegation-errors.ts';
 import { GatewayDelegationExchangeLedger } from '../../api/auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from '../../api/auth/gateway-delegation-issuer.ts';
@@ -682,6 +683,24 @@ const expectRefusals = Effect.fn(function* expectRefusals(
     expect({ asked: outcome.commerceCalls.length > 0, name }).toStrictEqual({ asked: options.commerceAsked, name });
   }
 });
+
+it.effect('distinguishes an unreadable customer binding from a verifier outage without exposing identity', () =>
+  Effect.gen(function* diagnoseSession() {
+    const stages: string[] = [];
+    const observe = (input: CustomerCase) =>
+      customerCase(input).pipe(
+        Effect.provideService(SessionRefusalObserver, (diagnostic) =>
+          Effect.sync(() => {
+            stages.push(diagnostic);
+          }),
+        ),
+      );
+    expect(failureCode(yield* observe({ customerBinding: 'unavailable' }))).toBe('unavailable');
+    expect(failureCode(yield* observe({ verifier: { keyUnreadable: true } }))).toBe('unavailable');
+    expect(failureCode(yield* observe({ commerce: 'transport' }))).toBe('unavailable');
+    expect(stages).toStrictEqual(['customer_binding', 'verifier', 'verification_transport', 'provider']);
+  }),
+);
 
 it.effect('relays a signed-in shop customer once, over each allowlisted owner pair, unchanged', () =>
   Effect.gen(function* relaysCustomer() {

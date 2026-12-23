@@ -22,11 +22,14 @@ import type {
   ExternalIdentityProviderConfiguration,
   InstalledExternalIdentityProvider,
 } from '../external-identity-provider.ts';
+import { reportSessionFailure } from '../gateway-session-diagnostic.ts';
 import { GatewayIssuer } from '../gateway-issuer.ts';
 import { ExternalIdentityHttpConfigurationService } from './configuration.ts';
 import { ExternalIdentityHttpWorkloadContext } from './request-context.ts';
 import { ExternalIdentityWorkloadAuthorization } from './workload-authorization.ts';
 import type { ExternalIdentityWorkloadGrantInput } from './workload-authorization.ts';
+
+const delegationRevalidation = 'delegation-revalidate';
 
 const providerUnavailable = (reason: string, cause?: unknown): ExternalIdentityFailure =>
   externalIdentityFailure('identity_unavailable', reason, cause);
@@ -79,6 +82,9 @@ export const acquireExternalIdentityWorkloadAssertion = Effect.fn('ExternalIdent
         grants: configuration.grants,
         providerEndpointAudience: configuration.providerEndpointAudience,
       }),
+      Effect.tapError(() =>
+        context.operation === delegationRevalidation ? reportSessionFailure('verification_grant') : Effect.void,
+      ),
       Effect.mapError((cause) =>
         providerUnavailable('The Shell workload is not authorized to call provider verification', cause),
       ),
@@ -106,6 +112,9 @@ export const acquireExternalIdentityWorkloadAssertion = Effect.fn('ExternalIdent
         principal: context.principal,
       })
       .pipe(
+        Effect.tapError(() =>
+          context.operation === delegationRevalidation ? reportSessionFailure('verification_issuer') : Effect.void,
+        ),
         Effect.mapError((cause) =>
           providerUnavailable('The Shell workload is not authorized to call provider verification', cause),
         ),
@@ -161,6 +170,11 @@ export const ExternalIdentityVerificationClientLive = Layer.effect(
         Effect.flatMap(httpClient.execute),
         Effect.flatMap(HttpClientResponse.filterStatusOk),
         Effect.flatMap(HttpClientResponse.schemaBodyJson(ExternalIdentityVerificationResultSchema)),
+        Effect.tapError(() =>
+          request.authenticationOperation === delegationRevalidation
+            ? reportSessionFailure('verification_transport')
+            : Effect.void,
+        ),
         Effect.mapError((cause) => providerUnavailable('Provider verification transport failed', cause)),
       );
     });

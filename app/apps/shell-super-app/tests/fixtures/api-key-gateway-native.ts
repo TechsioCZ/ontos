@@ -59,6 +59,7 @@ import type { ExternalIdentityProviderConfigurationSchema } from '../../api/auth
 import { GatewayIssuerError } from '../../api/auth/gateway-issuer.ts';
 import { GatewayIssuer } from '../../api/auth/gateway-issuer-service.ts';
 import type { GatewayIssuerService } from '../../api/auth/gateway-issuer-service.ts';
+import { SessionDiagnosticSchema } from '../../api/auth/gateway-session-diagnostic.ts';
 import { ShellGatewayReleaseDiagnosticSchema } from '../../api/auth/gateway-release-diagnostic.ts';
 import {
   ChangeSystemWorkloadEnrollmentPayloadSchema,
@@ -301,6 +302,7 @@ export const ShellNativeGatewayDiagnosticSchema = Schema.Struct({
 export const ShellNativeGatewayDiagnosticsCommandSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {});
 export const ShellNativeGatewayDiagnosticsResponseSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {
   outcomes: Schema.Array(ShellNativeGatewayDiagnosticSchema).check(Schema.isMaxLength(32)),
+  sessions: Schema.optionalKey(Schema.Array(SessionDiagnosticSchema).check(Schema.isMaxLength(8))),
   /** Every delegation outcome since the Shell started; the window above keeps only the last 32. */
   total: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
@@ -1105,6 +1107,16 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
       }
       return response;
     });
+    const delegationDiagnostics = Effect.fn('ApiKeyGatewayNativeFixture.delegationDiagnostics')(
+      function* delegationDiagnostics() {
+        yield* ensureOpen;
+        if (options.productionGate !== true) {
+          return yield* unavailable();
+        }
+        const response = yield* exchange({ _tag: gatewayDiagnosticsTag });
+        return Schema.is(ShellNativeGatewayDiagnosticsResponseSchema)(response) ? response : yield* unavailable();
+      },
+    );
     return Object.freeze({
       baseUrl: ready.baseUrl,
       changeFixtureSystemWorkloadEnrollment: Effect.fn('ApiKeyGatewayNativeFixture.changeSystemWorkloadEnrollment')(
@@ -1132,6 +1144,7 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
             : yield* unavailable();
         },
       ),
+      delegationDiagnostics,
       fixtureHumanSession: Effect.fn('ApiKeyGatewayNativeFixture.fixtureHumanSession')(function* fixtureHumanSession() {
         yield* ensureOpen;
         if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
@@ -1142,27 +1155,12 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
           ? Object.freeze({ cookie: Redacted.make(response.cookie), origin: response.origin })
           : yield* unavailable();
       }),
-      gatewayDiagnostics: Effect.fn('ApiKeyGatewayNativeFixture.gatewayDiagnostics')(function* gatewayDiagnostics() {
-        yield* ensureOpen;
-        if (options.productionGate !== true) {
-          return yield* unavailable();
-        }
-        const response = yield* exchange({ _tag: gatewayDiagnosticsTag });
-        return Schema.is(ShellNativeGatewayDiagnosticsResponseSchema)(response)
-          ? response.outcomes
-          : yield* unavailable();
-      }),
+      gatewayDiagnostics: () => delegationDiagnostics().pipe(Effect.map(({ outcomes }) => outcomes)),
       /** How many delegation outcomes the Shell has recorded in all, which a full window cannot show. */
       gatewayDiagnosticTotal: Effect.fn('ApiKeyGatewayNativeFixture.gatewayDiagnosticTotal')(
         function* gatewayDiagnosticTotal() {
-          yield* ensureOpen;
-          if (options.productionGate !== true) {
-            return yield* unavailable();
-          }
-          const response = yield* exchange({ _tag: gatewayDiagnosticsTag });
-          return Schema.is(ShellNativeGatewayDiagnosticsResponseSchema)(response) && response.total !== undefined
-            ? response.total
-            : yield* unavailable();
+          const { total } = yield* delegationDiagnostics();
+          return total ?? (yield* unavailable());
         },
       ),
       issueAndBind: Effect.fn('ApiKeyGatewayNativeFixture.issueAndBind')(function* issueAndBind(

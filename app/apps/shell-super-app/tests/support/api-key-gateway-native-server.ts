@@ -65,6 +65,8 @@ import { ApiKeyService, makeApiKeyService } from '../../api/auth/api-key-service
 import { loadModuleCredentialEnrolment } from '@app/core-runtime/auth/module-credentials';
 import { CoreDatabase } from '@app/core-runtime/db/client';
 import { GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
+import type { SessionDiagnosticSchema } from '../../api/auth/gateway-session-diagnostic.ts';
+import { SessionRefusalObserver } from '../../api/auth/gateway-session-diagnostic.ts';
 import { ShellGatewayReleaseObserver } from '../../api/auth/gateway-release-diagnostic.ts';
 import { StaffAuthenticationNamespaceRegistryLive } from '../../api/auth/authentication-namespace-registry.ts';
 import { moduleCredentialReleaseOf } from '../../api/auth/module-credential-attestation.ts';
@@ -235,6 +237,7 @@ const serve = Effect.scoped(
       return yield* unavailable();
     }
     const provisionedSources = new Set<typeof ShellNativeModuleAppIdSchema.Type>();
+    const sessionFailures = yield* Ref.make<readonly (typeof SessionDiagnosticSchema.Type)[]>([]);
     const gatewayOutcomes = yield* Ref.make<readonly (typeof ShellNativeGatewayDiagnosticSchema.Type)[]>([]);
     const gatewayTotal = yield* Ref.make(0);
     const issuerOutcomes = yield* Ref.make<readonly (typeof ShellNativeIssuerDiagnosticSchema.Type)[]>([]);
@@ -343,9 +346,14 @@ const serve = Effect.scoped(
           api: runtime.api,
           layer: runtime.layer.pipe(
             Layer.provideMerge(
-              Layer.succeed(ShellGatewayReleaseObserver, (reason) =>
-                Ref.update(releaseOutcomes, (previous) =>
-                  [...previous, { reason, stage: 'release' as const }].slice(-32),
+              Layer.merge(
+                Layer.succeed(SessionRefusalObserver, (event) =>
+                  Ref.update(sessionFailures, (previous) => [...previous, event].slice(-8)),
+                ),
+                Layer.succeed(ShellGatewayReleaseObserver, (reason) =>
+                  Ref.update(releaseOutcomes, (previous) =>
+                    [...previous, { reason, stage: 'release' as const }].slice(-32),
+                  ),
                 ),
               ),
             ),
@@ -808,6 +816,7 @@ const serve = Effect.scoped(
         return yield* sendPrivate(writer, {
           _tag: 'gateway-diagnostics',
           outcomes: yield* Ref.get(gatewayOutcomes),
+          sessions: yield* Ref.get(sessionFailures),
           total: yield* Ref.get(gatewayTotal),
         });
       }

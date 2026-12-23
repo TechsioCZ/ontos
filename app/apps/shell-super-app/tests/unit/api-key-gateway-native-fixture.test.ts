@@ -361,6 +361,7 @@ it('limits issuer diagnostics to bounded native statuses and existing problem ta
   const outcome = { problem: 'GatewayForbiddenProblem', status: 403 };
   expect(Result.isSuccess(decode({ _tag: 'gateway-diagnostics', outcomes: [outcome] }))).toBe(true);
   for (const invalid of [
+    { _tag: 'gateway-diagnostics', outcomes: [], sessions: ['private'] },
     { _tag: 'gateway-diagnostics', outcomes: [{ ...outcome, secret: 'credential' }] },
     { _tag: 'gateway-diagnostics', outcomes: [{ ...outcome, request: 'private-request' }] },
     { _tag: 'gateway-diagnostics', outcomes: [{ ...outcome, problem: 'caller-selected' }] },
