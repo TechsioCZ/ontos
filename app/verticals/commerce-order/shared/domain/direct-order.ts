@@ -142,8 +142,9 @@ export const DirectOrderSchema = Schema.Struct({
   ...MutateDirectSchema.fields,
   acceptedAt: Schema.DateTimeUtcFromString,
   committedAt: Schema.DateTimeUtcFromString,
-  proofs: DirectProofsSchema,
+  proofSetId: DirectProofsSchema.fields.proofSetId,
   recordedBy: id,
+  requestId: DirectProofsSchema.fields.requestId,
   version: Schema.Literal('accepted-order.v2'),
 });
 
