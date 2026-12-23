@@ -72,7 +72,10 @@ test('STABLE records history then sends only its own evidence; publisher refusal
   await assert.rejects(run(), /publisher refused/);
   env.STABLE_REVIEWED_TRANSITION = '{}';
   await assert.rejects(run(), /Invalid reviewed transition/);
-  assert.deepEqual(calls, ['history', [[publisher, '--keep-superseded', '--application-live']], 'history', reviewed]);
+  assert.deepEqual(calls, [
+    'history', [[publisher, '--keep-superseded', '--application-live'], ['scripts/demo/erp-editor-grants.mts']],
+    'history', reviewed,
+  ]);
 });
 
 test('STABLE fails held releases and checks only the verified candidate, independent of refusal text', async (t) => {

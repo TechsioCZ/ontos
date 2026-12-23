@@ -1,5 +1,7 @@
 import { EdgeError } from './edge.mjs';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { test } from 'node:test';
 
 import { createFakeGate, fixtureConfig } from './maintenance-fixture.mjs';
@@ -8,6 +10,7 @@ import {
   assertEdgeClosed,
   assertInMaintenance,
   assertProjectServices,
+  createZeropsClient,
   enterMaintenance,
   leaveMaintenance,
   main,
@@ -18,6 +21,26 @@ import {
 const accepted = async () => {};
 const zeropsWrites = (fake) => fake.zerops.state.calls.filter((call) => !call.startsWith('GET '));
 const cloudflareWrites = (fake) => fake.edgeApi.state.calls.filter((call) => !call.startsWith('GET '));
+
+test('project checks do not reuse an old socket across the remote release step', async (t) => {
+  const sockets = new Set();
+  const server = createServer((request, response) => {
+    sockets.add(request.socket);
+    response.end(JSON.stringify({
+      id: request.url.split('/').at(-1), projectId: 'preserved', name: 'app', status: 'ACTIVE', subdomainAccess: false,
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const client = createZeropsClient({ apiUrl: `http://127.0.0.1:${server.address().port}`, token: 'test' });
+  const config = { projectId: 'preserved', services: { app: 'application' } };
+  await assertProjectServices(config, { client });
+  const before = new Set(sockets);
+  sockets.clear();
+  await assertProjectServices(config, { client });
+  assert.equal([...sockets].some((socket) => before.has(socket)), false);
+});
 
 test('an open project reads open', async () => {
   const fake = createFakeGate();

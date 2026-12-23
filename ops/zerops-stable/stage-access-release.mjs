@@ -11,7 +11,8 @@
 //   ZEROPS_TOKEN=… ZEROPS_PROJECT_ID=… ZEROPS_APP_SERVICE_ID=… node ops/zerops-stable/stage-access-release.mjs --catalogs DIR
 //
 // On the app container over the project VPN (`ssh app`), as gha-bootstrap.mjs runs it for DEV: first the field paths
-// of earlier releases from DIR/NNNN.json, oldest first (recordAccessHistory), then catalog publication only.
+// of earlier releases from DIR/NNNN.json, oldest first (recordAccessHistory), then catalog publication. Only
+// ordinary promotions also reconcile the declared shop roles: reviewed evidence authorizes publication alone.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -46,7 +47,13 @@ const protectedPublication = (publish) => {
     'elif [ "$status" -eq 0 ]; then',
     '  case "$outcome" in published|unchanged|no_release_yet) ;; *) echo "Missing or unexpected catalog publication outcome" >&2; exit 1 ;; esac',
     'fi',
-    'exit "$status"',
+    'if [ "$status" -ne 0 ]; then exit "$status"; fi',
+    // At boot the previous catalog was still in force. Reconcile only after publication and full-access follow
+    // succeeded. The command's per-operator output (including logins) must not enter the delivery log.
+    'if [ "$outcome" != no_release_yet ]; then',
+    '  node scripts/demo/erp-editor-grants.mts >"$private/grants" 2>&1 || { echo "Shop role reconciliation failed after catalog publication" >&2; exit 1; }',
+    '  echo "Shop roles reconciled against the served catalog"',
+    'fi',
   ].join('\n');
 };
 

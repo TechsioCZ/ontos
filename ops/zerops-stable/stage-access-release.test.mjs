@@ -37,7 +37,10 @@ const world = ({ summaries, failHistory = false, failPublication = false } = {})
         command node "$@"
         echo 'Access catalog publication: unchanged release=r1 attempt=a1 composition=revision tenants=1 newItems=0'
       }
-      ${script}`), [['scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live']]);
+      ${script}`), [
+        ['scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live'],
+        ['scripts/demo/erp-editor-grants.mts'],
+      ]);
       ran.push('publish');
       if (failPublication) throw new Error('a step on the app container failed (its output is above)');
       return undefined;
@@ -46,7 +49,7 @@ const world = ({ summaries, failHistory = false, failPublication = false } = {})
   return { cleanup: () => rmSync(directory, { force: true, recursive: true }), deps, directory, ran };
 };
 
-test('records the field paths of earlier releases first, then publishes only the catalog', async () => {
+test('records field paths, publishes and reconciles shop operators against the published catalog', async () => {
   const { cleanup, deps, directory, ran } = world();
   try {
     const result = await stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} });
@@ -56,6 +59,31 @@ test('records the field paths of earlier releases first, then publishes only the
   } finally {
     cleanup();
   }
+});
+
+test('a failed shop role reconciliation stops the release without logging operator data', async (t) => {
+  const { cleanup, deps, directory } = world();
+  t.after(cleanup);
+  const remote = deps.remote;
+  deps.remote = (script, options) => {
+    if (options?.capture) return remote(script, options);
+    return execFileSync('sh', [], {
+      encoding: 'utf8',
+      input: `node() {
+        case "$1" in
+          scripts/authorization-catalog-publish.mts) echo 'Access catalog publication: published release=r1 attempt=a1 composition=revision' ;;
+          scripts/demo/erp-editor-grants.mts) echo operator-private >&2; return 3 ;;
+        esac
+      }
+      ${script.replace('cd /var/www/app', ':')}`,
+      stdio: 'pipe',
+    });
+  };
+  await assert.rejects(stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log() {} }), (error) => {
+    assert.match(error.stderr, /Shop role reconciliation failed/);
+    assert.doesNotMatch(error.stdout + error.stderr, /operator-private/);
+    return true;
+  });
 });
 
 test('history failure stops before publication and publication failure propagates', async () => {

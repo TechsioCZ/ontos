@@ -85,13 +85,18 @@ export const createZeropsClient = ({
         headers: {
           accept: 'application/json',
           authorization: `Bearer ${token}`,
+          // Project checks bracket synchronous remote commands. While ssh owns the event loop, the peer
+          // can close an idle socket unnoticed. Never reuse that connection for the next identity check.
+          connection: 'close',
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
-      throw new MaintenanceError(`Zerops ${label} failed: ${error.name}`);
+      const code = error.cause?.code;
+      const detail = typeof code === 'string' && /^(?:UND_ERR_|E)[A-Z_]{1,32}$/u.test(code) ? ` (${code})` : '';
+      throw new MaintenanceError(`Zerops ${label} failed: ${error.name}${detail}`);
     }
     const answer = await response.json().catch(() => undefined);
     if (!response.ok) {
