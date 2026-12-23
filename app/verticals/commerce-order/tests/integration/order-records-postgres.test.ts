@@ -29,6 +29,7 @@ import { allocateOrderNumber } from '../../src/services/order-number.ts';
 import {
   gatewayBuyerPrincipalId,
   gatewayConfirmation,
+  gatewayOrderRef,
   gatewayQuotation,
   gatewayTenantId,
   makeGatewayConsumptionState,
@@ -58,7 +59,18 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
   snapshot: Partial<typeof OrderAcceptanceBundleSchema.Encoded> = {},
 ) {
   const scope = [tenantId, order.legalEntityId];
-  const { bundleHash: _originalHash, ...identity } = snapshot;
+  const { bundleHash: _originalHash, ...facts } = snapshot;
+  const approvalRequestRef = { ...fixture.bundle.approvalRequestRef, resourceId: `request-${order.key}` };
+  const bundleRef = { ...fixture.bundle.bundleRef, resourceId: `bundle-${order.key}` };
+  const identity = {
+    ...facts,
+    approvalRequestRef,
+    bundleRef,
+    bundleVersion: fixture.bundle.bundleVersion,
+    buyerPrincipalId: order.buyerPrincipalId,
+    legalEntityId: order.legalEntityId,
+    orderCommitmentTime: DateTime.formatIso(order.committedAt),
+  };
   const bundleHash = yield* hashOrderIdentity(
     yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(JSON.stringify(identity)),
   );
@@ -87,8 +99,16 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
       `attempt-${order.key}`,
       `request-${order.key}`,
       JSON.stringify({
-        acceptedAt: DateTime.formatIso(order.committedAt),
+        acceptedAt: identity.orderCommitmentTime,
+        approvalRequestRef,
+        binding: {
+          attemptRef: { ...fixture.attempt.binding.attemptRef, resourceId: `attempt-${order.key}` },
+          bundleHash,
+          bundleRef,
+          bundleVersion: identity.bundleVersion,
+        },
         committedAt: DateTime.formatIso(order.committedAt),
+        orderRef: { ...gatewayOrderRef, resourceId: `order-${order.key}` },
       }),
       ...(order.orderNumber === undefined ? [] : [order.orderNumber, DateTime.formatIso(order.committedAt)]),
     ],
