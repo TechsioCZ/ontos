@@ -6,10 +6,14 @@ test "$(node -p 'process.platform + "/" + process.arch')" = linux/x64
 test -f /etc/alpine-release
 apk add --no-cache git bash curl tar unzip zstd
 npm install --global pnpm@12.21.0
-git config --global --add safe.directory /build/source
-export GIT_INDEX_FILE=/tmp/native-index GIT_OPTIONAL_LOCKS=0
-revision="$(git rev-parse --verify 'HEAD^{commit}')"
+# UltraModern deliberately clears GIT_* before checking release identity. Give every child the
+# same real index, without sharing the runner's index, hooks, config or credentials.
+git init --quiet --template= --object-format=sha1 .
+printf '%s\n' /git-objects >.git/objects/info/alternates
+revision="$(git rev-parse --verify "${RELEASE_SHA:?}^{commit}")"
 test "$revision" = "${RELEASE_SHA:?}"
+printf '%s\n' "$revision" >.git/HEAD
+printf '%s\n' "$revision" >.git/shallow
 git read-tree "$revision"
 git ls-files -z -- ':(glob)**/node_modules/**' ':(glob)**/.output/**' '*.map' ':(glob)**/tests/**' \
   docs app/docs ':(glob)**/.codex/**' ':(glob)**/.next/**' ':(glob)**/.cache/**' \

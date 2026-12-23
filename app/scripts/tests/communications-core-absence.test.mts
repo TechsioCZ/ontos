@@ -755,7 +755,7 @@ it('keeps the shared app build and startup independent of Communications configu
     Schema.Struct({
       zerops: Schema.Array(
         Schema.Struct({
-          build: Schema.Record(Schema.String, Schema.Unknown),
+          build: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
           run: Schema.Record(Schema.String, Schema.Unknown),
           setup: Schema.String,
         }),
@@ -765,6 +765,7 @@ it('keeps the shared app build and startup independent of Communications configu
   const appSetups = manifest.zerops.filter(({ setup }) => setup === 'app');
   expect(appSetups).toHaveLength(1);
   for (const { build, run } of appSetups) {
+    expect(build).toBeDefined();
     // Inspect keys as well as values: build/run env, secret references, API bases and every startup command.
     expect(JSON.stringify({ build, run })).not.toMatch(/communications/iu);
   }

@@ -1705,9 +1705,10 @@ jobs:
       - name: Build and boot the Alpine release from this run's units
         env: *stage-build-environment
         run: |
+          test "$(git rev-parse --verify 'HEAD^{commit}')" = "$GITHUB_SHA"
           mkdir "$RUNNER_TEMP/native-release"
           docker run --rm --platform linux/amd64 --workdir /build/source \
-            --mount "type=bind,src=$GITHUB_WORKSPACE/.git,dst=/build/source/.git,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/.git/objects,dst=/git-objects,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/app/scripts/zerops/build-native-release.sh,dst=/build-native.sh,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/stable-units,dst=/units,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/native-release,dst=/output" \

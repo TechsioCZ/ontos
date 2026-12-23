@@ -16,7 +16,7 @@ const DIGEST = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
 const IDENTITY_STEP = 'Write the unit identities';
 const BUILD_STEP = "Build the shard's STABLE units";
-const DOWNLOAD_STEP = "Download the proven run's STABLE unit builds";
+const DOWNLOAD_STEP = "Download this run's STABLE bundles";
 const UNITS_ARCHIVE = 'units.tar.zst';
 
 const StepSchema = Schema.Struct({
@@ -46,6 +46,7 @@ const ReleaseSchema = Schema.Struct({
 const GatesSchema = Schema.Struct({
   jobs: Schema.Struct({
     'ci-plan': Schema.Struct({ steps: Schema.Array(StepSchema) }),
+    'stage-runtime': Schema.Struct({ ...JobSchema.fields, steps: Schema.Array(StepWithInputsSchema) }),
     'stage-units': Schema.Struct({
       ...JobSchema.fields,
       steps: Schema.Array(StepWithInputsSchema),
@@ -192,8 +193,12 @@ it.effect("builds the proving run's STABLE units in the environment the release 
   Effect.gen(function* wiring() {
     const { env: releaseEnv, jobs } = yield* release;
     const { deliver } = jobs;
-    const stageUnits = (yield* gates)['stage-units'];
+    const { 'stage-runtime': runtime, 'stage-units': stageUnits } = yield* gates;
     const identity = deliver.steps.find((candidate) => candidate.name === IDENTITY_STEP);
+    const native = runtime.steps.find(
+      (candidate) => candidate.name === "Build and boot the Alpine release from this run's units",
+    );
+    expect(native?.env).toEqual(stageUnits.env);
     for (const name of [
       'ONTOS_PUBLIC_ORIGIN',
       'ONTOS_SHOP_STOREFRONT_ORIGIN',
@@ -203,8 +208,12 @@ it.effect("builds the proving run's STABLE units in the environment the release 
       expect(identity?.env?.[name], name).toBe(stageUnits.env?.[name]);
     }
     expect(releaseEnv['ONTOS_INTERNAL_SYMMY_INGRESS']).toBe(stageUnits.env?.['ONTOS_INTERNAL_SYMMY_INGRESS']);
-    // What the proving run uploads is what the release's download pattern selects.
-    const download = deliver.steps.find((candidate) => candidate.name === DOWNLOAD_STEP);
+    // The runtime proof consumes the shards; the release selects the one resulting native archive.
+    const download = runtime.steps.find((candidate) => candidate.name === DOWNLOAD_STEP);
+    expect(runtime.needs).toContain('stage-units');
+    expect(runtime.steps.find((step) => step.name === 'Upload the proven Alpine release')?.with?.['name']).toBe(
+      'zerops-native',
+    );
     const upload = stageUnits.steps.find((candidate) => candidate.name === "Upload the shard's STABLE unit builds");
     expect(
       path.matchesGlob(
