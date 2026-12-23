@@ -1,3 +1,4 @@
+import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
 import { DateTime, Schema } from 'effect';
 
 const text = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(256));
@@ -84,7 +85,7 @@ const resolution = {
 };
 const contact = {
   evidence: customer('Contact'),
-  privacyRef: Schema.optionalKey(source('privacy', 'Evidence')),
+  privacy: Schema.optionalKey(CommunicationRecipientPrivacySchema),
   recipientId: text.pipe(Schema.brand('RecipientId')),
   usedAt: instant,
 };
@@ -214,7 +215,7 @@ const inTenant = (purchase: AcceptedPurchase): boolean => {
     deliveryDestination.result === 'DELIVERY_DESTINATION_RESOLVED' && deliveryDestination.destination.kind === 'PICKUP'
       ? deliveryDestination.destination.place
       : undefined,
-    ...[confirmation, ...purchase.contacts].flatMap((item) => [item.evidence, item.privacyRef]),
+    ...[confirmation, ...purchase.contacts].map((item) => item.evidence),
     ...lines.flatMap((item) => [
       item.normalization?.rule,
       item.packageOption?.option,
