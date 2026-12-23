@@ -2,6 +2,7 @@
 # Release one CI-proven commit to STABLE (.github/workflows/zerops-stage.yml) from the operator's machine.
 #
 #   ops/zerops-stable/release.sh [--resume] <candidate/branch | 40-hex SHA on demo/sales-crm>
+#   ops/zerops-stable/release.sh --resume --reviewed-transition FILE <40-hex SHA on demo/sales-crm>
 #
 # 1. The commit is the candidate branch's head, or a SHA already on demo/sales-crm.
 # 2. The trunk lands before proof: a commit already on it stays as it is; a commit ahead fast-forwards it. If the trunk
@@ -28,6 +29,22 @@ gates=ultramodern-workspace-gates.yml
 stage=zerops-stage.yml
 resume=false
 if [[ ${1:-} == --resume ]]; then resume=true; shift; fi
+review=''
+if [[ ${1:-} == --reviewed-transition ]]; then
+  # Never rebase, land, or re-prove a different build under an operator's review.
+  if ! $resume || [[ $# != 3 || ! $3 =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'A reviewed transition requires --resume --reviewed-transition FILE <exact released SHA>' >&2
+    exit 1
+  fi
+  review="$(jq -ces '
+    def digest: type == "string" and test("^[0-9a-f]{64}$");
+    select(length == 1) | .[0] |
+    select(keys == ["approvedRevision","missingFromBuild","predecessorDigest","successorDigest"] and
+      (.approvedRevision | digest) and (.predecessorDigest | digest) and (.successorDigest | digest) and
+      (.missingFromBuild | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))' <"$2")" ||
+    { echo 'Invalid reviewed transition' >&2; exit 1; }
+  shift 2
+fi
 target="${1:?usage: release.sh [--resume] <candidate/branch | SHA on demo/sales-crm>}"
 trunk_attempts="${RELEASE_TRUNK_ATTEMPTS:-20}"
 
@@ -184,9 +201,11 @@ prove() {
   say "proven by run $run"
 }
 
-integrate
+if [ -z "$review" ]; then integrate; fi
 if $resume && require_full; then
   say "resuming with full proof of $sha"
+elif [ -n "$review" ]; then
+  stop "no full candidate proof of reviewed commit $sha"
 else
   prove
 fi
@@ -200,13 +219,10 @@ case "$position" in
   *) stop "$sha is $position against $trunk ($head) after proof; refusing release" ;;
 esac
 
-# A dispatch accepts a branch, not a raw commit. Recover the proof branch for a SHA-only release.
+# stage-edge authorizes candidate/*, not demo/sales-crm, even when both refs point at the same commit.
 if [ -z "$branch" ]; then
-  if [ "$head" = "$sha" ]; then
-    branch="$trunk"
-  else
-    branch="$(gh api "repos/$repo/actions/runs/$(newest_proof)" --jq .head_branch)"
-  fi
+  branch="$(gh api "repos/$repo/actions/runs/$(newest_proof)" --jq .head_branch)"
+  [[ "$branch" == candidate/* ]] || stop "no candidate ref for $sha"
 fi
 [ "$(gh api "repos/$repo/branches/$branch" --jq .commit.sha)" = "$sha" ] || stop "$branch no longer points at $sha"
 
@@ -221,7 +237,9 @@ trap disable EXIT
 enabled=1
 gh workflow enable "$stage" -R "$repo"
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printed="$(gh workflow run "$stage" -R "$repo" --ref "$branch" -f sha="$sha" 2>&1)" || stop "stage dispatch failed: $printed"
+dispatch=(-f sha="$sha")
+if [ -n "$review" ]; then dispatch+=(-f "reviewed_transition=$review"); fi
+printed="$(gh workflow run "$stage" -R "$repo" --ref "$branch" "${dispatch[@]}" 2>&1)" || stop "stage dispatch failed: $printed"
 release="$(dispatched_run "$printed" "$stage" "$since")"
 say "waiting for stage run $release (https://github.com/$repo/actions/runs/$release)"
 verdict="$(wait_run "$release")"

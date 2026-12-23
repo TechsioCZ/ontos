@@ -8,7 +8,7 @@ import test from 'node:test';
 const sha = 'a'.repeat(40);
 
 function release(t, options = {}) {
-  const { resume = true, ...envOptions } = options;
+  const { resume = true, target = 'candidate/test', review, ...envOptions } = options;
   const root = mkdtempSync(join(tmpdir(), 'release-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'ops/zerops-stable'), { recursive: true });
@@ -112,7 +112,8 @@ if (args[0] === 'api') {
     process.exit(0);
   }
   if (/\\/actions\\/runs\\/[^/]+$/.test(endpoint)) {
-    if (filter === '.head_sha') console.log(env.RELEASE_HEAD ?? env.SHA);
+    if (filter === '.head_branch') console.log('candidate/test');
+    else if (filter === '.head_sha') console.log(env.RELEASE_HEAD ?? env.SHA);
     else if (filter === '.status') console.log('completed');
     else console.log('completed/' + (env.VERDICT ?? 'success'));
     process.exit(0);
@@ -134,9 +135,12 @@ process.exit(2);
 `,
   );
 
+  writeFileSync(join(root, 'calls'), '');
+  if (review !== undefined) writeFileSync(join(root, 'review.json'), review);
   const result = spawnSync(
     '/bin/bash',
-    ['ops/zerops-stable/release.sh', ...(resume ? ['--resume'] : []), 'candidate/test'],
+    ['ops/zerops-stable/release.sh', ...(resume ? ['--resume'] : []),
+      ...(review === undefined ? [] : ['--reviewed-transition', 'review.json']), target],
     {
       cwd: root,
       env: {
@@ -186,6 +190,26 @@ test('resume checks full proof and dispatches the candidate even after trunk adv
   assert.equal(dispatch[dispatch.indexOf('--ref') + 1], 'candidate/test');
   assert.equal(dispatch[dispatch.indexOf('-f') + 1], `sha=${sha}`);
   assert.deepEqual(workflows.at(-1).slice(2, 4), ['disable', 'zerops-stage.yml']);
+});
+
+test('only an exact proven trunk SHA can resume with independently reviewed evidence', (t) => {
+  const review = JSON.stringify({
+    approvedRevision: '1'.repeat(64), predecessorDigest: '2'.repeat(64), successorDigest: '3'.repeat(64),
+    missingFromBuild: ['unserved.module.read'],
+  });
+  const result = release(t, { review, target: sha, TRUNK_HEAD: sha });
+  assert.equal(result.status, 0, result.stderr);
+  const dispatch = result.calls.filter(([tool, command, action]) =>
+    tool === 'gh' && command === 'workflow' && action === 'run');
+  assert.equal(dispatch.length, 1);
+  assert.equal(dispatch[0][dispatch[0].indexOf('--ref') + 1], 'candidate/test');
+  assert.deepEqual(dispatch[0].slice(-4), ['-f', `sha=${sha}`, '-f', `reviewed_transition=${review}`]);
+  for (const options of [{ target: 'candidate/test' }, { resume: false }, { POSITION: 'ahead' },
+    { PROOF: 'narrow' }, { review: '{}' }, { review: `${review}\n${review}` }]) {
+    const refused = release(t, { review, target: sha, ...options });
+    assert.notEqual(refused.status, 0);
+    assert.ok(!refused.calls.some(([tool, command]) => tool === 'git' || command === 'workflow'));
+  }
 });
 
 test('a refused stage dispatch reports the GitHub diagnostic and disables the workflow without retrying', (t) => {
