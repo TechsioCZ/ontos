@@ -290,6 +290,9 @@ export const commercialScenario = (
     semantics: { calculationRuleVersion: 2, calendarRule: 'NOT_APPLICABLE', kind: 'IMMEDIATE' },
   };
   return Schema.decodeUnknownSync(AcceptedCommercialSchema)({
+    checkoutNetTax: { card: ['210'], free: ['210'], GROSS: ['21', '12'], NET: [], nonpayer: [] }[key].map(
+      (exactAmount, index) => ({ exactAmount, taxableSupplyUnitId: `unit-${index}` }),
+    ),
     delivery: {
       ...binding,
       amountBasis: scenario.basis,
