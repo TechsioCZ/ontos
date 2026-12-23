@@ -14,6 +14,8 @@ import { runOwnerMigrationConvergence } from './migration-convergence-cli.mts';
 import { migrationDatabaseLayer } from './migration-convergence.mts';
 import { bootstrapApplicationRoles } from './postgres/bootstrap-runtime-role.mts';
 import { bootstrapSpiceDatabase } from './postgres/bootstrap-spicedb-database.mts';
+import { releaseStaffSearch } from './release-staff-search.mts';
+import { verifyApplicationDatabase } from './verify-application-db-schema.mts';
 import { timedBootStage } from './zerops/boot-stage-timing.mts';
 import { loadOptionalCommercePortalAuthDatabaseConfig } from '../verticals/commerce-customer-context/scripts/portal-auth-database-config.mts';
 
@@ -223,8 +225,8 @@ const serveReadiness = Effect.fn('serveReadiness')(
  * the last step of a promotion, run once every instance serves the new build (docs/architecture/DEPLOYMENT.md, Access
  * catalog release). Read-only, this only says whether that step is owed for the approved Composition revision of this
  * moment, so a forgotten one shows in the migrator's log. The check prints that revision; it may still be the
- * predecessor of this build. It never fails the release, and it is bounded, so an unreachable source never holds a
- * deployment.
+ * predecessor of this build. Only the standalone migrator needs this advisory: the app delivery requires
+ * publication against the actual served build, not a second check of its predecessor.
  */
 const checkAccessCatalogPublication = Effect.scoped(
   runAppScript('scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded']),
@@ -323,25 +325,25 @@ const migrations = Effect.gen(function* migrationsEffect() {
 const OWNER_VERIFIER_CONCURRENCY = 6;
 
 /**
- * Serial: every owner's schema is verified, the staff search release step provisions every Tenant's staff units, and
- * only then is the access catalog publication checked. A schema that fails its check stops the boot.
+ * Share the loaded modules, not database connections. The same programs as both CLIs run in order, and all
+ * verification scopes close before staff search opens its own runtime and Assortment worker pools.
  */
 const verificationAndReleaseCheck = Effect.gen(function* verificationAndReleaseCheckEffect() {
-  yield* runAppScript('scripts/verify-application-db-schema.mts', [
-    '--concurrency',
-    String(OWNER_VERIFIER_CONCURRENCY),
-  ]).pipe(timedBootStage('migrator.schema-verification'));
+  yield* verifyApplicationDatabase(Option.none(), Option.none(), OWNER_VERIFIER_CONCURRENCY).pipe(
+    Effect.scoped,
+    timedBootStage('migrator.schema-verification'),
+  );
   // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its owners
   // take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled. Access follows only after
   // live publication.
-  yield* runAppScript('scripts/release-staff-search.mts').pipe(timedBootStage('migrator.release-staff-search'));
-  return yield* checkAccessCatalogPublication;
+  return yield* releaseStaffSearch.pipe(Effect.scoped, timedBootStage('migrator.release-staff-search'));
 });
 
 const main = Effect.scoped(
   Effect.gen(function* migratorEffect() {
     yield* Effect.andThen(migrations, verificationAndReleaseCheck).pipe(timedBootStage('migrator.total'));
     if (!(yield* migrateOnce)) {
+      yield* checkAccessCatalogPublication;
       yield* serveReadiness(yield* migratorPort);
     }
   }),

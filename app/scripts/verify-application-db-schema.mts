@@ -264,12 +264,13 @@ export const verifyOwnerSchemas = (paths: readonly string[], concurrency = 4) =>
 const verifyRoleManifest = (client: PgClient.PgClient) =>
   assertDatabaseRoleManifestComplete(client).pipe(Effect.mapError((failure) => verificationFailure(failure.reason)));
 
-const verifyApplicationDatabase = (
+export const verifyApplicationDatabase = (
   ownersOption: Option.Option<string>,
   requirementsOption: Option.Option<string>,
   concurrency: number,
 ) =>
   Effect.gen(function* verifyApplicationDatabaseEffect() {
+    const bounded = yield* validateVerifierConcurrency(concurrency);
     const inventory = yield* loadApplicationMigrationInventory().pipe(
       Effect.mapError((cause) => verificationFailure('Unable to load application migration inventory', cause)),
     );
@@ -339,7 +340,7 @@ const verifyApplicationDatabase = (
         paths.push(path);
       }
     }
-    yield* verifyOwnerSchemas(paths, concurrency);
+    yield* verifyOwnerSchemas(paths, bounded);
     return yield* Effect.void;
   });
 
@@ -350,10 +351,7 @@ export const verifyApplicationDatabaseCommand = Command.make(
     owners: Flag.String('owners').pipe(Flag.optional),
     requirements: Flag.String('requirements').pipe(Flag.optional),
   },
-  ({ concurrency, owners, requirements }) =>
-    validateVerifierConcurrency(concurrency).pipe(
-      Effect.flatMap((bounded) => verifyApplicationDatabase(owners, requirements, bounded)),
-    ),
+  ({ concurrency, owners, requirements }) => verifyApplicationDatabase(owners, requirements, concurrency),
 );
 export const main = Command.run(verifyApplicationDatabaseCommand, { version: '1.0.0' });
 

@@ -97,7 +97,7 @@ const buildOnAssortmentWorker = (report: readonly ReleaseStaffSearchTenant[]) =>
     Effect.scoped,
   );
 
-const program = Effect.gen(function* releaseStaffSearch() {
+export const releaseStaffSearch = Effect.gen(function* releaseStaffSearchEffect() {
   const path = yield* Path.Path;
   const workspaceRoot = path.resolve(import.meta.dirname, '..');
   const composition = yield* releaseStaffSearchComposition(workspaceRoot);
@@ -116,5 +116,5 @@ const program = Effect.gen(function* releaseStaffSearch() {
 });
 
 if (import.meta.main) {
-  NodeRuntime.runMain(program.pipe(Effect.provide(NodeServices.layer)));
+  NodeRuntime.runMain(releaseStaffSearch.pipe(Effect.provide(NodeServices.layer)));
 }

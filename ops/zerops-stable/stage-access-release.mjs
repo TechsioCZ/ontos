@@ -2,7 +2,7 @@
 // The STABLE release's access catalog step: what zerops-dev.yml's access catalog step does for DEV, for the preserved
 // STABLE project, on every app delivery (.github/workflows/zerops-stage.yml).
 //
-// The app's start only checks the access catalog (#2249: an instance of the previous build cannot read what a release
+// The app's start proves access, not the new catalog (#2249: an instance of the previous build cannot read what a release
 // records), so once the delivery has verified that STABLE serves the release, this is the first step: before the
 // Commerce portal reconcile, which lists the tenants' managed API keys, a read with field groups. Until the field paths
 // of the releases published before releases carried them are recorded, every read with field groups of their parents
