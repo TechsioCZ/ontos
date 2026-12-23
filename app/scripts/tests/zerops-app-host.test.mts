@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
 import { ConfigProvider, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
-import { HttpServerRequest } from 'effect/http';
+import { HttpClient, HttpClientResponse, HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { parseDocument } from 'yaml';
@@ -21,12 +21,13 @@ import {
   relayResponseHeaders,
   moduleCredentialCallersOf,
   routeRequest,
+  waitForReplicas,
 } from '../zerops/app-host.mts';
 import { AppHostBootRefused, BOOT_REFUSAL_RECHECK, untilBootAccepted } from '../zerops/boot-refusal.mts';
 import { demoFixturesEnabled, n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 import { hostedUnits } from '../zerops/hosted-units.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
-import { balanceProcesses } from '../zerops/http-processes.mts';
+import { balanceProcesses, httpProcessesFor, unitProcessPlan } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
 import type { ReleaseIntent, Topology } from '../zerops/hosted-units.mts';
 import { ownerEntrySource } from '../zerops/owner-entry.mts';
@@ -34,6 +35,7 @@ import { ownerEntrySource } from '../zerops/owner-entry.mts';
 const CONTAINER_COMPILE_CACHE = '/var/cache/container';
 
 const PARTY_REGISTRY = 'party-registry';
+const COMMERCE_SEARCH = 'commerce-search';
 const SHELL_ID = 'shell-super-app';
 const COMMERCE_CUSTOMER_CONTEXT = 'commerce-customer-context';
 const ORIGIN = 'https://ontos.example.com';
@@ -270,6 +272,44 @@ const intent: ReleaseIntent = {
   modules: [{ appId: 'crm' }, { appId: 'pricing' }, { appId: PARTY_REGISTRY }, { appId: 'tax' }],
 };
 
+it.effect('waits for the last private owner even when every shared contract and the other replica serve', () =>
+  Effect.gen(function* privateListeners() {
+    const units = [
+      ...hostedUnits(topology, intent),
+      { browser: false, directory: 'verticals/commerce-search', id: COMMERCE_SEARCH, port: 4202 },
+    ];
+    const seen = new Map<number, string>();
+    let serving = false;
+    let ready = false;
+    const http = HttpClient.make((request, url) => {
+      const port = Number(url.port);
+      seen.set(port, url.pathname);
+      const status = port === 24_125 && !serving ? 503 : 200;
+      return Effect.succeed(HttpClientResponse.fromWeb(request, new Response('{}', { status })));
+    });
+    const boot = yield* waitForReplicas(unitProcessPlan(units, httpProcessesFor(4))).pipe(
+      Effect.provideService(HttpClient.HttpClient, http),
+      Effect.tap(() =>
+        Effect.sync(() => {
+          ready = true;
+        }),
+      ),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(Duration.seconds(2));
+    expect(ready).toBe(false);
+    expect(seen.get(24_125)).toBe('/.well-known/ontos-module-manifest.json');
+    serving = true;
+    yield* TestClock.adjust(Duration.seconds(1));
+    yield* Fiber.join(boot);
+    expect(ready).toBe(true);
+    expect(seen.get(13_020)).toBe('/.well-known/ontos-shell-runtime.json');
+    expect([...seen.keys()].toSorted((a, b) => a - b)).toEqual([
+      13_020, 14_102, 14_125, 14_200, 14_201, 14_202, 24_102, 24_125, 24_200, 24_201,
+    ]);
+  }),
+);
+
 describe('hostedUnits', () => {
   it('serves the Shell first on its fixed port', () => {
     const [shell] = hostedUnits(topology, intent);
@@ -461,13 +501,13 @@ describe('processEnvironment', () => {
 
   it("keeps an owner's request-only credential out of the Outbox host and passes it to the owner's own process", () => {
     const secrets = {
-      'commerce-search': { ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS: 'k', OTHER: 'v' },
+      [COMMERCE_SEARCH]: { ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS: 'k', OTHER: 'v' },
     };
-    const outbox = processEnvironment(['outbox-worker-host', 'commerce-search'], secrets, {}).environment;
+    const outbox = processEnvironment(['outbox-worker-host', COMMERCE_SEARCH], secrets, {}).environment;
     expect(outbox['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS']).toBeUndefined();
     expect(outbox['OTHER']).toBe('v');
     expect(
-      processEnvironment(['commerce-search'], secrets, {}).environment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'],
+      processEnvironment([COMMERCE_SEARCH], secrets, {}).environment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'],
     ).toBe('k');
   });
 

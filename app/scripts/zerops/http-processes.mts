@@ -35,6 +35,9 @@ import os from 'node:os';
 
 import { Effect, FileSystem, Option } from 'effect';
 
+import { SHELL_ID } from './hosted-units.mts';
+import type { HostedUnit } from './hosted-units.mts';
+
 /**
  * The storefront search set (2026-12-12): the units every storefront search runs in, the Storefront API edge and Commerce
  * Search, are served by processes of their own. Measured on DEV with three owner processes of all owner units (about 2
@@ -43,7 +46,7 @@ import { Effect, FileSystem, Option } from 'effect';
  * search. A process of these two units alone holds far less, so one of them plus two owner processes and one Shell fit
  * the app's 4..8 GiB envelope; capacity testing used four on its 8 GiB floor.
  */
-export const SEARCH_UNIT_IDS: readonly string[] = ['commerce-storefront-api', 'commerce-search'];
+export const SEARCH_UNIT_IDS: ReadonlySet<string> = new Set(['commerce-storefront-api', 'commerce-search']);
 /** Owner, storefront search and Shell processes that fit the DEV app's 4..8 GiB envelope (see above). */
 export const MAX_OWNER_PROCESSES = 2;
 export const SEARCH_PROCESSES = 1;
@@ -67,9 +70,49 @@ export const httpProcessesFor = (cores: number) => ({
   shell: SHELL_PROCESSES,
 });
 
-/** The replica indexes of a set of `processes`: the first (0) runs the background work. */
-export const replicasOf = (processes: number): readonly number[] =>
-  Array.from({ length: processes }, (_, replica) => replica);
+type HttpProcesses = ReturnType<typeof httpProcessesFor>;
+const MAX_HTTP_PROCESSES: HttpProcesses = {
+  owners: MAX_OWNER_PROCESSES,
+  search: SEARCH_PROCESSES,
+  shell: SHELL_PROCESSES,
+};
+
+export interface UnitProcess {
+  readonly replica: number;
+  readonly role: keyof HttpProcesses;
+  readonly units: readonly HostedUnit[];
+}
+
+/**
+ * The host and the packaged-entry check use the same process boundaries and import order. Owners load
+ * serially within a process, from opposite ends across replicas: shared ports can serve the complete
+ * composition while the replicas finish loading the other half. Replica zero retains background work.
+ */
+export const unitProcessPlan = (
+  units: readonly HostedUnit[],
+  counts: HttpProcesses = MAX_HTTP_PROCESSES,
+): readonly UnitProcess[] => {
+  const group = (role: keyof HttpProcesses, selected: readonly HostedUnit[]) =>
+    Array.from({ length: selected.length === 0 ? 0 : counts[role] }, (_, replica) => ({
+      replica,
+      role,
+      units: role === 'owners' && replica === 1 ? selected.toReversed() : selected,
+    }));
+  return [
+    ...group(
+      'shell',
+      units.filter(({ id }) => id === SHELL_ID),
+    ),
+    ...group(
+      'search',
+      units.filter(({ id }) => SEARCH_UNIT_IDS.has(id)),
+    ),
+    ...group(
+      'owners',
+      units.filter(({ id }) => id !== SHELL_ID && !SEARCH_UNIT_IDS.has(id)),
+    ),
+  ];
+};
 
 /** The per-process pool cap when `processes` share the container's cap; never below one connection. */
 export const sharedPoolCap = (containerCap: number, processes: number): number =>

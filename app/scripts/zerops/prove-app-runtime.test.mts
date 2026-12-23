@@ -260,11 +260,13 @@ it.live('reports every entry that waits on a shared module that never settles, e
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it('groups the units as the app host runs them: the Shell alone, every owner together in load order', () => {
+it('proves both owner load orders without loading the Shell or the search pair in either owner process', () => {
   const shell = hostedUnit('shell-super-app', 'apps/shell-super-app');
   const crm = hostedUnit('crm', 'verticals/crm');
   const tax = hostedUnit('tax', 'verticals/tax');
-  expect(unitProcesses([shell, crm, tax])).toEqual([[shell], [crm, tax]]);
+  const search = hostedUnit('commerce-search', 'verticals/commerce-search');
+  const edge = hostedUnit('commerce-storefront-api', 'verticals/commerce-storefront-api');
+  expect(unitProcesses([shell, crm, search, tax, edge])).toEqual([[shell], [search, edge], [crm, tax], [tax, crm]]);
   expect(unitProcesses([crm])).toEqual([[crm]]);
 });
 

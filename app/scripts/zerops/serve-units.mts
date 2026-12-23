@@ -68,7 +68,6 @@ const HttpProcessesConfig = Config.Int('ONTOS_HTTP_PROCESSES').pipe(Config.withD
  */
 const OwnerProcessesConfig = Config.Int('ONTOS_OWNER_PROCESSES').pipe(Config.withDefault(1));
 const SearchProcessesConfig = Config.Int('ONTOS_SEARCH_PROCESSES').pipe(Config.withDefault(1));
-const searchUnit = (id: string) => SEARCH_UNIT_IDS.includes(id);
 const ShellProcessesConfig = Config.Int('ONTOS_SHELL_PROCESSES').pipe(Config.withDefault(1));
 const ProcessReplicaConfig = Config.option(Config.Int('ONTOS_PROCESS_REPLICA'));
 
@@ -240,12 +239,14 @@ const command = Command.make(
       );
       // Before any unit loads, so every unit call of this process takes its route (unit-call-routing.mts).
       installUnitCallRouting({
-        ownerPorts: new Set(units.flatMap(({ id, port }) => (id === SHELL_ID || searchUnit(id) ? [] : [port]))),
+        ownerPorts: new Set(
+          units.flatMap(({ id, port }) => (id === SHELL_ID || SEARCH_UNIT_IDS.has(id) ? [] : [port])),
+        ),
         ownerProcesses,
         ownPorts: new Set(selected.flatMap((unit) => (unit === undefined ? [] : [unit.port]))),
         ownProcess: served === 'owners' ? Option.getOrNull(replica) : null,
         portOffset,
-        searchPorts: new Set(units.flatMap(({ id, port }) => (searchUnit(id) ? [port] : []))),
+        searchPorts: new Set(units.flatMap(({ id, port }) => (SEARCH_UNIT_IDS.has(id) ? [port] : []))),
         searchProcesses,
         shellPort: SHELL_PORT,
         shellProcesses,

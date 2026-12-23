@@ -24,10 +24,10 @@ import {
   balanceProcesses,
   processPort,
   readContainerCores,
-  replicasOf,
   sharedPoolCap,
+  unitProcessPlan,
 } from './http-processes.mts';
-import type { ProcessBalancer } from './http-processes.mts';
+import type { ProcessBalancer, UnitProcess } from './http-processes.mts';
 import { compositionSnapshotResponse } from './composition-source-response.mts';
 import {
   HOST_REFUSAL_LOG_WINDOW,
@@ -658,7 +658,7 @@ export const startUnitProcess = (
   const name = ids.length === 1 ? (ids[0] ?? 'owners') : 'owners';
   const shell = ids.length === 1 && ids[0] === SHELL_ID;
   const bun = runtime === 'bun' && shell;
-  const search = ids.length === SEARCH_UNIT_IDS.length && ids.every((id) => SEARCH_UNIT_IDS.includes(id));
+  const search = ids.length === SEARCH_UNIT_IDS.size && ids.every((id) => SEARCH_UNIT_IDS.has(id));
   let heap: readonly string[] = shell
     ? []
     : [...OWNERS_YOUNG_GENERATION_ARGUMENTS, ...heapLimitArguments('owners', memoryBytes)];
@@ -1479,13 +1479,13 @@ export const releaseModulesEnvironment = (
   ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: derived['ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL'],
 });
 
-const waitForOwner = (owner: HostedUnit) => {
+const waitForOwner = (owner: Pick<HostedUnit, 'id' | 'port'>) => {
   const probe = owner.id === SHELL_ID ? ONTOS_SHELL_RUNTIME_CONTRACT_PATH : ONTOS_MODULE_CONTRACT_PATH;
   return fetchLoopback(`${loopbackOrigin(owner.port)}${probe}`).pipe(
     Effect.retry(Schedule.spaced(Duration.seconds(1))),
     Effect.timeoutOrElse({
       duration: STARTUP_BUDGET,
-      orElse: () => Effect.fail(failure(`${owner.id} did not serve ${probe}`)),
+      orElse: () => Effect.fail(failure(`${owner.id} did not serve ${probe} on port ${String(owner.port)}`)),
     }),
     Effect.asVoid,
   );
@@ -1499,6 +1499,21 @@ const waitForUnits = (units: readonly HostedUnit[]) =>
     Effect.andThen(
       Console.log(`[app-host] all ${String(units.length)} units serving: ${units.map(unitAddress).join(', ')}`),
     ),
+  );
+
+/**
+ * One listening replica suffices to observe a shared contract, but the public balancer and unit calls
+ * use every private port. Probe the last units first so only a few requests wait on a still-loading process.
+ */
+export const waitForReplicas = (plan: readonly UnitProcess[]) =>
+  Effect.forEach(
+    plan,
+    ({ replica, units }) =>
+      Effect.forEach(units.toReversed(), ({ id, port }) => waitForOwner({ id, port: processPort(port, replica) }), {
+        concurrency: 4,
+        discard: true,
+      }),
+    { concurrency: 'unbounded', discard: true },
   );
 
 /**
@@ -2490,10 +2505,11 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // The owner and Shell processes for this container's cores (http-processes.mts); the public port balances the owners'.
   const cores = yield* readContainerCores;
   const httpProcesses = httpProcessesFor(cores);
+  const plan = unitProcessPlan(units, httpProcesses);
   const processBalancers = {
     owners: balanceProcesses(httpProcesses.owners),
     search: balanceProcesses(httpProcesses.search),
-    searchPorts: new Set(units.flatMap(({ id, port }) => (SEARCH_UNIT_IDS.includes(id) ? [port] : []))),
+    searchPorts: new Set(units.flatMap(({ id, port }) => (SEARCH_UNIT_IDS.has(id) ? [port] : []))),
     shell: balanceProcesses(httpProcesses.shell),
   };
   const publicScope = yield* Scope.make();
@@ -2550,9 +2566,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // background work, and each process also serves its units on its own ports, where the public port sends it its
   // requests.
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
-  const searchIds = ownerIds.filter((id) => SEARCH_UNIT_IDS.includes(id));
-  const otherOwnerIds = ownerIds.filter((id) => !SEARCH_UNIT_IDS.includes(id));
-  const searchProcesses = searchIds.length === 0 ? 0 : httpProcesses.search;
+  const searchProcesses = plan.filter(({ role }) => role === 'search').length;
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
   // A process of the storefront search set holds a storefront search's two transactions for each search in flight, so
   // it gets the share of an owner process of two rather than a quarter of the cap.
@@ -2590,48 +2604,35 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const callers = moduleCredentialCallersOf(ownerIds);
   // Recorded before any key is issued, so even a boot that fails right after issuing is named by the next one.
   const earlierBoots = yield* recordHostBoot(HOST_BOOT_RECORD, BOOT_ID);
-  const ownerProcesses = yield* Effect.forEach(
-    replicasOf(httpProcesses.owners),
-    (replica) =>
-      makeCredentialHolder((channel) =>
+  // Every owner and storefront search process holds the keys of every hosted caller.
+  const owners = yield* Effect.forEach(
+    plan.filter(({ role }) => role !== 'shell'),
+    ({ replica, role, units: entries }) => {
+      const count = httpProcesses[role];
+      return makeCredentialHolder((channel) =>
         startUnitProcess(
-          otherOwnerIds,
-          runtime,
-          { ...ownersEnvironment.environment, ...replicaEnvironment(replica, httpProcesses.owners) },
-          memoryBytes,
-          channel,
-        ),
-      ),
-    { concurrency: 1 },
-  );
-  const searchSet = yield* Effect.forEach(
-    replicasOf(searchProcesses),
-    (replica) =>
-      makeCredentialHolder((channel) =>
-        startUnitProcess(
-          searchIds,
+          entries.map(({ id }) => id),
           runtime,
           {
             ...ownersEnvironment.environment,
-            ...replicaEnvironment(replica, searchProcesses, Math.min(searchProcesses, MAX_OWNER_PROCESSES)),
+            ...replicaEnvironment(replica, count, Math.min(count, MAX_OWNER_PROCESSES)),
           },
           memoryBytes,
           channel,
         ),
-      ),
+      );
+    },
     { concurrency: 1 },
   );
-  // Every owner and storefront search process holds the keys of every hosted caller, as one owner process did.
-  const owners = [...ownerProcesses, ...searchSet];
   // The owners run in the host's scope, as the Shell does, so a stop closes the public port and lets its requests in
   // flight finish before they stop. Raced with the boot instead, they stopped at the stop signal itself (stage
   // 2026-11-27 02:52:24: HANDOVER CHANNEL LOST 0.6 ms after SIGTERM, half a second before the port began to close).
   const ownersRunning = yield* Effect.forEach(owners, (holder) => Effect.forkScoped(holder.exit), { concurrency: 1 });
   const shells = yield* Effect.forEach(
-    replicasOf(httpProcesses.shell),
-    (replica) =>
+    plan.filter(({ role }) => role === 'shell'),
+    ({ replica, units: entries }) =>
       startUnitProcess(
-        [SHELL_ID],
+        entries.map(({ id }) => id),
         runtime,
         { ...shellEnvironment.environment, ...replicaEnvironment(replica, httpProcesses.shell) },
         memoryBytes,
@@ -2839,7 +2840,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     yield* waitForUnits(units);
     const snapshot = yield* observeOwners(units, publicOrigin);
     const release = hostReleaseOf(snapshot);
-    yield* provisionForRelease(release);
+    yield* Effect.all([provisionForRelease(release), waitForReplicas(plan)], { concurrency: 2, discard: true });
     // An observe-only host holds no authority: it retires only its own earlier boots' keys.
     yield* retireReplaced(release, { replaced: [], superseded: false }).pipe(Effect.forkChild);
     yield* healCredentials(release, Effect.succeed(true)).pipe(Effect.forkChild);
@@ -2951,13 +2952,14 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     yield* Effect.all(
       [
         authorize,
+        waitForReplicas(plan).pipe(timedBootStage('host.private-ports')),
         bootstrapStageSymmyDemo.pipe(
           timedBootStage('host.symmy-demo-bootstrap'),
           Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),
         ),
         seedTenantThemes.pipe(timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded)),
       ],
-      { concurrency: 3, discard: true },
+      { concurrency: 4, discard: true },
     );
     // A refusal before the drain started leaves the running release serving with nothing changed, so this boot tries
     // the same publication again in place, from a fresh observation, until the retiring release's work can drain.
