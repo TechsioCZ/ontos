@@ -1351,11 +1351,11 @@ export const makeOrderCommitmentPersistence = (
     }
     const query = transaction.select().from(finalizationIntents).where(intentWhere(ref.resourceId));
     const [row] = yield* (lock === true ? query.for('update') : query).pipe(Effect.mapError(unavailable));
-    if (row === undefined || !sameRef(ref, intentRef(row))) {
+    if (row === undefined || row.buyerPrincipalId === null || !sameRef(ref, intentRef(row))) {
       return yield* rejected('order_commitment_not_found', 'The original finalization intent was not found');
     }
     yield* requireBuyerSubject(scope.principalId, row.buyerPrincipalId);
-    return row;
+    return { ...row, buyerPrincipalId: row.buyerPrincipalId };
   });
   const originalIntent = Effect.fn('OrderCommitment.originalIntent')(function* originalIntent(
     stage: 'PREPARE' | 'PROOF',
@@ -1404,7 +1404,7 @@ export const makeOrderCommitmentPersistence = (
     const data = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(OrderProofIntentDataSchema))(row.data).pipe(
       Effect.mapError(unavailable),
     );
-    if (row.stage !== 'PROOF') {
+    if (row.stage !== 'PROOF' || row.buyerPrincipalId === null) {
       return yield* conflict();
     }
     const [currentAttempt] = yield* transaction
