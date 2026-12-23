@@ -1,11 +1,12 @@
 #!/bin/sh
-# Zerops prepares the stripped native pnpm store once per image, then installs it into the exact location
-# the importers were proven against. The app and its worker are different for every release. No packages
+# Zerops prepares the stripped pnpm store and Bun once per image, then installs them into the exact
+# locations the build used. The app and its worker are different for every release. No packages
 # are installed at startup and nothing resolves through a build cache or an external node_modules symlink.
 set -eu
 
 release='.zerops-release'
 store='app/node_modules/.pnpm'
+bun='app/.zerops/bun'
 # Zerops sets HOME during prepare but not during init. Both phases must name the same image root.
 root="${1:?absolute native image root is required}"
 case "$root" in /*) ;; *) exit 1 ;; esac
@@ -57,11 +58,11 @@ if [ "${2:-}" = --prepare ]; then
   check_archive "$source_dir/dependencies"
   scratch="$(mktemp -d "$root/.ontos-store.XXXXXX")"
   extract "$source_dir/dependencies"
-  [ -d "$scratch/$store" ] && [ ! -L "$scratch/$store" ] && [ ! -e "$image" ] || exit 1
+  [ -d "$scratch/$store" ] && [ ! -L "$scratch/$store" ] && [ -f "$scratch/$bun/bin/bun" ] &&
+    [ ! -e "$image" ] && [ ! -L "$image" ] || exit 1
   printf '%s\n' "$actual" >"$scratch/.identity"
   mv "$scratch/.identity" "$scratch/$store/.ontos-image"
-  mv "$scratch/$store" "$image"
-  rm -rf "$scratch"
+  mv "$scratch" "$image"
   rm -f "$source_dir/dependencies.tar.zst"
   echo "prepared native dependencies $actual"
   exit 0
@@ -87,7 +88,7 @@ complete_tree() {
   [ -f "$1/$stamp" ] && [ "$(cat "$1/$stamp")
 " = "$expected" ] && [ -f "$1/app/scripts/zerops/app-host.mts" ] &&
     [ -f "$1/app/.zerops/runtime/outbox-worker-host/worker.mjs" ] &&
-    [ -d "$1/$store" ] && [ ! -L "$1/$store" ] &&
+    [ -d "$1/$store" ] && [ ! -L "$1/$store" ] && [ -f "$1/$bun/bin/bun" ] &&
     cmp -s "$1/app/.zerops/state/store-sha" "$1/$store/.ontos-image"
 }
 promote() {
@@ -120,18 +121,22 @@ mkdir -p "$scratch"
 for name in $archives; do extract "$release/$name"; done
 test -f "$scratch/app/scripts/zerops/app-host.mts"
 test -f "$scratch/app/.zerops/runtime/outbox-worker-host/worker.mjs"
-if [ -e "$scratch/$store" ] || [ -L "$scratch/$store" ] || [ ! -d "$image" ] || [ -L "$image" ] ||
-  ! cmp -s "$scratch/app/.zerops/state/store-sha" "$image/.ontos-image"; then
+if [ -e "$scratch/$store" ] || [ -L "$scratch/$store" ] || [ -e "$scratch/$bun" ] || [ -L "$scratch/$bun" ] ||
+  [ -L "$image" ] || [ ! -d "$image/$store" ] || [ -L "$image/$store" ] || [ ! -f "$image/$bun/bin/bun" ] ||
+  ! cmp -s "$scratch/app/.zerops/state/store-sha" "$image/$store/.ontos-image"; then
   echo 'app release does not match the prepared native dependencies; refusing to start' >&2
   exit 1
 fi
+# Do not consume any part of the image until the final store rename. An interrupted install can
+# always start over, or promote a complete scratch tree if the rename already succeeded.
+cp -a "$image/$bun" "$scratch/$bun"
 printf '%s' "$expected" >"$scratch/$stamp"
 # Usually a single directory rename. Across devices copy to a separate path before the atomic rename;
 # an interrupted copy must never qualify as a complete store, even if its identity was copied first.
 if [ "$(stat -c %d "$image" 2>/dev/null || stat -f %d "$image")" = "$(stat -c %d "$scratch" 2>/dev/null || stat -f %d "$scratch")" ]; then
-  mv "$image" "$scratch/$store"
+  mv "$image/$store" "$scratch/$store"
 else
-  cp -a "$image" "$scratch/store-copy"
+  cp -a "$image/$store" "$scratch/store-copy"
   mv "$scratch/store-copy" "$scratch/$store"
 fi
 complete_tree "$scratch"

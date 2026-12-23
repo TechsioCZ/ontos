@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packs the app container's runtime tree into the release archives at the end of the Zerops `app` build, from the
-# repository root (/build/source). The native pnpm store goes to the reusable runtime image (addToRunPrepare),
+# repository root (/build/source). The pnpm store and Bun go to the reusable runtime image (addToRunPrepare),
 # never into the per-release upload. The app archive carries the exact store identity it requires.
 #
 #   sh app/scripts/zerops/pack-app-release.sh [--stage-only] [<command that builds the Outbox Worker host> …]
@@ -10,7 +10,7 @@
 #
 #   .zerops-release/store/                           dependency archive, digest and image preparation command
 #   .zerops-release/app.tar.zst                       the paths of scripts/zerops/app-runtime-paths.txt, as built,
-#                                                     without the store, the Outbox Worker host runtime and the
+#                                                     without Bun, the store, the Outbox Worker host runtime and the
 #                                                     installed packages of app-runtime-excluded-packages.txt (proven
 #                                                     complete without them by scripts/zerops/prove-app-runtime.mts)
 #   .zerops-release/outbox-worker-host.tar.zst        app/.zerops/runtime/outbox-worker-host
@@ -94,9 +94,11 @@ pack() {
   name="$1"
   shift
   status="$staging/$name.tar-status"
+  level=-3
+  if [ "$name" = app ]; then level=-9; fi
   # The same 128 MiB window as pack-prebuilt-units finds duplicated bundles across units. Plain zstd -dc decodes it.
   # GNU tar (build prepareCommands): long pnpm paths and relative symlinks stay as they are.
-  if ! { tar --create --file - "$@"; echo "$?" >"$status"; } | zstd -q -T0 -3 --long=27 -o "$staging/$name.tar.zst" ||
+  if ! { tar --create --file - "$@"; echo "$?" >"$status"; } | zstd -q -T0 "$level" --long=27 -o "$staging/$name.tar.zst" ||
     [ "$(cat "$status" 2>/dev/null || true)" != 0 ]; then
     fail "the app runtime tree could not be packed into $name.tar.zst (tar status $(cat "$status" 2>/dev/null || echo none))"
   fi
@@ -115,7 +117,10 @@ pack() {
 # Every left-out package is its pnpm store directories, `@scope/name` stored as `@scope+name@<version…>`. GNU tar
 # matches exclusions anywhere unless anchored; bsdtar (local tests) always anchors them at the member name.
 store='app/node_modules/.pnpm'
+bun='app/.zerops/bun'
 [ -d "$store" ] && [ ! -L "$store" ] || fail 'the installed pnpm store is missing'
+[ -f "$bun/bin/bun" ] && [ ! -L "$bun" ] && [ ! -L "$bun/bin" ] && [ ! -L "$bun/bin/bun" ] ||
+  fail 'the installed Bun runtime is missing'
 set --
 # A fresh frozen install has fresh inode times. Only package contents, links and modes belong to the image.
 if tar --version 2>/dev/null | grep -q 'GNU tar'; then
@@ -136,19 +141,24 @@ done
 set +f
 # Only these files go to addToRunPrepare. In particular no revision, mutable state, app source or worker is cached.
 mkdir "$staging/store"
-pack store/dependencies "$@" "$store"
+pack store/dependencies "$@" "$store" "$bun"
 cp app/scripts/zerops/unpack-app-release.sh "$staging/store/unpack.sh"
 # Bind the dependency image to the verified app archive, not to the cache lookup or the service's environment.
 cp "$staging/store/dependencies.tar.zst.sha256" "$staging/store-sha"
 mv -f "$staging/store-sha" "$state/store-sha"
-# The host runtime is its own archive below; it may not exist yet. Leave all importer links with the app.
-set --
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then set -- --anchored; fi
-set -- "$@" "--exclude=$host" "--exclude=$store" '--exclude=app/node_modules/.zerops-left-out'
-set -- "$@" '--exclude=app/node_modules/.cache' '--exclude=app/*/node_modules/.cache'
-main_paths="$(printf '%s\n' "$paths" | grep -vxF "$host")"
+# Neighbouring copies of dist/api/index.js and other unit bundles share most of their bytes. Order by
+# the suffix below app/verticals/<owner>/dist before compression. The backend federation entry is
+# tooling-only (UNSERVED_ARTEFACTS); the served entry, browser remote and API bundle stay in the app.
+# Keep directories, importer links and arbitrary filenames. Check both producers before opening tar.
+main_paths="$(printf '%s\n' "$paths" | grep -vxF -e "$host" -e "$bun")"
 # shellcheck disable=SC2086 # main_paths is a list of repository-relative paths without spaces.
-pack app "$@" $main_paths
+find $main_paths \( -path "$store" -o -path app/node_modules/.zerops-left-out \
+  -o -path app/node_modules/.cache -o -path 'app/*/node_modules/.cache' \
+  -o -path 'app/verticals/*/dist/backendRemoteEntry.cjs' \) -prune -o -print0 >"$staging/members" ||
+  fail 'the app runtime tree could not be enumerated'
+LC_ALL=C sort -z -t/ -k5 "$staging/members" >"$staging/order" || fail 'could not order the app runtime tree'
+pack app --no-recursion --null -T "$staging/order"
+rm -f "$staging/members" "$staging/order"
 main_seconds=$(($(date +%s) - started))
 
 if [ -n "$host_pid" ]; then

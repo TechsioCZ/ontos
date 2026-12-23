@@ -37,6 +37,8 @@ const RELEASE = '.zerops-release';
 const ARCHIVE = `${RELEASE}/app.tar.zst`;
 const STORE_ARCHIVE = `${RELEASE}/store/dependencies.tar.zst`;
 const STORE_IMAGE = '.ontos-native-store';
+const BUN = 'app/.zerops/bun/bin/bun';
+const OWNER_DIST = 'app/verticals/projects/dist';
 const UNPACK_SCRIPT = `${RELEASE}/unpack.sh`;
 const HOST_ARCHIVE = `${RELEASE}/outbox-worker-host.tar.zst`;
 const WORKER = 'app/.zerops/runtime/outbox-worker-host/worker.mjs';
@@ -50,6 +52,7 @@ const OLD_RELEASE = 'app/old-release';
 const COMPILERS = `${STORE}/@bleedingdev+modern-js-app-tools-extensions@3.11.3-ultramodern.18_peer/node_modules/@bleedingdev/modern-js-app-tools-extensions/compiler/payload`;
 const LIB = `${STORE}/effect@4.1.4/node_modules/effect`;
 const BUILD_ONLY = [
+  `${OWNER_DIST}/backendRemoteEntry.cjs`,
   'app/node_modules/.cache/tsgo/build',
   'app/apps/shell-super-app/node_modules/.cache/rspack/build',
   'app/verticals/projects/node_modules/.cache/rspack/build',
@@ -60,7 +63,16 @@ const BUILD_ONLY = [
   `${LIB}/dist/index.cjs.map`,
   `${LIB}/dist/index.d.ts.map`,
 ];
-const SHIPPED = [`${COMPILERS}/linux-x64/tsrs`, `${LIB}/dist/index.js`, `${LIB}/dist/index.d.ts`, `${LIB}/data.map`];
+const SHIPPED = [
+  BUN,
+  `${OWNER_DIST}/api/index.js`,
+  `${OWNER_DIST}/remoteEntry.js`,
+  `${OWNER_DIST}/static/a file with spaces.js`,
+  `${COMPILERS}/linux-x64/tsrs`,
+  `${LIB}/dist/index.js`,
+  `${LIB}/dist/index.d.ts`,
+  `${LIB}/data.map`,
+];
 
 const runtimePaths = Effect.gen(function* readRuntimePaths() {
   const fs = yield* FileSystem.FileSystem;
@@ -228,7 +240,7 @@ it.live('does not promote a release with a stale image, or accept a restart with
   Effect.gen(function* wrongImage() {
     const fs = yield* FileSystem.FileSystem;
     const { www } = yield* packedRuntime;
-    const marker = path.join(www, STORE_IMAGE, '.ontos-image');
+    const marker = path.join(www, STORE_IMAGE, STORE, '.ontos-image');
     const digest = yield* fs.readFileString(marker);
     yield* fs.writeFileString(marker, `${'0'.repeat(64)}\n`);
     const refused = yield* run(www, UNPACK_SCRIPT);
@@ -238,6 +250,25 @@ it.live('does not promote a release with a stale image, or accept a restart with
     yield* fs.writeFileString(marker, digest);
     expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(0);
     yield* fs.remove(path.join(www, STORE), { recursive: true });
+    expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('ships Bun only in the native image and refuses a partial image or restart without it', () =>
+  Effect.gen(function* nativeRuntime() {
+    const fs = yield* FileSystem.FileSystem;
+    const { www } = yield* packedRuntime;
+    const executable = path.join(www, STORE_IMAGE, BUN);
+    expect(yield* fs.readFileString(executable)).toBe(BUN);
+    const archive = yield* fixtureCommand(www, 'tar', ['-tf', ARCHIVE, '--zstd']);
+    expect(archive.status, archive.stderr).toBe(0);
+    expect(archive.stdout).not.toContain(BUN);
+    yield* fs.remove(executable);
+    expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(1);
+    expect(yield* fs.exists(path.join(www, 'app'))).toBe(false);
+    yield* fs.writeFileString(executable, BUN);
+    expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(0);
+    yield* fs.remove(path.join(www, BUN));
     expect((yield* run(www, UNPACK_SCRIPT)).status).toBe(1);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -476,6 +507,8 @@ it.live('fails the build and writes no release when tar or the digest fails in t
       ],
       ['failing sha256sum', 'sha256sum', 'exit 1', 'the app release digest could not be computed'],
       ['empty sha256sum', 'sha256sum', 'echo "  $1"', "the app release digest '' is not a SHA-256"],
+      ['partial member list', 'find', 'printf "app/apps\\0"\nexit 1', 'could not be enumerated'],
+      ['partial ordering', 'sort', 'printf "app/scripts\\0"\nexit 1', 'could not order the app runtime tree'],
     ] as const) {
       const build = yield* fs.makeTempDirectoryScoped({ prefix: BUILD_PREFIX });
       yield* buildTree(build);
@@ -538,7 +571,10 @@ it.live('packs while the tools are absent, but publishes only after all unit imp
     expect(members.some((member) => member.startsWith(`${STORE}/`))).toBe(false);
     const dependencies = yield* archiveMembers(path.join(build, STORE_ARCHIVE));
     expect(dependencies).toContain(`${LIB}/dist/index.js`);
-    expect(dependencies.every((member) => member.startsWith(`${STORE}/`))).toBe(true);
+    expect(dependencies).toContain(BUN);
+    expect(
+      dependencies.every((member) => member.startsWith(`${STORE}/`) || member.startsWith('app/.zerops/bun/')),
+    ).toBe(true);
     expect(members.some((member) => member.includes(ASIDE))).toBe(false);
     const shell = path.join(root, 'apps/shell-super-app', UNIT_ENTRY);
     yield* fs.writeFileString(shell, "import './missing-module.mjs';\n");
