@@ -1,0 +1,360 @@
+import { PRICING_CZK_PUBLICATION_PROFILE } from '@app/pricing-contracts/domain/exact-decimal';
+import { Schema } from 'effect';
+import { AcceptedCommercialSchema } from '../../shared/domain/accepted-commercial.ts';
+import type { AcceptedCommercial } from '../../shared/domain/accepted-commercial.ts';
+import type { AcceptedPurchase } from '../../shared/domain/accepted-purchase.ts';
+
+const defaultTime = '2026-12-20T10:00:00.000Z';
+const money = (amount: string) => ({ amount, currency: 'CZK' });
+const priced = (amount: string) => ({ amount, currencyCode: 'CZK' });
+const rational = (numerator: string, denominator = '1') => ({ denominator, numerator });
+const pricingResultId = 'pricing-result-1';
+
+const shippingSourceRef = { revision: 1, shippingAmountId: 'shipping-1' };
+
+const taxRoundingPolicy = { currency: 'CZK', mode: 'ROUND_HALF_UP', precision: '0.01', revision: 1 };
+const declarationRevisionRef = { revision: 1 };
+const foreignEvidenceOrigin = 'CALLER_SUPPLIED_UNVERIFIED';
+
+const rounding = (
+  published: string,
+  exactTaxContribution: ReturnType<typeof rational>,
+  taxRoundingAdjustment: ReturnType<typeof rational>,
+) => ({ exactTaxContribution, publishedTaxAmount: money(published), taxRoundingAdjustment, taxRoundingPolicy });
+const scenarios = {
+  card: {
+    basis: 'GROSS',
+    included: '17.18',
+    line: '1000',
+    net: '1000',
+    payable: '1309',
+    shipping: '99',
+    units: [rounding('227.18', rational('2499', '11'), rational('-1', '550'))],
+    vat: '227.18',
+  },
+  free: {
+    basis: 'GROSS',
+    included: '0',
+    line: '1000',
+    net: '1000',
+    payable: '1210',
+    shipping: '0',
+    units: [rounding('210.00', rational('210'), rational('0'))],
+    vat: '210.00',
+  },
+  GROSS: {
+    basis: 'GROSS',
+    included: '14.02',
+    line: '100',
+    net: '200',
+    payable: '332',
+    shipping: '99',
+    units: [
+      rounding('29.92', rational('6972', '233'), rational('-16', '5825')),
+      rounding('17.10', rational('3984', '233'), rational('3', '2330')),
+    ],
+    vat: '47.02',
+  },
+  NET: {
+    basis: 'NET',
+    included: '0',
+    line: '100',
+    net: '200',
+    payable: '348.51',
+    shipping: '99',
+    units: [
+      rounding('31.80', rational('740859', '23300'), rational('81', '23300')),
+      rounding('17.71', rational('103164', '5825'), rational('-13', '23300')),
+    ],
+    vat: '49.51',
+  },
+  nonpayer: {
+    basis: 'GROSS',
+    included: '0',
+    line: '1000',
+    net: '1000',
+    payable: '1099',
+    shipping: '99',
+    units: [rounding('0.00', rational('0'), rational('0'))],
+    vat: '0.00',
+  },
+};
+type Scenario = typeof scenarios.card;
+const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
+  const { buyer, tenantId } = p;
+  const purchaseTaxTotal = money(scenario.vat);
+  const rows = p.lines.map((line, index) => {
+    const { occurrenceId } = line;
+    const catalogSelection = { productRef: line.product.id, variantRef: line.variant.id };
+    const taxableSupplyUnitId = `unit-${index}`;
+    const pricingLineRef = `price-${occurrenceId}`;
+    const ratePercent = index === 0 ? '21' : '12';
+    const basisComponent = {
+      _tag: 'SHIPPING_ALLOCATION',
+      amountBasis: scenario.basis,
+      shippingSourceRef,
+      ...(p.lines.length === 1
+        ? { amount: rational(scenario.shipping) }
+        : {
+            allocationKey: { key: 'GROSS_LINE_VALUE', revision: 1 },
+            amount: rational(index === 0 ? '11979' : '11088', '233'),
+          }),
+    };
+    return {
+      allocation: { basisComponent, taxableSupplyUnitId },
+      occurrence: { catalogSelection, occurrenceId, quantity: { amount: line.quantity, unitRef: line.unit } },
+      result: { ...scenario.units[index], taxableSupplyUnitId },
+      unit: {
+        applicability: 'APPLICABLE',
+        governingTaxRuleRevisionRef: { revision: 1, taxRuleId: `cz-${ratePercent}` },
+        jurisdiction: {
+          jurisdiction: 'CZ_DOMESTIC',
+          placeEvidenceRefs: {
+            deliveryDestination: p.deliveryDestination.evidence.id,
+            sellingLegalEntity: p.legalEntityId,
+          },
+        },
+        taxableBasisInterpretation: {
+          components: [
+            {
+              _tag: 'LINE_COMMERCIAL_VALUE',
+              amount: rational(scenario.line),
+              amountBasis: 'NET',
+              occurrenceId,
+              pricingLineRef,
+            },
+            basisComponent,
+          ],
+        },
+        taxableSupplyUnit: {
+          mapping: { _tag: 'ORDINARY_OCCURRENCE', catalogSelection, occurrenceId },
+          unitId: taxableSupplyUnitId,
+        },
+        taxClassification: {
+          catalogSelection,
+          classificationCode: 'cz-standard-goods',
+          completenessEvidenceRef: 'complete-1',
+          materialCatalogEvidence: [
+            {
+              _tag: 'CURRENT',
+              catalogFactRef: 'category',
+              catalogFactRevisionRef: 'r1',
+              factKind: 'TAX_CATEGORY',
+              factValue: 'cz-standard-goods',
+              ownerEvidenceRef: 'evidence-1',
+            },
+          ],
+        },
+        treatment: { _tag: 'TAXABLE', ratePercent },
+      },
+    };
+  });
+  const nonpayer = scenario === scenarios.nonpayer;
+  const sellerVatRegime = nonpayer ? 'NON_PAYER' : 'VAT_PAYER';
+  const decision = {
+    decisionId: 'decision-1',
+    declarationRevisionRef,
+    purchaseBinding: {
+      currency: 'CZK',
+      pricingResultRef: { pricingResultId, revision: 1 },
+      purchaseCandidateRef: p.cartId,
+      purchaseDemandOccurrences: rows.map((row) => row.occurrence),
+      purchasingSubject:
+        buyer.kind === 'COUNTERPARTY'
+          ? { _tag: 'COUNTERPARTY', counterpartyRef: buyer.counterpartyId }
+          : { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: buyer.partyId },
+      sellingLegalEntityRef: p.legalEntityId,
+      shippingSourceRef,
+      tenantId,
+      traceabilityContext:
+        buyer.principalId === null
+          ? { storefrontRef: p.storefrontId }
+          : { actingPrincipalRef: buyer.principalId, storefrontRef: p.storefrontId },
+    },
+    sellerVatRegime,
+    ...(nonpayer
+      ? {
+          units: rows.map(({ unit }) => ({
+            applicability: unit.applicability,
+            governingReference: {
+              declarationRevisionRef,
+              legalBasis: { reference: 'ZDPH § 50 odst. 1 (461/2024 Sb., účinnost 1. 1. 2025)', revision: 1 },
+            },
+            jurisdiction: unit.jurisdiction,
+            taxableBasisInterpretation: { components: unit.taxableBasisInterpretation.components.slice(0, 1) },
+            taxableSupplyUnit: unit.taxableSupplyUnit,
+            treatment: { _tag: 'SELLER_NOT_VAT_PAYER' },
+          })),
+        }
+      : {
+          shippingAllocation: {
+            ownerIssuedShippingAmount: rational(scenario.shipping),
+            unitAllocations: rows.map((row) => row.allocation),
+          },
+          units: rows.map((row) => row.unit),
+        }),
+    taxEvaluationTime: t,
+    taxRelevantTime: t,
+  };
+  const result = {
+    currency: 'CZK',
+    purchaseTaxTotal,
+    taxDecisionId: decision.decisionId,
+    taxRoundingPolicy,
+    units: rows.map((row) => row.result),
+  };
+  return {
+    result: {
+      _tag: 'FINALIZED',
+      created: true,
+      customerSafe: nonpayer
+        ? { _tag: 'SELLER_NOT_VAT_PAYER', contractVersion: 2 }
+        : { _tag: 'TAX_AMOUNT', contractVersion: 2, purchaseTaxTotal },
+      evidence: {
+        attempts: 1,
+        discarded: [],
+        foreignEvidenceOrigin,
+        ruleSets: [],
+        sellerVatRegime: {
+          headRevision: 1,
+          selectedFor: t,
+          selection: {
+            _tag: 'DECLARED',
+            declarationRevisionRef,
+            effectiveFrom: t,
+            effectiveFromOrigin: 'DECLARED',
+            provenance: 'MERCHANT_DECLARED',
+            regime: sellerVatRegime,
+          },
+          setFingerprint: 'f'.repeat(64),
+        },
+        taxEvaluationTime: t,
+        taxRelevantTime: t,
+      },
+      finalOrderTaxRef: {
+        moduleId: 'commerce.tax',
+        resourceId: 'tax-final',
+        resourceType: 'commerce.tax.order-tax-finalization',
+        tenantId,
+      },
+      handoff: {
+        foreignEvidenceOrigin,
+        orderCommitmentTime: t,
+        outcome: { _tag: 'TAX_DETERMINED', decision, result },
+        submissionRef: p.submissionId,
+      },
+    },
+  };
+};
+
+export const commercialScenario = (
+  purchase: AcceptedPurchase,
+  key: keyof typeof scenarios,
+  t = defaultTime,
+): AcceptedCommercial => {
+  const { buyer, cartId, cartRevision, submissionId, tenantId } = purchase;
+  const binding = { cartId, cartRevision, submissionId };
+  const scenario = scenarios[key];
+  const definition = {
+    code: 'PREPAID',
+    compatibilityId: 'prepaid',
+    definitionRevisionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    lifecycle: { effectiveFrom: t, effectiveTo: null, state: 'ACTIVE' },
+    metadataRevision: 1,
+    name: 'Prepaid',
+    paymentTermRef: {
+      moduleId: 'payment.term-catalog',
+      resourceId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      resourceType: 'payment.term-catalog.payment-term',
+      tenantId,
+    },
+    semanticFingerprint: 'e'.repeat(64),
+    semanticRevisionId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    semantics: { calculationRuleVersion: 2, calendarRule: 'NOT_APPLICABLE', kind: 'IMMEDIATE' },
+  };
+  return Schema.decodeUnknownSync(AcceptedCommercialSchema)({
+    delivery: {
+      ...binding,
+      amountBasis: scenario.basis,
+      correlationRef: 'delivery-1',
+      destinationRef: purchase.deliveryDestination.evidence.id,
+      language: 'cs',
+      method: 'HOME_DELIVERY',
+      name: 'Kurýr',
+      offerId: 'offer-1',
+      offerRevision: 1,
+      origin: { kind: 'TARIFF', tariffRef: 'tariff-1' },
+      price: money(scenario.shipping),
+      restrictions: [],
+      service: 'STANDARD',
+
+      shipping: {
+        affectedOccurrenceIds: purchase.lines.map((l) => l.occurrenceId),
+        source: {
+          _tag: 'CURRENT',
+          amount: { amount: rational(scenario.shipping), amountBasis: scenario.basis, currency: 'CZK' },
+          shippingSourceRef,
+        },
+      },
+    },
+    foreignEvidenceRef: 'gate-sources-1',
+    includedShippingTax: money(scenario.included),
+    payable: money(scenario.payable),
+    payment: {
+      ...binding,
+      language: 'cs',
+      method: 'ONLINE_GATEWAY',
+      methodRef: 'card',
+      methodRevision: 1,
+      name: 'Kartou',
+      profileId: buyer.profileId,
+
+      resolution: {
+        _tag: 'EXPLICIT_CHOICE',
+        customerPaymentTermsRevision: null,
+        definition,
+        policyRevision: 'policy-1',
+        policySource: 'commerce.customer-context.payment-terms-policy.v1',
+        purchasingContextRevision: '1',
+        resolvedAt: t,
+      },
+    },
+    precision: 2,
+    pricing: {
+      ...binding,
+      breakdown: {
+        baseLineTotal: priced(scenario.net),
+        commercialFeeTotal: priced('0'),
+        pricingLineRoundingAdjustmentTotal: priced('0'),
+        pricingOwnedDiscountTotal: priced('0'),
+        promotionAllocationTotal: priced('0'),
+        zeroFloorAdjustmentTotal: priced('0'),
+      },
+      lines: purchase.lines.map(({ occurrenceId, selectionId, selectionRevision }) => ({
+        occurrenceId,
+        pricingLineRef: `price-${occurrenceId}`,
+        publicationProfile: PRICING_CZK_PUBLICATION_PROFILE,
+        publishedLineValue: priced(scenario.line),
+        roundingAdjustment: priced('0'),
+        selectionId,
+        selectionRevision,
+      })),
+      pricingNetCommercialTotal: money(scenario.net),
+      subjectRef: buyer.kind === 'GUEST' ? buyer.guestEvidenceRef.id : buyer.profileId,
+
+      tenantId,
+    },
+    pricingResultId,
+    pricingResultRevision: 1,
+    purchaseValue: {
+      monetaryAmount: money(scenario.net),
+      roundingRuleRevision: PRICING_CZK_PUBLICATION_PROFILE.profileVersion,
+      sourceRef: pricingResultId,
+      sourceRevision: '1',
+    },
+    tax: finalTax(purchase, scenario, t),
+  });
+};
+
+export const acceptedCommercial = (purchase: AcceptedPurchase): AcceptedCommercial =>
+  commercialScenario(purchase, 'card');
