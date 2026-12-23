@@ -20,7 +20,7 @@
 # Every push delivers the release commit (RELEASE_SHA), even after a newer push to the trunk; the release job skips
 # only when stage already runs a newer commit, so stage never goes back.
 #
-# <service> is app, storefront, shop or n1. The app pushes the checkout itself (push-service.sh stages it). A storefront
+# <service> is app, storefront, shop or n1. The app pushes the proven Alpine release download. A storefront
 # service pushes only app/zerops.yaml and the archive its setup built on this runner, staged by the storefront build
 # under $RUNNER_TEMP/storefront-push/<setup>/app/.
 set -euo pipefail
@@ -71,6 +71,7 @@ start() {
   # Detached from this step's output, so the step ends while the push goes on; its status lands in a file.
   (
     cd "$source"
+    if [ "$service" = app ]; then export ZEROPS_NATIVE_RELEASE="$RUNNER_TEMP/zerops-native"; fi
     code=0
     PUSH_PROJECT_HOSTS="${PUSH_PROJECT_HOSTS:-$(project_hosts)}" PUSH_SERVICE_NAME="$service" \
       bash "$script_dir/push-service.sh" "$id" "$setup" "$RELEASE_SHA" "$state/$service.version" || code=$?

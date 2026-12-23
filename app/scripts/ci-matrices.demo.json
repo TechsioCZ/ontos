@@ -17,6 +17,7 @@
         ".github/actions/deliver-stage/**",
         "app/docs/architecture/MERGING.md",
         "app/scripts/zerops/app-boot-stages.sh",
+        "app/scripts/zerops/build-native-release.sh",
         "app/scripts/zerops/build-shard-units.mts",
         "app/scripts/zerops/build-storefront.sh",
         "app/scripts/zerops/pack-app-release.sh",

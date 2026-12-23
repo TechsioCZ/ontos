@@ -140,9 +140,11 @@ const PLAIN_UPLOAD = '/upload';
 
 /** The setup to push (default `app`) and extra checkout files, keyed by their repository path. */
 const SETUP_PATH = 'app/zerops.yaml';
+const NATIVE_GRANT = 'download.conf';
 const PREBUILT_UNITS = 'app/.zerops-prebuilt.tar.zst';
 interface PushCheckout {
   readonly files?: Readonly<Record<string, string>>;
+  readonly native?: boolean;
   /** An app push without the packed unit builds the deploy job always adds. */
   readonly omitUnits?: boolean;
   readonly setup?: string;
@@ -260,6 +262,13 @@ const runPush = (
         );
         expect(made.status, made.stderr).toBe(0);
         revision = made.stdout.trim();
+        if (pushCheckout.native === true) {
+          yield* fs.makeDirectory(path.join(checkout, 'native'));
+          for (const file of ['assemble.sh', NATIVE_GRANT, 'expected-units', 'native.sha256', 'zerops.yaml']) {
+            yield* fs.writeFileString(path.join(checkout, 'native', file), file === NATIVE_GRANT ? 'SECRET' : file);
+          }
+          yield* fs.writeFileString(path.join(checkout, 'native/expected-revision'), `${revision}\n`);
+        }
       }
       for (const [name, body] of Object.entries(shims)) {
         yield* fs.writeFileString(path.join(bin, name), body);
@@ -320,6 +329,34 @@ const ONE_EACH = [
   UPLOAD_ROUTE,
   'PUT /api/rest/public/app-version/version-1/build-and-deploy',
 ];
+
+const pushNative = (wrongRevision: boolean) =>
+  runPush(
+    () => processState('FINISHED'),
+    { ZEROPS_NATIVE_RELEASE: 'native' },
+    {},
+    { native: true, omitUnits: true, wrongRevision },
+  );
+
+it.live('STABLE uploads only the native assembly inputs and refuses a different release before any write', () =>
+  Effect.gen(function* nativeRelease() {
+    const result = yield* pushNative(false);
+    expect(result.status, result.stderr).toBe(0);
+    expect(writes(result.calls)).toEqual(ONE_EACH);
+    expect(result.curlArguments).not.toContain('SECRET');
+    expect(result.packageFiles).toEqual([
+      'assemble.sh',
+      NATIVE_GRANT,
+      'expected-revision',
+      'expected-units',
+      'native.sha256',
+      'zerops.yaml',
+    ]);
+    const refused = yield* pushNative(true);
+    expect(refused.status).not.toBe(0);
+    expect(refused.calls).toEqual([]);
+  }),
+);
 
 it.live('a deploy poll that meets two 502s asks again and reports the deploy', () =>
   Effect.gen(function* transientGateway() {

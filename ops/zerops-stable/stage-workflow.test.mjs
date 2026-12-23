@@ -6,12 +6,80 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { downloadConfig, nativeSetup, selectArtifact } from '../../.github/actions/deliver-stage/native-release.mjs';
 
 // Behaviour of the STABLE workflow (.github/workflows/zerops-stage.yml), checked by running its shell steps with the
 // runner's tools replaced by recorders.
 const { parse } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
 const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-stage.yml', import.meta.url), 'utf8'));
 const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
+
+test('STABLE only gives the builder a short-lived read of the one proven Alpine pack', () => {
+  const revision = 'a'.repeat(40);
+  const digest = 'b'.repeat(64);
+  const artifact = { id: 5, name: 'zerops-native', expired: false, digest: `sha256:${digest}`,
+    workflow_run: { id: 22, head_sha: revision } };
+  const select = (...artifacts) => selectArtifact({ artifacts }, '22', revision);
+  assert.deepEqual(select(artifact), { id: 5, digest });
+  assert.throws(() => select());
+  assert.throws(() => select(artifact, artifact));
+  for (const override of [{ expired: true }, { name: 'zerops-units-0' }, { digest: 'sha256:abc' },
+    { workflow_run: { id: 21, head_sha: revision } }, { workflow_run: { id: 22, head_sha: '0'.repeat(40) } }]) {
+    assert.throws(() => select({ ...artifact, ...override }));
+  }
+  const link = `https://result1.blob.core.windows.net/pack?sr=b&sp=r&sig=SECRET&se=${new Date(Date.now() + 600000).toISOString()}`;
+  assert.equal(downloadConfig(link), `url = "${link}"\n`);
+  for (const bad of [null, link.replace('https:', 'http:'), link.replace('.net', '.net.example.com'),
+    link.replace('sp=r', 'sp=rw'), link.replace('sr=b', 'sr=c'), `${link}"\ntrace = -`,
+    link.replace(/se=.*/, 'se=2000-01-01'), link.replace(/se=.*/, 'se=2099-01-01')]) {
+    assert.throws(() => downloadConfig(bad), (error) => !error.message.includes('SECRET'));
+  }
+  const source = readFileSync(new URL('../../app/zerops.yaml', import.meta.url), 'utf8');
+  const app = parse(source).zerops.find(({ setup }) => setup === 'app');
+  const { zerops: [native] } = parse(nativeSetup(source));
+  assert.deepEqual(native.run, app.run);
+  assert.deepEqual(native.deploy, app.deploy);
+  assert.deepEqual(native.build.addToRunPrepare, app.build.addToRunPrepare);
+  assert.deepEqual(native.build.deployFiles, app.build.deployFiles);
+  assert.equal(native.build.cache, undefined);
+});
+
+test('the actual Alpine assembly rejects an altered ZIP, another commit or other unit builds before promotion', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ontos-native-assembly-'));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const write = (file, body) => writeFileSync(join(root, file), body);
+  const pack = join(root, 'pack');
+  mkdirSync(join(pack, '.zerops-release'), { recursive: true });
+  write('pack/.zerops-release/app.tar.zst', 'proven');
+  write('pack/revision', 'revision');
+  write('pack/digests.tsv', 'units');
+  execFileSync('tar', ['-cf', 'native.tar', 'revision', 'digests.tsv', '.zerops-release'], { cwd: pack });
+  execFileSync('zip', ['-0', '-q', 'payload.zip', 'native.tar'], { cwd: pack });
+  write('curl', '#!/bin/sh\ncp pack/payload.zip native.zip\n');
+  chmodSync(join(root, 'curl'), 0o700);
+  const assemble = () => {
+    write('download.conf', 'SECRET');
+    const result = spawnSync('sh', [new URL('../../.github/actions/deliver-stage/assemble-native.sh', import.meta.url).pathname],
+      { cwd: root, encoding: 'utf8', env: { PATH: `${root}:${process.env.PATH}` } });
+    assert.doesNotMatch(result.stdout + result.stderr, /SECRET/);
+    for (const name of ['download.conf', 'native.zip', 'native.tar']) assert.ok(!existsSync(join(root, name)));
+    return result;
+  };
+  const expected = createHash('sha256').update(readFileSync(join(pack, 'payload.zip'))).digest('hex');
+  const released = join(root, '.zerops-release/app.tar.zst');
+  for (const [digest, revision, units] of [['0'.repeat(64), 'revision', 'units'], [expected, 'wrong', 'units'],
+    [expected, 'revision', 'wrong']]) {
+    write('native.sha256', `${digest}  native.zip\n`);
+    write('expected-revision', revision);
+    write('expected-units', units);
+    assert.notEqual(assemble().status, 0);
+    assert.ok(!existsSync(released));
+  }
+  write('expected-units', 'units');
+  const success = assemble();
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(readFileSync(released, 'utf8'), 'proven');
+});
 
 test('deploy-only containers install the right standalone server, never a partial or mismatched one', (t) => {
   const { zerops } = parse(readFileSync(new URL('../../app/zerops.yaml', import.meta.url), 'utf8'));

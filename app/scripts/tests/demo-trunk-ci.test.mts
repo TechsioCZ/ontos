@@ -177,6 +177,7 @@ const GATES_WORKFLOW_FILE = '.github/workflows/ultramodern-workspace-gates.yml';
 /** Deploy scripts run outside the scoped source and test matrices. */
 const DEPLOY_GATE_READS = new Set([
   PROVE_APP_RUNTIME,
+  'app/scripts/zerops/build-native-release.sh',
   'app/scripts/zerops/build-storefront.sh',
   'app/scripts/zerops/build-shard-units.mts',
   'app/scripts/zerops/reuse-shard-units.sh',

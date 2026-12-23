@@ -67,7 +67,25 @@ log_error() { log "$@" >&2; }
 # Member names carry no './' prefix, as zcli writes them; Zerops cannot identify an archive of './…' members.
 # Stage a service-specific package, never mutate the runner's shared Git index.
 mkdir -p "$work/source"
-case "$setup" in
+setup_file=app/zerops.yaml
+package="$setup"
+if [ "$setup" = app ] && [ -n "${ZEROPS_NATIVE_RELEASE:-}" ]; then package=native; fi
+case "$package" in
+  native)
+    operation=build-and-deploy
+    # CI proved the native package on this commit. No repository token, source or pnpm cache is sent.
+    native="${ZEROPS_NATIVE_RELEASE:?}"
+    if [ "$setup" != app ] || [ "$(git rev-parse --verify 'HEAD^{commit}')" != "$version_name" ] ||
+      [ "$(cat "$native/expected-revision")" != "$version_name" ]; then
+      log_error 'the proven native app differs from the requested release'
+      exit 1
+    fi
+    for file in expected-revision expected-units native.sha256 assemble.sh download.conf zerops.yaml; do
+      test -s "$native/$file"
+      cp "$native/$file" "$work/source/"
+    done
+    setup_file="$work/source/zerops.yaml"
+    ;;
   storefront | shop | n1)
     # The deploy-only endpoint takes the setup in the request, not in the web root. No build container
     # or second packaging step between the verified Next archive and the container that will run it.
@@ -386,7 +404,7 @@ cancel_and_fail() {
 
 label="${operation//-/ }"
 log "$label request started"
-process="$(jq -n --rawfile yaml app/zerops.yaml --arg setup "$setup" '{zeropsYaml: $yaml, zeropsYamlSetup: $setup}' |
+process="$(jq -n --rawfile yaml "$setup_file" --arg setup "$setup" '{zeropsYaml: $yaml, zeropsYamlSetup: $setup}' |
   zerops_api PUT "/app-version/$version_id/$operation" -H 'content-type: application/json' -d @-)"
 process_id="$(jq -er '.id' <<<"$process")"
 log "$label request ended"

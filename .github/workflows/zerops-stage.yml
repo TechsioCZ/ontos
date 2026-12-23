@@ -276,35 +276,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zerops-unit-identities"
           mise exec -- sh scripts/zerops/build-app.sh --digests-only "$RUNNER_TEMP/zerops-unit-identities/digests.tsv"
 
-      # The proven run built this commit's units with the stage build environment (the gates workflow's stage-units).
-      # Only that run's jobs could upload into it. A run without them (expired after 7 days) is refused below.
-      - name: Download the proven run's STABLE unit builds
+      # stage-runtime accepted all seven shards by unit identity, booted and rendered the Alpine pack.
+      # Bind it to this release before changing a service; mint the short-lived read only at upload time.
+      - name: Select this commit's proven Alpine release before any mutation
         if: steps.plan.outputs.app == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: zerops-units-*
-          path: ${{ runner.temp }}/proven-units
-          run-id: ${{ steps.proof.outputs.run_id }}
-          github-token: ${{ github.token }}
-
-      # Unit by unit: a build whose recorded identity is the one this commit gives the unit is laid out for the push.
-      # Every unit must come from the proven run; one it lacks refuses the release before any mutation (prove the
-      # commit again), instead of a Zerops build of it that adds minutes to the app phase. The Zerops build proves
-      # every unit again before it keeps it.
-      - name: Take this commit's units from the proven run by identity
-        if: steps.plan.outputs.app == 'true'
-        working-directory: app
-        run: |
-          missing="$RUNNER_TEMP/zerops-units-missing.txt"
-          bash scripts/zerops/reuse-shard-units.sh take-units "$RUNNER_TEMP/zerops-unit-identities" \
-            "$RUNNER_TEMP/proven-units" "$RUNNER_TEMP/dists" "$missing"
-          if [ -s "$missing" ]; then
-            echo "::error title=Release refused::the proven run ${{ steps.proof.outputs.run_id }} holds no build of: $(tr '\n' ' ' <"$missing"); prove this commit again"
-            exit 1
-          fi
-
-      - name: Make sure the unit directory exists
-        run: mkdir -p "$RUNNER_TEMP/dists"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROOF_RUN: ${{ steps.proof.outputs.run_id }}
+        run: node .github/actions/deliver-stage/native-release.mjs prepare
 
       - name: Download the proven run's storefronts
         if: steps.plan.outputs.storefront == 'true' || steps.plan.outputs.shop == 'true' || steps.plan.outputs.n1 == 'true'
@@ -491,7 +470,6 @@ jobs:
           storefront: ${{ steps.plan.outputs.storefront }}
           shop: ${{ steps.plan.outputs.shop }}
           n1: ${{ steps.plan.outputs.n1 }}
-          dists: ${{ runner.temp }}/dists
           zerops-token: ${{ secrets.ZEROPS_TOKEN }}
           owner-secrets: ${{ secrets.DEMO_IMMUTABLE_RELEASE_SECRETS }}
           smtp-password: ${{ secrets.STAGE_SMTP_PASSWORD }}
