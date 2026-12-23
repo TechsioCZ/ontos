@@ -1,9 +1,10 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "efcee1e7-71c7-48fb-bf58-97c0d2b44965",
+  "id": "b61d9207-a291-4698-a027-2a7f0f40a14f",
   "prevIds": [
-    "15afdafd-695f-4d47-85d0-91e4e66bb730"
+    "15afdafd-695f-4d47-85d0-91e4e66bb730",
+    "d2647636-d6f3-4bf9-bd91-207786c26d92"
   ],
   "ddl": [
     {
@@ -546,6 +547,12 @@
     },
     {
       "isRlsEnabled": true,
+      "name": "sellable_staff_entry_revisions",
+      "entityType": "tables",
+      "schema": "catalog"
+    },
+    {
+      "isRlsEnabled": true,
       "name": "set_composition_components",
       "entityType": "tables",
       "schema": "catalog"
@@ -565,6 +572,12 @@
     {
       "isRlsEnabled": true,
       "name": "size_equivalence_assertions",
+      "entityType": "tables",
+      "schema": "catalog"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "standard_symbol_conversions",
       "entityType": "tables",
       "schema": "catalog"
     },
@@ -4114,6 +4127,58 @@
       "generated": null,
       "identity": null,
       "name": "evidence_refs",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "base_unit_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "base_unit_revision",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "base_numerator",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "base_denominator",
       "entityType": "columns",
       "schema": "catalog",
       "table": "configuration_unit_revisions"
@@ -13030,6 +13095,58 @@
       "name": "tenant_id",
       "entityType": "columns",
       "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "resource_kind",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "resource_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "catalog",
       "table": "set_composition_components"
     },
     {
@@ -13631,6 +13748,71 @@
       "table": "size_equivalence_assertions"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "measured_quantity",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "from_symbol",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "to_symbol",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "numerator",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "denominator",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -14122,6 +14304,69 @@
           "opclass": null
         },
         {
+          "value": "effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_attribute_definition_revisions_effective_at_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "attribute_definition_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "product_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attribute_definition_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_attribute_value_sets_product_definition_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "attribute_value_sets"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "product_id",
           "isExpression": false,
           "asc": true,
@@ -14437,6 +14682,62 @@
           "opclass": null
         },
         {
+          "value": "effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_commercial_gtin_assignment_revisions_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "commercial_gtin_assignment_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_commercial_sku_assignment_revisions_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "commercial_sku_assignment_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "variant_id",
           "isExpression": false,
           "asc": true,
@@ -14509,6 +14810,146 @@
       "entityType": "indexes",
       "schema": "catalog",
       "table": "commercial_sku_reservations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_from",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_configuration_unit_revisions_effective_from_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_to",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"effective_to\" is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_configuration_unit_revisions_effective_to_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_controlled_attribute_value_revisions_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "controlled_attribute_value_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_from",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_discovery_field_grant_revisions_effective_from_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "discovery_field_grant_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_to",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"effective_to\" is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_discovery_field_grant_revisions_effective_to_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "discovery_field_grant_revisions"
     },
     {
       "nameExplicit": true,
@@ -14598,6 +15039,34 @@
           "opclass": null
         },
         {
+          "value": "effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_package_content_revisions_effective_at_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "package_content_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "package_definition_id",
           "isExpression": false,
           "asc": true,
@@ -14656,6 +15125,34 @@
       "entityType": "indexes",
       "schema": "catalog",
       "table": "package_definitions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_package_option_role_revisions_effective_at_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "package_option_role_revisions"
     },
     {
       "nameExplicit": true,
@@ -15354,6 +15851,34 @@
           "opclass": null
         },
         {
+          "value": "effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_product_type_revisions_effective_at_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "product_type_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "name",
           "isExpression": false,
           "asc": true,
@@ -15440,6 +15965,34 @@
       "entityType": "indexes",
       "schema": "catalog",
       "table": "product_variants"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "retired_effective_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"retired_effective_at\" is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_products_retired_effective_at_edge_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "products"
     },
     {
       "nameExplicit": true,
@@ -15577,6 +16130,41 @@
       "method": "btree",
       "concurrently": false,
       "name": "catalog_search_source_impacts_epoch_idx",
+      "entityType": "indexes",
+      "schema": "catalog",
+      "table": "search_source_impacts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "epoch",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "impact_seq",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"shared_kind\" = 'CATEGORY'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "catalog_search_source_impacts_category_epoch_idx",
       "entityType": "indexes",
       "schema": "catalog",
       "table": "search_source_impacts"
@@ -16124,6 +16712,27 @@
       "onUpdate": "NO ACTION",
       "onDelete": "RESTRICT",
       "name": "catalog_configuration_unit_revisions_unit_fk",
+      "entityType": "fks",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "base_unit_id",
+        "base_unit_revision"
+      ],
+      "schemaTo": "catalog",
+      "tableTo": "configuration_unit_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "unit_id",
+        "revision"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "catalog_configuration_unit_revisions_base_fk",
       "entityType": "fks",
       "schema": "catalog",
       "table": "configuration_unit_revisions"
@@ -19382,6 +19991,18 @@
     {
       "columns": [
         "tenant_id",
+        "resource_kind",
+        "resource_id"
+      ],
+      "nameExplicit": true,
+      "name": "catalog_sellable_staff_entry_revisions_pk",
+      "entityType": "pks",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "columns": [
+        "tenant_id",
         "composition_id",
         "revision",
         "component_id"
@@ -19403,6 +20024,18 @@
       "entityType": "pks",
       "schema": "catalog",
       "table": "set_composition_revisions"
+    },
+    {
+      "columns": [
+        "measured_quantity",
+        "from_symbol",
+        "to_symbol"
+      ],
+      "nameExplicit": true,
+      "name": "catalog_standard_symbol_conversions_pk",
+      "entityType": "pks",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
     },
     {
       "columns": [
@@ -21642,6 +22275,13 @@
       "table": "configuration_unit_revisions"
     },
     {
+      "value": "(\"base_unit_id\" is null and \"base_unit_revision\" is null and \"base_numerator\" is null\n        and \"base_denominator\" is null) or (\"base_unit_id\" is not null and \"base_unit_id\" <> \"unit_id\"\n        and \"base_unit_revision\" > 0\n        and \"base_numerator\" ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and \"base_numerator\" !~ '^0([.]0+)?$'\n        and \"base_denominator\" ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and \"base_denominator\" !~ '^0([.]0+)?$')",
+      "name": "catalog_configuration_unit_revisions_base_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "configuration_unit_revisions"
+    },
+    {
       "value": "\"effective_to\" is null or \"effective_to\" > \"effective_from\"",
       "name": "catalog_configuration_unit_revisions_window_ck",
       "entityType": "checks",
@@ -23259,6 +23899,20 @@
       "table": "search_source_impacts"
     },
     {
+      "value": "\"resource_kind\" in ('VARIANT', 'PACKAGE_DEFINITION')",
+      "name": "catalog_sellable_staff_entry_revisions_kind_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "value": "\"revision\" > 1",
+      "name": "catalog_sellable_staff_entry_revisions_revision_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
       "value": "\"quantity_amount\" > 0",
       "name": "catalog_set_composition_components_quantity_ck",
       "entityType": "checks",
@@ -23362,6 +24016,20 @@
       "entityType": "checks",
       "schema": "catalog",
       "table": "size_equivalence_assertions"
+    },
+    {
+      "value": "\"measured_quantity\" = btrim(\"measured_quantity\") and length(\"measured_quantity\") between 1 and 160\n        and \"from_symbol\" = btrim(\"from_symbol\") and length(\"from_symbol\") between 1 and 80\n        and \"to_symbol\" = btrim(\"to_symbol\") and length(\"to_symbol\") between 1 and 80\n        and \"from_symbol\" <> \"to_symbol\"",
+      "name": "catalog_standard_symbol_conversions_text_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
+    },
+    {
+      "value": "\"numerator\" ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and \"numerator\" !~ '^0([.]0+)?$'\n        and \"denominator\" ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and \"denominator\" !~ '^0([.]0+)?$'",
+      "name": "catalog_standard_symbol_conversions_ratio_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "standard_symbol_conversions"
     },
     {
       "value": "\"revision\" > 0",
@@ -28043,6 +28711,58 @@
       "entityType": "policies",
       "schema": "catalog",
       "table": "search_source_impacts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_sellable_staff_entry_revisions_tenant_select",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_sellable_staff_entry_revisions_tenant_insert",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_sellable_staff_entry_revisions_tenant_update",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"sellable_staff_entry_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_sellable_staff_entry_revisions_tenant_delete",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "sellable_staff_entry_revisions"
     },
     {
       "as": "PERMISSIVE",

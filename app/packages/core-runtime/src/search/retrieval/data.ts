@@ -2,6 +2,7 @@ import { Match, Order, Schema } from 'effect';
 import { CoreSearchResourceRefSchema } from '../projection.ts';
 import {
   CURRENT_EXACT_CODE,
+  CODE_PREFIX,
   HISTORICAL_CODE,
   RetrievalBatchSchema,
   RetrievalCurrentReadSchema,
@@ -91,6 +92,7 @@ const mechanismParts = (evidence: RetrievalEvidence): readonly string[] =>
   Match.value(evidence).pipe(
     Match.withReturnType<readonly string[]>(),
     Match.discriminatorsExhaustive('kind')({
+      [CODE_PREFIX]: (entry) => [entry.codeKind, ...identityParts(entry.attributedRef)],
       [CURRENT_EXACT_CODE]: (entry) => [entry.codeKind, ...identityParts(entry.attributedRef)],
       [HISTORICAL_CODE]: (entry) => identityParts(entry.attributedRef),
       lexical: (entry) => [entry.mechanism, ...entry.slots.toSorted(compareText)],

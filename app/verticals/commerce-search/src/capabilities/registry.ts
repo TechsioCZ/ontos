@@ -1,13 +1,23 @@
+import { catalogRetailSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
-import { publicCategorySearchOperation } from '@app/catalog-selection-contracts/public-category-search';
-import { publishedContentSearchOperation } from '@app/content-contracts/published-content-search';
-import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
+import { b2bDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
+import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import {
+  CS_LEXICON_DATA_VERSIONS,
+  loadShippedCsMorphologyLexicons,
+} from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 
+import { commerceSearchCapabilityKeys } from '../../shared/configuration/capabilities.ts';
+import type {
+  CapabilityState,
+  CommerceSearchCapabilityStates,
+  DataCapabilityState,
+} from '../../shared/configuration/capabilities.ts';
 import { SearchLanguageTagSchema } from '../../shared/configuration/policy.ts';
 import type { ConfigurationScopeFacts } from '../configuration/lifecycle/operations.ts';
 import type { LexiconBoundsSchema } from '../configuration/lexicon/validate.ts';
-import { CURSOR_KEY_DERIVATION_INFO, moduleCursorKeyring } from '../query/cursor-keyring.ts';
+import { CURSOR_KEY_DERIVATION_INFO, CursorKeyring, moduleCursorKeyring } from '../query/cursor-keyring.ts';
 
 interface ScopeIdentity {
   readonly languageTag: string;
@@ -18,79 +28,8 @@ type LocalScopeFacts = Omit<ConfigurationScopeFacts, 'sliceLayout'>;
 type CatalogEvidence = NonNullable<LocalScopeFacts['catalog']>;
 type CatalogAttestation = ScopeIdentity & { readonly catalog: CatalogEvidence };
 
-export const commerceSearchCapabilityKeys = [
-  'catalog.search-source',
-  'catalog.category-public',
-  'content.publication',
-  'pricing.listing-price',
-  'availability.listing-availability',
-  'customer.retail-discovery',
-  'customer.b2b-discovery',
-  'semantic.text-embedding',
-  'semantic.rerank',
-  'visual.image-embedding',
-  'morphology.cs',
-  'preview.guest-test-scope',
-  'cursor.keyring',
-  'representation.text',
-] as const;
-
-export const CapabilityKeySchema = Schema.Literals(commerceSearchCapabilityKeys);
-export type CapabilityKey = typeof CapabilityKeySchema.Type;
-
-/**
- * Data shipped with an adapter (for example the Czech inflection lexicon), in the vocabulary of the
- * data itself. `seed` is the reviewed fixture lexicon; acceptance rows that need full coverage are
- * not PASS on it.
- */
-export const CapabilityDataSchema = Schema.Struct({
-  coverage: Schema.Literals(['seed', 'full']),
-  version: Schema.NonEmptyString,
-});
-
 const installedKind = 'installed';
 const notInstalledKind = 'not_installed';
-
-const NotInstalledSchema = Schema.Struct({ kind: Schema.Literal(notInstalledKind) });
-
-export const CapabilityStateSchema = Schema.Union([
-  Schema.Struct({
-    adapterRevision: Schema.NonEmptyString,
-    data: Schema.optionalKey(CapabilityDataSchema),
-    kind: Schema.Literal(installedKind),
-  }),
-  NotInstalledSchema,
-]);
-export type CapabilityState = typeof CapabilityStateSchema.Type;
-
-/** A capability that is its data: installed only together with the data version and coverage. */
-export const DataCapabilityStateSchema = Schema.Union([
-  Schema.Struct({
-    adapterRevision: Schema.NonEmptyString,
-    data: CapabilityDataSchema,
-    kind: Schema.Literal(installedKind),
-  }),
-  NotInstalledSchema,
-]);
-export type DataCapabilityState = typeof DataCapabilityStateSchema.Type;
-
-export const CommerceSearchCapabilityStatesSchema = Schema.Struct({
-  'availability.listing-availability': CapabilityStateSchema,
-  'catalog.category-public': CapabilityStateSchema,
-  'catalog.search-source': CapabilityStateSchema,
-  'content.publication': CapabilityStateSchema,
-  'cursor.keyring': CapabilityStateSchema,
-  'customer.b2b-discovery': CapabilityStateSchema,
-  'customer.retail-discovery': CapabilityStateSchema,
-  'morphology.cs': DataCapabilityStateSchema,
-  'preview.guest-test-scope': CapabilityStateSchema,
-  'pricing.listing-price': CapabilityStateSchema,
-  'representation.text': CapabilityStateSchema,
-  'semantic.rerank': CapabilityStateSchema,
-  'semantic.text-embedding': CapabilityStateSchema,
-  'visual.image-embedding': CapabilityStateSchema,
-}) satisfies Schema.Codec<Record<CapabilityKey, CapabilityState>>;
-export type CommerceSearchCapabilityStates = typeof CommerceSearchCapabilityStatesSchema.Type;
 
 const notInstalled = { kind: notInstalledKind } as const;
 
@@ -104,8 +43,14 @@ const csMorphology: DataCapabilityState = {
   kind: installedKind,
 };
 
-const revisionOf = ({ entrypointKey, schemaVersion }: typeof catalogSearchSourceOperation.provider) =>
-  `${entrypointKey}.v${schemaVersion}`;
+/** An owner's published operation, named by its entrypoint and schema version. */
+const revisionOf = ({
+  entrypointKey,
+  schemaVersion,
+}: {
+  readonly entrypointKey: string;
+  readonly schemaVersion: string;
+}) => `${entrypointKey}.v${schemaVersion}`;
 const catalogSearchSourceRevision = revisionOf(catalogSearchSourceOperation.provider);
 
 /** This host builds every lane from Catalog's search source, so that source is installed. */
@@ -114,15 +59,43 @@ const catalogSearchSourceInstalled: CapabilityState = {
   kind: installedKind,
 };
 
-/** Full Search and suggestions read Categories from Catalog's public Category search. */
-const categoryPublicInstalled: CapabilityState = {
-  adapterRevision: revisionOf(publicCategorySearchOperation.provider),
+/**
+ * Listing prices are the signed-in customer's own: Search reads Catalog's one-unit selection roster of a complete
+ * Retail answer and names each Product's relevant selections; the storefront edge asks Pricing for that customer and
+ * orders or narrows the answer by the same Product minimum. Guests and unpriced answers have no listing price.
+ */
+const listingPriceInstalled: CapabilityState = {
+  adapterRevision: revisionOf(catalogRetailSearchPricingOperation.provider),
   kind: installedKind,
 };
 
-/** Full Search and suggestions read Content from Content's published page search. */
+/**
+ * A signed-in Retail shopper's listing: Customer Context admits the shopper on every request through its signed-in
+ * discovery context, and Assortment discloses only the Products that admission selects.
+ */
+const retailDiscoveryInstalled: CapabilityState = {
+  adapterRevision: revisionOf(signedInStorefrontDiscoveryContextOperation.provider),
+  kind: installedKind,
+};
+
+/**
+ * A business buyer's full Search, listing and suggestions: Search builds one lane per company Customer Context enrols
+ * for B2B discovery, and serves a buyer only the lane of the one company Customer Context admits for that request.
+ */
+const b2bDiscoveryInstalled: CapabilityState = {
+  adapterRevision: revisionOf(b2bDiscoverySliceBasisOperation.provider),
+  kind: installedKind,
+};
+
+/** Full Search and suggestions read from the Category group unit and released through Catalog's keyed public_category_hits. */
+const categoryPublicInstalled: CapabilityState = {
+  adapterRevision: 'commerce.catalog.catalog.public_category_hits',
+  kind: installedKind,
+};
+
+/** Full Search and suggestions read from the Content group unit and released through Content's keyed published_page_hits. */
 const contentPublicationInstalled: CapabilityState = {
-  adapterRevision: revisionOf(publishedContentSearchOperation.provider),
+  adapterRevision: 'commerce.content.content.published_page_hits',
   kind: installedKind,
 };
 
@@ -154,11 +127,11 @@ export const commerceSearchCapabilityStates: CommerceSearchCapabilityStates = {
   'catalog.search-source': catalogSearchSourceInstalled,
   'content.publication': contentPublicationInstalled,
   'cursor.keyring': notInstalled,
-  'customer.b2b-discovery': notInstalled,
-  'customer.retail-discovery': notInstalled,
+  'customer.b2b-discovery': b2bDiscoveryInstalled,
+  'customer.retail-discovery': retailDiscoveryInstalled,
   'morphology.cs': csMorphology,
   'preview.guest-test-scope': notInstalled,
-  'pricing.listing-price': notInstalled,
+  'pricing.listing-price': listingPriceInstalled,
   'representation.text': notInstalled,
   'semantic.rerank': notInstalled,
   'semantic.text-embedding': notInstalled,
@@ -177,7 +150,7 @@ const stateParts = (state: CapabilityState): readonly string[] => {
     : [state.kind, state.adapterRevision, state.data.version, state.data.coverage];
 };
 
-/** Deterministic identity of a registry content; part of the effective-policy cache key. */
+/** The revision identifies every state reported by this specific host. */
 export const capabilitiesRevisionOf = (states: CommerceSearchCapabilityStates): string =>
   commerceSearchCapabilityKeys.map((key) => `${key}=${stateParts(states[key]).map(lengthPrefixed).join('')}`).join(';');
 
@@ -209,8 +182,8 @@ export const commerceSearchCapabilitiesLayer = (
   Layer.effect(
     CommerceSearchCapabilities,
     Effect.gen(function* buildCommerceSearchCapabilities() {
-      const lexicons = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
       const morphology = states['morphology.cs'];
+      const lexicons = yield* loadShippedCsMorphologyLexicons;
       const identity =
         morphology.kind === installedKind ? lexicons.lexiconOf(morphology.data.version)?.identity : undefined;
       return {
@@ -244,23 +217,37 @@ export const commerceSearchCapabilitiesLayer = (
     }),
   );
 
+export const withGuestPreview = Effect.gen(function* previewRegistry() {
+  const service = yield* CommerceSearchCapabilities;
+  const states: CommerceSearchCapabilityStates = {
+    ...(yield* service.read),
+    'preview.guest-test-scope': { adapterRevision: 'commerce.search.guest-preview.v2', kind: installedKind },
+  };
+  return { ...service, read: Effect.succeed(states), revision: capabilitiesRevisionOf(states) };
+});
+
 /** The keyring is installed exactly when the host derived one from its provisioned module credential. */
 const cursorKeyringInstalled: CapabilityState = { adapterRevision: CURSOR_KEY_DERIVATION_INFO, kind: installedKind };
 
-/**
- * The capabilities of this host. `cursor.keyring` reports the same installation the host's storefront reads use
- * (`moduleCursorKeyring`), never a static claim.
- */
-export const CommerceSearchCapabilitiesLive = Layer.unwrap(
-  moduleCursorKeyring.pipe(
-    Effect.map((keyring) =>
-      commerceSearchCapabilitiesLayer(
-        Option.isSome(keyring)
-          ? { ...commerceSearchCapabilityStates, 'cursor.keyring': cursorKeyringInstalled }
-          : commerceSearchCapabilityStates,
-        [],
-        catalogSearchSourceAttestation,
-      ),
-    ),
-  ),
+/** Static owner evidence lives for the host's lifetime; the gateway credential does not. */
+export const CommerceSearchCapabilitiesLive = commerceSearchCapabilitiesLayer(
+  commerceSearchCapabilityStates,
+  [],
+  catalogSearchSourceAttestation,
 );
+
+/** Pin cursor use and capability reporting to one credential read, including late delivery and rotation. */
+export const commerceSearchRequestContext = Effect.gen(function* commerceSearchRequestContext() {
+  const service = yield* CommerceSearchCapabilities;
+  const keyring = yield* moduleCursorKeyring;
+  const states = {
+    ...(yield* service.read),
+    'cursor.keyring': Option.isSome(keyring) ? cursorKeyringInstalled : notInstalled,
+  };
+  const context = Context.make(CommerceSearchCapabilities, {
+    ...service,
+    read: Effect.succeed(states),
+    revision: capabilitiesRevisionOf(states),
+  });
+  return Option.isSome(keyring) ? Context.add(context, CursorKeyring, keyring.value) : context;
+});

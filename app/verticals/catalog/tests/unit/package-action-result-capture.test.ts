@@ -1,4 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -116,7 +117,7 @@ describe('Package Action result capture', () => {
         { optionRevision: 3, state: 'ACTIVE' },
         { optionRevision: 3, state: 'RETIRED' },
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('fails the decoded-success hook if snapshot storage fails', () =>

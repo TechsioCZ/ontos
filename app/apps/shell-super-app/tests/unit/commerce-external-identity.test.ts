@@ -1,3 +1,11 @@
+import { SessionSubjectVerifier } from '@app/core-runtime';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import {
+  InstalledModuleCatalogUnavailableError,
+  makeInstalledModuleCatalogLayer,
+  ShellInstalledModuleCatalog,
+} from '../../api/modules/installed-module-catalog.ts';
+import { SessionSubjectInstallation } from '../../api/auth/external-identity-runtime.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { AuthenticationAdmissionRequest } from '@app/core-runtime/auth/external-identity-admission';
 import {
@@ -22,7 +30,7 @@ import {
 } from '@app/commerce-customer-context/portal-auth/verification';
 import { CommercePortalAuthVerificationWorkloadAssertion } from '@app/commerce-customer-context/portal-auth/verification/client';
 import type { CommercePortalAuthVerificationClient } from '@app/commerce-customer-context/portal-auth/verification/client';
-import { Clock, DateTime, Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
@@ -34,11 +42,16 @@ import {
   makeCommerceExternalIdentityWorkloadAssertionLayer,
 } from '../../api/auth/commerce-external-identity.ts';
 import { makeCommerceAdmissionObservationService } from '../../api/auth/external-identity/commerce-admission-observation.ts';
-import { ExternalIdentityWorkloadAuthorization } from '../../api/auth/external-identity/workload-authorization.ts';
+import {
+  ExternalIdentityWorkloadAuthorization,
+  externalIdentityWorkloadAuthorizationLive,
+  resolveWorkloadFor,
+} from '../../api/auth/external-identity/workload-authorization.ts';
 import type { ExternalIdentityWorkloadAuthorizationService } from '../../api/auth/external-identity/workload-authorization.ts';
 import {
   ExternalIdentityHttpWorkloadContext,
   provideExternalIdentityHttpWorkload,
+  SessionSubjectRevision,
 } from '../../api/auth/external-identity/request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from '../../api/auth/external-identity/request-context.ts';
 import { GatewayIssuer, GatewayIssuerError } from '../../api/auth/gateway-issuer.ts';
@@ -624,4 +637,155 @@ it.effect('admits nobody through the external identity admission under the reval
     expect(failure.code).toBe('identity_invalid');
     expect(calls).toEqual([]);
   }),
+);
+
+const resolverGrant = { ...rawConfiguration.grants[0], resolveWorkload: 'core.identity-resolver' };
+const resolverConfiguration = decode(CommerceExternalIdentityConfigurationSchema, {
+  ...rawConfiguration,
+  grants: [resolverGrant],
+});
+
+it.effect('selects only the exact resolver grant, refusing missing, conflicting and mismatched grants', () =>
+  Effect.sync(() => {
+    expect(resolveWorkloadFor(workloadPrincipal, namespaceId, configuration)).toBe('core.identity-provider');
+    expect(resolveWorkloadFor(workloadPrincipal, namespaceId, resolverConfiguration)).toBe('core.identity-resolver');
+    expect(resolveWorkloadFor(workloadPrincipal, namespaceId, { ...configuration, grants: [] })).toBeUndefined();
+    expect(
+      resolveWorkloadFor(workloadPrincipal, namespaceId, {
+        ...configuration,
+        grants: [...configuration.grants, ...resolverConfiguration.grants],
+      }),
+    ).toBeUndefined();
+    expect(resolveWorkloadFor(workloadPrincipal, workloadNamespaceId, resolverConfiguration)).toBeUndefined();
+    expect(
+      resolveWorkloadFor({ ...workloadPrincipal, principalId: boundPrincipalId }, namespaceId, resolverConfiguration),
+    ).toBeUndefined();
+    expect(
+      Schema.is(CommerceExternalIdentityConfigurationSchema)({
+        ...configuration,
+        grants: [{ ...resolverGrant, operation: 'reserve' }],
+      }),
+    ).toBe(false);
+  }),
+);
+
+it.effect(
+  'revalidates each exact session with the installed client, never accepting a stale or cross-subject answer',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* verifySessionSubject() {
+        const snapshot = yield* makeCompositionSnapshot([]);
+        const { revision } = snapshot.composition;
+        const catalog = yield* ShellInstalledModuleCatalog.pipe(
+          Effect.provide(makeInstalledModuleCatalogLayer(Effect.succeed(snapshot))),
+        );
+        let release: 'current' | 'changed' | 'unavailable' = 'current';
+        const requests: CommercePortalAuthVerificationRequest[] = [];
+        const fakeFetch: typeof fetch = async (input, init) => {
+          const outbound = new Request(input, init);
+          expect(outbound.headers.get('authorization')).toBe('Bearer installed-issuer');
+          const request = Schema.decodeUnknownSync(Schema.fromJsonString(CommercePortalAuthVerificationRequestSchema))(
+            await outbound.text(),
+          );
+          requests.push(request);
+          const answer = makeAllowedResult(request);
+          if (requests.length === 3) {
+            return Response.json({ ...answer, providerSubjectId: 'another-subject' });
+          }
+          if (requests.length === 4) {
+            return Response.json({ ...answer, observedAt: DateTime.makeUnsafe(nowMillis - 60_000) });
+          }
+          if (requests.length === 5) {
+            release = 'changed';
+          }
+          if (requests.length === 6) {
+            release = 'unavailable';
+          }
+          return Response.json(answer);
+        };
+        const installation = yield* SessionSubjectInstallation.pipe(
+          Effect.provide(commerceExternalIdentityDeploymentLayer({ ...rawConfiguration, grants: [resolverGrant] })),
+        );
+        const services = yield* Layer.build(installation.layer).pipe(
+          Effect.provide(externalIdentityWorkloadAuthorizationLive),
+          Effect.provideService(ShellInstalledModuleCatalog, {
+            load: Effect.gen(function* loadCatalog() {
+              if (release === 'unavailable') {
+                return yield* new InstalledModuleCatalogUnavailableError({
+                  code: 'installed_module_catalog_unavailable',
+                  reason: 'Catalog reload failed',
+                });
+              }
+              const current = yield* catalog.load;
+              return release === 'changed'
+                ? { ...current, composition: { ...current.composition, revision: compositionRevision } }
+                : current;
+            }),
+          }),
+          Effect.provideService(GatewayIssuer, {
+            issue: ({ compositionRevision: issued }) => {
+              expect(issued).toBe(revision);
+              return Effect.succeed({
+                apiBaseUrl: '/commerce',
+                compositionRevision: issued,
+                expiresAt: nowMillis + 30_000,
+                token: 'installed-issuer',
+              });
+            },
+          }),
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+        );
+        const verifier = Option.getOrThrow(Context.getOption(services, SessionSubjectVerifier));
+        const question = {
+          principal: workloadPrincipal,
+          sessionRef,
+          subject: {
+            authenticationNamespaceId: namespaceId,
+            providerSubjectId: decode(ProviderSubjectIdSchema, providerSubjectId),
+            subjectType: 'user' as const,
+          },
+          tenantId,
+        };
+        const run = verifier.verify(question).pipe(Effect.provideService(SessionSubjectRevision, revision));
+        expect((yield* Effect.flip(verifier.verify(question))).code).toBe('identity_unavailable');
+        expect(
+          (yield* Effect.flip(verifier.verify(question).pipe(Effect.provideService(SessionSubjectRevision, 'stale'))))
+            .code,
+        ).toBe('identity_unavailable');
+        expect(
+          (yield* Effect.flip(
+            verifier
+              .verify({ ...question, principal: { ...workloadPrincipal, principalId: boundPrincipalId } })
+              .pipe(Effect.provideService(SessionSubjectRevision, revision)),
+          )).code,
+        ).toBe('identity_forbidden');
+        expect(requests).toHaveLength(0);
+        const first = yield* run;
+        expect(first.match).toMatchObject({
+          expected: {
+            authContextRef: sessionRef,
+            operationRef: 'core.identity.resolve-session-subject',
+            providerSubjectId,
+            tenantId,
+          },
+          kind: 'subject',
+        });
+        yield* run;
+        expect(requests[0]?.nonce).not.toBe(requests[1]?.nonce);
+        expect(requests[0]).toMatchObject({
+          operationRef: 'core.identity.resolve-session-subject',
+          providerSubjectId,
+          sessionRef,
+          tenantId,
+        });
+        expect(requests[0]).not.toHaveProperty('authBindingId');
+        expect((yield* Effect.flip(run)).code).toBe('identity_invalid');
+        yield* Effect.flip(run);
+        expect(requests).toHaveLength(4);
+        expect((yield* Effect.flip(run)).code).toBe('identity_unavailable');
+        release = 'current';
+        expect((yield* Effect.flip(run)).code).toBe('identity_unavailable');
+        expect(requests).toHaveLength(6);
+      }).pipe(Effect.provideService(Clock.Clock, fixedClock)),
+    ),
 );

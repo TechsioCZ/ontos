@@ -455,6 +455,7 @@ it('loads the canonical identity facts synchronously and every Modern configurat
         const facts = jiti('./packages/core-runtime/src/db/database-identity-manifest.ts');
         deepStrictEqual(facts.DATABASE_IDENTITIES.map(({ id }) => id).sort(), [
           'assortment_request',
+          'assortment_worker',
           'party_registry_request',
           'party_registry_worker',
           'shared_runtime',

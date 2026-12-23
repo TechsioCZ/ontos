@@ -46,7 +46,7 @@ import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalo
 import { CallForbiddenSchema, CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -477,6 +477,38 @@ describe('Governed Market bootstrap resolution', () => {
         expect(policyCalls).toBe(0);
         expect(observedRequest?.bootstrapDefault).toBeUndefined();
       }
+    }),
+  );
+
+  it.effect('overlaps explicit Market reads but never admits a resolution without eligibility', () =>
+    Effect.gen(function* explicitMarketOutage() {
+      const started = yield* Deferred.make<boolean>();
+      const result = yield* runMarketBootstrapResolution(
+        bootstrapRequest({
+          explicitSelection: {
+            marketRef: firstTuple.marketRef,
+            sellingLegalEntityRef: firstTuple.sellingLegalEntityRef,
+          },
+        }),
+        bootstrapContext({
+          loadEligibleTuples: () =>
+            Deferred.await(started).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new MarketBootstrapDependencyUnavailable({
+                    dependency: 'MARKET',
+                    reason: 'Eligibility unavailable',
+                    retryable: true,
+                  }),
+                ),
+              ),
+            ),
+          loadPolicyCandidates: () => Effect.die('Explicit selection must not load a default'),
+          resolveMarket: () => Deferred.succeed(started, true).pipe(Effect.as(resolved(firstTuple, 'EXPLICIT'))),
+        }),
+      );
+      expect(result.result.marketResolution.outcome).toBe('MARKET_ELIGIBILITY_UNAVAILABLE');
+      expect(result.result.policyEvidence.status).toBe('NOT_EVALUATED_MARKET_UNAVAILABLE');
     }),
   );
 

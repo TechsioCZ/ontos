@@ -87,7 +87,7 @@ const scope = {
   correlationId: 'availability-test',
 };
 const request = Schema.decodeUnknownSync(AvailabilityConsumerRequestSchema)({
-  contextResolutionRef: 'context-request',
+  contextResolutionRef: verified.request.purchasingContext.contextRef,
   quantity: subject.quantity,
   representedInBundle: false,
   requestedUse: 'CHECKOUT_SUBMISSION',
@@ -141,8 +141,8 @@ const previousDecision = (kind: typeof request.requestedUse = 'INFORMATIONAL') =
     ),
     Effect.map((result) => result.currentDecision),
   );
-const run = (value = request, resolvedOwner = owner) =>
-  availabilityConsumerContractService(value, scope).pipe(
+const run = (value = request, resolvedOwner = owner, executionScope = scope) =>
+  availabilityConsumerContractService(value, executionScope).pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.succeed(AvailabilityConsumerOwner, resolvedOwner),
@@ -260,23 +260,33 @@ describe('Availability public consumer handoff', () => {
       expect(reads).toBe(0);
     }),
   );
-  it.effect('Search hit, omission and historical Order identifiers always resolve new Current owner evidence', () =>
-    Effect.gen(function* projectionNonAuthority() {
-      let reads = 0;
-      const fresh = {
-        ...owner,
-        readCurrent: () => {
-          reads += 1;
-          return Effect.succeed(input);
-        },
-      };
-      for (const contextResolutionRef of ['search-hit', 'search-omission', 'repeat-order:accepted-history']) {
-        const result = yield* run({ ...request, contextResolutionRef }, fresh);
-        expect(result.currentDecision.outcome).toBe('AVAILABLE');
-        expect(result.currentDecision.authority).toBe('CURRENT_EXACT_USE');
-      }
-      expect(reads).toBe(3);
+  it.effect('requires the resolved context to include the governed storefront', () =>
+    Effect.gen(function* storefrontMismatch() {
+      const failure = yield* run(request, owner, {
+        ...scope,
+        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({ ...scope, trustedStorefrontId: 'storefront-a' }),
+      }).pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
     }),
+  );
+  it.effect(
+    'rejects Search and historical Order identifiers substituted for the verified context before evidence reads',
+    () =>
+      Effect.gen(function* projectionNonAuthority() {
+        let reads = 0;
+        const fresh = {
+          ...owner,
+          readCurrent: () => {
+            reads += 1;
+            return Effect.succeed(input);
+          },
+        };
+        for (const contextResolutionRef of ['search-hit', 'search-omission', 'repeat-order:accepted-history']) {
+          const result = yield* run({ ...request, contextResolutionRef }, fresh).pipe(Effect.flip);
+          expect(result).toBeInstanceOf(ReadHandlerUnavailable);
+        }
+        expect(reads).toBe(0);
+      }),
   );
   it.effect('changed included evidence requires Bundle replacement without patching original history', () =>
     Effect.gen(function* replacement() {
@@ -646,7 +656,7 @@ it.effect('real HTTP codec failures produce declared sanitized Problem Details d
       Effect.flatMap(Schema.decodeUnknownEffect(RequestSchemaProblemSchema)),
     );
     expect(problem.paths).toContain('quantity');
-    expect(JSON.stringify(problem)).not.toContain('context-request');
+    expect(JSON.stringify(problem)).not.toContain(request.contextResolutionRef);
     const fakeFetch: typeof fetch = (url, init) =>
       server.handler(new Request(url, { ...init, body: JSON.stringify(badPayload) }), requestContext);
     const clientResult = yield* executeCurrentAvailabilityWithAuthorization(request, 'Bearer controlled', 'http-test', {

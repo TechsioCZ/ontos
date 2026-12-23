@@ -331,6 +331,11 @@ export default defineConfig({
     typeCheck: true,
   },
   overrides: [
+    // GET navigation controls whose state is the URL; this app has no form module.
+    {
+      files: ['apps/storefront-reference/src/search/**'],
+      rules: { 'effect-native/no-hand-rolled-form-state': 'off' },
+    },
     {
       files: ['**/*.{test,spec,cy}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}'],
       rules: { 'sonarjs/no-empty-test-file': noEmptyTestFile },

@@ -191,6 +191,9 @@ const resolvedIn =
       : bundlerCandidates(target).find((candidate) => libraries.sources.has(candidate) || exists(candidate));
   };
 
+// Drizzle snapshots describe database history, not module entrypoints or a client import graph.
+const migrationSnapshot = /(?:^|\/)drizzle\/[^/]+\/snapshot\.json$/u;
+
 /** Every source file of a workspace directory, read, and copied read-only into `copy`. */
 const copyReadOnly = (copy: string, directory: string): Effect.Effect<readonly (readonly [string, string])[]> =>
   Effect.gen(function* copyReadOnlyDirectory() {
@@ -205,7 +208,7 @@ const copyReadOnly = (copy: string, directory: string): Effect.Effect<readonly (
         if (entry.isDirectory() && !BUILD_DIRECTORIES.has(entry.name)) {
           return copyReadOnly(copy, file);
         }
-        return entry.isFile() && SOURCE_FILE.test(entry.name)
+        return entry.isFile() && SOURCE_FILE.test(entry.name) && !migrationSnapshot.test(file)
           ? Effect.promise(async () => {
               const source = await readFile(path.join(WORKSPACE_ROOT, file), 'utf-8');
               await writeFile(path.join(copy, file), source, { mode: 0o444 });
@@ -1212,8 +1215,9 @@ export const readPricingSourceTree = (root: string, folder: string) => {
         if (file.isDirectory() && !excluded.has(file.name)) {
           return await readSources(absolute);
         }
-        return file.isFile() && /\.(?:ts|json)$/u.test(file.name)
-          ? [[path.relative(root, absolute).split(path.sep).join('/'), await readFile(absolute, 'utf-8')]]
+        const relative = path.relative(root, absolute).split(path.sep).join('/');
+        return file.isFile() && /\.(?:ts|json)$/u.test(file.name) && !migrationSnapshot.test(relative)
+          ? [[relative, await readFile(absolute, 'utf-8')]]
           : [];
       }),
     );

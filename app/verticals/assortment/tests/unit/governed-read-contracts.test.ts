@@ -1,8 +1,13 @@
 import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { OperationalScope } from '@app/core-runtime';
 import { Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { applicabilityBindingDetailRead } from '../../src/api/applicability-binding-detail.read.ts';
+import { closedAssortmentBoundaryDetailRead } from '../../src/api/closed-assortment-boundary-detail.read.ts';
+import { ruleRevisionDetailRead } from '../../src/api/rule-revision-detail.read.ts';
+import { stableRuleDetailRead } from '../../src/api/stable-rule-detail.read.ts';
 import {
   AssortmentDecisionEvidenceSchema,
   AssortmentVisibilityRequestSchema,
@@ -25,13 +30,16 @@ import {
   discoveryDisclosureRequirementKeys,
 } from '../../src/adapters/discovery-disclosure-calls.ts';
 import { configurationRead } from '../../src/api/configuration.read.ts';
+import { decideGuestDiscoveryNowRead } from '../../src/api/decide-guest-discovery-now.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
 import { publicationDisclosureRead } from '../../src/api/publication-disclosure.read.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
 import { storefrontPurchaseEligibilityRead } from '../../src/api/storefront-purchase-eligibility.read.ts';
 import { visibilityRead } from '../../src/api/visibility.read.ts';
+import { verifyCounterpartyDiscoveryCoverageRead } from '../../src/api/verify-counterparty-discovery-coverage.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
+import { sealCounterpartyDiscoveryCoverageRead } from '../../src/api/seal-counterparty-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
 import { storefrontProductListingRead } from '../../src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from '../../src/api/storefront-product-visibility.read.ts';
@@ -153,15 +161,22 @@ it.effect('requires one exact owner resource and trusted tenant for configuratio
 
 it('publishes exactly the governed Assortment reads, seller-scoped except the publication read', () => {
   const reads = [
+    applicabilityBindingDetailRead,
+    closedAssortmentBoundaryDetailRead,
     configurationRead,
+    decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
     publicationDisclosureRead,
     purchaseRead,
+    ruleRevisionDetailRead,
+    sealCounterpartyDiscoveryCoverageRead,
     sealGuestDiscoveryCoverageRead,
+    stableRuleDetailRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
     storefrontPurchaseEligibilityRead,
+    verifyCounterpartyDiscoveryCoverageRead,
     verifyGuestDiscoveryCoverageRead,
     visibilityRead,
   ];
@@ -169,15 +184,22 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
   expect(getVerticalRuntimeReads(assortmentRegistration)).toStrictEqual(reads);
   expect(reads.map(({ descriptor }) => [descriptor.readKey, descriptor.legalEntityScope])).toStrictEqual(
     [
+      'commerce.assortment.api.applicability-binding-detail',
+      'commerce.assortment.api.closed-assortment-boundary-detail',
       'commerce.assortment.api.configuration',
+      'commerce.assortment.api.decide-guest-discovery-now',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
       'commerce.assortment.api.publication-disclosure',
       'commerce.assortment.api.purchase',
+      'commerce.assortment.api.rule-revision-detail',
+      'commerce.assortment.api.seal-counterparty-discovery-coverage',
       'commerce.assortment.api.seal-guest-discovery-coverage',
+      'commerce.assortment.api.stable-rule-detail',
       'commerce.assortment.api.storefront-product-listing',
       'commerce.assortment.api.storefront-product-visibility',
       'commerce.assortment.api.storefront-purchase-eligibility',
+      'commerce.assortment.api.verify-counterparty-discovery-coverage',
       'commerce.assortment.api.verify-guest-discovery-coverage',
       'commerce.assortment.api.visibility',
     ].map((readKey) => [
@@ -188,40 +210,53 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
   );
   const { api, operationContracts } = assortmentManifest.publicSurface;
   expect(Object.keys(api)).toStrictEqual([
+    'applicability-binding-detail',
+    'closed-assortment-boundary-detail',
     'configuration',
+    'decide-guest-discovery-now',
     'decision-explanation',
     'discovery-disclosure',
     'import-symmy-rule-action',
     'publication-disclosure',
     'purchase',
+    'rule-revision-detail',
+    'seal-counterparty-discovery-coverage',
     'seal-guest-discovery-coverage',
     'set-source-product-visibility-action',
+    'stable-rule-detail',
     'storefront-product-listing',
     'storefront-product-visibility',
     'storefront-purchase-eligibility',
+    'verify-counterparty-discovery-coverage',
     'verify-guest-discovery-coverage',
     'visibility',
   ]);
   expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
+    ['applicability-binding-detail', applicabilityBindingDetailRead],
+    ['closed-assortment-boundary-detail', closedAssortmentBoundaryDetailRead],
+    ['decide-guest-discovery-now', decideGuestDiscoveryNowRead],
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
     ['publication-disclosure', publicationDisclosureRead],
+    ['rule-revision-detail', ruleRevisionDetailRead],
+    ['seal-counterparty-discovery-coverage', sealCounterpartyDiscoveryCoverageRead],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
+    ['stable-rule-detail', stableRuleDetailRead],
     ['set-source-product-visibility-action', setSourceProductVisibilityAction],
     ['storefront-product-listing', storefrontProductListingRead],
     ['storefront-product-visibility', storefrontProductVisibilityRead],
     ['storefront-purchase-eligibility', storefrontPurchaseEligibilityRead],
+    ['verify-counterparty-discovery-coverage', verifyCounterpartyDiscoveryCoverageRead],
     ['verify-guest-discovery-coverage', verifyGuestDiscoveryCoverageRead],
   ]);
 });
 
 it('declares the discovery-disclosure owner requirements outside the read, classification first', () => {
-  const disclosureCondition = 'commerce.assortment.condition.guest-discovery-disclosure';
   const disclosureEntrypoint = 'commerce.assortment.api.discovery-disclosure';
   expect(assortmentDiscoveryRequirements).toStrictEqual([
     {
       callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-      condition: disclosureCondition,
+      condition: 'commerce.assortment.condition.discovery-requires-classification',
       entrypointKey: disclosureEntrypoint,
       evidence: ['commerce.catalog.evidence.discovery.product-classification-current'],
       key: 'commerce.assortment.requirement.guest-catalog-classification',
@@ -229,11 +264,19 @@ it('declares the discovery-disclosure owner requirements outside the read, class
     },
     {
       callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-      condition: disclosureCondition,
+      condition: 'commerce.assortment.condition.guest-discovery-disclosure',
       entrypointKey: disclosureEntrypoint,
       evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
       key: 'commerce.assortment.requirement.guest-discovery-admission',
       provider: guestStorefrontDiscoveryContextOperation.provider,
+    },
+    {
+      callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+      condition: 'commerce.assortment.condition.signed-in-discovery-disclosure',
+      entrypointKey: disclosureEntrypoint,
+      evidence: ['commerce.customer-context.evidence.discovery.signed-in-selection-current'],
+      key: 'commerce.assortment.requirement.signed-in-discovery-admission',
+      provider: signedInStorefrontDiscoveryContextOperation.provider,
     },
   ]);
   expect(assortmentDiscoveryRequirements.map(({ key }) => key)).toStrictEqual(

@@ -18,6 +18,8 @@ const canonicalIdentity = Schema.makeFilter(
   (value: string) => value === value.toLowerCase() || 'An identity must use the lowercase uuid spelling',
 );
 const ProductIdSchema = ProductRefSchema.fields.resourceId.check(canonicalIdentity);
+/** A canonical lowercase uuid, the only spelling coverage compares an owner identity in. */
+export const CoverageCanonicalUuidSchema = Schema.String.check(Schema.isUUID(), canonicalIdentity);
 export const GuestCoverageProductRefSchema = Schema.Struct({
   ...ProductRefSchema.fields,
   resourceId: ProductIdSchema,
@@ -30,7 +32,7 @@ const uniqueProducts = Schema.makeFilter(
     new Set(productRefs.map(({ resourceId, tenantId }) => `${tenantId}:${resourceId}`)).size === productRefs.length ||
     'Product references must be unique',
 );
-const PageProductRefsSchema = Schema.Array(GuestCoverageProductRefSchema).check(
+export const CoveragePageProductRefsSchema = Schema.Array(GuestCoverageProductRefSchema).check(
   Schema.isMaxLength(MAX_GUEST_COVERAGE_PAGE_PRODUCTS),
   uniqueProducts,
 );
@@ -168,52 +170,58 @@ const productsInsideInterval = Schema.makeFilter(
  * PATCH catches a sealed set up to a new Catalog basis with the changed Products. A catch-up is a chain of
  * parts like a build: every part is staged and only the terminal part issues the new seal, so no seal on the
  * new basis ever omits a changed Product of a longer catch-up.
+ *
+ * The audience of a build is its slice: BEGIN, PATCH and STATUS name it, PAGE and SEAL continue the stored build.
  */
-export const GuestCoverageBuildRequestSchema = Schema.Union([
-  Schema.Struct({
-    buildId: GuestCoverageBuildIdSchema,
-    buildVersion: VersionSchema,
-    catalogBasis: StampSchema,
-    slice: GuestCoverageSliceSchema,
-    step: begin,
-  }),
-  Schema.Struct({
-    buildId: GuestCoverageBuildIdSchema,
-    catalogBasis: StampSchema,
-    interval: GuestCoveragePageIntervalSchema,
-    pageOrdinal: OrdinalSchema,
-    productRefs: PageProductRefsSchema,
-    step: page,
-  }).check(
-    productsInsideInterval,
-    Schema.makeFilter(
-      ({ interval, pageOrdinal }) => (pageOrdinal === 0) === (interval.kind === 'root') || 'Only page zero is the root',
+export const coverageBuildRequestSchema = <Slice extends Schema.Top>(slice: Slice) =>
+  Schema.Union([
+    Schema.Struct({
+      buildId: GuestCoverageBuildIdSchema,
+      buildVersion: VersionSchema,
+      catalogBasis: StampSchema,
+      slice,
+      step: begin,
+    }),
+    Schema.Struct({
+      buildId: GuestCoverageBuildIdSchema,
+      catalogBasis: StampSchema,
+      interval: GuestCoveragePageIntervalSchema,
+      pageOrdinal: OrdinalSchema,
+      productRefs: CoveragePageProductRefsSchema,
+      step: page,
+    }).check(
+      productsInsideInterval,
+      Schema.makeFilter(
+        ({ interval, pageOrdinal }) =>
+          (pageOrdinal === 0) === (interval.kind === 'root') || 'Only page zero is the root',
+      ),
     ),
-  ),
-  Schema.Struct({
-    buildVersion: VersionSchema,
-    catalogBasis: StampSchema,
-    partOrdinal: OrdinalSchema,
-    patchId: GuestCoverageBuildIdSchema,
-    previous: SealReferenceSchema,
-    productRefs: PageProductRefsSchema,
-    slice: GuestCoverageSliceSchema,
-    step: patch,
-    terminal: Schema.Boolean,
-  }),
-  Schema.Struct({
-    buildId: GuestCoverageBuildIdSchema,
-    catalogBasis: StampSchema,
-    pageCount: VersionSchema,
-    step: seal,
-    throughProductId: Schema.optionalKey(ProductIdSchema),
-  }),
-  Schema.Struct({
-    seal: SealReferenceSchema,
-    slice: GuestCoverageSliceSchema,
-    step: status,
-  }),
-]).annotate({ parseOptions: GUEST_COVERAGE_PARSE_OPTIONS });
+    Schema.Struct({
+      buildVersion: VersionSchema,
+      catalogBasis: StampSchema,
+      partOrdinal: OrdinalSchema,
+      patchId: GuestCoverageBuildIdSchema,
+      previous: SealReferenceSchema,
+      productRefs: CoveragePageProductRefsSchema,
+      slice,
+      step: patch,
+      terminal: Schema.Boolean,
+    }),
+    Schema.Struct({
+      buildId: GuestCoverageBuildIdSchema,
+      catalogBasis: StampSchema,
+      pageCount: VersionSchema,
+      step: seal,
+      throughProductId: Schema.optionalKey(ProductIdSchema),
+    }),
+    Schema.Struct({
+      seal: SealReferenceSchema,
+      slice,
+      step: status,
+    }),
+  ]).annotate({ parseOptions: GUEST_COVERAGE_PARSE_OPTIONS });
+
+export const GuestCoverageBuildRequestSchema = coverageBuildRequestSchema(GuestCoverageSliceSchema);
 export type GuestCoverageBuildRequest = typeof GuestCoverageBuildRequestSchema.Type;
 
 /**
@@ -248,20 +256,20 @@ export const GuestCoverageBuildResponseSchema = Schema.Union([
   }),
   Schema.Struct({
     buildId: GuestCoverageBuildIdSchema,
-    includedProductRefs: PageProductRefsSchema,
+    includedProductRefs: CoveragePageProductRefsSchema,
     outcome: staged,
     pageOrdinal: OrdinalSchema,
     step: page,
   }),
   Schema.Struct({
-    includedProductRefs: PageProductRefsSchema,
+    includedProductRefs: CoveragePageProductRefsSchema,
     outcome: staged,
     partOrdinal: OrdinalSchema,
     patchId: GuestCoverageBuildIdSchema,
     step: patch,
   }),
   Schema.Struct({
-    includedProductRefs: PageProductRefsSchema,
+    includedProductRefs: CoveragePageProductRefsSchema,
     outcome: sealed,
     seal: GuestCoverageSealSchema,
     step: patch,
@@ -290,7 +298,7 @@ export const GuestCoverageVerifyRequestSchema = Schema.Struct({
   channel: GuestCoverageSliceSchema.fields.channel,
   languageTag: GuestCoverageSliceSchema.fields.languageTag,
   marketId: GuestCoverageSliceSchema.fields.marketId,
-  productRefs: PageProductRefsSchema,
+  productRefs: CoveragePageProductRefsSchema,
   requestedMarketId: Schema.optionalKey(GuestCoverageSliceSchema.fields.marketId),
   seal: GuestCoverageSealSchema,
 }).check(
@@ -310,7 +318,7 @@ export type GuestCoverageVerifyRequest = typeof GuestCoverageVerifyRequestSchema
 export const GuestCoverageVerifyResponseSchema = Schema.Union([
   Schema.Struct({ status: current, ...validity }).check(orderedValidity),
   Schema.Struct({
-    rejectedProductRefs: PageProductRefsSchema,
+    rejectedProductRefs: CoveragePageProductRefsSchema,
     status: Schema.Literal('CATCHING_UP'),
     ...validity,
   }).check(orderedValidity),
@@ -318,3 +326,34 @@ export const GuestCoverageVerifyResponseSchema = Schema.Union([
   Schema.Struct({ status: unverifiable }),
 ]);
 export type GuestCoverageVerifyResponse = typeof GuestCoverageVerifyResponseSchema.Type;
+
+/**
+ * Search's lean live decision for one page of a lane whose seal Assortment's policy has moved past while the runner
+ * reseals: the presented seal names the Guest slice (Assortment reads its own build behind it, never a caller's
+ * basis), and the page's Products are decided again under the live policy, exactly as `verify-guest-discovery-coverage`
+ * decides them when the policy epoch moved. The caller has already proved everything else about the page.
+ */
+export const GuestCoverageDecideNowRequestSchema = Schema.Struct({
+  channel: GuestCoverageSliceSchema.fields.channel,
+  languageTag: GuestCoverageSliceSchema.fields.languageTag,
+  marketId: GuestCoverageSliceSchema.fields.marketId,
+  productRefs: CoveragePageProductRefsSchema,
+  seal: GuestCoverageSealSchema,
+});
+export type GuestCoverageDecideNowRequest = typeof GuestCoverageDecideNowRequestSchema.Type;
+
+/**
+ * DECIDED: the presented Products the live Guest policy admits now, the committed policy generation that decided
+ * them, and the policy's next boundary when one is scheduled (exclusive). UNVERIFIABLE: the seal is not this Guest
+ * slice's, or names no stored set.
+ */
+export const GuestCoverageDecideNowResponseSchema = Schema.Union([
+  Schema.Struct({
+    eligibleProductIds: Schema.Array(ProductIdSchema).check(Schema.isMaxLength(MAX_GUEST_COVERAGE_PAGE_PRODUCTS)),
+    policyEpoch: StampSchema,
+    status: Schema.Literal('DECIDED'),
+    validUntil: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  }),
+  Schema.Struct({ status: unverifiable }),
+]);
+export type GuestCoverageDecideNowResponse = typeof GuestCoverageDecideNowResponseSchema.Type;

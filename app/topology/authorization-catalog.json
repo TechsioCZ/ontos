@@ -96,6 +96,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.applicability-binding.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "configuration",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.applicability-binding-detail",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.applicability-binding.replace",
             "kind": "action",
             "modes": [
@@ -253,6 +280,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.closed-assortment-boundary.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "configuration",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.closed-assortment-boundary-detail",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.closed-assortment-boundary.replace",
             "kind": "action",
             "modes": [
@@ -367,6 +421,42 @@
             "moduleKey": "commerce.assortment",
             "role": "api",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.decide-guest-discovery-now.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "decide-guest-discovery-now",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.decide-guest-discovery-now",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-search"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -569,6 +659,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.rule-revision.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "configuration",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.rule-revision-detail",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.rule.create",
             "kind": "action",
             "modes": [
@@ -625,6 +742,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.seal-counterparty-discovery-coverage.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "seal-counterparty-discovery-coverage",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.seal-counterparty-discovery-coverage",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.seal-guest-discovery-coverage.read",
             "kind": "read",
             "modes": [
@@ -673,6 +817,33 @@
             "entrypointKey": "commerce.assortment.set-source-product-visibility",
             "moduleKey": "commerce.assortment",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.stable-rule.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "configuration",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.stable-rule-detail",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -809,6 +980,42 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.verify-counterparty-discovery-coverage.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "verify-counterparty-discovery-coverage",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.verify-counterparty-discovery-coverage",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-search"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.verify-guest-discovery-coverage.read",
             "kind": "read",
             "modes": [
@@ -874,6 +1081,42 @@
     },
     {
       "descriptors": [
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.availability.current-availability-set.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "availability",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.availability.api.current-availability-set",
+            "moduleKey": "commerce.availability",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
         {
           "accessDeclaration": {
             "key": "commerce.availability.current-availability.read",
@@ -1125,6 +1368,66 @@
             "entrypointKey": "commerce.cart.finalize-cart-candidate",
             "moduleKey": "commerce.cart",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.cart.market-use.assess",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "commerce-policy",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.api.market-affected-use",
+            "moduleKey": "commerce.cart",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-customer-context"
+            ],
+            "subject": "rights"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.cart.open-selection-impact-basis.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "cart-population",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.api.open-selection-impact-basis",
+            "moduleKey": "commerce.cart",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -1545,6 +1848,33 @@
             "entrypointKey": "commerce.catalog.create-attribute-definition",
             "moduleKey": "commerce.catalog",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.attribute-definition.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "attributes",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.attribute-definition-detail",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -2049,6 +2379,42 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.catalog.catalog-retail-search-pricing.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "catalog-retail-search-pricing",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.catalog-retail-search-pricing",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-search"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.catalog-search-currentness.read",
             "kind": "read",
             "modes": [
@@ -2080,6 +2446,60 @@
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.catalog.catalog-search-pricing.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "catalog-search-pricing",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.catalog-search-pricing",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.catalog.catalog-search-selections.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "catalog-search-selections",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.catalog-search-selections",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
           }
         },
         {
@@ -2574,6 +2994,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.controlled-attribute-value.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "attributes",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.controlled-attribute-value-detail",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.controlled-attribute-value.rename",
             "kind": "action",
             "modes": [
@@ -2704,6 +3151,42 @@
             "moduleKey": "commerce.catalog",
             "role": "api",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.catalog.counterparty-classification-fence.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-classification-fence",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.counterparty-classification-fence",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -3898,6 +4381,33 @@
             "entrypointKey": "commerce.catalog.promote-package-definition",
             "moduleKey": "commerce.catalog",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.package-definition.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "package-definition",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.package-definition-detail",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -5124,6 +5634,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.product-type.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product-types",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.product-type-detail",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.product-type.revise",
             "kind": "action",
             "modes": [
@@ -5231,6 +5768,33 @@
             "entrypointKey": "commerce.catalog.create-product-unit",
             "moduleKey": "commerce.catalog",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.product-unit.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product-units",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.product-unit-detail",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -5539,41 +6103,6 @@
             "moduleKey": "commerce.catalog",
             "role": "api",
             "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.catalog.public-category-search.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "public-category-search",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.catalog.api.public-category-search",
-            "moduleKey": "commerce.catalog",
-            "role": "api",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-search"
-            ],
-            "subject": "identity",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
           }
         },
         {
@@ -7686,6 +8215,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.variant.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "variant",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.variant-detail",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.variant.retire",
             "kind": "action",
             "modes": [
@@ -8559,41 +9115,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.content.published-content-search.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "published-content-search",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.content.api.published-content-search",
-            "moduleKey": "commerce.content",
-            "role": "api",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-search"
-            ],
-            "subject": "identity",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
-          }
-        },
-        {
-          "accessDeclaration": {
             "meaningVersion": "scope.optional",
             "key": "commerce.content.published-set.read",
             "kind": "read",
@@ -8891,6 +9412,93 @@
             "entrypointKey": "commerce.customer-context.create-approval-hierarchy",
             "moduleKey": "commerce.customer-context",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.assortment-retail-profile-current.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-profiles",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.assortment-retail-profile-current",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "rights"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.b2b-discovery-counterparties.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "b2b-discovery-counterparties",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.b2b-discovery-counterparties",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.b2b-discovery-slice-basis.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "b2b-discovery-slice-basis",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.b2b-discovery-slice-basis",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -11281,6 +11889,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.issue-storefront-discovery-proof.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "portal-access",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.issue-storefront-discovery-proof",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.market-bootstrap-policy.administer",
             "kind": "admin",
             "modes": [
@@ -12722,12 +13357,6 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "pricing"
-            ],
-            "subject": "identity"
           }
         },
         {
@@ -14583,6 +15212,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.inventory.stock-location.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "stock-locations",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.inventory.api.stock-location-detail",
+            "moduleKey": "commerce.inventory",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.inventory.stock-position.correct",
             "kind": "action",
             "modes": [
@@ -14767,6 +15423,35 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.inventory.stock-position.record-opening-count",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "stock",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.inventory.record-opening-count",
+            "moduleKey": "commerce.inventory",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.inventory.stock-sharing-eligibility.change",
             "kind": "action",
             "modes": [
@@ -14912,6 +15597,33 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.market-catalog.api.assortment-fixture-market-association",
+            "moduleKey": "commerce.market-catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.market-catalog.b2b-projection-market-tuple.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "b2b-projection-market-tuple",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.market-catalog.api.b2b-projection-market-tuple",
             "moduleKey": "commerce.market-catalog",
             "role": "api",
             "scope": "tenant"
@@ -15226,6 +15938,12 @@
             "moduleKey": "commerce.market-catalog",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-search"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -15876,6 +16594,39 @@
         {
           "accessDeclaration": {
             "meaningVersion": "scope.required",
+            "key": "commerce.order.market-use.assess",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "commerce-policy",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.order.api.market-affected-use",
+            "moduleKey": "commerce.order",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-customer-context"
+            ],
+            "subject": "rights"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.order.order-invoices.import",
             "kind": "action",
             "modes": [
@@ -15927,6 +16678,33 @@
             "entrypointKey": "commerce.order.commit-order",
             "moduleKey": "commerce.order",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.order.order.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "orders",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.order.api.order-detail",
+            "moduleKey": "commerce.order",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -16035,6 +16813,33 @@
     },
     {
       "descriptors": [
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.pricing.alternatives.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "pricing-decisions",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.pricing.api.current-pricing-alternatives",
+            "moduleKey": "commerce.pricing",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
         {
           "accessDeclaration": {
             "amountInput": "derived.configuredAmount",
@@ -17190,6 +17995,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.promotion.promotion.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "read-promotions",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.promotion.api.promotion-detail",
+            "moduleKey": "commerce.promotion",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.promotion.promotion.retire",
             "kind": "action",
             "modes": [
@@ -17412,6 +18244,33 @@
             "role": "action",
             "scope": "tenant"
           }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.promotion.voucher.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "read-vouchers",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.promotion.api.voucher-detail",
+            "moduleKey": "commerce.promotion",
+            "role": "api",
+            "scope": "tenant"
+          }
         }
       ],
       "moduleId": "commerce.promotion",
@@ -17419,6 +18278,71 @@
     },
     {
       "descriptors": [
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.search.guest-preview.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "guest-preview",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.api.guest-preview",
+            "moduleKey": "commerce.search",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.search.preview.authorize",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "staff-preview-authorize",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.api.staff-preview-authorize",
+            "moduleKey": "commerce.search",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
         {
           "accessDeclaration": {
             "key": "commerce.search.search-configuration-activation-status.read",
@@ -17431,7 +18355,9 @@
               "level": "basic"
             },
             "risk": "routine",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17483,7 +18409,9 @@
               "level": "basic"
             },
             "risk": "routine",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17499,35 +18427,8 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.search.search-configuration-draft.save",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-configuration-draft",
-              "level": "extended"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.save-search-configuration-draft",
-            "moduleKey": "commerce.search",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.search.search-configuration-revisions.read",
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.search-configuration-readiness.read",
             "kind": "read",
             "modes": [
               "run"
@@ -17545,7 +18446,7 @@
             "authorization": {
               "kind": "protected"
             },
-            "entrypointKey": "commerce.search.api.search-configuration-revisions",
+            "entrypointKey": "commerce.search.api.search-configuration-readiness",
             "moduleKey": "commerce.search",
             "role": "api",
             "scope": "tenant"
@@ -17553,85 +18454,29 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.search.search-configuration.validate",
-            "kind": "action",
+            "key": "commerce.search.search-configuration-revisions.read",
+            "kind": "read",
             "modes": [
-              "run",
-              "propose",
-              "approve"
+              "run"
             ],
             "placement": {
               "group": "search-configuration",
-              "level": "manage"
+              "level": "basic"
             },
             "risk": "routine",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
-            "access": "write",
+            "access": "read",
             "authorization": {
               "kind": "protected"
             },
-            "entrypointKey": "commerce.search.validate-search-configuration",
+            "entrypointKey": "commerce.search.api.search-configuration-revisions",
             "moduleKey": "commerce.search",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.search.search-lexicon-draft.save",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-lexicon-draft",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.save-search-lexicon-draft",
-            "moduleKey": "commerce.search",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.search.search-merchandising-draft.save",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-merchandising-draft",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.save-search-merchandising-draft",
-            "moduleKey": "commerce.search",
-            "role": "action",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -17698,6 +18543,40 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-configuration-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration-draft",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-storefront-search-configuration-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.search.storefront-search-configuration.activate",
             "kind": "action",
             "modes": [
@@ -17710,7 +18589,9 @@
               "level": "manage"
             },
             "risk": "sensitive",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17719,6 +18600,108 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.search.activate-storefront-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-configuration.validate",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration.validate"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration",
+              "level": "manage"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.validate-storefront-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-lexicon-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-lexicon-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-lexicon-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-storefront-search-lexicon-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-merchandising-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-merchandising-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-merchandising-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-storefront-search-merchandising-draft",
             "moduleKey": "commerce.search",
             "role": "action",
             "scope": "tenant"
@@ -17761,6 +18744,37 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.search.storefront-search.publish",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.publish-storefront-search",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.search.storefront-search.read",
             "kind": "read",
             "modes": [
@@ -17796,6 +18810,38 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-configuration-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration-draft",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-tenant-search-configuration-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.search.tenant-search-configuration.activate",
             "kind": "action",
             "modes": [
@@ -17817,6 +18863,102 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.search.activate-tenant-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-configuration.validate",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration.validate"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration",
+              "level": "manage"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.validate-tenant-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-lexicon-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-lexicon-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-lexicon-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-tenant-search-lexicon-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-merchandising-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-merchandising-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-merchandising-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-tenant-search-merchandising-draft",
             "moduleKey": "commerce.search",
             "role": "action",
             "scope": "tenant"
@@ -20375,6 +21517,33 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "integration.symmy.import-job.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "integrations",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "integration.symmy.api.symmy-job-detail",
+            "moduleKey": "integration.symmy",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "integration.symmy.privacy-measure.read-receipt",
             "kind": "read",
             "modes": [
@@ -20475,6 +21644,33 @@
             "subjectWorkloads": [
               "integration.symmy.source-organization-facts.read"
             ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "integration.symmy.sync-admission.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "integrations",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "integration.symmy.api.symmy-sync-admission-detail",
+            "moduleKey": "integration.symmy",
+            "role": "api",
+            "scope": "tenant"
           }
         }
       ],
@@ -20783,6 +21979,39 @@
             "moduleKey": "party.registry",
             "role": "page",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "party.registry.counterparty-current.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-current",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.counterparty-current",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "identity"
           }
         },
         {

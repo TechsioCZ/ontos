@@ -138,7 +138,7 @@ const priceWorld = Effect.fn(function* priceWorld(
   const priced = yield* published(first.productId);
   const unpriced = yield* published(second.productId);
   const hidden = yield* variantOf(accessCase, third.productId);
-  yield* seedDisplayPrices(accessCase, {
+  const [price] = yield* seedDisplayPrices(accessCase, {
     currencyCode: 'CZK',
     legalEntityId: world.companyA,
     marketId: world.marketId,
@@ -154,7 +154,10 @@ const priceWorld = Effect.fn(function* priceWorld(
     principalId: world.customer.principalId,
     tenantId: world.tenantA,
   });
-  return { hidden, priced, requests, unpriced, world };
+  if (!price) {
+    return yield* new ComposedFixtureFailure({ reason: 'Missing seeded price' });
+  }
+  return { hidden, price, priced, requests, unpriced, world };
 });
 
 type PriceWorld = Effect.Success<ReturnType<typeof priceWorld>>;
@@ -339,6 +342,32 @@ const decidesThroughPricing = withAccessAdminCase((accessCase) =>
       ).toBe('BINDING_REVOKED');
       yield* expectProblem(world, yield* retail.ask(priced), 403, 'PROFILE_ACCESS_DENIED');
       yield* anonymousAmount(setup, priced);
+      const revised = yield* setup.price.revise('250');
+      expect(revised).toMatchObject({
+        provenance: {
+          evidence: { lineage: { kind: 'SUPERSESSION', supersededSourceAssertionId: setup.price.sourceAssertionId } },
+        },
+        revision: {
+          definition: {
+            identityKey: {
+              catalogSelection: { variantRef: { resourceId: priced.variantId } },
+              priceGroupSelector: { kind: 'NO_GROUP' },
+              unitBasis: { quantity: expect.stringMatching(/^1(?:\.0+)?$/u), unitRef: { resourceId: priced.unitId } },
+            },
+            priceRef: { resourceId: setup.price.priceId },
+            revision: {
+              monetaryAmount: { amount: expect.stringMatching(/^250(?:\.0+)?$/u), currencyCode: 'CZK' },
+              revision: 2,
+            },
+          },
+        },
+      });
+      const after = yield* answered(world, yield* priceOf(requests, priced, query(priced, '1')));
+      expect(Schema.decodeUnknownSync(PriceSchema)(after).price).toMatchObject({
+        ...withAmount(priced),
+        amount: '250',
+        quantity: '1',
+      });
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),

@@ -1,12 +1,10 @@
 import { Layer } from 'effect';
 import { PrivacyDispatchLivenessSourceLive } from '../access/enforcement/privacy-dispatch-liveness.ts';
 
-import { AccessPrincipalKindSourceLive as principalKindSourceLive } from '../access/enforcement/actor.ts';
 import { AccessDecisionLogLive as decisionLogLive } from '../access/enforcement/decision-log.ts';
 import { DecisionCheckLive as decisionCheckLive } from '../access/enforcement/enforcement-live.ts';
 import { AccessIntentLive as intentLive } from '../access/enforcement/intent-reader.ts';
-import { LegalEntityCandidatesLive as legalEntityCandidatesLive } from '../access/enforcement/legal-entities.ts';
-import { AccessWorkloadBindingSourceLive as workloadBindingSourceLive } from '../access/workloads/bindings.ts';
+import { CompanySelectionReadersLive } from '../access/enforcement/legal-entities.ts';
 
 /**
  * The five ports the enforcement seam reads, ready to hand to `AccessDecisionLive` (CUTOVER-PLAN
@@ -35,10 +33,8 @@ import { AccessWorkloadBindingSourceLive as workloadBindingSourceLive } from '..
 export const AccessEnforcementPortsLive = Layer.mergeAll(
   intentLive,
   decisionLogLive,
-  principalKindSourceLive,
-  legalEntityCandidatesLive,
+  CompanySelectionReadersLive,
   decisionCheckLive,
-  workloadBindingSourceLive,
   PrivacyDispatchLivenessSourceLive,
 );
 

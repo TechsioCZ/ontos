@@ -42,15 +42,15 @@ const admittedFor = (caller: 'pricing' | 'privacy') =>
 
 /*
  * Pricing is the reviewed source (ADR-0036). Purchase Context verification answers a context bound to the
- * calling Principal; the Price Group resolution refuses a relayed customer any profile but their own; the proposal
- * basis completion binds the basis to its buyer. The `purchase-proposal-basis` Read, which also admits `pricing`, is
- * served outside this registration and binds every basis to its buyer too.
+ * calling Principal; the Price Group resolution refuses a relayed customer any profile but their own. The proposal
+ * basis completion is the buyer's own Action and admits no module (ruling of 13 Dec 2026, "Order chain triggers").
+ * The `purchase-proposal-basis` Read, which also admits `pricing`, is served outside this registration and binds every
+ * basis to its buyer too.
  */
 it('admits delegated Pricing calls to exactly the reviewed operations', () => {
   expect(admittedFor('pricing')).toStrictEqual([
     'identity commerce.customer-context.api.customer-price-group-resolution',
     'identity commerce.customer-context.api.pricing-purchase-context-verification commerce.storefront-client',
-    'identity commerce.customer-context.complete-purchase-proposal-basis',
   ]);
 });
 

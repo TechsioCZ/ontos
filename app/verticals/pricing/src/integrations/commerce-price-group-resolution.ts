@@ -8,7 +8,7 @@ import type {
   PriceGroupAssignmentResolutionRequest,
   PriceGroupAssignmentResolutionResponse,
 } from '@app/pricing-contracts/domain/price-group-interpretation';
-import { Effect, Redacted, Schema } from 'effect';
+import { Deferred, Effect, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { PriceGroupInterpretationDependencyFailure } from '../services/price-group-interpretation.service.ts';
@@ -122,6 +122,45 @@ export const makeCommerceResolutionPort = (dependencies: {
     return response;
   }),
 });
+
+const sameAssignment = Schema.toEquivalence(PriceGroupAssignmentResolutionRequestSchema);
+
+// A profile assignment names no Product. Within one alternatives evaluation the same seller, subject,
+// profile and instant share one outstanding question. Remove it before releasing any waiter: subsequent
+// attempts and absence replays must ask again. Publication has its own independent evidence reader.
+export const resolveAlternativeAssignments = (
+  owner: CommercePriceGroupResolutionPort,
+): CommercePriceGroupResolutionPort => {
+  type Question = Parameters<CommercePriceGroupResolutionPort['resolve']>[0];
+  const pending = new Map<
+    Question,
+    Deferred.Deferred<PriceGroupAssignmentResolutionResponse, PriceGroupInterpretationDependencyFailure>
+  >();
+  return {
+    resolve: (input) =>
+      Effect.suspend(() => {
+        for (const [question, answer] of pending) {
+          if (
+            input.sellingLegalEntityId === question.sellingLegalEntityId &&
+            sameAssignment(input.request, question.request)
+          ) {
+            return Deferred.await(answer);
+          }
+        }
+        const answer = Deferred.makeUnsafe<
+          PriceGroupAssignmentResolutionResponse,
+          PriceGroupInterpretationDependencyFailure
+        >();
+        pending.set(input, answer);
+        return Effect.suspend(() => owner.resolve(input)).pipe(
+          Effect.onExit((exit) => {
+            pending.delete(input);
+            return Deferred.done(answer, exit);
+          }),
+        );
+      }),
+  };
+};
 
 export const commercePriceGroupResolutionPortFromEnvironment = Effect.fn(
   'commercePriceGroupResolutionPortFromEnvironment',

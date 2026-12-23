@@ -19,7 +19,11 @@ import {
   fieldKeyText,
   optionsLayerKey,
 } from '../../shared/configuration/policy.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import {
+  BUSINESS_DEFAULTS_VERSION,
+  discoveryDefaultsV1,
+  discoveryDefaultsV2,
+} from '../../src/configuration/policy/defaults.ts';
 import { lexicalTierOrder } from '../../src/configuration/policy/schema.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -155,6 +159,10 @@ describe('Commerce Search business defaults v1', () => {
       'CONTENT_TITLE',
       'CONTENT_TEXT',
     ]);
+    expect(ok(decodeBusinessDefaults(discoveryDefaultsV2))).toBe(true);
+    expect(
+      discoveryDefaultsV2.options.fields.filter(({ enabled }) => !enabled).map(({ key }) => key.kind),
+    ).toStrictEqual(['CATEGORY_DESCRIPTION']);
     expect(options.fields.filter(({ enabled }) => !enabled).map(({ key }) => key.kind)).toStrictEqual([
       'CATEGORY_DESCRIPTION',
       'CONTENT_TEXT',

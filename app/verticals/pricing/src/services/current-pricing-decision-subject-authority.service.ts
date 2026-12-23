@@ -1,7 +1,17 @@
-import type { TrustedPrincipalContext } from '@app/core-runtime';
+import {
+  OperationContextUnavailable,
+  ReadHandlerUnavailable,
+  ReadPermissionDenied,
+  TrustedPrincipalContextSchema,
+} from '@app/core-runtime';
+import type { OperationalScope, TrustedPrincipalContext } from '@app/core-runtime';
 import type { PricingPurchaseContextVerificationEvidence } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
+import {
+  CurrentPricingDecisionRequestSchema,
+  PricingDecisionSubjectSchema,
+} from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
-import { Context, Data, Effect } from 'effect';
+import { Context, Data, Effect, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 export interface CurrentPricingDecisionSubjectAuthorityScope {
@@ -136,3 +146,132 @@ export class CurrentPricingDecisionSubjectAuthority extends Context.Service<
 >()(
   '@app/pricing/services/current-pricing-decision-subject-authority.service/CurrentPricingDecisionSubjectAuthority',
 ) {}
+
+export interface CurrentPricingDecisionTrustedScope {
+  readonly legalEntityId: string;
+  /** The receiving request's own verified context. Owner connections need its gateway provenance, so it is never copied. */
+  readonly principal: TrustedPrincipalContext;
+}
+
+export const resolveCurrentPricingDecisionTrustedScope = (
+  scope: OperationalScope,
+): Effect.Effect<CurrentPricingDecisionTrustedScope, OperationContextUnavailable> => {
+  const { legalEntityId } = scope;
+  if (legalEntityId === undefined) {
+    return Effect.fail(
+      new OperationContextUnavailable({
+        code: 'operation_context_unavailable',
+        reason: 'Current Pricing Decision requires a trusted Legal Entity scope',
+      }),
+    );
+  }
+  return Schema.decodeEffect(TrustedPrincipalContextSchema)(scope).pipe(
+    Effect.map((): CurrentPricingDecisionTrustedScope => ({ legalEntityId, principal: scope })),
+    Effect.mapError((cause) =>
+      Object.defineProperty(
+        new OperationContextUnavailable({
+          code: 'operation_context_unavailable',
+          reason: 'Current Pricing Decision requires a valid trusted Principal context',
+        }),
+        'cause',
+        { configurable: true, enumerable: false, value: cause },
+      ),
+    ),
+  );
+};
+
+const sameRequest = Schema.toEquivalence(CurrentPricingDecisionRequestSchema);
+type PricingDecisionSubject = typeof PricingDecisionSubjectSchema.Type;
+type VerifiedPurchaseSubject =
+  CurrentPricingDecisionSubjectAuthorityVerified['evidence']['subjectAuthority']['subject'];
+const sameSubject = (left: VerifiedPurchaseSubject, right: PricingDecisionSubject): boolean =>
+  Schema.is(PricingDecisionSubjectSchema)(left) && Schema.toEquivalence(PricingDecisionSubjectSchema)(left, right);
+
+const requestMatchesTrustedScope = (
+  input: CurrentPricingDecisionRequest,
+  trusted: CurrentPricingDecisionTrustedScope,
+): boolean =>
+  input.decision.tenantId === trusted.principal.tenantId &&
+  input.decision.commercialScope.sellingLegalEntityId === trusted.legalEntityId;
+
+export const currentPricingDecisionScopeDenied = (cause?: unknown): ReadPermissionDenied => {
+  const failure = new ReadPermissionDenied({
+    code: 'read_permission_denied',
+    reason: 'The Pricing Decision request does not match the trusted Tenant and Legal Entity context',
+  });
+  return cause === undefined
+    ? failure
+    : Object.defineProperty(failure, 'cause', {
+        configurable: true,
+        enumerable: false,
+        value: cause,
+      });
+};
+
+const subjectAuthorityUnavailable = (cause?: unknown): ReadHandlerUnavailable => {
+  const failure = new ReadHandlerUnavailable({
+    code: 'read_handler_unavailable',
+    reason: 'Current Pricing Decision subject authority could not be verified',
+  });
+  return cause === undefined
+    ? failure
+    : Object.defineProperty(failure, 'cause', {
+        configurable: true,
+        enumerable: false,
+        value: cause,
+      });
+};
+
+const verifiedAuthorityMatches = (
+  verified: CurrentPricingDecisionSubjectAuthorityVerified,
+  expected: CurrentPricingDecisionSubjectAuthorityInput,
+): boolean =>
+  verified.kind === 'CURRENT_PRICING_DECISION_SUBJECT_AUTHORITY_VERIFIED' &&
+  Schema.toEquivalence(TrustedPrincipalContextSchema)(verified.input.scope.principal, expected.scope.principal) &&
+  verified.input.scope.sellingLegalEntityId === expected.scope.sellingLegalEntityId &&
+  sameRequest(verified.input.request, expected.request) &&
+  verified.evidence.ownerRef === expected.request.decision.purchasingContext.contextRef &&
+  verified.evidence.ownerRevisionRef === expected.request.decision.purchasingContext.contextRevision &&
+  verified.evidence.verifiedScope.tenantId === expected.scope.principal.tenantId &&
+  verified.evidence.verifiedScope.legalEntityId === expected.scope.sellingLegalEntityId &&
+  verified.evidence.verifiedScope.channelId === expected.request.decision.commercialScope.channelId &&
+  verified.evidence.verifiedScope.marketId === expected.request.decision.commercialScope.marketId &&
+  verified.evidence.currentness.evaluatedAt === expected.request.decision.operationTime &&
+  verified.evidence.subjectAuthority.kind === expected.request.subject.kind &&
+  sameSubject(verified.evidence.subjectAuthority.subject, expected.request.subject) &&
+  (verified.evidence.subjectAuthority.kind !== 'PROFILE' ||
+    verified.evidence.subjectAuthority.actorPrincipalId === expected.scope.principal.principalId);
+
+/** Bind the whole request to the original caller before any Pricing source can observe it. */
+export const verifyCurrentPricingDecisionSubject = Effect.fn('CurrentPricingDecision.verifySubject')(
+  function* verifySubject(
+    input: CurrentPricingDecisionRequest,
+    trusted: CurrentPricingDecisionTrustedScope,
+    verifySubjectAuthority: CurrentPricingDecisionSubjectAuthorityService['verify'],
+  ) {
+    if (!requestMatchesTrustedScope(input, trusted)) {
+      return yield* currentPricingDecisionScopeDenied();
+    }
+    const authorityInput = {
+      request: input,
+      scope: {
+        principal: trusted.principal,
+        sellingLegalEntityId: trusted.legalEntityId,
+      },
+    } satisfies CurrentPricingDecisionSubjectAuthorityInput;
+    const verifiedAuthority = yield* verifySubjectAuthority(authorityInput).pipe(
+      Effect.catchTags({
+        CurrentPricingDecisionSubjectAuthorityRejected: (cause) =>
+          cause.pipe(currentPricingDecisionScopeDenied, Effect.fail),
+        CurrentPricingDecisionSubjectAuthorityUnavailable: (cause) =>
+          cause.pipe(subjectAuthorityUnavailable, Effect.fail),
+        CurrentPricingDecisionSubjectAuthorityUnverifiable: (cause) =>
+          cause.pipe(subjectAuthorityUnavailable, Effect.fail),
+      }),
+    );
+    if (!verifiedAuthorityMatches(verifiedAuthority, authorityInput)) {
+      return yield* subjectAuthorityUnavailable();
+    }
+    return verifiedAuthority;
+  },
+);

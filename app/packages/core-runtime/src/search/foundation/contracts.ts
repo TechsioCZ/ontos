@@ -11,8 +11,12 @@ import type { OperationalScope } from '../../operations/context.ts';
 import { LEGAL_ENTITY_SCOPES } from '../../operations/legal-entity-scope.ts';
 import { tokenizeLexicalText } from '../lexical/text.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
-import type { CoreSearchProjectionUnavailableError } from '../projection.ts';
-import { STRUCTURED_LEXEME_EXACT_SURFACE, STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE } from '../structured/build.ts';
+import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
+import {
+  STRUCTURED_LEXEME_EXACT_SURFACE,
+  STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE,
+  structuredIndexedTokens,
+} from '../structured/build.ts';
 import {
   compareCoreSearchText,
   CORE_SEARCH_WEIGHT_CLASSES,
@@ -44,7 +48,6 @@ import {
   STRUCTURED_LEXEME_SURFACE,
   STRUCTURED_MAX_LEXEME_POSITIONS,
   STRUCTURED_MAX_SCOPE_PREFIX_BYTES,
-  STRUCTURED_MAX_TOKEN_CODE_POINTS,
   STRUCTURED_MAX_VECTOR_BYTES,
   STRUCTURED_SEGMENT_FACET_VALUES,
   STRUCTURED_SEGMENT_OVERLAP_POSITIONS,
@@ -588,14 +591,12 @@ export interface CoreSearchValueSpan {
   readonly value: number;
 }
 
-const codePointLength = (text: string): number => text.match(/./gsu)?.length ?? 0;
-
 /**
  * The logical position layout of the field values of one level, the one layout every builder
  * uses: positions start at 1 and are consumed in profile role order, the values of one role in
  * their order; a value starts `STRUCTURED_VALUE_POSITION_GAP` after the last position of the
- * previous value, so no phrase crosses values, fields or roles; a token longer than
- * `STRUCTURED_MAX_TOKEN_CODE_POINTS` keeps its position but is not indexed. The axis is not cut.
+ * previous value, so no phrase crosses values, fields or roles; a token with nothing to index at
+ * its position (`structuredIndexedTokens`) keeps its position but has none. The axis is not cut.
  * A value without an indexed token has no span.
  */
 export const layoutCoreSearchFieldValues = (
@@ -604,21 +605,21 @@ export const layoutCoreSearchFieldValues = (
 ): readonly CoreSearchValueSpan[] => {
   const spans: CoreSearchValueSpan[] = [];
   let last = 0;
-  for (const { key } of profile.roles) {
+  for (const role of profile.roles) {
     for (const [value, field] of fields.entries()) {
       let position = last === 0 ? 1 : last + STRUCTURED_VALUE_POSITION_GAP;
       let from = 0;
       let to = 0;
-      for (const token of field.role === key ? tokenizeLexicalText(field.text) : []) {
+      for (const token of field.role === role.key ? tokenizeLexicalText(field.text) : []) {
         last = position;
-        if (codePointLength(token.normalized) <= STRUCTURED_MAX_TOKEN_CODE_POINTS) {
+        if (structuredIndexedTokens(token, role).length > 0) {
           from = from === 0 ? position : from;
           to = position;
         }
         position += 1;
       }
       if (from > 0) {
-        spans.push({ from, role: key, to, value });
+        spans.push({ from, role: role.key, to, value });
       }
     }
   }
@@ -742,19 +743,28 @@ const reasonOf = ({ fact, grants, locale, locus, members, revision, target }: Co
 /**
  * The evidence decision over ALL qualifying occurrences of one reason request: none, unique (one
  * distinct reason; the first qualifying occurrence is its witness) or ambiguous (several distinct
- * reasons, counted). Occurrences that differ only in positions or value slot are one reason; a
- * different member incidence or DISPLAY grant is another reason, so the decision never depends on
- * member order. The caller passes every qualifying occurrence; nothing is truncated.
+ * reasons, each with its first qualifying occurrence as witness, in document order). Occurrences
+ * that differ only in positions or value slot are one reason; a different member incidence or
+ * DISPLAY grant is another reason, so which reasons qualify never depends on member order. The
+ * caller passes every qualifying occurrence and receives a witness for every reason: nothing is
+ * truncated, so a consumer can set aside what its caller may not see before it names the rest.
  */
 export const decideCoreSearchOccurrences = (
   qualifying: readonly CoreSearchStructuredOccurrence[],
 ): CoreSearchStructuredOccurrenceDecision => {
-  const [first] = qualifying;
+  const witnesses = new Map<string, CoreSearchStructuredOccurrence>();
+  for (const occurrence of qualifying) {
+    const key = reasonOf(occurrence);
+    if (!witnesses.has(key)) {
+      witnesses.set(key, occurrence);
+    }
+  }
+  const occurrences = [...witnesses.values()];
+  const [first] = occurrences;
   if (first === undefined) {
     return { kind: 'none' };
   }
-  const reasons = new Set(qualifying.map(reasonOf)).size;
-  return reasons === 1 ? { kind: 'unique', occurrence: first } : { kind: 'ambiguous', reasons };
+  return occurrences.length === 1 ? { kind: 'unique', occurrence: first } : { kind: 'ambiguous', occurrences };
 };
 
 /* 3. The staff corpus ------------------------------------------------------------------------ */
@@ -833,6 +843,53 @@ export const CoreSearchStaffListAccessSchema = Schema.Struct({
   teamIds: Schema.Array(AccessTeamIdSchema.check(canonicalUuid)).check(Schema.isMaxLength(256)),
 });
 
+/** The most related entries one staff entry names. */
+export const CORE_SEARCH_STAFF_MAX_RELATED = 16;
+
+/**
+ * One entry of another unit a staff entry is related to: the target unit (one its registration declares in
+ * `relations`) and the target's record key. The entry also matches a query an admitted related entry matches, under
+ * the related unit's own authorization and field grants; nothing of the related entry is copied into it.
+ */
+export const CoreSearchStaffRelatedSchema = Schema.Struct({
+  recordKey: RecordKeySchema.check(storable),
+  unit: CoreSearchStaffUnitSchema,
+});
+export type CoreSearchStaffRelatedInput = typeof CoreSearchStaffRelatedSchema.Encoded;
+
+/**
+ * The stored reference of a related entry: the target unit key and its record key, joined by U+001F (a unit key is
+ * JSON, which escapes every control character, so the first separator splits it).
+ */
+export const coreSearchStaffRelatedRef = ({ recordKey, unit }: CoreSearchStaffRelatedInput): string =>
+  `${coreSearchStaffUnitKey(unit)}\u001F${recordKey}`;
+
+/**
+ * The alias keys of a unit's records: another key a related entry may name a record by (a Counterparty names its
+ * Party), written by the unit's own writer in the transaction that establishes the key. `aliases` names (alias key,
+ * record key) pairs, each alias key once; `moved` re-points every alias of one record key to another (a merged record);
+ * `complete` records that every alias of the unit's current owner data is written (its first build). The answer says
+ * whether the unit's aliases are complete.
+ */
+export const CoreSearchStaffAliasWriteSchema = Schema.Struct({
+  aliases: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ aliasKey: RecordKeySchema.check(storable), recordKey: RecordKeySchema.check(storable) }),
+    ).check(Schema.isMaxLength(1000)),
+  ),
+  complete: Schema.optionalKey(Schema.Boolean),
+  moved: Schema.optionalKey(
+    Schema.Struct({ from: RecordKeySchema.check(storable), to: RecordKeySchema.check(storable) }),
+  ),
+  unit: CoreSearchStaffUnitSchema,
+});
+export type CoreSearchStaffAliasWriteInput = typeof CoreSearchStaffAliasWriteSchema.Encoded;
+
+/** Whether a unit's aliases are complete after an alias write. */
+export interface CoreSearchStaffAliasWriteResult {
+  readonly complete: boolean;
+}
+
 /**
  * The visibility columns an owner writes with its entry, in one commit with its facts.
  * `legalEntityId` is the record's one canonical legal entity; it is absent for a record without one.
@@ -843,6 +900,10 @@ export const CoreSearchStaffEntryWriteColumnsSchema = Schema.Struct({
   expiresAtEpochMillis: Schema.optionalKey(Schema.Int),
   legalEntityId: Schema.optionalKey(StaffLegalEntityIdSchema),
   listAccess: CoreSearchStaffListAccessSchema,
+  /** The related entries of other units, each of a unit the registration declares in `relations`. */
+  related: Schema.optionalKey(
+    Schema.Array(CoreSearchStaffRelatedSchema).check(Schema.isMaxLength(CORE_SEARCH_STAFF_MAX_RELATED)),
+  ),
   unit: CoreSearchStaffUnitSchema,
 });
 /** The visibility columns every stored staff entry carries: the written ones and the unit epoch the store set. */
@@ -871,6 +932,12 @@ export interface CoreSearchStaffAuthorizedUnit {
   readonly hiddenWeightClasses: readonly CoreSearchWeightClass[];
   /** The companies whose entries this decision admits. */
   readonly legalEntityIds: readonly string[];
+  /**
+   * The unit's owner visibility function (`CoreSearchStaffOwnerVisibility.sqlFunction`), present
+   * exactly for an owner-checked unit: an entry is admitted only when the function, asked for the
+   * scope's principal, names its record.
+   */
+  readonly ownerFunction?: string;
   readonly predicate: ListAccessPredicate;
   /**
    * `coreSearchStaffRegistrationFingerprint` of the registration the decision was taken under. The
@@ -888,6 +955,12 @@ export interface CoreSearchStaffAuthorization {
 /** What decides the visible population of one read: authorization and each unit's serving epoch. */
 export interface CoreSearchStaffVisibility {
   readonly authorization: CoreSearchStaffAuthorization;
+  /**
+   * The record ids an owner visibility function names for the read's principal, by function name
+   * (the in-memory stand-in of the function PostgreSQL calls in the page statement); a function it
+   * does not know names nothing.
+   */
+  readonly ownerVisible?: (sqlFunction: string) => ReadonlySet<string>;
   /** Serving epoch by `coreSearchStaffUnitKey`; a unit without one serves nothing. */
   readonly servingEpochs: ReadonlyMap<string, string>;
 }
@@ -908,6 +981,7 @@ export interface CoreSearchStaffHiddenFields {
 export const coreSearchStaffHiddenFields = (
   columns: CoreSearchStaffEntryColumns | undefined,
   visibility: CoreSearchStaffVisibility,
+  resourceId?: string,
 ): CoreSearchStaffHiddenFields | undefined => {
   if (columns === undefined) {
     return undefined;
@@ -918,10 +992,12 @@ export const coreSearchStaffHiddenFields = (
   }
   const { legalEntityId } = columns;
   const admitting = visibility.authorization.units.filter(
-    ({ legalEntityIds, predicate, tenantWide, unit }) =>
+    ({ legalEntityIds, ownerFunction, predicate, tenantWide, unit }) =>
       coreSearchStaffUnitKey(unit) === unitKey &&
       (legalEntityId === undefined ? tenantWide : legalEntityIds.includes(legalEntityId)) &&
-      evaluateListAccessPredicate(predicate, columns.listAccess),
+      evaluateListAccessPredicate(predicate, columns.listAccess) &&
+      (ownerFunction === undefined ||
+        (resourceId !== undefined && visibility.ownerVisible?.(ownerFunction).has(resourceId) === true)),
   );
   return admitting.length === 0
     ? undefined
@@ -1081,7 +1157,7 @@ export const coreSearchStaffVisibleDocuments = (
   profile: Pick<CoreSearchStructuredProfile, 'roles'>,
 ): readonly StructuredIndexDocument[] =>
   documents.flatMap((document) => {
-    const hidden = coreSearchStaffHiddenFields(document.staff, visibility);
+    const hidden = coreSearchStaffHiddenFields(document.staff, visibility, document.resourceId);
     return hidden === undefined ? [] : [coreSearchStaffCallerDocument(document, hidden, profile)];
   });
 
@@ -1148,7 +1224,11 @@ export const coreSearchStaffAuthorizationDigest = (authorization: CoreSearchStaf
       .toSorted(compareCoreSearchText),
   );
 
-/** The visibility dimensions Core Access evaluates for a staff entry. */
+/**
+ * The visibility dimensions Core Access evaluates for a staff entry. `unrecorded-legal-entity`: the
+ * unit's governed read is decided in the selected company, but its records record no company, so
+ * its entries name none and the company question admits them (`CoreSearchStaffListRead.legalEntityScope`).
+ */
 export const CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS = [
   'amount',
   'assigned',
@@ -1156,6 +1236,7 @@ export const CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS = [
   'legal-entity',
   'record-key',
   'team',
+  'unrecorded-legal-entity',
 ] as const;
 
 /** How a unit takes part in staff search. A missing declaration is never an allow. */
@@ -1227,28 +1308,67 @@ export interface CoreSearchStaffFieldGate {
 }
 
 /**
- * The governed LIST read of a unit. `readKey` names the owner's LIST-equivalent read; its access
- * declaration (with its company scope) and its field read groups are those of that read's
- * registered descriptor, which the governed path resolves and checks before a registration reaches
- * Core. `fieldGates` names the gates of every mapped field exactly once.
+ * The governed staff read of a unit: the owner's LIST read, or, for a unit the owner lists nowhere,
+ * its governed detail read. `readKey` names it; its access declaration and its field read groups
+ * are those of that read's registered descriptor, which the governed path resolves and checks
+ * before a registration reaches Core. `fieldGates` names the gates of every mapped field exactly
+ * once. `legalEntityScope` is present only when the read is decided in another company context
+ * than the unit's entries record (`unrecorded-legal-entity`: a `required` read over entries that
+ * name no company).
  */
 export interface CoreSearchStaffListRead {
   readonly accessDeclaration: AccessDeclaration;
   readonly accessFieldGroups: readonly AccessFieldGroup[];
   readonly fieldGates: readonly CoreSearchStaffFieldGate[];
+  readonly legalEntityScope?: CoreSearchStaffLegalEntityScope;
   readonly readKey: string;
 }
 
 /**
- * One unit offered to a staff corpus: its identity, what its owner declares, the field mapping and
- * the governed LIST read the unit's records are listed under (absent: none, so never indexed).
+ * The owner's published staff visibility function of a unit whose record visibility Core Access
+ * cannot evaluate alone (DATABASE_TRUST_BOUNDARIES, "Owner-published read functions"):
+ * `<schema>.<name>(principal uuid) returns setof text`, STABLE and read-only, granted to
+ * `ontos_runtime`. It answers the record ids of the unit the principal may see in the Tenant and
+ * company of the session scope, by the same rules as the owner's detail read. Its presence makes the
+ * unit owner-checked: Core's page statement admits an entry of the unit only when the function names
+ * it, in the page's own snapshot, so hidden records never leave PostgreSQL and every count is exact.
+ */
+export interface CoreSearchStaffOwnerVisibility {
+  /** Schema-qualified function name (`coreSearchStaffOwnerFunctionPattern`). */
+  readonly sqlFunction: string;
+}
+
+/** The grammar of an owner visibility function name: one lowercase schema and one lowercase name. */
+export const CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN = /^[a-z][a-z\d_]{0,62}\.[a-z][a-z\d_]{0,62}$/u;
+
+/**
+ * One unit offered to a staff corpus: its identity, what its owner declares, the field mapping, the
+ * governed staff read its visibility is decided under (absent: none, so never indexed) and, for an
+ * owner-checked unit, the owner's batched visibility read.
  */
 export interface CoreSearchStaffUnitRegistration {
   readonly declaration: CoreSearchStaffUnitDeclaration;
   readonly fields: CoreSearchStaffFieldMapping;
   readonly listRead?: CoreSearchStaffListRead;
+  readonly ownerVisibility?: CoreSearchStaffOwnerVisibility;
+  /**
+   * The units of other owners whose entries the unit's entries may be related to (`CoreSearchStaffRelatedSchema`):
+   * an entry also matches what an admitted related entry matches.
+   */
+  readonly relations?: readonly CoreSearchStaffUnitInput[];
   readonly unit: CoreSearchStaffUnitInput;
 }
+
+/** Whether `registration` declares `target` as a unit its entries may be related to. */
+export const coreSearchStaffRelationDeclared = (
+  registration: Pick<CoreSearchStaffUnitRegistration, 'relations'>,
+  target: CoreSearchStaffUnitInput,
+): boolean =>
+  (registration.relations ?? []).some((unit) => coreSearchStaffUnitKey(unit) === coreSearchStaffUnitKey(target));
+
+/** Whether Core's candidates of the unit pass the owner's batched visibility read before release. */
+export const isCoreSearchStaffOwnerChecked = (registration: Pick<CoreSearchStaffUnitRegistration, 'ownerVisibility'>) =>
+  registration.ownerVisibility !== undefined;
 
 const FIELD_READ = 'field_read';
 
@@ -1321,16 +1441,21 @@ const EXACT_READ_ONLY = 'the unit is not searchable, only read exactly by refere
  * (`admitCoreSearchStaffUnit`) and the LIST read the registration binds. A unit without records to
  * search is exact-lookup only when its owner serves an exact lookup and nothing to search otherwise.
  * A registration without a LIST read, or with field gates the corpus cannot represent, is
- * exact-lookup only (when the owner serves an exact lookup) or blocked, with the reason. Only an
- * `indexed` registration is provisioned and searched; Shell adoption reports exactly this decision.
+ * exact-lookup only (when the owner serves an exact lookup) or blocked, with the reason. An
+ * owner-checked registration (`ownerVisibility`) is indexed although Core Access cannot evaluate its
+ * visibility alone: the owner's batched visibility read decides every candidate before release. Only
+ * an `indexed` registration is provisioned and searched; Shell adoption reports exactly this decision.
  */
 export const admitCoreSearchStaffRegistration = (
   registration: CoreSearchStaffUnitRegistration,
 ): CoreSearchStaffAdoption => {
-  const admission = admitCoreSearchStaffUnit(registration.declaration);
-  if (admission.kind === 'nothing-to-search') {
-    return registration.declaration.exactLookup ? exactOrBlocked(true, EXACT_READ_ONLY) : admission;
+  const declared = admitCoreSearchStaffUnit(registration.declaration);
+  if (declared.kind === 'nothing-to-search') {
+    return registration.declaration.exactLookup ? exactOrBlocked(true, EXACT_READ_ONLY) : declared;
   }
+  const admission: CoreSearchStaffAdoption = isCoreSearchStaffOwnerChecked(registration)
+    ? { kind: 'indexed' }
+    : declared;
   const reason = admission.kind === 'indexed' ? listReadIssue(registration) : undefined;
   if (reason === undefined) {
     return admission;
@@ -1363,10 +1488,11 @@ const canonicalAccessFieldGroup = ({ fields, modes, selectors, ...rest }: Access
  * keep their order, as it lays out their positions. An identical registration has the identical
  * fingerprint, so a reconciliation keeps its unit and epochs; any change of mapping, company scope
  * or authority is another fingerprint, a new incarnation of the unit that serves nothing until it
- * is rebuilt.
+ * is rebuilt. The read's own company context and the owner visibility read take part only when
+ * present, so a registration without them keeps the fingerprint it had before they existed.
  */
 export const coreSearchStaffRegistrationFingerprint = (
-  { declaration, fields, listRead, unit }: CoreSearchStaffUnitRegistration,
+  { declaration, fields, listRead, ownerVisibility, relations, unit }: CoreSearchStaffUnitRegistration,
   profileFingerprint: string,
 ): string =>
   coreSearchStableDigest([
@@ -1391,7 +1517,10 @@ export const coreSearchStaffRegistrationFingerprint = (
           listRead.fieldGates
             .map(({ field, gates }) => [field, sortedTexts(gates)] as const)
             .toSorted(([left], [right]) => compareCoreSearchText(left, right)),
+          ...(listRead.legalEntityScope === undefined ? [] : [listRead.legalEntityScope]),
         ],
+    ...(ownerVisibility === undefined ? [] : [[ownerVisibility.sqlFunction]]),
+    ...(relations === undefined ? [] : [['relations', sortedTexts(relations.map(coreSearchStaffUnitKey))]]),
   ]);
 
 /**
@@ -1520,6 +1649,11 @@ export interface CoreSearchStaffWriteResult {
  */
 export interface CoreSearchStaffPage extends CoreSearchStructuredPage {
   readonly unavailableUnits: readonly CoreSearchStaffUnitInput[];
+}
+
+/** Ranked staff references for discovery, without member, code or occurrence details. */
+export interface CoreSearchStaffReferencePage extends Omit<CoreSearchStaffPage, 'hits'> {
+  readonly references: readonly Pick<CoreSearchProjectionHit, 'ref' | 'title'>[];
 }
 
 /** What a staff write or epoch command can fail with. */

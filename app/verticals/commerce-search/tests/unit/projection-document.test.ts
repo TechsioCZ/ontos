@@ -78,7 +78,7 @@ const empty = { ...family, state: 'ESTABLISHED_EMPTY' };
 const candidate = {
   _tag: 'CANDIDATE',
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+  categories: { ancestors: [], direct: [] },
   docDigest: 'b'.repeat(64),
   lifecycle: 'ACTIVE',
   locale: 'cs-CZ',
@@ -90,7 +90,7 @@ const candidate = {
   vector: {
     attributes: family,
     brand: empty,
-    classification: { assignments: 0, hierarchy: 0 },
+    classification: empty,
     codes: family,
     localized: { revision: 1, state: 'PRESENT' },
     measurementUnits: empty,
@@ -708,7 +708,7 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
     const dualUses = ['MATCH', 'DISPLAY'] as const;
     const extraUses = [...dualUses, 'FACET'] as const;
     const ancestorRef = ref('product-category', '5');
-    const revision = { assignments: 1, hierarchy: 1 };
+    const classification = { digest: 'd'.repeat(64), state: 'PRESENT' } as const;
     const row = {
       ...candidate,
       categories: {
@@ -727,9 +727,8 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
           { categoryRef: ref('product-category', '8'), label: label('Facet path', 'FACET'), uses: ['FACET'] },
           { categoryRef: display, label: label('Display assignment', 'DISPLAY'), uses: ['DISPLAY'] },
         ],
-        revision,
       },
-      vector: { ...candidate.vector, classification: revision },
+      vector: { ...candidate.vector, classification },
     };
     const enabled = yield* Effect.fromNullishOr(
       yield* buildDiscoveryDocument({ ...input, binding: bindingFor(makeProfile(['c', 't', 'v'])), row }),
@@ -767,7 +766,6 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
     expect(decodeField(categoryFields?.[3], 'member')).toBeUndefined();
     const disabled = yield* buildDiscoveryDocument({ ...input, row });
     expect(textOf(disabled?.structured?.fields)).toEqual([{ role: 't', text: candidate.title.text }]);
-    const basis = 'assignments:1;hierarchy:1';
     const hit: CoreSearchProjectionHit = {
       archived: enabled.archived,
       facets: enabled.facets,
@@ -775,11 +773,7 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
       ref: enabled.ref,
       title: enabled.title,
     };
-    expect(decodeDiscoveryDirectCategoryIds(hit, basis)).toEqual([
-      direct.resourceId,
-      dual.resourceId,
-      display.resourceId,
-    ]);
+    expect(decodeDiscoveryDirectCategoryIds(hit)).toEqual([direct.resourceId, dual.resourceId, display.resourceId]);
     const ancestor = yield* Effect.fromNullishOr(row.categories.ancestors[0]);
     const rejected = (categories: { readonly ancestors?: readonly unknown[]; readonly direct?: readonly unknown[] }) =>
       buildDiscoveryDocument({
@@ -835,11 +829,26 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
       ancestors: [{ ...ancestor, label: { ...label('Ancestor'), uses: ['MATCH', 'FACET'] } }],
     });
     expect(badLabel.reason).toBe('UNREPRESENTABLE');
-    expect(decodeDiscoveryDirectCategoryIds(enabled, 'assignments:1;hierarchy:2')).toBeUndefined();
+    // The document states the digest of the Product's own classification, never a tenant-wide revision.
+    const stampKey = 'commerce.classification.v3.digest';
+    const stamp = enabled.metadata.find(({ key }) => key === stampKey);
+    expect(stamp).toEqual({ key: stampKey, kind: 'string', value: `PRESENT:${'d'.repeat(64)}` });
+    const restamped = (value: string) => ({
+      ...enabled,
+      metadata: enabled.metadata.map((field) =>
+        field.kind === 'string' && field.key === stampKey ? { ...field, value } : field,
+      ),
+    });
+    expect(decodeDiscoveryDirectCategoryIds(restamped('assignments:1;hierarchy:1'))).toBeUndefined();
+    expect(decodeDiscoveryDirectCategoryIds(restamped(`PRESENT:${'D'.repeat(64)}`))).toBeUndefined();
+    expect(decodeDiscoveryDirectCategoryIds(restamped(`ESTABLISHED_EMPTY:${'d'.repeat(64)}`))).toBeUndefined();
+    expect(
+      decodeDiscoveryDirectCategoryIds({ ...enabled, metadata: [...enabled.metadata, ...(stamp ? [stamp] : [])] }),
+    ).toBeUndefined();
     expect(enabled.sourceRevision).toBe(candidate.docDigest);
     expect(enabled.searchableText).toEqual([]);
     const oldDocument = { ...enabled, metadata: [] };
-    expect(decodeDiscoveryDirectCategoryIds(oldDocument, basis)).toBeUndefined();
+    expect(decodeDiscoveryDirectCategoryIds(oldDocument)).toBeUndefined();
     expect(discoveryDocumentDigest(enabled)).not.toBe(discoveryDocumentDigest(oldDocument));
     const malformed = {
       ...enabled,
@@ -847,39 +856,39 @@ it.effect('indexes exact-locale direct and ancestor category labels only with bo
         field.kind === 'strings' ? { ...field, value: ['not-a-category-id'] } : field,
       ),
     };
-    expect(decodeDiscoveryDirectCategoryIds(malformed, basis)).toBeUndefined();
+    expect(decodeDiscoveryDirectCategoryIds(malformed)).toBeUndefined();
     const gap = {
       ...enabled,
       metadata: enabled.metadata.map((field) =>
-        field.kind === 'strings' ? { ...field, key: 'commerce.classification.v2.direct.1' } : field,
+        field.kind === 'strings' ? { ...field, key: 'commerce.classification.v3.direct.1' } : field,
       ),
     };
-    expect(decodeDiscoveryDirectCategoryIds(gap, basis)).toBeUndefined();
+    expect(decodeDiscoveryDirectCategoryIds(gap)).toBeUndefined();
   }),
 );
 
 it.effect('attests empty direct assignments and rejects evidence that exceeds the Core metadata bound', () =>
   Effect.gen(function* verifyCategoryEvidenceBounds() {
     const document = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument(input));
-    const emptyBasis = 'assignments:0;hierarchy:0';
-    expect(decodeDiscoveryDirectCategoryIds(document, emptyBasis)).toEqual([]);
+    expect(decodeDiscoveryDirectCategoryIds(document)).toEqual([]);
     const impossibleAssignment = {
       ...document,
       metadata: document.metadata.map((field) =>
         field.kind === 'strings' ? { ...field, value: [ref('product-category', '4').resourceId] } : field,
       ),
     };
-    expect(decodeDiscoveryDirectCategoryIds(impossibleAssignment, emptyBasis)).toBeUndefined();
+    // Ids under the digest of an established-empty classification are a contradiction, never a proof.
+    expect(decodeDiscoveryDirectCategoryIds(impossibleAssignment)).toBeUndefined();
     expect(
-      decodeDiscoveryDirectCategoryIds(
-        { ...document, metadata: document.metadata.filter(({ kind }) => kind !== 'strings') },
-        'assignments:0;hierarchy:0',
-      ),
+      decodeDiscoveryDirectCategoryIds({
+        ...document,
+        metadata: document.metadata.filter(({ kind }) => kind !== 'strings'),
+      }),
     ).toBeUndefined();
 
-    const revision = { assignments: 2, hierarchy: 3 };
+    const classification = { digest: 'e'.repeat(64), state: 'PRESENT' } as const;
     // Catalog states every direct assignment; only the Core metadata layout (49 fields of 400 ids beside the
-    // basis) bounds what a document can carry, and a Product beyond it is withheld whole, never cut.
+    // digest) bounds what a document can carry, and a Product beyond it is withheld whole, never cut.
     const metadataCapacity = 49 * 400;
     const direct = Array.from({ length: metadataCapacity + 1 }, (_, index) => ({
       categoryRef: {
@@ -890,29 +899,29 @@ it.effect('attests empty direct assignments and rejects evidence that exceeds th
     }));
     const row = (count: number) => ({
       ...candidate,
-      categories: { ancestors: [], direct: direct.slice(0, count), revision },
-      vector: { ...candidate.vector, classification: revision },
+      categories: { ancestors: [], direct: direct.slice(0, count) },
+      vector: { ...candidate.vector, classification },
     });
     const chunked = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, row: row(401) }));
     expect(
       chunked.metadata.flatMap((field) =>
-        field.kind === 'strings' && field.key.startsWith('commerce.classification.v2.direct.')
+        field.kind === 'strings' && field.key.startsWith('commerce.classification.v3.direct.')
           ? [field.value.length]
           : [],
       ),
     ).toEqual([50, 1]);
-    expect(decodeDiscoveryDirectCategoryIds(chunked, 'assignments:2;hierarchy:3')).toEqual(
+    expect(decodeDiscoveryDirectCategoryIds(chunked)).toEqual(
       direct.slice(0, 401).map(({ categoryRef }) => categoryRef.resourceId),
     );
     const manyDirectCategories = 4097;
     const large = yield* Effect.fromNullishOr(
       yield* buildDiscoveryDocument({ ...input, row: row(manyDirectCategories) }),
     );
-    expect(decodeDiscoveryDirectCategoryIds(large, 'assignments:2;hierarchy:3')).toEqual(
+    expect(decodeDiscoveryDirectCategoryIds(large)).toEqual(
       direct.slice(0, manyDirectCategories).map(({ categoryRef }) => categoryRef.resourceId),
     );
     const full = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument({ ...input, row: row(metadataCapacity) }));
-    expect(decodeDiscoveryDirectCategoryIds(full, 'assignments:2;hierarchy:3')).toHaveLength(metadataCapacity);
+    expect(decodeDiscoveryDirectCategoryIds(full)).toHaveLength(metadataCapacity);
     const overflow = yield* buildDiscoveryDocument({ ...input, row: row(direct.length) }).pipe(Effect.flip);
     expect(overflow.reason).toBe('UNREPRESENTABLE');
   }),
@@ -1057,4 +1066,22 @@ it.effect('projects thousands of long exact codes, each with its own occurrence 
     expect(projected.every(({ source }) => source?.fact === codeFact('HISTORICAL_SKU', '0'))).toBe(true);
     expect(decodeCode(projected.at(-1))).toMatchObject({ code: 'HISTORICAL_SKU', reasonEligible: false });
   }),
+);
+
+it.effect(
+  'G7 #1703: a projected Product stores no price or stock, so a restored copy cannot revive a changed price context',
+  () =>
+    Effect.gen(function* priceNeverStored() {
+      const document = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument(input));
+      // The profile asks for the price metric, yet the document carries no Catalog price value to restore: it is
+      // unknown. Restoring an old generation therefore cannot bring back a private price of another context.
+      expect(document.structured?.members.map(({ metrics }) => metrics)).toEqual([
+        [{ key: 'price', value: { kind: 'unknown' } }],
+      ]);
+      expect(document.structured?.metrics).toEqual([]);
+      expect(document.metadata.some(({ key }) => key.toLowerCase().includes('price'))).toBe(false);
+      expect(
+        document.structured?.members.some(({ metrics }) => metrics.some(({ key }) => key === 'availability')),
+      ).toBe(false);
+    }),
 );

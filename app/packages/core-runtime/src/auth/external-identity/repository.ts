@@ -826,6 +826,17 @@ const read = (
     );
   });
 
+const projectResolution = (binding: ExternalIdentityBindingRecord) =>
+  Schema.decodeEffect(ResolveExternalSubjectResultSchema)({
+    authBindingId: binding.authBindingId,
+    authenticationNamespaceId: binding.authenticationNamespaceId,
+    bindingRevision: binding.bindingRevision,
+    bindingStatus: 'active' as const,
+    outcome: 'RESOLVED' as const,
+    principalId: binding.principalId,
+    tenantId: binding.tenantId,
+  }).pipe(Effect.mapError((cause) => persistenceFailure('The resolved external identity result is malformed', cause)));
+
 const resolve = (
   transaction: ScopedTransactionExecutor,
   dependencies: ExternalIdentityRepositoryDependencies,
@@ -865,18 +876,52 @@ const resolve = (
       return yield* invalid('The authentication admission does not match the current Core binding');
     }
     yield* validateCurrentBinding(binding);
-    return yield* Schema.decodeEffect(ResolveExternalSubjectResultSchema)({
-      authBindingId: binding.authBindingId,
-      authenticationNamespaceId: binding.authenticationNamespaceId,
-      bindingRevision: binding.bindingRevision,
-      bindingStatus: 'active' as const,
-      outcome: 'RESOLVED' as const,
-      principalId: binding.principalId,
-      tenantId: binding.tenantId,
-    }).pipe(
-      Effect.mapError((cause) => persistenceFailure('The resolved external identity result is malformed', cause)),
-    );
+    return yield* projectResolution(binding);
   });
+
+export const resolveAdmittedSessionSubject = Effect.fn('ExternalIdentityRepository.resolveAdmittedSessionSubject')(
+  function* resolveAdmittedSessionSubject(
+    transaction: ScopedTransactionExecutor,
+    registry: AuthenticationNamespaceRegistryService,
+    input: {
+      readonly admission: ExternalIdentityAdmissionContext;
+      readonly sessionRef: string;
+      readonly subject: ExternalAuthenticationSubject;
+      readonly tenantId: string;
+    },
+  ) {
+    const { admission, sessionRef, subject, tenantId } = input;
+    if (
+      admission.match.kind !== 'subject' ||
+      admission.match.expected.authContextRef !== sessionRef ||
+      admission.match.expected.operationRef !== 'core.identity.resolve-session-subject'
+    ) {
+      return yield* invalid('The admission does not match the receiving session');
+    }
+    yield* requireSubjectAdmission(admission, subject, tenantId);
+    const registration = yield* registrationFrom({ registry }, subject.authenticationNamespaceId);
+    yield* ensureSubjectAllowed(subject, registration);
+    if (!registration.allowedAudiences.includes(admission.match.expected.audience)) {
+      return yield* invalid('Unregistered session audience');
+    }
+    const loaded = yield* loadBySubject(transaction, { ...subject, provider: registration.provider, tenantId });
+    if (Option.isNone(loaded)) {
+      return yield* notFound('The verified external subject has no Core binding');
+    }
+    const binding = loaded.value;
+    yield* validateRegistration(binding, registration);
+    if (
+      binding.tenantId !== tenantId ||
+      binding.authenticationNamespaceId !== subject.authenticationNamespaceId ||
+      binding.providerSubjectId !== subject.providerSubjectId ||
+      binding.subjectType !== subject.subjectType
+    ) {
+      return yield* invalid('The binding does not match the admitted session');
+    }
+    yield* validateCurrentBinding(binding);
+    return yield* projectResolution(binding);
+  },
+);
 
 export const externalIdentityRepositoryFromTransaction = (
   transaction: ScopedTransactionExecutor,

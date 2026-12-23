@@ -71,7 +71,7 @@ it.live('reads and overwrites what a source re-import holds about a Product', ()
         operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, Requirements>,
       ) =>
         runtime.transaction((transaction) =>
-          installOperationalScope(transaction, scope).pipe(Effect.flatMap(operation)),
+          installOperationalScope(transaction, scope).pipe(Effect.flatMap(operation), withUnrecordedStaffWrites),
         );
       const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)({
         moduleId: 'commerce.catalog',
@@ -120,18 +120,16 @@ it.live('reads and overwrites what a source re-import holds about a Product', ()
       );
       const setTexts = (expectedRevision: number, shortDescription: string) =>
         inTenant((transaction) =>
-          localizedProductFactsPersistenceForScope(transaction, scope)
-            .changeProduct({
-              actionInvocationId: randomUUID(),
-              evidenceRefs: ['fixture:erp'],
-              expectedRevision,
-              locale: 'cs-CZ',
-              principalId,
-              productRef,
-              reason: 'ERP product import',
-              value: { facts: { description: 'Long text', name: 'Židle', shortDescription }, kind: 'SET' },
-            })
-            .pipe(withUnrecordedStaffWrites),
+          localizedProductFactsPersistenceForScope(transaction, scope).changeProduct({
+            actionInvocationId: randomUUID(),
+            evidenceRefs: ['fixture:erp'],
+            expectedRevision,
+            locale: 'cs-CZ',
+            principalId,
+            productRef,
+            reason: 'ERP product import',
+            value: { facts: { description: 'Long text', name: 'Židle', shortDescription }, kind: 'SET' },
+          }),
         );
 
       expect(yield* setTexts(0, 'First short text')).toEqual({ kind: 'CHANGED', revision: 1 });

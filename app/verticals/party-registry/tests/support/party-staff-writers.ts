@@ -24,6 +24,7 @@ export const withStubbedPersistenceStaffWriters = Effect.provideService(
 export const UnrecordedPartyStaffWritersLive = Layer.succeed(CoreSearchStaffWriters, {
   forTransaction: () =>
     Effect.succeed({
+      alias: () => Effect.succeed({ complete: true }),
       changeEpoch: () => Effect.die('a business transaction changes no staff epoch'),
       write: () => Effect.succeed({ applied: true }),
     }),

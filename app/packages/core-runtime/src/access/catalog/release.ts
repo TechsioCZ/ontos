@@ -11,7 +11,7 @@ import { projectPublishedCatalog } from '../changes/publication.ts';
 import type { PublishedDescriptorInput } from '../changes/publication.ts';
 import type { CatalogDigest, CatalogSnapshotId, ModuleKey } from '../ids.ts';
 import { CatalogDigestSchema, CatalogSnapshotIdSchema } from '../ids.ts';
-import type { CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
+import type { CatalogRetirement, CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
 import { ACCESS_MODEL_PARSE_OPTIONS, CatalogSnapshotSchema } from '../model.ts';
 import { stableUuid } from './stable-id.ts';
 
@@ -33,6 +33,8 @@ export interface BuildAccessCatalogReleaseInput {
   readonly modules: readonly AccessCatalogModule[];
   /** The instant the release is published at; Core mints it, the builder never reads a clock. */
   readonly publishedAt: Date;
+  /** The capabilities the release retires; none for a tenant's initial release. */
+  readonly retired?: readonly CatalogRetirement[];
 }
 
 const compareText = (left: string, right: string): number => {
@@ -89,14 +91,23 @@ const digestOfLines = (lines: readonly string[], supersedes?: CatalogDigest): Ca
   return CatalogDigestSchema.make(Hex.encode(sha256(utf8ToBytes(identity.join(LINE_SEPARATOR)))));
 };
 
+/** A retirement is part of the release too, after every entry; a release that retires nothing keeps its old text. */
+const retirementLines = (retired: readonly CatalogRetirement[]): readonly string[] =>
+  [...retired]
+    .toSorted((left, right) => compareText(left.key, right.key))
+    .map(({ key, moduleKey, reason, retiredIn }) =>
+      ['retired', key, moduleKey, reason, retiredIn].join(FIELD_SEPARATOR),
+    );
+
 /**
- * The release identity: SHA-256 over the canonical text of its entries. Content that returns to an
+ * The release identity: SHA-256 over the canonical text of its entries and retirements. Content that returns to an
  * earlier release is a new release that names what it supersedes, so a release is never reverted to.
  */
 export const catalogReleaseDigest = (
   entries: readonly CatalogSnapshotEntry[],
   supersedes?: CatalogDigest,
-): CatalogDigest => digestOfLines(catalogReleaseLines(entries), supersedes);
+  retired: readonly CatalogRetirement[] = [],
+): CatalogDigest => digestOfLines([...catalogReleaseLines(entries), ...retirementLines(retired)], supersedes);
 
 /**
  * The release identifier is its digest, so the same content is the same release. A retried
@@ -123,7 +134,7 @@ export const verifiedRelease = (release: StoredRelease, previous?: CatalogSnapsh
   }
   const entries = publishedEntriesOf(release);
   const matches = (encoding: Encoding) => {
-    const lines = encodedLines(entries, encoding);
+    const lines = [...encodedLines(entries, encoding), ...retirementLines(release.retired ?? [])];
     return (
       digestOfLines(lines) === release.digest ||
       (previous !== undefined &&
@@ -139,7 +150,10 @@ export const verifiedRelease = (release: StoredRelease, previous?: CatalogSnapsh
         entry.searchAliasesRecorded === undefined &&
         entry.admitsAdminSurface === undefined,
     ) &&
-      (matches('ordered') || (entries.every((entry) => entry.fields === undefined) && matches('beforeFields'))))
+      (matches('ordered') ||
+        ((release.retired?.length ?? 0) === 0 &&
+          entries.every((entry) => entry.fields === undefined) &&
+          matches('beforeFields'))))
   );
 };
 
@@ -149,7 +163,7 @@ export const verifiedRelease = (release: StoredRelease, previous?: CatalogSnapsh
  */
 export const publishedBeforeFields = (release: StoredRelease, declared: readonly CatalogSnapshotEntry[]): boolean => {
   const entries = publishedEntriesOf(release);
-  if (entries.some((entry) => entry.fields !== undefined)) {
+  if ((release.retired?.length ?? 0) > 0 || entries.some((entry) => entry.fields !== undefined)) {
     return false;
   }
   const moduleKeys = new Set<string>(entries.map(({ moduleKey }) => moduleKey));
@@ -224,16 +238,14 @@ export const buildAccessCatalogRelease = (
       ? { ...entry, searchAliasesRecorded: true as const }
       : entry,
   );
-  const digest = catalogReleaseDigest(entries);
+  const retired = input.retired ?? [];
+  const digest = catalogReleaseDigest(entries, undefined, retired);
+  const release = { digest, entries, id: catalogReleaseId(digest), publishedAt: input.publishedAt };
+  // A release that retires nothing carries no retirement field, as every release before retirements existed.
   const snapshot = Schema.decodeResult(
     CatalogSnapshotSchema,
     ACCESS_MODEL_PARSE_OPTIONS,
-  )({
-    digest,
-    entries,
-    id: catalogReleaseId(digest),
-    publishedAt: input.publishedAt,
-  });
+  )(retired.length === 0 ? release : { ...release, retired });
   return Result.isSuccess(snapshot)
     ? Result.succeed(snapshot.success)
     : Result.fail(

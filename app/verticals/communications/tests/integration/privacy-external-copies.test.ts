@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { eq } from 'drizzle-orm';
+import { eq, getTableName } from 'drizzle-orm';
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
@@ -108,14 +108,29 @@ const submitted = Effect.fn('ExternalCopiesTest.submitted')(function* submit(pro
   return { adapter, attempt, intentId, world };
 });
 
+const text = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const textRows = (rows: readonly object[]) => rows.map((row) => text(row));
+
 const rowsOf = (world: World) =>
   world.database.inTenant(world.tenantId, (transaction) =>
-    Effect.all(COMMUNICATIONS_TABLES.map((table) => transaction.select().from(table))).pipe(
-      Effect.map((tables) => Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(tables)),
-    ),
+    Effect.all(COMMUNICATIONS_TABLES.map((table) => transaction.select().from(table).pipe(Effect.map(textRows)))),
   );
 
-const text = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+// Keep the exact comparison, but never dump provider or recipient data into CI on failure.
+const snapshotChanges = (before: readonly string[][], after: readonly string[][]) =>
+  COMMUNICATIONS_TABLES.flatMap((table, index) => {
+    const previous = before[index];
+    const current = after[index];
+    if (previous === undefined || current === undefined) {
+      return [{ change: 'missing snapshot', table: getTableName(table) }];
+    }
+    if (text(previous) === text(current)) {
+      return [];
+    }
+    const change = text(previous.toSorted()) === text(current.toSorted()) ? 'order only' : 'row content';
+    return [{ after: current.length, before: previous.length, change, table: getTableName(table) }];
+  });
 
 describe('each submission answer has its own external fact, on the original binding (#1670 AC-D1)', () => {
   it.live('an accepted submission: the known scope and correlation, and no claim of a legal holder', () =>
@@ -438,7 +453,7 @@ describe('a provider change keeps the former account and what was owed there (#1
       expect(copyPart(answer)).toMatchObject({ reason: 'EXTERNAL_PROVIDER_EFFECT_UNKNOWN', status: 'PARTIAL' });
       expect(copyPart(answer).found).toContain(disclosureRef(attempt.attemptId));
       expect(answer.ownerMutationBoundary).toBe('NO_AUTOMATIC_OR_DESTRUCTIVE_OWNER_OPERATION');
-      expect(yield* rowsOf(world)).toBe(rows);
+      expect(snapshotChanges(rows, yield* rowsOf(world))).toStrictEqual([]);
       // the retention start of the former copy is the original handoff and does not move with the switch
       const startsAfter = yield* starts();
       for (const start of startsBefore) {

@@ -59,11 +59,12 @@ const catalogBasis = catalogSearchBasisStamp(
     tenantId: scope.tenantId,
   }),
 );
-/** The build, seal and member exactly as the owner routine states them. */
+/** The build, seal and member exactly as the owner routine states them. A Guest build names no Counterparty. */
 const build = {
   ...scope,
   ...slice,
   buildId,
+  counterpartyId: null,
   storefrontApplicationId,
 };
 const sealWire = {
@@ -299,6 +300,49 @@ it.effect('returns UNVERIFIABLE for changed or absent Customer Context material'
     expect(absent).toEqual({ status: 'UNVERIFIABLE' });
   }),
 );
+
+for (const status of ['CURRENT', 'CATCHING_UP'] as const) {
+  it.effect(`requires the signed registration, fresh material and sealed build to agree before serving ${status}`, () =>
+    Effect.gen(function* checkRegistration() {
+      yield* atObservation;
+      const signed = { ...scope, trustedStorefrontResourceId: storefrontApplicationId };
+      const { materialBasis, ...withoutMaterial } = context;
+      expect(materialBasis).toBeDefined();
+      const reads = owners();
+      const live =
+        status === 'CURRENT'
+          ? reads
+          : {
+              ...reads,
+              classificationFence: () =>
+                Effect.succeed({
+                  catchUp: { oldestImpactAt: DateTime.makeUnsafe(observed), productIds: [] },
+                  classificationBasis: stamps.classificationBasis,
+                  searchBasis: 'STALE',
+                } as const),
+            };
+      expect((yield* verifyGuestCoverage(request, signed, live)).status).toBe(status);
+      expect(
+        yield* verifyGuestCoverage(request, { ...scope, trustedStorefrontResourceId: otherApplicationId }, live),
+      ).toEqual({ status: 'UNVERIFIABLE' });
+      expect(
+        yield* verifyGuestCoverage(request, signed, {
+          ...live,
+          admit: owners(stamps.policyEpoch, withoutMaterial).admit,
+        }),
+      ).toEqual({ status: 'UNVERIFIABLE' });
+      expect(
+        yield* verifyGuestCoverage(request, signed, {
+          ...live,
+          snapshot: owners(stamps.policyEpoch, context, stamps.classificationBasis, {
+            ...build,
+            storefrontApplicationId: otherApplicationId,
+          }).snapshot,
+        }),
+      ).toEqual({ status: 'UNVERIFIABLE' });
+    }),
+  );
+}
 
 it.effect('certifies a page or an empty page only for the storefront application its build persisted', () =>
   Effect.gen(function* check() {

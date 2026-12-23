@@ -84,14 +84,6 @@ const classificationFenceRow = (tenantId: string) => sql`
 
 const classificationFenceStatement = (tenantId: string) => sql`${classificationFenceRow(tenantId)} for share`;
 
-/** The fence row of one Tenant as one nullable jsonb value, read without any row lock. */
-export const observedClassificationFence = (tenantId: string) =>
-  sql<unknown>`(select to_jsonb(fence) from (${classificationFenceRow(tenantId)}) as fence)`;
-
-/** The formatted fence of zero or one fence row; absence is MISSING_FENCE, never zero. */
-export const decodeDiscoveryClassificationBasis = (rows: readonly unknown[]) =>
-  decodeClassificationRevision(rows).pipe(Effect.map(formatDiscoveryClassificationBasis));
-
 /** Resolve only the fence row for the executor's verified tenant; absence is not zero. */
 export const readDiscoveryClassificationBasis = (executor: CatalogSearchBasisExecutor) =>
   executor
@@ -400,7 +392,6 @@ const earliestExpiry = (expiries: Iterable<DateTime.Utc>) => {
 
 const publicFor = (
   tenantId: string,
-  revision: OwnerFacts['revision'],
   paths: readonly (readonly string[])[],
   grants: ReadonlyMap<string, Publication>,
 ) => {
@@ -446,7 +437,7 @@ const publicFor = (
       }));
   });
   return Schema.decodeUnknownEffect(CatalogSearchPublicClassificationSchema)(
-    { ancestors, direct, revision },
+    { ancestors, direct },
     CATALOG_SEARCH_PARSE_OPTIONS,
   ).pipe(Effect.mapError(invalid));
 };
@@ -532,8 +523,7 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
     const grants = new Map(publications.flat());
     const publicEntries = yield* Effect.forEach(
       entries,
-      ([id, paths]) =>
-        publicFor(page.tenantId, revision, paths, grants).pipe(Effect.map((facts) => [id, facts] as const)),
+      ([id, paths]) => publicFor(page.tenantId, paths, grants).pipe(Effect.map((facts) => [id, facts] as const)),
       sequential,
     );
     const expiries = [...grants.values()].flatMap((grant) => grant.expiries);

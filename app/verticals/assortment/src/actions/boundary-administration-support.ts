@@ -90,7 +90,7 @@ export const createBoundaryCurrentnessTarget = (
     ],
     payload.commercialScope.sellingLegalEntityRef,
   );
-  return { kind: 'assortment_boundary', mode: 'create' };
+  return { kind: 'assortment_boundary', mode: 'create', proposal: payload };
 };
 
 export const endBoundaryCurrentnessTarget = (

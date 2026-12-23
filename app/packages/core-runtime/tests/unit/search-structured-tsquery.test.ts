@@ -17,6 +17,7 @@ import {
   renderTsVector,
   simplifyTsQuery,
   TSQUERY_MAX_STORAGE_BYTES,
+  withoutTsQueryPrefixes,
 } from '../../src/search/structured/tsquery.ts';
 
 const at = (position: number, weight: WeightClass = 'D'): LexemePosition => ({ position, weight });
@@ -196,6 +197,38 @@ const sharedSuffixQuery = (slots: number): TsQueryNode => {
 };
 const operandTexts = (rendered: string): number => rendered.split("'t:").length - 1;
 
+describe('withoutTsQueryPrefixes', () => {
+  it('keeps the whole-word operands and makes a prefix-only operand false', () => {
+    const tri = lexeme('t:tri', { prefix: true });
+    expect(withoutTsQueryPrefixes(or(lexeme('t:triko'), tri))).toEqual(lexeme('t:triko'));
+    expect(withoutTsQueryPrefixes(tri)).toEqual(FALSE);
+    expect(withoutTsQueryPrefixes(phrase(tri, lexeme('t:cervene')))).toEqual(FALSE);
+    expect(withoutTsQueryPrefixes(and(or(lexeme('t:triko'), tri), lexeme('t:cervene')))).toEqual(
+      and(lexeme('t:triko'), lexeme('t:cervene')),
+    );
+  });
+
+  it('drops an exclusion of a prefix item and keeps the excluded prefix lexemes of the others', () => {
+    const excluded: TsQueryNode = {
+      excluded: [lexeme('t:tri', { prefix: true })],
+      item: lexeme('m:2s'),
+      kind: 'except',
+    };
+    expect(withoutTsQueryPrefixes(excluded)).toEqual(excluded);
+    expect(
+      withoutTsQueryPrefixes({ excluded: [lexeme('t:triko')], item: lexeme('m:2', { prefix: true }), kind: 'except' }),
+    ).toEqual(FALSE);
+  });
+
+  it('holds where the query holds through a whole word only', () => {
+    const query = phrase(or(lexeme('t:triko'), lexeme('t:tri', { prefix: true })), lexeme('t:cervene'));
+    expect(evaluateTsQuery(withoutTsQueryPrefixes(query), product)).toBe(true);
+    const prefixOnly = phrase(lexeme('t:tri', { prefix: true }), lexeme('t:cervene'));
+    expect(evaluateTsQuery(prefixOnly, product)).toBe(true);
+    expect(evaluateTsQuery(withoutTsQueryPrefixes(prefixOnly), product)).toBe(false);
+  });
+});
+
 describe('measureTsQuery', () => {
   it('counts the lexeme operands of the rendered query', () => {
     expect(countTsQueryOperands(and(lexeme('a'), or(lexeme('b'), lexeme('c')), TRUE))).toBe(3);
@@ -204,6 +237,12 @@ describe('measureTsQuery', () => {
     expect(countTsQueryOperands(and(lexeme('a'), phrase(lexeme('b'), TRUE)))).toBe(2);
     expect(countTsQueryOperands(or(lexeme('a'), phrase(lexeme('b'), and(lexeme('c'), lexeme('d')))))).toBe(1);
     expect(countTsQueryOperands(and(lexeme('a'), and(lexeme('b')), or(FALSE, lexeme('a'))))).toBe(3);
+  });
+
+  it('counts operand bytes as UTF-8 stores them', () => {
+    const texts = ['t:triko', 't:čepice', 't:👕', 't:\uD800x'];
+    const bytes = texts.reduce((total, text) => total + new TextEncoder().encode(text).length + 1, 0);
+    expect(measureTsQuery(and(...texts.map((text) => lexeme(text)))).storageBytes).toBe(bytes);
   });
 
   it('agrees with the rendered text on a graph with shared suffixes', () => {

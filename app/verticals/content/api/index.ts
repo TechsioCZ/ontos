@@ -54,7 +54,6 @@ import { contentSelectionListReadApiLive } from './content-selection-list-read-s
 import { createContentActionApiLive } from './create-content-action-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
 import { publishedContentReadApiLive } from './published-content-read-server.ts';
-import { publishedContentSearchReadApiLive } from './published-content-search-read-server.ts';
 import { publishedContentSetReadApiLive } from './published-content-set-read-server.ts';
 import { publishedWordingReadApiLive } from './published-wording-read-server.ts';
 import { publishRevisionActionApiLive } from './publish-revision-action-server.ts';
@@ -71,6 +70,7 @@ import type { OperationContext } from '../shared/api.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
 import { contentStaffIndexUnit } from '../src/search/content.staff-index.ts';
 import { ContentStaffFirstBuildLive } from '../src/services/content-staff-first-build.ts';
+import { ContentRevisionStaffFirstBuildLive } from '../src/services/content-revision-staff-index.service.ts';
 import { contentStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -184,7 +184,7 @@ const contentStaffWritersLive = CoreSearchStaffWritersLive({
 });
 
 /** The first build of Content's OntOS Search staff unit for every Tenant Core provisioned it in. */
-const contentStaffFirstBuildLive = ContentStaffFirstBuildLive.pipe(
+const contentStaffFirstBuildLive = Layer.mergeAll(ContentStaffFirstBuildLive, ContentRevisionStaffFirstBuildLive).pipe(
   GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, contentStaffWritersLive)),
 );
 
@@ -204,7 +204,6 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   createContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   publishedContentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  publishedContentSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishedContentSetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishedWordingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

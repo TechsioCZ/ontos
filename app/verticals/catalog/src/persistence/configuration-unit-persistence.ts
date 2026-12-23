@@ -2,8 +2,10 @@ import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import type { ConfigurationUnitCurrent } from '../../shared/domain/configuration-unit.ts';
+import type { ConfigurationUnitCurrent, ConfigurationUnitRevision } from '../../shared/domain/configuration-unit.ts';
+import type { UnitBaseConversion } from '../../shared/domain/unit-conversion.ts';
 import { CONFIGURATION_UNIT_RESOURCE_TYPE } from '../../shared/domain/configuration-unit.ts';
+import type { ConfigurationUnitBase } from '../../shared/actions/configuration-unit-contract.ts';
 import type { CreateConfigurationUnitPayload } from '../../shared/actions/create-configuration-unit.ts';
 import type { ReviseConfigurationUnitPayload } from '../../shared/actions/revise-configuration-unit.ts';
 import type { RetireConfigurationUnitPayload } from '../../shared/actions/retire-configuration-unit.ts';
@@ -84,6 +86,37 @@ const validHistory = (rows: readonly UnitRevisionRow[]) =>
     );
   });
 
+const currentRevisionOf = (row: UnitRevisionRow, ref: ConfigurationUnitRevision['ref']): ConfigurationUnitRevision => {
+  const { baseDenominator, baseNumerator, baseUnitId, baseUnitRevision } = row;
+  const revision: ConfigurationUnitRevision = {
+    dimension: row.dimension,
+    effectiveFrom: row.effectiveFrom,
+    evidenceRefs: row.evidenceRefs,
+    lifecycleState: 'ACTIVE',
+    meaning: row.meaning,
+    ref,
+    revision: row.revision,
+  };
+  return baseUnitId === null || baseUnitRevision === null || baseNumerator === null || baseDenominator === null
+    ? revision
+    : {
+        ...revision,
+        base: {
+          denominator: baseDenominator,
+          numerator: baseNumerator,
+          revision: baseUnitRevision,
+          unitId: baseUnitId,
+        },
+      };
+};
+
+const recordedBase = (row: UnitRevisionRow): UnitBaseConversion | undefined => {
+  const { baseDenominator, baseNumerator, baseUnitId, baseUnitRevision } = row;
+  return baseUnitId === null || baseUnitRevision === null || baseNumerator === null || baseDenominator === null
+    ? undefined
+    : { denominator: baseDenominator, numerator: baseNumerator, revision: baseUnitRevision, unitId: baseUnitId };
+};
+
 /** The caller supplies Core's trusted assessment instant and scoped owner transaction. */
 export const configurationUnitPersistenceForScope = (
   transaction: ScopedTransaction,
@@ -115,12 +148,17 @@ export const configurationUnitPersistenceForScope = (
     lifecycleState: 'ACTIVE' | 'RETIRED',
     meaning: string,
     dimension: string,
+    base?: UnitBaseConversion,
   ) =>
     transaction
       .insert(configurationUnitRevisions)
       .values({
         actingPrincipalId: input.principalId,
         actionInvocationId: input.actionInvocationId,
+        baseDenominator: base?.denominator ?? null,
+        baseNumerator: base?.numerator ?? null,
+        baseUnitId: base?.unitId ?? null,
+        baseUnitRevision: base?.revision ?? null,
         dimension,
         effectiveFrom: DateTime.toDateUtc(DateTime.makeUnsafe(input.payload.effectiveFrom)),
         effectiveTo:
@@ -136,6 +174,47 @@ export const configurationUnitPersistenceForScope = (
         unitId: input.payload.unitRef.resourceId,
       })
       .pipe(Effect.mapError(unavailable));
+  // A requested base names a Unit of this Tenant; anything else is not a base at all.
+  const requestedBase = (base: ConfigurationUnitBase): UnitBaseConversion | null =>
+    validRef(base.unitRef)
+      ? {
+          denominator: base.denominator,
+          numerator: base.numerator,
+          revision: base.revision,
+          unitId: base.unitRef.resourceId,
+        }
+      : null;
+  // The base is an exact, active revision of another Unit of this Tenant measuring the same dimension.
+  const invalidBase = Effect.fn('ConfigurationUnitPersistence.invalidBase')(function* invalidBase(
+    unitId: string,
+    dimension: string,
+    base: UnitBaseConversion | null | undefined,
+  ) {
+    if (base === undefined) {
+      return false;
+    }
+    if (base === null || base.unitId === unitId) {
+      return true;
+    }
+    const [target] = yield* transaction
+      .select()
+      .from(configurationUnitRevisions)
+      .where(
+        and(
+          eq(configurationUnitRevisions.tenantId, tenantId),
+          eq(configurationUnitRevisions.unitId, base.unitId),
+          eq(configurationUnitRevisions.revision, base.revision),
+        ),
+      )
+      .for('share')
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    return target?.lifecycleState !== 'ACTIVE' || target.dimension !== dimension;
+  });
+  const invalidBaseOutcome = {
+    reason: 'A unit base must be an active revision of another Unit of the same dimension',
+    status: 'INVALID',
+  } as const;
   const create: ConfigurationUnitPersistence['create'] = Effect.fn('ConfigurationUnitPersistence.create')(
     function* create(input) {
       const { payload } = input;
@@ -146,11 +225,15 @@ export const configurationUnitPersistenceForScope = (
       if (existing !== undefined) {
         return { reason: 'Configuration Unit identity already exists', status: 'INVALID' };
       }
+      const base = payload.base === undefined ? undefined : requestedBase(payload.base);
+      if (yield* invalidBase(payload.unitRef.resourceId, payload.dimension, base)) {
+        return invalidBaseOutcome;
+      }
       yield* transaction
         .insert(configurationUnits)
         .values({ code: payload.code, tenantId, unitId: payload.unitRef.resourceId })
         .pipe(Effect.mapError(unavailable));
-      yield* append(input, 1, 'ACTIVE', payload.meaning, payload.dimension);
+      yield* append(input, 1, 'ACTIVE', payload.meaning, payload.dimension, base ?? undefined);
       return { revision: 1, status: 'CREATED', unit: payload.unitRef };
     },
   );
@@ -159,6 +242,7 @@ export const configurationUnitPersistenceForScope = (
     status: 'REVISED' | 'RETIRED',
     meaning?: string,
     dimension?: string,
+    base?: ConfigurationUnitBase | 'NONE',
   ) {
     const { payload } = input;
     if (!validRef(payload.unitRef) || !validWindow(payload.effectiveFrom, payload.effectiveTo)) {
@@ -187,6 +271,14 @@ export const configurationUnitPersistenceForScope = (
         status: 'INVALID',
       } as const;
     }
+    // A revision that does not name its base keeps the recorded one; only NONE or a new base changes it.
+    let nextBase: UnitBaseConversion | null | undefined = recordedBase(previous);
+    if (base !== undefined) {
+      nextBase = base === 'NONE' ? undefined : requestedBase(base);
+    }
+    if (yield* invalidBase(unit.unitId, dimension ?? previous.dimension, nextBase)) {
+      return invalidBaseOutcome;
+    }
     const revision = previous.revision + 1;
     yield* append(
       input,
@@ -194,6 +286,7 @@ export const configurationUnitPersistenceForScope = (
       status === 'RETIRED' ? 'RETIRED' : 'ACTIVE',
       meaning ?? previous.meaning,
       dimension ?? previous.dimension,
+      nextBase ?? undefined,
     );
     return { revision, status, unit: payload.unitRef } as const;
   });
@@ -234,20 +327,12 @@ export const configurationUnitPersistenceForScope = (
       if (row.evidenceRefs.length === 0 || row.evidenceRefs.some((ref) => ref.trim() !== ref || ref.length === 0)) {
         return yield* unavailable();
       }
-      const revision = {
-        dimension: row.dimension,
-        effectiveFrom: row.effectiveFrom,
-        evidenceRefs: row.evidenceRefs,
-        lifecycleState: 'ACTIVE' as const,
-        meaning: row.meaning,
-        ref: {
-          moduleId: 'commerce.catalog' as const,
-          resourceId: unitId,
-          resourceType: CONFIGURATION_UNIT_RESOURCE_TYPE,
-          tenantId: scope.tenantId,
-        },
-        revision: row.revision,
-      };
+      const revision = currentRevisionOf(row, {
+        moduleId: 'commerce.catalog' as const,
+        resourceId: unitId,
+        resourceType: CONFIGURATION_UNIT_RESOURCE_TYPE,
+        tenantId: scope.tenantId,
+      });
       const effectiveTo = row.effectiveTo ?? successor?.effectiveFrom;
       return {
         assessedAt,
@@ -256,6 +341,6 @@ export const configurationUnitPersistenceForScope = (
       } as const;
     }),
     retire: (input) => advance(input, 'RETIRED'),
-    revise: (input) => advance(input, 'REVISED', input.payload.meaning, input.payload.dimension),
+    revise: (input) => advance(input, 'REVISED', input.payload.meaning, input.payload.dimension, input.payload.base),
   };
 };

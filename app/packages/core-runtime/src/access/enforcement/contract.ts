@@ -10,7 +10,7 @@ import type { AccessAmount, AccessDecision, AccessRecordTarget, ParentReadRequir
 import type { DecisionCheckPort, ListAccessResolution } from '../decision/engine.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import type { LegalEntityId, PrincipalId } from '../ids.ts';
-import type { AccessPrincipalKinds } from './actor.ts';
+import type { AccessPrincipalKinds, AccessPrincipalKind } from './actor.ts';
 import type { AccessDecisionLogWriter } from './decision-log.ts';
 import type { AccessLegalEntityCandidates } from './legal-entities.ts';
 import type { ListManyInput, UnitListAccess } from './list-many.ts';
@@ -114,6 +114,14 @@ export interface AccessDecisionPorts {
   readonly check: DecisionCheckPort;
   /** "Proč?" evidence for denials, approvals and allowed sensitive or critical work. */
   readonly decisionLog: AccessDecisionLogWriter;
+  /** Fresh joint read only when both live identity ports join the owner transaction. */
+  readonly delegatedSubject?: (scope: OperationalScope) => Effect.Effect<
+    {
+      readonly keys: ReadonlySet<string>;
+      readonly kind: AccessPrincipalKind | undefined;
+    },
+    AccessDecisionUnavailable
+  >;
   /** The tenant's companies, before the `select` check narrows them. */
   readonly legalEntities: AccessLegalEntityCandidates;
   /** The acting principal's `core.principals.kind`. */

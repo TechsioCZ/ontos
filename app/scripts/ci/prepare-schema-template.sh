@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# A schema-only PostgreSQL template: no source rows, journals or sealing keys.
-# Every acquisition still verifies empty tables and creates fresh trust entropy.
+# A schema-only PostgreSQL template: no source business, trust or tenant rows, journals or sealing keys.
+# Every acquisition still verifies empty tables, creates fresh trust entropy and restores
+# migration-owned reference rows from the source.
 set -euo pipefail
 container="${1:?PostgreSQL container}"
 : "${POSTGRES_USER:?}"

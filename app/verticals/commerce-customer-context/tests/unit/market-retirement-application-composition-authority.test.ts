@@ -9,7 +9,7 @@ import {
   buildApplicationCompositionCatalog,
   canonicalizeApplicationComposition,
 } from '@app/core-runtime';
-import type { ApplicationCompositionModule } from '@app/core-runtime';
+import type { ApplicationCompositionModule, OperationalScope } from '@app/core-runtime';
 import {
   makeApplicationCompositionSnapshotFixture,
   makeModuleContractFixture,
@@ -18,13 +18,28 @@ import type {
   MarketAffectedUseAssessmentRequest,
   MarketAffectedUseAssessmentResponse,
 } from '@app/customer-market-retirement-contracts';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority } from '../../api/application-composition-market-reference-owner-authority.ts';
+import type {
+  MarketReferenceOwnerAnswer,
+  MarketReferenceOwnerModuleId,
+  MarketReferenceOwnerRead,
+  MarketReferenceOwnerReads,
+} from '../../api/application-composition-market-reference-owner-authority.ts';
 import { makeMarketAffectedUseAssessmentServices } from '../../src/api/market-affected-use-assessment.read.ts';
+import type { MarketReferenceOwnerDeploymentStateAuthority } from '../../src/api/market-affected-use-assessment.read.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
+const legalEntityId = '22222222-2222-4222-8222-222222222222';
+const scope: OperationalScope = {
+  authMethod: 'system',
+  correlationId: 'retire-market-cz',
+  legalEntityId,
+  principalId: '44444444-4444-4444-8444-444444444444',
+  tenantId,
+};
 const evaluatedAt = '2026-09-22T10:00:00.000Z';
 const digest = 'b'.repeat(64);
 const marketRef = {
@@ -122,13 +137,82 @@ const snapshot = (
     });
   });
 
+const ownerSourceId = (moduleId: MarketReferenceOwnerModuleId) => `${moduleId}.market-affected-use`;
+
+/** What an installed owner answers for the requested scope; overrides model a wrong or foreign answer. */
+const ownerAnswer = (
+  moduleId: MarketReferenceOwnerModuleId,
+  overrides: { readonly legalEntityId?: string; readonly liveUseCount?: number; readonly tenantId?: string } = {},
+): MarketReferenceOwnerAnswer => {
+  const sourceId = ownerSourceId(moduleId);
+  const ownerDigest = sha256(`${moduleId}-history`);
+  const answeredTenant = overrides.tenantId ?? tenantId;
+  const answeredLegalEntity = overrides.legalEntityId ?? legalEntityId;
+  return {
+    evaluatedAt: DateTime.makeUnsafe(evaluatedAt),
+    liveUseCount: overrides.liveUseCount ?? 0,
+    marketRef: { ...marketRef, tenantId: answeredTenant },
+    sourceEvidence: {
+      completenessEvidence: {
+        observedAt: evaluatedAt,
+        ownerRevision: `${sourceId}:${ownerDigest}`,
+        scope: {
+          kind: 'EXACT_PREDICATE',
+          predicateRef: `${sourceId}:${answeredTenant}:${answeredLegalEntity}:${marketRef.resourceId}`,
+        },
+      },
+      currentness: 'CURRENT',
+      digest: ownerDigest,
+      generation: `${sourceId}:${ownerDigest}`,
+      ownerRevision: `${sourceId}:${ownerDigest}`,
+      sourceId,
+    },
+    tenantId: answeredTenant,
+  };
+};
+
+const answering =
+  (answer: MarketReferenceOwnerAnswer, calls?: unknown[]): MarketReferenceOwnerRead =>
+  (input, callScope, compositionRevision) => {
+    calls?.push([input.marketRef.resourceId, callScope.legalEntityId, compositionRevision]);
+    return Effect.succeed(answer);
+  };
+
+const failingOwnerRead =
+  (moduleId: MarketReferenceOwnerModuleId): MarketReferenceOwnerRead =>
+  () =>
+    Effect.fail(
+      new ReadHandlerUnavailable({
+        code: 'read_handler_unavailable',
+        reason: `${moduleId} affected use is unavailable`,
+      }),
+    );
+
+/** An absent owner is never read; reaching one of these fails the test. */
+const absentOwnerReads: MarketReferenceOwnerReads = {
+  'commerce.cart': () => Effect.die('Cart must not be read while it is absent'),
+  'commerce.order': () => Effect.die('Order must not be read while it is absent'),
+};
+
+const authorityFor = (
+  active: Effect.Success<ReturnType<typeof snapshot>>,
+  reads: MarketReferenceOwnerReads = absentOwnerReads,
+) => makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active), reads);
+
+const servicesFor = (authority: MarketReferenceOwnerDeploymentStateAuthority) =>
+  makeMarketAffectedUseAssessmentServices(
+    () => Effect.succeed(localAssessment),
+    (input) => authority.proveReferenceOwnerStates(input, scope),
+  );
+
 it.effect('proves absent Cart and Order as UNIMPLEMENTED against the active composition revision', () =>
   Effect.gen(function* absentOwners() {
     const active = yield* snapshot();
     const { revision } = active.composition;
-    const authority = makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active));
-    const result = yield* authority.proveReferenceOwnerStates(request);
+    const authority = authorityFor(active);
+    const result = yield* authority.proveReferenceOwnerStates(request, scope);
 
+    expect(result.liveOwnerUses).toEqual([]);
     expect(result.sourceEvidence.map(({ sourceId }) => sourceId)).toEqual([
       'application-composition:commerce.cart:UNIMPLEMENTED',
       'application-composition:commerce.order:UNIMPLEMENTED',
@@ -145,10 +229,7 @@ it.effect('proves absent Cart and Order as UNIMPLEMENTED against the active comp
         expect(evidence.completenessEvidence.scope.declaredScopeRef).toBe(`application-composition:${revision}`);
       }
     }
-    const assessment = yield* makeMarketAffectedUseAssessmentServices(
-      () => Effect.succeed(localAssessment),
-      authority.proveReferenceOwnerStates,
-    ).assess(request);
+    const assessment = yield* servicesFor(authority).assess(request);
 
     expect(assessment.outcome).toBe('VERIFIED');
     if (assessment.outcome === 'VERIFIED') {
@@ -157,15 +238,126 @@ it.effect('proves absent Cart and Order as UNIMPLEMENTED against the active comp
   }),
 );
 
-it.effect('fails closed when a Market-reference owner is installed without its affected-use provider', () =>
-  Effect.gen(function* installedOwner() {
+it.effect('proves installed Cart and Order through their own affected-use evidence and allows only history', () =>
+  Effect.gen(function* installedOwnersWithHistory() {
+    const active = yield* snapshot([module('commerce.cart'), module('commerce.order')]);
+    const { revision } = active.composition;
+    const calls: unknown[] = [];
+    const authority = authorityFor(active, {
+      'commerce.cart': answering(ownerAnswer('commerce.cart'), calls),
+      'commerce.order': answering(ownerAnswer('commerce.order'), calls),
+    });
+    const result = yield* authority.proveReferenceOwnerStates(request, scope);
+
+    expect(calls).toEqual([
+      [marketRef.resourceId, legalEntityId, revision],
+      [marketRef.resourceId, legalEntityId, revision],
+    ]);
+    expect(result.liveOwnerUses).toEqual([]);
+    expect(result.sourceEvidence.map(({ sourceId }) => sourceId)).toEqual([
+      'application-composition:commerce.cart:INSTALLED',
+      'commerce.cart.market-affected-use',
+      'application-composition:commerce.order:INSTALLED',
+      'commerce.order.market-affected-use',
+    ]);
+    const presence = result.sourceEvidence.filter(({ sourceId }) => sourceId.endsWith(':INSTALLED'));
+    expect(presence.map(({ digest: sourceDigest }) => sourceDigest)).toEqual(
+      ['commerce.cart', 'commerce.order'].map((moduleId) => sha256(`${revision}\0${moduleId}\0INSTALLED`)),
+    );
+    expect(presence.map(({ completenessEvidence }) => completenessEvidence.scope.predicateRef)).toEqual([
+      'application-composition:module:commerce.cart:present',
+      'application-composition:module:commerce.order:present',
+    ]);
+
+    const assessment = yield* servicesFor(authority).assess(request);
+    expect(assessment.outcome).toBe('VERIFIED');
+    if (assessment.outcome === 'VERIFIED') {
+      expect(assessment.sourceEvidence.map(({ sourceId }) => sourceId)).toEqual([
+        'application-composition:commerce.cart:INSTALLED',
+        'application-composition:commerce.order:INSTALLED',
+        'commerce.cart.market-affected-use',
+        'commerce.order.market-affected-use',
+      ]);
+    }
+  }),
+);
+
+it.effect('blocks retirement when an installed owner reports a live use of the Market', () =>
+  Effect.gen(function* installedOwnerLiveUse() {
+    const active = yield* snapshot([module('commerce.cart'), module('commerce.order')]);
+    const authority = authorityFor(active, {
+      'commerce.cart': answering(ownerAnswer('commerce.cart')),
+      'commerce.order': answering(ownerAnswer('commerce.order', { liveUseCount: 2 })),
+    });
+    const result = yield* authority.proveReferenceOwnerStates(request, scope);
+    expect(result.liveOwnerUses).toEqual([{ count: 2, moduleId: 'commerce.order' }]);
+
+    const assessment = yield* servicesFor(authority).assess(request);
+    expect(assessment.outcome).toBe('REJECTED');
+    if (assessment.outcome === 'REJECTED') {
+      expect(assessment.code).toBe('market-owner-live-use');
+      expect(assessment.reason).toContain('commerce.order (2)');
+    }
+  }),
+);
+
+it.effect('fails closed when an installed Market-reference owner cannot answer', () =>
+  Effect.gen(function* installedOwnerUnavailable() {
     const active = yield* snapshot([module('commerce.cart')]);
-    const authority = makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active));
-    const failure = yield* authority.proveReferenceOwnerStates(request).pipe(Effect.flip);
+    const authority = authorityFor(active, { ...absentOwnerReads, 'commerce.cart': failingOwnerRead('commerce.cart') });
+    const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
     expect(failure.reason).toContain('commerce.cart');
     expect(failure.reason).toContain('installed');
+  }),
+);
+
+const foreignAnswers = [
+  {
+    answer: ownerAnswer('commerce.order', { legalEntityId: '33333333-3333-4333-8333-333333333333' }),
+    label: 'another Legal Entity',
+  },
+  {
+    answer: ownerAnswer('commerce.order', { tenantId: '55555555-5555-4555-8555-555555555555' }),
+    label: 'another Tenant',
+  },
+  {
+    answer: { ...ownerAnswer('commerce.order'), marketRef: { ...marketRef, resourceId: 'market-sk' } },
+    label: 'another Market',
+  },
+  {
+    answer: {
+      ...ownerAnswer('commerce.order'),
+      sourceEvidence: {
+        ...ownerAnswer('commerce.order').sourceEvidence,
+        sourceId: 'commerce.cart.market-affected-use',
+      },
+    },
+    label: "another owner's source",
+  },
+] as const;
+
+for (const testCase of foreignAnswers) {
+  it.effect(`refuses installed-owner evidence that describes ${testCase.label}`, () =>
+    Effect.gen(function* foreignOwnerEvidence() {
+      const active = yield* snapshot([module('commerce.order')]);
+      const authority = authorityFor(active, { ...absentOwnerReads, 'commerce.order': answering(testCase.answer) });
+      const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
+
+      expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+      expect(failure.reason).toContain('commerce.order');
+    }),
+  );
+}
+
+it.effect('never proves owner state without the trusted Legal Entity', () =>
+  Effect.gen(function* missingLegalEntity() {
+    const authority = authorityFor(yield* snapshot());
+    const { legalEntityId: _omitted, ...tenantOnly } = scope;
+    const failure = yield* authority.proveReferenceOwnerStates(request, tenantOnly).pipe(Effect.flip);
+
+    expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
   }),
 );
 
@@ -175,8 +367,9 @@ it.effect('fails closed when active Application Composition authority is unavail
       Effect.fail(
         new ActiveApplicationCompositionUnavailableError({ reason: 'Active revision source is unavailable' }),
       ),
+      absentOwnerReads,
     );
-    const failure = yield* authority.proveReferenceOwnerStates(request).pipe(Effect.flip);
+    const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
     expect(failure.reason).toContain('Application Composition');
@@ -198,13 +391,7 @@ for (const testCase of [
   it.effect(`maps ${testCase.label} composition evidence to STALE instead of safe retirement`, () =>
     Effect.gen(function* staleCompositionEvidence() {
       const active = yield* snapshot([], testCase.observedAt, testCase.validUntil);
-      const authority = makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active));
-      const services = makeMarketAffectedUseAssessmentServices(
-        () => Effect.succeed(localAssessment),
-        authority.proveReferenceOwnerStates,
-      );
-
-      const result = yield* services.assess(request);
+      const result = yield* servicesFor(authorityFor(active)).assess(request);
 
       expect(result.outcome).toBe('STALE');
       if (result.outcome === 'STALE') {
@@ -220,8 +407,7 @@ for (const testCase of [
 it.effect('proves Cart and Order absent over the complete installed inventory', () =>
   Effect.gen(function* absentOverCompleteInventory() {
     const active = yield* snapshot(currentInventory);
-    const authority = makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active));
-    const result = yield* authority.proveReferenceOwnerStates(request);
+    const result = yield* authorityFor(active).proveReferenceOwnerStates(request, scope);
 
     expect(result.sourceEvidence.map(({ sourceId }) => sourceId)).toEqual([
       'application-composition:commerce.cart:UNIMPLEMENTED',
@@ -230,11 +416,14 @@ it.effect('proves Cart and Order absent over the complete installed inventory', 
   }),
 );
 
-it.effect('fails closed when a server-only Market-reference owner joins the inventory', () =>
+it.effect('reads a server-only Market-reference owner that joins the inventory', () =>
   Effect.gen(function* installedServerOnlyOwner() {
     const active = yield* snapshot([...currentInventory, serverOnlyModule('commerce.order', 'commerce-order')]);
-    const authority = makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active));
-    const failure = yield* authority.proveReferenceOwnerStates(request).pipe(Effect.flip);
+    const authority = authorityFor(active, {
+      ...absentOwnerReads,
+      'commerce.order': failingOwnerRead('commerce.order'),
+    });
+    const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
     expect(failure.reason).toContain('commerce.order');

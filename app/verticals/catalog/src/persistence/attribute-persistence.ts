@@ -1,4 +1,9 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import {
+  attributeDefinitionStaffUnit,
+  controlledAttributeValueStaffUnit,
+  writeCatalogRecordStaffEntry,
+} from '../services/catalog-record-staff-index.service.ts';
 import { findPostgresFailure } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
@@ -8,12 +13,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { isDeepStrictEqual } from 'node:util';
 
-import type { AttributeDefinition, AttributeValue } from '../../shared/domain/attribute-values.ts';
-import {
-  AttributeDefinitionSchema,
-  AttributeValueSchema,
-  trustedUnitConversions,
-} from '../../shared/domain/attribute-values.ts';
+import type { AttributeDefinition, AttributeValue, UnitConversion } from '../../shared/domain/attribute-values.ts';
+import { AttributeDefinitionSchema, AttributeValueSchema } from '../../shared/domain/attribute-values.ts';
 import type {
   AttributeUnitChangeAssessment,
   EvidencedAttributeValue,
@@ -39,6 +40,7 @@ import {
   productVariantAxes,
   productVariants,
 } from '../database/schema.ts';
+import { readAttributeUnitConversions } from './attribute-unit-conversions.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { AttributePersistenceNotFound } from './attribute-persistence-not-found.ts';
 
@@ -426,6 +428,7 @@ const planValueSetMigration = Effect.fn('AttributePersistence.planValueSetMigrat
   currentDefinition: AttributeDefinition,
   proposedDefinition: AttributeDefinition,
   set: typeof attributeValueSets.$inferSelect,
+  conversions: readonly UnitConversion[],
 ) {
   if (set.currentState !== 'SET') {
     return { outcome: 'SKIP' as const };
@@ -486,7 +489,7 @@ const planValueSetMigration = Effect.fn('AttributePersistence.planValueSetMigrat
     subjectRef,
     decoded.value.attributeDefinitionRevision,
     recorded,
-    trustedUnitConversions,
+    conversions,
   );
   if (assessment.kind !== 'CONVERTIBLE') {
     return {
@@ -784,6 +787,13 @@ export const attributePersistenceForScope = (
         revision: 1,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      attributeDefinitionStaffUnit,
+      transaction,
+      scope,
+      { id: attributeDefinitionId, record: { meaning: input.meaning, name: input.name, revision: 1 } },
+      mapAttributeWriteError,
+    );
     return {
       attributeDefinitionRef: {
         moduleId: CATALOG_MODULE_ID,
@@ -863,6 +873,13 @@ export const attributePersistenceForScope = (
         valueKind: current.valueKind,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      attributeDefinitionStaffUnit,
+      transaction,
+      scope,
+      { id, record: { meaning: current.meaning, name: input.name, revision } },
+      mapAttributeWriteError,
+    );
     return { attributeDefinitionRef: input.attributeDefinitionRef, changed: true, revision };
   });
 
@@ -878,6 +895,22 @@ export const attributePersistenceForScope = (
       .where(
         and(eq(attributeValueSets.tenantId, tenantId), eq(attributeValueSets.attributeDefinitionId, definitionId)),
       );
+    // Values recorded in the current canonical symbol move to the proposed one only by Catalog's
+    // standard symbol rows or the merchant's own exact Unit conversions; nothing else is converted.
+    const { measurement } = proposedDefinition;
+    const conversions =
+      currentDefinition.measurement === undefined || measurement === undefined
+        ? []
+        : yield* readAttributeUnitConversions(
+            transaction,
+            tenantId,
+            {
+              attributeDefinitionId: definitionId,
+              canonicalUnit: measurement.canonicalUnit,
+              measuredQuantity: measurement.quantity,
+            },
+            [currentDefinition.measurement.canonicalUnit],
+          );
     const plans = yield* Effect.forEach(
       sets,
       (set) =>
@@ -888,6 +921,7 @@ export const attributePersistenceForScope = (
           currentDefinition,
           proposedDefinition,
           set,
+          conversions,
         ),
       { concurrency: 1 },
     );
@@ -1057,6 +1091,13 @@ export const attributePersistenceForScope = (
         valueKind: current.valueKind,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      attributeDefinitionStaffUnit,
+      transaction,
+      scope,
+      { id, record: { meaning: current.meaning, name: current.name, revision } },
+      mapAttributeWriteError,
+    );
     return { attributeDefinitionRef: input.attributeDefinitionRef, changed: true, revision };
   });
 
@@ -1135,6 +1176,16 @@ export const attributePersistenceForScope = (
         revision: 1,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      controlledAttributeValueStaffUnit,
+      transaction,
+      scope,
+      {
+        id: controlledAttributeValueId,
+        record: { lifecycleState: 'ACTIVE', meaning: snapshot.meaning, name: snapshot.name, revision: 1 },
+      },
+      mapAttributeWriteError,
+    );
     return {
       controlledValueRef: {
         moduleId: CATALOG_MODULE_ID,
@@ -1226,6 +1277,13 @@ export const attributePersistenceForScope = (
         tenantId,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      controlledAttributeValueStaffUnit,
+      transaction,
+      scope,
+      { id, record: { lifecycleState, meaning: current.meaning, name, revision } },
+      mapAttributeWriteError,
+    );
     return { changed: true, controlledValueRef: input.controlledValueRef, lifecycle: lifecycleState, revision };
   });
 

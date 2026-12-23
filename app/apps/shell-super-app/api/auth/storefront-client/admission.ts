@@ -50,12 +50,13 @@ export interface CurrentStorefrontClient {
 }
 
 export interface StorefrontClientAdmissionService {
-  /** Which of the candidate Principals Storefront Registry binds to this Storefront of the Tenant, if any. */
-  readonly clientOfStorefront: (input: {
+  /** Admit the first candidate bound to this Storefront, using one fresh Registry answer for identity and company. */
+  readonly admitStorefrontClient: (input: {
     readonly candidates: readonly string[];
+    readonly legalEntityId: string;
     readonly storefrontAppId: string;
     readonly tenantId: string;
-  }) => Effect.Effect<Option.Option<string>, StorefrontClientUnavailable>;
+  }) => Effect.Effect<Option.Option<string>, StorefrontClientRefused | StorefrontClientUnavailable>;
   /**
    * True for a Principal that holds, or ever held, the storefront workload: its API key is accepted only by the token
    * endpoint. It does not depend on the binding Storefront Registry holds.
@@ -164,10 +165,10 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
     requestBindings.set(key, { expiresAt: now + share.ttlMillis, read });
     return yield* read;
   });
-  const requireCurrent: StorefrontClientAdmissionService['requireCurrent'] = Effect.fn(
-    'StorefrontClientAdmission.requireCurrent',
-  )(function* requireCurrentClient(input) {
-    const bound = yield* bindingOfRequest(input);
+  const admitBinding = Effect.fn('StorefrontClientAdmission.admitBinding')(function* admitBinding(
+    input: Parameters<StorefrontClientAdmissionService['requireCurrent']>[0],
+    bound: Option.Option<StorefrontClientBinding>,
+  ) {
     if (
       Option.isNone(bound) ||
       (input.storefrontAppId !== undefined && input.storefrontAppId !== bound.value.storefrontAppId) ||
@@ -198,35 +199,50 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
     return { legalEntityId, storefrontAppId, storefrontApplicationId };
   });
 
+  const requireCurrent: StorefrontClientAdmissionService['requireCurrent'] = (input) =>
+    bindingOfRequest(input).pipe(Effect.flatMap((bound) => admitBinding(input, bound)));
+
   return {
-    clientOfStorefront: Effect.fn('StorefrontClientAdmission.clientOfStorefront')(function* clientOfStorefront(input) {
-      // One candidate that cannot be read is not the client; it fails the lookup only when no other candidate matched.
-      interface Search {
-        readonly client?: string;
-        readonly unreadable?: StorefrontClientUnavailable;
-      }
-      const found = yield* Effect.reduce(
-        input.candidates,
-        (): Search => ({}),
-        (search, principalId) =>
-          search.client === undefined
-            ? Effect.result(ports.binding({ principalId, tenantId: input.tenantId })).pipe(
-                Effect.map((read): Search => {
-                  if (Result.isFailure(read)) {
-                    return { ...search, unreadable: search.unreadable ?? read.failure };
-                  }
-                  return Option.isSome(read.success) && read.success.value.storefrontAppId === input.storefrontAppId
-                    ? { client: principalId }
-                    : search;
-                }),
-              )
-            : Effect.succeed(search),
-      );
-      if (found.client !== undefined) {
-        return Option.some(found.client);
-      }
-      return found.unreadable === undefined ? Option.none() : yield* found.unreadable;
-    }),
+    admitStorefrontClient: Effect.fn('StorefrontClientAdmission.admitStorefrontClient')(
+      function* admitStorefrontClient(input) {
+        // One candidate that cannot be read is not the client; it fails the lookup only when no other candidate matched.
+        interface Search {
+          readonly client?: { readonly binding: StorefrontClientBinding; readonly principalId: string };
+          readonly unreadable?: StorefrontClientUnavailable;
+        }
+        const found = yield* Effect.reduce(
+          input.candidates,
+          (): Search => ({}),
+          (search, principalId) =>
+            search.client === undefined
+              ? Effect.result(ports.binding({ principalId, tenantId: input.tenantId })).pipe(
+                  Effect.map((read): Search => {
+                    if (Result.isFailure(read)) {
+                      return { ...search, unreadable: search.unreadable ?? read.failure };
+                    }
+                    return Option.isSome(read.success) && read.success.value.storefrontAppId === input.storefrontAppId
+                      ? { client: { binding: read.success.value, principalId } }
+                      : search;
+                  }),
+                )
+              : Effect.succeed(search),
+        );
+        if (found.client !== undefined) {
+          const { binding, principalId } = found.client;
+          yield* admitBinding(
+            {
+              legalEntityId: input.legalEntityId,
+              principalId,
+              storefrontAppId: input.storefrontAppId,
+              tenantId: input.tenantId,
+            },
+            Option.some(binding),
+          );
+          return Option.some(principalId);
+        }
+        return found.unreadable === undefined ? Option.none() : yield* found.unreadable;
+      },
+    ),
     isStorefrontClient: (identity) => ports.workload(identity).pipe(Effect.map(({ held }) => held)),
     requireCurrent,
     requireCurrentAccessToken: Effect.fn('StorefrontClientAdmission.requireCurrentAccessToken')(

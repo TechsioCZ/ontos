@@ -1,9 +1,12 @@
+import { availabilityMaterialOwners } from '@app/availability-contracts/current-availability-values';
+import { DateTime } from 'effect';
+
 import { client, json } from './storefront-wire-edge.ts';
 import type { Owners } from './storefront-wire-edge.ts';
 
 const instant = '2026-12-01T08:00:00.000Z';
 const validUntil = '2026-12-01T08:15:00.000Z';
-const { sellingLegalEntityId, tenantId } = client;
+const { sellingLegalEntityId, storefrontAppId, tenantId } = client;
 const catalogRef = (resourceType: string, resourceId: string) => ({
   moduleId: 'commerce.catalog',
   resourceId,
@@ -17,15 +20,27 @@ export const unitId = '4fad9e96-db4c-4e97-9fbc-7dad4d7fde55';
 const unitRef = catalogRef('product-unit', unitId);
 const variantRef = catalogRef('variant', variantId);
 
+/** The display-only context Customer Context issues an anonymous visitor, which Availability resolves again. */
+const anonymousGuest = {
+  guestEvidenceRef: 'ccc:display-only:no-owner-evidence:nonce',
+  guestSessionRef: 'ccc:display-only:no-guest-session:nonce',
+  kind: 'GUEST',
+};
 const purchasingContext = {
-  accessDecision: { decisionRef: 'access', decisionRevision: '1' },
-  actor: { guestEvidenceRef: 'evidence', guestSessionRef: 'session', kind: 'GUEST' },
-  commercialSettingsDecision: { decisionRef: 'settings', decisionRevision: '1' },
+  accessDecision: { decisionRef: 'ccc:display-only:access:anonymous-not-owner-verified', decisionRevision: 'nonce' },
+  actor: anonymousGuest,
+  commercialSettingsDecision: {
+    decisionRef: 'ccc:display-only:commercial-settings:not-an-owner-decision',
+    decisionRevision: 'nonce',
+  },
   contextRef: 'context',
   contextRevision: '1',
   currencyResolution: { currencyCode: 'CZK', resolutionRef: 'currency', resolutionRevision: '1' },
-  subject: { guestEvidenceRef: 'evidence', guestSessionRef: 'session', kind: 'GUEST' },
+  subject: anonymousGuest,
 };
+const verificationRef = 'ccc:display-only:verification:nonce';
+/** Now, as an owner states it: the edge binds a context and a stock answer to the request that asked for them. */
+const isoAfter = (millis = 0) => DateTime.formatIso(DateTime.add(DateTime.nowUnsafe(), { milliseconds: millis }));
 const resolvedWire = (occurrenceId: string) => ({
   candidate: { occurrenceIds: [occurrenceId] },
   outcome: 'PRICE_RESOLVED',
@@ -102,6 +117,64 @@ export const purchaseOwner = (productId: string): Owners => {
     unitRef,
   };
 
+  // The issued context's interval, which the stock answer's purchasing-context evidence must repeat exactly.
+  let issued = { operationTime: instant, validUntil };
+  const stockAnswer = () => {
+    const evaluatedAt = isoAfter();
+    return json(200, {
+      bundleDisposition: 'NOT_REPRESENTED',
+      currentDecision: {
+        authority: 'INFORMATIONAL_ONLY',
+        currentness: 'OWNER_VERIFIED_CURRENT',
+        deliveryBoundary: {
+          carrierAndMethod: 'NOT_ASSESSED',
+          exactDestination: 'NOT_ASSESSED',
+          fulfillmentExecution: 'NOT_ASSESSED',
+          physicalDeliveryPrerequisite: 'NOT_REQUIRED',
+          promiseScope: 'GENERAL_PROSPECTIVE_PURCHASE',
+        },
+        evaluatedAt,
+        materialEvidence: availabilityMaterialOwners.map((owner) =>
+          owner === 'COMMERCE_PURCHASING_CONTEXT'
+            ? {
+                businessAt: evaluatedAt,
+                contractRef: `${owner}:contract`,
+                evidenceRef: verificationRef,
+                invalidationConditions: ['SOURCE_CHANGED'],
+                observedAt: evaluatedAt,
+                owner,
+                sourceRevisionRefs: ['1', '7'],
+                validFrom: issued.operationTime,
+                validUntil: issued.validUntil,
+              }
+            : {
+                businessAt: evaluatedAt,
+                contractRef: `${owner}:contract`,
+                evidenceRef: `${owner}:evidence`,
+                invalidationConditions: ['SOURCE_CHANGED'],
+                observedAt: evaluatedAt,
+                owner,
+                sourceRevisionRefs: [`${owner}:1`],
+                validFrom: evaluatedAt,
+                validUntil: issued.validUntil,
+              },
+        ),
+        outcome: 'AVAILABLE',
+        purchasingContext: {
+          contextRef: 'context',
+          contextRevision: '1',
+          dimensions: { ownerRef: 'context', ownerRevisionRef: '1', storefrontRef: storefrontAppId },
+          scope: { channelId: 'B2C', legalEntityId: sellingLegalEntityId, marketId: tenantId, tenantId },
+          verificationRef,
+        },
+        quantity: { amount: '1', unitRef },
+        reasons: [],
+        reservationProof: 'NOT_PROVIDED',
+        selection,
+        useBoundary: { kind: 'INFORMATIONAL', requiredAt: evaluatedAt },
+      },
+    });
+  };
   return ({ pathname }) => {
     if (pathname.endsWith('/reads/customer-product-detail')) {
       return json(200, {
@@ -113,16 +186,17 @@ export const purchaseOwner = (productId: string): Owners => {
       });
     }
     if (pathname.endsWith('/reads/storefront-purchasing-context')) {
+      issued = { operationTime: isoAfter(), validUntil: isoAfter(15 * 60_000) };
       return json(200, {
         channelId: 'B2C',
         currencyCode: 'CZK',
-        marketContextRef: 'sealed-market-context',
+        marketContextRef: 'context',
         marketId: tenantId,
-        operationTime: instant,
+        operationTime: issued.operationTime,
         outcome: 'ISSUED',
         purchasingContext,
         sellingLegalEntityId,
-        validUntil,
+        validUntil: issued.validUntil,
       });
     }
     if (pathname.endsWith('/reads/quantity-preparation')) {
@@ -131,35 +205,6 @@ export const purchaseOwner = (productId: string): Owners => {
     if (pathname.endsWith('/reads/current-pricing-decision')) {
       return json(200, resolvedWire('storefront-display'));
     }
-    return pathname.endsWith('/reads/current-availability')
-      ? json(200, {
-          bundleDisposition: 'NOT_REPRESENTED',
-          currentDecision: {
-            authority: 'INFORMATIONAL_ONLY',
-            currentness: 'OWNER_VERIFIED_CURRENT',
-            deliveryBoundary: {
-              carrierAndMethod: 'NOT_ASSESSED',
-              exactDestination: 'NOT_ASSESSED',
-              fulfillmentExecution: 'NOT_ASSESSED',
-              physicalDeliveryPrerequisite: 'NOT_REQUIRED',
-              promiseScope: 'GENERAL_PROSPECTIVE_PURCHASE',
-            },
-            evaluatedAt: instant,
-            materialEvidence: [],
-            outcome: 'AVAILABLE',
-            purchasingContext: {
-              contextRef: 'context',
-              contextRevision: '1',
-              scope: { channelId: 'B2C', legalEntityId: sellingLegalEntityId, marketId: tenantId, tenantId },
-              verificationRef: 'verification',
-            },
-            quantity: { amount: '1', unitRef },
-            reasons: [],
-            reservationProof: 'NOT_PROVIDED',
-            selection,
-            useBoundary: { kind: 'INFORMATIONAL', requiredAt: instant },
-          },
-        })
-      : undefined;
+    return pathname.endsWith('/reads/current-availability') ? stockAnswer() : undefined;
   };
 };

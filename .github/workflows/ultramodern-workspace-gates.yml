@@ -666,6 +666,13 @@ jobs:
             app/.zerops/runtime/cloudflared/cloudflared --version
           )
 
+      # Module contract generation bundles each module's owners in a scratch directory inside the vertical and
+      # deletes it again. Every scanner below walks those directories, so generation finishes first, alone.
+      - name: Module Contract Generation
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
+        working-directory: app
+        run: mise exec -- pnpm check:module-contracts
+
       # Share one install across independent checks and retain a log for each check.
       # The API analyzer and database boundary scanner each use one native process.
       - parallel:
@@ -704,26 +711,20 @@ jobs:
             working-directory: app
             run: mise exec -- pnpm contract:check
 
-          - name: Module Contract Generation
+          - name: API Contracts
             if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
             working-directory: app
-            # Generation removes transient bundles; finish it before the API scanner walks source.
-            run: |
-              mise exec -- pnpm check:module-contracts
-              NODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check
+            run: NODE_OPTIONS=--max-old-space-size=6144 mise exec -- pnpm api:check
 
           - name: Action Unit Tests
             if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
             working-directory: app
             run: mise exec -- pnpm action:test:unit
 
-      # Module contract generation creates and deletes bundles inside verticals.
-      # Wait for it before the i18n scanner walks those source directories: it shares this row with the
-      # group above for exactly that reason, and the scanner costs seconds.
-      - name: I18n Boundaries
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
-        working-directory: app
-        run: mise exec -- pnpm i18n:boundaries
+          - name: I18n Boundaries
+            if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
+            working-directory: app
+            run: mise exec -- pnpm i18n:boundaries
   # The pre-commit hook is the format and lint gate, run from the git root in read-only mode.
   # It can only prove that already-committed files are formatted and linted, and the same lefthook hook
   # proves that at commit time, so it runs over the run's changed files instead of the whole tree. The one
@@ -778,7 +779,18 @@ jobs:
         env:
           # Leave room for the runner and Effect diagnostics while checking the complete workspace.
           ULTRAMODERN_TYPECHECK_BUILDERS: '1'
-        run: mise exec -- pnpm typecheck
+        shell: bash
+        run: |
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          # Keep the live stream, then repeat compiler errors after any trailing suggestions.
+          {
+          mise exec -- pnpm typecheck
+          } 2>&1 | tee "$log" || {
+            status=$?
+            grep -E '(^|[[:space:]])error TS[0-9]+:' "$log" || true
+            exit "$status"
+          }
 
       - name: Check OntOS APIs and generator behavior
         if: matrix.row == 1
@@ -912,6 +924,7 @@ jobs:
       ONTOS_CI_MINIO_ROOT_USER: ontos-ci-core-media
       # One login per runtime database identity, each with its own development-only password.
       ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:assortment_runtime@localhost:5433/ontos_ci
+      ASSORTMENT_WORKER_DATABASE_URL: postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci
       PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:party_registry_runtime@localhost:5433/ontos_ci
       PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:party_registry_worker@localhost:5433/ontos_ci
       POSTGRES_DB: ontos_ci
@@ -934,6 +947,11 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Isolate public Compose pulls from runner credentials
+        run: |
+          config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
 
       # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
       # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
@@ -1250,12 +1268,247 @@ jobs:
           INTEGRATION_TASKS: ${{ toJSON(matrix.tasks) }}
           ONTOS_CI_ISOLATED_WORKERS: '2'
           INTEGRATION_LANES: ${{ matrix.lanes }}
+          D26_DISCOVERY_EVIDENCE_DIR: ${{ runner.temp }}/commerce-search-evidence
           # whole:core-media writes its evidence record here.
           CORE_MEDIA_EVIDENCE_DIR: ${{ runner.temp }}/core-media-evidence
           # whole:content-acceptance writes its evidence record and its request and response artifacts here.
           CONTENT_ACCEPTANCE_EVIDENCE_DIR: ${{ runner.temp }}/content-acceptance-evidence
         # Same commands as `pnpm test:integration`, with separate Rstest shards for the root and large packages.
         run: bash scripts/ci/run-integration-suites.sh
+
+      - name: Verify the native discovery and disclosure isolation evidence against this checkout
+        id: discovery-proof
+        if: ${{ steps.integration-suites.outcome == 'success' && matrix.suite == 'integration' && contains(matrix.tasks, 'root:scripts/integration/commerce-search-discovery.test.mts') }}
+        working-directory: app
+        run: |
+          verify_discovery() {
+            mise exec -- pnpm search:acceptance --native --proof \
+              --scenario "$1" \
+              --manifest "$RUNNER_TEMP/commerce-search-evidence/$2" \
+              --evidence "$RUNNER_TEMP/commerce-search-evidence/$3" > /dev/null
+          }
+          verify_discovery 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION' guest-manifest.json h1-01.jsonl
+          verify_discovery 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION' manifest.json h1-03.jsonl
+          verify_discovery 'commerce/#1704/H1-02/d24-retail/NATIVE_COMPOSITION' retail-manifest.json h1-02-retail.jsonl
+          verify_discovery 'commerce/#1704/H1-04/d24/NATIVE_COMPOSITION' gtin-manifest.json h1-04.jsonl
+          verify_discovery 'commerce/#1704/H1-05/d24/NATIVE_COMPOSITION' groups-manifest.json h1-05.jsonl
+          verify_discovery 'commerce/#1704/H1-06/d24-default-groups/NATIVE_COMPOSITION' default-groups-manifest.json h1-06-default-groups.jsonl
+          verify_discovery 'commerce/#1704/H1-06/d24-products-only/NATIVE_COMPOSITION' products-only-manifest.json h1-06-products-only.jsonl
+          verify_discovery 'commerce/#1704/H1-07/d24/NATIVE_COMPOSITION' detail-manifest.json h1-07.jsonl
+          verify_discovery 'commerce/#1704/H1-08/d24/NATIVE_COMPOSITION' foreign-context-manifest.json h1-08.jsonl
+          verify_discovery 'commerce/#1705/H2-01/d24-tenant-a/NATIVE_COMPOSITION' tenant-a-manifest.json h2-01-tenant-a.jsonl
+          verify_discovery 'commerce/#1705/H2-01/d24-tenant-b/NATIVE_COMPOSITION' tenant-b-manifest.json h2-01-tenant-b.jsonl
+          verify_discovery 'commerce/#1705/H2-02/d24-guest-a/NATIVE_COMPOSITION' guest-a-manifest.json h2-02-guest-a.jsonl
+          verify_discovery 'commerce/#1705/H2-02/d24-guest-b/NATIVE_COMPOSITION' guest-b-manifest.json h2-02-guest-b.jsonl
+          verify_discovery 'commerce/#1705/H2-03/d24/NATIVE_COMPOSITION' hidden-manifest.json h2-03.jsonl
+          verify_discovery 'commerce/#1705/H2-05/d24-revoked/NATIVE_COMPOSITION' revoked-manifest.json h2-05-revoked.jsonl
+          verify_discovery 'commerce/#1705/H2-05/d24-locale-changed/NATIVE_COMPOSITION' locale-changed-manifest.json h2-05-locale-changed.jsonl
+          verify_discovery 'commerce/#1705/H2-06/d24/NATIVE_COMPOSITION' private-facts-manifest.json h2-06.jsonl
+          verify_discovery 'commerce/#1705/H2-07/d24/NATIVE_COMPOSITION' staff-refusal-manifest.json h2-07.jsonl
+          verify_discovery 'commerce/#1705/H2-08/d24/NATIVE_COMPOSITION' policy-isolation-manifest.json h2-08.jsonl
+          verify_discovery 'commerce/#1705/H2-09/d24/NATIVE_COMPOSITION' preview-manifest.json h2-09.jsonl
+          verify_discovery 'commerce/#1705/H2-10/d24/NATIVE_COMPOSITION' cursor-manifest.json h2-10.jsonl
+          verify_discovery 'commerce/#1706/H3-01/d24/NATIVE_COMPOSITION' normalized-sku-manifest.json h3-01.jsonl
+          verify_discovery 'commerce/#1706/H3-02/d24/NATIVE_COMPOSITION' attributed-gtin-manifest.json h3-02.jsonl
+          verify_discovery 'commerce/#1706/H3-03/d24/NATIVE_COMPOSITION' historical-sku-manifest.json h3-03.jsonl
+          verify_discovery 'commerce/#1706/H3-04/d24/NATIVE_COMPOSITION' dual-match-manifest.json h3-04.jsonl
+          verify_discovery 'commerce/#1706/H3-05/d24/NATIVE_COMPOSITION' facets-manifest.json h3-05.jsonl
+          verify_discovery 'commerce/#1706/H3-06/d24/NATIVE_COMPOSITION' subtree-manifest.json h3-06.jsonl
+          verify_discovery 'commerce/#1706/H3-07/d24/NATIVE_COMPOSITION' publication-manifest.json h3-07.jsonl
+          verify_discovery 'commerce/#1706/H3-08/d24/NATIVE_COMPOSITION' compatibility-manifest.json h3-08.jsonl
+          verify_discovery 'commerce/#1706/H3-11/d24/NATIVE_COMPOSITION' fieldset-manifest.json h3-11.jsonl
+          verify_discovery 'commerce/#1706/H3-LEXICAL/d24-cs/NATIVE_COMPOSITION' h3-lexical-cs-manifest.json h3-lexical-cs.jsonl
+          verify_discovery 'commerce/#1706/H3-LEXICAL/d24-en/NATIVE_COMPOSITION' h3-lexical-en-manifest.json h3-lexical-en.jsonl
+          verify_discovery 'commerce/#1707/H4-01/d24/NATIVE_COMPOSITION' blank-manifest.json h4-01.jsonl
+          verify_discovery 'commerce/#1707/H4-02/d24/NATIVE_COMPOSITION' invalid-manifest.json h4-02.jsonl
+          verify_discovery 'commerce/#1707/H4-03/d24/NATIVE_COMPOSITION' empty-manifest.json h4-03.jsonl
+          verify_discovery 'commerce/#1707/H4-04/d24/NATIVE_COMPOSITION' partial-omission-manifest.json h4-04.jsonl
+          verify_discovery 'commerce/#1707/H4-05/d24/NATIVE_COMPOSITION' all-omitted-manifest.json h4-05.jsonl
+          verify_discovery 'commerce/#1707/H4-06/d24/NATIVE_COMPOSITION' unavailable-manifest.json h4-06.jsonl
+          verify_discovery 'commerce/#1707/H4-09/d24/NATIVE_COMPOSITION' order-manifest.json h4-09.jsonl
+          verify_discovery 'commerce/#1707/H4-10/worker/NATIVE_COMPOSITION' inventory-manifest.json h4-10.jsonl
+          verify_discovery 'commerce/#1707/H4-11/worker/NATIVE_COMPOSITION' interruption-manifest.json h4-11.jsonl
+          verify_discovery 'commerce/#1707/H4-13/d24/NATIVE_COMPOSITION' retry-manifest.json h4-13.jsonl
+          verify_discovery 'commerce/#1708/H5-R01/d24/NATIVE_COMPOSITION' relevance-manifest.json h5-r01.jsonl
+          verify_discovery 'commerce/#1708/H5-R02/d24/NATIVE_COMPOSITION' ranking-manifest.json h5-r02.jsonl
+          verify_discovery 'commerce/#1708/H5-R03/d24/NATIVE_COMPOSITION' czech-lexical-manifest.json h5-r03.jsonl
+          verify_discovery 'commerce/#1708/H5-R04/d24/NATIVE_COMPOSITION' english-lexical-manifest.json h5-r04.jsonl
+          verify_discovery 'commerce/#1708/H5-R05/d24/NATIVE_COMPOSITION' safe-relevance-manifest.json h5-r05.jsonl
+          verify_discovery 'commerce/#1708/H5-R06/d24/NATIVE_COMPOSITION' facet-relevance-manifest.json h5-r06.jsonl
+          verify_discovery 'commerce/#1708/H5-R08/d24-default-groups/NATIVE_COMPOSITION' default-membership-manifest.json h5-r08-default-groups.jsonl
+          verify_discovery 'commerce/#1708/H5-R08/d24-products-only/NATIVE_COMPOSITION' configured-membership-manifest.json h5-r08-products-only.jsonl
+          verify_discovery 'commerce/#1708/H5-R09/d24/NATIVE_COMPOSITION' loss-manifest.json h5-r09.jsonl
+          verify_discovery 'commerce/#1708/H5-F05/d24/NATIVE_COMPOSITION' maximum-manifest.json h5-f05.jsonl
+          verify_discovery 'commerce/#1709/H6-01/native-sinks/NATIVE_COMPOSITION' read-audit-manifest.json h6-01.jsonl
+          verify_discovery 'commerce/#1709/H6-04/native-sinks/NATIVE_COMPOSITION' diagnostics-manifest.json h6-04.jsonl
+          verify_discovery 'commerce/#1709/H6-05/operator/NATIVE_COMPOSITION' rebuild-manifest.json h6-05.jsonl
+          verify_discovery 'commerce/#1709/H6-06/operator-recovered-scope/NATIVE_COMPOSITION' recovery-a-manifest.json h6-06-a.jsonl
+          verify_discovery 'commerce/#1709/H6-06/operator-unaffected-scope/NATIVE_COMPOSITION' recovery-b-manifest.json h6-06-b.jsonl
+          verify_discovery 'commerce/#1709/H6-07/operator/NATIVE_COMPOSITION' restriction-manifest.json h6-07.jsonl
+
+      - name: Upload the verified native discovery and disclosure isolation evidence
+        if: ${{ steps.discovery-proof.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: commerce-search-evidence-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/commerce-search-evidence/guest-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-01.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/retail-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-02-retail.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/gtin-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/groups-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-05.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/default-groups-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-06-default-groups.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/products-only-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-06-products-only.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/detail-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-07.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/foreign-context-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-08.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/tenant-a-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-01-tenant-a.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/tenant-b-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-01-tenant-b.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/guest-a-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-02-guest-a.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/guest-b-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-02-guest-b.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/hidden-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/revoked-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/locale-changed-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-05-revoked.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/h2-05-locale-changed.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/private-facts-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-06.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/staff-refusal-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-07.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/policy-isolation-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-08.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/preview-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-09.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/cursor-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-10.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/normalized-sku-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-01.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/attributed-gtin-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-02.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/historical-sku-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/dual-match-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/facets-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-05.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/subtree-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-06.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/publication-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-07.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/compatibility-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-08.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/fieldset-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-11.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-cs-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-cs.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-en-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h3-lexical-en.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/blank-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-01.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/invalid-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-02.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/empty-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/partial-omission-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/all-omitted-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-05.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/unavailable-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-06.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/order-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-09.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/inventory-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-10.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/interruption-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-11.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/retry-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h4-13.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/relevance-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r01.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/ranking-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r02.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/czech-lexical-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r03.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/english-lexical-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/safe-relevance-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r05.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/facet-relevance-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r06.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/default-membership-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r08-default-groups.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/configured-membership-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r08-products-only.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/loss-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-r09.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/maximum-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h5-f05.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/read-audit-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-01.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/diagnostics-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-04.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/rebuild-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-05.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/recovery-a-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-06-a.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/recovery-b-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-06-b.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/restriction-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h6-07.jsonl
+          if-no-files-found: error
+          retention-days: 90
+
+      # The business-buyer journey runs in its own shard and writes its company rows beside the discovery rows.
+      - name: Verify the native business-buyer discovery evidence against this checkout
+        id: business-discovery-proof
+        if: ${{ steps.integration-suites.outcome == 'success' && matrix.suite == 'integration' && contains(matrix.tasks, 'root:scripts/integration/commerce-search-b2b-discovery.test.mts') }}
+        working-directory: app
+        run: |
+          verify_business() {
+            mise exec -- pnpm search:acceptance --native --proof \
+              --scenario "$1" \
+              --manifest "$RUNNER_TEMP/commerce-search-evidence/$2" \
+              --evidence "$RUNNER_TEMP/commerce-search-evidence/$3" > /dev/null
+          }
+          for variant in withdrawal-{b,c}-{cs-CZ,en-US}-{before,after}-{product-searches,searches,search-suggestions}; do
+            verify_business "commerce/#1704/H1-02/d24-$variant/NATIVE_COMPOSITION" "$variant-manifest.json" "h1-02-$variant.jsonl"
+          done
+          verify_business 'commerce/#1704/H1-02/d24-b2b/NATIVE_COMPOSITION' b2b-manifest.json h1-02-b2b.jsonl
+          verify_business 'commerce/#1705/H2-02/d24-b2b-a/NATIVE_COMPOSITION' b2b-a-manifest.json h2-02-b2b-a.jsonl
+          verify_business 'commerce/#1705/H2-02/d24-b2b-b/NATIVE_COMPOSITION' b2b-b-manifest.json h2-02-b2b-b.jsonl
+          verify_business 'commerce/#1705/H2-05/d24-subject-changed/NATIVE_COMPOSITION' subject-changed-manifest.json h2-05-subject-changed.jsonl
+
+      - name: Upload the verified native business-buyer discovery evidence
+        if: ${{ steps.business-discovery-proof.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: commerce-search-business-evidence-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/commerce-search-evidence/withdrawal-*-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-02-withdrawal-*.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/b2b-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h1-02-b2b.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/b2b-a-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-02-b2b-a.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/b2b-b-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-02-b2b-b.jsonl
+            ${{ runner.temp }}/commerce-search-evidence/subject-changed-manifest.json
+            ${{ runner.temp }}/commerce-search-evidence/h2-05-subject-changed.jsonl
+          if-no-files-found: error
+          retention-days: 90
 
       # The record is generated from this run's own test reports, so it is kept when a case failed too. It is
       # named per attempt for the same reason as the diagnostics below.

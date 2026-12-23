@@ -15,4 +15,5 @@ export const contentRevisionResourceDescriptor = {
   key: 'commerce.content.content-revision',
   label: 'Content Revision',
   owningModuleId: 'commerce.content',
+  recordPage: { none: 'Content reads a revision only with its content and variant, never by the revision alone.' },
 } as const satisfies OntosResourceType;

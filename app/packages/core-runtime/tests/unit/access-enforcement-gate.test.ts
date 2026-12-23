@@ -125,7 +125,7 @@ const logWriter = (fail = false) => {
 };
 
 const legalEntityCandidates = (ids: readonly LegalEntityId[]): AccessLegalEntityCandidates => ({
-  listCandidateIds: () => Effect.succeed(ids),
+  listCandidateIds: () => Effect.succeed({ legalEntityIds: ids }),
 });
 
 /** The one workload key the gate suites register; a binding for it is the only way in (O73). */
@@ -204,7 +204,7 @@ it.effect('allows a granted human through one decision and records the sensitive
     const { gate, state } = harness();
     const decision = yield* gate.decide(gateOf());
     expect(decision.outcome).toBe('ALLOWED');
-    expect(state.entries.length).toBe(1);
+    expect(state.entries).toHaveLength(1);
     expect(state.entries[0]?.capability.capabilityKey).toBe('finance.invoice.void');
     expect(state.entries[0]?.scope.correlationId).toBe('access-enforcement-gate');
   }),
@@ -236,7 +236,7 @@ it.effect('refuses an agent principal with deny.agent_forbidden and never asks t
     const decision = yield* gate.decide(gateOf({ scope: scopeFor(PrincipalIdSchema.make(uid(4))) }));
     expect(decision.outcome).toBe('DENIED');
     expect(decision.reasons.map(({ code }) => code)).toEqual(['deny.agent_forbidden']);
-    expect(state.entries.length).toBe(0);
+    expect(state.entries).toHaveLength(0);
   }),
 );
 
@@ -305,7 +305,7 @@ it.effect('admits a bound workload on a workload carrier without asking the engi
       expect(decision.outcome).toBe('ALLOWED');
       expect(decision.reasons.map(({ code }) => code)).toEqual(['allow.workload']);
       // The workload path is the owner's classification, never a v2 grant, so it leaves no evidence row.
-      expect(state.entries.length).toBe(0);
+      expect(state.entries).toHaveLength(0);
     }
   }),
 );
@@ -318,7 +318,7 @@ it.effect('refuses an unbound managed key with deny.workload_unbound, never with
       const decision = yield* gate.decide(gateOf({ carrier: workloadCarrier('machine provisioning') }));
       expect(decision.outcome).toBe('DENIED');
       expect(decision.reasons.map(({ code }) => code)).toEqual(['deny.workload_unbound']);
-      expect(state.entries.length).toBe(0);
+      expect(state.entries).toHaveLength(0);
     }
   }),
 );
@@ -356,7 +356,7 @@ it.effect('answers UNAVAILABLE when the workload registry cannot be read, never 
     const decision = yield* gate.decide(gateOf({ carrier: workloadCarrier('machine provisioning') }));
     expect(decision.outcome).toBe('UNAVAILABLE');
     expect(decision.reasons.map(({ code }) => code)).toEqual(['unavailable.intent']);
-    expect(state.entries.length).toBe(0);
+    expect(state.entries).toHaveLength(0);
   }),
 );
 
@@ -375,14 +375,14 @@ it.effect('routes a dual carrier by actor kind: the bound workload is admitted, 
     const machineDecision = yield* machine.gate.decide(gateOf({ carrier: dual }));
     expect(machineDecision.outcome).toBe('ALLOWED');
     expect(machineDecision.reasons.map(({ code }) => code)).toEqual(['allow.workload']);
-    expect(machine.state.entries.length).toBe(0);
+    expect(machine.state.entries).toHaveLength(0);
 
     // The declaration path never admits a workload, and the workload path never admits a human.
     const granted = harness({ authority: { cells: [cell({ capability: 'core.identity.support.impersonate' })] } });
     const humanDecision = yield* granted.gate.decide(gateOf({ carrier: dual }));
     expect(humanDecision.outcome).toBe('ALLOWED');
     expect(humanDecision.reasons.map(({ code }) => code)).toEqual(['allow.granted']);
-    expect(granted.state.entries.length).toBe(1);
+    expect(granted.state.entries).toHaveLength(1);
 
     const ungranted = harness({ authority: { cells: [] } });
     const refused = yield* ungranted.gate.decide(gateOf({ carrier: dual }));
@@ -401,7 +401,7 @@ it.effect('admits a bound workload entry of a batch while its declaration siblin
     expect(decisions.map(({ outcome }) => outcome)).toEqual(['DENIED', 'ALLOWED']);
     expect(decisions[0]?.reasons.map(({ code }) => code)).toEqual(['deny.workload_forbidden']);
     expect(decisions[1]?.reasons.map(({ code }) => code)).toEqual(['allow.workload']);
-    expect(state.entries.length).toBe(0);
+    expect(state.entries).toHaveLength(0);
   }),
 );
 
@@ -583,7 +583,7 @@ it.effect('records a denial and an approval request, and writes nothing for a ro
         },
       }),
     );
-    expect(routine.state.entries.length).toBe(0);
+    expect(routine.state.entries).toHaveLength(0);
 
     const denied = harness({ authority: { cells: [] } });
     yield* denied.gate.decide(gateOf());
@@ -591,7 +591,7 @@ it.effect('records a denial and an approval request, and writes nothing for a ro
 
     const unavailable = harness({ engineFailure: true });
     yield* unavailable.gate.decide(gateOf());
-    expect(unavailable.state.entries.length).toBe(0);
+    expect(unavailable.state.entries).toHaveLength(0);
   }),
 );
 
@@ -658,11 +658,11 @@ it.effect('answers a 20-entry navigation from one engine snapshot, identically t
     // Answer for answer the same, but from ONE snapshot: 20 engine calls became 1, and the
     // identity and membership reads of 20 entries became one each.
     expect(batched).toEqual(alone);
-    expect(batched.filter(({ outcome }) => outcome === 'ALLOWED').length).toBe(20);
+    expect(batched.filter(({ outcome }) => outcome === 'ALLOWED')).toHaveLength(20);
     expect(before).toEqual({ checkBulk: 20, identity: 20, items: 80, scope: 40 });
     expect(after).toEqual({ checkBulk: 1, identity: 1, items: 80, scope: 2 });
     // A routine allow and a plain denial leave no evidence row, exactly as one `decide` does.
-    expect(state.entries.length).toBe(0);
+    expect(state.entries).toHaveLength(0);
   }),
 );
 
@@ -698,7 +698,7 @@ it.effect('answers a batch UNAVAILABLE when the engine fails, and records no evi
     const { gate, state } = harness({ engineFailure: true });
     const decisions = yield* gate.decideMany([gateOf(), gateOf()]);
     expect(decisions.map(({ outcome }) => outcome)).toEqual(['UNAVAILABLE', 'UNAVAILABLE']);
-    expect(state.entries.length).toBe(0);
+    expect(state.entries).toHaveLength(0);
   }),
 );
 
@@ -921,6 +921,32 @@ it.effect(
           scope,
         });
         expect(decision.outcome).toBe(restricted ? 'ALLOWED' : 'DENIED');
+      }
+    }),
+);
+
+it.effect(
+  'separates exact session resolution from provider binding reads and writes for direct and batched decisions',
+  () =>
+    Effect.gen(function* identityWorkloads() {
+      const resolver = WorkloadKeySchema.make('core.identity-resolver');
+      const provider = WorkloadKeySchema.make('core.identity-provider');
+      for (const workloadKeys of [[resolver], [provider], [resolver, provider, BOUND_WORKLOAD]]) {
+        const { gate } = harness({ kinds: kindSource('integration'), workloadKeys });
+        const inputs = [resolver, provider, BOUND_WORKLOAD].map((key) =>
+          gateOf({ carrier: workloadCarrier('identity separation', [key]) }),
+        );
+        const expected =
+          workloadKeys.length === 1
+            ? [
+                workloadKeys.includes(resolver) ? 'ALLOWED' : 'DENIED',
+                workloadKeys.includes(provider) ? 'ALLOWED' : 'DENIED',
+                'DENIED',
+              ]
+            : ['DENIED', 'DENIED', 'ALLOWED'];
+        const decisions = yield* Effect.all(inputs.map((input) => gate.decide(input)));
+        expect(decisions.map((answer) => answer.outcome)).toEqual(expected);
+        expect((yield* gate.decideMany(inputs)).map((answer) => answer.outcome)).toEqual(expected);
       }
     }),
 );

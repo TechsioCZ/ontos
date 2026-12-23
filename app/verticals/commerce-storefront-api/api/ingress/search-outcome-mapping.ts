@@ -1,10 +1,14 @@
 /**
  * Pure mappings from Commerce Search's answers to public codes. A refused read states its status and problem type only,
- * never a reason, so the edge decides by status. A result Search did not answer or could not verify is discarded whole
- * by Search, so nothing it did not answer is ever an empty result.
+ * never a reason, so the edge decides by status; the one refusal Search types is Customer Context's denial of the
+ * selected Retail profile. A result Search did not answer or could not verify is discarded whole by Search, so nothing
+ * it did not answer is ever an empty result.
  */
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontFullSearchResponse } from '@app/commerce-search-contracts/domain/storefront-search';
+import { StorefrontProductSearchDomainPolicyProblemSchema } from '@app/commerce-search-contracts/storefront-product-search';
+import { StorefrontSearchDomainPolicyProblemSchema } from '@app/commerce-search-contracts/storefront-search';
+import { StorefrontSearchSuggestionsDomainPolicyProblemSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { DateTime, Option, Schema } from 'effect';
 import { HttpClientError } from 'effect/http';
 
@@ -21,6 +25,27 @@ const declaredCauses = new Map<number, StorefrontProblemCause>([
   [400, { code: 'REQUEST_INVALID' }],
   [403, { code: 'STOREFRONT_NOT_PERMITTED' }],
 ]);
+
+const profileAccessDenied: StorefrontProblemCause = { code: 'PROFILE_ACCESS_DENIED' };
+
+/**
+ * For a business buyer, Search re-admits the company selection through Customer Context on every request: its 403 is
+ * that selection refused or revoked since the proof was issued, never a storefront that may not search.
+ */
+const buyerCauses = new Map<number, StorefrontProblemCause>([...declaredCauses, [403, profileAccessDenied]]);
+
+/**
+ * Search re-admits a Retail shopper's profile through Customer Context on every request and types that denial: the
+ * profile revoked since the proof was issued, never granted or of another tenant, alike. Only it is the shopper's; a
+ * 403 on a Retail question stays the storefront's, which may not search.
+ */
+const isSelectionDenied = Schema.is(
+  Schema.Union([
+    StorefrontProductSearchDomainPolicyProblemSchema,
+    StorefrontSearchDomainPolicyProblemSchema,
+    StorefrontSearchSuggestionsDomainPolicyProblemSchema,
+  ]),
+);
 
 /** The declared outage of Search: the one refusal whose stated delay a storefront waits. */
 const DECLARED_OUTAGE_STATUS = 503;
@@ -148,9 +173,16 @@ const withStatedDelay = (cause: StorefrontProblemCause, stated: string | null | 
  * response error with the status of the actual response. A network failure has no response and an undecodable answer
  * another status, so neither is a limit.
  */
-export const mapSearchReadFailure = <Failure>(failure: Failure, answered: SearchAnswerHeaders): OwnerCause => {
+export const mapSearchReadFailure = <Failure>(
+  failure: Failure,
+  answered: SearchAnswerHeaders,
+  audience: 'storefront' | 'buyer' = 'storefront',
+): OwnerCause => {
   if (HttpClientError.isHttpClientError(failure) && failure.response?.status === 429) {
     return withStatedDelay(throttled, failure.response.headers['retry-after'], answered.nowMillis);
+  }
+  if (isSelectionDenied(failure)) {
+    return profileAccessDenied;
   }
   if (!isStatusProblem(failure)) {
     return searchUnavailable;
@@ -158,7 +190,7 @@ export const mapSearchReadFailure = <Failure>(failure: Failure, answered: Search
   if (failure.status === DECLARED_OUTAGE_STATUS) {
     return withStatedDelay(searchUnavailable, answered.retryAfter, answered.nowMillis);
   }
-  return declaredCauses.get(failure.status) ?? searchUnavailable;
+  return (audience === 'buyer' ? buyerCauses : declaredCauses).get(failure.status) ?? searchUnavailable;
 };
 
 /** A Product search and a Full Search answer the same states. */

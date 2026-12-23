@@ -33,7 +33,10 @@ const correctionEvidence = {
   authority: 'INVENTORY_BINDING_OWNER',
   ownerEvidenceRef: 'binding-correction-evidence-1',
 } as const;
-const exactSelectionMeaning = { id: 'catalog-owner:selection-meaning-1', kind: 'PRODUCT_VARIANT' } as const;
+const exactSelectionMeaning = {
+  id: 'catalog-owner:selection-meaning-1',
+  kind: 'PRODUCT_VARIANT',
+} as const;
 const unitRef = {
   moduleId: 'commerce.catalog',
   resourceId: unitId,
@@ -128,8 +131,101 @@ describe('Catalog-to-Stock Binding typed resolution outcomes', () => {
 
       expect(missing).toBeInstanceOf(CatalogToStockBindingResolutionFailure);
       expect(missing).toMatchObject({ outcome: 'MISSING', reason: 'MISSING_BINDING' });
-      expect(conflicting).toMatchObject({ outcome: 'CONFLICTING', reason: 'MULTIPLE_CURRENT_BINDINGS' });
-      expect(incompatible).toMatchObject({ outcome: 'INCOMPATIBLE', reason: 'INTRINSIC_MEANING_MISMATCH' });
+      expect(conflicting).toMatchObject({
+        outcome: 'CONFLICTING',
+        reason: 'MULTIPLE_CURRENT_BINDINGS',
+      });
+      expect(incompatible).toMatchObject({
+        outcome: 'INCOMPATIBLE',
+        reason: 'INTRINSIC_MEANING_MISMATCH',
+      });
+    }),
+  );
+
+  const packageRef = {
+    moduleId: 'commerce.catalog',
+    resourceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    resourceType: 'commerce.catalog.package-definition',
+    tenantId,
+  } as const;
+  const packageSelection = (revision: number) =>
+    Schema.decodeUnknownSync(CatalogSelectionSchema)({
+      ...selection,
+      packageOption: {
+        contentRevision: { resourceRef: packageRef, revision },
+        optionRef: packageRef,
+      },
+    });
+  const packageMeaning = {
+    id: 'catalog-owner:selection-meaning-2',
+    kind: 'PACKAGE_OPTION',
+  } as const;
+  const packageItem = Schema.decodeUnknownSync(StockItemSchema)({
+    ...originalItem,
+    exactSelectionMeaning: packageMeaning,
+  });
+  const packageBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+    ...binding,
+    catalogSelection: packageSelection(1),
+    exactSelectionMeaning: packageMeaning,
+  });
+  const packageDemand = Schema.decodeUnknownSync(CatalogStockDemandSchema)({
+    ...demand,
+    catalogSelection: packageSelection(1),
+    exactSelectionMeaning: packageMeaning,
+  });
+  const resolverFor = (stored: typeof binding, item: typeof originalItem) =>
+    makeCatalogToStockBindingResolver(
+      { findCurrentByExactSelectionMeaning: () => Effect.succeed([stored]) },
+      { findById: () => Effect.succeed(Option.some(item)) },
+    );
+
+  for (const [difference, stored, item, requested] of [
+    [
+      'bare Variant',
+      Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+        ...binding,
+        catalogSelection: {
+          ...selection,
+          variantRef: {
+            ...selection.variantRef,
+            resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          },
+        },
+      }),
+      originalItem,
+      demand,
+    ],
+    [
+      'package content revision',
+      { ...packageBinding, catalogSelection: packageSelection(2) },
+      packageItem,
+      packageDemand,
+    ],
+    ['Stock Item ref returned by the reader', binding, correctedItem, demand],
+  ] as const) {
+    it.effect(`rejects a different ${difference} despite matching opaque meaning and Unit`, () =>
+      Effect.gen(function* rejectMismatch() {
+        const failure = yield* resolverFor(stored, item)
+          .resolve(requested)
+          .pipe(Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution), Effect.flip);
+        expect(failure).not.toHaveProperty('stockItemRef');
+        expect(failure).not.toHaveProperty('bindingRef');
+        expect(failure).toMatchObject({
+          outcome: 'INCOMPATIBLE',
+          reason: 'INTRINSIC_MEANING_MISMATCH',
+        });
+      }),
+    );
+  }
+
+  it.effect('preserves quantity and Unit for the exact package content revision', () =>
+    Effect.gen(function* resolveExactPackage() {
+      const resolved = yield* resolverFor(packageBinding, packageItem).resolve(packageDemand);
+      expect(resolved.catalogSelection).toEqual(packageDemand.catalogSelection);
+      expect(resolved.stockItem.stockItemRef).toEqual(packageBinding.stockItemRef);
+      expect(resolved.quantity).toBe(packageDemand.quantity);
+      expect(resolved.unitRef).toEqual(packageDemand.unitRef);
     }),
   );
 

@@ -28,8 +28,8 @@ import type { ReactNode } from 'react';
 import { ResolvedModuleTargetSchema } from '../../shared/browser-api.ts';
 import { loadRemotePage } from './module-entrypoint-loader.ts';
 import type { OntosSearchResult, ShellUnavailableDeployment } from '../../shared/browser-api.ts';
-import { hasSearchDestination } from '../../shared/search-destinations.ts';
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
+import { recordLink } from './record-link.ts';
 import { useHydrated } from './use-hydrated.ts';
 import { useSearchSuggestions } from './use-search-suggestions.ts';
 
@@ -307,10 +307,13 @@ const DashboardLegalEntitySelector = ({
 
 const DashboardSearchSuggestion = ({ suggestion }: { readonly suggestion: OntosSearchResult }) => {
   const { t } = useModernI18n();
+  const link = recordLink(suggestion);
 
   return (
     <li className="flex flex-wrap items-center gap-100">
-      {hasSearchDestination(suggestion.ref) ? (
+      {link === undefined ? (
+        <span>{suggestion.title ?? t('shell.search.name_hidden')}</span>
+      ) : (
         <Link
           as={LocalizedLink}
           onMouseDown={(event) => {
@@ -319,17 +322,10 @@ const DashboardSearchSuggestion = ({ suggestion }: { readonly suggestion: OntosS
               event.preventDefault();
             }
           }}
-          params={{
-            moduleId: suggestion.ref.moduleId,
-            resourceId: suggestion.ref.resourceId,
-            resourceType: suggestion.ref.resourceType,
-          }}
-          to="/resources/$moduleId/$resourceType/$resourceId"
+          {...link}
         >
           {suggestion.title ?? t('shell.search.name_hidden')}
         </Link>
-      ) : (
-        <span>{suggestion.title ?? t('shell.search.name_hidden')}</span>
       )}
       <Badge appearance="outline" severity="neutral" size="sm">
         {suggestion.ref.resourceType}

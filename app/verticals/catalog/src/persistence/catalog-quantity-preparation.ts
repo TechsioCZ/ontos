@@ -1,6 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { CatalogSelection, CatalogSelectionRevision } from '@app/catalog-selection-contracts/catalog-selection';
@@ -21,8 +21,10 @@ import {
   products,
   variantUnitDivisibility,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
-import { resolveEffectiveRevision } from './package-persistence.ts';
+import { effectiveQuantityContent } from './package-persistence.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
@@ -116,22 +118,27 @@ const changedCandidateSources = (
 ): boolean => expected !== undefined && changedSources(expected, actual);
 
 const readSelectionBasis = Effect.fn('CatalogQuantityPreparation.readSelectionBasis')(
-  function* readSelectionBasisOperation(transaction: ScopedTransaction, tenantId: string, selection: CatalogSelection) {
-    const [product] = yield* transaction
-      .select()
-      .from(products)
-      .where(and(eq(products.tenantId, tenantId), eq(products.productId, selection.productRef.resourceId)))
-      .limit(1);
+  function* readSelectionBasisOperation(
+    transaction: ScopedTransaction,
+    tenantId: string,
+    selection: CatalogSelection,
+    rows: CatalogRows,
+  ) {
+    const [product] = yield* rows.read(
+      'products',
+      { productId: selection.productRef.resourceId, tenantId },
+      (condition) => transaction.select().from(products).where(condition).limit(1),
+      wholeRow,
+    );
     if (product === undefined) {
       return failure('INDETERMINATE', 'Product basis is missing');
     }
-    const [variant] = yield* transaction
-      .select()
-      .from(productVariants)
-      .where(
-        and(eq(productVariants.tenantId, tenantId), eq(productVariants.variantId, selection.variantRef.resourceId)),
-      )
-      .limit(1);
+    const [variant] = yield* rows.read(
+      'productVariants',
+      { tenantId, variantId: selection.variantRef.resourceId },
+      (condition) => transaction.select().from(productVariants).where(condition).limit(1),
+      wholeRow,
+    );
     if (variant === undefined) {
       return failure('INDETERMINATE', 'Variant basis is missing');
     }
@@ -146,7 +153,7 @@ const readSelectionBasis = Effect.fn('CatalogQuantityPreparation.readSelectionBa
     }
     const packageId = selection.packageOption?.optionRef.resourceId;
     if (packageId === undefined) {
-      return { pack: null, product, variant };
+      return { packageRevision: null, product, variant };
     }
     const [pack] = yield* transaction
       .select()
@@ -171,23 +178,18 @@ const readSelectionBasis = Effect.fn('CatalogQuantityPreparation.readSelectionBa
       .where(
         and(eq(packageContentRevisions.tenantId, tenantId), eq(packageContentRevisions.packageDefinitionId, packageId)),
       );
-    if (revisions.length !== pack.currentRevision) {
-      return failure('INDETERMINATE', 'Package Content revision history is incomplete');
-    }
-    const effectiveRevision = Match.value(
-      resolveEffectiveRevision(revisions, DateTime.toDateUtc(yield* DateTime.now)),
-    ).pipe(
-      Match.tag('resolved', ({ revision }) => revision),
-      Match.tag('invalid', () => null),
-      Match.exhaustive,
+    const packageRevision = effectiveQuantityContent(
+      revisions,
+      pack.currentRevision,
+      DateTime.toDateUtc(yield* DateTime.now),
     );
-    if (effectiveRevision === null) {
+    if (packageRevision === null) {
       return failure('INDETERMINATE', 'Package Content has no unambiguous effective revision');
     }
-    if (selection.packageOption?.contentRevision.revision !== effectiveRevision) {
+    if (selection.packageOption?.contentRevision.revision !== packageRevision) {
       return failure('STALE', 'Selected Package Content is not Current');
     }
-    return { pack, product, variant };
+    return { packageRevision, product, variant };
   },
   Effect.mapError(unavailable),
 );
@@ -197,6 +199,7 @@ const readUnitBasis = Effect.fn('CatalogQuantityPreparation.readUnitBasis')(func
   tenantId: string,
   targetId: string,
   isPackage: boolean,
+  rows: CatalogRows,
 ) {
   const [target] = isPackage
     ? yield* transaction
@@ -209,36 +212,33 @@ const readUnitBasis = Effect.fn('CatalogQuantityPreparation.readUnitBasis')(func
           ),
         )
         .limit(1)
-    : yield* transaction
-        .select()
-        .from(variantUnitDivisibility)
-        .where(and(eq(variantUnitDivisibility.tenantId, tenantId), eq(variantUnitDivisibility.variantId, targetId)))
-        .limit(1);
+    : yield* rows.read(
+        'variantUnitDivisibility',
+        { tenantId, variantId: targetId },
+        (condition) => transaction.select().from(variantUnitDivisibility).where(condition).limit(1),
+        wholeRow,
+      );
   if (target === undefined || !validRevision(target.currentRevision)) {
     return failure('INDETERMINATE', 'Target Unit or divisibility revision is missing');
   }
-  const [unit] = yield* transaction
-    .select()
-    .from(productUnits)
-    .where(and(eq(productUnits.tenantId, tenantId), eq(productUnits.unitId, target.unitId)))
-    .limit(1);
+  const [unit] = yield* rows.read(
+    'productUnits',
+    { tenantId, unitId: target.unitId },
+    (condition) => transaction.select().from(productUnits).where(condition).limit(1),
+    wholeRow,
+  );
   if (unit === undefined || !validRevision(unit.currentRuleRevision)) {
     return failure('INDETERMINATE', 'Product Unit basis is missing');
   }
   if (unit.lifecycleState !== 'ACTIVE') {
     return failure('INVALID', 'Product Unit is retired');
   }
-  const [rule] = yield* transaction
-    .select()
-    .from(productUnitRuleRevisions)
-    .where(
-      and(
-        eq(productUnitRuleRevisions.tenantId, tenantId),
-        eq(productUnitRuleRevisions.unitId, unit.unitId),
-        eq(productUnitRuleRevisions.revision, unit.currentRuleRevision),
-      ),
-    )
-    .limit(1);
+  const [rule] = yield* rows.read(
+    'productUnitRuleRevisions',
+    { revision: unit.currentRuleRevision, tenantId, unitId: unit.unitId },
+    (condition) => transaction.select().from(productUnitRuleRevisions).where(condition).limit(1),
+    wholeRow,
+  );
   if (rule === undefined || (rule.rounding !== 'UP' && rule.rounding !== 'DOWN' && rule.rounding !== 'HALF_UP')) {
     return failure('INDETERMINATE', 'Current Unit rule is missing or unusable');
   }
@@ -247,7 +247,11 @@ const readUnitBasis = Effect.fn('CatalogQuantityPreparation.readUnitBasis')(func
 }, Effect.mapError(unavailable));
 
 /** Owner-local candidate preparation. The caller supplies Core's one scoped transaction. */
-export const catalogQuantityPreparationForScope = (transaction: ScopedTransaction, scope: OperationalScope) => ({
+export const catalogQuantityPreparationForScope = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  rows: CatalogRows = queriedCatalogRows,
+) => ({
   prepare: Effect.fn('CatalogQuantityPreparation.prepare')(function* prepare(
     input: CatalogQuantityPreparationRequest,
   ): Effect.fn.Return<CatalogQuantityPreparation, CatalogPersistenceUnavailable> {
@@ -262,14 +266,14 @@ export const catalogQuantityPreparationForScope = (transaction: ScopedTransactio
     if (input.expected !== undefined && changedCandidateSelection(input, input.expected)) {
       return failure('STALE', 'Candidate Catalog selection changed');
     }
-    const selectionBasis = yield* readSelectionBasis(transaction, tenantId, selection);
+    const selectionBasis = yield* readSelectionBasis(transaction, tenantId, selection, rows);
     if ('status' in selectionBasis) {
       return selectionBasis;
     }
-    const { pack, product, variant } = selectionBasis;
+    const { packageRevision, product, variant } = selectionBasis;
     const packageId = selection.packageOption?.optionRef.resourceId;
     const targetId = packageId ?? variant.variantId;
-    const unitBasis = yield* readUnitBasis(transaction, tenantId, targetId, packageId !== undefined);
+    const unitBasis = yield* readUnitBasis(transaction, tenantId, targetId, packageId !== undefined, rows);
     if ('status' in unitBasis) {
       return unitBasis;
     }
@@ -278,7 +282,7 @@ export const catalogQuantityPreparationForScope = (transaction: ScopedTransactio
     const { expected } = input;
     if (
       changedCandidateSources(expected, {
-        packageDefinitionRevision: pack?.currentRevision,
+        packageDefinitionRevision: packageRevision ?? undefined,
         productRevision: product.currentRevision,
         targetDivisibilityRevision: target.currentRevision,
         unitRuleRevision: unit.currentRuleRevision,
@@ -332,11 +336,11 @@ export const catalogQuantityPreparationForScope = (transaction: ScopedTransactio
       revision: variant.currentRevision,
     }).pipe(Effect.mapError(unavailable));
     const packageSource =
-      pack === null || selection.packageOption === undefined
+      packageRevision === null || selection.packageOption === undefined
         ? undefined
         : yield* Schema.decodeEffect(CatalogSelectionRevisionSchema)({
             resourceRef: selection.packageOption.optionRef,
-            revision: pack.currentRevision,
+            revision: packageRevision,
           }).pipe(Effect.mapError(unavailable));
     const sources = {
       packageDefinition: packageSource,

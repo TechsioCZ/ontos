@@ -104,7 +104,7 @@ it('catalogs every protected Inventory mutation and audit-read entrypoint under 
       'commerce.inventory.change-stock-sharing-eligibility',
       'commerce.inventory.end-stock-sharing-eligibility',
     ],
-    'inventory.stock.correct': ['commerce.inventory.correct-stock-position'],
+    'inventory.stock.correct': ['commerce.inventory.correct-stock-position', 'commerce.inventory.record-opening-count'],
     'inventory.stock.issue': ['commerce.inventory.stock-issue'],
     'inventory.stock.receipt': ['commerce.inventory.stock-receipt'],
   } as const;
@@ -280,7 +280,7 @@ it('freezes every published owner descriptor including canonical capability and 
       key: 'inventory.stock.correct',
       meaning: 'Inventory Stock Correct business permission.',
       owningCapability: 'commerce.inventory',
-      protectedEntrypoints: ['commerce.inventory.correct-stock-position'],
+      protectedEntrypoints: ['commerce.inventory.correct-stock-position', 'commerce.inventory.record-opening-count'],
       schemaVersion: '1',
     },
     {

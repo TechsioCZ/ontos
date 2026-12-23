@@ -23,6 +23,7 @@
     "./resources/price-group": "./shared/resources/price-group.ts",
     "./resources/price-group-catalog-root": "./shared/resources/price-group-catalog-root.ts",
     "./source-request-identity": "./shared/source-request-identity.ts",
+    "./testing/storefront-price-group": "./tests/support/storefront-price-group.fixture.ts",
     "./testing/price-group-current-receiver": "./tests/support/price-group-current-receiver.fixture.ts",
     "./testing/server-owner-native": "./tests/support/server-owner-native.fixture.ts"
   },

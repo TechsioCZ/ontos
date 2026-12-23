@@ -43,6 +43,7 @@ import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramo
 import {
   proveProposedProductCurrent,
   proveProposedBindingScope,
+  proveProposedCounterpartyCurrent,
 } from '../src/adapters/assortment-proposed-owner-currentness.ts';
 import { checkAssortmentFixtureOwnerCurrentness } from '../src/adapters/assortment-fixture-owner-currentness.ts';
 import {
@@ -50,6 +51,9 @@ import {
   assortmentOwnerAuthorizationOverlayLive,
 } from '../src/services/assortment-currentness.ts';
 import { AssortmentProposedOwnerCurrentness } from '../src/services/assortment-proposed-owner-currentness.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { stableRuleStaffIndexUnit } from '../src/search/stable-rule.staff-index.ts';
+import { assortmentStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
@@ -60,11 +64,14 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { applicabilityBindingDetailReadApiLive } from './applicability-binding-detail-read-server.ts';
+import { closedAssortmentBoundaryDetailReadApiLive } from './closed-assortment-boundary-detail-read-server.ts';
 import { configurationReadApiLive } from './configuration-read-server.ts';
 import { createApplicabilityBindingActionApiLive } from './create-applicability-binding-action-server.ts';
 import { createClosedAssortmentBoundaryActionApiLive } from './create-closed-assortment-boundary-action-server.ts';
 import { createRuleActionApiLive } from './create-rule-action-server.ts';
 import { createRuleRevisionActionApiLive } from './create-rule-revision-action-server.ts';
+import { decideGuestDiscoveryNowReadApiLive } from './decide-guest-discovery-now-read-server.ts';
 import { decisionExplanationReadApiLive } from './decision-explanation-read-server.ts';
 import { discoveryDisclosureReadApiLive } from './discovery-disclosure-read-server.ts';
 import { endApplicabilityBindingActionApiLive } from './end-applicability-binding-action-server.ts';
@@ -76,11 +83,15 @@ import { purchaseReadApiLive } from './purchase-read-server.ts';
 import { replaceApplicabilityBindingActionApiLive } from './replace-applicability-binding-action-server.ts';
 import { replaceClosedAssortmentBoundaryActionApiLive } from './replace-closed-assortment-boundary-action-server.ts';
 import { retireRuleActionApiLive } from './retire-rule-action-server.ts';
+import { ruleRevisionDetailReadApiLive } from './rule-revision-detail-read-server.ts';
+import { sealCounterpartyDiscoveryCoverageReadApiLive } from './seal-counterparty-discovery-coverage-read-server.ts';
 import { sealGuestDiscoveryCoverageReadApiLive } from './seal-guest-discovery-coverage-read-server.ts';
+import { stableRuleDetailReadApiLive } from './stable-rule-detail-read-server.ts';
 import { setSourceProductVisibilityActionApiLive } from './set-source-product-visibility-action-server.ts';
 import { storefrontProductListingReadApiLive } from './storefront-product-listing-read-server.ts';
 import { storefrontProductVisibilityReadApiLive } from './storefront-product-visibility-read-server.ts';
 import { storefrontPurchaseEligibilityReadApiLive } from './storefront-purchase-eligibility-read-server.ts';
+import { verifyCounterpartyDiscoveryCoverageReadApiLive } from './verify-counterparty-discovery-coverage-read-server.ts';
 import { verifyGuestDiscoveryCoverageReadApiLive } from './verify-guest-discovery-coverage-read-server.ts';
 import { visibilityReadApiLive } from './visibility-read-server.ts';
 // </generated-governed-http-handler-imports>
@@ -126,6 +137,15 @@ const assortmentReadinessLayer = HttpApiBuilder.group(assortmentApi, 'foundation
 );
 
 const assortmentDatabaseConfigLive = makeDatabaseConfigLive(ASSORTMENT_REQUEST_IDENTITY);
+
+/**
+ * Assortment's OntOS Search staff writers: every Action that writes a Rule, Rule Revision, Binding or Boundary writes
+ * its entry in its own transaction, as Assortment's own writer only (the Assortment request identity).
+ */
+const assortmentStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: assortmentStaffSearchDeployment,
+  writerModuleKey: stableRuleStaffIndexUnit.writerModuleKey,
+});
 
 const compositionHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
@@ -178,6 +198,10 @@ const assortmentProposedOwnerCurrentnessLive = Layer.effect(
     return {
       bindingScope: (scope, at, binding) =>
         proveProposedBindingScope({ at, binding, crypto, scope }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        ),
+      counterparty: (scope, counterpartyRef) =>
+        proveProposedCounterpartyCurrent({ counterpartyRef, crypto, scope }).pipe(
           Effect.provideService(HttpClient.HttpClient, client),
         ),
       product: (scope, at, product) =>
@@ -261,11 +285,14 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
   const apiHandlersLive = Layer.mergeAll(
     assortmentReadinessLayer,
     // <generated-governed-http-handler-layers>
+    applicabilityBindingDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    closedAssortmentBoundaryDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     configurationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     createApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createRuleRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    decideGuestDiscoveryNowReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     decisionExplanationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     discoveryDisclosureReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     endApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -277,17 +304,28 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     replaceApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     replaceClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     retireRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    ruleRevisionDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    sealCounterpartyDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sealGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    stableRuleDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setSourceProductVisibilityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontProductListingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontPurchaseEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    verifyCounterpartyDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     visibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
-    Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, compositionSourceLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        runtimeObservabilityLive,
+        RequestSchemaProblemLive,
+        compositionSourceLive,
+        assortmentStaffWritersLive,
+      ),
+    ),
     Layer.orDie,
   );
 

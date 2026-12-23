@@ -16,18 +16,20 @@ import { captureCatalogActionResult } from '../persistence/catalog-action-result
 import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
-  categoryEventPayload,
+  categoryChangeNotice,
+  categoryDomainEvents,
   categoryPersistenceServiceFactory,
   crossTenantFailure,
   mutationFailure,
   recordCategoryAccess,
-  recordCategoryEvent,
+  recordCategoryChange,
 } from './product-category-action-support.ts';
+import { createCreateProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './create-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 
 export { CreateProductCategoryPayloadSchema } from '../../shared/actions/create-product-category.ts';
 export type { CreateProductCategoryPayload } from '../../shared/actions/create-product-category.ts';
 
-const domainEvents = { 'commerce.catalog.product-category-created.v1': CreateProductCategoryResultSchema } as const;
+const domainEvents = categoryDomainEvents;
 
 export const handleCreateProductCategory = Effect.fn('CreateProductCategoryAction.handle')(
   function* handleCreateProductCategory(
@@ -65,11 +67,10 @@ export const handleCreateProductCategory = Effect.fn('CreateProductCategoryActio
     yield* context.recordAuditEvidence({ reason: payload.reason });
     yield* recordCategoryAccess(context, outcome.category.categoryRef.resourceId);
     if (outcome.changed) {
-      yield* recordCategoryEvent(
+      yield* recordCategoryChange(
         context,
-        'commerce.catalog.product-category-created.v1',
-        outcome.category.categoryRef.resourceId,
-        categoryEventPayload(result),
+        categoryChangeNotice(context.scope.tenantId, 'CREATED', result),
+        createCreateProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage,
       );
     }
     return result;
@@ -157,4 +158,9 @@ export const createProductCategoryAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
+export { createCreateProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './create-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { CreateProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './create-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { CreateProductCategoryCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './create-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { CreateProductCategoryCommerceCatalogProductCategoryChangedV1OutboxTopic } from './create-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export type { CreateProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayload } from './create-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

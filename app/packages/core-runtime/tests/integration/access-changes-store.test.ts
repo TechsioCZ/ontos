@@ -58,7 +58,7 @@ import {
 import { AccessMembershipSchema, AccessMembershipStore } from '../../src/access/intent/memberships.ts';
 import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
-import { AccessScopeRecordSchema } from '../../src/access/model.ts';
+import { AccessScopeRecordSchema, CatalogRetirementSchema } from '../../src/access/model.ts';
 import type {
   AccessChangeItem,
   Assignment,
@@ -84,6 +84,8 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  */
 const databasePrefix = 'ontos_test_access_changes_';
 const migrationName = '20261103093547_authorization-v2-access-intent';
+/** The release's retirement column (`retired_json`), which the store reads and writes with every release. */
+const retirementMigrationName = '20261212150000_access-capability-retirement';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantA = uid(1);
@@ -360,6 +362,14 @@ const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
       yield* admin.unsafe(statement);
     }
   }
+  // Only the column: the rest of that migration extends the release actor's trigger, which this database lacks.
+  const [retirementColumn] = readMigrationStatements(
+    new URL('../../drizzle/', import.meta.url),
+    retirementMigrationName,
+  );
+  if (retirementColumn !== undefined) {
+    yield* admin.unsafe(retirementColumn);
+  }
   const reconsideration = new URL(
     '../../drizzle/20261215124622_access-reconsider-decline/migration.sql',
     import.meta.url,
@@ -538,7 +548,7 @@ const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebC
 
 it.layer(nativeServices)('the Access changes store', (suite) => {
   suite.effect(
-    'publishes overlapping copies once and refuses changes to the immutable catalog identity or entries',
+    'publishes overlapping copies once and refuses changes to the immutable catalog identity, entries or retirements',
     Effect.fnUntraced(function* concurrentCatalogPublication() {
       const { admin, otherRuntime, otherStore, runtime, store } = yield* makeAccessSchema;
       const snapshot = release(snapshot1, NOW, (yield* catalogOf([routineRead(noteKey)])).entries);
@@ -618,7 +628,15 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         );
       });
       yield* assertPersistedCatalog;
+      const retirement = yield* Schema.decodeUnknownEffect(CatalogRetirementSchema)({
+        key: commentKey,
+        moduleKey: moduleId,
+        reason: 'Removed comments',
+        retiredIn: 'v2',
+      });
+      expect((yield* otherStore.publishCatalog({ snapshot: { ...snapshot, retired: [] } })).inserted).toBe(false);
       for (const conflicting of [
+        { ...snapshot, retired: [retirement] },
         { ...snapshot, id: snapshotIdOf(snapshot2) },
         { ...snapshot, digest: release(snapshot2, NOW, superset).digest },
         // A forged superset used to append a new entry before the replay comparison.
@@ -734,6 +752,9 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       );
       expect(duplicateRole?.code).toBe('access_changes_record_conflict');
 
+      // A late bootstrap with different declarations cannot become an unreviewed successor.
+      const competing = yield* failureOf(store.publishCatalog({ snapshot: secondRelease }));
+      expect(competing?.code).toBe('access_changes_catalog_conflict');
       expect(
         (yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })).inserted,
       ).toBe(true);
@@ -742,7 +763,10 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       ).toBe(true);
       // A second snapshot under a digest that already names a release is a different release claim.
       const foreignClaim = yield* failureOf(
-        store.publishCatalog({ snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) } }),
+        store.publishCatalog({
+          expectedCurrentId: thirdRelease.id,
+          snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) },
+        }),
       );
       expect(foreignClaim?.code).toBe('access_changes_catalog_conflict');
       expect(Option.getOrUndefined(yield* store.loadPublishedCatalog())?.entries.map(({ key }) => key)).toEqual([
@@ -1502,6 +1526,44 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       );
       expect(foreignAuthorRevision?.code).toBe('access_changes_scope_mismatch');
       expect((yield* store.loadTenantChanges(scopeA)).roles.some(({ role }) => role.id === uid(95))).toBe(false);
+
+      // Retirement drops the tag but copies surviving cells, including the label's acceptance.
+      yield* admin.unsafe(`insert into "core"."access_role_revisions"
+        (role_revision_id, tenant_id, role_id, revision, catalog_snapshot_id, created_at, created_by, provenance, template_key, cells_json)
+        select '${uid(97)}', tenant_id, role_id, revision + 1, catalog_snapshot_id, created_at, created_by, provenance, template_key,
+          (select jsonb_agg(cell) from jsonb_array_elements(cells_json) cell where cell->>'capabilityKey' <> '${tagKey}')
+        from "core"."access_role_revisions" where role_revision_id = '${roleARevision5}'`);
+      const retired = yield* store.loadTenantChanges(scopeA);
+      expect(cellKeys(retired, roleA).toSorted()).toEqual([labelKey, noteKey]);
+      expect(retired.acceptedSlots?.has(uid(97))).toBe(false);
+      const label = retired.items.find(({ id }) => id === labelItem);
+      const adoption = inexactLabelPlan.decisions.at(0);
+      expect(label === undefined || adoption === undefined).toBe(false);
+      if (label === undefined || adoption === undefined) {
+        return;
+      }
+      const labelUndo = yield* attempt(
+        planUndo({
+          acceptedSlots: retired.acceptedSlots,
+          actor: ownerOf(principalA),
+          assignments: [],
+          authority: { _tag: 'Owner' },
+          batchId: batchUndo,
+          decidedAt: FINAL,
+          decisionIds: new Map([[labelItem, undoNoteDecision]]),
+          entries: labelRelease.entries,
+          membership: { legalEntities: [], members: [], suspended: [] },
+          newRevisionIds: new Map([[roleA, uid(96)]]),
+          preview: previewOf([labelItem], FINAL),
+          revisions: retired.revisions,
+          revocations: [],
+          roles: retired.roles,
+          selections: [{ adoption, item: label }],
+          tenantId: tenantA,
+        }),
+      );
+      yield* store.recordUndo({ catalogSnapshotId: snapshotIdOf(snapshot3), plan: labelUndo, scope: scopeA });
+      expect(cellKeys(yield* store.loadTenantChanges(scopeA), roleA)).toEqual([noteKey]);
     }),
   );
 

@@ -46,6 +46,8 @@ import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-e
 import { SymmyJobNotificationPolicySchema } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobNotificationPolicy } from '../../shared/domain/symmy-job-notification.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { admitSymmyJobAction } from '../../src/actions/admit-symmy-job.action.ts';
 import { symmyJobStatusRead } from '../../src/api/symmy-job-status.read.ts';
 import {
@@ -201,6 +203,12 @@ it.live(
         yield* isolated.publishInitialComposition(snapshot);
         const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
         const fixture = yield* seedFixture(admin);
+        yield* provisionFixtureStaffSearch({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+          principalId: fixture.systemId,
+          snapshot,
+          tenantId: fixture.tenantId,
+        });
         const redemptionClient = yield* PgClient.make({
           url: Redacted.make(isolated.connections.runtime.connectionString),
         });
@@ -290,7 +298,7 @@ it.live(
               registration: admitSymmyJobAction,
               transport: { correlationId: randomUUID(), idempotencyKey: randomUUID() },
             });
-          }).pipe(Effect.provide(runtimeLayer), Effect.scoped);
+          }).pipe(Effect.provide(runtimeLayer), Effect.provide(UnrecordedStaffWritersLive), Effect.scoped);
         const poll = (jobId: string) =>
           Effect.gen(function* pollJob() {
             const runtime = yield* ReadRuntime;
@@ -415,7 +423,7 @@ it.live(
               const database = { executor };
               const governed = yield* Layer.build(runtimeLayer);
               const workerLayer = SymmyJobWorkerLive.pipe(
-                Layer.provideMerge(SymmyJobExecutionPersistenceLive),
+                Layer.provideMerge(SymmyJobExecutionPersistenceLive.pipe(Layer.provide(UnrecordedStaffWritersLive))),
                 Layer.provideMerge(Layer.succeed(SymmyEffectAdapters, adapters(loseResponse, governed))),
                 // The production identity: the Tenant's enrollment alone chooses the worker's principal.
                 Layer.provideMerge(SymmyWorkerIdentityLive),

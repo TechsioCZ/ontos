@@ -44,10 +44,38 @@ const invalidReceipt = () => invalid('invalid-receipt');
 const schemaInvalid = () => invalid('schema');
 const contextOverride = () => invalid('context-override');
 const ownerInvalid = () => invalid('owner-contract');
+const ownerSchemaFailure = ({ cause }: SearchPlanningInvalidError) =>
+  cause === undefined ? ownerInvalid() : new SearchPlanningInvalid({ cause, code: 'owner-contract' });
 const reservationExceeded = () => new SearchPlanningBudgetExceeded({ code: 'reservation' });
 const resultUse = { kind: 'result' } satisfies PlanningEvidenceUse;
 const modelUse = { kind: 'model-input' } satisfies PlanningEvidenceUse;
 const samePredicate = Schema.toEquivalence(PlanningPredicateSchema);
+type PredicateRecord =
+  | PlanningPredicate
+  | PlanningPredicate['origin']
+  | PlanningPredicate['value']
+  | Extract<PlanningPredicate['value'], { kind: 'reference' }>['ref'];
+// A schema declaration can construct a class even on its type side. Only plain data with the
+// exact fields of the frozen Core predicate establishes that the original is also a valid P.
+const samePredicateFields = (original: PredicateRecord, decoded: PredicateRecord): boolean => {
+  const fields = Object.keys(original);
+  return (
+    Predicate.isObjectOrArray(decoded) &&
+    Object.getPrototypeOf(decoded) === Object.prototype &&
+    Reflect.ownKeys(decoded).length === fields.length &&
+    fields.every((key) => {
+      const field = Object.getOwnPropertyDescriptor(decoded, key);
+      return field?.enumerable === true && 'value' in field;
+    })
+  );
+};
+const samePredicateData = (original: PlanningPredicate, decoded: PlanningPredicate): boolean =>
+  samePredicateFields(original, decoded) &&
+  samePredicateFields(original.origin, decoded.origin) &&
+  samePredicateFields(original.value, decoded.value) &&
+  (original.value.kind !== 'reference' ||
+    (decoded.value.kind === 'reference' && samePredicateFields(original.value.ref, decoded.value.ref))) &&
+  samePredicate(original, decoded);
 const samePreferences = Schema.toEquivalence(Schema.Array(PlanningPreferenceSchema));
 const sameSort = Schema.toEquivalence(PlanningSortSchema);
 const sameKeys = (left: readonly string[], right: readonly string[]) => {
@@ -332,6 +360,7 @@ export const makePlanningRead = <A, P extends PlanningPredicate, RQ, RS, AQ, AS>
   source: PlanningReadDefinition<A, P, RQ, RS, AQ, AS>,
 ): RegisteredPlanningRead => {
   const definition = Object.freeze({ ...source, cost: Object.freeze({ ...source.cost }) });
+  const ownerType = Schema.toType(definition.predicateSchema);
   const consumers = new Set(definition.consumers);
   const purposes = new Set(definition.purposes);
   const modes: ReadonlySet<PlanningMode> = new Set(definition.modes);
@@ -374,13 +403,24 @@ export const makePlanningRead = <A, P extends PlanningPredicate, RQ, RS, AQ, AS>
       return yield* new SearchPlanningUnsupported({ code: 'capability' });
     }
     const args = yield* decode(definition.argumentsSchema, step.arguments);
-    const predicates = yield* Effect.forEach(
-      plan.predicates,
-      (predicate) => decode(definition.predicateSchema, predicate),
+    // Validate one at a time and retain no decoder storage: a later decode may reuse it.
+    const { predicates } = plan;
+    const checked = yield* Effect.forEach(
+      predicates,
+      Effect.fnUntraced(function* checkPredicate(predicate: PlanningPredicate) {
+        const decoded = yield* decode(definition.predicateSchema, predicate);
+        if (!samePredicateData(predicate, decoded)) {
+          return yield* ownerInvalid();
+        }
+        const typed = yield* decode(ownerType, predicate).pipe(Effect.mapError(ownerSchemaFailure));
+        return samePredicateData(predicate, typed);
+      }),
       { concurrency: 1 },
     );
+    if (predicates.length !== checked.length || !predicates.every((_, index): _ is P => checked[index] === true)) {
+      return yield* ownerInvalid();
+    }
     freezeData(args);
-    freezeData(predicates);
     const input = Object.freeze({
       arguments: args,
       context,

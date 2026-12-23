@@ -3,6 +3,7 @@ import { expect, it } from 'effect-rstest';
 import { availabilityManifest } from '../../vertical.manifest.ts';
 import { availabilityRegistration } from '../../vertical.registration.ts';
 import { currentAvailabilityRead } from '../../src/api/current-availability.read.ts';
+import { currentAvailabilitySetRead } from '../../src/api/current-availability-set.read.ts';
 import { publicationAvailabilityRead } from '../../src/api/publication-availability.read.ts';
 
 const inventoryProviders = [
@@ -16,11 +17,27 @@ const publicOfferProviders = [
   'commerce.catalog.api.catalog-publication-source',
   'commerce.assortment.api.publication-disclosure',
 ];
+const setReadProviders = [
+  'commerce.assortment.api.storefront-purchase-eligibility',
+  'commerce.customer-context.api.purchasing-context-resolution',
+  'commerce.catalog.api.selection-stock-meaning',
+  ...inventoryProviders,
+];
 
-it('publishes the two protected availability reads: the storefront edge and the publication of one feed', () => {
+it('publishes the protected current availability set read for the storefront edge', () => {
+  expect(currentAvailabilitySetRead.descriptor).toMatchObject({
+    accessActor: { callers: ['commerce-storefront-api'], subject: 'rights' },
+    accessDeclaration: { key: 'commerce.availability.current-availability-set.read', kind: 'read' },
+    entrypoint: { authorization: { kind: 'protected' } },
+    legalEntityScope: 'required',
+  });
+});
+
+it('publishes the protected availability reads: the storefront edge reads and the publication of one feed', () => {
   expect(availabilityRegistration.moduleId).toBe('commerce.availability');
   expect(Object.keys(availabilityManifest.publicSurface.api)).toEqual([
     'current-availability',
+    'current-availability-set',
     'publication-availability',
   ]);
   expect(currentAvailabilityRead.descriptor).toMatchObject({
@@ -56,5 +73,7 @@ it('declares every owner read it calls, and no other provider', () => {
     'commerce.storefront-registry.api.current-storefront-application',
     ...publicOfferProviders,
     ...inventoryProviders,
+    // the stock set read: Catalog and Inventory for the listed page's Selections
+    ...setReadProviders,
   ]);
 });

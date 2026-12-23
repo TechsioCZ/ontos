@@ -5,7 +5,7 @@ import {
   OrderCommitmentApprovalRequestSnapshotSchema,
   PurchaseProposalRevisionSchema,
 } from '@app/commerce-customer-context/api/order-commitment-approval-evidence';
-import { Schema } from 'effect';
+import { DateTime, Schema } from 'effect';
 import {
   OrderServiceApprovalEvidenceResponseSchema,
   OrderServiceApprovalTerminalWitnessSchema,
@@ -82,23 +82,20 @@ export const OrderAcceptanceBundleSchema = Schema.Struct({
   storefrontId: OrderCommitmentIdSchema,
 });
 export type OrderAcceptanceBundle = typeof OrderAcceptanceBundleSchema.Type;
-type OrderAcceptanceBundleEncodedFields = typeof OrderAcceptanceBundleSchema.Encoded;
-/** Named persisted encoding keeps table declarations below the compiler's serialization limit. */
-export interface OrderAcceptanceBundleEncoded {
-  readonly approvalDecisionBundleHash: OrderAcceptanceBundleEncodedFields['approvalDecisionBundleHash'];
-  readonly approvalDecisionBundleVersion: OrderAcceptanceBundleEncodedFields['approvalDecisionBundleVersion'];
-  readonly approvalRequestRef: OrderAcceptanceBundleEncodedFields['approvalRequestRef'];
-  readonly bundleHash: OrderAcceptanceBundleEncodedFields['bundleHash'];
-  readonly bundleRef: OrderAcceptanceBundleEncodedFields['bundleRef'];
-  readonly bundleVersion: OrderAcceptanceBundleEncodedFields['bundleVersion'];
-  readonly buyerPrincipalId: OrderAcceptanceBundleEncodedFields['buyerPrincipalId'];
-  readonly finalization: OrderAcceptanceBundleEncodedFields['finalization'];
-  readonly legalEntityId: OrderAcceptanceBundleEncodedFields['legalEntityId'];
-  readonly orderCommitmentTime: OrderAcceptanceBundleEncodedFields['orderCommitmentTime'];
-  readonly preparedAt: OrderAcceptanceBundleEncodedFields['preparedAt'];
-  readonly proposal: OrderAcceptanceBundleEncodedFields['proposal'];
-  readonly storefrontId: OrderAcceptanceBundleEncodedFields['storefrontId'];
-}
+
+/**
+ * The Attempt statuses from which the Order Commitment Gate may still request proof for and commit an Order.
+ * A `PRECOMMIT_FAILED` Attempt is retried; only `COMMITTED` and `CANCELLED` are concluded.
+ */
+export const CommittableAttemptStatusSchema = Schema.Literals(['READY', 'PRECOMMIT_FAILED']);
+export const isCommittableAttemptStatus = Schema.is(CommittableAttemptStatusSchema);
+
+/**
+ * Every commit path (preparation verification, proof request and the Commitment Gate) refuses at or after the
+ * frozen proposal's expiry, so an Attempt can still commit only strictly before it.
+ */
+export const isProposalOpenAt = (proposalExpiresAt: DateTime.Utc, at: DateTime.Utc): boolean =>
+  DateTime.toEpochMillis(at) < DateTime.toEpochMillis(proposalExpiresAt);
 
 export const OrderCommitmentAttemptSchema = Schema.Struct({
   binding: OrderFinalBindingSchema,

@@ -128,7 +128,7 @@ const boundGate = (options: SeamOptions = {}): BoundAccessGate => {
     readActiveWorkloadKeys: () => Effect.succeed(new Set(options.workloadKeys)),
   };
   const ports = {
-    candidates: { listCandidateIds: () => Effect.succeed([legalEntityId]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [legalEntityId] }) },
     check: check.port,
     decisionLog: decisionLog(),
     intent: { authorityFor: () => authority.port },

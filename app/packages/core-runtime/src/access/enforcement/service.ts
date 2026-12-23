@@ -21,6 +21,7 @@ import type { ActorContextInput } from '../decision/authority.ts';
 import type { AccessDecision, AccessDecisionRequest, DecisionCapabilityPolicy } from '../decision/contract.ts';
 import {
   DecisionCheck,
+  checkAsOf,
   decideAccess,
   decideAccessMany,
   resolveListAccess,
@@ -39,8 +40,8 @@ import {
 } from '../ids.ts';
 import type { AccessScopeId, LegalEntityId, PrincipalId } from '../ids.ts';
 import type { ActorContext, DecisionReason, Holder } from '../model.ts';
-import { AccessPrincipalKindSource, isWorkloadPrincipalKind, resolveGateActor } from './actor.ts';
-import type { GateActor } from './actor.ts';
+import { AccessPrincipalKindSource, gateActorOfKind, isWorkloadPrincipalKind, resolveGateActor } from './actor.ts';
+import type { GateActor, GateActorResolution } from './actor.ts';
 import { capabilityPolicyOf, gateScopeOf } from './capability.ts';
 import type {
   AccessDecisionPorts,
@@ -185,7 +186,17 @@ const workloadQueryOf = (scope: OperationalScope, actor: GateActor) => ({
 const admitsWorkload = (
   declared: NonNullable<GateInput['carrier']['accessWorkload']>,
   bound: ReadonlySet<string>,
-): boolean => declared.workloads.some((key) => bound.has(key));
+): boolean =>
+  declared.workloads.some((key) => {
+    // Resolution is intentionally disjoint from provider administration, even on a mis-enrolled key.
+    if (
+      (key === 'core.identity-resolver' && bound.has('core.identity-provider')) ||
+      (key === 'core.identity-provider' && bound.has('core.identity-resolver'))
+    ) {
+      return false;
+    }
+    return bound.has(key);
+  });
 
 /**
  * Whether a workload subject may stand for a module call (D6 step 3, workload subject): the carrier's
@@ -645,6 +656,16 @@ const registeredWorkloadCarrierMatches = (input: ExactGatewayCarrierInput): bool
   );
 };
 
+const selectionRead = <A, E>(read: Effect.Effect<A, E>, reason: string) =>
+  Effect.option(read).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.fail(accessDecisionUnavailable(reason)),
+        onSome: Effect.succeed,
+      }),
+    ),
+  );
+
 export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDecisionService => {
   const resolveGateScope = Effect.fn('AccessDecisionGate.resolveScope')(function* resolveGateScopeEffect(
     scope: OperationalScope,
@@ -668,6 +689,40 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
   const refusalScopeOf = (scope: OperationalScope, holders: readonly Holder[]) =>
     resolveGateScope(scope, undefined, holders).pipe(Effect.map((read) => read.scopeId));
 
+  // Registered assertions have additional incarnation and delivery checks. Their
+  // bindings must never be reduced to the active keys of an ordinary API principal.
+  const delegatedSubjectOf = ({
+    carrier,
+    scope,
+  }: Pick<GateInput, 'carrier' | 'scope'>): Effect.Effect<
+    GateActorResolution & { readonly keys?: ReadonlySet<string> }
+  > => {
+    if (
+      ports.delegatedSubject === undefined ||
+      scope.authMethod !== 'api_key' ||
+      carrier.accessActor?.subjectWorkloads === undefined ||
+      readVerifiedGatewayWorkload(scope) !== undefined
+    ) {
+      return resolveGateActor(ports.principalKinds, scope, { admitWorkloads: true });
+    }
+    return ports.delegatedSubject(scope).pipe(
+      Effect.option,
+      Effect.map(
+        Option.match({
+          onNone: () => ({ unavailable: true as const }),
+          onSome: ({ keys, kind }) => ({ ...gateActorOfKind(scope, kind, { admitWorkloads: true }), keys }),
+        }),
+      ),
+    );
+  };
+
+  const subjectKeys = (scope: OperationalScope, actor: GateActor, keys: ReadonlySet<string> | undefined) =>
+    keys === undefined
+      ? Effect.option(
+          (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readActiveWorkloadKeys(workloadQueryOf(scope, actor)),
+        )
+      : Effect.succeed(Option.some(keys));
+
   /**
    * A call made by a verified calling module (D6). The subject and its scope are resolved first, so the
    * carrier's refusals are decided for a known subject and leave an evidence row (D6 step 5). Then the
@@ -683,7 +738,7 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
     calledBy: VerifiedGatewayActor,
   ) {
     const delegation = delegationOf(calledBy);
-    const subject = yield* resolveGateActor(ports.principalKinds, input.scope, { admitWorkloads: true });
+    const subject = yield* delegatedSubjectOf(input);
     if (subject.unavailable === true) {
       return { decision: seamUnavailable(IDENTITY_UNAVAILABLE) };
     }
@@ -718,9 +773,7 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
       if (carrier.declared.subjectWorkloads === undefined) {
         return { decision: seamRefusal(ACTOR_SUBJECT_INVALID) };
       }
-      const bound = yield* Effect.option(
-        (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readActiveWorkloadKeys(workloadQueryOf(input.scope, actor)),
-      );
+      const bound = yield* subjectKeys(input.scope, actor, subject.keys);
       if (Option.isNone(bound)) {
         return { decision: seamUnavailable(IDENTITY_UNAVAILABLE) };
       }
@@ -1218,12 +1271,30 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
     return decision === listing.decision ? listing : { decision };
   });
 
+  const companySelectionFacts = (scope: OperationalScope) => {
+    // Shell and the receiving owner each ask afresh. Never use an ordinary active binding
+    // for a registered assertion: that path must check the specific incarnations and delivery.
+    const { selection } = ports.legalEntities;
+    return selection !== undefined &&
+      selection.principalKinds === ports.principalKinds &&
+      selection.workloadBindings === ports.workloadBindings &&
+      scope.authMethod === 'api_key' &&
+      readVerifiedGatewayActor(scope) !== undefined &&
+      readVerifiedGatewayWorkload(scope) === undefined
+      ? selectionRead(selection.read(scope), 'Company selection facts could not be read')
+      : Effect.undefined;
+  };
+
   /** The companies whose context this actor may select, proved in one engine snapshot (O28). */
   const selectableLegalEntities = Effect.fn('AccessDecisionGate.selectableLegalEntities')(
     function* selectableLegalEntitiesGate(input: SelectableLegalEntitiesInput) {
       // A workload selects a company through its registered binding, on its own request or as the subject of a
       // verified module call (D6); an unbound workload selects none (O73).
-      const actorResolution = yield* resolveGateActor(ports.principalKinds, input.scope, { admitWorkloads: true });
+      const facts = yield* companySelectionFacts(input.scope);
+      const actorResolution =
+        facts === undefined
+          ? yield* resolveGateActor(ports.principalKinds, input.scope, { admitWorkloads: true })
+          : gateActorOfKind(input.scope, facts.kind, { admitWorkloads: true });
       if (actorResolution.unavailable === true) {
         return yield* accessDecisionUnavailable('The acting principal could not be read');
       }
@@ -1235,26 +1306,31 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
       if (actorResolution.workload === true) {
         // A workload holds no v2 tuple. Its registered binding is tenant-wide, so it may act in every company of the
         // tenant it is bound in, and in none while it holds no active binding (O73).
-        const bound = yield* Effect.option(
-          (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readActiveWorkloadKeys(workloadQueryOf(input.scope, actor)),
-        );
-        if (Option.isNone(bound)) {
-          return yield* accessDecisionUnavailable('The workload registry could not be read');
-        }
-        if (bound.value.size === 0) {
+        const bound =
+          facts?.bound ??
+          (yield* selectionRead(
+            (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readActiveWorkloadKeys(
+              workloadQueryOf(input.scope, actor),
+            ),
+            'The workload registry could not be read',
+          )).size > 0;
+        if (!bound) {
           return [];
         }
       }
-      const candidates = yield* Effect.option(ports.legalEntities.listCandidateIds(input.scope));
-      if (Option.isNone(candidates)) {
-        return yield* accessDecisionUnavailable('The companies of this tenant could not be read');
-      }
-      if (candidates.value.length === 0 || actorResolution.workload === true) {
-        return candidates.value;
+      const candidates =
+        facts ??
+        (yield* selectionRead(
+          ports.legalEntities.listCandidateIds(input.scope),
+          'The companies of this tenant could not be read',
+        ));
+      const { legalEntityIds } = candidates;
+      if (legalEntityIds.length === 0 || actorResolution.workload === true) {
+        return legalEntityIds;
       }
       const answers = yield* Effect.option(
-        ports.check.checkBulk(
-          candidates.value.map((legalEntityId) => ({
+        checkAsOf(ports.check, candidates.projectionToken).checkBulk(
+          legalEntityIds.map((legalEntityId) => ({
             permission: SELECT_PERMISSION,
             resource: {
               id: legalEntityObjectId(input.scope.tenantId, legalEntityId),
@@ -1264,11 +1340,11 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
           })),
         ),
       );
-      if (Option.isNone(answers) || answers.value.length !== candidates.value.length) {
+      if (Option.isNone(answers) || answers.value.length !== legalEntityIds.length) {
         return yield* accessDecisionUnavailable('The authorization engine did not answer for every company');
       }
       const selectable: LegalEntityId[] = [];
-      for (const [index, candidate] of candidates.value.entries()) {
+      for (const [index, candidate] of legalEntityIds.entries()) {
         const answer = answers.value[index];
         if (answer === undefined || answer.permissionship === 'error') {
           return yield* accessDecisionUnavailable('The authorization engine could not answer for a company');

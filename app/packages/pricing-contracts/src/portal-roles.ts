@@ -12,3 +12,11 @@ export const PRICING_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
   moduleKey: 'commerce.pricing',
   name: 'Zobrazení vlastních cen',
 });
+
+/** Independent display prices for the customer's own purchases, verified by the same subject owner (ADR-0036). */
+export const PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE = defineAccessPortalRole({
+  capabilities: ['commerce.pricing.alternatives.read'],
+  key: 'commerce.pricing.customer-alternatives',
+  moduleKey: 'commerce.pricing',
+  name: 'Zobrazení vlastních alternativních cen',
+});

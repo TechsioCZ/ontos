@@ -22,13 +22,24 @@ export type ExternalIdentityWorkloadOperation = typeof ExternalIdentityWorkloadO
 const ExternalIdentityWorkloadGrantSchema = Schema.Struct({
   operation: ExternalIdentityWorkloadOperationSchema,
   receivingAudience: GatewayAudienceSchema,
+  resolveWorkload: Schema.optionalKey(Schema.Literal('core.identity-resolver')),
   sourceAudience: Schema.optionalKey(GatewayAudienceSchema),
   targetAudience: Schema.optionalKey(GatewayAudienceSchema),
   targetAuthenticationNamespaceId: Schema.optionalKey(AuthenticationNamespaceIdSchema),
   tenantId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId')),
   workloadAuthenticationNamespaceId: AuthenticationNamespaceIdSchema,
   workloadPrincipalId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('PrincipalId')),
-});
+}).check(
+  Schema.makeFilter((grant) =>
+    grant.resolveWorkload === undefined ||
+    (grant.operation === 'resolve' &&
+      grant.targetAuthenticationNamespaceId !== undefined &&
+      grant.targetAudience === undefined &&
+      grant.sourceAudience === undefined)
+      ? undefined
+      : 'A session resolver requires an exact namespace-only resolve grant',
+  ),
+);
 
 export const ExternalIdentityHttpConfigurationSchema = Schema.Struct({
   grants: Schema.Array(ExternalIdentityWorkloadGrantSchema),

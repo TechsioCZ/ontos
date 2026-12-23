@@ -3,6 +3,7 @@
 // @ontos-action-slug grant-retail-portal-permission
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { accessPortalWritesForTransaction, reconcileAccessPortalAfterAttempt } from '@app/core-runtime/access/portal';
 import { Effect } from 'effect';
 import {
   GrantRetailPortalPermissionPayloadSchema,
@@ -87,7 +88,18 @@ export const grantRetailPortalPermissionAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed<GrantRetailPortalPermissionServices>(retailPortalPermissionService(transaction, scope)),
+    Effect.succeed<GrantRetailPortalPermissionServices>(
+      retailPortalPermissionService(transaction, scope, accessPortalWritesForTransaction(transaction, scope)),
+    ),
+  undefined,
+  (attempt) =>
+    attempt.payload.permissionCode === 'retail.profile.read'
+      ? reconcileAccessPortalAfterAttempt<
+          GrantRetailPortalPermissionPayload,
+          GrantRetailPortalPermissionResult,
+          RetailPortalPermissionActionRejected
+        >()(attempt)
+      : Effect.succeed({ _tag: 'Settled' as const }),
 );
 
 // <generated-outbox-message-exports>

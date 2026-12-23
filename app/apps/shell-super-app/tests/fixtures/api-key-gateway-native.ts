@@ -53,6 +53,7 @@ import { readCompiledNodeShellIdentity } from '../../../../scripts/ontos-shell-r
 import { OwnedAuthRuntimeContract, OwnedAuthRuntimeContractLive } from '../support/api-key-gateway-auth-runtime.ts';
 import type { ShellNativeOwnedDatabase } from '../support/api-key-gateway-auth-runtime.ts';
 import { allocateLoopbackPort, startCompiledSymmyShell } from '../support/server-owner-relay-native-fixture.ts';
+import type { CommerceExternalIdentityConfigurationSchema } from '../../api/auth/commerce-external-identity.ts';
 import { GatewayIssuerError } from '../../api/auth/gateway-issuer.ts';
 import { ShellGatewayReleaseDiagnosticSchema } from '../../api/auth/gateway-release-diagnostic.ts';
 import {
@@ -84,10 +85,13 @@ const issuerDiagnosticsTag = 'issuer-diagnostics';
 const requestDiagnosticsTag = 'request-diagnostics';
 const releaseDiagnosticsTag = 'release-diagnostics';
 const systemWorkloadEnrollmentTag = 'system-workload-enrollment';
+const searchAppId = 'commerce-search';
 const marketAppId = 'commerce-market-catalog';
 const customerContextAppId = 'commerce-customer-context';
 export interface ApiKeyGatewayNativeFixtureOptions {
   readonly additionalRelaySources?: readonly Pick<typeof ShellNativeAdditionalRelaySourceSchema.Type, 'sourceAppId'>[];
+  /** Operator input decoded by the production Shell, never an identity service override. */
+  readonly commerceExternalIdentityDeployment?: typeof CommerceExternalIdentityConfigurationSchema.Encoded;
   readonly ownedDatabase: ShellNativeOwnedDatabase;
   readonly priceReadProjectionJson?: string;
   /** Exercise the actual Core/SpiceDB gate and both production Shell prefixes. */
@@ -104,8 +108,9 @@ export const ShellNativeRelaySourceSchema = Schema.Struct({
   sourceBuildMarker: Schema.String.check(Schema.isMinLength(1)),
 });
 export const ShellNativeModuleAppIdSchema = Schema.Literals([
+  'availability',
   'assortment',
-  'commerce-search',
+  searchAppId,
   'party-registry',
   customerContextAppId,
   'privacy',
@@ -202,7 +207,7 @@ export const ShellNativeSessionGatewayResponseSchema = Schema.TaggedStruct(sessi
   gateway: GatewayContextResponseSchema,
 });
 export const ShellNativeTenantSetupGatewayRequestSchema = Schema.Struct({
-  audience: Schema.Literals(['assortment', 'catalog', 'commerce-search', 'inventory', 'pricing']),
+  audience: Schema.Literals(['assortment', 'catalog', searchAppId, 'inventory', 'pricing']),
   legalEntityId: Schema.optionalKey(Schema.Never),
 });
 export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
@@ -212,6 +217,7 @@ export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
       marketAppId,
       'assortment',
       'catalog',
+      searchAppId,
       'pricing',
       'privacy',
       'party-registry',
@@ -251,6 +257,14 @@ export const ShellNativeSystemWorkloadEnrollmentResponseSchema = Schema.TaggedSt
 });
 /** The signed-in fixture human's own session, for the Shell routes that accept only a browser session. */
 export const ShellNativeHumanSessionCommandSchema = Schema.TaggedStruct(humanSessionTag, {});
+export const ShellNativeCreateSecondOperatorCommandSchema = Schema.TaggedStruct('create-second-operator', {});
+export const ShellNativeSecondOperatorResponseSchema = Schema.TaggedStruct('second-operator', {
+  providerUserId: ProviderSubjectIdSchema,
+});
+export const ShellNativeSecondHumanSessionCommandSchema = Schema.TaggedStruct('second-human-session', {
+  principalId: PrincipalIdSchema,
+  tenantId: TenantIdSchema,
+});
 export const ShellNativeHumanSessionResponseSchema = Schema.TaggedStruct(humanSessionTag, {
   cookie: Schema.String,
   origin: Schema.String,
@@ -425,6 +439,8 @@ export const ShellNativeChildCommandSchema = Schema.Union([
   ShellNativeTenantSetupGatewayCommandSchema,
   ShellNativeSystemWorkloadEnrollmentCommandSchema,
   ShellNativeHumanSessionCommandSchema,
+  ShellNativeCreateSecondOperatorCommandSchema,
+  ShellNativeSecondHumanSessionCommandSchema,
   Schema.TaggedStruct('enabled', { enabled: Schema.Boolean }),
 ]);
 export const ShellNativeIssuedResponseSchema = Schema.TaggedStruct('issued', {
@@ -465,6 +481,7 @@ export const ShellNativeChildResponseSchema = Schema.Union([
   ShellNativeSetupGatewayResponseSchema,
   ShellNativeSystemWorkloadEnrollmentResponseSchema,
   ShellNativeHumanSessionResponseSchema,
+  ShellNativeSecondOperatorResponseSchema,
   Schema.TaggedStruct('ack', {}),
   ShellNativeUnavailableResponseSchema,
 ]);
@@ -484,6 +501,21 @@ const requestTimeout = Effect.timeoutOrElse({
 interface FixtureProviderKeyTarget extends Pick<TrustedPrincipalContext, 'principalId' | 'tenantId'> {
   readonly issuerPrincipalId?: TrustedPrincipalContext['principalId'];
 }
+
+const commerceIdentityEnvironment = Effect.fn('ShellNativeFixture.commerceIdentityEnvironment')(
+  function* commerceIdentityEnvironment({
+    commerceExternalIdentityDeployment,
+    productionGate,
+  }: ApiKeyGatewayNativeFixtureOptions) {
+    if (commerceExternalIdentityDeployment === undefined) {
+      return {};
+    }
+    if (productionGate !== true) {
+      return yield* unavailable();
+    }
+    return { ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: JSON.stringify(commerceExternalIdentityDeployment) };
+  },
+);
 
 /** Only the child receives this schema-checked owner configuration. */
 export const decodeShellNativeRegionsEnvironment = Effect.fn('ShellNativeFixture.regionsEnvironment')(
@@ -808,6 +840,7 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
       Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
     )(options.snapshotJson).pipe(Effect.mapError(unavailable));
     yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(Effect.mapError(unavailable));
+    const identityEnvironment = yield* commerceIdentityEnvironment(options);
     const regionsEnvironment = yield* decodeShellNativeRegionsEnvironment(options.regionsProjectionJson);
     const priceReadEnvironment = yield* decodeShellNativePriceReadEnvironment(options.priceReadProjectionJson);
     const additionalRelaySources = yield* resolveAdditionalRelaySources(options, snapshot);
@@ -888,6 +921,7 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
     const privateChannel = yield* openShellNativePrivateChannel();
     yield* authRuntime.assertCurrent().pipe(Effect.mapError(unavailable));
     const childEnvironment = {
+      ...identityEnvironment,
       ...priceReadEnvironment,
       ...regionsEnvironment,
       BETTER_AUTH_SECRET: secret,
@@ -1054,6 +1088,17 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
         },
       ),
       compositionSourceUrl: sourceUrl,
+      createSecondFixtureOperator: Effect.fn('ApiKeyGatewayNativeFixture.createSecondFixtureOperator')(
+        function* createSecondFixtureOperator() {
+          if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ _tag: 'create-second-operator' });
+          return Schema.is(ShellNativeSecondOperatorResponseSchema)(response)
+            ? response.providerUserId
+            : yield* unavailable();
+        },
+      ),
       fixtureHumanSession: Effect.fn('ApiKeyGatewayNativeFixture.fixtureHumanSession')(function* fixtureHumanSession() {
         yield* ensureOpen;
         if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
@@ -1074,6 +1119,19 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
           ? response.outcomes
           : yield* unavailable();
       }),
+      secondFixtureHumanSession: Effect.fn('ApiKeyGatewayNativeFixture.secondFixtureHumanSession')(
+        function* secondFixtureHumanSession(
+          input: Omit<typeof ShellNativeSecondHumanSessionCommandSchema.Encoded, '_tag'>,
+        ) {
+          if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ ...input, _tag: 'second-human-session' });
+          return Schema.is(ShellNativeHumanSessionResponseSchema)(response)
+            ? Object.freeze({ cookie: Redacted.make(response.cookie), origin: response.origin })
+            : yield* unavailable();
+        },
+      ),
       /** How many delegation outcomes the Shell has recorded in all, which a full window cannot show. */
       gatewayDiagnosticTotal: Effect.fn('ApiKeyGatewayNativeFixture.gatewayDiagnosticTotal')(
         function* gatewayDiagnosticTotal() {

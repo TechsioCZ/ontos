@@ -14,15 +14,16 @@ import type { CoreSearchProjectionUnavailableError } from '../projection.ts';
 import {
   structuredEqualityProbe,
   structuredFacetMarkerLexeme,
+  structuredLeadingKey,
   structuredMemberProbe,
-  structuredPrefixProbe,
+  structuredPrefixProbes,
   structuredTitleKey,
 } from './build.ts';
+import { structuredCodePrefixRanges } from './code-prefix.ts';
 import {
   canonicalCoreSearchDecimal,
   CORE_SEARCH_LEXICAL_TIER_MECHANISMS,
   coreSearchStableDigest,
-  coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from './contracts.ts';
 import type {
@@ -56,13 +57,16 @@ import type {
   ResolvedOrder,
   ResolvedRankAdjustment,
   StructuredCompiledEdge,
+  StructuredLeadingTitle,
   StructuredScoreQueries,
+  StructuredStatedGraph,
   TsQueryLexemeNode,
   TsQueryNode,
   TypoCandidateSource,
   WeightRestriction,
 } from './model.ts';
-import { measureTsQuery, TSQUERY_MAX_STORAGE_BYTES } from './tsquery.ts';
+import { measureTsQuery, simplifyTsQuery, TSQUERY_MAX_STORAGE_BYTES } from './tsquery.ts';
+import type { TsQuerySummaryCache } from './tsquery.ts';
 import { expandTypoTokens } from './typo.ts';
 import type { TypoTokenExpansion } from './typo.ts';
 
@@ -131,6 +135,8 @@ export type CompileStructuredQueryError =
   | CoreSearchProjectionUnavailableError;
 
 export interface CompileStructuredQueryInput {
+  /** Canonical approved subset from the owner read gate, absent on unrestricted reads. */
+  readonly approvedResourceIds?: readonly string[] | undefined;
   /**
    * The lexical scope of the selected slice, from the owner of the slice, never from the request:
    * the storefront (commerce) or consumer scope and legal entity (OntOS search), language and
@@ -204,7 +210,7 @@ const resolveFilter = (
   );
 };
 
-/** Index of the filter on the same facet, (facet, unit) or metric; null when the target is not filtered. */
+/** Index of the filter on the same facet or metric; the own filter of a range count is the range filter on its facet. */
 const ownFilterIndex = (
   count: CoreSearchStructuredCountRequest,
   filters: readonly CoreSearchStructuredFilter[],
@@ -214,7 +220,7 @@ const ownFilterIndex = (
       return filter.kind === TERMS && filter.facet === count.facet;
     }
     if (count.kind === RANGE) {
-      return filter.kind === RANGE && filter.facet === count.facet && filter.unit === count.unit;
+      return filter.kind === RANGE && filter.facet === count.facet;
     }
     return filter.kind === METRIC_RANGE && filter.metric === count.metric;
   });
@@ -387,14 +393,13 @@ const lexemeNode = (text: string): TsQueryLexemeNode => ({ kind: KIND_LEXEME, pr
 
 const tokenProbes = (token: LexicalToken, original: boolean, context: ProbeContext): TokenProbes => {
   const equality = structuredEqualityProbe(token.normalized);
-  const prefixed =
-    original && context.prefix && token.expandable && codePointLength(token.normalized) >= MIN_PREFIX_CODE_POINTS;
+  const prefixed = original && context.prefix && codePointLength(token.normalized) >= MIN_PREFIX_CODE_POINTS;
   const lexemeIds =
     context.lexicon !== undefined && token.expandable ? [...new Set(context.lexicon.lookup(token.normalized))] : [];
   return {
     direct: [
       ...(equality.kind === KIND_OR ? equality.items : [equality]),
-      ...(prefixed ? [structuredPrefixProbe(token.normalized)] : []),
+      ...(prefixed ? structuredPrefixProbes(token) : []),
     ],
     morphology: lexemeIds.map((id) => lexemeNode(`${STRUCTURED_LEXEME_MORPHOLOGY}${structuredId36(id)}`)),
     // Typo terms are keyed by folded text; an exact-only token that folds to the same text has none.
@@ -454,19 +459,83 @@ interface LeafGraph {
   readonly leaves: readonly TsQueryNode[];
 }
 
+/**
+ * One identity per distinct query node, built from the identities of its parts: a lexeme by its
+ * text, prefix and weight restriction, an exclusion or a junction by the identities of its
+ * operands. Two nodes get the same identity exactly when every one of those fields agrees, which
+ * is the equality the leaves need; the whole expression is never serialised to compare it.
+ */
+const nodeIdentity = (): ((node: TsQueryNode) => number) => {
+  const TRUE_IDENTITY = 0;
+  const FALSE_IDENTITY = 1;
+  let next = 2;
+  const identities = new Map<TsQueryNode, number>();
+  /** Text to `prefix and weights` to identity: neither part of a lexeme key can collide. */
+  const lexemes = new Map<string, Map<string, number>>();
+  const excepts = new Map<string, number>();
+  const junctions = new Map<string, Map<string, number>>();
+  const lexemeIdentity = (node: TsQueryLexemeNode): number => {
+    const byModifiers = lexemes.get(node.text) ?? new Map<string, number>();
+    const modifiers = `${node.prefix ? 'prefix:' : ''}${node.weights ?? ''}`;
+    const existing = byModifiers.get(modifiers);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const identity = next;
+    next += 1;
+    byModifiers.set(modifiers, identity);
+    lexemes.set(node.text, byModifiers);
+    return identity;
+  };
+  const identityOf = (node: TsQueryNode): number => {
+    const cached = identities.get(node);
+    if (cached !== undefined) {
+      return cached;
+    }
+    let identity: number;
+    if (node.kind === KIND_LEXEME) {
+      identity = lexemeIdentity(node);
+    } else if (node.kind === KIND_EXCEPT) {
+      const key = [lexemeIdentity(node.item), ...node.excluded.map(lexemeIdentity)].join(',');
+      const existing = excepts.get(key);
+      identity = existing ?? next;
+      if (existing === undefined) {
+        next += 1;
+        excepts.set(key, identity);
+      }
+    } else if (node.kind === KIND_AND || node.kind === KIND_OR || node.kind === KIND_PHRASE) {
+      const byOperands = junctions.get(node.kind) ?? new Map<string, number>();
+      const key = node.items.map(identityOf).join(',');
+      const existing = byOperands.get(key);
+      identity = existing ?? next;
+      if (existing === undefined) {
+        next += 1;
+        byOperands.set(key, identity);
+        junctions.set(node.kind, byOperands);
+      }
+    } else {
+      identity = node.kind === KIND_TRUE ? TRUE_IDENTITY : FALSE_IDENTITY;
+    }
+    identities.set(node, identity);
+    return identity;
+  };
+  return identityOf;
+};
+
 /** One expression per edge and level; equal expressions share one leaf. */
 const internLeaves = (
   prepared: readonly LexicalEdge[],
   probes: readonly EdgeProbes[],
   levels: readonly LexicalTierMechanism[],
 ): LeafGraph => {
-  const known = new Map<string, number>();
+  const identityOf = nodeIdentity();
+  const known = new Map<number, number>();
   const leaves: TsQueryNode[] = [];
   const intern = (node: TsQueryNode): number => {
-    const key = coreSearchStableJson(node);
-    const index = known.get(key) ?? leaves.length;
+    const identity = identityOf(node);
+    const index = known.get(identity) ?? leaves.length;
     if (index === leaves.length) {
-      known.set(key, index);
+      known.set(identity, index);
       leaves.push(node);
     }
     return index;
@@ -569,6 +638,8 @@ const prefilterOf = (formula: LeafFormula, leaves: readonly TsQueryNode[]): TsQu
   return convert(formula);
 };
 
+const SCORE_KEY_SEPARATOR = ',';
+
 const restricted = (node: TsQueryNode, weights: WeightRestriction): TsQueryNode => {
   if (node.kind === KIND_LEXEME) {
     return { ...node, weights };
@@ -582,29 +653,69 @@ const restricted = (node: TsQueryNode, weights: WeightRestriction): TsQueryNode 
 };
 
 /**
+ * The restricted leaves of the score queries of one compile. Every slot and level whose covering
+ * leaves include a leaf asks for the same restriction of it per weight class, and for the same
+ * member form of that restriction; each is one object, so the cap check over the score queries
+ * summarises it once. The prefilter uses the unrestricted leaves and shares none of these.
+ */
+interface RestrictedLeaves {
+  /** The leaf restricted to `weights`, shared by every score query with the same classes. */
+  readonly restricted: (index: number, weights: WeightRestriction) => TsQueryNode;
+  /** The member-level form of the restricted leaf, shared in the same way. */
+  readonly restrictedMemberProbe: (index: number, weights: WeightRestriction) => TsQueryNode;
+}
+
+const restrictedLeavesOf = (leaves: readonly TsQueryNode[]): RestrictedLeaves => {
+  const restrictedLeaves = new Map<string, TsQueryNode>();
+  const restrictedMemberProbes = new Map<string, TsQueryNode>();
+  const restrictedLeaf = (index: number, weights: WeightRestriction): TsQueryNode => {
+    const key = `${index}${SCORE_KEY_SEPARATOR}${weights}`;
+    const known = restrictedLeaves.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const node = restricted(leaves[index] ?? FALSE_QUERY, weights);
+    restrictedLeaves.set(key, node);
+    return node;
+  };
+  return {
+    restricted: restrictedLeaf,
+    restrictedMemberProbe: (index, weights) => {
+      const key = `${index}${SCORE_KEY_SEPARATOR}${weights}`;
+      const known = restrictedMemberProbes.get(key);
+      if (known !== undefined) {
+        return known;
+      }
+      const node = structuredMemberProbe(restrictedLeaf(index, weights));
+      restrictedMemberProbes.set(key, node);
+      return node;
+    },
+  };
+};
+
+/**
  * Score queries of one slot at one level, for the short vector: the level expressions of every
  * edge covering the slot, restricted to the weight classes, each with its member-level form.
  */
-const scoreQueriesOf = (leafIndexes: readonly number[], leaves: readonly TsQueryNode[]): StructuredScoreQueries => {
+const scoreQueriesOf = (leafIndexes: readonly number[], nodes: RestrictedLeaves): StructuredScoreQueries => {
   const forWeights = (weights: WeightRestriction): TsQueryNode =>
     leafIndexes.length === 0
       ? FALSE_QUERY
       : {
-          items: leafIndexes.flatMap((index) => {
-            const leaf = restricted(leaves[index] ?? FALSE_QUERY, weights);
-            return [leaf, structuredMemberProbe(leaf)];
-          }),
+          items: leafIndexes.flatMap((index) => [
+            nodes.restricted(index, weights),
+            nodes.restrictedMemberProbe(index, weights),
+          ]),
           kind: KIND_OR,
         };
   const [a, ab, abc] = STRUCTURED_WEIGHT_RESTRICTIONS;
   return [forWeights(a), forWeights(ab), forWeights(abc)];
 };
 
-const SCORE_KEY_SEPARATOR = ',';
-
 /** `[slot][level]`; slots and levels with the same covering leaves share one triple. */
 const scoreQueries = (
   graph: LeafGraph,
+  nodes: RestrictedLeaves,
   slotCount: number,
   levelCount: number,
 ): readonly (readonly StructuredScoreQueries[])[] => {
@@ -620,7 +731,7 @@ const scoreQueries = (
         ),
       ];
       const key = leafIndexes.join(SCORE_KEY_SEPARATOR);
-      const queries = shared.get(key) ?? scoreQueriesOf(leafIndexes, graph.leaves);
+      const queries = shared.get(key) ?? scoreQueriesOf(leafIndexes, nodes);
       shared.set(key, queries);
       return queries;
     }),
@@ -629,7 +740,7 @@ const scoreQueries = (
 
 type LexicalPart = Pick<
   CompiledStructuredQuery,
-  'edges' | 'leaves' | 'prefilter' | 'queryKey' | 'scoreQueries' | 'tierFormulas'
+  'edges' | 'leadingTitle' | 'leaves' | 'prefilter' | 'queryKey' | 'scoreQueries' | 'statedGraph' | 'tierFormulas'
 >;
 
 /** The lexical part of a request without `lexical`: nothing to match and no prefilter. */
@@ -642,8 +753,8 @@ const withoutLexical = (prefilter?: TsQueryNode): LexicalPart => ({
   tierFormulas: [],
 });
 
-const tooLarge = (query: TsQueryNode, prefix: string): boolean =>
-  measureTsQuery(query, prefix).storageBytes > TSQUERY_MAX_STORAGE_BYTES;
+const tooLarge = (query: TsQueryNode, prefix: string, summaries?: TsQuerySummaryCache): boolean =>
+  measureTsQuery(query, prefix, summaries).storageBytes > TSQUERY_MAX_STORAGE_BYTES;
 
 const prefilterTooLarge = (query: TsQueryNode): boolean => {
   const { operands, storageBytes } = measureTsQuery(query);
@@ -729,13 +840,57 @@ export const finalizeStructuredPrefilter = (input: {
     : Result.succeed(withMarkers(prefilter, groups, (keyId) => lexemeNode(structuredFacetMarkerLexeme(keyId))));
 };
 
+/**
+ * The leading-title test of the query under `profile.leadingTitle`: the folded query tokens, as
+ * their words when a role indexes connector words; the last word may be a prefix only when the
+ * policy enables word prefix and it has the code points a word prefix needs.
+ */
+const leadingTitleOf = (
+  queryKey: string,
+  profile: CoreSearchStructuredProfile,
+  policy: LexicalPolicy,
+): StructuredLeadingTitle | undefined => {
+  if (profile.leadingTitle !== true || queryKey === '') {
+    return undefined;
+  }
+  const connectorWords = profile.roles.some((role) => role.connectorWords === true);
+  const key = structuredLeadingKey(queryKey, connectorWords);
+  const last = key.slice(key.lastIndexOf(' ') + 1);
+  return { connectorWords, key, prefix: policy.prefix && codePointLength(last) >= MIN_PREFIX_CODE_POINTS };
+};
+
 interface GraphInput {
   readonly edges: readonly LexicalEdge[];
+  readonly leading: (queryKey: string) => StructuredLeadingTitle | undefined;
   readonly levels: readonly LexicalTierMechanism[];
   readonly probes: readonly EdgeProbes[];
   readonly query: string;
   readonly slotCount: number;
 }
+
+/**
+ * The stated graph of levels that are not in Core order: the same edges interned at the Core
+ * levels, leaves in normal form. Undefined for levels already in Core order, whose own graph is
+ * the stated one. It is evaluated only on page hits, so the caps do not count it.
+ */
+const statedGraphOf = (input: GraphInput): StructuredStatedGraph | undefined => {
+  const { levels } = input;
+  if (
+    levels.length === CORE_SEARCH_LEXICAL_TIER_MECHANISMS.length &&
+    levels.every((mechanism, level) => mechanism === CORE_SEARCH_LEXICAL_TIER_MECHANISMS[level])
+  ) {
+    return undefined;
+  }
+  const graph = internLeaves(input.edges, input.probes, CORE_SEARCH_LEXICAL_TIER_MECHANISMS);
+  return {
+    edges: graph.edges,
+    leaves: graph.leaves.map(simplifyTsQuery),
+    tierFormulas: CORE_SEARCH_LEXICAL_TIER_MECHANISMS.map((mechanism, level) => ({
+      formula: tierFormula(graph.edges, level, input.slotCount),
+      mechanism,
+    })),
+  };
+};
 
 /**
  * Leaves, formulas, score queries and prefilter of the prepared graph. The caps are checked on
@@ -762,19 +917,33 @@ const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooC
   if (prefilterTooLarge(prefilter)) {
     return Result.fail(new LexicalTooComplex({ code: TOO_MUCH_WORK }));
   }
-  const scores = scoreQueries(graph, slotCount, levels.length);
+  const scores = scoreQueries(graph, restrictedLeavesOf(graph.leaves), slotCount, levels.length);
   const distinctScores = new Set(scores.flatMap((slot) => slot.flatMap((queries) => [...queries])));
-  if ([...distinctScores].some((query) => tooLarge(query, ''))) {
+  // The score queries share their restricted leaves; one summary per node measures them all.
+  const summaries: TsQuerySummaryCache = new Map();
+  if ([...distinctScores].some((query) => tooLarge(query, '', summaries))) {
     return Result.fail(new LexicalTooComplex({ code: TOO_MUCH_WORK }));
   }
-  return Result.succeed({
-    edges: graph.edges,
-    leaves: graph.leaves,
-    prefilter,
-    queryKey: structuredTitleKey(input.query),
-    scoreQueries: scores,
-    tierFormulas,
-  });
+  const queryKey = structuredTitleKey(input.query);
+  return Result.succeed(
+    withOptional(
+      withOptional(
+        {
+          edges: graph.edges,
+          // In normal form once here: hit evidence evaluates each leaf for every hit, span and member.
+          leaves: graph.leaves.map(simplifyTsQuery),
+          prefilter,
+          queryKey,
+          scoreQueries: scores,
+          tierFormulas,
+        },
+        'leadingTitle',
+        input.leading(queryKey),
+      ),
+      'statedGraph',
+      statedGraphOf(input),
+    ),
+  );
 };
 
 /**
@@ -808,6 +977,29 @@ const unrepresentable = (edges: readonly LexicalEdge[], query: string): boolean 
   unrepresentableText(structuredTitleKey(query)) ||
   edges.some(({ tokens }) => tokens.some(({ normalized }) => unrepresentableText(normalized)));
 
+/**
+ * One lookup per folded form in one compile. The typo discovery reads the query token and each
+ * candidate it verifies, and the probes of the same token read it again; a synonym target or a
+ * typo term can repeat a form across tokens. The lexicon is a pure function of the profile and
+ * the dictionary revision, so every read inside one compile must give the same answer. The map
+ * lives for one compile only: nothing is kept across requests.
+ */
+const memoizedLexicon = (lexicon: MorphologyLexicon): MorphologyLexicon => {
+  const lookups = new Map<string, readonly number[]>();
+  return {
+    identity: lexicon.identity,
+    lookup: (folded) => {
+      const known = lookups.get(folded);
+      if (known !== undefined) {
+        return known;
+      }
+      const lexemes = lexicon.lookup(folded);
+      lookups.set(folded, lexemes);
+      return lexemes;
+    },
+  };
+};
+
 const compileLexical = Effect.fn('CoreSearch.structured.compileLexical')(function* compileLexical(
   lexical: NonNullable<CoreSearchStructuredPageRequest['lexical']>,
   input: CompileStructuredQueryInput,
@@ -819,22 +1011,24 @@ const compileLexical = Effect.fn('CoreSearch.structured.compileLexical')(functio
   }
   const { policy, slots } = prepared.request;
   const lexicon = Option.getOrUndefined(yield* Effect.fromResult(queryLexicon(policy, input.profile, input.lexicon)));
+  const memoized = lexicon === undefined ? undefined : memoizedLexicon(lexicon);
   const expansions = yield* expandTypoTokens({
     exceptions: prepared.typoExceptions,
-    lexicon,
+    lexicon: memoized,
     policy,
     scopeId: input.scopeId,
     source: input.typo,
     tokens: prepared.edges.flatMap((edge) => (edge.via.kind === SYNONYM ? [] : edge.tokens)),
   });
   const context: ProbeContext = {
-    lexicon,
+    lexicon: memoized,
     prefix: policy.prefix,
     typoTerms: new Map(expansions.map(({ terms, token }) => [token, terms])),
   };
   return yield* Effect.fromResult(
     compileGraph({
       edges: prepared.edges,
+      leading: (queryKey) => leadingTitleOf(queryKey, input.profile, policy),
       levels: lexicalLevels(input.request.order),
       probes: prepared.edges.map((edge) => edgeProbes(edge, context)),
       query: lexical.query,
@@ -854,8 +1048,10 @@ const requestFingerprint = (
   resolved: ResolvedRequest,
   profile: CoreSearchStructuredProfile,
   scope: OperationalScope,
+  approvedResourceIds: readonly string[] | undefined,
 ): string =>
   coreSearchStableDigest({
+    approvedResourceIds,
     binding: request.binding,
     codes: request.codes,
     counts: resolved.counts,
@@ -892,16 +1088,23 @@ export const compileStructuredQuery = Effect.fn('CoreSearch.structured.compileSt
     const { profile, request, scope } = input;
     const resolved = yield* Effect.fromResult(resolveRequest(request, profile));
     const lexical = request.lexical === undefined ? withoutLexical() : yield* compileLexical(request.lexical, input);
+    const { codes } = request;
     return withOptional(
       {
         ...lexical,
         counts: resolved.counts,
         filters: resolved.filters,
-        fingerprint: requestFingerprint(request, resolved, profile, scope),
+        fingerprint: requestFingerprint(request, resolved, profile, scope, input.approvedResourceIds),
         order: resolved.order,
       },
       'codes',
-      request.codes,
+      codes === undefined
+        ? undefined
+        : {
+            compatibility: codes.compatibility,
+            prefixes: codes.prefix ? structuredCodePrefixRanges(codes.probes) : [],
+            probes: codes.probes,
+          },
     );
   },
 );

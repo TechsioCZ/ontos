@@ -1056,7 +1056,12 @@ it('ships generated owner history and explicit immutable-identity hardening', ()
   expect(reservationShortageImpact).toContain('inventory_reservation_shortage_impacts_replay_ck');
   expect(reservationShortageImpact).toContain('"fenced_amount" numeric(38,9) NOT NULL');
   expect(reservationShortageImpact).toContain('NEW.fenced_amount IS DISTINCT FROM expected_fenced_amount');
-  expect(reservationShortageImpact).toContain('pg_catalog.greatest(impact.available_amount - impact.fenced_amount, 0)');
+  const decisionCheckDefinition =
+    /CREATE (?:OR REPLACE )?FUNCTION "inventory"\."verify_reservation_shortage_impact_decisions"\(/u;
+  const latestDecisionCheck = EffectArray.reverse(folders)
+    .map(readMigration)
+    .find((migration) => decisionCheckDefinition.test(migration));
+  expect(latestDecisionCheck).toContain('<= GREATEST(impact.available_amount - impact.fenced_amount, 0)');
   expect(reservationShortageImpact).toContain("p_evaluation ->> 'fencedAmount'");
   expect(reservationShortageImpact).toContain(
     "fenced.entry #>> '{confirmation,health,state}' IN ('EXPIRED', 'REVOKED')",

@@ -230,20 +230,17 @@ const malformedSetSnapshot = (
       item.attributeDefinitionId !== definitionId,
   );
 
-const decodeDefinition = (
-  row: DefinitionRow,
-  definitionRef: AttributeDefinitionRef,
+export const decodeStoredAttributeDefinition = (
+  row: DefinitionRow | typeof attributeDefinitionRevisions.$inferSelect,
+  definitionRef: AttributeDefinition['ref'],
 ): Option.Option<AttributeDefinition> => {
-  const measurement =
-    row.valueKind === 'MEASUREMENT'
-      ? {
-          canonicalUnit: row.canonicalUnit,
-          decimalPlaces: row.decimalPlaces,
-          maximum: row.maximumValue === null ? undefined : Number(row.maximumValue),
-          minimum: row.minimumValue === null ? undefined : Number(row.minimumValue),
-          quantity: row.measuredQuantity,
-        }
-      : undefined;
+  const measurement = {
+    canonicalUnit: row.canonicalUnit,
+    decimalPlaces: row.decimalPlaces,
+    quantity: row.measuredQuantity,
+  };
+  const withMaximum = row.maximumValue === null ? measurement : { ...measurement, maximum: Number(row.maximumValue) };
+  const bounds = row.minimumValue === null ? withMaximum : { ...withMaximum, minimum: Number(row.minimumValue) };
   const definition = {
     label: row.name,
     levels: row.applicableLevels,
@@ -258,7 +255,7 @@ const decodeDefinition = (
     valueKind: row.valueKind,
   };
   return Schema.decodeUnknownOption(AttributeDefinitionSchema)(
-    measurement === undefined ? definition : { ...definition, measurement },
+    row.valueKind === 'MEASUREMENT' ? { ...definition, measurement: bounds } : definition,
   );
 };
 
@@ -288,7 +285,7 @@ const readCurrentDefinition = Effect.fn('EffectiveAttributeValueReads.readCurren
       revision === undefined ||
       !isDeepStrictEqual(definitionRuleFields(definition), definitionRuleFields(revision)) ||
       Option.isNone(
-        decodeDefinition(definition, {
+        decodeStoredAttributeDefinition(definition, {
           moduleId: CATALOG_MODULE_ID,
           resourceId: definitionId,
           resourceType: 'commerce.catalog.attribute-definition',
@@ -476,7 +473,7 @@ const readValidityEntry = Effect.fn('EffectiveAttributeValueReads.readValidityEn
     return Option.none<AttributeValueSetValidityEntry>();
   }
   const values = Option.all(decoded);
-  const currentDefinition = decodeDefinition(definition.value, {
+  const currentDefinition = decodeStoredAttributeDefinition(definition.value, {
     moduleId: CATALOG_MODULE_ID,
     resourceId: set.attributeDefinitionId,
     resourceType: 'commerce.catalog.attribute-definition',
@@ -570,7 +567,14 @@ export const effectiveAttributeValueReadsForScope = (
               .read(
                 'attributeValueSets',
                 { productId: productIds, tenantId },
-                (condition) => transaction.select().from(attributeValueSets).where(condition),
+                // The entries become the selection basis in this order, and a revalidation compares that basis in
+                // order: the order is the loaded rows' one, never the plan's.
+                (condition) =>
+                  transaction
+                    .select()
+                    .from(attributeValueSets)
+                    .where(condition)
+                    .orderBy(attributeValueSets.attributeValueSetId),
                 wholeRow,
               )
               .pipe(Effect.mapError(unavailable)),
@@ -674,7 +678,7 @@ export const effectiveAttributeValueReadsForScope = (
           wholeRow,
         ),
       );
-      const decodedDefinition = decodeDefinition(definition, input.attributeDefinitionRef);
+      const decodedDefinition = decodeStoredAttributeDefinition(definition, input.attributeDefinitionRef);
       if (Option.isNone(decodedDefinition)) {
         return invalid('Current Attribute Definition is malformed');
       }

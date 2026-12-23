@@ -77,6 +77,18 @@ const handoff = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
   status: 'READY',
   unitRef: productUnitRef,
 });
+const leased = (observedAt: string, validUntil: string) =>
+  Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
+    ...handoff,
+    completeness: { ...handoff.completeness, nextApplicabilityBoundary: validUntil, observedAt },
+    evidence: {
+      ...handoff.evidence,
+      assessedAt: observedAt,
+      membership: { ...handoff.evidence.membership, observedAt },
+      validUntil,
+    },
+  });
+
 const request = () => ({
   effectiveAt: handoff.evidence.assessedAt,
   handoff,
@@ -169,6 +181,67 @@ describe('Catalog Quantity basis compatibility', () => {
         predicateRef: handoff.completeness.scope.predicateRef,
       },
     });
+    expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+  });
+
+  describe('plain package Pricing leases', () => {
+    const optionRef = ref('commerce.catalog.package-definition', '55555555-5555-4555-8555-555555555555');
+    const packageSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+      ...selection,
+      packageOption: { contentRevision: { resourceRef: optionRef, revision: 1 }, optionRef },
+    });
+    const packaged = (proof: typeof handoff) => ({
+      ...proof,
+      evidence: { ...proof.evidence, selection: packageSelection },
+      quantity: { ...proof.quantity, targetId: optionRef.resourceId },
+      quantityBasis: { ...proof.quantityBasis, targetRef: optionRef },
+      selection: packageSelection,
+    });
+    const end = '2026-09-27T12:07:00.000Z';
+    const original = packaged(leased(request().effectiveAt, end));
+    const input = {
+      effectiveAt: request().effectiveAt,
+      handoff: original,
+      price: { quantity: '1', quantityBasis: original.quantityBasis },
+    };
+    const later = packaged(leased('2026-09-27T12:05:01.000Z', '2026-09-27T12:15:00.000Z'));
+
+    it('retains the scheduled boundary in every identity proof after a grid change', () => {
+      const result = assessQuantityBasisCompatibility(input, later);
+      expect(result).toMatchObject({
+        completeness: { nextApplicabilityBoundary: end },
+        currentness: { validUntil: end },
+        currentnessEvidence: { validUntil: end },
+        outcome: 'NO_CONVERSION_REQUIRED',
+      });
+      expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+    });
+
+    it('rejects missing, shortened, expired, wrong-purpose or inconsistent proofs', () => {
+      for (const current of [
+        packaged(handoff),
+        packaged(leased(end, '2026-09-27T12:15:00.000Z')),
+        packaged(leased(later.evidence.assessedAt, '2026-09-27T12:06:00.000Z')),
+        { ...later, evidence: { ...later.evidence, purpose: 'CART_VALIDATION' as const } },
+        { ...later, completeness: { ...later.completeness, nextApplicabilityBoundary: end } },
+        { ...later, completeness: { ...later.completeness, observedAt: input.effectiveAt } },
+        { ...later, completeness: { ...later.completeness, ownerRevision: 'other' } },
+      ]) {
+        expect(assessQuantityBasisCompatibility(input, current).outcome).toBe('UNVERIFIABLE');
+      }
+      expect(assessQuantityBasisCompatibility({ ...input, handoff: packaged(handoff) }, later).outcome).toBe(
+        'UNVERIFIABLE',
+      );
+    });
+  });
+
+  it('keeps the original live Pricing lease across a grid step', () => {
+    const end = '2026-09-27T12:10:00.000Z';
+    const result = assessQuantityBasisCompatibility(
+      { ...request(), handoff: leased(request().effectiveAt, end) },
+      leased('2026-09-27T12:05:01.000Z', '2026-09-27T12:15:00.000Z'),
+    );
+    expect(result).toMatchObject({ currentness: { validUntil: end }, outcome: 'NO_CONVERSION_REQUIRED' });
     expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
   });
 

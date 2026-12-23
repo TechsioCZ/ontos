@@ -4,10 +4,20 @@ import {
   assortmentProductCurrentOperation,
 } from '@app/catalog-selection-contracts/assortment-product-current';
 import {
+  AssortmentRetailProfileCurrentApi,
+  AssortmentRetailProfileCurrentRequestSchema,
+  assortmentRetailProfileCurrentOperation,
+} from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
+import {
   CurrentMarketCatalogApi,
   currentMarketCatalogOperation,
 } from '@app/commerce-market-catalog/api/current-market-catalog';
 import type { OperationalScope } from '@app/core-runtime';
+import {
+  CounterpartyCurrentApi,
+  CounterpartyCurrentRequestSchema,
+  counterpartyCurrentOperation,
+} from '@app/party-registry-currentness-contracts/counterparty-current';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import {
@@ -20,39 +30,61 @@ import type { SecureRandom } from 'effect/crypto';
 import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
-import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import { canonicalRetailBindingProfileId, provableBindingChannel } from '../../shared/domain/canonical-references.ts';
+import type { AssortmentPurchasingSubject, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import type { ProposedCounterpartyCurrentness } from '../services/assortment-proposed-owner-currentness.ts';
 
-const ruleAction = 'commerce.assortment.create-rule';
+const productOwner = {
+  capability: 'commerce.catalog.assortment-product-current.read',
+  provider: assortmentProductCurrentOperation.provider,
+  scope: 'tenant',
+} as const;
+const bindingRequirements = <Action extends string>(action: Action, prefix: string) =>
+  [
+    { action, ...productOwner, name: `${prefix}-product` },
+    {
+      action,
+      capability: 'commerce.market-catalog.market-catalog.read',
+      name: `${prefix}-market`,
+      provider: currentMarketCatalogOperation.provider,
+      scope: 'subject',
+    },
+    {
+      action,
+      capability: 'commerce.storefront-registry.storefront-application.read-current',
+      name: `${prefix}-storefront`,
+      provider: currentStorefrontApplicationOperation.provider,
+      scope: 'subject',
+    },
+  ] as const;
+const boundaryAction = 'commerce.assortment.create-closed-assortment-boundary';
 const bindingAction = 'commerce.assortment.create-applicability-binding';
+const replacementAction = 'commerce.assortment.replace-applicability-binding';
+/** Party Registry proves the company a Binding or Boundary names is a Current Counterparty of the selected seller. */
+const counterpartyOwner = (action: string, name: string) =>
+  ({
+    action,
+    capability: 'party.registry.counterparty-current.read',
+    name,
+    provider: counterpartyCurrentOperation.provider,
+    scope: 'subject',
+  }) as const;
 const ownerRequirements = [
-  {
-    action: ruleAction,
-    capability: 'commerce.catalog.assortment-product-current.read',
-    name: 'rule-product',
-    provider: assortmentProductCurrentOperation.provider,
-    scope: 'tenant',
-  },
+  { action: 'commerce.assortment.create-rule', ...productOwner, name: 'rule-product' },
+  { action: 'commerce.assortment.create-rule-revision', ...productOwner, name: 'rule-revision-product' },
+  ...bindingRequirements(bindingAction, 'binding'),
   {
     action: bindingAction,
-    capability: 'commerce.catalog.assortment-product-current.read',
-    name: 'binding-product',
-    provider: assortmentProductCurrentOperation.provider,
-    scope: 'tenant',
-  },
-  {
-    action: bindingAction,
-    capability: 'commerce.market-catalog.market-catalog.read',
-    name: 'binding-market',
-    provider: currentMarketCatalogOperation.provider,
+    capability: 'commerce.customer-context.assortment-retail-profile-current.read',
+    name: 'binding-retail-profile',
+    provider: assortmentRetailProfileCurrentOperation.provider,
     scope: 'subject',
   },
-  {
-    action: bindingAction,
-    capability: 'commerce.storefront-registry.storefront-application.read-current',
-    name: 'binding-storefront',
-    provider: currentStorefrontApplicationOperation.provider,
-    scope: 'subject',
-  },
+  counterpartyOwner(bindingAction, 'binding-counterparty'),
+  ...bindingRequirements(replacementAction, 'binding-replacement'),
+  counterpartyOwner(replacementAction, 'binding-replacement-counterparty'),
+  counterpartyOwner(boundaryAction, 'boundary-counterparty'),
+  { action: boundaryAction, ...productOwner, name: 'boundary-product' },
 ] as const;
 export const assortmentProposedOwnerRequirements = ownerRequirements.map(
   ({ action, capability, name, provider, scope }) => ({
@@ -113,7 +145,7 @@ export const proveProposedProductCurrent = Effect.fn('Assortment.proveProposedPr
   }) {
     const { at, crypto, product, scope } = input;
     if (product.tenantId !== scope.tenantId) {
-      return false;
+      return 'unavailable' as const;
     }
     const observe = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentProductCurrentRequestSchema))({
       effectiveAt: at,
@@ -123,27 +155,63 @@ export const proveProposedProductCurrent = Effect.fn('Assortment.proveProposedPr
     const catalog = { appId: 'catalog', legalEntityScope: 'tenant', scope } as const;
     const first = yield* ownerClient(AssortmentProductCurrentApi, catalog, crypto);
     const observed = yield* first.assortmentProductCurrent.execute({ payload: observe });
+    if (observed.status === 'NOT_ACTIVE') {
+      return 'not_active' as const;
+    }
     if (
       observed.operation !== 'OBSERVE' ||
       observed.status !== 'CURRENT' ||
       !sameRef(observed.observation.productRef, product) ||
       DateTime.Order(observed.observation.effectiveAt, at) !== 0
     ) {
-      return false;
+      return 'unavailable' as const;
     }
     const second = yield* ownerClient(AssortmentProductCurrentApi, catalog, crypto);
     const verified = yield* second.assortmentProductCurrent.execute({
       payload: { effectiveAt: at, observation: observed.observation, operation: 'VERIFY_CURRENT' },
     });
-    return (
-      verified.operation === 'VERIFY_CURRENT' &&
+    return verified.operation === 'VERIFY_CURRENT' &&
       verified.status === 'CURRENT' &&
       sameRef(verified.observation.productRef, product) &&
       verified.observation.productRevision === observed.observation.productRevision &&
       DateTime.Order(verified.observation.effectiveAt, at) === 0
-    );
+      ? ('current' as const)
+      : ('unavailable' as const);
   },
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed(() => 'unavailable' as const),
+);
+
+type CounterpartyRef = Extract<AssortmentPurchasingSubject, { readonly kind: 'COUNTERPARTY' }>['counterpartyRef'];
+const counterpartyUnavailable: ProposedCounterpartyCurrentness = { status: 'unavailable' };
+
+/** Party Registry's answer whether a proposed Counterparty is a Current Counterparty of the selected company. */
+export const proveProposedCounterpartyCurrent = Effect.fn('Assortment.proveProposedCounterpartyCurrent')(
+  function* proveCounterparty(input: {
+    readonly counterpartyRef: CounterpartyRef;
+    readonly crypto: SecureRandom.SecureRandom['Service'];
+    readonly scope: OperationalScope;
+  }) {
+    const { counterpartyRef, crypto, scope } = input;
+    if (counterpartyRef.tenantId !== scope.tenantId || scope.legalEntityId === undefined) {
+      return counterpartyUnavailable;
+    }
+    const payload = yield* Schema.decodeUnknownEffect(CounterpartyCurrentRequestSchema)({ counterpartyRef });
+    const client = yield* ownerClient(
+      CounterpartyCurrentApi,
+      { appId: 'party-registry', legalEntityScope: 'subject', scope },
+      crypto,
+    );
+    const answer = yield* client.counterpartyCurrent.execute({ payload });
+    if (answer.status === 'NOT_CURRENT') {
+      return { reason: answer.reason, status: 'not_current' } satisfies ProposedCounterpartyCurrentness;
+    }
+    return sameRef(answer.counterpartyRef, counterpartyRef) &&
+      answer.legalEntityRef.resourceId === scope.legalEntityId &&
+      answer.legalEntityRef.tenantId === scope.tenantId
+      ? ({ status: 'current' } satisfies ProposedCounterpartyCurrentness)
+      : counterpartyUnavailable;
+  },
+  Effect.orElseSucceed(() => counterpartyUnavailable),
 );
 
 interface Period {
@@ -153,10 +221,14 @@ interface Period {
 const includesAt = (period: Period, at: DateTime.Utc): boolean =>
   DateTime.Order(period.startsAt, at) <= 0 && (period.endsAt === undefined || DateTime.Order(at, period.endsAt) < 0);
 
-const matchesSharedB2CScope = (binding: CreateApplicabilityBindingPayload, scope: OperationalScope): boolean => {
+/** The Binding names the selected company as seller, on the one Channel its audience can serve, all in this Tenant. */
+const matchesSellerScope = (
+  binding: CreateApplicabilityBindingPayload,
+  scope: OperationalScope,
+  channel: 'B2B' | 'B2C',
+): boolean => {
   const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = binding.commercialScope;
   return (
-    binding.audience.kind === 'SHARED' &&
     scope.legalEntityId !== undefined &&
     sellingLegalEntityRef.resourceId === scope.legalEntityId &&
     ((sellingLegalEntityRef.moduleId === 'core.identity' &&
@@ -165,7 +237,7 @@ const matchesSharedB2CScope = (binding: CreateApplicabilityBindingPayload, scope
         sellingLegalEntityRef.resourceType === 'party.registry.legal-entity')) &&
     channelRef.moduleId === 'commerce.channel' &&
     channelRef.resourceType === 'commerce.channel.channel' &&
-    channelRef.resourceId === 'B2C' &&
+    channelRef.resourceId === channel &&
     storefrontRef?.moduleId === 'commerce.storefront-registry' &&
     storefrontRef.resourceType === 'commerce.storefront-registry.storefront-application' &&
     [channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef].every(
@@ -183,11 +255,16 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
   }) {
     const { at, binding, crypto, scope } = input;
     const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = binding.commercialScope;
+    const profileId = canonicalRetailBindingProfileId(binding.audience, scope.tenantId);
+    // SHARED on either Channel, a Retail profile on B2C, a company on B2B: the Market must sell on that Channel and
+    // associate this storefront on it, and Registry must hold the application Current for it.
+    const channel = provableBindingChannel(binding.audience, channelRef.resourceId, scope.tenantId);
     if (
+      channel === undefined ||
       commerceMarketRef === undefined ||
       storefrontRef === undefined ||
       scope.legalEntityId === undefined ||
-      !matchesSharedB2CScope(binding, scope)
+      !matchesSellerScope(binding, scope, channel)
     ) {
       return false;
     }
@@ -212,7 +289,7 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
         sameRef(definition.marketRef, commerceMarketRef) &&
         sameRef(definition.sellingLegalEntityRef, sellingLegalEntityRef) &&
         definition.lifecycle === 'ACTIVE' &&
-        definition.channels.includes('B2C') &&
+        definition.channels.includes(channel) &&
         includesAt(definition.effectivePeriod, at),
     );
     const [definition] = definitions;
@@ -226,7 +303,7 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
         sameRef(association.marketRef, commerceMarketRef) &&
         sameRef(association.marketDefinitionRevisionRef, definition.definitionRevisionRef) &&
         sameRef(association.sellingLegalEntityRef, sellingLegalEntityRef) &&
-        association.channel === 'B2C' &&
+        association.channel === channel &&
         association.storefrontRef.tenantId === storefrontRef.tenantId &&
         includesAt(association.effectivePeriod, at),
     );
@@ -257,7 +334,30 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
       }),
       { concurrency: 1 },
     );
-    return proved.filter(Boolean).length === 1;
+    if (proved.filter(Boolean).length !== 1) {
+      return false;
+    }
+    if (profileId === undefined) {
+      return true;
+    }
+    const payload = yield* Schema.decodeUnknownEffect(AssortmentRetailProfileCurrentRequestSchema)({
+      profileId,
+      sellingLegalEntityId: scope.legalEntityId,
+      tenantId: scope.tenantId,
+    });
+    const client = yield* ownerClient(
+      AssortmentRetailProfileCurrentApi,
+      { appId: 'commerce-customer-context', legalEntityScope: 'subject', scope },
+      crypto,
+    );
+    const answer = yield* client.assortmentRetailProfileCurrent.execute({ payload });
+    return (
+      answer.status === 'CURRENT' &&
+      answer.tenantId === payload.tenantId &&
+      answer.sellingLegalEntityId === payload.sellingLegalEntityId &&
+      answer.profileId === payload.profileId &&
+      DateTime.Order(answer.observedAt, at) >= 0
+    );
   },
   Effect.orElseSucceed(() => false),
 );

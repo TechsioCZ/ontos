@@ -1,4 +1,4 @@
-import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Struct } from 'effect';
+import { Clock, Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Struct } from 'effect';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
@@ -925,6 +925,78 @@ const proveEmptyActivation = Effect.fn('CatchUpProof.emptyActivation')(function*
   const promoted = yield* both(({ catchUpStore }) => catchUpStore.activateCovered(activation, context));
   expect(promoted).toMatchObject({ documentCount: 0, generationKey: generationTwo, status: 'active' });
   expect(yield* both(pageOf(fixture))).toMatchObject(empty);
+  const state = yield* both(generationOf(fixture));
+  expect(state.latestProjectionVersion).toBe(state.rebuildVersion);
+  const request = {
+    expectedActiveRevision: state.activeRevision,
+    expectedInvalidationRevision: state.invalidationRevision,
+    limit: 1,
+    offset: 0,
+    unit,
+  };
+  yield* both(({ projectionStore }) =>
+    Effect.gen(function* assertUnavailable() {
+      const failure = yield* Effect.flip(projectionStore.readRebuildPageForWorker(request, context));
+      expect(failure).toBeInstanceOf(CoreSearchProjectionUnavailable);
+    }),
+  );
+});
+
+const proveWithdrawals = Effect.fn('CatchUpProof.withdrawals')(function* proveWithdrawals({ fixture, live }: Proof) {
+  const { context, unit } = fixture;
+  const { catchUpStore, projectionStore } = live;
+  const read = pageOf(fixture)(live);
+  const initial = generationOps(fixture, projectionStore, generationOne);
+  yield* initial.begin(initialRebuild);
+  const previous = yield* initial.stage([alpha(fixture), bravo(fixture), delta(fixture)]);
+  yield* initial.activate(previous);
+  const served = yield* read;
+  expect(resourceIds(served)).toEqual([alphaId, bravoId, deltaId]);
+  expect(served.total).toBe(3);
+
+  // The owner omits Alpha at enumeration, then withdraws Bravo after staging.
+  const rebuild = generationOps(fixture, projectionStore, generationTwo, firstFence);
+  yield* rebuild.begin(stagedRebuild);
+  yield* rebuild.stage([bravo(fixture), delta(fixture)]);
+  const invalidated = yield* projectionStore.invalidate({ ...unit, changeKey: firstKey }, context);
+  const invalidatedAt = yield* Clock.monotonicTimeNanos;
+  expect(yield* Effect.flip(read)).toBeInstanceOf(CoreSearchProjectionUnavailable);
+  const patch = yield* stagingPatch(fixture, generationTwo, { deletes: [bravo(fixture).ref], documents: [] });
+  const progress = yield* catchUpStore.patchStaging(patch, context);
+  expect(progress.documentCount).toBe(1);
+  const activation = yield* coveredActivation(fixture, {
+    covered: invalidated.invalidationRevision,
+    fence: firstFence,
+    progress,
+  });
+  const promote = catchUpStore.activateCovered(activation, context);
+  const crashes = yield* Ref.make(0);
+  const failed = yield* Effect.flip(promote.pipe(injectStatementFaults(crashAt(finalRebuildUpdate, crashes))));
+  expect(failed).toBeInstanceOf(CoreSearchProjectionUnavailable);
+  expect(yield* Ref.get(crashes)).toBe(1);
+  expect(yield* Effect.flip(read)).toBeInstanceOf(CoreSearchProjectionUnavailable);
+
+  const promoted = yield* promote;
+  const firstStart = yield* Clock.monotonicTimeNanos;
+  const first = yield* read;
+  const repeatedStart = yield* Clock.monotonicTimeNanos;
+  const repeated = yield* read;
+  const end = yield* Clock.monotonicTimeNanos;
+  expect(promoted).toMatchObject({ documentCount: 1, generationKey: generationTwo, status: 'active' });
+  expect(resourceIds(first)).toEqual([deltaId]);
+  expect(first.total).toBe(1);
+  expect(repeated).toEqual(first);
+
+  expect(yield* promote).toEqual(promoted);
+  expect(yield* read).toEqual(first);
+  yield* expectInvalid(initial.activate(previous));
+  expect(yield* read).toEqual(first);
+  yield* Effect.logInfo({
+    event: 'search.catch-up.withdrawals',
+    firstReadNanos: Number(repeatedStart - firstStart),
+    recoveryNanos: Number(repeatedStart - invalidatedAt),
+    repeatedReadNanos: Number(end - repeatedStart),
+  });
 });
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('catch-up PostgreSQL proof', (suite) => {
@@ -948,6 +1020,9 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('catch-up PostgreSQ
   );
   suite.effect('a crash at the last write of each catch-up command rolls back and its retries are idempotent', () =>
     proofFixture().pipe(Effect.flatMap(proveCrashRetry)),
+  );
+  suite.effect('activation recovery and old activation replay preserve owner omissions and withdrawals', () =>
+    proofFixture().pipe(Effect.flatMap(proveWithdrawals)),
   );
   suite.effect('retires an abandoned patched staging generation in single-row batches', () =>
     proofFixture().pipe(Effect.flatMap(proveAbandonedRetired)),

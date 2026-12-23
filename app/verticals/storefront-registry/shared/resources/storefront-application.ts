@@ -36,4 +36,7 @@ export const storefrontApplicationResourceDescriptor = {
   key: 'commerce.storefront-registry.storefront-application',
   label: 'Storefront Application',
   owningModuleId: 'commerce.storefront-registry',
+  recordPage: {
+    none: 'Storefront Registry reads a storefront application only by its storefront app and channel, never by the record alone.',
+  },
 } as const satisfies OntosResourceType;

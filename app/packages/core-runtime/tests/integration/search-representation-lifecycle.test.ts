@@ -18,6 +18,7 @@ import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { RepresentationIdentitySchema } from '../../src/search/representations/contracts.ts';
 import type { RepresentationIdentity } from '../../src/search/representations/contracts.ts';
 import { RepresentationAttemptLimitSchema } from '../../src/search/representations/lifecycle.ts';
+import { processRepresentation } from '../../src/search/representations/processing.ts';
 import type {
   RepresentationRestriction,
   RepresentationUseObservation,
@@ -26,6 +27,7 @@ import { makeRepresentationStoreLive } from '../../src/search/representations/st
 import type { RepresentationProcessingStore } from '../../src/search/representations/store-live.ts';
 import { RepresentationStoreError } from '../../src/search/representations/store.ts';
 import { extractDeterministicText } from '../../src/search/representations/text-extraction.ts';
+import type { GovernedRepresentationByteReader } from '../../src/search/representations/text-extraction.ts';
 import type { CoreSearchPersistenceDatabase } from '../../src/search/persistence.ts';
 import { injectStatementFaults } from '../support/database-faults.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient, makeTestPgSession } from '../support/database.ts';
@@ -302,6 +304,73 @@ const startAttempt = Effect.fn('RepresentationLifecycleTest.startAttempt')(funct
 });
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('search representation lifecycle', (suite) => {
+  suite.effect('rebuilds only sources still eligible for the new projection generation', () =>
+    Effect.gen(function* rebuild() {
+      const { admin, storeFor } = yield* openWorld();
+      const tenant = yield* seedTenant(admin);
+      const store = yield* storeFor(tenant);
+      const retained = yield* identityFor(tenant, yield* nextUuid);
+      const revoked = yield* identityFor(tenant, yield* nextUuid);
+      const reads = yield* Ref.make<readonly string[]>([]);
+      const retainedId = retained.source.media.resourceRef.resourceId;
+      const revokedId = revoked.source.media.resourceRef.resourceId;
+      const reader: GovernedRepresentationByteReader = {
+        read: ({ source }) =>
+          Ref.update(reads, (ids) => [...ids, source.media.resourceRef.resourceId]).pipe(
+            Effect.as({
+              kind: 'offered',
+              offer: {
+                body: Stream.make(fixtureBytes),
+                mediaAssetRef: source.media.resourceRef,
+                revision: 1,
+              },
+            } as const),
+          ),
+      };
+      const processSource = (identity: RepresentationIdentity, observation: RepresentationUseObservation) =>
+        processRepresentation({
+          attemptLimit,
+          identity,
+          limits,
+          observe: () => Effect.succeed(observation),
+          reader,
+          store,
+        });
+      for (const identity of [retained, revoked]) {
+        expect(yield* processSource(identity, eligible(identity))).toEqual({ kind: 'published' });
+        expect((yield* store.read(identity, eligible(identity), identity.generation)).kind).toBe('ready');
+      }
+      expect(yield* Ref.get(reads)).toEqual([retainedId, revokedId]);
+      const generation = { ...retained.generation, projectionGeneration: 'lifecycle-v2' };
+      const rebuilt = yield* decodeIdentity({ ...retained, generation });
+      const excluded = yield* decodeIdentity({ ...revoked, generation });
+      expect(yield* store.read(retained, eligible(retained), rebuilt.generation)).toEqual({
+        kind: 'unready',
+        reason: 'incompatible_generation',
+      });
+      expect(yield* store.read(revoked, denied, revoked.generation)).toEqual({
+        kind: 'unready',
+        reason: 'authority_denied',
+      });
+      expect(yield* processSource(excluded, denied)).toEqual({ kind: 'unready', reason: 'authority_unready' });
+      expect(yield* Ref.get(reads)).toEqual([retainedId, revokedId]);
+      expect(yield* Effect.flip(store.read(excluded, denied, excluded.generation))).toMatchObject({
+        reason: 'missing_representation',
+      });
+      expect(yield* store.read(revoked, eligible(revoked), revoked.generation)).toEqual({
+        kind: 'unready',
+        reason: 'source_invalidated',
+      });
+      expect(yield* processSource(rebuilt, eligible(rebuilt))).toEqual({ kind: 'published' });
+      expect(yield* Ref.get(reads)).toEqual([retainedId, revokedId, retainedId]);
+      const read = yield* store.read(rebuilt, eligible(rebuilt), rebuilt.generation);
+      expect(read).toMatchObject({ identity: rebuilt, kind: 'ready' });
+      expect(read.kind === 'ready' ? read.content.fragments.map(({ text }) => text) : []).toEqual(
+        fixtureText.split('\n'),
+      );
+    }).pipe(Effect.scoped),
+  );
+
   suite.effect('fences concurrent attempts: one begin wins, the loser is already processing', () =>
     Effect.gen(function* attemptFencing() {
       const { admin, storeFor } = yield* openWorld();

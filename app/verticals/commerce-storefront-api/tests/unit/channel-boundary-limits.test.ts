@@ -42,6 +42,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
+import { SearchReadSharesLive } from '../../api/ingress/search-read-shares.ts';
 import {
   boundedOwnerFetch,
   callStorefrontOwner,
@@ -59,6 +60,7 @@ import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 import { mapAssortmentReadFailure, mapOwnerChangeFailure } from '../../api/ingress/owner-outcome-mapping.ts';
 import { finishByOf } from '../../api/ingress/visible-product.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { portalSession } from './storefront-wire-edge.ts';
 
 /*
  * The whole edge boundary over HTTP, with a signed storefront token, a controlled clock and a Shell whose answers the
@@ -78,7 +80,14 @@ const probeGroup = <const Name extends 'context' | 'me'>(name: Name) =>
   HttpApiGroup.make(name)
     .add(HttpApiEndpoint.post('read', `/${name}`, { success: probeAnswer }))
     .middleware(StorefrontChannelBoundary);
-const probeApi = HttpApi.make('ChannelBoundaryProbe').add(probeGroup('context')).add(probeGroup('me'));
+const probeApi = HttpApi.make('ChannelBoundaryProbe')
+  .add(probeGroup('context'))
+  .add(probeGroup('me'))
+  .add(
+    HttpApiGroup.make('search')
+      .add(HttpApiEndpoint.post('list', '/search', { success: probeAnswer }))
+      .middleware(StorefrontChannelBoundary),
+  );
 
 type Handle = (
   channel: StorefrontChannelRequestContext,
@@ -166,7 +175,14 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     calls.push([new URL(request.url).pathname, request.headers]);
-    if (new URL(request.url).pathname.endsWith('/auth/delegated/gateway-context')) {
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith('/api/portal-auth/get-session')) {
+      return json(200, { session: portalSession, state: 'authenticated' });
+    }
+    if (
+      pathname.endsWith('/auth/delegated/gateway-context') ||
+      pathname.endsWith('/auth/identity/external/gateway-context')
+    ) {
       state.delegations += 1;
       if (refusal !== null) {
         return refusal.clone();
@@ -219,6 +235,10 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
       }
     },
     state,
+    /** Answers further delegations again; the ones already held stay held. */
+    stopHolding: () => {
+      state.holding = false;
+    },
     /** The outbound transport of the edge under test. */
     transport: Layer.succeed(FetchHttpClient.Fetch, fetch),
     /** Waits until `count` further delegations are held. */
@@ -227,7 +247,7 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
 });
 
 interface EdgeOptions {
-  /** The access class both route groups are declared with. */
+  /** The access class the route groups are declared with. */
   readonly access?: 'read' | 'write';
   readonly environment?: Readonly<Record<string, string>>;
   readonly handle?: Handle;
@@ -348,6 +368,9 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
             ),
       ),
     ).pipe(Layer.provide(storefrontChannelBoundaryLive(entrypoint('context', access)))),
+    HttpApiBuilder.group(probeApi, 'search', (handlers) => handlers.handle('list', answer(handle))).pipe(
+      Layer.provide(storefrontChannelBoundaryLive(entrypoint('search'))),
+    ),
     HttpApiBuilder.group(probeApi, 'me', (handlers) => handlers.handle('read', answer(handle))).pipe(
       Layer.provide(storefrontChannelBoundaryLive(entrypoint('me', access))),
     ),
@@ -357,7 +380,9 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
       HttpRouter.toWebHandler(
         HttpApiBuilder.layer(probeApi).pipe(
           // As in the runtime: every route group shares the one count of requests in flight.
-          Layer.provide(groupsLive.pipe(Layer.provide(Layer.mergeAll(hostLive, ChannelClientSlotsLive)))),
+          Layer.provide(
+            groupsLive.pipe(Layer.provide(Layer.mergeAll(hostLive, ChannelClientSlotsLive, SearchReadSharesLive))),
+          ),
           Layer.provide(HttpServer.layerServices),
           Layer.provide(nodeCryptoLayer),
         ),
@@ -386,7 +411,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
 
   interface Sent {
     readonly body?: BodyInit;
-    readonly group?: 'context' | 'me';
+    readonly group?: 'context' | 'me' | 'search';
     readonly headers?: Readonly<Record<string, string>>;
     readonly signal?: AbortSignal;
     readonly token?: string;
@@ -796,6 +821,51 @@ describe('Commerce Storefront request budgets', () => {
       expect(over.status).toBe(429);
       expect(over.text).toContain('REQUEST_LIMIT_EXCEEDED');
       expect(edge.owners.state.delegations).toBe(2 * maxOwnerAttempts);
+    }),
+  );
+
+  it.effect('shares the signed listing budget across Registry, customer and workload exchanges per request', () =>
+    Effect.gen(function* signedBudget() {
+      const limits = Object.fromEntries(routeLimitEntries(deadlineMillis));
+      const body = JSON.stringify({ retail: {} });
+      let further = 8;
+      const edge = yield* makeEdge({
+        environment: {
+          ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${issuer}/commerce-customer-context-api`,
+          ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify({
+            ...limits,
+            'search.list': { deadlineMillis, maxBodyBytes: body.length, maxOwnerAttempts: 8 },
+          }),
+        },
+        handle: Effect.fnUntraced(function* alternate(channel: StorefrontChannelRequestContext) {
+          const { customer } = channel;
+          if (customer === undefined) {
+            return yield* Effect.die('expected a verified customer');
+          }
+          for (let index = 0; index < further; index += 1) {
+            yield* index % 2 === 0
+              ? customer.delegate('commerce-customer-context')
+              : channel.delegate('commerce-search');
+          }
+          return 'served';
+        }),
+      });
+      const list = () =>
+        edge.get(shopA, {
+          body,
+          group: 'search',
+          headers: {
+            'content-type': 'application/json',
+            'ontos-customer-session': 'commerce-portal.session_token=portal-canary-1234567',
+          },
+        });
+      const over = yield* list();
+      expect(over.status).toBe(429);
+      expect(over.text).toContain('REQUEST_LIMIT_EXCEEDED');
+      expect(edge.owners.state.delegations).toBe(8);
+      further = 7;
+      expect((yield* list()).status).toBe(200);
+      expect(edge.owners.state.delegations).toBe(16);
     }),
   );
 
@@ -1440,6 +1510,113 @@ describe('Commerce Storefront owner Action rate limit', () => {
           retryAfterSeconds: 5,
         });
       }
+    }),
+  );
+});
+
+const registryReads = (calls: readonly (readonly [string, Headers])[]) =>
+  calls.filter(([pathname]) => pathname.endsWith('/reads/current-storefront-application')).length;
+
+/** Waits, in real time, for work the edge does after it answered. */
+const eventually = Effect.fnUntraced(function* eventually(done: () => boolean) {
+  for (let turn = 0; turn < 200 && !done(); turn += 1) {
+    yield* TestClock.withLive(Effect.sleep(1));
+  }
+  expect(done()).toBe(true);
+});
+
+describe('Commerce Storefront Guest search shares', () => {
+  const guestSearch = { body: '{}', group: 'search' } as const;
+
+  it.effect('makes only a cold search wait for Shell and Registry, and renews off the request in its own record', () =>
+    Effect.gen(function* missPathWork() {
+      const edge = yield* makeEdge();
+      const work = () => [edge.stateReads.length, edge.owners.state.delegations, registryReads(edge.owners.calls)];
+      const records = () => annotationsOf(edge.logs, 'Commerce storefront request');
+
+      // A cold miss is one module state read, one Shell exchange and one Registry read, made by the request itself.
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([1, 1, 1]);
+      expect(records()[0]).toMatchObject({ ownersCalled: ['storefront-registry'] });
+
+      // The first half of the five seconds asks nothing.
+      yield* TestClock.adjust(2000);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([1, 1, 1]);
+
+      // In the second half a search starts the renewal and is answered without it; the renewal carries the answer
+      // past the end of the one it replaced, so nobody waits there either, and no record names a Registry it did not
+      // wait for.
+      yield* TestClock.adjust(1000);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* eventually(() => registryReads(edge.owners.calls) === 2);
+      yield* TestClock.adjust(2400);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([2, 2, 2]);
+
+      // A renewal waiting at Shell holds up no search, and the next search starts no second one.
+      edge.owners.hold();
+      yield* TestClock.adjust(600);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* edge.owners.waitingFor(1);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect(work()).toEqual([3, 3, 2]);
+      expect(
+        records()
+          .slice(1)
+          .map((record) => record['ownersCalled']),
+      ).toEqual(Array.from({ length: 5 }));
+
+      // Renewals that meet an outage keep the held answer to its end (five seconds after the last ask) and no longer.
+      const outages = () =>
+        edge.logs.filter(({ message }) => String(message).startsWith('A shared storefront search answer could not'))
+          .length;
+      edge.owners.release();
+      yield* eventually(() => outages() === 1);
+      edge.owners.refuse(json(503, { status: 503, title: 'unavailable' }));
+      yield* TestClock.adjust(1900);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* eventually(() => outages() === 2);
+      yield* TestClock.adjust(100);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(503);
+      expect(records().at(-1)).toMatchObject({
+        failedOwner: 'storefront-registry',
+        ownersCalled: ['storefront-registry'],
+      });
+      expect(registryReads(edge.owners.calls)).toBe(2);
+    }),
+  );
+
+  it.effect('renews under a correlation of its own, and gives a renewal up at the end of the answer it renews', () =>
+    Effect.gen(function* renewalOwnWork() {
+      const edge = yield* makeEdge();
+      const records = () => annotationsOf(edge.logs, 'Commerce storefront request');
+      const outages = () =>
+        edge.logs.filter(({ message }) => String(message).startsWith('A shared storefront search answer could not'))
+          .length;
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      const cold = edge.owners.calls.length;
+
+      // The search that starts the renewal is answered while the renewal waits at Shell, which it asks under a
+      // correlation no search has.
+      edge.owners.hold();
+      yield* TestClock.adjust(3000);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      yield* edge.owners.waitingFor(1);
+      const searches = new Set(records().map((record) => record['correlationId']));
+      expect(searches.size).toBe(2);
+      const renewalCorrelation = edge.owners.calls[cold]?.[1].get('x-correlation-id');
+      expect(renewalCorrelation).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
+      expect(searches.has(renewalCorrelation)).toBe(false);
+
+      // Shell is still silent at the end of the held answer: the renewal gives up there as an outage, and the next
+      // search asks for itself instead of waiting on it.
+      edge.owners.stopHolding();
+      yield* TestClock.adjust(2000);
+      yield* eventually(() => outages() === 1);
+      expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
+      expect([edge.owners.state.delegations, registryReads(edge.owners.calls)]).toEqual([3, 2]);
+      expect(records().at(-1)).toMatchObject({ ownersCalled: ['storefront-registry'] });
     }),
   );
 });

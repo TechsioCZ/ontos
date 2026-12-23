@@ -1,14 +1,19 @@
 name: Search Capacity
 
 # The DEV capacity job of the Core Search foundation (P-8 G-CAPACITY, F-7 T4): fixed scheduled attempts per request
-# class and worst-case cohort, 50 in flight, three windows, no retries, caches off, against the real Commerce Storefront
-# API edge and the real Shell staff entry. It is never triggered by a push or a pull request: a full-scale run needs the
+# class and worst-case cohort, 50 in flight, three windows (each: every class mixed, then each class alone at 50 in
+# flight), no retries, caches off, against the real Commerce Storefront API edge and the real Shell staff entry. A class
+# passes only with zero failed attempts (wrong, refused, cached, timed out, reset) and every p99 inside its bound. Over
+# the DEV project VPN it also records the app container's layout and each process's CPU per request of every segment. It is never triggered by a push or a pull request: a full-scale run needs the
 # owner's budget approval, and it measures whatever DEV is running, so it only starts by hand. `dry_run` (the default)
-# decodes the fixture manifest, builds the schedule and records the pins without sending a request.
+# generates a synthetic manifest, builds the schedule and records the pins without contacting DEV.
 #
-# Before a full run (app/scripts/bench/search-foundation/seed.mts, the seeding command, documents each step):
-#   1. seed.mts seeds the worst-case cohorts on the target Tenant through the owners' governed Actions and writes the
-#      manifest (commit it, then pass its path as `manifest`); `--dry-run` writes a synthetic one without a request;
+# Before an approved full run:
+#   1. Stage the seed manifest and the Catalog owner readback privately on DEV app, outside the deploy,
+#      as /var/lib/ontos-search-capacity/<sha256>.json (private directory, regular files). Supply the SHA-256 of
+#      each file's exact bytes at dispatch. Provisioning these inputs is separate; missing files block the run.
+#      The readback contains tenantId, products (typed refs and revisions including their variants) and the
+#      assembled Catalog Search Source searchCandidate for the Product measured by the exact-code probes.
 #   2. `pnpm storefront:client register` binds the dedicated capacity Storefront Client to the application seed.mts
 #      printed (its id and managed key are ONTOS_CAPACITY_STOREFRONT_CLIENT_ID / _API_KEY below);
 #   3. the edge gets the ONTOS_STOREFRONT_CLIENT_LIMITS entry seed.mts printed, which raises only that client's
@@ -30,10 +35,12 @@ on:
         description: Commit DEV must be running (empty = the commit this run checks out)
         type: string
         default: ''
-      manifest:
-        description: Seeded fixture manifest, relative to app/
+      manifest_sha256:
+        description: Seed manifest SHA-256 (64 lowercase hex digits, required for load only)
         type: string
-        required: true
+      catalog_proof_sha256:
+        description: Catalog owner readback projection SHA-256 (64 lowercase hex digits, required for load only)
+        type: string
       search_attempts:
         description: Attempts per window for each of the five search classes
         type: number
@@ -42,6 +49,10 @@ on:
         description: Attempts per window for the operator class (< 1 s)
         type: number
         default: 300
+      sustained_attempts:
+        description: Attempts per window of each class alone at 50 in flight, after the mixed phase (0 = mixed only)
+        type: number
+        default: 500
       interleave_seed:
         description: Seed of the fixed interleaving
         type: number
@@ -100,6 +111,70 @@ jobs:
           install-args: --ignore-scripts
           mise-env: "false"
 
+      - name: Generate a synthetic fixture without contacting DEV
+        if: ${{ inputs.dry_run }}
+        run: |
+          umask 077
+          mise exec -- node ./scripts/bench/search-foundation/seed.mts --dry-run \
+            --accounts /dev/null --owner-email owner@example.test --restricted-email restricted@example.test \
+            --legal-entity-id 00000000-0000-4000-8000-000000000030 \
+            --out "$RUNNER_TEMP/search-capacity-manifest.json"
+
+      - name: Join the DEV project VPN for private inputs, installation proof and CPU snapshots
+        id: vpn
+        if: ${{ !inputs.dry_run }}
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          # DEV only; the STABLE project t1ljmn3DRDafgi8AuPvhdQ is never joined.
+          ZEROPS_PROJECT_ID: TMULOfPyTFWAKabzFcvANQ
+        run: |
+          set -euo pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved
+          sudo systemctl start systemd-resolved
+          npm install --global @zerops/zcli@1.1.3
+          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$(npm root --global)/@zerops/zcli/lib/resolve.js")"
+          state="$(mktemp --directory "$RUNNER_TEMP/capacity-vpn.XXXXXX")"
+          chmod 700 "$state"
+          printf 'state-directory=%s\ncli-path=%s\n' "$state" "$cli_path" >>"$GITHUB_OUTPUT"
+          export ZEROPS_CLI_DATA_FILE_PATH="$state/cli.data" ZEROPS_WG_CONFIG_FILE_PATH="$state/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$state/.zcli.yml" ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
+            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+          ssh_dir="$RUNNER_TEMP/capacity-ssh"
+          mkdir -p "$ssh_dir"
+          ssh-keygen -q -t ed25519 -N '' -C ontos-capacity -f "$ssh_dir/id_ed25519"
+          ssh_command="ssh -o BatchMode=yes -o IdentitiesOnly=yes -i $ssh_dir/id_ed25519 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$ssh_dir/known_hosts -o ConnectTimeout=30 app 'sh -l -s' < $GITHUB_WORKSPACE/app/scripts/bench/search-foundation/proc-cpu.sh"
+          sh -c "$ssh_command" > /dev/null
+          printf 'CPU_SNAPSHOT=%s\n' "$ssh_command" >>"$GITHUB_ENV"
+
+      - name: Fetch and verify the two pinned files from DEV app
+        if: ${{ !inputs.dry_run }}
+        env:
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          CATALOG_PROOF_SHA256: ${{ inputs.catalog_proof_sha256 }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          if [[ ! "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ || ! "$CATALOG_PROOF_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'Load requires both SHA-256 pins as 64 lowercase hex digits.' >&2
+            exit 1
+          fi
+          umask 077
+          set -C
+          ssh_dir="$RUNNER_TEMP/capacity-ssh"
+          fetch_pinned() {
+            local digest="$1" destination="$2"
+            local source="/var/lib/ontos-search-capacity/$digest.json"
+            ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$ssh_dir/id_ed25519" \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=30 \
+              app "test ! -L /var/lib/ontos-search-capacity && test -f '$source' && test ! -L '$source' && cat '$source'" \
+              > "$destination"
+            printf '%s  %s\n' "$digest" "$destination" | sha256sum --check --quiet
+          }
+          fetch_pinned "$MANIFEST_SHA256" "$RUNNER_TEMP/search-capacity-manifest.json"
+          fetch_pinned "$CATALOG_PROOF_SHA256" "$RUNNER_TEMP/search-capacity-catalog-proof.json"
+
       - name: Write the DEV account bundle
         if: ${{ !inputs.dry_run }}
         env:
@@ -111,27 +186,28 @@ jobs:
       - name: Measure
         id: measure
         env:
-          INPUT_MANIFEST: ${{ inputs.manifest }}
           INPUT_SHA: ${{ inputs.sha }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           SEARCH_ATTEMPTS: ${{ inputs.search_attempts }}
           OPERATOR_ATTEMPTS: ${{ inputs.operator_attempts }}
+          SUSTAINED_ATTEMPTS: ${{ inputs.sustained_attempts }}
           INTERLEAVE_SEED: ${{ inputs.interleave_seed }}
           TIMEOUT_MS: ${{ inputs.timeout_ms }}
           WINDOW_GAP_SECONDS: ${{ inputs.window_gap_seconds }}
-          ONTOS_CAPACITY_STOREFRONT_CLIENT_ID: ${{ secrets.ONTOS_CAPACITY_STOREFRONT_CLIENT_ID }}
-          ONTOS_CAPACITY_STOREFRONT_API_KEY: ${{ secrets.ONTOS_CAPACITY_STOREFRONT_API_KEY }}
+          ONTOS_CAPACITY_STOREFRONT_CLIENT_ID: ${{ !inputs.dry_run && secrets.ONTOS_CAPACITY_STOREFRONT_CLIENT_ID || '' }}
+          ONTOS_CAPACITY_STOREFRONT_API_KEY: ${{ !inputs.dry_run && secrets.ONTOS_CAPACITY_STOREFRONT_API_KEY || '' }}
         run: |
           report_dir="$RUNNER_TEMP/search-capacity"
           mkdir -p "$report_dir"
           sha="${INPUT_SHA:-$GITHUB_SHA}"
           flags=(
-            --manifest "$INPUT_MANIFEST"
+            --manifest "$RUNNER_TEMP/search-capacity-manifest.json"
             --origin "$ORIGIN"
             --sha "$sha"
             --accounts "$RUNNER_TEMP/search-capacity-accounts.json"
             --search-attempts "$SEARCH_ATTEMPTS"
             --operator-attempts "$OPERATOR_ATTEMPTS"
+            --sustained-attempts "$SUSTAINED_ATTEMPTS"
             --interleave-seed "$INTERLEAVE_SEED"
             --timeout-ms "$TIMEOUT_MS"
             --window-gap-seconds "$WINDOW_GAP_SECONDS"
@@ -140,12 +216,37 @@ jobs:
           )
           if [[ "$INPUT_DRY_RUN" == 'true' ]]; then
             flags+=(--dry-run)
+          elif [[ "$INPUT_DRY_RUN" == 'false' ]]; then
+            flags+=(--load --deployment-ssh-dir "$RUNNER_TEMP/capacity-ssh" --catalog-proof "$RUNNER_TEMP/search-capacity-catalog-proof.json")
+            if [[ -n "${CPU_SNAPSHOT:-}" ]]; then
+              flags+=(--cpu-snapshot "$CPU_SNAPSHOT")
+            fi
+            # A decoder error can include the rejected private input. Only publish the runner's report and summary.
+            exec >/dev/null 2>&1
           fi
           mise exec -- node ./scripts/bench/search-foundation/run.mts "${flags[@]}"
 
-      - name: Remove the DEV account bundle
+      - name: Remove the private inputs and DEV account bundle
         if: ${{ always() }}
-        run: rm -f "$RUNNER_TEMP/search-capacity-accounts.json"
+        run: |
+          rm -f -- "$RUNNER_TEMP/search-capacity-manifest.json" \
+            "$RUNNER_TEMP/search-capacity-catalog-proof.json" "$RUNNER_TEMP/search-capacity-accounts.json"
+
+      - name: Leave the DEV project VPN
+        if: ${{ always() && steps.vpn.outputs.state-directory != '' }}
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          ZEROPS_PROJECT_ID: TMULOfPyTFWAKabzFcvANQ
+          VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
+          VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
+        run: |
+          set -uo pipefail
+          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data" ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml" ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
+          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || true
+          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || true
+          sudo rm -rf -- "$VPN_STATE_DIRECTORY" "$RUNNER_TEMP/capacity-ssh"
 
       - name: Upload the capacity report
         if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}

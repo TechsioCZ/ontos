@@ -12,6 +12,8 @@ import {
 import type {
   CoreSearchStructuredHit,
   CoreSearchStructuredPageRequestInput,
+  CoreSearchStructuredSlotEvidence,
+  LexicalTierMechanism,
 } from '../../src/search/structured/contracts.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
@@ -77,13 +79,14 @@ const metric = (amount: number | null) => ({
   key: price,
   value: amount === null ? { kind: 'unknown' as const } : { kind: 'known' as const, value: String(amount) },
 });
+const freight = 'freight';
 const english = 'en';
 const englishProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
   analyzer: { kind: 'none' },
   exactTitle: true,
   formatVersion: 2,
   language: english,
-  metrics: [price],
+  metrics: [price, freight],
   roles: [{ key: title, typo: true, weightClass: 'A' }],
 });
 const englishFingerprint = coreSearchStructuredProfileFingerprint(englishProfile);
@@ -114,8 +117,10 @@ const acquireFixture = (language: 'cs' | 'en' = 'cs') => {
       makeCoreSearchProjectionStoreLive(registrationsFor(registrations)),
     makeCoreSearchStructuredStoreLive: (registrations) =>
       makeCoreSearchStructuredStoreLive(registrationsFor(registrations)),
-    makeInMemoryCoreSearchProjectionStore,
-    makeInMemoryCoreSearchStructuredSearch,
+    makeInMemoryCoreSearchProjectionStore: (registrations?: readonly CoreSearchProjectionRegistration[]) =>
+      makeInMemoryCoreSearchProjectionStore(registrationsFor(registrations ?? [])),
+    makeInMemoryCoreSearchStructuredSearch: (registrations) =>
+      makeInMemoryCoreSearchStructuredSearch(registrationsFor(registrations)),
     makeTestDatabaseFromClient,
   }).pipe(
     Effect.map((fixture) =>
@@ -130,7 +135,8 @@ const acquireFixture = (language: 'cs' | 'en' = 'cs') => {
   );
 };
 const acquire = (language?: 'cs' | 'en') => installSearchTestAuthority().pipe(Effect.andThen(acquireFixture(language)));
-const stage = (fixture: StructuredFixture, facts: readonly BusinessFact[], replace = false) =>
+type StagedFact = BusinessFact & { readonly productFacets?: readonly ReturnType<typeof facet>[] };
+const prepareGeneration = (fixture: StructuredFixture, facts: readonly StagedFact[], replace = false) =>
   Effect.gen(function* stageFacts() {
     const {
       context,
@@ -147,6 +153,7 @@ const stage = (fixture: StructuredFixture, facts: readonly BusinessFact[], repla
       fixture.product(fact.id, fact.title, {
         codes: fact.codes ?? [],
         facets: [
+          ...(fact.productFacets ?? []),
           ...(fact.categories === undefined ? [] : [facet(category, fact.categories)]),
           ...(fact.members?.some((member) => member.available) === true
             ? [facet('product-availability', [available])]
@@ -191,10 +198,40 @@ const stage = (fixture: StructuredFixture, facts: readonly BusinessFact[], repla
         ),
     );
     const final = progress.at(-1);
-    if (final !== undefined) {
-      yield* ops.activate(final);
-    }
+    return { activate: final === undefined ? Effect.void : ops.activate(final).pipe(Effect.asVoid) };
   });
+
+const stage = (fixture: StructuredFixture, facts: readonly StagedFact[]) =>
+  Effect.gen(function* stageAndActivate() {
+    const { activate } = yield* prepareGeneration(fixture, facts);
+    yield* activate;
+  });
+
+const assertRuntimeIsolation = ({ runtime, unit }: StructuredFixture) =>
+  runtime.withTransaction(
+    Effect.gen(function* checkForcedPolicies() {
+      yield* runtime.unsafe("select set_config('ontos.tenant_id', $1::text, true)", [unit.tenantId]);
+      // Staff definer routines own the entry/member/code tables. The runtime has active
+      // tenant RLS there; only the scope and member-posting tables also FORCE the owner.
+      const policies = yield* runtime.unsafe<{ active: boolean; forced: boolean; name: string; role: string }>(
+        `select current_user as role, relname as name, row_security_active(oid) as active, relforcerowsecurity as forced
+         from pg_class where oid in ('core.search_structured_scopes'::regclass,
+           'core.search_structured_entries'::regclass, 'core.search_structured_members'::regclass,
+           'core.search_structured_codes'::regclass, 'core.search_structured_member_postings'::regclass)`,
+      );
+      expect(policies).toHaveLength(5);
+      for (const policy of policies) {
+        expect(policy).toMatchObject({ active: true, role: 'ontos_runtime' });
+        if (policy.name === 'search_structured_scopes' || policy.name === 'search_structured_member_postings') {
+          expect(policy.forced).toBe(true);
+        }
+      }
+      const visible = yield* runtime.unsafe<{ tenant: string }>(
+        'select distinct tenant_id::text as tenant from core.search_structured_scopes',
+      );
+      expect(visible).toEqual([{ tenant: unit.tenantId }]);
+    }),
+  );
 
 const terms = (key: string, values?: readonly string[]): Request['filters'] => {
   const [first, ...rest] = values ?? [];
@@ -233,8 +270,13 @@ const knownPrice = (value: string | undefined) => (value === undefined ? null : 
 const priceMeaning = (amount: CoreSearchStructuredHit['metric']) =>
   amount === undefined ? undefined : knownPrice(amount.value);
 
+/** A relevance case probing one code exactly and by its prefix. */
+const prefixed = (probe: string, compatibility: 'broad' | 'strict' = 'strict') =>
+  ({ codes: { compatibility, prefix: true, probe }, order: 'relevance' }) as const;
+
 const hitMeaning = ({
   codeMatches,
+  codePrefix,
   document,
   matchedMembers,
   metric: amount,
@@ -243,6 +285,7 @@ const hitMeaning = ({
   tier,
 }: CoreSearchStructuredHit) => ({
   codeMatches,
+  codePrefix,
   id: document.ref.resourceId,
   matchedMembers,
   price: priceMeaning(amount),
@@ -304,7 +347,13 @@ const assertCase = (
     const codes =
       test.codes === undefined
         ? undefined
-        : { codes: { compatibility: test.codes.compatibility, probes: [test.codes.probe] as const } };
+        : {
+            codes: {
+              compatibility: test.codes.compatibility,
+              prefix: test.codes.prefix ?? false,
+              probes: [test.codes.probe] as const,
+            },
+          };
     const request = Object.assign(baseRequest, codes, lexical === undefined ? undefined : { lexical });
     const expected = evaluateBusinessCase(facts, { ...test, matchedMembers: request.include.matchedMembers });
     const collect = (
@@ -399,13 +448,18 @@ const lexicalFacts: readonly BusinessFact[] = [
     title: 'Code product',
   },
 ];
-const slotEvidence = (mechanism: 'direct' | 'morphology' | 'synonym' | 'typo') => {
+/** A word prefix is a `direct` slot whose evidence names the role it needed the prefix on. */
+const wordPrefix = 'prefix';
+const slotEvidence = (mechanism: LexicalTierMechanism | typeof wordPrefix): CoreSearchStructuredSlotEvidence => {
+  if (mechanism === wordPrefix) {
+    return { mechanism: direct, prefixRoles: [title], roles: [title] };
+  }
   const evidence = { mechanism, roles: [title] };
   return mechanism === synonym ? { ...evidence, synonym: { ruleRef, ruleRevision: revision } } : evidence;
 };
 const judgment = (
   id: string,
-  tier: Parameters<typeof slotEvidence>[0] | typeof exactTitle,
+  tier: LexicalTierMechanism | typeof exactTitle,
   ...mechanisms: readonly Parameters<typeof slotEvidence>[0][]
 ) => ({
   exactTitle: tier === exactTitle,
@@ -453,6 +507,135 @@ const checkCombination = (
   });
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL business cases', (suite) => {
+  suite.effect('D26: carried terms agree with the reference under fixed freight and matching price filters', () =>
+    Effect.gen(function* carriedMetrics() {
+      const fixture = yield* acquire(english);
+      const { memory, postgres, product, requestOf, scope } = fixture;
+      const member = (key: string, hue: string, amount: number | null, fee: number | null) => ({
+        facets: [facet(color, [hue]), facet(size, [medium])],
+        fields: [],
+        key,
+        metrics: [metric(amount), { ...metric(fee), key: freight }],
+      });
+      const documents = [
+        product('overlap', 'Overlap', {
+          facets: [facet(size, [medium]), facet(color, [red])],
+          members: [member('one', red, 100, 0), member('two', blue, 120, 10)],
+        }),
+        product('zero', 'Zero', { members: [member('three', red, 100, 10), member('four', blue, 0, 0)] }),
+        product('unknown', 'Unknown', { members: [member('five', red, null, 0), member('six', blue, 100, 0)] }),
+        product('blocked', 'Blocked', { members: [member('seven', red, 100, null)] }),
+        product('alternative', 'Alternative', { members: [member('eight', blue, 100, 0)] }),
+      ];
+      for (const { projectionStore } of [postgres, memory]) {
+        const ops = generationOps(fixture, projectionStore, generationOne);
+        yield* ops.begin('1');
+        yield* ops.activate(yield* ops.stage(documents));
+      }
+      const filters = [
+        { kind: 'metric-range', max: { inclusive: true, value: '0' }, members: 'all', metric: freight },
+        { kind: 'metric-range', members: 'matching', metric: price, min: { inclusive: true, value: '50' } },
+      ] as const;
+      for (const selection of [terms(color, [red]), []]) {
+        const request = requestOf({
+          counts: [
+            { facet: color, kind: 'terms', limit: 3, values: [red, blue, 'absent'] },
+            { facet: size, kind: 'terms', limit: 2, values: [medium, large] },
+          ],
+          filters: [...selection, ...filters],
+        });
+        const actual = yield* postgres.structuredStore.queryPage(request, scope);
+        const reference = yield* memory.structuredStore.queryPage(request, scope);
+        expect(actual.counts).toEqual(reference.counts);
+        expect(actual.total).toBe(reference.total);
+      }
+    }),
+  );
+
+  suite.effect('D26: distinct prospective counts keep failures on separate member paths across pages', () =>
+    Effect.gen(function* distinctTermCounts() {
+      const fixture = yield* acquire();
+      const green = 'green';
+      const small = 's';
+      yield* stage(fixture, [
+        ...matrixFacts,
+        {
+          categories: [fit],
+          id: 'another-match',
+          members: [variant('first', red, medium, 100), variant('second', red, medium, 200)],
+          title: 'D',
+        },
+        {
+          categories: [metricGroup],
+          id: 'shared-alternatives',
+          members: [variant('rl', red, large, 100), variant('bm', blue, medium, 200)],
+          productFacets: [facet(color, [green]), facet(size, [small])],
+          title: 'F',
+        },
+        {
+          categories: [metricGroup],
+          id: 'fails-both',
+          members: [variant('gs', green, small, 100), variant('ym', 'yellow', medium, 200)],
+          productFacets: [facet(size, [small])],
+          title: 'E',
+        },
+      ]);
+      const request = fixture.requestOf({
+        counts: [
+          { facet: category, kind: 'terms', limit: 2, values: [fit, metricGroup] },
+          { facet: color, kind: 'terms', limit: 3, values: [red, blue, green] },
+          { facet: size, kind: 'terms', limit: 3, values: [medium, large, small] },
+        ],
+        filters: [...terms(color, [red]), ...terms(size, [medium])],
+        pageSize: 1,
+      });
+      const first = yield* fixture.postgres.structuredStore.queryPage(request, fixture.scope);
+      if (first.next === undefined) {
+        throw new Error('Expected a second matching product');
+      }
+      const second = yield* fixture.postgres.structuredStore.queryPage(
+        { ...request, after: first.next },
+        fixture.scope,
+      );
+      assertPageRefs(fixture, [...first.hits, ...second.hits], [{ id: 'm-red' }, { id: 'another-match' }], 'red M');
+      // Two-selections (red L, blue M) joins either expansion, never the base category count.
+      // Shared-alternatives also joins blue and L. Its product green needs the blue M path,
+      // and its product S needs the red L path: retaining only one failure bit loses a count.
+      // Yellow M keeps fails-both eligible only for color. Green S fails both filters,
+      // so its size bit must not make product S count; yellow is not a requested choice.
+      for (const page of [first, second]) {
+        expect(page.total).toBe(2);
+        expect(page.counts).toEqual([
+          {
+            facet: category,
+            kind: 'terms',
+            values: [
+              { count: 2, value: fit },
+              { count: 0, value: metricGroup },
+            ],
+          },
+          {
+            facet: color,
+            kind: 'terms',
+            values: [
+              { count: 2, value: red },
+              { count: 5, value: blue },
+              { count: 3, value: green },
+            ],
+          },
+          {
+            facet: size,
+            kind: 'terms',
+            values: [
+              { count: 2, value: medium },
+              { count: 5, value: large },
+              { count: 3, value: small },
+            ],
+          },
+        ]);
+      }
+    }),
+  );
   suite.effect('H3-05/06 and H5-R06: add a choice, not a histogram; require one coherent member', () =>
     Effect.gen(function* prospective() {
       const fixture = yield* acquire();
@@ -514,7 +697,25 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       );
     }),
   );
-  suite.effect('H5-R05: SQL reads do not infer facts from another admitted tenant scope', () =>
+  suite.effect('H5-R12: a code is found by its prefix as it is typed, an exact code before it', () =>
+    Effect.gen(function* codePrefixes() {
+      const fixture = yield* acquire();
+      yield* stage(fixture, matrixFacts);
+      // SKU prefixes in any case and with the dash, a GTIN by its leading digits, a whole SKU exactly,
+      // a retired SKU's prefix, and probes that start no code or are one character long.
+      yield* Effect.forEach(
+        ['sku-00', 'SKU-', 'SKU-002', '0400638', 'SKU-000', 'sku-01', 'S'],
+        (probe) => assertCase(fixture, matrixFacts, `prefix ${probe}`, prefixed(probe)),
+        { discard: true },
+      );
+      yield* assertCase(fixture, matrixFacts, 'prefix broad', prefixed('sku-0', 'broad'));
+      // Member compatibility: the blue selection's own SKU, never the red one's.
+      yield* assertCase(fixture, matrixFacts, 'prefix blue', { ...prefixed('SKU-00'), selection: { colors: [blue] } });
+      const found = yield* assertCase(fixture, matrixFacts, 'prefix gtin', prefixed('0400638'));
+      expect(found.hits.map(({ codePrefix, id }) => [id, codePrefix])).toEqual([['two-selections', true]]);
+    }),
+  );
+  suite.effect('H2-03 / H5-R05: SQL reads do not infer facts from another admitted tenant scope', () =>
     Effect.gen(function* tenantNonInference() {
       const a = yield* acquire();
       const b = yield* acquireFixture();
@@ -550,10 +751,17 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         );
       yield* stage(a, aFacts);
       yield* stage(b, bFacts);
+      expect(a.unit.tenantId).not.toBe(b.unit.tenantId);
+      yield* assertRuntimeIsolation(a);
+      yield* assertRuntimeIsolation(b);
       const aBefore = yield* read(a, aFacts, 'A before B changes');
       const bBefore = yield* read(b, bFacts, 'B before its change');
       const bChanged = change(bFacts);
-      yield* stage(b, bChanged, true);
+      // Real staged/active generation overlap only: this fixture has no owner source table or CDC worker.
+      const { activate: activateB } = yield* prepareGeneration(b, bChanged, true);
+      expect(yield* read(b, bFacts, 'B still serves its active generation')).toEqual(bBefore);
+      expect(yield* read(a, aFacts, 'A while B replacement is staged')).toEqual(aBefore);
+      yield* activateB;
       const bAfter = yield* read(b, bChanged, 'B sees its own change');
       expect(idsOf(bBefore)).toEqual([shared, ordinary]);
       expect(idsOf(bAfter)).toEqual([ordinary]);
@@ -561,7 +769,10 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       expect(yield* read(a, aFacts, 'A after B changes')).toEqual(aBefore);
 
       const aChanged = change(aFacts);
-      yield* stage(a, aChanged, true);
+      const { activate: activateA } = yield* prepareGeneration(a, aChanged, true);
+      expect(yield* read(a, aFacts, 'A still serves its active generation')).toEqual(aBefore);
+      expect(yield* read(b, bChanged, 'B while A replacement is staged')).toEqual(bAfter);
+      yield* activateA;
       const aAfter = yield* read(a, aChanged, 'A sees its own change');
       expect(idsOf(aBefore)).toEqual([shared, ordinary]);
       expect(idsOf(aAfter)).toEqual([ordinary]);
@@ -604,7 +815,8 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       ];
       const cases = [
         { lexical: lexicalOf('drzak'), text: directHolders },
-        { lexical: lexicalOf('sten drzak'), text: [judgment('wall-holder', direct, direct, direct)] },
+        // "sten" reaches "stěnu" only as a word prefix: still the direct tier, told apart in its evidence.
+        { lexical: lexicalOf('sten drzak'), text: [judgment('wall-holder', direct, wordPrefix, direct)] },
         { lexical: lexicalOf(chairInflected, enabled), text: [judgment(chairId, morphology, morphology)] },
         {
           lexical: lexicalOf('stenami', enabled),
@@ -642,6 +854,30 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         codes: { compatibility: 'strict', probe: 'AB12' },
         order: 'relevance',
       });
+    }),
+  );
+  suite.effect('Czech accents and letter case fold in both directions on the native corpus', () =>
+    Effect.gen(function* accentFolding() {
+      const fixture = yield* acquire();
+      const facts = [
+        { id: 'accented', title: 'Novák' },
+        { id: 'upper', title: 'NOVAK' },
+        { id: 'other', title: 'Nováček' },
+      ];
+      yield* stage(fixture, facts);
+      const both = [judgment('accented', exactTitle, direct), judgment('upper', exactTitle, direct)];
+      for (const query of ['Novak', 'novák', 'NOVÁK']) {
+        for (const pageSize of [1, 5]) {
+          yield* assertCase(
+            fixture,
+            facts,
+            query,
+            { order: 'relevance', text: both },
+            fixture.lexicalOf(query),
+            pageSize,
+          );
+        }
+      }
     }),
   );
   suite.effect('H5-R02: lexical tiers in default and configured order', () =>

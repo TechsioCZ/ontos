@@ -622,6 +622,55 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
           `);
         }),
       );
+
+      // A retirement scheduled for a later instant, as transition_market_lifecycle records it: the Active period
+      // ends there and the Retired one begins. Until then the Market is eligible, and every answer names that instant
+      // as its next applicability boundary, which ends a Guest admission made on it exactly there; from then on the
+      // Market is not eligible.
+      const retiredAt = yield* DateTime.now.pipe(Effect.map(DateTime.add({ hours: 1 })));
+      const retiredIso = DateTime.formatIso(retiredAt);
+      yield* admin.transaction((transaction) =>
+        Effect.gen(function* scheduleRetirement() {
+          yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+          yield* transaction.execute(sql`
+            update commerce_market_catalog.market_lifecycle_periods
+            set effective_to = ${retiredIso}::timestamptz
+            where market_lifecycle_period_id = ${lifecyclePeriodId}::uuid
+          `);
+          yield* transaction.insert(marketLifecyclePeriods).values({
+            actingPrincipalId: principalId,
+            actionInvocationId: randomUUID(),
+            effectiveFrom: new Date(retiredIso),
+            lifecycle: 'RETIRED',
+            marketId,
+            marketLifecyclePeriodId: randomUUID(),
+            reason: 'Retire the Market at the end of the hour.',
+            recordedAt: marketStartsAt,
+            revisionNumber: 2,
+            sellingLegalEntityId: sellerId,
+            tenantId,
+          });
+        }),
+      );
+      const beforeRetirementIso = DateTime.formatIso(yield* DateTime.now);
+      const beforeRetirement = {
+        ...requestAt(beforeRetirementIso),
+        storefrontRef: { appId: unchangedStorefront, tenantId },
+      };
+      const stillActive = yield* readSnapshot(runtime, beforeRetirementIso, undefined, unchangedStorefront);
+      expect(stillActive.nextApplicabilityBoundary).toEqual(retiredAt);
+      expect(discoverEligibleMarketTuples(beforeRetirement, stillActive)).toMatchObject({
+        nextApplicabilityBoundary: retiredAt,
+        tuples: [expect.objectContaining({ marketRef: expect.objectContaining({ resourceId: marketId }) })],
+      });
+      expect(resolveCommerceMarket({ request: beforeRetirement, snapshot: stillActive })).toMatchObject({
+        nextApplicabilityBoundary: retiredAt,
+        outcome: 'MARKET_RESOLVED',
+      });
+      const atRetirement = { ...requestAt(retiredIso), storefrontRef: { appId: unchangedStorefront, tenantId } };
+      const retired = yield* readSnapshot(runtime, retiredIso, undefined, unchangedStorefront);
+      expect(discoverEligibleMarketTuples(atRetirement, retired)).toMatchObject({ tuples: [] });
+      expect(resolveCommerceMarket({ request: atRetirement, snapshot: retired }).outcome).not.toBe('MARKET_RESOLVED');
     }),
   ),
 );

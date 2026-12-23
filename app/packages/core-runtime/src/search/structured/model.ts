@@ -4,7 +4,9 @@ import type { Effect } from 'effect';
 import type { CoreSearchStaffEntryColumns, CoreSearchStaffVisibility } from '../foundation/contracts.ts';
 import type { MorphologyIdentity } from '../lexical/contracts.ts';
 import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
+import type { StructuredCodePrefixRange } from './code-prefix.ts';
 import type {
+  CoreSearchStructuredDocument,
   CoreSearchStructuredCodeCompatibility,
   CoreSearchStructuredCodeState,
   CoreSearchStructuredMetricMembers,
@@ -56,6 +58,13 @@ export const STRUCTURED_MAX_CODES = 4000;
 export const STRUCTURED_MAX_FIELD_TEXT_LENGTH = 16_000;
 /** Facets of one level. */
 export const STRUCTURED_MAX_LEVEL_FACETS = 64;
+/** Entries of the page's scope one group document may require (`requiredResourceIds`). */
+export const STRUCTURED_MAX_REQUIRED_RESOURCES = 30;
+/** Why a unit whose profile `requiresPageEntries` is refused as the page: it has no page to require entries of. */
+export const STRUCTURED_GROUP_ONLY_REASON = 'Core Search reads a unit that requires page entries only as a group';
+/** Why a group read that withholds page entries is refused for a unit whose profile requires none: it has none to withhold. */
+export const STRUCTURED_WITHHELD_UNREQUIRED_REASON =
+  'Core Search withholds page entries only from a group unit that requires them';
 
 /*
  * Physical segment bounds. A logical value set or position axis that exceeds one physical row or
@@ -118,6 +127,11 @@ export const STRUCTURED_MAX_RETIRE_ROWS = 10_000;
 
 /** Rank score: `(5 - tier position) * step + field score + adjustment`. */
 export const STRUCTURED_TIER_SCORE_STEP = 100_000;
+/**
+ * Added inside a tier for a hit whose title leads with the query (`profile.leadingTitle`): above
+ * every field score (32 slots at a class weight of at most 1,000), below one tier step.
+ */
+export const STRUCTURED_LEADING_TITLE_SCORE = 50_000;
 /** `k2` of a hit no pin matches. */
 export const STRUCTURED_UNPINNED_ORDER = 32_767;
 /** The summed boost and bury amounts are clamped to plus or minus this value. */
@@ -269,6 +283,7 @@ export interface StructuredIndexCode {
 }
 export interface StructuredIndexDocument {
   readonly codes: readonly StructuredIndexCode[];
+  readonly facetDictionary?: CoreSearchStructuredDocument['facetDictionary'];
   /** Digest of the structured content; detects a reused version with different content. */
   readonly fingerprint: string;
   /** Unprefixed: all document lexemes positional, member lexemes and facet markers positionless. */
@@ -286,6 +301,11 @@ export interface StructuredIndexDocument {
   readonly productMetrics: readonly (string | null)[];
   /** `structuredValueKey` of the product-level term values, sorted. */
   readonly productValueKeys: readonly string[];
+  /**
+   * The resource ids of the page's scope the document requires, distinct and sorted (`requiredResourceIds` of its
+   * structured content); empty for a document that requires none.
+   */
+  readonly requiredResourceIds: readonly string[];
   readonly resourceId: string;
   /** Role spans of the document lexemes of `full`, in profile role order. */
   readonly roleSpans: readonly StructuredRoleSpan[];
@@ -306,11 +326,16 @@ export interface StructuredIndexDocument {
   readonly titleKey: string;
   /** Displayed title. */
   readonly titleSort: string;
-  /** Distinct typo-eligible terms of the document, sorted. */
+  /** Distinct typo-eligible terms of the document, sorted; none for a document that requires entries. */
   readonly typoTerms: readonly string[];
 }
 export interface StructuredScopeSnapshot {
   readonly activeRevision: string;
+  /**
+   * The alias keys of a staff corpus's records, by unit key and record key: a related entry that names an alias
+   * (`coreSearchStaffRelatedRef` of the unit and the alias key) names the record's entry.
+   */
+  readonly aliases?: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
   /** Sorted by `resourceId` in `compareCoreSearchText` order. */
   readonly documents: readonly StructuredIndexDocument[];
   readonly invalidationRevision: string;
@@ -364,8 +389,9 @@ export type ResolvedFilter =
       readonly min?: ResolvedBound;
     };
 /**
- * `filterIndex` is the index of the filter on the same facet, (facet, unit) or metric, whose bit a
- * prospective count ignores; null when the target is not filtered.
+ * `filterIndex` is the index of the filter on the same facet or metric, whose bit a prospective
+ * count ignores; a range count lifts the range filter of its facet in whatever unit it was asked
+ * in. Null when the target is not filtered.
  */
 export type ResolvedCountRequest =
   | {
@@ -440,10 +466,24 @@ export interface StructuredCompiledEdge {
   readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
 }
 
+/**
+ * The lexical graph of `CompiledStructuredQuery.edges` again, with its levels in Core order
+ * (`CORE_SEARCH_LEXICAL_TIER_MECHANISMS`): `edges[i]` is the same edge as `CompiledStructuredQuery.edges[i]`,
+ * its `leaves` index `leaves` here. Slot evidence is stated on it, so a reason names the most
+ * specific mechanism that holds whatever order ranked the hit. It is never rendered to SQL.
+ */
+export interface StructuredStatedGraph {
+  readonly edges: readonly StructuredCompiledEdge[];
+  readonly leaves: readonly TsQueryNode[];
+  readonly tierFormulas: readonly { readonly formula: LeafFormula; readonly mechanism: LexicalTierMechanism }[];
+}
+
 /** The one object both the SQL path and the pure evaluator execute. */
 export interface CompiledStructuredQuery {
   readonly codes?: {
     readonly compatibility: CoreSearchStructuredCodeCompatibility;
+    /** The prefix ranges of the probes; empty when the request does not look codes up by prefix. */
+    readonly prefixes: readonly StructuredCodePrefixRange[];
     readonly probes: readonly string[];
   };
   readonly counts: readonly ResolvedCountRequest[];
@@ -464,6 +504,8 @@ export interface CompiledStructuredQuery {
    * policies), unit, profile, binding and operational scope.
    */
   readonly fingerprint: string;
+  /** The leading-title test of `profile.leadingTitle`; absent without `lexical` or without the option. */
+  readonly leadingTitle?: StructuredLeadingTitle;
   /** Distinct single-field edge expressions, unprefixed; empty without `lexical`. */
   readonly leaves: readonly TsQueryNode[];
   readonly order: ResolvedOrder;
@@ -473,8 +515,26 @@ export interface CompiledStructuredQuery {
   readonly queryKey: string | null;
   /** Indexed `[slot][level]`, levels as in `tierFormulas`; evaluated on the short vector. */
   readonly scoreQueries: readonly (readonly StructuredScoreQueries[])[];
+  /**
+   * Present only when the lexical levels are not in Core order. Slot evidence is then stated on
+   * this graph, on the matched path whose visible text reaches its lowest level: the evidence path
+   * or a path whose member a field occurrence the caller sees is recorded on
+   * (`structuredEvidenceGraph`). Ranking, tiers and the statements never read it.
+   */
+  readonly statedGraph?: StructuredStatedGraph;
   /** One entry per lexical level, best first; level k admits the mechanisms of levels up to k. */
   readonly tierFormulas: readonly { readonly formula: LeafFormula; readonly mechanism: LexicalTierMechanism }[];
+}
+
+/**
+ * Whether a title leads with the query: its leading key (`structuredLeadingKey`) equals `key`, or
+ * starts with `key` and a space, or, when `prefix`, starts with `key`.
+ */
+export interface StructuredLeadingTitle {
+  /** Connector-joined tokens of the title count as their words. */
+  readonly connectorWords: boolean;
+  readonly key: string;
+  readonly prefix: boolean;
 }
 
 export interface TypoCandidate {

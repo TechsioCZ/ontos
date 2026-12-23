@@ -725,6 +725,30 @@ it.effect('seals exact Product proofs on their common interval and verifies as C
   }),
 );
 
+/*
+ * The storefront fast path keeps a seal while Assortment's decision-set generation is the seal's policy epoch and the
+ * clock is inside the seal interval, without joining the members: that is sound only because the seal writer seals the
+ * intersection of every member's interval (the full build here; the incremental reseal intersects the previous seal,
+ * the receipts and the members the same way, `guest-coverage-stage.ts`).
+ */
+it.effect('seals the intersection of the member intervals, inside every member', () =>
+  Effect.gen(function* sealsMemberIntersection() {
+    const staged = [
+      member(productA, { validFrom: '2026-09-22T10:05:00.000Z' }),
+      member(productC, { validUntil: '2026-09-22T10:45:00.000Z' }),
+    ];
+    const set = yield* sealGuestCoverageSet(sealInput(staged));
+    expect([set.validFrom, set.validUntil]).toStrictEqual([
+      instant('2026-09-22T10:05:00.000Z'),
+      instant('2026-09-22T10:45:00.000Z'),
+    ]);
+    for (const proof of staged) {
+      expect(DateTime.isLessThan(set.validFrom, proof.validFrom)).toBe(false);
+      expect(DateTime.isGreaterThan(set.validUntil, proof.validUntil)).toBe(false);
+    }
+  }),
+);
+
 it.effect('seals only the exact positives every page receipt was issued for', () =>
   Effect.gen(function* sealsExactPositives() {
     const earlierProduct = '018f8b4e-35a2-7b51-8d56-91a4f37d6c00';

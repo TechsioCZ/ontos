@@ -22,7 +22,9 @@ const MARKET_ORDINAL = 4;
 
 export interface RetiringMarket {
   readonly marker: string;
+  readonly moduleId: string;
   readonly resourceId: string;
+  readonly resourceType: string;
   readonly retiresAt: DateTime.Utc;
 }
 
@@ -100,5 +102,6 @@ export const seedRetiringMarket = (input: RetiringMarketInput) =>
     if (Option.isNone(retired)) {
       return Option.none<RetiringMarket>();
     }
-    return Option.some<RetiringMarket>({ marker, resourceId: created.value.marketRef.resourceId, retiresAt });
+    const { moduleId, resourceId, resourceType } = created.value.marketRef;
+    return Option.some<RetiringMarket>({ marker, moduleId, resourceId, resourceType, retiresAt });
   });

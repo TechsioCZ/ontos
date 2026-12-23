@@ -2,6 +2,8 @@ import type { CoreSearchStructuredOrder } from '@app/core-runtime/search/structu
 import { Effect } from 'effect';
 
 import type { SearchOptions, SearchSort } from '../configuration/policy/schema.ts';
+import type { GuestRefusal } from './guest-timing.ts';
+import { noteGuestRefusal } from './guest-timing.ts';
 import { QueryUnavailable } from './outcome.ts';
 import { QueryInvalid } from './request.ts';
 import { memberPolicy } from './variant-policy.ts';
@@ -10,6 +12,9 @@ export const RELEVANCE = 'RELEVANCE';
 export const invalidCoreQuery = () => new QueryInvalid({ code: 'commerce_search_invalid' });
 export const unavailableCoreQuery = () =>
   new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
+/** Name the refusal site on the Guest timing record, then fail without exposing any detail. */
+export const refuseCoreQuery = (tag: GuestRefusal) =>
+  noteGuestRefusal(tag).pipe(Effect.andThen(Effect.fail(unavailableCoreQuery())));
 
 /** A metric key can only come from the admitted lane with a ready owner capability. */
 export interface DiscoveryMetricBindings {
@@ -63,13 +68,13 @@ export const resolveDiscoveryOrder = Effect.fn('CommerceSearch.resolveDiscoveryO
     }
     case 'AVAILABLE_FIRST': {
       // A scalar minimum is not an existential availability witness.
-      return yield* unavailableCoreQuery();
+      return yield* refuseCoreQuery('AvailabilitySortUnsupported');
     }
     case 'PRICE_ASC':
     case 'PRICE_DESC': {
       const metric = metrics.price;
       if (metric === undefined) {
-        return yield* unavailableCoreQuery();
+        return yield* refuseCoreQuery('PriceSortUnbound');
       }
       return {
         order: {

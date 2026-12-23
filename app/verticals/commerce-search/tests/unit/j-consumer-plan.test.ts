@@ -19,7 +19,13 @@ import {
   proposeDiscoveryPlan,
 } from '../../src/query/j-consumer/plan.ts';
 import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
-import { QUERY_PARSE_OPTIONS, decodeFullSearch, decodeListing, decodeSuggestions } from '../../src/query/request.ts';
+import {
+  QUERY_PARSE_OPTIONS,
+  QueryInvalid,
+  decodeFullSearch,
+  decodeListing,
+  decodeSuggestions,
+} from '../../src/query/request.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const context = commercePlanningContext(
@@ -174,14 +180,20 @@ it.effect('preserves independent filter bounds, the exact code, and explicit sor
 
 it.effect('rejects contradictory attribute filters and unsupported units at runtime admission', () =>
   Effect.gen(function* verifyConflicts() {
-    const conflicting = { ...attribute, range: { min: '20', unitRef } };
     const unsupported = {
       ...attribute,
       range: { max: exactMax, unitRef: { ...unitRef, resourceId: brandRef.resourceId } },
     };
     const terms = { definitionRef, values: [{ kind: 'text', text: 'red' }] as const };
+    const duplicateRange = { ...attribute, range: { max: exactMax, unitRef: secondUnit } };
+    // Two ranges on one definition are refused by the published contract before runtime admission is reached.
+    const refused = yield* decodeListing({
+      ...listing,
+      filters: { attributes: [attribute, duplicateRange] },
+    }).pipe(Effect.flip);
+    expect(Schema.is(QueryInvalid)(refused)).toBe(true);
     yield* Effect.forEach(
-      [[attribute, conflicting], [unsupported], [terms, attribute]],
+      [[unsupported], [terms, attribute]],
       (attributes) =>
         Effect.gen(function* verifyConflict() {
           const built = yield* plan({ ...listing, filters: { ...listing.filters, attributes } });
@@ -190,9 +202,12 @@ it.effect('rejects contradictory attribute filters and unsupported units at runt
         }),
       { concurrency: 1 },
     );
+    const otherDefinition = { ...definitionRef, resourceId: '30000000-0000-4000-8000-000000000008' };
     const distinct = yield* plan({
       ...listing,
-      filters: { attributes: [attribute, { ...attribute, range: { max: exactMax, unitRef: secondUnit } }] },
+      filters: {
+        attributes: [attribute, { definitionRef: otherDefinition, values: [{ kind: 'text', text: 'red' }] }],
+      },
     });
     yield* distinct.runtime.validatePlan(distinct.proposal, distinct.request);
   }),

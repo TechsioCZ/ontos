@@ -12,6 +12,6 @@ export const inventoryStockCorrectPermission = defineBusinessPermission({
   key: 'inventory.stock.correct',
   meaning: 'Inventory Stock Correct business permission.',
   owningCapability: 'commerce.inventory',
-  protectedEntrypoints: ['commerce.inventory.correct-stock-position'],
+  protectedEntrypoints: ['commerce.inventory.correct-stock-position', 'commerce.inventory.record-opening-count'],
   schemaVersion: '1',
 });

@@ -56,7 +56,7 @@ const gateOf = (input: { readonly boundKeys: readonly string[]; readonly kind: A
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' }))) },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(input.kind)) },
     workloadBindings: {
       readActiveWorkloadKeys: (query) =>

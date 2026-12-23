@@ -7,6 +7,7 @@ import {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
+  shellRecordViewContribution,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
@@ -38,6 +39,8 @@ import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/as
 import { assortmentProductCurrentRead } from './src/api/assortment-product-current.read.ts';
 import { AssortmentSelectionAssessmentV1Api } from './shared/apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './shared/apis/assortment-set-composition-v1.ts';
+import { AttributeDefinitionDetailApi } from './shared/apis/attribute-definition-detail.ts';
+import { attributeDefinitionDetailRead } from './src/api/attribute-definition-detail.read.ts';
 import { bindInitialVariantSourceAction } from './src/actions/bind-initial-variant-source.action.ts';
 import { BindInitialVariantSourceActionApi } from './shared/apis/bind-initial-variant-source-action.ts';
 import { BindInitialVariantSourceRecoveryApi } from './shared/apis/bind-initial-variant-source-recovery.ts';
@@ -58,6 +61,12 @@ import { CatalogPublicationSourceApi } from '@app/catalog-selection-contracts/ca
 import { catalogPublicationSourceRead } from './src/api/catalog-publication-source.read.ts';
 import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { catalogSearchCurrentnessRead } from './src/api/catalog-search-currentness.read.ts';
+import { CatalogRetailSearchPricingApi } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { CatalogSearchPricingApi } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { catalogRetailSearchPricingRead } from './src/api/catalog-retail-search-pricing.read.ts';
+import { catalogSearchPricingRead } from './src/api/catalog-search-pricing.read.ts';
+import { CatalogSearchSelectionsApi } from '@app/catalog-selection-contracts/catalog-search-selections';
+import { catalogSearchSelectionsRead } from './src/api/catalog-search-selections.read.ts';
 import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
 import { catalogSearchSourceRead } from './src/api/catalog-search-source.read.ts';
 import { CatalogSourceProductPageApi } from './shared/apis/catalog-source-product-page.ts';
@@ -85,6 +94,8 @@ import { confirmVariantCombinationAction } from './src/actions/confirm-variant-c
 import { ConfirmVariantCombinationActionApi } from './shared/apis/confirm-variant-combination-action.ts';
 import { ConfirmVariantCombinationRecoveryApi } from './shared/apis/confirm-variant-combination-recovery.ts';
 import { confirmVariantCombinationRecoveryRead } from './src/api/confirm-variant-combination-recovery.read.ts';
+import { ControlledAttributeValueDetailApi } from './shared/apis/controlled-attribute-value-detail.ts';
+import { controlledAttributeValueDetailRead } from './src/api/controlled-attribute-value-detail.read.ts';
 import { correctGtinAction } from './src/actions/correct-gtin.action.ts';
 import { CorrectGtinActionApi } from './shared/apis/correct-gtin-action.ts';
 import { CorrectGtinRecoveryApi } from './shared/apis/correct-gtin-recovery.ts';
@@ -153,6 +164,8 @@ import { governVariantAxesRecoveryRead } from './src/api/govern-variant-axes-rec
 import { GtinCurrentApi } from './shared/apis/gtin-current.ts';
 import { gtinCurrentRead } from './src/api/gtin-current.read.ts';
 import { GtinHistoryApi } from './shared/apis/gtin-history.ts';
+import { CounterpartyClassificationFenceApi } from '@app/catalog-selection-contracts/counterparty-classification-fence';
+import { counterpartyClassificationFenceRead } from './src/api/counterparty-classification-fence.read.ts';
 import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestProductClassificationRead } from './src/api/guest-product-classification.read.ts';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
@@ -170,6 +183,8 @@ import { MarkGtinUnresolvedRecoveryApi } from './shared/apis/mark-gtin-unresolve
 import { moveProductCategoryAction } from './src/actions/move-product-category.action.ts';
 import { MoveProductCategoryActionApi } from './shared/apis/move-product-category-action.ts';
 import { MoveProductCategoryRecoveryApi } from './shared/apis/move-product-category-recovery.ts';
+import { PackageDefinitionDetailApi } from './shared/apis/package-definition-detail.ts';
+import { packageDefinitionDetailRead } from './src/api/package-definition-detail.read.ts';
 import { moveProductCategoryRecoveryRead } from './src/api/move-product-category-recovery.read.ts';
 import { PackageDefinitionHistoryApi } from './shared/apis/package-definition-history.ts';
 import { PackageOptionHistoryApi } from './shared/apis/package-option-history.ts';
@@ -187,14 +202,16 @@ import { productImportStateRead } from './src/api/product-import-state.read.ts';
 import { ProductRelationshipCurrentApi } from './shared/apis/product-relationship-current.ts';
 import { ProductRelationshipHistoryApi } from './shared/apis/product-relationship-history.ts';
 import { ProductSizeCurrentApi } from './shared/apis/product-size-current.ts';
+import { ProductTypeDetailApi } from './shared/apis/product-type-detail.ts';
+import { productTypeDetailRead } from './src/api/product-type-detail.read.ts';
+import { ProductUnitDetailApi } from './shared/apis/product-unit-detail.ts';
+import { productUnitDetailRead } from './src/api/product-unit-detail.read.ts';
 import { ProductUnitsByCodeApi } from './shared/apis/product-units-by-code.ts';
 import { productUnitsByCodeRead } from './src/api/product-units-by-code.read.ts';
 import { ProductVariantSnapshotApi } from './shared/apis/product-variant-snapshot.ts';
 import { productVariantSnapshotRead } from './src/api/product-variant-snapshot.read.ts';
 import { promotePackageDefinitionAction } from './src/actions/promote-package-definition.action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './shared/apis/promote-package-definition-recovery.ts';
-import { PublicCategorySearchApi } from '@app/catalog-selection-contracts/public-category-search';
-import { publicCategorySearchRead } from './src/api/public-category-search.read.ts';
 import { publishProductConfigurationAction } from './src/actions/publish-product-configuration.action.ts';
 import { PublishProductConfigurationRecoveryApi } from './shared/apis/publish-product-configuration-recovery.ts';
 import { QuantityBasisCompatibilityApi } from './shared/apis/quantity-basis-compatibility.ts';
@@ -343,11 +360,14 @@ import { updateProductAction } from './src/actions/update-product.action.ts';
 import { UpdateProductActionApi } from './shared/apis/update-product-action.ts';
 import { UpdateProductRecoveryApi } from './shared/apis/update-product-recovery.ts';
 import { updateProductRecoveryRead } from './src/api/update-product-recovery.read.ts';
+import { VariantDetailApi } from './shared/apis/variant-detail.ts';
+import { variantDetailRead } from './src/api/variant-detail.read.ts';
 import { VariantCodesApi } from './shared/apis/variant-codes.ts';
 import { variantCodesRead } from './src/api/variant-codes.read.ts';
 import { VariantGtinAssignmentsApi } from './shared/apis/variant-gtin-assignments.ts';
 import { variantGtinAssignmentsRead } from './src/api/variant-gtin-assignments.read.ts';
 import { VariantHistoryApi } from './shared/apis/variant-history.ts';
+import { brandCurrentRead } from './src/api/brand-current.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 
@@ -492,6 +512,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'assortment-product-current': AssortmentProductCurrentApi,
       'assortment-selection-assessment-v1': AssortmentSelectionAssessmentV1Api,
       'assortment-set-composition-v1': AssortmentSetCompositionV1Api,
+      'attribute-definition-detail': AttributeDefinitionDetailApi,
       'bind-initial-variant-source-action': BindInitialVariantSourceActionApi,
       'bind-initial-variant-source-recovery': BindInitialVariantSourceRecoveryApi,
       'brand-current': BrandCurrentApi,
@@ -502,7 +523,10 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'catalog-media-current': CatalogMediaCurrentApi,
       'catalog-product-inventory': CatalogProductInventoryApi,
       'catalog-publication-source': CatalogPublicationSourceApi,
+      'catalog-retail-search-pricing': CatalogRetailSearchPricingApi,
       'catalog-search-currentness': CatalogSearchCurrentnessApi,
+      'catalog-search-pricing': CatalogSearchPricingApi,
+      'catalog-search-selections': CatalogSearchSelectionsApi,
       'catalog-search-source': CatalogSearchSourceApi,
       'catalog-source-product-page': CatalogSourceProductPageApi,
       'catalog-source-products': CatalogSourceProductsApi,
@@ -518,11 +542,13 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'confirm-gtin-recovery': ConfirmGtinRecoveryApi,
       'confirm-variant-combination-action': ConfirmVariantCombinationActionApi,
       'confirm-variant-combination-recovery': ConfirmVariantCombinationRecoveryApi,
+      'controlled-attribute-value-detail': ControlledAttributeValueDetailApi,
       'correct-gtin-action': CorrectGtinActionApi,
       'correct-gtin-recovery': CorrectGtinRecoveryApi,
       'correct-product-action': CorrectProductActionApi,
       'correct-product-recovery': CorrectProductRecoveryApi,
       'correct-sku-recovery': CorrectSkuRecoveryApi,
+      'counterparty-classification-fence': CounterpartyClassificationFenceApi,
       'create-attribute-definition-recovery': CreateAttributeDefinitionRecoveryApi,
       'create-brand-recovery': CreateBrandRecoveryApi,
       'create-configuration-unit-recovery': CreateConfigurationUnitRecoveryApi,
@@ -563,6 +589,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'mark-gtin-unresolved-recovery': MarkGtinUnresolvedRecoveryApi,
       'move-product-category-action': MoveProductCategoryActionApi,
       'move-product-category-recovery': MoveProductCategoryRecoveryApi,
+      'package-definition-detail': PackageDefinitionDetailApi,
       'package-definition-history': PackageDefinitionHistoryApi,
       'package-option-history': PackageOptionHistoryApi,
       'pricing-purpose-equivalence': PricingPurposeEquivalenceApi,
@@ -576,10 +603,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'product-relationship-current': ProductRelationshipCurrentApi,
       'product-relationship-history': ProductRelationshipHistoryApi,
       'product-size-current': ProductSizeCurrentApi,
+      'product-type-detail': ProductTypeDetailApi,
+      'product-unit-detail': ProductUnitDetailApi,
       'product-units-by-code': ProductUnitsByCodeApi,
       'product-variant-snapshot': ProductVariantSnapshotApi,
       'promote-package-definition-recovery': PromotePackageDefinitionRecoveryApi,
-      'public-category-search': PublicCategorySearchApi,
       'publish-product-configuration-recovery': PublishProductConfigurationRecoveryApi,
       'quantity-basis-compatibility': QuantityBasisCompatibilityApi,
       'quantity-preparation': QuantityPreparationApi,
@@ -657,6 +685,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'update-product-action': UpdateProductActionApi,
       'update-product-recovery': UpdateProductRecoveryApi,
       'variant-codes': VariantCodesApi,
+      'variant-detail': VariantDetailApi,
       'variant-gtin-assignments': VariantGtinAssignmentsApi,
       'variant-history': VariantHistoryApi,
       // </generated-module-manifest-apis>
@@ -734,6 +763,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: assortmentProductCurrentRead,
       },
       {
+        apiKey: 'attribute-definition-detail',
+        operationKey: 'attributeDefinitionDetail.execute',
+        registration: attributeDefinitionDetailRead,
+      },
+      {
         apiKey: 'bind-initial-variant-source-action',
         operationKey: 'bindInitialVariantSourceAction.execute',
         registration: bindInitialVariantSourceAction,
@@ -774,6 +808,21 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: catalogSearchCurrentnessRead,
       },
       {
+        apiKey: 'catalog-retail-search-pricing',
+        operationKey: 'catalogRetailSearchPricing.execute',
+        registration: catalogRetailSearchPricingRead,
+      },
+      {
+        apiKey: 'catalog-search-pricing',
+        operationKey: 'catalogSearchPricing.execute',
+        registration: catalogSearchPricingRead,
+      },
+      {
+        apiKey: 'catalog-search-selections',
+        operationKey: 'catalogSearchSelections.execute',
+        registration: catalogSearchSelectionsRead,
+      },
+      {
         apiKey: 'catalog-search-source',
         operationKey: 'catalogSearchSource.execute',
         registration: catalogSearchSourceRead,
@@ -808,6 +857,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'confirm-variant-combination-recovery',
         operationKey: 'confirmVariantCombinationRecovery.execute',
         registration: confirmVariantCombinationRecoveryRead,
+      },
+      {
+        apiKey: 'controlled-attribute-value-detail',
+        operationKey: 'controlledAttributeValueDetail.execute',
+        registration: controlledAttributeValueDetailRead,
       },
       {
         apiKey: 'correct-gtin-action',
@@ -911,6 +965,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       },
       { apiKey: 'gtin-current', operationKey: 'gtinCurrent.execute', registration: gtinCurrentRead },
       {
+        apiKey: 'counterparty-classification-fence',
+        operationKey: 'counterpartyClassificationFence.execute',
+        registration: counterpartyClassificationFenceRead,
+      },
+      {
         apiKey: 'guest-product-classification',
         operationKey: 'guestProductClassification.execute',
         registration: guestProductClassificationRead,
@@ -921,6 +980,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: listProductCategoriesRead,
       },
       { apiKey: 'list-products', operationKey: 'listProducts.execute', registration: listProductsRead },
+      {
+        apiKey: 'package-definition-detail',
+        operationKey: 'packageDefinitionDetail.execute',
+        registration: packageDefinitionDetailRead,
+      },
       {
         apiKey: 'move-product-category-action',
         operationKey: 'moveProductCategoryAction.execute',
@@ -937,6 +1001,8 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: pricingPurposeEquivalenceRead,
       },
       { apiKey: 'product-detail', operationKey: 'productDetail.execute', registration: productDetailRead },
+      { apiKey: 'product-type-detail', operationKey: 'productTypeDetail.execute', registration: productTypeDetailRead },
+      { apiKey: 'product-unit-detail', operationKey: 'productUnitDetail.execute', registration: productUnitDetailRead },
       {
         apiKey: 'product-import-state',
         operationKey: 'productImportState.execute',
@@ -951,11 +1017,6 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'product-variant-snapshot',
         operationKey: 'productVariantSnapshot.execute',
         registration: productVariantSnapshotRead,
-      },
-      {
-        apiKey: 'public-category-search',
-        operationKey: 'publicCategorySearch.execute',
-        registration: publicCategorySearchRead,
       },
       {
         apiKey: 'quantity-basis-compatibility',
@@ -1108,6 +1169,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         operationKey: 'updateProductRecovery.execute',
         registration: updateProductRecoveryRead,
       },
+      { apiKey: 'variant-detail', operationKey: 'variantDetail.execute', registration: variantDetailRead },
       { apiKey: 'variant-codes', operationKey: 'variantCodes.execute', registration: variantCodesRead },
       {
         apiKey: 'variant-gtin-assignments',
@@ -1147,7 +1209,46 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(productDetailRead, 'commerce.catalog.product', {
+          request: { locale: { value: 'cs' }, productRef: 'ref' },
+          title: 'product.name',
+        }),
+        shellRecordViewContribution(brandCurrentRead, 'commerce.catalog.brand', {
+          request: { brandRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(packageDefinitionDetailRead, 'commerce.catalog.package-definition', {
+          record: 'record',
+          request: { packageDefinitionRef: 'ref' },
+          title: 'names.0.name',
+        }),
+        shellRecordViewContribution(attributeDefinitionDetailRead, 'commerce.catalog.attribute-definition', {
+          record: 'record',
+          request: { attributeDefinitionRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(controlledAttributeValueDetailRead, 'commerce.catalog.controlled-attribute-value', {
+          record: 'record',
+          request: { controlledAttributeValueRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(variantDetailRead, 'commerce.catalog.variant', {
+          record: 'record',
+          request: { variantRef: 'ref' },
+          title: 'names.0.name',
+        }),
+        shellRecordViewContribution(productUnitDetailRead, 'commerce.catalog.product-unit', {
+          record: 'record',
+          request: { productUnitRef: 'ref' },
+          title: 'name',
+        }),
+        shellRecordViewContribution(productTypeDetailRead, 'commerce.catalog.product-type', {
+          record: 'record',
+          request: { productTypeRef: 'ref' },
+          title: 'name',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>
@@ -1236,6 +1337,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     assortmentProductClassificationBatchV1Read,
     assortmentProductClassificationV1Read,
     assortmentProductCurrentRead,
+    attributeDefinitionDetailRead,
     bindInitialVariantSourceRecoveryRead,
     catalogCategorySourceRead,
     catalogDocumentCurrentRead,
@@ -1244,12 +1346,16 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     catalogProductInventoryRead,
     catalogPublicationSourceRead,
     catalogSearchCurrentnessRead,
+    catalogRetailSearchPricingRead,
+    catalogSearchPricingRead,
+    catalogSearchSelectionsRead,
     catalogSearchSourceRead,
     catalogSourceProductPageRead,
     catalogSourceProductsRead,
     catalogTaxCategoryRead,
     confirmGtinRecoveryRead,
     confirmVariantCombinationRecoveryRead,
+    controlledAttributeValueDetailRead,
     correctProductRecoveryRead,
     createProductCategoryRecoveryRead,
     createProductRecoveryRead,
@@ -1261,17 +1367,20 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     governDiscoveryAuthorityRecoveryRead,
     governVariantAxesRecoveryRead,
     gtinCurrentRead,
+    counterpartyClassificationFenceRead,
     guestProductClassificationRead,
     listProductCategoriesRead,
     listProductsRead,
     manufacturerRelationCurrentRead,
-    moveProductCategoryRecoveryRead,
+    packageDefinitionDetailRead,
     pricingPurposeEquivalenceRead,
     productDetailRead,
+    productTypeDetailRead,
+    productUnitDetailRead,
+    moveProductCategoryRecoveryRead,
     productImportStateRead,
     productUnitsByCodeRead,
     productVariantSnapshotRead,
-    publicCategorySearchRead,
     quantityBasisCompatibilityRead,
     quantityPreparationRead,
     reactivateProductCategoryRecoveryRead,
@@ -1290,6 +1399,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     setProductUnitTargetDivisibilityRecoveryRead,
     setVariantLocalizedFactsRecoveryRead,
     updateProductRecoveryRead,
+    variantDetailRead,
     variantCodesRead,
     variantGtinAssignmentsRead,
     // </generated-module-registration-reads>

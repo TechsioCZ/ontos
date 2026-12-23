@@ -24,11 +24,11 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly force_rls_count: number;
   readonly foreign_key_count: number;
   readonly governed_routine_count: number;
-  readonly guest_projection_routine_valid: boolean;
   readonly identity_trigger_count: number;
   readonly journal_count: number;
   readonly policy_count: number;
   readonly private_routine_executable: boolean;
+  readonly projection_routines_valid: boolean;
   readonly retirement_runtime_privileges_valid: boolean;
   readonly role_bypass_rls: boolean;
   readonly role_super: boolean;
@@ -45,6 +45,7 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
 }
 
 const guestProjectionRoutine = 'commerce_market_catalog.read_guest_projection_market_snapshot(uuid,uuid,text)';
+const b2bProjectionRoutine = 'commerce_market_catalog.read_b2b_projection_market_snapshot(uuid,uuid,text)';
 
 const expectedColumns = EffectArray.sort(
   COMMERCE_MARKET_CATALOG_TABLES.flatMap((table) => {
@@ -144,10 +145,13 @@ const verification = Effect.gen(function* verifyDatabase() {
       (select count(*)::integer from pg_catalog.pg_class journal join pg_catalog.pg_namespace ns on ns.oid = journal.relnamespace where ns.nspname = ${'drizzle'} and journal.relname = ${'__drizzle_migrations_commerce_market_catalog'}) as journal_count,
       (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}, ${'list_markets'}) and routine.prosecdef and has_function_privilege(${'ontos_runtime'}, routine.oid, ${'EXECUTE'})) as governed_routine_count,
       (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}, ${'list_markets'}) and (not routine.prosecdef or not coalesce(routine.proconfig @> array[${'search_path=pg_catalog, pg_temp'}]::text[], false))) as unsafe_governed_routine_count,
-      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname not in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}, ${'list_markets'}) and routine.oid is distinct from pg_catalog.to_regprocedure(${guestProjectionRoutine}) and has_function_privilege(${'ontos_runtime'}, routine.oid, ${'EXECUTE'})) as unexpected_runtime_routine_count,
-      exists (
-        select 1 from pg_catalog.pg_proc routine
-        where routine.oid = pg_catalog.to_regprocedure(${guestProjectionRoutine})
+      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname not in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}, ${'list_markets'}, ${'completeness_generation'}) and routine.oid is distinct from pg_catalog.to_regprocedure(${guestProjectionRoutine}) and routine.oid is distinct from pg_catalog.to_regprocedure(${b2bProjectionRoutine}) and has_function_privilege(${'ontos_runtime'}, routine.oid, ${'EXECUTE'})) as unexpected_runtime_routine_count,
+      (
+        select count(*) from pg_catalog.pg_proc routine
+        where routine.oid in (
+            pg_catalog.to_regprocedure(${guestProjectionRoutine}),
+            pg_catalog.to_regprocedure(${b2bProjectionRoutine})
+          )
           and routine.prokind = 'f'
           and not routine.prosecdef
           and routine.proconfig @> array[${'search_path=pg_catalog, pg_temp'}]::text[]
@@ -157,7 +161,7 @@ const verification = Effect.gen(function* verifyDatabase() {
             where acl.privilege_type = ${'EXECUTE'}
               and (acl.grantee = 0 or (acl.grantee <> routine.proowner and (acl.grantee <> runtime_role.oid or acl.is_grantable)))
           )
-      ) as guest_projection_routine_valid,
+      ) = 2 as projection_routines_valid,
       has_function_privilege(${'ontos_runtime'}, ${'commerce_market_catalog.assert_operation_scope(uuid,uuid)'}, ${'EXECUTE'}) or has_function_privilege(${'ontos_runtime'}, ${'commerce_market_catalog.advance_completeness_generation(uuid,uuid)'}, ${'EXECUTE'}) as private_routine_executable,
       has_schema_privilege(${'ontos_runtime'}, ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME}, ${'CREATE'}) as runtime_create,
       has_schema_privilege(${'ontos_runtime'}, ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME}, ${'USAGE'}) as runtime_usage,
@@ -193,7 +197,7 @@ const verification = Effect.gen(function* verifyDatabase() {
     infrastructure.identity_trigger_count !== 2 ||
     infrastructure.journal_count !== 1 ||
     infrastructure.governed_routine_count !== 11 ||
-    !infrastructure.guest_projection_routine_valid ||
+    !infrastructure.projection_routines_valid ||
     infrastructure.unsafe_governed_routine_count !== 0 ||
     infrastructure.unexpected_runtime_routine_count !== 0 ||
     infrastructure.private_routine_executable ||

@@ -17,6 +17,7 @@ import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
   assignmentFailure,
+  categoryChangeNotice,
   categoryEventPayload,
   categoryPersistenceServiceFactory,
   crossTenantFailure,
@@ -63,13 +64,23 @@ export const handleSetProductCategoryAssignments = Effect.fn('SetProductCategory
     ];
     yield* Effect.forEach(
       events,
-      ({ categoryRef, eventType }) =>
-        recordCategoryEvent(
+      ({ categoryRef, eventType }, index) => {
+        const assignment = { assignmentRevision, categoryRef, changed: true, productRef };
+        // Search rereads the whole Product at this revision. Link one wake to the first actual delta.
+        return recordCategoryEvent(
           context,
           `commerce.catalog.product-category-assignment-${eventType}.v1`,
           categoryRef.resourceId,
-          categoryEventPayload({ assignmentRevision, categoryRef, changed: true, productRef }),
-        ),
+          categoryEventPayload(assignment),
+          index === 0
+            ? categoryChangeNotice(
+                context.scope.tenantId,
+                eventType === 'added' ? 'ASSIGNMENT_ADDED' : 'ASSIGNMENT_REMOVED',
+                assignment,
+              )
+            : undefined,
+        );
+      },
       { concurrency: 1, discard: true },
     );
     return { added, assignmentRevision, changed, productRef, removed };

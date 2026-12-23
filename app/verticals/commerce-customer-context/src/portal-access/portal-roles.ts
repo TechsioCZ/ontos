@@ -34,6 +34,7 @@ export const RETAIL_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.delivery-destination.resolve',
     'commerce.customer-context.delivery-destination.set-default',
     'commerce.customer-context.invoice-recipient.resolve',
+    'commerce.customer-context.issue-storefront-discovery-proof.read',
     'commerce.customer-context.market-subject-restrictions.read',
     'commerce.customer-context.payment-terms.resolve',
     'commerce.customer-context.portal-access-subjects.read',
@@ -74,9 +75,11 @@ export const COUNTERPARTY_INVITEE_PORTAL_ROLE = defineAccessPortalRole({
 
 /**
  * A person holding an ACTIVE Counterparty Commerce Access grant: every entrypoint of this module that a
- * grantable Counterparty Permission protects, and the person's own Counterparty list. The owner rule allows each
- * protected one only with an ACTIVE grant of exactly that Permission for the Counterparty it acts on; the list
- * answers only the Counterparties of the person's own ACTIVE grants.
+ * grantable Counterparty Permission protects, the person's own Counterparty list, and the discovery proof of
+ * a business buyer's search. The owner rule allows each protected one only with an ACTIVE grant of exactly that
+ * Permission for the Counterparty it acts on; the list answers only the Counterparties of the person's own ACTIVE
+ * grants; the proof is issued only for a company the person holds an ACTIVE `counterparty.profile.read` grant
+ * of for that storefront (`counterparty-discovery-subject.ts`).
  */
 export const COUNTERPARTY_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
   capabilities: [
@@ -118,6 +121,7 @@ export const COUNTERPARTY_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.delivery-destination.resolve',
     'commerce.customer-context.delivery-destination.set-default',
     'commerce.customer-context.invoice-recipient.resolve',
+    'commerce.customer-context.issue-storefront-discovery-proof.read',
     'commerce.customer-context.market-subject-restrictions.read',
     'commerce.customer-context.order-commitment-approval.read-evidence',
     'commerce.customer-context.payment-terms.resolve',

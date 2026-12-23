@@ -12,6 +12,7 @@ import { LexicalTooComplex } from '../../src/search/lexical/too-complex.ts';
 import { LexicalUnsupported } from '../../src/search/lexical/unsupported.ts';
 import type {
   LexicalFieldSchema,
+  LexicalMatchOutcome,
   LexicalPolicySchema,
   LexicalRequestSchema,
   LexicalSlotSchema,
@@ -143,6 +144,10 @@ it('folds only search representations and retains original token surfaces and UT
   ]);
 });
 
+/** The evidence kinds of the first path, or `no_match`. */
+const kinds = (outcome: LexicalMatchOutcome) =>
+  outcome.kind === 'matched' ? outcome.paths[0].evidence.map(({ kind }) => kind) : outcome.kind;
+
 it.effect('requires every slot, permits arbitrary token order and reports direct versus word-prefix truthfully', () =>
   Effect.gen(function* requireEverySlot() {
     const result = yield* search(request(slots('STEN', 'drzak')), [field('Držák   na\nstěnu')]);
@@ -155,6 +160,16 @@ it.effect('requires every slot, permits arbitrary token order and reports direct
     }
     expect(yield* search(request(slots('sten', 'chybi')), [field('Držák na stěnu')])).toEqual({ kind: 'no_match' });
     expect(yield* search(request(slots('zak')), [field('držák')])).toEqual({ kind: 'no_match' });
+    // A code is found while it is typed: a mixed, a letter and a number prefix start it, in any case. A connector is
+    // part of the code, as in exact code lookup; a code-like prefix never starts a word.
+    const order = [field('Objednávka KVX2025-0001')];
+    expect(kinds(yield* search(request(slots('Kvx20')), order))).toEqual(['prefix']);
+    expect(kinds(yield* search(request(slots('kvx')), order))).toEqual(['prefix']);
+    expect(kinds(yield* search(request(slots('2025')), [field('Faktura 2025-0001')]))).toEqual(['prefix']);
+    expect(kinds(yield* search(request(slots('KVX-20')), [field('KVX-2025')]))).toEqual(['prefix']);
+    expect(kinds(yield* search(request(slots('KVX-20')), order))).toBe('no_match');
+    expect(kinds(yield* search(request(slots('kvx20')), [field('KVX-2025')]))).toBe('no_match');
+    expect(kinds(yield* search(request(slots('obj20')), order))).toBe('no_match');
     expect(yield* search(request(slots('chair', 'and', 'table')), [field('chair table')])).toEqual({
       kind: 'no_match',
     });

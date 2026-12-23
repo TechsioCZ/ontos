@@ -405,6 +405,144 @@ const checkMetricPages = (
   });
 
 describe('structured reads of the active generation', () => {
+  it.effect('checks owner evidence for the entire corpus even when a typo matches only one hit', () =>
+    Effect.gen(function* constrainedReads() {
+      const search = yield* stores();
+      yield* rebuild(search, generationOne, catalog);
+      const { queryPage, readFacetDictionary } = search.structuredStore;
+      const request = requestOf({ lexical: lexicalOf('phnoe', { prefix: false, typo: true }), order: relevance });
+      const dictionary = { binding: 'b'.repeat(64), profileFingerprint, unit };
+      const approved = {
+        activeGenerationKey: generationOne,
+        activeRevision: '1',
+        invalidationRevision: '0',
+        publishedResourceIds: ['p-phone', 'p-shelf', 'p-holder'],
+        resourceIds: ['p-phone', 'p-shelf', 'p-holder'],
+      };
+      expect(ids(yield* queryPage(request, scope, approved))).toEqual(['p-phone']);
+      expect(yield* readFacetDictionary(dictionary, scope, approved)).toEqual(
+        yield* readFacetDictionary(dictionary, scope),
+      );
+      const shelfOnly = { ...approved, resourceIds: ['p-shelf'] };
+      for (const hidden of [
+        request,
+        requestOf({ lexical: lexicalOf('phone'), order: relevance }),
+        requestOf({ codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } }),
+      ]) {
+        expect(ids(yield* queryPage(hidden, scope, shelfOnly))).toEqual([]);
+      }
+      const counted = yield* queryPage(
+        requestOf({ counts: [{ facet: 'color', kind: 'terms', limit: 10 }] }),
+        scope,
+        shelfOnly,
+      );
+      expect(counted.total).toBe(1);
+      expect(counted.counts).toEqual([{ facet: 'color', kind: 'terms', values: [{ count: 1, value: 'red' }] }]);
+      const { next } = yield* queryPage(requestOf({ pageSize: 1 }), scope, approved);
+      expect(next).toBeDefined();
+      if (next !== undefined) {
+        const continuation = requestOf({ after: next, pageSize: 1 });
+        expect(
+          yield* failureTag(queryPage(continuation, scope, { ...approved, resourceIds: ['p-holder', 'p-shelf'] })),
+        ).toBe(INVALID);
+        expect(
+          ids(yield* queryPage(continuation, scope, { ...approved, resourceIds: approved.resourceIds.toReversed() })),
+        ).toEqual(['p-phone']);
+      }
+      for (const constraint of [
+        { ...approved, activeGenerationKey: generationTwo },
+        { ...approved, activeRevision: '2' },
+        { ...approved, invalidationRevision: '1' },
+        { ...approved, publishedResourceIds: ['p-phone'], resourceIds: ['p-phone'] },
+        { ...approved, publishedResourceIds: ['p-phone', 'p-shelf', 'p-shelf'], resourceIds: [] },
+        { ...approved, publishedResourceIds: ['p-phone', 'p-shelf', 'extra'], resourceIds: [] },
+        { ...approved, resourceIds: [...approved.resourceIds, 'extra'] },
+        { ...approved, resourceIds: ['p-phone', 'p-shelf', 'p-Holder'] },
+        { ...approved, resourceIds: ['p-phone', 'p-shelf', 'p-shelf'] },
+      ]) {
+        expect(yield* failureTag(queryPage(request, scope, constraint))).toBe(UNAVAILABLE);
+        expect(yield* failureTag(readFacetDictionary(dictionary, scope, constraint))).toBe(UNAVAILABLE);
+      }
+      const wirePage = { ...request, constraint: approved };
+      const wireDictionary = { ...dictionary, constraint: approved };
+      expect(yield* failureTag(queryPage(wirePage, scope))).toBe(INVALID);
+      expect(yield* failureTag(readFacetDictionary(wireDictionary, scope))).toBe(INVALID);
+    }),
+  );
+
+  it.effect('publishes only approved facet metadata and preserves a known empty dictionary', () =>
+    Effect.gen(function* approvedDictionary() {
+      const binding = 'b'.repeat(64);
+      const search = yield* storesOf([
+        registrationOf({
+          structured: { facetDictionaryBinding: binding, lexicalScope: () => lexicalScope, profile: () => profile },
+        }),
+      ]);
+      const publishedResourceIds = ['red', 'blue'];
+      const facet = 'color';
+      const entry = (term: string) => ({ facet, payload: term, term });
+      yield* rebuild(
+        search,
+        generationOne,
+        publishedResourceIds.map((term) =>
+          product(term, term, {
+            facetDictionary: { binding, entries: [entry(term)] },
+            facets: [{ facet, values: [{ kind: 'term', value: term }] }],
+          }),
+        ),
+      );
+      for (const resourceIds of [['red'], []]) {
+        const constraint = {
+          activeGenerationKey: generationOne,
+          activeRevision: '1',
+          invalidationRevision: '0',
+          publishedResourceIds,
+          resourceIds,
+        };
+        const dictionary = yield* search.structuredStore.readFacetDictionary(
+          { binding, profileFingerprint, unit },
+          scope,
+          constraint,
+        );
+        expect(dictionary.entries).toEqual(resourceIds.map(entry));
+        const page = yield* search.structuredStore.queryPage(requestOf(), scope, constraint);
+        expect(ids(page)).toEqual(resourceIds);
+        expect(page.total).toBe(resourceIds.length);
+      }
+    }),
+  );
+
+  it.effect('requires a nonempty publication of at most 30 resources even for an exact match', () =>
+    Effect.gen(function* boundedApproval() {
+      for (const size of [0, 30, 31]) {
+        const search = yield* stores();
+        const resourceIds = Array.from({ length: size }, (_, i) => `resource-${i}`);
+        const started = yield* begin(search, generationOne, '1');
+        const staged =
+          size === 0
+            ? started
+            : yield* stage(
+                search,
+                generationOne,
+                resourceIds.map((id) => product(id, id)),
+              );
+        yield* activate(search, generationOne, staged);
+        const constrained = search.structuredStore.queryPage(requestOf(), scope, {
+          activeGenerationKey: generationOne,
+          activeRevision: '1',
+          invalidationRevision: '0',
+          publishedResourceIds: resourceIds,
+          resourceIds,
+        });
+        if (size === 30) {
+          expect((yield* constrained).total).toBe(size);
+        } else {
+          expect(yield* failureTag(constrained)).toBe(UNAVAILABLE);
+        }
+      }
+    }),
+  );
+
   it.effect('answers text through the builder, the compiler and the evaluator', () =>
     Effect.gen(function* lexicalRead() {
       const search = yield* stores();
@@ -518,7 +656,10 @@ describe('structured reads of the active generation', () => {
         ['p-phone', '900'],
       ]);
 
-      const coded = yield* read(search, { codes: { compatibility: 'strict', probes: ['TR-001'] }, order: relevance });
+      const coded = yield* read(search, {
+        codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] },
+        order: relevance,
+      });
       expect(ids(coded)).toEqual(['p-holder']);
       expect(coded.hits[0]?.protected).toBe(true);
       expect(coded.hits[0]?.codeMatches).toEqual([{ kind: 'sku', state: 'current', target: 'p-holder' }]);
@@ -531,7 +672,10 @@ describe('structured reads of the active generation', () => {
       const unpinned = yield* text(search, 'na');
       expect(ids(unpinned)).toEqual(['p-holder', 'p-shelf']);
       expect(ids(yield* read(search, pinned))).toEqual(['p-shelf', 'p-holder']);
-      const contested = yield* read(search, { ...pinned, codes: { compatibility: 'strict', probes: ['TR-001'] } });
+      const contested = yield* read(search, {
+        ...pinned,
+        codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] },
+      });
       expect(contested.hits.map(({ document, protected: kept }) => [document.ref.resourceId, kept])).toEqual([
         ['p-holder', true],
         ['p-shelf', false],
@@ -553,7 +697,118 @@ describe('structured reads of the active generation', () => {
   );
 });
 
+/** Two group units beside the Products: other projections of the same slice, with the same profile. */
+const groupUnitOf = (projectionKey: string) => ({ ...unit, projection: { ...projection, projectionKey } });
+const categoriesUnit = groupUnitOf('test.categories');
+const contentUnit = groupUnitOf('test.content');
+const groupRegistrations = [
+  registration,
+  registrationOf({ projectionKey: categoriesUnit.projection.projectionKey }),
+  registrationOf({ projectionKey: contentUnit.projection.projectionKey }),
+];
+const groupOf = (target: typeof unit, query: string, options: LexicalOptions = {}, pageSize = 2) => ({
+  binding: 'configuration-1',
+  lexical: lexicalOf(query, options),
+  order: relevance,
+  pageSize,
+  profileFingerprint,
+  unit: target,
+});
+const groupIds = (page: CoreSearchStructuredPage) =>
+  (page.groups ?? []).map(({ hits }) => hits.map(({ ref }) => ref.resourceId));
+
+describe('group pages beside a page', () => {
+  it.effect('reads each group unit in the snapshot of the page, by its own vocabulary and page size', () =>
+    Effect.gen(function* groupPages() {
+      const search = yield* storesOf(groupRegistrations);
+      yield* rebuild(search, generationOne, catalog);
+      yield* rebuild(
+        search,
+        generationOne,
+        [product('c-phones', 'Telefony'), product('c-holders', 'Držáky na telefony'), product('c-cases', 'Pouzdra')],
+        '10',
+        initialFence,
+        categoriesUnit,
+      );
+      yield* rebuild(
+        search,
+        generationOne,
+        [product('a-guide', 'Jak vybrat telefon')],
+        '10',
+        initialFence,
+        contentUnit,
+      );
+      const request = requestOf({ lexical: lexicalOf('phone'), order: relevance });
+
+      const page = yield* search.structuredStore.queryPage(request, scope, undefined, [
+        groupOf(categoriesUnit, 'telefony'),
+        groupOf(contentUnit, 'telefony'),
+      ]);
+      expect(ids(page)).toEqual(['p-phone']);
+      // The exact title first, each group cut at its own page size; Content's "telefon" is not "telefony".
+      expect(groupIds(page)).toEqual([['c-phones', 'c-holders'], []]);
+      expect(page.groups?.[0]?.basis).toMatchObject({ activeRevision: '1', invalidationRevision: '0' });
+
+      // A typo finds a group through the group unit's own typo vocabulary, not the Products'.
+      const typo = yield* search.structuredStore.queryPage(request, scope, undefined, [
+        groupOf(categoriesUnit, 'pouzdar', { prefix: false, typo: true }),
+      ]);
+      expect(groupIds(typo)).toEqual([['c-cases']]);
+
+      // No group named, no groups answered.
+      expect((yield* search.structuredStore.queryPage(request, scope)).groups).toBeUndefined();
+    }),
+  );
+
+  it.effect('fails the whole read for a group unit that does not serve, and refuses a malformed group list', () =>
+    Effect.gen(function* groupGate() {
+      const search = yield* storesOf(groupRegistrations);
+      yield* rebuild(search, generationOne, catalog);
+      yield* rebuild(search, generationOne, [product('c-phones', 'Telefony')], '10', initialFence, categoriesUnit);
+      const request = requestOf({ lexical: lexicalOf('phone'), order: relevance });
+      const withGroups = (groups: readonly ReturnType<typeof groupOf>[]) =>
+        search.structuredStore.queryPage(request, scope, undefined, groups);
+
+      expect(
+        yield* failureTag(withGroups([groupOf(categoriesUnit, 'telefony'), groupOf(contentUnit, 'telefony')])),
+      ).toBe(UNAVAILABLE);
+      expect(
+        yield* failureTag(
+          withGroups([{ ...groupOf(categoriesUnit, 'telefony'), profileFingerprint: otherProfileFingerprint }]),
+        ),
+      ).toBe(UNAVAILABLE);
+      const group = groupOf(categoriesUnit, 'telefony');
+      expect(yield* failureTag(withGroups([group, group]))).toBe(INVALID);
+      expect(yield* failureTag(withGroups([group, groupOf(contentUnit, 'x'), groupOf(unit, 'x')]))).toBe(INVALID);
+      expect(yield* failureTag(withGroups([{ ...group, pageSize: 25 }]))).toBe(INVALID);
+    }),
+  );
+});
+
 describe('fences', () => {
+  it.effect('pages a pinned rebuild in staged order only for its registered worker', () =>
+    Effect.gen(function* readRebuildPages() {
+      const search = yield* stores();
+      yield* rebuild(search, generationOne, [shelf, { ...holder, sourceRevision: 'rev-2' }, phone]);
+      const page = { expectedActiveRevision: '1', expectedInvalidationRevision: '0', limit: 2, offset: 0, unit };
+      const context = worker();
+      const readPage = (overrides: Partial<typeof page>, reader = context) =>
+        search.projectionStore.readRebuildPageForWorker({ ...page, ...overrides }, reader);
+      expect(yield* readPage({})).toEqual([
+        { resourceId: 'p-shelf', sourceRevision: 'rev-1' },
+        { resourceId: 'p-holder', sourceRevision: 'rev-2' },
+      ]);
+      expect(yield* readPage({ offset: 2 })).toEqual([{ resourceId: 'p-phone', sourceRevision: 'rev-1' }]);
+      expect(yield* readPage({ offset: 3 })).toEqual([]);
+      for (const bounds of [{ limit: 201 }, { limit: 0 }, { offset: -1 }, { offset: 0.5 }, { offset: 2_147_483_648 }]) {
+        expect(yield* failureTag(readPage(bounds))).toBe(INVALID);
+      }
+      yield* Effect.flip(readPage({ expectedActiveRevision: '0' }));
+      yield* Effect.flip(readPage({ expectedInvalidationRevision: '1' }));
+      expect(yield* failureTag(readPage({}, worker({ workerKey: 'test.discovery.other' })))).toBe(INVALID);
+    }),
+  );
+
   it.effect('serves a staged generation only after activation and then only that generation', () =>
     Effect.gen(function* activation() {
       const search = yield* stores();
@@ -620,7 +875,9 @@ describe('fences', () => {
       );
       yield* checkpoint(search, { active: '3', invalidation: '2' });
       expect(ids(yield* text(search, 'drzak'))).toEqual(['p-new']);
-      expect(ids(yield* read(search, { codes: { compatibility: 'strict', probes: ['TR-001'] } }))).toEqual([]);
+      expect(
+        ids(yield* read(search, { codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } })),
+      ).toEqual([]);
     }),
   );
 
@@ -675,9 +932,9 @@ describe('fences', () => {
       // An empty generation needs no lexicon to build; reading it still does.
       expect((yield* activate(search, generationOne, started)).status).toBe('active');
       expect(yield* failureTag(read(search))).toBe(UNAVAILABLE);
-      expect(yield* failureTag(read(search, { codes: { compatibility: 'strict', probes: ['TR-001'] } }))).toBe(
-        UNAVAILABLE,
-      );
+      expect(
+        yield* failureTag(read(search, { codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } })),
+      ).toBe(UNAVAILABLE);
     }),
   );
 
@@ -814,7 +1071,7 @@ describe('fences', () => {
       const search = yield* stores();
       yield* rebuild(search, generationOne, catalog);
       const foreign = storefront('store-two');
-      const codes = { codes: { compatibility: 'strict', probes: ['TR-001'] } } as const;
+      const codes = { codes: { compatibility: 'strict', prefix: false, probes: ['TR-001'] } } as const;
 
       expect(yield* failureTag(read(search, {}, foreign))).toBe(UNAVAILABLE);
       expect(yield* failureTag(read(search, codes, foreign))).toBe(UNAVAILABLE);

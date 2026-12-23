@@ -13,7 +13,8 @@ import {
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
-import { Context, Effect, Layer, Option, Schema, flow } from 'effect';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { Context, Effect, Layer, Option, Redacted, Schema, flow } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it, rstest } from 'effect-rstest';
@@ -114,6 +115,7 @@ const personaAuthentication = (people: ReadonlyMap<string, TrustedPrincipalConte
     availableTenants: () => unsupported('availableTenants'),
     createFixtureUser: () => unsupported('createFixtureUser'),
     currentSession: () => unsupported('currentSession'),
+    readShellSession: () => unsupported('readShellSession'),
     resolveShellContext: () => unsupported('resolveShellContext'),
     resolveTenantContext: (headers) =>
       Effect.succeed(
@@ -258,6 +260,12 @@ const startWorld = Effect.fn('ShellExecution.startWorld')(function* world(access
       return yield* publishApplicationCompositionAuthority(transaction, snapshot);
     }),
   );
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
+    principalId: (yield* accessCase.scopeFor('owner')).principalId,
+    snapshot,
+    tenantId: accessCase.tenantId,
+  });
   const snapshotDocument = yield* Schema.encodeEffect(
     Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
   )(snapshot);

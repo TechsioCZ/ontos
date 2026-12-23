@@ -20,8 +20,8 @@ import type {
 import { DelegatedExternalSessionAuthority } from './external-identity/delegated-session.ts';
 import { validateDelegationAuthentication } from './gateway-delegation-authentication.service.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
-import { isGatewayModuleCredential, loadGatewayModuleCredentialBindings } from './gateway-delegation-policy.ts';
-import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
+import { isGatewayModuleCredential } from './gateway-delegation-policy.ts';
+import type { GatewayModuleBinding, GatewayModuleCredentialBinding } from './gateway-delegation-policy.ts';
 import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
 
 /*
@@ -193,22 +193,11 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
     const { legalEntityId, tenantId, trustedStorefrontId } = customer;
     // Only a Principal the operator granted this context to can be the client; Registry says which one serves this Storefront.
     const client = yield* admission
-      .clientOfStorefront({
+      .admitStorefrontClient({
         candidates: grantsOf(configuration, 'gateway-context', { targetAudience: sourceAppId, tenantId }).map(
           (grant) => grant.workloadPrincipalId,
         ),
-        storefrontAppId: trustedStorefrontId,
-        tenantId,
-      })
-      .pipe(Effect.mapError(delegationUnavailable));
-    if (Option.isNone(client)) {
-      return yield* delegationForbidden();
-    }
-    const clientPrincipalId = client.value;
-    yield* admission
-      .requireCurrent({
         legalEntityId,
-        principalId: clientPrincipalId,
         storefrontAppId: trustedStorefrontId,
         tenantId,
       })
@@ -218,6 +207,10 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
           StorefrontClientUnavailable: (cause) => cause.pipe(delegationUnavailable, Effect.fail),
         }),
       );
+    if (Option.isNone(client)) {
+      return yield* delegationForbidden();
+    }
+    const clientPrincipalId = client.value;
     const resolver = yield* PrincipalResolver;
     yield* resolver
       .resolveServicePrincipalApiKeys({ principalId: clientPrincipalId, tenantId })
@@ -236,6 +229,7 @@ const requireRevalidationPrincipal = Effect.fn('GatewayDelegation.requireRevalid
     readonly configuration: ExternalIdentityHttpConfiguration;
     readonly customer: RelayableCustomer;
     readonly grant: ExternalIdentityWorkloadGrant;
+    readonly moduleCredentials: readonly GatewayModuleCredentialBinding[];
     readonly now: number;
   }) {
     const { configuration, customer, grant, now } = input;
@@ -261,8 +255,7 @@ const requireRevalidationPrincipal = Effect.fn('GatewayDelegation.requireRevalid
     const keys = yield* resolver
       .resolveServicePrincipalApiKeys({ principalId, tenantId })
       .pipe(Effect.mapError(resolutionFailure));
-    const moduleCredentials = yield* loadGatewayModuleCredentialBindings.pipe(Effect.mapError(delegationUnavailable));
-    if (keys.some((key) => isGatewayModuleCredential(moduleCredentials, key.providerKeyId))) {
+    if (keys.some((key) => isGatewayModuleCredential(input.moduleCredentials, key.providerKeyId))) {
       return yield* delegationForbidden();
     }
     const contexts = yield* Schema.decodeEffect(Schema.Array(TrustedPrincipalContextSchema))(
@@ -298,6 +291,7 @@ export const admitExternalSessionDelegation = (request: {
   readonly compositionRevision: string;
   readonly installed: ShellInstalledCatalog;
   readonly legalEntityScope: string;
+  readonly moduleCredentials: readonly GatewayModuleCredentialBinding[];
   readonly now: number;
 }) =>
   Effect.fn('GatewayDelegation.admitExternalSession')(function* admitExternalSession(
@@ -327,7 +321,22 @@ export const admitExternalSessionDelegation = (request: {
     if (Option.isNone(authority)) {
       return yield* delegationUnavailable();
     }
-    yield* requireCurrentStorefront({ configuration, customer, sourceAppId: binding.sourceAppId });
+    // Check the dedicated verifier's local keys while Registry answers about the storefront. Resolve
+    // failures in admission order and contact the session provider only after all three checks pass.
+    const [storefront, principal] = yield* Effect.all(
+      [
+        requireCurrentStorefront({ configuration, customer, sourceAppId: binding.sourceAppId }),
+        requireRevalidationPrincipal({
+          configuration,
+          customer,
+          grant,
+          moduleCredentials: request.moduleCredentials,
+          now,
+        }),
+      ],
+      { concurrency: 2, mode: 'result' },
+    );
+    yield* Effect.fromResult(storefront);
     const resolver = yield* PrincipalResolver;
     // The subject comes from the Current binding the assertion names, never from the request.
     const providerSubjectId = yield* resolver
@@ -338,7 +347,7 @@ export const admitExternalSessionDelegation = (request: {
         tenantId: customer.tenantId,
       })
       .pipe(Effect.mapError(resolutionFailure));
-    const verifier = yield* requireRevalidationPrincipal({ configuration, customer, grant, now });
+    const verifier = yield* Effect.fromResult(principal);
     const registry = yield* authority.value
       .revalidate({
         compositionRevision: request.compositionRevision,

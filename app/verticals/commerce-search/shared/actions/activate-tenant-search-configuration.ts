@@ -1,7 +1,8 @@
 import { Schema } from 'effect';
 
 import { BusinessDefaultsSchema } from '../configuration/policy.ts';
-import { ConfigurationCounterSchema, ConfigurationRecordIdSchema } from './save-search-configuration-draft.ts';
+import { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
+import { ConfigurationCounterSchema } from './save-search-configuration-draft.ts';
 
 const validationId = ConfigurationRecordIdSchema;
 

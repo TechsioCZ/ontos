@@ -8,6 +8,7 @@ import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts'
 import {
   EffectivePolicyInvalid,
   ResolveEffectivePolicyInputSchema,
+  SUGGESTION_LIMIT_MAXIMA,
   ValueOriginSchema,
   effectiveCapabilityRequirements,
   resolveEffectivePolicy,
@@ -285,12 +286,21 @@ describe('effective policy inheritance and provenance', () => {
   );
 });
 
+const problemsOf = (options: SearchOptionsPatch) =>
+  resolve([{ kind: 'TENANT', options }]).pipe(
+    Effect.flatMap(effectiveCapabilityRequirements),
+    Effect.map(({ activationProblems }) => activationProblems),
+  );
+
 describe('effective policy readiness', () => {
   it.effect('keeps default groups on and reports missing owners rather than forcing them off', () =>
     Effect.gen(function* checkPolicy() {
       const policy = yield* resolve();
       const { requirements } = yield* effectiveCapabilityRequirements(policy);
-      const validation = validateCapabilityRequirements(commerceSearchCapabilityStates, requirements);
+      const validation = validateCapabilityRequirements(
+        { ...commerceSearchCapabilityStates, 'content.publication': { kind: 'not_installed' } },
+        requirements,
+      );
       expect(policy.options.fullSearch).toStrictEqual({ categories: true, content: true, products: true });
       expect(requirements).toContainEqual({
         capability: 'catalog.category-public',
@@ -299,6 +309,10 @@ describe('effective policy readiness', () => {
       expect(requirements).toContainEqual({ capability: 'content.publication', path: ['fullSearch', 'content'] });
       expect(requirements).not.toContainEqual({ capability: 'semantic.text-embedding', path: ['semanticEnabled'] });
       expect(validation.outcome).toBe('BLOCKED');
+      // The shipped registry installs every owner the shipped defaults need, listing prices included.
+      expect(validateCapabilityRequirements(commerceSearchCapabilityStates, requirements)).toEqual({
+        outcome: 'READY',
+      });
     }),
   );
 
@@ -436,7 +450,7 @@ describe('effective policy readiness', () => {
             expect(autocomplete.requirements).toContainEqual({ capability, path: ['fields', field, 'enabled'] });
           }),
       );
-      // No group owner matches the Category description or the Content text: enabling them is refused.
+      // Catalog's public Category search never reads the description: enabling it is refused, Content text is accepted.
       const texts = yield* assess({
         fields: [
           { enabled: true, key: { kind: 'CATEGORY_DESCRIPTION' } },
@@ -445,8 +459,40 @@ describe('effective policy readiness', () => {
       }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
       expect(texts.problems).toEqual([
         { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CATEGORY_DESCRIPTION', 'enabled'] },
-        { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CONTENT_TEXT', 'enabled'] },
       ]);
+      const contentText = yield* assess({
+        fields: [{ enabled: true, key: { kind: 'CONTENT_TEXT' } }],
+      }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
+      expect(contentText.problems).toStrictEqual([]);
+      expect(contentText.requirements).toContainEqual({
+        capability: 'content.publication',
+        path: ['fields', 'CONTENT_TEXT', 'enabled'],
+      });
+    }),
+  );
+
+  it.effect('accepts a Content group matched by its text alone', () =>
+    Effect.gen(function* checkContentTextMatch() {
+      const contentOnly = {
+        autocompleteLimits: { categories: 0, content: 0 },
+        fullSearch: { categories: false, content: true },
+      } as const;
+      const textOn = yield* problemsOf({
+        ...contentOnly,
+        fields: [
+          { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+          { enabled: true, key: { kind: 'CONTENT_TEXT' } },
+        ],
+      });
+      expect(textOn).not.toContainEqual({ code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'content'] });
+      const textOff = yield* problemsOf({
+        ...contentOnly,
+        fields: [
+          { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+          { enabled: false, key: { kind: 'CONTENT_TEXT' } },
+        ],
+      });
+      expect(textOff).toStrictEqual([{ code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'content'] }]);
     }),
   );
 
@@ -468,7 +514,10 @@ describe('effective policy readiness', () => {
         code: 'CAPABILITY_NOT_INSTALLED',
         path: ['priceAvailabilityPolicy'],
       };
-      const notInstalled = validateCapabilityRequirements(commerceSearchCapabilityStates, requirements);
+      const notInstalled = validateCapabilityRequirements(
+        { ...commerceSearchCapabilityStates, 'pricing.listing-price': { kind: 'not_installed' } },
+        requirements,
+      );
       expect(notInstalled.outcome === 'BLOCKED' ? notInstalled.problems : []).toContainEqual(problem);
       const installed = validateCapabilityRequirements(
         {
@@ -504,7 +553,11 @@ describe('effective policy readiness', () => {
         { code: 'UNSUPPORTED_SORT', path: ['allowedSorts', 'NEWEST'] },
       ]);
       const validation = validateCapabilityRequirements(
-        { ...commerceSearchCapabilityStates, 'content.publication': { kind: 'not_installed' } },
+        {
+          ...commerceSearchCapabilityStates,
+          'content.publication': { kind: 'not_installed' },
+          'pricing.listing-price': { kind: 'not_installed' },
+        },
         requirements,
       );
       expect(validation.outcome === 'BLOCKED' ? validation.problems : []).toEqual(
@@ -517,6 +570,51 @@ describe('effective policy readiness', () => {
           { capability: 'content.publication', code: 'CAPABILITY_NOT_INSTALLED', path: ['fullSearch', 'content'] },
         ]),
       );
+    }),
+  );
+});
+
+describe('effective policy combinations', () => {
+  it.effect('refuses each route of a Category or Content group whose title is not matched', () =>
+    Effect.gen(function* checkUnmatchableGroups() {
+      const titlesOff = {
+        fields: [
+          { enabled: false, key: { kind: 'CATEGORY_TITLE' } },
+          { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+        ],
+      } as const;
+      expect(yield* problemsOf(titlesOff)).toStrictEqual([
+        { code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'categories'] },
+        { code: 'UNMATCHABLE_GROUP', path: ['autocompleteLimits', 'categories'] },
+        { code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'content'] },
+        { code: 'UNMATCHABLE_GROUP', path: ['autocompleteLimits', 'content'] },
+      ]);
+      expect(
+        yield* problemsOf({ ...titlesOff, autocompleteEnabled: false, fullSearch: { content: false } }),
+      ).toStrictEqual([{ code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'categories'] }]);
+      expect(
+        yield* problemsOf({
+          ...titlesOff,
+          autocompleteLimits: { categories: 0, content: 0 },
+          fullSearch: { categories: false, content: false },
+        }),
+      ).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('bounds every suggestion limit by its group, with the bounds totalling the verified maximum', () =>
+    Effect.gen(function* checkSuggestionBounds() {
+      expect(SUGGESTION_LIMIT_MAXIMA).toStrictEqual({ categories: 24, content: 24, products: 24 });
+      expect(yield* problemsOf({ autocompleteLimits: { categories: 24, content: 24, products: 24 } })).toStrictEqual(
+        [],
+      );
+      expect(yield* problemsOf({ autocompleteLimits: { categories: 25, content: 0, products: 1000 } })).toStrictEqual([
+        { code: 'UNSUPPORTED_LIMIT', path: ['autocompleteLimits', 'categories'] },
+        { code: 'UNSUPPORTED_LIMIT', path: ['autocompleteLimits', 'products'] },
+      ]);
+      expect(yield* problemsOf({ autocompleteLimits: { content: 25 } })).toStrictEqual([
+        { code: 'UNSUPPORTED_LIMIT', path: ['autocompleteLimits', 'content'] },
+      ]);
     }),
   );
 });
@@ -585,6 +683,12 @@ describe('index-time discovery profile', () => {
       const content = yield* discoveryStructuredProfile({ ...profileInput(policy.options), group: 'CONTENT' });
       expect(category.roles.map(({ key }) => key)).toStrictEqual(['c']);
       expect(content.roles.map(({ key }) => key)).toStrictEqual(['t']);
+      // A Category label indexes its connector words; both groups rank a leading title first while the title is on.
+      expect(category.roles.map(({ connectorWords }) => connectorWords)).toStrictEqual([true]);
+      expect([category.leadingTitle, content.leadingTitle]).toStrictEqual([true, true]);
+      const products = yield* discoveryStructuredProfile(profileInput(policy.options));
+      expect(products.leadingTitle).toBeUndefined();
+      expect(products.roles.some(({ connectorWords }) => connectorWords !== undefined)).toBe(false);
       const collision = yield* resolve([
         {
           kind: 'TENANT',

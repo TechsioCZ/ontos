@@ -263,10 +263,12 @@ export const benchmarkWorkload = (
   if (
     !isBenchmarkCatalogRef(binding.categories.common, binding.tenantId, 'product-category') ||
     !isBenchmarkCatalogRef(binding.categories.rare, binding.tenantId, 'product-category') ||
+    binding.categories.common.resourceId === binding.categories.rare.resourceId ||
     !isBenchmarkCatalogRef(binding.sizeDefinition, binding.tenantId, 'attribute-definition') ||
     !sizes.every((size) =>
       isBenchmarkCatalogRef(binding.sizeValues[size], binding.tenantId, 'controlled-attribute-value'),
-    )
+    ) ||
+    new Set(sizes.map((size) => binding.sizeValues[size].resourceId)).size !== sizes.length
   ) {
     return Result.fail({ fact: 'filter binding' });
   }

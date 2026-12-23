@@ -46,10 +46,11 @@ const ref = (tenantId: string, moduleId: string, resourceType: string, resourceI
 const marketRef = (tenantId: string, marketId: string) =>
   ref(tenantId, 'commerce.market-catalog', 'commerce.market-catalog.market', marketId);
 
-interface ActorScope {
+export interface ActorScope {
   readonly legalEntityId: string;
   readonly storefrontAppId: string;
   readonly tenantId: string;
+  readonly trustedStorefrontResourceId?: string | undefined;
 }
 
 /** The storefront dimension is the Registry application UUID; its slug is checked separately. */
@@ -109,7 +110,7 @@ const earlierBoundary = (left: DateTime.Utc | undefined, right: DateTime.Utc | u
   return right === undefined ? left : DateTime.min(left, right);
 };
 
-type Snapshot = Effect.Success<ReturnType<typeof readGuestCoverageVerificationSnapshot>>;
+export type Snapshot = Effect.Success<ReturnType<typeof readGuestCoverageVerificationSnapshot>>;
 
 /** How long after the oldest unapplied Catalog change a lane may still serve while the runner catches up. */
 const CATCH_UP_BOUND = { minutes: 5 } as const;
@@ -130,7 +131,7 @@ export interface CatalogFenceObservation {
 }
 
 /** The presented stamp as Catalog's own basis, bound to the verified Tenant and the requested language. */
-const presentedCatalogBasis = (stamp: string, scope: ActorScope, languageTag: string) =>
+export const presentedCatalogBasis = (stamp: string, scope: ActorScope, languageTag: string) =>
   Result.getSuccess(parseCatalogSearchBasisStamp(stamp)).pipe(
     Option.filter((basis) => basis.tenantId === scope.tenantId && basis.locale === languageTag),
   );
@@ -180,7 +181,7 @@ const decodeAdmissionRequest = Schema.decodeUnknownEffect(Schema.toType(GuestSto
 type ProductRef = typeof GuestCoverageProductRefSchema.Type;
 
 /** What the live verification observed, beside the sealed set it is compared with. */
-interface CatchUpObservation {
+export interface CatchUpObservation {
   readonly fence: CatalogFenceObservation;
   readonly live: GuestCoverageLiveContext;
   readonly members: readonly GuestCoverageMember[];
@@ -192,17 +193,31 @@ interface CatchUpObservation {
 }
 
 /**
+ * Whether a STALE seal can still be served while the runner catches up: a lagging Catalog only with a keyed impact
+ * suffix, a moved policy only where the audience is decided live.
+ */
+const catchUpApplies = (
+  fence: CatalogFenceObservation,
+  catalogCatchingUp: boolean,
+  policyMoved: boolean,
+  decidesLive: boolean,
+): boolean => (fence.searchBasis === 'STALE' ? catalogCatchingUp : policyMoved) && (!policyMoved || decidesLive);
+
+/**
  * The answer for a seal that is STALE only because owners moved after it while the runner catches up. Two owners may
  * lag, each with its own way to tell which presented Products the unapplied change can touch. Those are dropped;
  * everything else about every served Product (admission, the sealed member proof, the slice basis) is still checked.
+ *
+ * Without `decideNow` the audience has no live policy decision: a set whose policy moved is STALE until it is sealed
+ * again, and only a Catalog that alone lags is caught up.
  */
-const servingWhileCatchingUp = Effect.fnUntraced(function* servingWhileCatchingUp<E>(
+export const servingWhileCatchingUp = Effect.fnUntraced(function* servingWhileCatchingUp<E>(
   { fence, live, members, presented, productRefs, requested, set }: CatchUpObservation,
-  decideNow: (productRefs: readonly ProductRef[]) => Effect.Effect<LiveGuestPolicy, E>,
+  decideNow?: (productRefs: readonly ProductRef[]) => Effect.Effect<LiveGuestPolicy, E>,
 ) {
   const catalogCatchingUp = fence.searchBasis === 'STALE' && fence.catchUp !== undefined;
   const policyMoved = live.policyEpoch !== set.policyEpoch;
-  if (fence.searchBasis === 'STALE' ? !catalogCatchingUp : !policyMoved) {
+  if (!catchUpApplies(fence, catalogCatchingUp, policyMoved, decideNow !== undefined)) {
     return STALE;
   }
   // Catalog: its search basis and, through the keyed suffix, its classification counters. Every classification move
@@ -212,9 +227,10 @@ const servingWhileCatchingUp = Effect.fnUntraced(function* servingWhileCatchingU
   // Assortment: any policy write moves the tenant's decision-set generation, for example the rule and Binding that
   // publish a new Product. Each presented Product is decided again under the live policy; one it does not admit now
   // is dropped, so no hit outlives a revocation, and a newly admitted Product appears once the runner indexes it.
-  const decided = policyMoved
-    ? yield* decideNow(productRefs.filter(({ resourceId }) => !rejected.has(resourceId)))
-    : undefined;
+  const decided =
+    policyMoved && decideNow !== undefined
+      ? yield* decideNow(productRefs.filter(({ resourceId }) => !rejected.has(resourceId)))
+      : undefined;
   if (decided !== undefined) {
     if (decided.policyEpoch !== live.policyEpoch) {
       return STALE;
@@ -297,6 +313,8 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   const material = admitted.materialBasis;
   if (
     material === undefined ||
+    (scope.trustedStorefrontResourceId !== undefined &&
+      material.storefrontApplicationId !== scope.trustedStorefrontResourceId) ||
     !matchesBuild(
       {
         channel: material.tuple.channel,
@@ -334,6 +352,7 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   if (
     snapshot.tenantId !== scope.tenantId ||
     snapshot.joined === undefined ||
+    Option.isSome(snapshot.joined.build.counterpartyId) ||
     !matchesBuild(snapshot.joined.build, scope, input)
   ) {
     return UNVERIFIABLE;

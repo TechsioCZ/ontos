@@ -55,6 +55,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.storefront-registry.address-reader',
   'commerce.search.discovery-projection',
   'core.identity-provider',
+  'core.identity-resolver',
   'core.media.ingest',
   'payment.source-ingress',
   'payment.provider-notification-ingress',

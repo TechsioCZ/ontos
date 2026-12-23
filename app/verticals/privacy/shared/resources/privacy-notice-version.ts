@@ -29,4 +29,5 @@ export const privacyNoticeVersionResourceDescriptor = {
   key: 'privacy.core.privacy-notice-version',
   label: 'Privacy Notice Version',
   owningModuleId: 'privacy.core',
+  recordPage: { none: 'Privacy reads notice versions only by notice and language, never one version by itself.' },
 } as const satisfies OntosResourceType;

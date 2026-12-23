@@ -6,6 +6,7 @@ import { Effect, Layer } from 'effect';
 const unrecordedStaffWriters: CoreSearchStaffWritersService = {
   forTransaction: () =>
     Effect.succeed({
+      alias: () => Effect.succeed({ complete: true }),
       changeEpoch: () => Effect.die('a business transaction changes no staff epoch'),
       write: () => Effect.succeed({ applied: true }),
     }),

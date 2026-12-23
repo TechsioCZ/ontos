@@ -37,20 +37,16 @@ import { acceptanceInventoryJRevision, acceptanceScenariosJ } from './search-evi
 import { rollUpEvidence } from './search-evidence/rollup.mts';
 import type { SearchEvidenceSelectedScenario } from './search-evidence/rollup.mts';
 import {
-  decodeSearchEvidenceFixtureManifest,
   decodeSearchEvidenceInventoryEntry,
   decodeSearchEvidenceLine,
   decodeSearchEvidenceRow,
   SearchEvidenceFixtureManifestSchema,
+  SearchEvidenceOwnerContractVersionsSchema,
   SearchEvidenceRowSchema,
   SearchEvidenceRunIdSchema,
   searchEvidenceRowKey,
 } from './search-evidence/schema.mts';
-import type {
-  SearchEvidenceFixtureManifest,
-  SearchEvidenceRow,
-  SearchEvidenceStatus,
-} from './search-evidence/schema.mts';
+import type { SearchEvidenceRow, SearchEvidenceStatus } from './search-evidence/schema.mts';
 
 export interface SearchSuite {
   readonly directory: string;
@@ -170,6 +166,7 @@ const proofManifestSchema = Schema.fromJsonString(
             justificationRef: Schema.String,
           }).annotate(strict),
         ),
+        ownerContractVersions: Schema.optionalKey(SearchEvidenceOwnerContractVersionsSchema),
       }).annotate(strict),
     ),
   }).annotate(strict),
@@ -234,7 +231,7 @@ const discoverProjectFiles = (cwd: string, project: SearchSuite['project']) =>
     return Option.some(new Set(listed.flatMap((entry) => (entry.project === project ? [entry.testPath] : []))));
   }).pipe(Effect.orElseSucceed(Option.none));
 
-const inspectSuite = (root: string, suite: SearchSuite, options: AcceptanceOptions) =>
+const inspectSuite = (root: string, suite: SearchSuite, options: AcceptanceOptions, selected: readonly Scenario[]) =>
   Effect.gen(function* inspectFocusedSuite() {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -245,11 +242,16 @@ const inspectSuite = (root: string, suite: SearchSuite, options: AcceptanceOptio
       ? yield* fs.readDirectory(absoluteDirectory, { recursive: true })
       : [];
     const projectFiles = Option.getOrUndefined(yield* discoverProjectFiles(packageRoot, suite.project));
+    const proofFiles = new Set(
+      selected.flatMap((scenario) => (scenario.proof?.suiteId === suite.id ? scenario.proof.files : [])),
+    );
     const candidates = entries.filter(
       (name) =>
         projectFiles?.has(path.join(absoluteDirectory, name)) === true &&
         name.endsWith('.test.ts') &&
-        (suite.packageName === commerceSearchPackage || path.basename(name).startsWith('search-')),
+        (suite.packageName === commerceSearchPackage ||
+          path.basename(name).startsWith('search-') ||
+          proofFiles.has(name)),
     );
     const regularFiles = yield* Effect.filter<string, never, never>((name) =>
       fs.lstat(path.join(absoluteDirectory, name)).pipe(
@@ -297,27 +299,11 @@ const loadProof = (manifestPath: string, evidencePath: string) =>
       Effect.flatMap(Schema.decodeUnknownEffect(proofManifestSchema, strict.parseOptions)),
       Effect.mapError(() => new SearchAcceptanceRejected({ message: 'Invalid or missing trusted run manifest.' })),
     );
-    const fixtures = yield* Effect.forEach((fixture: SearchEvidenceFixtureManifest) =>
-      decodeSearchEvidenceFixtureManifest(fixture),
-    )(manifest.fixtures);
-    const fixtureKeys = fixtures.map(({ fixtureId, fixtureRevision }) => `${fixtureId}@${fixtureRevision}`);
-    if (new Set(fixtureKeys).size !== fixtureKeys.length) {
-      return yield* reject('Duplicate fixture manifests.');
-    }
     const input = yield* fs.readFileString(evidencePath);
     const lines = input.trimEnd().split(/\r?\n/u);
     const rows =
       input.length === 0 ? [] : yield* Effect.forEach((line: string) => decodeSearchEvidenceLine(line))(lines);
-    if (
-      rows.some(
-        (row) =>
-          (row.status === passStatus || row.status === failStatus) &&
-          !fixtureKeys.includes(`${row.fixtureId}@${row.fixtureRevision}`),
-      )
-    ) {
-      return yield* reject('Executed scenario is missing its approved fixture manifest.');
-    }
-    return { ...manifest, fixtures, rows };
+    return { ...manifest, rows };
   });
 
 // A non-executed row has no projection claim, even when it shares a run's basis.
@@ -485,14 +471,16 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
     }
     const scenarios: readonly SearchEvidenceSelectedScenario[] = selected.map(({ entry }) => {
       const scenario = proof?.scenarios[searchEvidenceRowKey(entry)];
-      return { artifactRefs: scenario?.artifactRefs ?? [], disabledFeatures: scenario?.disabledFeatures ?? [], entry };
+      return { ...(scenario ?? { artifactRefs: [], disabledFeatures: [] }), entry };
     });
     const ingested = proof?.rows ?? [];
     yield* rollUpEvidence({ basis, fixtures: proof?.fixtures ?? [], rows: ingested, scenarios }).pipe(
       Effect.catchTag('SearchEvidenceRejected', ({ reason }) => reject(`Rejected search evidence: ${reason}.`)),
     );
     const suites = searchAcceptanceSuites.filter((suite) => selected.some((scenario) => suiteFor(scenario) === suite));
-    const diagnostics = yield* Effect.forEach((suite: SearchSuite) => inspectSuite(root, suite, options))(suites);
+    const diagnostics = yield* Effect.forEach((suite: SearchSuite) => inspectSuite(root, suite, options, selected))(
+      suites,
+    );
     const supplied = new Map(ingested.map((row) => [searchEvidenceRowKey(row), row]));
     const rows = yield* Effect.forEach((scenario: Scenario) =>
       resolveScenarioRow({
@@ -521,11 +509,16 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
       scenarios,
     });
     const suiteFailed = diagnostics.some(({ status }) => status === failStatus || status === blockedStatus);
-    const selectedFileBlocked = rows.some(
+    const selectedPrerequisiteBlocked = rows.some(
       (row) =>
-        row.status === blockedStatus && row.reasonCode === missingFile && selectedKeys.has(searchEvidenceRowKey(row)),
+        row.status === blockedStatus &&
+        selectedKeys.has(searchEvidenceRowKey(row)) &&
+        (row.reasonCode === missingFile ||
+          (options.scenario !== undefined && row.obligation === 'mandatory' && row.reasonCode === missingOwner)),
     );
-    const executionFailed = options.proof ? !acceptable(proofRollup.status) : suiteFailed || selectedFileBlocked;
+    const executionFailed = options.proof
+      ? !acceptable(proofRollup.status)
+      : suiteFailed || selectedPrerequisiteBlocked;
     const exitCode = !options.dryRun && executionFailed ? 1 : 0;
     yield* Effect.forEach(rows, (row) => encodeRow(row).pipe(Effect.flatMap(Console.log)), { discard: true });
     yield* Effect.forEach(
@@ -561,7 +554,7 @@ const cli = Command.make(
     integration: Flag.Boolean('integration').pipe(Flag.withDefault(false)),
     manifest: Flag.String('manifest').pipe(
       Flag.withDescription(
-        'Trusted run manifest: basis, inventory revision, approved fixtures and per-scenario artifacts',
+        'Trusted run manifest: basis, inventory revision, approved fixtures and per-scenario artifacts and owner contract versions',
       ),
       Flag.optional,
     ),

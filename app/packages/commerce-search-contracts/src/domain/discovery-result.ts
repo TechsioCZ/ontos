@@ -13,13 +13,13 @@ import {
 } from './match-reasons.ts';
 import type { MatchReason } from './match-reasons.ts';
 import {
-  TargetHintSchema,
+  ExactTargetSchema,
   canonicalCatalogRefCheck,
   commerceSearchCatalogTargetKey,
   commerceSearchCatalogTargetTenantIds,
-  unambiguousTargetHint,
+  unambiguousExactTarget,
 } from './target-hint.ts';
-import type { TargetHint } from './target-hint.ts';
+import type { ExactTarget } from './target-hint.ts';
 
 /** Stable equality of a result is its owner identity, never a title, a code, a slug or a rank. */
 export const commerceSearchIdentityKey = (identity: CommerceSearchResultIdentity): string =>
@@ -32,28 +32,29 @@ export const commerceSearchIdentityKey = (identity: CommerceSearchResultIdentity
     }),
   );
 
-/** The only hint the match reasons of one hit can justify. */
-export const discoveryTargetHint = (matchReasons: readonly MatchReason[]): TargetHint | undefined =>
+/** The only choice these reasons can justify. Undisclosed evidence can still prevent its release. */
+export const discoveryExactTarget = (matchReasons: readonly MatchReason[]): ExactTarget | undefined =>
   hasUndisclosedMatchWitness(matchReasons)
     ? undefined
-    : unambiguousTargetHint({
+    : unambiguousExactTarget({
         currentTargets: currentCodeTargets(matchReasons),
         historicalTargets: historicalCodeTargets(matchReasons),
         memberVariantRefs: memberMatchVariantRefs(matchReasons),
       });
 
 /**
- * One Product, the reasons it matched and at most one hint. The hint is a typed target only: it is
- * not a route, a Selection or a purchase grant, and the route owner checks it again before use.
+ * Absence requests the Product alone. When present, the route owner must preserve the exact
+ * choice or decline navigation, not substitute a Product or apply a best-effort hint. This
+ * identifies a target, not a URL, a Catalog Selection or permission to purchase.
  */
 export const DiscoveryProductHitSchema = Schema.Struct({
+  exactTarget: Schema.optionalKey(ExactTargetSchema),
   identity: CommerceSearchProductIdentitySchema.mapFields((fields) => ({
     ...fields,
     productRef: fields.productRef.check(canonicalCatalogRefCheck),
   })),
   link: Schema.optionalKey(StorefrontSearchLinkSchema),
   matchReasons: MatchReasonsSchema,
-  targetHint: Schema.optionalKey(TargetHintSchema),
   title: Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed()),
 }).check(
   Schema.makeFilter(
@@ -66,15 +67,15 @@ export const DiscoveryProductHitSchema = Schema.Struct({
       ].every((tenantId) => tenantId === identity.productRef.tenantId) ||
       'Every matched Catalog target must belong to the Tenant of the Product',
   ),
-  Schema.makeFilter(({ matchReasons, targetHint }) => {
-    if (targetHint === undefined) {
+  Schema.makeFilter(({ exactTarget, matchReasons }) => {
+    if (exactTarget === undefined) {
       return true;
     }
-    const justified = discoveryTargetHint(matchReasons);
+    const justified = discoveryExactTarget(matchReasons);
     return (
       (justified !== undefined &&
-        commerceSearchCatalogTargetKey(justified) === commerceSearchCatalogTargetKey(targetHint)) ||
-      'A target hint needs one unambiguous Current code target that can be selected and no other matched Variant'
+        commerceSearchCatalogTargetKey(justified) === commerceSearchCatalogTargetKey(exactTarget)) ||
+      'An exact target must be the one selectable Current code match with no competing Variant'
     );
   }),
 );

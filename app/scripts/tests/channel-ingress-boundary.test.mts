@@ -127,8 +127,8 @@ describe('channel ingress boundary', () => {
     expect(
       violationsWith(searchIngress, (source) =>
         source.replace(
-          "publicRead({ channels: ['B2C'], routeKey: 'search.full' }",
-          "customerRead({ channels: ['B2C'], routeKey: 'search.full' }",
+          "publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.full' }",
+          "customerRead({ channels: ['B2C', 'B2B'], routeKey: 'search.full' }",
         ),
       ),
     ).toContainEqual(expect.stringContaining(`${searchContract}: POST 'list' ${change}`));

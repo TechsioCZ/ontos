@@ -1,6 +1,7 @@
 import type { MorphologyIdentity } from '@app/core-runtime/search/lexical/contracts';
 import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
+import type { Option } from 'effect';
 
 import type { ConfigurationScope, ConfigurationTarget } from '../../../shared/configuration/policy.ts';
 import {
@@ -11,8 +12,11 @@ import {
   NO_ACTIVE_SLICE,
 } from '../../../shared/configuration/validation-codes.ts';
 import { capabilitiesRevisionOf } from '../../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import { validateCapabilityRequirements } from '../../capabilities/validation.ts';
+import { groupUnitsOfOptions } from '../../projection/groups/units.ts';
+import type { DesiredGroupUnit } from '../../projection/groups/units.ts';
+import type { ContentPageChoice } from '../../projection/groups/page-choice.ts';
 import type { DiscoveryMetricBindings } from '../../query/order.ts';
 import { LEXICON_PARSE_OPTIONS, LexiconSectionSchema, resolveEffectiveLexicon } from '../lexicon/rules.ts';
 import type { LexiconLayer } from '../lexicon/rules.ts';
@@ -24,13 +28,14 @@ import {
   effectiveCapabilityRequirements,
   resolveEffectivePolicy,
 } from '../policy/effective.ts';
-import type { CatalogUseRequirement, ResolveEffectivePolicyInput } from '../policy/effective.ts';
+import type { CatalogUseRequirement, EffectivePolicy, ResolveEffectivePolicyInput } from '../policy/effective.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../policy/profile.ts';
 import type { DiscoveryProfileInput } from '../policy/profile.ts';
 import {
   ACTIVE,
   BLOCKED,
   DRAFT,
+  GROUP_GENERATION_REQUIRED,
   HISTORY,
   PROFILE_GENERATION_REQUIRED,
   READY,
@@ -47,6 +52,7 @@ import type {
   BUILDING,
   PLANNED,
 } from './contracts.ts';
+import type { ConfigurationGroupUnit } from './lane-routines.ts';
 
 const RETIRED = 'RETIRED';
 const PRODUCTS = 'PRODUCTS';
@@ -66,8 +72,12 @@ interface Lane {
 interface Slice {
   /** Only lanes whose seals the caller has verified against current owner evidence. */
   readonly currentLanes: readonly Lane[];
+  /** The live group units of the slice's seller, storefront and language. */
+  readonly groupUnits: readonly ConfigurationGroupUnit[];
   readonly metricBindings: DiscoveryMetricBindings;
   readonly metrics: DiscoveryProfileInput['metrics'];
+  /** The slice's Content page choice: its channel and the registration its owner basis names, once recorded. */
+  readonly pageChoice: Option.Option<ContentPageChoice>;
   readonly servingLaneId: LaneId | null;
   readonly sliceId: SliceId;
   readonly state: typeof ACTIVE | typeof BUILDING | typeof PLANNED | typeof RETIRED;
@@ -90,6 +100,36 @@ export interface ProfileLaneRequest {
   readonly profileFingerprint: string;
   readonly sliceId: SliceId;
 }
+/** A group unit the candidate needs for the seller, storefront and language of a slice: requested or held. */
+export interface GroupUnitRequest {
+  readonly sliceId: SliceId;
+  readonly unit: DesiredGroupUnit;
+}
+const unitKeys = { CATEGORIES: 'categoryUnitId', CONTENT: 'contentUnitId' } as const;
+
+/**
+ * The serving group units a slice points at under the candidate, one per group the candidate answers for the slice's
+ * storefront and language; a group whose unit of the candidate's profile does not serve yet is missing (D26 section
+ * 4: a configuration is ready for a storefront only once its group units serve).
+ */
+const sliceGroupUnits = (wanted: readonly DesiredGroupUnit[], slice: Slice | undefined) => {
+  const served: Partial<Record<(typeof unitKeys)[keyof typeof unitKeys], ConfigurationGroupUnit['unitId']>> = {};
+  const missing: DesiredGroupUnit[] = [];
+  for (const unit of wanted) {
+    const serving = slice?.groupUnits.find(
+      (candidate) =>
+        candidate.group === unit.group &&
+        candidate.profileFingerprint === unit.profileFingerprint &&
+        candidate.state === SERVING,
+    );
+    if (serving === undefined) {
+      missing.push(unit);
+    } else {
+      served[unitKeys[unit.group]] = serving.unitId;
+    }
+  }
+  return { missing, served };
+};
 const bySliceId = (left: Slice, right: Slice): number => compareCoreSearchText(left.sliceId, right.sliceId);
 const liveSlices = (slices: readonly Slice[]) =>
   slices
@@ -117,7 +157,9 @@ export const requiredProfileLanes = Effect.fn('CommerceSearch.requiredProfileLan
     return yield* new EffectivePolicyInvalid({ reason: 'INVALID_EFFECTIVE_OPTIONS' });
   }
   const slices = liveSlices(scope.slices);
-  const needsPrice = options.allowedSorts.some((sort) => sort === 'PRICE_ASC' || sort === 'PRICE_DESC');
+  // An explicit price order of a priced Retail answer is ordered by that customer's released prices. Only a default
+  // price order serves every question, Guests included, and so needs the shared price metric of each lane.
+  const needsPrice = options.defaultSort === 'PRICE_ASC' || options.defaultSort === 'PRICE_DESC';
   if (
     needsPrice &&
     slices.some(({ metricBindings: { price }, metrics }) => price === undefined || !metrics.includes(price))
@@ -154,7 +196,7 @@ export const requiredProfileLanes = Effect.fn('CommerceSearch.requiredProfileLan
                 Number(right.laneId === slice.servingLaneId) - Number(left.laneId === slice.servingLaneId) ||
                 compareCoreSearchText(left.laneId, right.laneId),
             );
-          return {
+          const basis = {
             ...(lane === undefined
               ? { request: { attributeRoleBindings, profileFingerprint, sliceId: slice.sliceId } }
               : { lane: { laneId: lane.laneId } }),
@@ -162,6 +204,10 @@ export const requiredProfileLanes = Effect.fn('CommerceSearch.requiredProfileLan
             sliceId: slice.sliceId,
             state: slice.state,
           } as const;
+          // The profile identifies the list of metric keys, not which key the price sort reads.
+          return needsPrice && slice.metricBindings.price !== undefined
+            ? { ...basis, priceMetric: slice.metricBindings.price }
+            : basis;
         }),
       ),
     { concurrency: 1 },
@@ -185,12 +231,47 @@ const belongsToTarget = (layer: LexiconLayer, target: ConfigurationTarget): bool
     ? !('storefrontAppId' in layer)
     : 'storefrontAppId' in layer && layer.storefrontAppId === target.storefrontAppId;
 
+/**
+ * A matching physical profile does not authorize Catalog uses or prove a capability is installed. A revision to
+ * activate is also refused for the shapes no revision may newly go live with; the active revision is judged only on
+ * what serving it needs, so a shape refused later never takes down what already serves.
+ */
+export const effectivePolicyProblems = Effect.fnUntraced(function* effectivePolicyProblems(
+  policy: EffectivePolicy,
+  capabilities: CommerceSearchCapabilityStates,
+  catalog: ScopeEvidence['catalog'],
+  purpose: 'ACTIVATE' | 'SERVE',
+) {
+  const requirements = yield* effectiveCapabilityRequirements(policy);
+  const installation = validateCapabilityRequirements(capabilities, requirements.requirements);
+  const problems: ReadinessProblemCode[] = [
+    ...requirements.problems,
+    ...(purpose === 'ACTIVATE' ? requirements.activationProblems : []),
+    ...(installation.outcome === BLOCKED ? installation.problems : []),
+  ].map(({ code }) => code);
+  // The storefront executor is lexical only. Installing individual adapters does not install a semantic read path.
+  if (policy.options.semanticEnabled) {
+    problems.push('CAPABILITY_NOT_INSTALLED');
+  }
+  if (
+    requirements.catalogUses.some(
+      ({ key, use }) =>
+        catalog?.grants.some(
+          (grant) => grant.use === use && coreSearchStableJson(grant.key) === coreSearchStableJson(key),
+        ) !== true,
+    )
+  ) {
+    problems.push(CATALOG_USE_NOT_GRANTED);
+  }
+  return problems;
+});
+
 const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScope(
   input: AssessConfigurationReadinessInput,
   evidence: ScopeEvidence,
   lexicon: typeof LexiconSectionSchema.Type | null,
   problems: Set<ReadinessProblemCode>,
-  laneRequests: ProfileLaneRequest[],
+  requests: { readonly groups: GroupUnitRequest[]; readonly lanes: ProfileLaneRequest[] },
 ) {
   const scope = { ...evidence.scope, tenantId: input.tenantId };
   if (!evidence.slices.some(({ state }) => state === ACTIVE)) {
@@ -247,40 +328,50 @@ const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScop
     problems.add(INVALID_OPTIONS);
     return { ...basis, slices };
   }
-  const requirements = yield* effectiveCapabilityRequirements(policy);
-  const capabilities = validateCapabilityRequirements(input.capabilities, requirements.requirements);
-  yield* Effect.forEach(
-    [...requirements.problems, ...(capabilities.outcome === BLOCKED ? capabilities.problems : [])],
-    ({ code }) => Effect.sync(() => problems.add(code)),
-    { concurrency: 1, discard: true },
-  );
-  if (
-    requirements.catalogUses.some(
-      ({ key, use }) =>
-        evidence.catalog?.grants.some(
-          (grant) => grant.use === use && coreSearchStableJson(grant.key) === coreSearchStableJson(key),
-        ) !== true,
-    )
-  ) {
-    problems.add(CATALOG_USE_NOT_GRANTED);
+  const policyProblems = yield* effectivePolicyProblems(policy, input.capabilities, evidence.catalog, 'ACTIVATE');
+  for (const code of policyProblems) {
+    problems.add(code);
   }
   const lanes = yield* requiredProfileLanes({ options: policy.options, scope: evidence }).pipe(
     Effect.catchTag('EffectivePolicyInvalid', () => Effect.succeed(null)),
   );
-  if (lanes === null) {
+  // A policy that cannot go live (an unmatchable group, a missing capability) needs no group unit. Each slice needs the
+  // Content unit of its own page choice; a slice whose registration is not recorded yet has none to wait for.
+  const wantedOf = (slice: Slice | undefined) =>
+    policyProblems.length > 0 || slice === undefined
+      ? Effect.succeed([])
+      : groupUnitsOfOptions({
+          analyzer: evidence.profileAnalyzer,
+          installed: input.capabilities,
+          options: policy.options,
+          pageChoice: slice.pageChoice,
+          scope: evidence.scope,
+        });
+  const evidenceOf = (sliceId: string) => evidence.slices.find((candidate) => candidate.sliceId === sliceId);
+  const wantedBySlice = yield* Effect.forEach(lanes ?? [], ({ sliceId }) => wantedOf(evidenceOf(sliceId)), {
+    concurrency: 1,
+  }).pipe(Effect.catchTag('CoreSearchProjectionUnavailable', () => Effect.succeed(null)));
+  if (lanes === null || wantedBySlice === null) {
     problems.add(INVALID_OPTIONS);
     return { ...basis, slices };
   }
   return {
     ...basis,
-    slices: lanes.map((lane) => {
+    slices: lanes.map(({ sliceId, ...lane }, index) => {
+      const wanted = wantedBySlice[index] ?? [];
+      const units = sliceGroupUnits(wanted, evidenceOf(sliceId));
+      if (units.missing.length > 0) {
+        problems.add(GROUP_GENERATION_REQUIRED);
+      }
+      // Every unit the candidate needs is requested or held, serving or not, so the runner keeps it until activation.
+      requests.groups.push(...wanted.map((unit) => ({ sliceId, unit })));
       if ('request' in lane) {
         const { request, ...slice } = lane;
         problems.add(PROFILE_GENERATION_REQUIRED);
-        laneRequests.push(request);
-        return slice;
+        requests.lanes.push(request);
+        return { ...slice, ...units.served, sliceId };
       }
-      return lane;
+      return { ...lane, ...units.served, sliceId };
     }),
   };
 });
@@ -318,10 +409,12 @@ export const assessConfigurationReadiness = Effect.fn('CommerceSearch.assessConf
     ) {
       problems.add(INVALID_LEXICON);
     }
+    const groupRequests: GroupUnitRequest[] = [];
     const laneRequests: ProfileLaneRequest[] = [];
+    const requests = { groups: groupRequests, lanes: laneRequests };
     const scopes = yield* Effect.forEach(
       affected,
-      (evidence) => assessScope(input, evidence, lexicon, problems, laneRequests),
+      (evidence) => assessScope(input, evidence, lexicon, problems, requests),
       { concurrency: 1 },
     );
     const [first, ...rest] = [...problems].toSorted(compareCoreSearchText);
@@ -331,7 +424,8 @@ export const assessConfigurationReadiness = Effect.fn('CommerceSearch.assessConf
         retirementRevision: input.retirementRevision,
         scopes,
       } satisfies ReadinessBasis,
-      laneRequests,
+      groupRequests: requests.groups,
+      laneRequests: requests.lanes,
       ...(first === undefined
         ? { outcome: READY, problems: [] as const }
         : { outcome: BLOCKED, problems: [first, ...rest] as const }),

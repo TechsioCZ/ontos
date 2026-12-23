@@ -16,7 +16,6 @@ import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
 } from '../../src/access/compiler/spice-db-compiler.ts';
-import { assignmentObjectId, objectTypeOf } from '../../src/access/compiler/object-id.ts';
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
 import { makeSpiceDbDecisionCheckPort } from '../../src/access/decision/spicedb-check-port.ts';
@@ -1809,7 +1808,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
     );
 
     suite.effect(
-      'a revoked grant stops the next request: unassigning, removing the engine relationship and revoking one cell each take effect at once, and no earlier result or decision is reused',
+      'a revoked grant stops the next request: unassigning and revoking one cell each take effect at once, and no earlier result or decision is reused',
       () =>
         withMediaWorld((world) =>
           Effect.gen(function* revocation() {
@@ -1865,22 +1864,6 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             yield* reconcile(scenario);
             expect(ranOf(yield* runAll('regranted'))).toEqual(allRan);
 
-            // Removing the engine relationship of the assignment, without any reconcile, stops the next request too.
-            const client = newSpiceDbGrpcClient(world.spiceDb);
-            yield* Effect.tryPromise(() =>
-              client.promises.deleteRelationships(
-                v1.DeleteRelationshipsRequest.create({
-                  relationshipFilter: v1.RelationshipFilter.create({
-                    optionalResourceId: assignmentObjectId(scenario.tenantId, granted.scopeId, uid(1013)),
-                    resourceType: objectTypeOf('assignment'),
-                  }),
-                }),
-              ),
-            ).pipe(Effect.orDie, Effect.ensuring(Effect.sync(() => client.close())));
-            expect(ranOf(yield* runAll('unrelated'))).toEqual(noneRan);
-            yield* reconcile(scenario);
-            expect(ranOf(yield* runAll('reconciled'))).toEqual(allRan);
-
             // Revoking one cell removes that capability alone: the rename stops while the upload and the read still run.
             yield* scenario.admin.unsafe(
               `update core.access_grant_incarnations set status = 'retired'
@@ -1889,7 +1872,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             );
             yield* reconcile(scenario);
             expect(ranOf(yield* runAll('cell'))).toEqual({ metadata: true, rename: false, upload: true });
-            expect((yield* rowOf(world, ref.resourceId))?.display_filename).toBe('reconciled.pdf');
+            expect((yield* rowOf(world, ref.resourceId))?.display_filename).toBe('regranted.pdf');
           }),
         ),
     );

@@ -5,18 +5,8 @@ import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
+import { canonicalJson, CanonicalJsonSchema } from '../../shared/domain/policy-fingerprint.ts';
 
-const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
-  Schema.Union([
-    Schema.Null,
-    Schema.Boolean,
-    Schema.Finite,
-    Schema.String,
-    Schema.Array(CanonicalJsonSchema),
-    Schema.Record(Schema.String, CanonicalJsonSchema),
-  ]),
-);
-const CanonicalJsonRecordSchema = Schema.Record(Schema.String, CanonicalJsonSchema);
 const DecisionSetProofPayloadSchema = Schema.Struct({
   fenceToken: Schema.String,
   query: CanonicalJsonSchema,
@@ -34,21 +24,26 @@ const lockDecisionSetFence = defineScopedRoutine({
   schema: 'assortment',
 });
 
-const canonicalJson = (value: Schema.Json): Schema.Json => {
-  if (Array.isArray(value)) {
-    return value.map(canonicalJson);
-  }
-  if (Schema.is(CanonicalJsonRecordSchema)(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .toSorted(([left], [right]) => left.localeCompare(right, 'en'))
-        .map(([key, child]) => [key, canonicalJson(child)]),
-    );
-  }
-  return value;
-};
+const encodeJson = Schema.encodeEffect(CanonicalJsonStringSchema);
+const encodeCanonical = (value: Schema.Json) => encodeJson(canonicalJson(value));
 
-const encodeCanonical = (value: Schema.Json) => Schema.encodeEffect(CanonicalJsonStringSchema)(canonicalJson(value));
+/** Capture the invariant v1 payload bytes once, without exposing mutable buffers to callers. */
+export const prepareDecisionSetProof = Effect.fn('DecisionSetProof.prepare')(function* prepareDecisionSetProof(
+  fenceToken: DecisionSetProofPayload['fenceToken'],
+  rows: readonly Schema.Json[],
+) {
+  const fence = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(fenceToken);
+  const encodedRows = yield* Effect.forEach(rows, encodeCanonical, { concurrency: 1 });
+  const ordered = encodedRows.toSorted((left, right) => left.localeCompare(right, 'en'));
+  // Canonical v1 key order: fenceToken, query, rows. Only the query varies by Product.
+  const prefix = utf8ToBytes(`{"fenceToken":${fence},"query":`);
+  const suffix = utf8ToBytes(`,"rows":[${ordered.join(',')}]}`);
+  return Effect.fnUntraced(function* proveQuery(query: Schema.Json) {
+    const encoded = yield* encodeCanonical(query);
+    const digest = sha256.create().update(prefix).update(utf8ToBytes(encoded)).update(suffix).digest();
+    return `v1-${Hex.encode(digest)}`;
+  });
+});
 
 /**
  * Bind an exact owner query, its complete JSON rows, and the locked tenant fence into one
@@ -60,18 +55,8 @@ export const decisionSetProofResourceId = Effect.fn('DecisionSetProof.decisionSe
     readonly query: Schema.Json;
     readonly rows: readonly Schema.Json[];
   }) {
-    const encodedRows = yield* Effect.forEach(
-      input.rows,
-      (row) => encodeCanonical(row).pipe(Effect.map((encoded) => ({ encoded, row }))),
-      { concurrency: 1 },
-    );
-    const orderedRows = encodedRows
-      .toSorted((left, right) => left.encoded.localeCompare(right.encoded, 'en'))
-      .map(({ row }) => row);
-    const payload: DecisionSetProofPayload = { fenceToken: input.fenceToken, query: input.query, rows: orderedRows };
-    const encodedPayload = yield* encodeCanonical(payload);
-    const digest = Hex.encode(sha256(utf8ToBytes(encodedPayload)));
-    return `v1-${digest}`;
+    const prove = yield* prepareDecisionSetProof(input.fenceToken, input.rows);
+    return yield* prove(input.query);
   },
 );
 

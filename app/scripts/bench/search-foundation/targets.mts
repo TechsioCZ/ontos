@@ -1,9 +1,16 @@
-import { Clock, Effect, Match, Option, Redacted, Ref, Result, Schema } from 'effect';
+import { Clock, Console, Effect, Exit, Match, Option, Redacted, Ref, Result, Schema, Scope } from 'effect';
 import type { Duration } from 'effect';
 import { Headers, HttpClient, HttpClientRequest } from 'effect/http';
 import type { Cookies, HttpClientError, HttpClientResponse } from 'effect/http';
 
-import { OntosSearchRequestSchema, ShellCompositionSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  AuthenticatedSessionSchema,
+  OntosSearchRequestSchema,
+  ShellCompositionSchema,
+  SignInResponseSchema,
+  SignOutResponseSchema,
+} from '../../../apps/shell-super-app/shared/browser-api.ts';
+import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import {
   StorefrontProductSearchRequestSchema,
   StorefrontSearchRequestSchema,
@@ -12,10 +19,15 @@ import {
 import { GatewayContextResponseSchema } from '../../../packages/shared-contracts/src/gateway-context.ts';
 import { SearchConfigurationCurrentRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
 import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
+import {
+  commerceStorefrontApiApiContract as edge,
+  commerceStorefrontApiReadinessSchema,
+} from '../../../verticals/commerce-storefront-api/shared/api.ts';
 import type { OperatorOperation, StaffAccount, StaffRef } from './manifest.mts';
-import type { AttemptOutcome, AttemptRecord } from './measure.mts';
+import type { AttemptOutcome, AttemptRecord, CapacityStop, MeasuredAttempt } from './measure.mts';
 import { judgeAnswer } from './oracles.mts';
-import type { ScheduledAttempt } from './schedule.mts';
+import { CAPACITY_FAILURE_STOP, CAPACITY_IN_FLIGHT } from './schedule.mts';
+import type { ScheduledAttempt, ScheduleSegment } from './schedule.mts';
 
 /*
  * The real entries the capacity job measures, to the last byte: the Commerce Storefront API edge (D24 identity: the
@@ -82,58 +94,110 @@ const urlOf = (target: CapacityTarget, path: string) => new URL(path, target.ori
 const setupFailure = (what: string) => (error: { readonly _tag: string }) =>
   new CapacityTargetError({ reason: `${what} failed (${error._tag})` });
 
-/** Reads a setup answer: 2xx and the schema, or a typed failure naming the step and the status only. */
+/** Reads a setup answer: 200 and the schema, or a typed failure naming the step and the status only. */
 const setupAnswer =
   <A, I>(what: string, schema: Schema.Codec<A, I>) =>
   (response: HttpClientResponse.HttpClientResponse) =>
-    response.status < 200 || response.status > 299
-      ? Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }))
-      : response.text.pipe(
+    response.status === 200
+      ? response.text.pipe(
           Effect.mapError(setupFailure(what)),
           Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))),
           Effect.mapError(() => new CapacityTargetError({ reason: `${what} answered outside its schema` })),
-        );
+        )
+      : Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }));
 
 const requireOk = (what: string) => (response: HttpClientResponse.HttpClientResponse) =>
   response.status === 200
     ? Effect.void
     : Effect.fail(new CapacityTargetError({ reason: `${what} answered ${String(response.status)}` }));
 
-const SessionSchema = Schema.Struct({ state: Schema.String });
+/** Verify the selected session on each run, not only when the fixture was prepared. */
+export const verifyStaffSession = (
+  http: HttpClient.HttpClient,
+  origin: URL,
+  email: string,
+  legalEntityId: string | undefined,
+  tenantId: string,
+) =>
+  Effect.gen(function* verifySession() {
+    const step = 'staff session';
+    const { identity } = yield* http
+      .execute(HttpClientRequest.get(new URL(`${shellApi}/auth/session`, origin).toString()))
+      .pipe(Effect.mapError(setupFailure(step)), Effect.flatMap(setupAnswer(step, AuthenticatedSessionSchema)));
+    if (
+      identity.email !== email ||
+      (legalEntityId !== undefined && String(identity.legalEntityId) !== legalEntityId) ||
+      String(identity.tenantId) !== tenantId ||
+      identity.impersonating
+    ) {
+      return yield* new CapacityTargetError({ reason: 'staff identity or company does not match fixture' });
+    }
+    return identity.principalId;
+  });
 
 const availableRevision = (account: StaffAccount, composition: typeof ShellCompositionSchema.Type) =>
   composition.state === 'available'
     ? Effect.succeed(composition.compositionRevision)
     : Effect.fail(new CapacityTargetError({ reason: `composition of ${account.key} is ${composition.state}` }));
 
+export type RegisterSignOut = (signOut: Effect.Effect<unknown, unknown>) => Effect.Effect<void>;
+
+const closeSession = (failed: Ref.Ref<number>, signOut: Effect.Effect<unknown, unknown>) =>
+  Effect.gen(function* close() {
+    const result = yield* Effect.exit(signOut.pipe(Effect.timeout('10 seconds')));
+    if (Exit.isFailure(result)) {
+      yield* Ref.update(failed, (count) => count + 1);
+      yield* Console.error('Search capacity: staff sign-out was not confirmed');
+    }
+  });
+
+/** Close even partially authenticated sessions before publishing a successful manifest or verdict. */
+export const withStaffSessions = <A, E, R>(use: (register: RegisterSignOut) => Effect.Effect<A, E, R>) =>
+  Effect.gen(function* staffSessions() {
+    const failed = yield* Ref.make(0);
+    const value = yield* Effect.scopedWith((scope) =>
+      use((signOut) => Scope.addFinalizer(scope, closeSession(failed, signOut))),
+    );
+    return { failedSignOuts: yield* Ref.get(failed), value };
+  });
+
 /**
  * Signs one staff account in with its own cookie jar, selects its company when the manifest names one, and reads the
  * composition revision the Shell currently serves to it. The password is used only as the sign-in body.
  */
 export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* signIn(
+  registerSignOut: RegisterSignOut,
   target: CapacityTarget,
   account: StaffAccount,
   password: Redacted.Redacted,
+  tenantId: string,
 ) {
   const jar = yield* Ref.make<readonly Cookies.Cookie[]>([]);
   const client = (yield* HttpClient.HttpClient).pipe(
     HttpClient.mapRequest(HttpClientRequest.setHeaders({ origin: target.origin.origin })),
     HttpClient.withCookiesRef(jar),
   );
+  const signOutStep = 'staff sign-out';
+  yield* registerSignOut(
+    client
+      .execute(
+        HttpClientRequest.post(urlOf(target, `${shellApi}/auth/sign-out`)).pipe(HttpClientRequest.bodyJsonUnsafe({})),
+      )
+      .pipe(
+        Effect.mapError(setupFailure(signOutStep)),
+        Effect.flatMap(setupAnswer(signOutStep, SignOutResponseSchema)),
+      ),
+  );
   const signInStep = `sign-in of ${account.key}`;
-  yield* client
+  const { identity } = yield* client
     .execute(
       HttpClientRequest.post(urlOf(target, `${shellApi}/auth/sign-in`)).pipe(
         HttpClientRequest.bodyJsonUnsafe({ email: account.email, password: Redacted.value(password) }),
       ),
     )
-    .pipe(Effect.mapError(setupFailure(signInStep)), Effect.flatMap(requireOk(signInStep)));
-  const sessionStep = `session of ${account.key}`;
-  const session = yield* client
-    .execute(HttpClientRequest.get(urlOf(target, `${shellApi}/auth/session`)))
-    .pipe(Effect.mapError(setupFailure(sessionStep)), Effect.flatMap(setupAnswer(sessionStep, SessionSchema)));
-  if (session.state !== 'authenticated') {
-    return yield* new CapacityTargetError({ reason: `session of ${account.key} is ${session.state}` });
+    .pipe(Effect.mapError(setupFailure(signInStep)), Effect.flatMap(setupAnswer(signInStep, SignInResponseSchema)));
+  if (identity.email !== account.email || identity.tenantId !== tenantId || identity.impersonating) {
+    return yield* new CapacityTargetError({ reason: 'staff sign-in does not match fixture' });
   }
   if (account.legalEntityId !== undefined) {
     const switchStep = `company selection of ${account.key}`;
@@ -144,6 +208,10 @@ export const signInStaff = Effect.fn('SearchCapacity.signInStaff')(function* sig
         ),
       )
       .pipe(Effect.mapError(setupFailure(switchStep)), Effect.flatMap(requireOk(switchStep)));
+  }
+  const principalId = yield* verifyStaffSession(client, target.origin, account.email, account.legalEntityId, tenantId);
+  if (principalId !== identity.principalId) {
+    return yield* new CapacityTargetError({ reason: 'staff principal changed after sign-in' });
   }
   const compositionStep = `composition of ${account.key}`;
   const composition = yield* client
@@ -192,22 +260,6 @@ export const issueStorefrontToken = Effect.fn('SearchCapacity.issueStorefrontTok
   return Redacted.make(issued.access_token);
 });
 
-const MarkerSchema = Schema.Struct({
-  marker: Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String }),
-});
-
-/** The source revision and build a deployed unit reports on its readiness endpoint. */
-export const readDeployedMarker = Effect.fn('SearchCapacity.readDeployedMarker')(function* readMarker(
-  target: CapacityTarget,
-  readinessPath: string,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const answer = yield* client
-    .execute(HttpClientRequest.get(urlOf(target, readinessPath)))
-    .pipe(Effect.mapError(setupFailure(readinessPath)), Effect.flatMap(setupAnswer(readinessPath, MarkerSchema)));
-  return { buildMarker: answer.marker.buildMarker, path: readinessPath, sourceRevision: answer.marker.sourceRevision };
-});
-
 /** Elapsed milliseconds of an effect on the monotonic clock, with its result. */
 const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* measureElapsed() {
@@ -216,29 +268,6 @@ const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const ended = yield* Clock.monotonicTimeNanos;
     return { elapsedMs: Number(ended - started) / 1_000_000, result };
   });
-
-/** The network floor between the runner and the origin: sequential readiness round trips, reported, never subtracted. */
-export const measureNetworkFloor = Effect.fn('SearchCapacity.networkFloor')(function* networkFloor(
-  target: CapacityTarget,
-  readinessPath: string,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const roundTrip = timed(
-    client.execute(HttpClientRequest.get(urlOf(target, readinessPath))).pipe(Effect.flatMap(({ text }) => text)),
-  );
-  const samples = yield* Effect.forEach(
-    Array.from({ length: 20 }, (_, index) => index),
-    () => roundTrip,
-  );
-  const sorted = samples
-    .flatMap(({ elapsedMs, result }) => (Result.isSuccess(result) ? [elapsedMs] : []))
-    .toSorted((left, right) => left - right);
-  return {
-    medianMs: sorted[Math.floor(sorted.length / 2)] ?? null,
-    minMs: sorted[0] ?? null,
-    samples: sorted.length,
-  };
-});
 
 /** One raw HTTP exchange of an attempt: what the timed part of an attempt hands to the oracle. */
 interface Exchange {
@@ -266,20 +295,69 @@ const exchange = (
       ),
     );
 
-const ProblemCodeSchema = Schema.fromJsonString(
-  Schema.Struct({ code: Schema.optionalKey(Schema.String), error: Schema.optionalKey(Schema.String) }),
-);
+const decodeReadiness = Schema.decodeUnknownResult(Schema.fromJsonString(commerceStorefrontApiReadinessSchema));
 
-const refusal = (completed: Exchange): AttemptOutcome =>
-  Result.match(Schema.decodeUnknownResult(ProblemCodeSchema)(completed.body), {
-    onFailure: (): AttemptOutcome => ({ kind: 'refused', status: completed.status }),
-    onSuccess: ({ code, error }): AttemptOutcome => {
-      const named = code ?? error;
-      return named === undefined
-        ? { kind: 'refused', status: completed.status }
-        : { code: named, kind: 'refused', status: completed.status };
-    },
-  });
+export interface EdgePin {
+  readonly buildMarker: string;
+  readonly sourceRevision: string;
+}
+
+// A reusable edge confirms its own build, not the revision of the rest of the installed app.
+export const observeEdge = Effect.fn('SearchCapacity.observeEdge')(function* observeEdge(
+  target: CapacityTarget,
+  expected: EdgePin,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const request = HttpClientRequest.get(urlOf(target, edge.readinessPath));
+  const { elapsedMs, result } = yield* timed(exchange(client, request).pipe(Effect.timeout(target.timeout)));
+  if (Result.isFailure(result) || result.success.status !== 200 || result.success.cacheHeader !== null) {
+    return yield* new CapacityTargetError({ reason: 'storefront readiness was unavailable or cached' });
+  }
+  const decoded = decodeReadiness(result.success.body);
+  if (Result.isFailure(decoded)) {
+    return yield* new CapacityTargetError({ reason: 'storefront did not confirm readiness' });
+  }
+  const { appId, build, buildMarker, packageName, sourceRevision, surface, unitId } = decoded.success.marker;
+  if (
+    appId !== edge.ownerId ||
+    unitId !== `app/${edge.ownerId}` ||
+    packageName !== `@app/${edge.ownerId}` ||
+    surface !== 'api' ||
+    !/^[a-f0-9]{40}$/u.test(sourceRevision) ||
+    !/^[a-f0-9]{64}$/u.test(buildMarker) ||
+    sourceRevision !== expected.sourceRevision ||
+    build !== buildMarker ||
+    buildMarker !== expected.buildMarker
+  ) {
+    return yield* new CapacityTargetError({
+      reason: 'storefront edge identity, revision or build does not match the pin',
+    });
+  }
+  return { elapsedMs, marker: { buildMarker, path: edge.readinessPath, sourceRevision } };
+});
+
+/** Network floor: use only fresh observations of the pinned edge. Never subtract it from a timed attempt. */
+export const measureNetworkFloor = Effect.fn('SearchCapacity.networkFloor')(function* networkFloor(
+  target: CapacityTarget,
+  pin: EdgePin,
+) {
+  const samples = yield* Effect.forEach(Array.from({ length: 20 }), () => observeEdge(target, pin));
+  const sorted = samples.map(({ elapsedMs }) => elapsedMs).toSorted((left, right) => left - right);
+  return {
+    medianMs: sorted[Math.floor(sorted.length / 2)] ?? null,
+    minMs: sorted[0] ?? null,
+    samples: sorted.length,
+  };
+});
+
+const decodeProblemCode = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Struct({ code: Schema.String })));
+
+const refusal = ({ body, status }: Exchange): AttemptOutcome => {
+  const result = decodeProblemCode(body);
+  return Result.isSuccess(result) && Object.hasOwn(storefrontProblemCatalogue, result.success.code)
+    ? { code: result.success.code, kind: 'refused', status }
+    : { kind: 'refused', status };
+};
 
 /** The outcome of a completed exchange: a cache hit, a refusal with its status and code, or the oracle's verdict. */
 const outcomeOf = (attempt: ScheduledAttempt, completed: Exchange): AttemptOutcome => {
@@ -288,6 +366,9 @@ const outcomeOf = (attempt: ScheduledAttempt, completed: Exchange): AttemptOutco
   }
   if (completed.status < 200 || completed.status > 299) {
     return refusal(completed);
+  }
+  if (completed.status !== 200) {
+    return { kind: 'wrong-answer', reason: `expected HTTP 200, got ${String(completed.status)}` };
   }
   return judgeAnswer(attempt.question, completed.body);
 };
@@ -354,7 +435,7 @@ const governedRead = (session: StaffSession, target: CapacityTarget, attempt: Sc
     ),
   ).pipe(
     Effect.flatMap((minted) => {
-      if (minted.status !== 200) {
+      if (minted.status !== 200 || minted.cacheHeader !== null) {
         return Effect.succeed(minted);
       }
       const context = decodeGatewayContext(minted.body);
@@ -490,31 +571,158 @@ const prepareSend = (
     }),
   );
 
+/** Error texts of a connection the server or a proxy closed mid-exchange: counted as resets, apart from other faults. */
+const RESET = /ECONNRESET|EPIPE|UND_ERR_SOCKET|other side closed|socket hang up|connection reset/iu;
+
+/** One link of an error's cause chain: what tells a reset apart, and where the chain goes on. */
+const CauseLinkSchema = Schema.Struct({
+  cause: Schema.optionalKey(Schema.Unknown),
+  code: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.Unknown),
+});
+const decodeCauseLink = Schema.decodeUnknownOption(CauseLinkSchema);
+
+/** The messages and codes along a failure's cause chain (at most six links deep). */
+const causeText = (error: HttpClientError.HttpClientError): string => {
+  const parts: string[] = [];
+  let links = [decodeCauseLink(error)];
+  for (let depth = 0; depth < 6; depth += 1) {
+    const present = links.flatMap((link) => Option.toArray(link));
+    parts.push(...present.flatMap(({ code = '', message = '' }) => [message, code]));
+    links = present.flatMap(({ cause, reason }) => [decodeCauseLink(cause), decodeCauseLink(reason)]);
+  }
+  return parts.join(' ');
+};
+
+export const transportOutcome = (error: HttpClientError.HttpClientError): AttemptOutcome =>
+  RESET.test(causeText(error)) ? { kind: 'reset', reason: error._tag } : { kind: 'transport', reason: error._tag };
+
 const finishedOutcome = (
   attempt: ScheduledAttempt,
   result: Result.Result<Option.Option<Exchange>, HttpClientError.HttpClientError>,
 ): AttemptOutcome => {
   if (Result.isFailure(result)) {
-    return { kind: 'transport', reason: result.failure._tag };
+    return transportOutcome(result.failure);
   }
   return Option.isSome(result.success) ? outcomeOf(attempt, result.success.value) : { kind: 'timeout' };
 };
+
+/** The public route an attempt asks, as the report groups it. */
+export const routeOf = (question: ScheduledAttempt['question']): string =>
+  Match.value(question).pipe(
+    Match.discriminatorsExhaustive('class')({
+      operator: ({ operation }) =>
+        operation.kind === 'open-hit'
+          ? `${shellApi}/shell/resource`
+          : `commerce-search /reads/search-${operation.kind}`,
+      'staff.full': () => `${shellApi}/shell/search`,
+      'staff.suggestions': () => `${shellApi}/shell/search-suggestions`,
+      'storefront.full': () => `${storefrontApi}${storefrontRoutes['storefront.full']}`,
+      'storefront.listing': () => `${storefrontApi}${storefrontRoutes['storefront.listing']}`,
+      'storefront.suggestions': () => `${storefrontApi}${storefrontRoutes['storefront.suggestions']}`,
+    }),
+  );
 
 /**
  * Runs one scheduled attempt exactly once. The clock covers sending the request and reading the last byte of the
  * answer; decoding and the oracle run after it stops. A timeout ends the attempt as a failure at the timeout.
  */
-export const runAttempt = (target: CapacityTarget, clients: CapacityClients, attempt: ScheduledAttempt) =>
+const measureSend = (target: CapacityTarget, attempt: ScheduledAttempt, send: Send) =>
   Effect.gen(function* attemptOnce() {
-    const send = yield* prepareSend(target, clients, attempt);
     const { elapsedMs, result } = yield* timed(send.pipe(Effect.timeoutOption(target.timeout)));
     return {
       capacityClass: attempt.question.class,
       cohort: attempt.cohort,
       elapsedMs,
       outcome: finishedOutcome(attempt, result),
+      phase: attempt.phase,
       questionId: attempt.question.id,
+      route: routeOf(attempt.question),
       sequence: attempt.sequence,
       window: attempt.window,
     } satisfies AttemptRecord;
   });
+
+export const runAttempt = (target: CapacityTarget, clients: CapacityClients, attempt: ScheduledAttempt) =>
+  prepareSend(target, clients, attempt).pipe(Effect.flatMap((send) => measureSend(target, attempt, send)));
+
+/** Bracket only the timed HTTP attempt (including a governed read's mint), never setup or the oracle. */
+const observeAttempt = (
+  target: CapacityTarget,
+  attempt: ScheduledAttempt,
+  send: Send,
+  segment: { active: number; started: number },
+) =>
+  Effect.gen(function* observe() {
+    let inFlightAtStart = 0;
+    let startOrdinal = -1;
+    let startsAtFinish = 0;
+    const observed = Effect.suspend(() => {
+      segment.active += 1;
+      inFlightAtStart = segment.active;
+      startOrdinal = segment.started;
+      segment.started += 1;
+      return send.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            startsAtFinish = segment.started;
+            segment.active -= 1;
+          }),
+        ),
+      );
+    });
+    const record = yield* measureSend(target, attempt, observed);
+    return { ...record, inFlightAtStart, startOrdinal, startsAtFinish };
+  });
+
+/** One safety latch for the whole run, including failures separated by successes or segment boundaries. */
+export const capacityDispatcher = (target: CapacityTarget, clients: CapacityClients) => {
+  let failures = 0;
+  let stop: CapacityStop | null = null;
+  return (segment: ScheduleSegment) =>
+    Effect.gen(function* dispatchSegment() {
+      const records: MeasuredAttempt[] = [];
+      let next = 0;
+      const inFlight = { active: 0, started: 0 };
+      const dispatch = Effect.gen(function* dispatchNext() {
+        const attempt = segment.attempts[next];
+        next += 1;
+        if (attempt === undefined || stop !== null) {
+          return null;
+        }
+        const send = yield* prepareSend(target, clients, attempt);
+        // The worker may have been preparing a body when another request tripped the latch.
+        return stop === null ? yield* observeAttempt(target, attempt, send, inFlight) : null;
+      });
+      // Stop pulling, not the workers already in HTTP. Their original deadlines still bound the drain.
+      const worker = Effect.whileLoop({
+        body: () => dispatch,
+        step: (record) => {
+          if (record === null) {
+            return;
+          }
+          records.push(record);
+          if (record.outcome.kind === 'answered') {
+            return;
+          }
+          failures += 1;
+          if (failures === CAPACITY_FAILURE_STOP) {
+            stop = {
+              failureCount: failures,
+              label: segment.label,
+              outcome: record.outcome.kind,
+              sequence: record.sequence,
+              window: segment.window,
+            };
+          }
+        },
+        while: () => stop === null && next < segment.attempts.length,
+      });
+      yield* Effect.forEach(segment.attempts.slice(0, CAPACITY_IN_FLIGHT), () => worker, {
+        concurrency: CAPACITY_IN_FLIGHT,
+        discard: true,
+      });
+      return { records: records.toSorted((a, b) => a.sequence - b.sequence), stop };
+    });
+};

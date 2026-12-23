@@ -565,6 +565,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'assortment-set-composition-v1': 'hidden',
     'set-product-category-assignments-recovery': 'hidden',
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
+    'attribute-definition-detail': {
+      title: {
+        cs: 'Detail definice atributu',
+        en: 'Attribute definition details',
+      },
+    },
     'bind-initial-variant-source-recovery': OntosMcpHidden,
     'brand-current': {
       title: {
@@ -600,6 +606,9 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     // Owner-to-owner build/verifier read; never a general agent tool.
     'catalog-search-currentness': OntosMcpHidden,
     // Owner-to-owner build/verifier read; never a general agent tool.
+    'catalog-retail-search-pricing': OntosMcpHidden,
+    'catalog-search-pricing': OntosMcpHidden,
+    'catalog-search-selections': OntosMcpHidden,
     'catalog-search-source': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'catalog-source-product-page': OntosMcpHidden,
@@ -626,6 +635,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     'confirm-gtin-recovery': 'hidden',
     'confirm-variant-combination-recovery': 'hidden',
+    'controlled-attribute-value-detail': {
+      title: {
+        cs: 'Detail řízené hodnoty atributu',
+        en: 'Controlled attribute value details',
+      },
+    },
     'correct-gtin-recovery': 'hidden',
     'correct-product-recovery': 'hidden',
     'correct-sku-recovery': 'hidden',
@@ -646,6 +661,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'customer-product-page': OntosMcpHidden,
     'decide-product-type-unnecessary-recovery': 'hidden',
     // Owner-to-owner build/verifier read; never a general agent tool.
+    'counterparty-classification-fence': 'hidden',
     'discovery-classifications': OntosMcpHidden,
     'effective-attribute-values-current': {
       title: {
@@ -704,6 +720,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     'mark-gtin-unresolved-recovery': 'hidden',
     'move-product-category-recovery': 'hidden',
+    'package-definition-detail': {
+      title: {
+        cs: 'Detail definice balení',
+        en: 'Package definition details',
+      },
+    },
     'package-definition-history': {
       title: {
         cs: 'Historie definice balení',
@@ -771,6 +793,18 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Current product sizes',
       },
     },
+    'product-type-detail': {
+      title: {
+        cs: 'Detail typu produktu',
+        en: 'Product type details',
+      },
+    },
+    'product-unit-detail': {
+      title: {
+        cs: 'Detail produktové jednotky',
+        en: 'Product unit details',
+      },
+    },
     'product-variant-snapshot': {
       title: {
         cs: 'Přehled variant produktu',
@@ -778,7 +812,6 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'promote-package-definition-recovery': 'hidden',
-    'public-category-search': 'hidden',
     'publish-product-configuration-recovery': 'hidden',
     'quantity-basis-compatibility': 'hidden',
     'quantity-preparation': 'hidden',
@@ -855,6 +888,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     'update-product-recovery': 'hidden',
     'variant-codes': OntosMcpHidden,
+    'variant-detail': {
+      title: {
+        cs: 'Detail varianty',
+        en: 'Variant details',
+      },
+    },
     'variant-gtin-assignments': OntosMcpHidden,
     'variant-history': {
       title: {

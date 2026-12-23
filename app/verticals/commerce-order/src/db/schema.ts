@@ -17,7 +17,8 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { Schema } from 'effect';
 import type { AnyPgColumn, PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
-import type { CommittedOrderSchema, OrderAcceptanceBundleEncoded } from '../../shared/domain/order-commitment.ts';
+
+import type { CommittedOrderSchema } from '../../shared/domain/order-commitment.ts';
 
 export const COMMERCE_ORDER_SCHEMA_NAME = 'commerce_order';
 export const commerceOrderSchema = pgSchema(COMMERCE_ORDER_SCHEMA_NAME);
@@ -51,7 +52,7 @@ export const acceptanceBundles = commerceOrderSchema.table.withRLS(
     bundleHash: text('bundle_hash').notNull(),
     bundleId: text('bundle_id').notNull(),
     buyerPrincipalId: uuid('buyer_principal_id').notNull(),
-    snapshot: jsonb('snapshot').$type<OrderAcceptanceBundleEncoded>().notNull(),
+    snapshot: jsonb('snapshot').$type<Schema.Json>().notNull(),
   },
   (table) => [
     unique('order_bundles_scope_id_uk').on(table.tenantId, table.legalEntityId, table.bundleId),
@@ -120,7 +121,11 @@ const commitmentTables = {
       orderId: text('order_id').notNull(),
       orderNumber: text('order_number').notNull(),
       snapshot: jsonb('snapshot')
-        .$type<Omit<typeof CommittedOrderSchema.Encoded, 'consumptionStatus' | 'orderNumber'>>()
+        .$type<
+          Readonly<Record<string, Schema.Json>> & {
+            readonly acceptedAt: typeof CommittedOrderSchema.fields.acceptedAt.Encoded;
+          }
+        >()
         .notNull(),
     },
     (table): PgTableExtraConfigValue[] => [

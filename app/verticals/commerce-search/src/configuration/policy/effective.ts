@@ -1,3 +1,4 @@
+import { CORE_SEARCH_MAX_GROUP_PAGE_SIZE } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Schema } from 'effect';
 
 import type { CapabilityRequirement } from '../../capabilities/validation.ts';
@@ -248,13 +249,44 @@ const UnsupportedSortProblemSchema = Schema.Struct({
 });
 export type UnsupportedSortProblem = typeof UnsupportedSortProblemSchema.Type;
 
-/** Texts no group owner matches: Catalog's public Category search reads the label, Content's page search the title. */
-const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION', 'CONTENT_TEXT']);
+/** Texts no group owner matches: Catalog's public Category search reads the label, not the description. */
+const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION']);
 const UnsupportedFieldProblemSchema = Schema.Struct({
   code: Schema.Literal('UNSUPPORTED_FIELD'),
   path: Schema.Tuple([Schema.Literal(FIELDS), unsupportedFields, Schema.Literal(ENABLED)]),
 });
 export type UnsupportedFieldProblem = typeof UnsupportedFieldProblemSchema.Type;
+
+/**
+ * The most suggestions one group answers: the Product page bound of the Product query and the most hits one Core group
+ * page returns. Their sum is the supported total; 24/24/24 is the verified maximum combination.
+ */
+export const SUGGESTION_LIMIT_MAXIMA = {
+  [CATEGORIES]: CORE_SEARCH_MAX_GROUP_PAGE_SIZE,
+  [CONTENT]: CORE_SEARCH_MAX_GROUP_PAGE_SIZE,
+  products: 24,
+} as const;
+const suggestionGroups = Schema.Literals([CATEGORIES, CONTENT, 'products']);
+const UnsupportedLimitProblemSchema = Schema.Struct({
+  code: Schema.Literal('UNSUPPORTED_LIMIT'),
+  path: Schema.Tuple([Schema.Literal(AUTOCOMPLETE_LIMITS), suggestionGroups]),
+});
+export type UnsupportedLimitProblem = typeof UnsupportedLimitProblemSchema.Type;
+
+/** A Category or Content group in use whose owner has no enabled field it matches: it could only ever answer empty. */
+const groupFields = {
+  [CATEGORIES]: ['CATEGORY_TITLE'],
+  [CONTENT]: ['CONTENT_TITLE', 'CONTENT_TEXT'],
+} as const;
+
+/** Whether a storefront answers an owner group at all: in Full Search, or in suggestions with a positive limit. */
+export const discoveryGroupActive = (options: SearchOptions, group: typeof CATEGORIES | typeof CONTENT): boolean =>
+  options.fullSearch[group] || (options.autocompleteEnabled && options.autocompleteLimits[group] > 0);
+const UnmatchableGroupProblemSchema = Schema.Struct({
+  code: Schema.Literal('UNMATCHABLE_GROUP'),
+  path: Schema.Tuple([Schema.Literals([FULL_SEARCH, AUTOCOMPLETE_LIMITS]), Schema.Literals([CATEGORIES, CONTENT])]),
+});
+export type UnmatchableGroupProblem = typeof UnmatchableGroupProblemSchema.Type;
 
 const facetCapability = (key: FacetSelectionKey): CapabilityRequirement['capability'] =>
   Match.value(key).pipe(
@@ -318,23 +350,36 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
   const catalogUses: CatalogUseRequirement[] = [];
   const activeGroups: SearchGroup[] = [PRODUCTS_GROUP];
   const requirements: CapabilityRequirement[] = [requirement(catalogSource, FULL_SEARCH, 'products')];
+  const groupProblems: (UnsupportedLimitProblem | UnmatchableGroupProblem)[] = [];
+  for (const group of suggestionGroups.literals) {
+    if (options.autocompleteLimits[group] > SUGGESTION_LIMIT_MAXIMA[group]) {
+      groupProblems.push({ code: 'UNSUPPORTED_LIMIT', path: [AUTOCOMPLETE_LIMITS, group] });
+    }
+  }
   for (const group of [CATEGORIES, CONTENT] as const) {
-    const [search, suggestions] = [
-      options.fullSearch[group],
-      options.autocompleteEnabled && options.autocompleteLimits[group] > 0,
-    ];
+    const search = options.fullSearch[group];
+    const suggestions = options.autocompleteEnabled && options.autocompleteLimits[group] > 0;
     const [searchGroup, capability] =
       group === CATEGORIES
         ? ([CATEGORIES_GROUP, categoryPublic] as const)
         : ([CONTENT_GROUP, contentPublication] as const);
-    if (search || suggestions) {
+    const matchable = options.fields.some(
+      ({ enabled, key }) => enabled && groupFields[group].some((field) => field === key.kind),
+    );
+    if (discoveryGroupActive(options, group)) {
       activeGroups.push(searchGroup);
     }
     if (search) {
       requirements.push(requirement(capability, FULL_SEARCH, group));
+      if (!matchable) {
+        groupProblems.push({ code: 'UNMATCHABLE_GROUP', path: [FULL_SEARCH, group] });
+      }
     }
     if (suggestions) {
       requirements.push(requirement(capability, AUTOCOMPLETE_LIMITS, group));
+      if (!matchable) {
+        groupProblems.push({ code: 'UNMATCHABLE_GROUP', path: [AUTOCOMPLETE_LIMITS, group] });
+      }
     }
   }
   const fieldProblems = collectFieldRequirements(options.fields, activeGroups, requirements, catalogUses);
@@ -361,10 +406,13 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       requirements.push(requirement('semantic.rerank', 'membershipMode'));
     }
   }
-  return { catalogUses, problems, requirements };
+  return { activationProblems: groupProblems, catalogUses, problems, requirements };
 };
 
-/** Installation, owner authorization and unsupported options are independent readiness checks. */
+/**
+ * Installation, owner authorization and unsupported options are independent readiness checks. `activationProblems` are
+ * shapes a revision may no longer go live with; a revision already active with one keeps serving as it did.
+ */
 export const effectiveCapabilityRequirements = Effect.fn('CommerceSearch.effectiveCapabilityRequirements')(
   (policy: EffectivePolicy) => Effect.sync(() => collectRequirements(policy)),
 );

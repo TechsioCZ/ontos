@@ -12,6 +12,7 @@ import { DatabaseConfigLive, loadDatabaseConnectionPair } from '../src/db/config
 import { DATABASE_CONNECTION_TOPOLOGIES, verifyDatabaseConnectionCapacity } from '../src/db/pool-configuration.ts';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -96,6 +97,7 @@ const SHARED_ROLE = SHARED_RUNTIME_IDENTITY.role;
 const REQUEST_ROLE = PARTY_REGISTRY_REQUEST_IDENTITY.role;
 const WORKER_ROLE = PARTY_REGISTRY_WORKER_IDENTITY.role;
 const ASSORTMENT_ROLE = ASSORTMENT_REQUEST_IDENTITY.role;
+const ASSORTMENT_WORKER_ROLE = ASSORTMENT_WORKER_IDENTITY.role;
 const COMPOSITION_AUTHORITY_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
 
 interface ExpectedPolicy {
@@ -143,6 +145,7 @@ const STRUCTURED_SEARCH_OWNER_TABLES = [
   'search_structured_keys',
   'search_structured_members',
   'search_structured_occurrences',
+  'search_structured_staff_aliases',
   'search_structured_staff_versions',
   'search_structured_text_segments',
   'search_structured_typo_terms',
@@ -416,6 +419,7 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
     search_structured_members: sharedSearchPolicies('search_structured_members', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_occurrences: sharedSearchPolicies('search_structured_occurrences', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_scopes: sharedSearchPolicies('search_structured_scopes', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_staff_aliases: sharedSearchPolicies('search_structured_staff_aliases', ['select']),
     search_structured_staff_versions: sharedSearchPolicies('search_structured_staff_versions', ['select', 'delete']),
     search_structured_text_segments: sharedSearchPolicies(
       'search_structured_text_segments',
@@ -697,8 +701,11 @@ interface StructuredSearchRoutine {
   readonly volatility: 's' | 'v';
 }
 
-/** The runtime, the dedicated owner request logins and the Party worker (its unit's first build) write staff units through these routines. */
-const STAFF_WRITER_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
+/**
+ * The runtime, the dedicated owner request logins and the Party and Assortment workers (their units' first builds)
+ * write staff units through these routines.
+ */
+const STAFF_WRITER_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE, ASSORTMENT_WORKER_ROLE];
 const readRoutine = (signature: string): StructuredSearchRoutine => ({
   executors: [SHARED_ROLE],
   securityDefiner: true,
@@ -733,6 +740,10 @@ const STRUCTURED_SEARCH_ROUTINES: readonly StructuredSearchRoutine[] = [
     'v',
   ),
   staffRoutine('core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)', 'v'),
+  staffRoutine(
+    'core.search_structured_staff_alias(uuid,bigint,text,text,text,text,text[],text[],text,text,boolean)',
+    'v',
+  ),
   internalStaffRoutine('core.search_structured_staff_admit(uuid,text)', 's'),
   internalStaffRoutine(
     'core.search_structured_staff_judge(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
@@ -753,7 +764,9 @@ const verifyStructuredSearchRoutines = Effect.gen(function* verifyStructuredSear
   const database = yield* CoreDatabase;
   const unhardened: string[] = [];
   for (const { executors, securityDefiner, signature, volatility } of STRUCTURED_SEARCH_ROUTINES) {
-    const deniedRoles = COMPOSITION_AUTHORITY_ROLES.filter((role) => !executors.includes(role));
+    const deniedRoles = [...COMPOSITION_AUTHORITY_ROLES, ASSORTMENT_WORKER_ROLE].filter(
+      (role) => !executors.includes(role),
+    );
     const [routine] = yield* database.executor
       .execute<{ hardened: boolean }>(
         sql`
@@ -1220,6 +1233,7 @@ const STRUCTURED_CODES_TABLE = 'search_structured_codes';
 const STRUCTURED_TYPO_TERMS_TABLE = 'search_structured_typo_terms';
 const STRUCTURED_UNITS_TABLE = 'search_structured_units';
 const STRUCTURED_STAFF_VERSIONS_TABLE = 'search_structured_staff_versions';
+const STRUCTURED_STAFF_ALIASES_TABLE = 'search_structured_staff_aliases';
 const STRUCTURED_TEXT_SEGMENTS_TABLE = 'search_structured_text_segments';
 const STRUCTURED_OCCURRENCES_TABLE = 'search_structured_occurrences';
 const STRUCTURED_VALUE_SUMMARIES_TABLE = 'search_structured_value_summaries';
@@ -1439,6 +1453,22 @@ const STRUCTURED_INDEXES = [
     name: 'core_search_structured_entries_lex_gin',
     predicate: null,
     table: STRUCTURED_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: ['related_refs'],
+    method: GIN,
+    name: 'core_search_structured_entries_related_gin',
+    predicate: 'related_refs IS NOT NULL',
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: [...TENANT_SCOPE_UNIT_COLUMNS, 'record_key'],
+    method: BTREE,
+    name: 'core_search_structured_staff_aliases_record_idx',
+    predicate: null,
+    table: STRUCTURED_STAFF_ALIASES_TABLE,
     unique: false,
   },
   {
@@ -1744,6 +1774,14 @@ const STRUCTURED_FOREIGN_KEYS = [
     parent: LEGAL_ENTITIES_TABLE,
     parentColumns: [TENANT_COLUMN, LEGAL_ENTITY_COLUMN],
     table: STRUCTURED_STAFF_VERSIONS_TABLE,
+  },
+  {
+    columns: TENANT_SCOPE_UNIT_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_staff_aliases_unit_fk',
+    parent: STRUCTURED_UNITS_TABLE,
+    parentColumns: TENANT_SCOPE_UNIT_COLUMNS,
+    table: STRUCTURED_STAFF_ALIASES_TABLE,
   },
   {
     columns: TENANT_SCOPE_UNIT_COLUMNS,

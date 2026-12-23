@@ -1,10 +1,10 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Result, Schema } from 'effect';
+import { Predicate, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { CreateRulePayload } from '../actions/policy-administration.ts';
 
-const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
+export const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
   Schema.Union([
     Schema.Null,
     Schema.Boolean,
@@ -14,13 +14,15 @@ const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
     Schema.Record(Schema.String, CanonicalJsonSchema),
   ]),
 );
-const CanonicalJsonRecordSchema = Schema.Record(Schema.String, CanonicalJsonSchema);
 const JsonStringSchema = Schema.fromJsonString(CanonicalJsonSchema);
-const canonicalJson = (value: Schema.Json): Schema.Json => {
+// The codec checks the full tree. Sorting only needs the node kind, not another
+// recursive validation of every descendant at each object along its path.
+const isJsonObject = (value: Schema.Json): value is Schema.JsonObject => Predicate.isObject(value);
+export const canonicalJson = (value: Schema.Json): Schema.Json => {
   if (Array.isArray(value)) {
     return value.map(canonicalJson);
   }
-  if (Schema.is(CanonicalJsonRecordSchema)(value)) {
+  if (isJsonObject(value)) {
     return Object.fromEntries(
       Object.entries(value)
         .toSorted(([left], [right]) => left.localeCompare(right, 'en'))

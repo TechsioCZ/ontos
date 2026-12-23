@@ -59,29 +59,27 @@ export const CorrectStockPositionAuditEvidenceSchema = Schema.Struct({
   positionId: StockPositionRefSchema.fields.resourceId,
   sourceReference: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
 });
-const domainEvents = {
+export const stockCorrectionEvents = {
   [APPLIED_EVENT]: correctionEventPayloadSchema,
   [INDETERMINATE_EVENT]: correctionEventPayloadSchema,
   [STOCK_POSITION_EVIDENCE_CHANGED_EVENT]: StockPositionEvidenceChangedOutboxPayloadSchema,
 } as const;
 
-export const handleCorrectStockPosition = Effect.fn('CorrectStockPositionAction.handle')(function* handle(
-  payload: typeof CorrectStockPositionPayloadSchema.Type,
-  context: ActionHandlerContext<typeof domainEvents, StockCorrectionService>,
+export const publishStockCorrection = Effect.fn('Inventory.publishStockCorrection')(function* publish(
+  result: typeof CorrectStockPositionResultSchema.Type,
+  context: Pick<
+    ActionHandlerContext<typeof stockCorrectionEvents, StockCorrectionService>,
+    'recordDataAccess' | 'recordAuditEvidence' | 'addDomainEvent' | 'addOutboxMessage'
+  >,
 ) {
-  const result = yield* context.services.correct(payload, {
-    actionInvocationId: context.actionInvocationId,
-    principalId: context.scope.principalId,
-    tenantId: context.scope.tenantId,
-  });
   yield* context.recordDataAccess({
     accessKind: 'read',
-    queryHash: `stock-correction:${payload.correctionId}`,
+    queryHash: `stock-correction:${result.correction.correctionId}`,
     resultCount: result.outcome === 'EXACT_REPLAY' ? 1 : 0,
     servingModuleKey: MODULE_KEY,
     targetModuleKey: MODULE_KEY,
-    targetResourceId: payload.positionRef.resourceId,
-    targetResourceType: payload.positionRef.resourceType,
+    targetResourceId: result.correction.positionRef.resourceId,
+    targetResourceType: result.correction.positionRef.resourceType,
   });
   if (result.outcome !== 'EXACT_REPLAY') {
     const eventType: typeof APPLIED_EVENT | typeof INDETERMINATE_EVENT = Match.value(result.correction).pipe(
@@ -94,8 +92,8 @@ export const handleCorrectStockPosition = Effect.fn('CorrectStockPositionAction.
       payloadJson: { correction: result.correction },
       producerModuleKey: MODULE_KEY,
       subjectModuleKey: MODULE_KEY,
-      subjectResourceId: payload.positionRef.resourceId,
-      subjectResourceType: payload.positionRef.resourceType,
+      subjectResourceId: result.correction.positionRef.resourceId,
+      subjectResourceType: result.correction.positionRef.resourceType,
     });
     const isMaterialEvidenceChange = Match.value(result.correction).pipe(
       Match.tag('INDETERMINATE', () => true),
@@ -145,6 +143,30 @@ export const handleCorrectStockPosition = Effect.fn('CorrectStockPositionAction.
   return result;
 });
 
+export const handleCorrectStockPosition = Effect.fn('CorrectStockPositionAction.handle')(function* handle(
+  payload: typeof CorrectStockPositionPayloadSchema.Type,
+  context: ActionHandlerContext<typeof stockCorrectionEvents, StockCorrectionService>,
+) {
+  const result = yield* context.services.correct(payload, {
+    actionInvocationId: context.actionInvocationId,
+    principalId: context.scope.principalId,
+    tenantId: context.scope.tenantId,
+  });
+  return yield* publishStockCorrection(result, context);
+});
+
+export const stockCorrectionPorts = (
+  transaction: Parameters<typeof stockPositionPersistenceForScope>[0],
+  scope: Parameters<typeof stockPositionPersistenceForScope>[1],
+) => ({
+  assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
+  backendConfigurations: inventoryBackendConfigurationPersistenceForScope(transaction, scope),
+  corrections: stockCorrectionPersistenceForScope(transaction, scope),
+  positions: stockPositionPersistenceForScope(transaction, scope),
+  sourceEvidence: stockCorrectionSourceEvidencePersistenceForScope(transaction, scope),
+  sourceImports: inventorySourceImportLedgerPersistenceForScope(transaction, scope),
+});
+
 export const correctStockPositionAction = defineAction(
   {
     accessDeclaration: {
@@ -163,7 +185,7 @@ export const correctStockPositionAction = defineAction(
     auditEvidenceSchema: CorrectStockPositionAuditEvidenceSchema,
     auditProfile: 'sensitive',
     domainErrorSchema: CorrectStockPositionErrorSchema,
-    domainEvents,
+    domainEvents: stockCorrectionEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },
@@ -183,15 +205,10 @@ export const correctStockPositionAction = defineAction(
   (transaction, scope) =>
     Effect.succeed(
       makeStockCorrectionService({
-        assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
-        backendConfigurations: inventoryBackendConfigurationPersistenceForScope(transaction, scope),
-        corrections: stockCorrectionPersistenceForScope(transaction, scope),
+        ...stockCorrectionPorts(transaction, scope),
         impacts: makeReservationShortageImpactService({
           persistence: reservationShortageImpactPersistenceForScope(transaction, scope),
         }),
-        positions: stockPositionPersistenceForScope(transaction, scope),
-        sourceEvidence: stockCorrectionSourceEvidencePersistenceForScope(transaction, scope),
-        sourceImports: inventorySourceImportLedgerPersistenceForScope(transaction, scope),
       }),
     ),
 );

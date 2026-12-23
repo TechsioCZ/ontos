@@ -6,6 +6,7 @@ import { pricingManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { compensateCurrencySupportRecoveryAction } from './src/actions/compensate-currency-support-recovery.action.ts';
 import { currentPricesByIdentityRead } from './src/api/current-prices-by-identity.read.ts';
+import { currentPricingAlternativesRead } from './src/api/current-pricing-alternatives.read.ts';
 import { currentPricingDecisionRead } from './src/api/current-pricing-decision.read.ts';
 import { currentSupportedCurrenciesRead } from './src/api/current-supported-currencies.read.ts';
 import { defineCommercialFeeAction } from './src/actions/define-commercial-fee.action.ts';
@@ -61,6 +62,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
       'contractual-discount-result-lookup': () => import('./src/api/contractual-discount-result-lookup-client.ts'),
       'currency-support-result-lookup': () => import('./src/api/currency-support-result-lookup-client.ts'),
       'current-prices-by-identity': () => import('./src/api/current-prices-by-identity-client.ts'),
+      'current-pricing-alternatives': () => import('@app/pricing-contracts/current-pricing-alternatives/client'),
       'current-pricing-decision': () => import('@app/pricing-contracts/current-pricing-decision/client'),
       'current-supported-currencies': () => import('@app/pricing-contracts/current-supported-currencies/client'),
       'exact-price-resolution': () => import('./src/api/exact-price-resolution-client.ts'),
@@ -103,6 +105,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
   reads: [
     // <generated-module-registration-reads>
     currentPricesByIdentityRead,
+    currentPricingAlternativesRead,
     currentPricingDecisionRead,
     currentSupportedCurrenciesRead,
     externalPriceSourcePolicyRead,

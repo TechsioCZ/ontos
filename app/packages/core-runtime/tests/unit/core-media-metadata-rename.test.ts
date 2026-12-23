@@ -202,7 +202,7 @@ const harness = (options: {
     authorityFor: () => authority.port,
     check: check.port,
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
+    legalEntities: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     principalKinds: kinds,
     privacyDispatchLiveness: { read: () => Effect.succeed(false) },
     workloadBindings: { readActiveWorkloadKeys: () => Effect.succeed(new Set<string>(options.workloads)) },

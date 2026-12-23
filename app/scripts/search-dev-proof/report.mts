@@ -7,7 +7,18 @@ import { Console, Context, Effect, Layer, Ref, Schema } from 'effect';
  * check of its own and says how many attempts and how long it took.
  */
 
-export const ProofPhaseSchema = Schema.Literals(['config', 'sign-in', 'access', 'seed', 'staff-search', 'storefront']);
+export const ProofPhaseSchema = Schema.Literals([
+  'config',
+  'sign-in',
+  'access',
+  'seed',
+  'staff-search',
+  'storefront',
+  'timing',
+  'configuration',
+  'query-retention',
+  'cleanup',
+]);
 export type ProofPhase = typeof ProofPhaseSchema.Type;
 
 export const ProofVerdictSchema = Schema.Literals(['PASS', 'FAIL', 'MISSING', 'BLOCKED']);
@@ -38,12 +49,13 @@ export const TimingKindSchema = Schema.Literals([
   'storefront.listing',
   'storefront.full',
   'storefront.suggestions',
+  'storefront.filter',
 ]);
 export type TimingKind = typeof TimingKindSchema.Type;
 
 export const ProofTimingSchema = Schema.Struct({
   budgetMs: Schema.Int,
-  /** Requests that did not answer 200 with a body of the owner's schema; each counts against the kind. */
+  /** Requests that failed HTTP, schema or result checks. */
   errors: Schema.Int,
   kind: TimingKindSchema,
   maxMs: Schema.Number,

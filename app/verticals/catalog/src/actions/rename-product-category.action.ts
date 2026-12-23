@@ -15,17 +15,19 @@ import { captureCatalogActionResult } from '../persistence/catalog-action-result
 import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
-  categoryEventPayload,
+  categoryChangeNotice,
+  categoryDomainEvents,
   categoryPersistenceServiceFactory,
   crossTenantFailure,
   mutationFailure,
   recordCategoryAccess,
-  recordCategoryEvent,
+  recordCategoryChange,
 } from './product-category-action-support.ts';
+import { createRenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 
 export type { RenameProductCategoryPayload } from '../../shared/actions/rename-product-category.ts';
 
-const domainEvents = { 'commerce.catalog.product-category-renamed.v1': RenameProductCategoryResultSchema } as const;
+const domainEvents = categoryDomainEvents;
 
 export const handleRenameProductCategory = Effect.fn('RenameProductCategoryAction.handle')(
   function* handleRenameProductCategory(
@@ -60,11 +62,10 @@ export const handleRenameProductCategory = Effect.fn('RenameProductCategoryActio
     yield* context.recordAuditEvidence({ reason: payload.reason });
     yield* recordCategoryAccess(context, outcome.category.categoryRef.resourceId);
     if (outcome.changed) {
-      yield* recordCategoryEvent(
+      yield* recordCategoryChange(
         context,
-        'commerce.catalog.product-category-renamed.v1',
-        outcome.category.categoryRef.resourceId,
-        categoryEventPayload(result),
+        categoryChangeNotice(context.scope.tenantId, 'RENAMED', result),
+        createRenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage,
       );
     }
     return result;
@@ -152,4 +153,9 @@ export const renameProductCategoryAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
+export { createRenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxTopic } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export type { RenameProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayload } from './rename-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

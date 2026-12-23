@@ -25,6 +25,7 @@ const ownerClientFile = `${paymentVerticalPath}/src/api/current-payment-terms-cl
 const governedContractFiles = [canonicalClientFile, canonicalContractFile, canonicalGatewayFile] as const;
 const customerVerticalPath = 'verticals/commerce-customer-context';
 const customerContractPackagePath = 'packages/customer-payment-term-contracts';
+const customerValueContractPackagePath = 'packages/commerce-customer-context-contracts';
 const customerSharedApiFile = `${customerVerticalPath}/shared/api.ts`;
 const customerCanonicalContractFile = `${customerContractPackagePath}/src/apis/payment-term-affected-use-assessment.ts`;
 const customerCanonicalClientFile = `${customerContractPackagePath}/src/api/payment-term-affected-use-assessment-client.ts`;
@@ -68,7 +69,8 @@ const loadCustomerContractSources = () =>
   loadSources([
     customerVerticalPath,
     customerContractPackagePath,
-    // The module's other contract package: a seam reads every contract package its module owns.
+    // The module's other contract packages: a seam reads every contract package its module owns.
+    customerValueContractPackagePath,
     'packages/customer-market-retirement-contracts',
     'packages/portal-auth-contracts',
     'packages/counterparty-invitation-contracts',
@@ -91,7 +93,7 @@ const PackageManifestSchema = Schema.fromJsonString(
   Schema.StructWithRest(
     Schema.Struct({
       exports: Schema.Record(Schema.String, Schema.String),
-      ontosContractOwner: Schema.optionalKey(Schema.Json),
+      ontosContractOwner: Schema.Record(Schema.String, Schema.Json),
     }),
     [Schema.Record(Schema.String, Schema.Json)],
   ),
@@ -106,23 +108,28 @@ const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): R
     /[Pp]aymentTermAffectedUseAssessment|[Mm]arketAffectedUseAssessment|[Mm]arketSubjectRestrictionsCurrent|[Mm]arketRetirementReservationRecovery|[Pp]ortalAuthIssuanceSource|[Pp]ortalAuthProtectedRelease|[Cc]ounterpartyInvitation(?:Assessment|HistoryVisibility|Release)|ActionApi/u;
   const manifestApiEnd = '// </generated-module-manifest-apis>';
   // Only the owner's read contracts leave; its Action contracts stay, since the code beyond the slots still uses them.
+  // The module's own companion publishes only reads outside the focused seam: they leave with their clients and claims,
+  // and its value contracts (domain, outbox, resources) stay for the module code that imports them.
+  const companionManifest = `${customerValueContractPackagePath}/package.json`;
   const focused = new Map(
     [...sources].filter(
-      ([file]) => !file.startsWith(`${customerVerticalPath}/shared/apis/`) || file.endsWith('-action.ts'),
+      ([file]) =>
+        (!file.startsWith(`${customerVerticalPath}/shared/apis/`) || file.endsWith('-action.ts')) &&
+        !file.startsWith(`${customerValueContractPackagePath}/src/apis/`) &&
+        !(file.startsWith(`${customerValueContractPackagePath}/src/api/`) && file.endsWith('-client.ts')),
     ),
   );
-  // This companion publishes only reads outside the focused seam. Its domain types stay, since owner code imports them.
-  const companion = 'packages/commerce-customer-context-contracts/package.json';
-  const {
-    exports: published,
-    ontosContractOwner: _owner,
-    ...manifestFields
-  } = decodePackageManifest(focused.get(companion) ?? '');
+  const companionPackage = decodePackageManifest(focused.get(companionManifest) ?? '');
   focused.set(
-    companion,
+    companionManifest,
     encodePackageManifest({
-      ...manifestFields,
-      exports: Object.fromEntries(Object.entries(published).filter(([key]) => key.startsWith('./domain/'))),
+      ...companionPackage,
+      exports: Object.fromEntries(
+        Object.entries(companionPackage.exports).filter(([, target]) =>
+          focused.has(path.posix.join(customerValueContractPackagePath, target)),
+        ),
+      ),
+      ontosContractOwner: { ...companionPackage.ontosContractOwner, moduleApis: [] },
     }),
   );
   // The client files of the reads that leave go with them.

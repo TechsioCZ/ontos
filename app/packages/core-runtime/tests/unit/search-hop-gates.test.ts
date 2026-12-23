@@ -1,4 +1,4 @@
-import { Context, DateTime, Effect, Exit, Layer, Redacted } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Redacted } from 'effect';
 import { constVoid } from 'effect/Function';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -15,6 +15,11 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import type { PersistReadEvidenceInput } from '../../src/reads/repository.ts';
 import { ReadRunEvidence } from '../../src/reads/run-evidence.ts';
 import { ReadRunEvidenceLive } from '../../src/reads/run-evidence-live.ts';
+import {
+  readStaffAccessFence,
+  settleStaffSearchEvidence,
+  StaffAccessFenceRefused,
+} from '../../src/search/foundation/staff-access-fence.ts';
 import { ontosSearchCorpusDeployment } from '../../src/search/foundation/staff-corpus.ts';
 import { makePostgresCoreSearchStaffCorpus } from '../../src/search/structured/live.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
@@ -31,7 +36,11 @@ import {
   searchGateRows,
 } from '../support/search-gates/wire-backend.ts';
 import type { SearchGateAnswer, SearchGateBackend } from '../support/search-gates/wire-backend.ts';
-import { searchWorstCaseCorpus, searchWorstCaseStaffVisibility } from '../support/search-worst-case-fixture.ts';
+import {
+  searchWorstCaseCorpus,
+  searchWorstCaseRegistrationFingerprint,
+  searchWorstCaseStaffVisibility,
+} from '../support/search-worst-case-fixture.ts';
 
 /*
  * Hop gates (P-8, F-5, F-7 T2): the cost of one governed request per path, counted by the X1
@@ -44,11 +53,11 @@ import { searchWorstCaseCorpus, searchWorstCaseStaffVisibility } from '../suppor
  *
  * - OntOS discovery (F-4): module states in one statement, one Core page in one snapshot, one
  *   set-based evidence write; no owner call, so no mint, redemption or causal depth.
- * - Storefront request (W7-4, P-4, P-5): one coverage hop for an unambiguous lane, guest then
- *   coverage otherwise (Catalog's currentness rides inside coverage), each hop one mint, one
- *   redemption and one governed callee transaction (fence, post-lock authority, scope install, read-back with the trusted time, the owner's body, commit), then the run's one evidence
- *   write. Every hop stays within Fable's per-hop allocation (foundation section 4): at most 14
- *   database round trips and 2 commits.
+ * - Storefront request (fast path, P-8 as amended 2026-12-11): warm, one Core page in its own snapshot
+ *   and ONE governed Search transaction with ONE fence statement (owner-published functions), no owner
+ *   hop, no mint, no evidence: at most 18 statements in 2 transactions. Cold, one owner hop (the Guest
+ *   admission: one mint, one redemption, one governed callee transaction) comes first. The Search side
+ *   (which calls and transactions a read opens) is gated in Commerce Search's `query-groups.test.ts`.
  *
  * The Core page statements of both consumers on real PostgreSQL are gated in
  * `tests/integration/search-plan-gates.test.ts`; the batched access decision of a discovery is the
@@ -62,10 +71,6 @@ const GATEWAY_AUDIENCE = 'party-registry';
 const operationAt = DateTime.toDateUtc(DateTime.makeUnsafe('2026-12-09T09:00:00.000Z'));
 const corpus = searchWorstCaseCorpus({ heavyProducts: 0, lightProducts: 1 });
 const salesRep = corpus.staff.callers.find(({ key }) => key === 'sales-rep-north');
-
-/** Fable's per-hop allocation (foundation section 4): database round trips and durable commits of one hop. */
-const HOP_ROUND_TRIPS = 14;
-const HOP_COMMITS = 2;
 
 const { bool, int4, int8, jsonb, text, timestamptz } = searchGateCell;
 
@@ -117,6 +122,7 @@ const staffHit = (index: number) => ({
 });
 const staffDetails = (index: number) => ({
   codeOccurrences: false,
+  codePrefix: false,
   codes: [],
   document: [],
   documentSpans: [],
@@ -130,7 +136,7 @@ const staffDetails = (index: number) => ({
 const hitIndexes = Array.from({ length: discoveryHits }, (_, index) => index);
 
 const discoveryResponder =
-  (fingerprint: string) =>
+  (fingerprint: string, onVisibleFrequency: () => void = constVoid) =>
   (statement: string): SearchGateAnswer => {
     const opener = openerAnswer(SHARED_RUNTIME, statement);
     if (opener !== undefined) {
@@ -144,6 +150,13 @@ const discoveryResponder =
     }
     if (statement.includes(' as details')) {
       return searchGateRows([{ details: jsonb(hitIndexes.map(staffDetails)) }]);
+    }
+    if (statement.includes('core.search_structured_typo_lookup(')) {
+      return searchGateRows([{ term: text('zaznan') }]);
+    }
+    if (statement.includes('count(*)::integer as doc_frequency')) {
+      onVisibleFrequency();
+      return searchGateRows([{ doc_frequency: int4(1), term: text('zaznan') }]);
     }
     if (statement.includes('tenant_module_states')) {
       return searchGateRows(
@@ -163,8 +176,8 @@ const discoveryResponder =
     if (statement.includes('search_structured_units')) {
       return searchGateRows(
         corpus.staff.units.map((unit) => ({
-          registration_fingerprint: text('c'.repeat(64)),
-          serving_epoch: text('1'),
+          registration_fingerprint: text(searchWorstCaseRegistrationFingerprint(unit.key)),
+          serving_epoch: text(unit.unitEpoch),
           source_module_key: text(unit.moduleId),
           source_resource_type: text(unit.resourceType),
           writer_module_key: text(unit.writerModuleKey),
@@ -211,7 +224,13 @@ const settleEvidence = (
  */
 const discovery = Effect.gen(function* ontosDiscovery() {
   const deployment = yield* ontosSearchCorpusDeployment(SEARCH_GATE_TENANT_ID);
-  const backend = yield* searchGateBackend(discoveryResponder(deployment.binding.fingerprint), 8);
+  let frequencyReads = 0;
+  const backend = yield* searchGateBackend(
+    discoveryResponder(deployment.binding.fingerprint, () => {
+      frequencyReads += 1;
+    }),
+    8,
+  );
   const client = yield* searchGateClient(backend);
   const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
   const authorization =
@@ -220,27 +239,83 @@ const discovery = Effect.gen(function* ontosDiscovery() {
     SEARCH_GATE_TENANT_ID,
     INDEXED_MODULES,
   );
-  const page = makePostgresCoreSearchStaffCorpus({ executor }, deployment).queryPage(
-    staffFullSearch('záznam', deployment.binding.fingerprint),
-    authorization,
-    searchGateScope,
-  );
+  const store = makePostgresCoreSearchStaffCorpus({ executor }, deployment);
+  const request = staffFullSearch('zaznam', deployment.binding.fingerprint);
+  const page = store.queryReferencePage(request, authorization, searchGateScope);
+  const fullPage = store.queryPage(request, authorization, searchGateScope);
   const evidence = (hits: number) =>
     settleEvidence(backend, [evidenceRow(searchGateScope, 'ontos-search.api.discovery', hits)], searchGateScope);
   const whole = yield* recordSearchCost(
     Effect.gen(function* discoveryExecution() {
       yield* moduleStates;
-      const { hits } = yield* page;
-      yield* evidence(hits.length);
-      return hits.length;
+      const { references } = yield* page;
+      yield* evidence(references.length);
+      return references.length;
     }),
   );
+  const measuredFull = yield* recordSearchCost(fullPage);
+  const measuredReferences = yield* recordSearchCost(page);
   return {
     evidence: yield* recordSearchCost(evidence(discoveryHits)),
+    frequencyReads,
+    fullPage: measuredFull,
     moduleStates: yield* recordSearchCost(moduleStates),
-    page: yield* recordSearchCost(page),
+    page: measuredReferences,
     whole,
   };
+}).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
+
+/* The warm OntOS discovery (staff search fast path) ---------------------------------------------- */
+
+const FENCE_DIGEST = 'd'.repeat(32);
+const oneMillisecondLater = DateTime.makeUnsafe('2026-12-09T09:00:00.001Z');
+const memoEnd = DateTime.makeUnsafe('2026-12-09T09:15:00.000Z');
+
+/** The staff access fence statement answers the memo's own digest, every scope fence Ready. */
+const warmResponder =
+  (fingerprint: string) =>
+  (statement: string): SearchGateAnswer =>
+    statement.includes('access_intent_generations')
+      ? searchGateRows([
+          {
+            digest: text(FENCE_DIGEST),
+            // The later fence statement must not replace the governed opener's operation time.
+            observed_at: timestamptz(DateTime.toDateUtc(oneMillisecondLater)),
+            ready: bool(true),
+          },
+        ])
+      : discoveryResponder(fingerprint)(statement);
+
+/**
+ * One discovery answered from a memoized caller admission: no module state statement and no access decision, the
+ * Core page in its own snapshot, then one governed evidence transaction that re-reads the staff access fence and
+ * writes the read's one row.
+ */
+const warmDiscovery = Effect.gen(function* warmOntosDiscovery() {
+  const deployment = yield* ontosSearchCorpusDeployment(SEARCH_GATE_TENANT_ID);
+  const backend = yield* searchGateBackend(warmResponder(deployment.binding.fingerprint), 8);
+  const client = yield* searchGateClient(backend);
+  const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+  const authorization =
+    salesRep === undefined ? { units: [] } : searchWorstCaseStaffVisibility(corpus.staff, salesRep).authorization;
+  const page = makePostgresCoreSearchStaffCorpus({ executor }, deployment).queryReferencePage(
+    staffFullSearch('zaznam', deployment.binding.fingerprint),
+    authorization,
+    searchGateScope,
+  );
+  return yield* recordSearchCost(
+    Effect.gen(function* warmExecution() {
+      const recorder = yield* SearchCostRecorder;
+      const { references } = yield* page;
+      yield* recorder.evidenceRows(1);
+      yield* settleStaffSearchEvidence(executor, {
+        admittedRevision: ADMITTED_REVISION,
+        basis: { digest: FENCE_DIGEST, endsAt: memoEnd },
+        row: evidenceRow(searchGateScope, 'core.shell.search', references.length),
+      });
+      return references.length;
+    }),
+  );
 }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
 
 /* The storefront request ------------------------------------------------------------------------- */
@@ -290,41 +365,53 @@ const ownerHop = (target: string) =>
       .pipe(Effect.andThen(recorder.redemption(answer)), recorder.ownerCall(target));
   });
 
+/** The storefront fast path's one fence statement (owner functions and the serving lane, one snapshot). */
+const FENCE_STATEMENT = 'select 1 as fenced';
+const searchResponder = (statement: string): SearchGateAnswer =>
+  openerAnswer(SHARED_RUNTIME, statement) ??
+  (statement.includes(FENCE_STATEMENT) ? searchGateRows([{ fenced: int4(1) }]) : SEARCH_GATE_NO_ROWS);
+
+/** Search's one governed read transaction of a warm storefront read: the Core opener and the one fence statement. */
+const storefrontFence = Effect.gen(function* storefrontFenceTransaction() {
+  const backend = yield* searchGateBackend(searchResponder);
+  const client = yield* searchGateClient(backend);
+  const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+  const transactions = Context.get(
+    yield* Layer.build(KernelTransactionsLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, { executor })))),
+    KernelTransactions,
+  );
+  return yield* transactions.open(calleeRequest(searchGateScope), allowingOwner, () =>
+    executor.execute(FENCE_STATEMENT).pipe(Effect.asVoid),
+  );
+});
+
 /**
- * The owner hops of one storefront read (P-4, P-5). Catalog's search-basis verdict rides inside Assortment's
- * coverage verification, so no read pays a separate currentness hop. An unambiguous lane is served on the
- * coverage verification's fresh admission alone; every other read admits the Guest first, then (after the page)
- * verifies coverage.
+ * One storefront read on the fast path (search OVERVIEW "Release protocol"): Core's page in its own snapshot, then
+ * ONE governed Search transaction with ONE fence statement, and no evidence. Warm, it makes no owner call; cold, it
+ * first admits the Guest in its one owner hop (the generations and the lane read add Search transactions that a
+ * warm read never pays).
  */
-const STOREFRONT_PATHS = {
-  admittedFirst: ['guest', 'coverage'],
-  unambiguousLane: ['coverage'],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
-type StorefrontHops = (typeof STOREFRONT_PATHS)[keyof typeof STOREFRONT_PATHS];
-
-const storefrontEvidence = (backend: SearchGateBackend, hops: StorefrontHops) => {
-  const read = evidenceRow(searchGateScope, 'commerce-search.api.listing', discoveryHits);
-  const calls = hops.map((hop): PersistReadEvidenceInput => ({
-    ...read,
-    outcomeCode: 'call_ok',
-    outcomeStage: 'execution',
-    targetModuleKey: hop,
-  }));
-  return settleEvidence(backend, [read, ...calls], searchGateScope);
-};
-
-/** One storefront request recorded as a whole, and each of its hops on its own. */
-const storefront = (hops: StorefrontHops) =>
+const storefront = (warm: boolean) =>
   Effect.gen(function* storefrontRequest() {
-    const evidenceBackend = yield* searchGateBackend(
-      (statement) => openerAnswer(SHARED_RUNTIME, statement) ?? SEARCH_GATE_NO_ROWS,
+    const deployment = yield* ontosSearchCorpusDeployment(SEARCH_GATE_TENANT_ID);
+    const backend = yield* searchGateBackend(discoveryResponder(deployment.binding.fingerprint), 8);
+    const client = yield* searchGateClient(backend);
+    const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+    const authorization =
+      salesRep === undefined ? { units: [] } : searchWorstCaseStaffVisibility(corpus.staff, salesRep).authorization;
+    // The Core page statements of one lane page: the staff page stands in for the storefront lane's (same store).
+    const page = makePostgresCoreSearchStaffCorpus({ executor }, deployment).queryPage(
+      staffFullSearch('zaznam', deployment.binding.fingerprint),
+      authorization,
+      searchGateScope,
     );
-    const whole = yield* Effect.forEach(hops, ownerHop, { concurrency: 1, discard: true }).pipe(
-      Effect.andThen(storefrontEvidence(evidenceBackend, hops)),
-      recordSearchCost,
-    );
-    const each = yield* Effect.forEach(hops, (hop) => recordSearchCost(ownerHop(hop)), { concurrency: 1 });
-    return { each, whole };
+    return yield* Effect.gen(function* storefrontExecution() {
+      if (!warm) {
+        yield* ownerHop('guest');
+      }
+      yield* page;
+      yield* storefrontFence;
+    }).pipe(recordSearchCost);
   }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
 
 /** What a path's ledger must be: exact governed counts, and at most the measured statements and round trips. */
@@ -360,13 +447,14 @@ const noHop = { causalDepth: 0, mints: 0, ownerCallTargets: [], redemptions: 0 }
 
 /*
  * The measured statements of each part: the module states are one statement; the staff page is
- * one REPEATABLE READ snapshot of nine statements (transaction mode, the scope install in three,
- * the corpus scope, the units, the typo lookup, the page, the details of the page rows); the
+ * one REPEATABLE READ snapshot, its mode in its BEGIN, of eight statements (the scope install in three,
+ * the corpus scope, the units, the typo lookup, caller-visible frequencies, the page; full hits add a details statement); the
  * evidence settlement is one fenced transaction of six (transaction mode, the fence, the post-lock
  * authority, the scope install and its read-back with the trusted time, one insert of every row).
  */
 const MODULE_STATE_STATEMENTS = 1;
 const STAFF_PAGE_STATEMENTS = 9;
+const REFERENCE_PAGE_STATEMENTS = STAFF_PAGE_STATEMENTS - 1;
 const EVIDENCE_STATEMENTS = 6;
 /** A governed callee transaction: transaction mode, fence, authority, gateway install, read-back, one body statement. */
 const CALLEE_STATEMENTS = 6;
@@ -374,7 +462,21 @@ const CONTROLS_PER_TRANSACTION = 2;
 
 it.effect('an OntOS discovery costs two transactions, no owner call and one set-based evidence write', () =>
   Effect.gen(function* discoveryGate() {
-    const { evidence, moduleStates, page, whole } = yield* discovery;
+    const { evidence, frequencyReads, fullPage, moduleStates, page, whole } = yield* discovery;
+    // Governed discovery and both standalone pages.
+    expect(frequencyReads).toBe(3);
+    const { hits, ...metadata } = yield* fullPage.exit;
+    expect(salesRep?.grants).toHaveLength(7);
+    expect(metadata.unavailableUnits).toEqual([]);
+    expect(fullPage.ledger.statements).toBe(STAFF_PAGE_STATEMENTS);
+    expect(page.ledger.statements).toBe(REFERENCE_PAGE_STATEMENTS);
+    expect(page.exit).toEqual(
+      Exit.succeed({
+        ...metadata,
+        references: hits.map(({ document: { ref, title } }) => ({ ref, title })),
+      }),
+    );
+    expect(page.ledger.roundTrips).toBe(fullPage.ledger.roundTrips - 1);
     expect(whole.exit).toEqual(Exit.succeed(discoveryHits));
     expect([Exit.isSuccess(evidence.exit), Exit.isSuccess(moduleStates.exit), Exit.isSuccess(page.exit)]).toEqual([
       true,
@@ -393,8 +495,8 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
       ...noHop,
       commits: 1,
       evidenceRows: 0,
-      roundTrips: STAFF_PAGE_STATEMENTS + CONTROLS_PER_TRANSACTION,
-      statements: STAFF_PAGE_STATEMENTS,
+      roundTrips: REFERENCE_PAGE_STATEMENTS + CONTROLS_PER_TRANSACTION,
+      statements: REFERENCE_PAGE_STATEMENTS,
       transactions: 1,
     });
     expectWithin(evidence.ledger, {
@@ -405,7 +507,7 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
       statements: EVIDENCE_STATEMENTS,
       transactions: 1,
     });
-    const statements = MODULE_STATE_STATEMENTS + STAFF_PAGE_STATEMENTS + EVIDENCE_STATEMENTS;
+    const statements = MODULE_STATE_STATEMENTS + REFERENCE_PAGE_STATEMENTS + EVIDENCE_STATEMENTS;
     expectWithin(whole.ledger, {
       ...noHop,
       commits: 2,
@@ -417,45 +519,182 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
   }),
 );
 
-for (const [path, hops] of Object.entries(STOREFRONT_PATHS)) {
-  it.effect(
-    `a storefront request (${path}) pays the per-hop allocation for each of its ${String(hops.length)} owner hops`,
-    () =>
-      Effect.gen(function* storefrontGate() {
-        const { each, whole } = yield* storefront(hops);
-        expect(whole.exit).toEqual(Exit.void);
-        for (const [index, hop] of each.entries()) {
-          expect(Exit.isSuccess(hop.exit)).toBe(true);
-          expect(hop.ledger.roundTrips).toBeLessThanOrEqual(HOP_ROUND_TRIPS);
-          expect(hop.ledger.commits).toBeLessThanOrEqual(HOP_COMMITS);
-          expectWithin(hop.ledger, {
-            causalDepth: 1,
-            commits: 1,
-            evidenceRows: 0,
-            mints: 1,
-            ownerCallTargets: [{ count: 1, key: hops[index] ?? '' }],
-            redemptions: 1,
-            roundTrips: CALLEE_STATEMENTS + CONTROLS_PER_TRANSACTION,
-            statements: CALLEE_STATEMENTS,
-            transactions: 1,
-          });
-        }
-        const statements = hops.length * CALLEE_STATEMENTS + EVIDENCE_STATEMENTS;
-        const transactions = hops.length + 1;
-        expectWithin(whole.ledger, {
-          causalDepth: hops.length,
-          commits: transactions,
-          evidenceRows: hops.length + 1,
-          mints: hops.length,
-          ownerCallTargets: hops.toSorted((left, right) => left.localeCompare(right)).map((key) => ({ count: 1, key })),
-          redemptions: hops.length,
-          roundTrips: statements + transactions * CONTROLS_PER_TRANSACTION,
-          statements,
-          transactions,
-        });
+/**
+ * The staff fast path's evidence transaction: the settlement's six statements, its transaction mode in its BEGIN and the
+ * fence statement in its place.
+ */
+const WARM_EVIDENCE_STATEMENTS = EVIDENCE_STATEMENTS;
+/** P-8 staff hop gate includes the saved session: Better Auth reads session and user, then Core resolves the principal. */
+const WARM_ROUND_TRIPS = 21;
+const SESSION_ROUND_TRIPS = 3;
+
+it.effect('a warm OntOS discovery costs two transactions, one evidence row and no engine, owner or mint', () =>
+  Effect.gen(function* warmDiscoveryGate() {
+    const warm = yield* warmDiscovery;
+    expect(warm.exit).toEqual(Exit.succeed(discoveryHits));
+    const statements = REFERENCE_PAGE_STATEMENTS + WARM_EVIDENCE_STATEMENTS;
+    expectWithin(warm.ledger, {
+      ...noHop,
+      commits: 2,
+      evidenceRows: 1,
+      roundTrips: statements + 2 * CONTROLS_PER_TRANSACTION,
+      statements,
+      transactions: 2,
+    });
+    expect(warm.ledger.roundTrips + SESSION_ROUND_TRIPS).toBeLessThanOrEqual(WARM_ROUND_TRIPS);
+  }),
+);
+
+const edgeTables = ['access_assignments', 'access_memberships', 'access_delegations', 'access_agent_connections'];
+/** Every staff transaction states its mode in BEGIN: no SET TRANSACTION round trip. */
+const expectModeInBegin = (backend: SearchGateBackend, begin: string) => {
+  expect(backend.cycles.filter((statement) => /^\s*begin\b/iu.test(statement))).toEqual([begin]);
+  expect(backend.cycles.some((statement) => /^\s*set\s+transaction\b/iu.test(statement))).toBe(false);
+};
+
+const staffFenceSql = (backend: SearchGateBackend) => {
+  const statements = backend.cycles.filter((statement) => statement.includes('access_intent_generations'));
+  expect(statements).toHaveLength(1);
+  const sql = statements.join('');
+  expect(backend.cycles.join(' ').match(/access_scope_fences/gu)).toHaveLength(1);
+  expect(sql).toContain('from core.access_catalog_snapshots');
+  expect(sql).toContain('from core.access_catalog_field_paths');
+  expect(sql).toContain("coalesce(bool_and(f.state = 'Ready'), true) as ready");
+  return sql;
+};
+
+it.effect('cold staff admission reads the next access edge across all four time-bounded relations', () =>
+  Effect.gen(function* coldFence() {
+    const backend = yield* searchGateBackend(
+      (statement) =>
+        statement.includes('access_intent_generations')
+          ? searchGateRows([
+              {
+                digest: text(FENCE_DIGEST),
+                next_edge: timestamptz(DateTime.toDateUtc(memoEnd)),
+                observed_at: timestamptz(operationAt),
+                ready: bool(true),
+              },
+            ])
+          : discoveryResponder('')(statement),
+      8,
+    );
+    const client = yield* searchGateClient(backend);
+    const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+    const read = yield* recordSearchCost(readStaffAccessFence(executor, searchGateScope));
+    const fence = yield* read.exit;
+    expect(fence.nextEdge).toEqual(Option.some(memoEnd));
+    // One read-only transaction: the scope install in three statements and the fence statement.
+    expectWithin(read.ledger, {
+      ...noHop,
+      commits: 1,
+      evidenceRows: 0,
+      roundTrips: 4 + CONTROLS_PER_TRANSACTION,
+      statements: 4,
+      transactions: 1,
+    });
+    expectModeInBegin(backend, 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY');
+    const sql = staffFenceSql(backend);
+    expect(sql).toContain('(select min(e.edge) from (');
+    expect(sql).toContain(') e) as next_edge');
+    for (const table of edgeTables) {
+      const until = table === 'access_delegations' ? 'until' : 'valid_until';
+      expect(sql).toContain(`"valid_from" as edge from core."${table}"`);
+      expect(sql).toContain(`"${until}" from core."${table}"`);
+    }
+  }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+);
+
+const settleAtBoundary = (endsAt: DateTime.Utc, digest = FENCE_DIGEST) =>
+  Effect.gen(function* settleBoundary() {
+    const backend = yield* searchGateBackend(warmResponder(''), 8);
+    const client = yield* searchGateClient(backend);
+    const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+    const settled = yield* recordSearchCost(
+      settleStaffSearchEvidence(executor, {
+        admittedRevision: ADMITTED_REVISION,
+        basis: { digest, endsAt },
+        row: evidenceRow(searchGateScope, 'core.shell.search', discoveryHits),
       }),
-  );
-}
+    );
+    expectModeInBegin(backend, 'BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE');
+    const sql = staffFenceSql(backend);
+    expect(sql).not.toContain('next_edge');
+    for (const table of edgeTables) {
+      expect(sql).not.toContain(table);
+    }
+    const writes = backend.cycles.filter((statement) => /insert into .*data_access_events/iu.test(statement));
+    return { ...settled, writes };
+  }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
+
+it.effect('warm settlement writes once one millisecond before expiry and never at expiry', () =>
+  Effect.gen(function* strictMemoEnd() {
+    const atEnd = yield* settleAtBoundary(DateTime.makeUnsafe(operationAt));
+    const refusal = atEnd.exit.pipe(Exit.findErrorOption, Option.getOrThrow);
+    expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
+    expect(refusal).toMatchObject({ reason: 'ended' });
+    expect(atEnd.writes).toHaveLength(0);
+    expect(atEnd.ledger.commits).toBe(0);
+    const beforeEnd = yield* settleAtBoundary(oneMillisecondLater);
+    expect(beforeEnd.exit).toEqual(Exit.void);
+    expect(beforeEnd.writes).toHaveLength(1);
+    expect(beforeEnd.ledger.commits).toBe(1);
+  }),
+);
+
+it.effect('a warm discovery whose fence moved writes no evidence and releases nothing', () =>
+  Effect.gen(function* staleWarmDiscovery() {
+    const settled = yield* settleAtBoundary(memoEnd, 'moved');
+    const refusal = settled.exit.pipe(Exit.findErrorOption, Option.getOrThrow);
+    expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
+    expect(refusal).toMatchObject({ reason: 'moved' });
+    expect(settled.writes).toHaveLength(0);
+    expect(settled.ledger.commits).toBe(0);
+  }),
+);
+
+/** P-8 as amended 2026-12-11: a warm storefront read pays at most this many statements, in two transactions. */
+const STOREFRONT_STATEMENTS = 18;
+
+it.effect('a warm storefront read costs one Core page and one fence transaction, no owner hop, mint or evidence', () =>
+  Effect.gen(function* storefrontGate() {
+    const { exit, ledger } = yield* storefront(true);
+    expect(exit).toEqual(Exit.void);
+    const statements = STAFF_PAGE_STATEMENTS + CALLEE_STATEMENTS;
+    expect(statements).toBeLessThanOrEqual(STOREFRONT_STATEMENTS);
+    expectWithin(ledger, {
+      ...noHop,
+      commits: 2,
+      evidenceRows: 0,
+      roundTrips: statements + 2 * CONTROLS_PER_TRANSACTION,
+      statements,
+      transactions: 2,
+    });
+  }),
+);
+
+it.effect('a cold storefront read adds exactly one owner hop: the Guest admission', () =>
+  Effect.gen(function* coldStorefrontGate() {
+    const { exit, ledger } = yield* storefront(false);
+    expect(exit).toEqual(Exit.void);
+    expect(ledger.roundTrips).toBeLessThanOrEqual(
+      STAFF_PAGE_STATEMENTS + 2 * CALLEE_STATEMENTS + 3 * CONTROLS_PER_TRANSACTION,
+    );
+    expect({
+      causalDepth: ledger.causalDepth,
+      evidenceRows: ledger.evidenceRows,
+      mints: ledger.mints,
+      ownerCallTargets: ledger.ownerCallTargets,
+      transactions: ledger.transactions,
+    }).toEqual({
+      causalDepth: 1,
+      evidenceRows: 0,
+      mints: 1,
+      ownerCallTargets: [{ count: 1, key: 'guest' }],
+      transactions: 3,
+    });
+  }),
+);
 
 /* The plan judge of the integration gates -------------------------------------------------------- */
 

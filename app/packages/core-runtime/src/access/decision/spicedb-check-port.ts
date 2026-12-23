@@ -3,7 +3,7 @@ import { Effect, Predicate } from 'effect';
 
 import { objectTypeOf } from '../compiler/object-id.ts';
 import { PROJECTION_SUBJECT_TYPES } from '../compiler/relationship.ts';
-import { fullyConsistent } from '../../permissions/client.ts';
+import { atLeastAsFreshAs, fullyConsistent } from '../../permissions/client.ts';
 import type { SpiceDbRpc } from '../../permissions/spicedb-rpc.ts';
 import { accessDecisionUnavailable } from './errors.ts';
 import type {
@@ -52,10 +52,17 @@ const toCheckItem = (item: AccessCheckItem): v1.CheckBulkPermissionsRequestItem 
     item.context === undefined ? undefined : v1.createStructFromObject(mutableContext(item.context)),
   );
 
-/** One fully consistent `CheckBulkPermissions` request; every item sees the same snapshot. */
-export const toCheckBulkRequest = (items: readonly AccessCheckItem[]): v1.CheckBulkPermissionsRequest =>
+/**
+ * One `CheckBulkPermissions` request; every item sees the same snapshot. With the tenant's projection token
+ * the snapshot is at least as fresh as its last committed write (every committed access write is in it, and
+ * the engine may answer from its caches); without one it is fully consistent.
+ */
+export const toCheckBulkRequest = (
+  items: readonly AccessCheckItem[],
+  atLeastAsFresh?: string,
+): v1.CheckBulkPermissionsRequest =>
   v1.CheckBulkPermissionsRequest.create({
-    consistency: fullyConsistent,
+    consistency: atLeastAsFresh === undefined ? fullyConsistent : atLeastAsFreshAs(atLeastAsFresh),
     items: items.map(toCheckItem),
   });
 
@@ -85,8 +92,8 @@ const permissionshipOf = (response: v1.CheckBulkPermissionsPair['response']): Ac
  * and the engine decides that per side (O46, O48b).
  */
 export const makeSpiceDbDecisionCheckPort = (rpc: SpiceDbRpc): DecisionCheckPort => ({
-  checkBulk: (items) =>
-    rpc.checkBulkPermissions(toCheckBulkRequest(items)).pipe(
+  checkBulk: (items, atLeastAsFresh) =>
+    rpc.checkBulkPermissions(toCheckBulkRequest(items, atLeastAsFresh)).pipe(
       Effect.mapError((cause) => accessDecisionUnavailable('The authorization engine did not answer', cause)),
       Effect.map((response): readonly AccessCheckResult[] =>
         response.pairs.map(({ response: itemResponse }) => ({

@@ -64,7 +64,7 @@
       "name": "Workspace Unit and Component Tests (8/8)",
       "node-artifacts": true,
       "fetch_depth": 512,
-      "commands": "pnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/communications --filter ./verticals/content --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-search --filter ./verticals/payment-term-catalog --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/promotion --filter ./packages/email-delivery --filter ./packages/commerce-order-contracts --filter ./verticals/commerce-order --filter ./packages/assortment-contracts --filter ./verticals/commerce-storefront-api --filter ./packages/gateway-principal-verifier --filter ./packages/catalog-selection-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/messaging-adapter --filter ./packages/promotion-contracts --filter ./packages/storefront-url-contracts run test:unit --pool.maxWorkers 1\npnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/communications --filter ./verticals/content --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-search --filter ./verticals/payment-term-catalog --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/promotion --filter ./packages/email-delivery --filter ./packages/commerce-order-contracts --filter ./verticals/commerce-order --filter ./packages/assortment-contracts --filter ./verticals/commerce-storefront-api --filter ./packages/gateway-principal-verifier --filter ./packages/catalog-selection-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/party-registry-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/messaging-adapter --filter ./packages/promotion-contracts --filter ./packages/storefront-url-contracts run test:component --pool.maxWorkers 1\n"
+      "commands": "pnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/communications --filter ./verticals/content --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-search --filter ./verticals/payment-term-catalog --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/promotion --filter ./packages/email-delivery --filter ./packages/commerce-order-contracts --filter ./verticals/commerce-order --filter ./packages/assortment-contracts --filter ./verticals/commerce-storefront-api --filter ./packages/gateway-principal-verifier --filter ./packages/catalog-selection-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/party-registry-contracts --filter ./packages/party-registry-currentness-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/messaging-adapter --filter ./packages/promotion-contracts --filter ./packages/storefront-url-contracts run test:unit --pool.maxWorkers 1\npnpm -r --no-sort --workspace-concurrency=4 --if-present --filter ./verticals/communications --filter ./verticals/content --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/privacy-contracts --filter ./verticals/commerce-search --filter ./verticals/payment-term-catalog --filter ./verticals/commerce-cart --filter ./packages/commerce-cart-finalization-contracts --filter ./packages/commerce-storefront-api-contracts --filter ./packages/commerce-customer-context-contracts --filter ./verticals/promotion --filter ./packages/email-delivery --filter ./packages/commerce-order-contracts --filter ./verticals/commerce-order --filter ./packages/assortment-contracts --filter ./verticals/commerce-storefront-api --filter ./packages/gateway-principal-verifier --filter ./packages/catalog-selection-contracts --filter ./packages/assortment-storefront-contracts --filter ./packages/party-registry-contracts --filter ./packages/party-registry-currentness-contracts --filter ./packages/customer-payment-term-contracts --filter ./packages/messaging-adapter --filter ./packages/promotion-contracts --filter ./packages/storefront-url-contracts run test:component --pool.maxWorkers 1\n"
     }
   ],
   "build": [
@@ -245,6 +245,7 @@
         "./verticals/party-registry#4/4",
         "whole:customer-readback",
         "root:scripts/integration/outbox-dedicated-worker-restart.test.mts",
+        "root:scripts/integration/commerce-search-b2b-discovery.test.mts",
         "root:scripts/integration/auth-communications-password-reset.test.mts",
         "root:scripts/integration/symmy-c14-saved-address-owner-conformance.test.mts",
         "root:scripts/integration/symmy-privacy-composition-drain-native.test.mts",
@@ -295,6 +296,7 @@
         "root:scripts/integration/invitation-staff-inviter.test.mts",
         "root:scripts/integration/application-composition-native-upgrade.test.mts",
         "root:scripts/integration/symmy-variant-identity.test.mts",
+        "root:scripts/integration/commerce-search-metrics.test.mts",
         "./verticals/price-group-catalog#2/4"
       ]
     },
@@ -308,6 +310,7 @@
         "whole:pricing-routes",
         "root:scripts/integration/symmy-c14-contact-lifecycle-conformance.test.mts",
         "root:scripts/integration/access-approvals-shell-execution.test.mts",
+        "root:scripts/integration/commerce-search-discovery.test.mts",
         "root:scripts/integration/invitation-contact-authority.test.mts",
         "root:scripts/integration/access-approvals-owner-runner.test.mts",
         "root:scripts/integration/access-approvals-canonical-owner.test.mts",
@@ -348,6 +351,7 @@
       "lanes": 2,
       "tasks": [
         "whole:preproposal-basis",
+        "root:scripts/integration/order-chain-native.test.mts",
         "./verticals/commerce-customer-context#29/56",
         "./verticals/commerce-customer-context#4/56",
         "./verticals/commerce-customer-context#46/56",

@@ -10,13 +10,15 @@ import { ACCESS_DECISION_REQUEST_GRANTS } from '../../src/db/database-identity-m
  * allow). The list is derived from:
  *
  *   access/enforcement/actor.ts            `core.principals` (kind, principal_id, tenant_id)
- *   access/enforcement/legal-entities.ts   `core.legal_entities` (legal_entity_id, tenant_id)
+ *   access/enforcement/legal-entities.ts   `core.legal_entities` (legal_entity_id, tenant_id) and the tenant's
+ *                                          `core.access_projection_tokens` row
  *   access/enforcement/decision-log.ts     `core.access_decision_logs` (insert)
  *   access/workloads/bindings.ts           `core.access_workload_bindings` (the actor's active keys)
  *   access/intent/tenant-intent-loader.ts  the ten `core.access_*` read tables below, each with the
  *                                          columns its scope, membership, cell, connection and team
  *                                          queries name (`loadScope`, `loadAuthorityCells`,
- *                                          `loadConnection`, `loadTeamIds`)
+ *                                          `loadConnection`, `loadTeamIds`), and
+ *                                          `core.access_projection_tokens` (read with the scope)
  *   access/enforcement/released-field-paths.ts
  *                                          the two `core.access_catalog_*` release tables: every declared
  *                                          Action and Read asks which field paths the release governs
@@ -53,6 +55,7 @@ const EXPECTED: readonly ExpectedGrant[] = [
     privilege: 'select',
     table: 'core.access_scopes',
   },
+  { columns: ['projection_token', 'tenant_id'], privilege: 'select', table: 'core.access_projection_tokens' },
   {
     columns: [
       'agent_id',

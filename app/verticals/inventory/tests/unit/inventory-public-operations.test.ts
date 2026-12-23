@@ -23,6 +23,7 @@ const expectedActionKeys = [
   'commerce.inventory.stock-receipt',
   'commerce.inventory.stock-issue',
   'commerce.inventory.correct-stock-position',
+  'commerce.inventory.record-opening-count',
   'commerce.inventory.establish-catalog-to-stock-binding',
   'commerce.inventory.correct-catalog-to-stock-binding',
   'commerce.inventory.end-catalog-to-stock-binding',

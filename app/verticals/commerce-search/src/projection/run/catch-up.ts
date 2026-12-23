@@ -332,6 +332,9 @@ const acknowledgedPrefix = (
 };
 
 type GenerationRead = Effect.Success<ReturnType<DiscoveryCatchUpPorts['core']['readGenerationForWorker']>>;
+export const invalidatedSince = (current: GenerationRead, revision: string) =>
+  Schema.is(DiscoveryRevisionSchema)(revision) && BigInt(current.invalidationRevision) > BigInt(revision);
+
 const movedDuringRound = (current: GenerationRead, rechecked: GenerationRead) =>
   current.activeRevision !== rechecked.activeRevision ||
   current.invalidationRevision !== rechecked.invalidationRevision;
@@ -558,9 +561,13 @@ export const catchUpDiscoveryLane = Effect.fn('CommerceSearch.catchUpDiscoveryLa
   const pending = Option.getOrUndefined(yield* ports.readPromotion(input));
   const initialRead = yield* ports.core.readGenerationForWorker(unit, context);
   if (pending !== undefined && initialRead.activeGenerationKey === generationKey) {
+    // An active generation is no longer patchable, and its exact replay cannot cover later keys.
+    const through = pending.command.coveredInvalidationRevision;
+    if (invalidatedSince(initialRead, through)) {
+      return rebuild;
+    }
     const { committed, expectedSealRevision, progress } = yield* runPromotion(input, ports, pending);
     const verified = yield* Effect.fromResult(progress);
-    const through = pending.command.coveredInvalidationRevision;
     if (!matchesPromotion(committed, generationKey, rebuildVersion, verified.activeRevision, through)) {
       return deferred;
     }

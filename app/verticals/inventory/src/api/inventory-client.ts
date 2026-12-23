@@ -40,6 +40,11 @@ export * from './resolve-inventory-source-conflict-action-client.ts';
 export * from './select-inventory-backend-action-client.ts';
 export * from './stock-issue-action-client.ts';
 export * from './stock-receipt-action-client.ts';
+export {
+  executeRecordOpeningCount,
+  executeRecordOpeningCountWithAuthorization,
+} from './record-opening-count-action-client.ts';
+export type { RecordOpeningCountActionClientOptions } from './record-opening-count-action-client.ts';
 // </generated-action-http-client-exports>
 
 export {

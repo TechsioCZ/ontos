@@ -6,6 +6,7 @@ import {
   PricingMaterialEvidenceAssemblyRequestSchema,
   PricingMaterialEvidenceConflictFailure,
   PricingMaterialEvidenceMissingFailure,
+  PricingMaterialEvidenceReadySchema,
   PricingMaterialEvidenceUnverifiableFailure,
 } from '@app/pricing-contracts/domain/material-evidence';
 import type {
@@ -359,6 +360,9 @@ describe('issue #786 material source-evidence acceptance', () => {
       const request = requestFor(commercialTotal);
       const result = yield* assemblePricingMaterialEvidence(request);
 
+      expect(
+        yield* Schema.decodeUnknownEffect(PricingMaterialEvidenceReadySchema, { onExcessProperty: 'error' })(result),
+      ).toEqual(result);
       expect(result).toMatchObject({
         candidateRef,
         outcome: 'PRICING_MATERIAL_EVIDENCE_READY',

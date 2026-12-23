@@ -372,6 +372,38 @@ it('omits the native preproposal proof for an unrelated owner and widens unknown
   ).toBe(false);
 });
 
+it('runs native Commerce Search on a Storefront or Content release even without a root workspace dependency', () => {
+  const storefrontPackages = workspacePackages.map((owner) =>
+    owner.directory === 'verticals/commerce-storefront-api'
+      ? { ...owner, dependencies: ['@app/commerce-storefront-api-contracts'] }
+      : owner,
+  );
+  const selected = (changedPath: string) =>
+    planCiChecks({ changedPaths: [changedPath], packages: storefrontPackages, templates })
+      .integration.flatMap((entry) => entry.tasks ?? [])
+      .filter((task) => task === 'root:scripts/integration/commerce-search-discovery.test.mts');
+  expect(selected('app/verticals/content/src/actions/publish-revision.action.ts')).toHaveLength(1);
+  expect(selected('app/verticals/commerce-storefront-api/api/ingress/search-ingress.ts')).toHaveLength(1);
+  expect(selected('app/packages/commerce-storefront-api-contracts/src/search.ts')).toHaveLength(1);
+  expect(selected('app/scripts/integration/commerce-search-discovery.test.mts')).toHaveLength(1);
+  expect(selected('app/verticals/promotion/src/unrelated.ts')).toHaveLength(0);
+});
+
+it('selects all discovery hosts for shared owners and only the host that starts each extra owner', () => {
+  const retail = 'root:scripts/integration/commerce-search-discovery.test.mts';
+  const buyer = 'root:scripts/integration/commerce-search-b2b-discovery.test.mts';
+  const metrics = 'root:scripts/integration/commerce-search-metrics.test.mts';
+  const selected = (owner: string) =>
+    planCiChecks({ changedPaths: [`app/verticals/${owner}/src/service.ts`], packages: workspacePackages, templates })
+      .integration.flatMap(({ tasks }) => tasks ?? [])
+      .filter((task) => task === buyer || task === retail || task === metrics);
+  expect(new Set(selected('catalog'))).toEqual(new Set([buyer, retail, metrics]));
+  expect(selected('party-registry')).toEqual([buyer]);
+  for (const owner of ['pricing', 'availability', 'inventory', 'price-group-catalog']) {
+    expect(selected(owner).toSorted()).toEqual([retail, metrics]);
+  }
+});
+
 const selectsCoreMediaProof = (changedPath: string) =>
   planCiChecks({ changedPaths: [changedPath], packages: workspacePackages, templates })
     .integration.flatMap((entry) => entry.tasks ?? [])

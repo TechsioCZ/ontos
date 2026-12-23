@@ -1,0 +1,31 @@
+{
+  "name": "@app/party-registry-currentness-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Party Registry-owned published Counterparty currentness read contract and generated client.",
+  "type": "module",
+  "exports": {
+    "./counterparty-current": "./src/apis/counterparty-current.ts",
+    "./counterparty-current/client": "./src/api/counterparty-current-client.ts"
+  },
+  "scripts": {
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+  },
+  "dependencies": {
+    "@app/core-runtime": "workspace:*",
+    "@app/party-registry-contracts": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6"
+  },
+  "ontosContractOwner": {
+    "appId": "party-registry",
+    "moduleApis": [
+      "counterparty-current"
+    ],
+    "moduleId": "party.registry",
+    "packageName": "@app/party-registry"
+  }
+}

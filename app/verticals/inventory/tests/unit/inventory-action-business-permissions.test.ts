@@ -2,6 +2,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { getActionOwnerPermissionTargetResolver } from '../../../../packages/core-runtime/src/actions/definition.ts';
 
+import { recordOpeningCountAction } from '../../src/actions/record-opening-count.action.ts';
 import { correctStockPositionAction } from '../../src/actions/correct-stock-position.action.ts';
 import { createInventoryReservationAction } from '../../src/actions/create-inventory-reservation.action.ts';
 import { establishCommitmentProtectionAction } from '../../src/actions/establish-commitment-protection.action.ts';
@@ -15,6 +16,12 @@ import { stockReceiptAction } from '../../src/actions/stock-receipt.action.ts';
  * `businessPermission`/`resourcePermission` targets no longer carry a per-resource grant.
  */
 const governedWrites = [
+  {
+    action: recordOpeningCountAction,
+    capabilityKey: 'commerce.inventory.stock-position.record-opening-count',
+    legalEntityScope: 'forbidden',
+    risk: 'critical',
+  },
   {
     action: createInventoryReservationAction,
     capabilityKey: 'commerce.inventory.inventory-reservation.create',

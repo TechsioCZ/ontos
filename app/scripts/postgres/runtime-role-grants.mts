@@ -12,6 +12,27 @@ const commerceSearchImmutableConfigurationReason =
 
 const commerceSearchProjectionReason = 'Runtime reads projection state; direct runtime writes are not allowed';
 
+/**
+ * Owner-published SQL read functions (approved contract category, DATABASE_TRUST_BOUNDARIES "Owner-published read
+ * functions"): STABLE, read-only, session-scoped functions an owner migration grants to `ontos_runtime` so the
+ * storefront search fast path reads owner state in its own one fence statement. Each owner's contract package
+ * exports the function name; the owner keeps the body, the tables and the RLS.
+ */
+export const SHARED_RUNTIME_OWNER_READ_FUNCTIONS = [
+  { security: 'invoker', signature: 'catalog.guest_search_fence(bigint,uuid[])' },
+  { security: 'invoker', signature: 'catalog.guest_search_fence_v2(bigint,uuid[])' },
+  { security: 'invoker', signature: 'catalog.public_category_hits(text,uuid[],integer[],bigint)' },
+  { security: 'invoker', signature: 'content.published_page_hits(text,text[],uuid[],uuid[],bigint)' },
+  {
+    security: 'invoker',
+    signature: 'content.published_page_hits(text,text[],text[],uuid[],uuid[],bigint,text,text,uuid)',
+  },
+  { security: 'definer', signature: 'assortment.decision_set_generation()' },
+  { security: 'definer', signature: 'storefront_registry.registry_generation()' },
+  { security: 'definer', signature: 'commerce_market_catalog.completeness_generation()' },
+  { security: 'definer', signature: 'commerce_customer_context.guest_admission_generation()' },
+] as const;
+
 // Only the Catalog change fence may reserve impact sequence values.
 export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_impact_seq_seq'] as const;
 
@@ -271,6 +292,11 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     privileges: ['select'],
     reason: 'Only the Catalog publication source fence triggers may advance its epoch',
     table: 'catalog.publication_source_epochs',
+  },
+  {
+    privileges: ['select'],
+    reason: "Catalog's standard symbol conversions are reference facts only a migration records; runtime reads",
+    table: 'catalog.standard_symbol_conversions',
   },
   {
     privileges: ['select', 'insert'],

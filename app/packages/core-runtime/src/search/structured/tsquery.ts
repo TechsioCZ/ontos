@@ -145,11 +145,31 @@ const BUDGET_SATURATION = TSQUERY_MAX_STORAGE_BYTES + 1;
 const TERMINATOR_BYTES = 1;
 const CONSTANT_OPERANDS = 2;
 
-const utf8Encoder = new TextEncoder();
-const utf8Bytes = (text: string): number => utf8Encoder.encode(text).length;
+const LAST_BMP_POINT = 0xff_ff;
+/**
+ * UTF-8 bytes of a text as `TextEncoder` writes it (a lone surrogate as U+FFFD, 3 bytes), counted without encoding:
+ * every lexeme of every query is measured, so this allocates nothing.
+ */
+const utf8Bytes = (text: string): number => {
+  let bytes = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const point = text.codePointAt(at) ?? 0;
+    if (point < 0x80) {
+      bytes += 1;
+    } else if (point < 0x8_00) {
+      bytes += 2;
+    } else if (point > LAST_BMP_POINT) {
+      bytes += 4;
+      at += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+};
 
 /** What the normal form of a node is and costs, without building it. */
-interface TsQuerySummary {
+export interface TsQuerySummary {
   /** An `or` whose operands are all lexemes or exclusions: valid as one phrase operand. */
   readonly alternativesOnly: boolean;
   readonly kind: TsQueryNode['kind'];
@@ -224,11 +244,17 @@ const summarizePhrase = (
   return parts.length === 0 ? TRUE_SUMMARY : combineSummaries(KIND_PHRASE, parts, false);
 };
 
+/** Summaries of nodes measured so far; a summary never depends on the scope prefix. */
+export type TsQuerySummaryCache = Map<TsQueryNode, TsQuerySummary>;
+
 /**
  * Summary of the normal form `simplifyTsQuery` gives, computed once per distinct node object: a
  * graph whose alternatives share a suffix costs its number of nodes, not the size of its expansion.
  */
-const summarizeTsQuery = (node: TsQueryNode, done = new Map<TsQueryNode, TsQuerySummary>()): TsQuerySummary => {
+const summarizeTsQuery = (
+  node: TsQueryNode,
+  done: TsQuerySummaryCache = new Map<TsQueryNode, TsQuerySummary>(),
+): TsQuerySummary => {
   const summarize = (current: TsQueryNode): TsQuerySummary => {
     const known = done.get(current);
     if (known !== undefined) {
@@ -292,6 +318,24 @@ export const simplifyTsQuery = (node: TsQueryNode): TsQueryNode => {
   return simplify(node);
 };
 
+/**
+ * `node` without its positive prefix operands, in normal form: a prefix lexeme, and an exclusion
+ * whose item is one, become `false`; excluded lexemes stay, so an exclusion keeps its meaning. It
+ * holds on a vector exactly when `node` holds there through its whole-word operands alone.
+ */
+export const withoutTsQueryPrefixes = (node: TsQueryNode): TsQueryNode => {
+  const strip = (current: TsQueryNode): TsQueryNode => {
+    if (current.kind === KIND_LEXEME) {
+      return current.prefix ? FALSE_NODE : current;
+    }
+    if (current.kind === KIND_EXCEPT) {
+      return current.item.prefix ? FALSE_NODE : current;
+    }
+    return ITEMS_KEY in current ? { ...current, items: current.items.map(strip) } : current;
+  };
+  return simplifyTsQuery(strip(node));
+};
+
 /** Cost of `renderTsQuery(node, prefix)` in PostgreSQL's terms. */
 export interface TsQueryBudget {
   /** Lexeme operands of the rendered query, repeated ones counted; at most `TSQUERY_MAX_STORAGE_BYTES + 1`. */
@@ -309,8 +353,8 @@ export interface TsQueryBudget {
  * evaluated: a query with `storageBytes > TSQUERY_MAX_STORAGE_BYTES` cannot be cast to tsquery
  * and is `LexicalTooComplex`, although `evaluateTsQuery` would still answer.
  */
-export const measureTsQuery = (node: TsQueryNode, prefix = ''): TsQueryBudget => {
-  const summary = summarizeTsQuery(node);
+export const measureTsQuery = (node: TsQueryNode, prefix = '', summaries?: TsQuerySummaryCache): TsQueryBudget => {
+  const summary = summarizeTsQuery(node, summaries);
   const constant = summary.kind === KIND_TRUE || summary.kind === KIND_FALSE;
   const operands = constant ? CONSTANT_OPERANDS : summary.operands;
   const textBytes = constant ? CONSTANT_OPERANDS * utf8Bytes(STRUCTURED_CONSTANT_LEXEME) : summary.textBytes;
@@ -502,6 +546,13 @@ const evaluateSimplified = (node: TsQueryNode, vector: LexemeVector): boolean =>
  */
 export const evaluateTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
   evaluateSimplified(simplifyTsQuery(node), vector);
+
+/**
+ * `evaluateTsQuery` of a node already in normal form (a `simplifyTsQuery` result, as every compiled leaf is): a page
+ * evaluates the same leaves against every hit's spans and members, so they are simplified once, when compiled.
+ */
+export const evaluateNormalTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
+  evaluateSimplified(node, vector);
 
 /** The lexeme texts of queries, once each: exact operands and prefix operands. */
 export interface TsQueryOperandTexts {

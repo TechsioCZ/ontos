@@ -108,6 +108,8 @@ export const StorefrontPurchasingContextViewSchema = Schema.Union([
       'MARKET_SELECTION_REQUIRED',
       'MARKET_UNAVAILABLE_FOR_SELECTION',
       'CURRENCY_UNAVAILABLE',
+      /** Pricing could not answer the currency-support read. No display context was issued. */
+      'PRICING_CURRENCY_SUPPORT_UNAVAILABLE',
       /** The presented Guest session is unknown, of another Storefront or company, expired or revoked. */
       'GUEST_SESSION_NOT_CURRENT',
     ]),

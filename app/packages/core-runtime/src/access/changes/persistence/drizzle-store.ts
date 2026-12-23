@@ -5,7 +5,8 @@ import type { AdoptionPlan } from '../adoption.ts';
 import type { AccessConfigureBasis } from '../authority.ts';
 import { configuredCell, releaseForCell } from '../../catalog/compatibility.ts';
 import { joinedTenantIntentLoader } from '../../intent/tenant-intent-loader.ts';
-import { projectionIssueOf } from '../prospective-projection.ts';
+import { planReleaseRoles } from '../release-roles.ts';
+import { releaseProjectionIssueOf } from '../prospective-projection.ts';
 import { publicationScope } from '../publication-scope.ts';
 import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
@@ -53,6 +54,7 @@ import {
   ACCESS_MODEL_PARSE_OPTIONS,
   AccessChangeDecisionSchema,
   AccessChangeItemSchema,
+  CatalogRetirementSchema,
   StoredCatalogEntrySchema,
   StoredCatalogSnapshotSchema,
   RoleProvenanceSchema,
@@ -546,9 +548,37 @@ interface RoleRevisionWrite {
   readonly decidedBy: string;
   readonly edit: RoleCellEdit;
   readonly expectedHolders?: readonly string[];
+  /** The successor is the role's template over a newer release, so it stays `template` (`RecordRoleRevisionInput`). */
+  readonly followsTemplate?: true;
   readonly grantorCover?: readonly { readonly incarnationId: string; readonly roleRevisionId: string }[];
+  /** The successor only drops cells of retired capabilities, so it keeps the role's provenance (`RecordRoleRevisionInput`). */
+  readonly retiresCapabilities?: true;
   readonly tenantId: string;
 }
+
+/**
+ * The provenance of a successor: what `derivedProvenance` derives, except that a successor that follows the template
+ * of a role nobody has changed keeps naming that template as unchanged. A role a person has changed never follows.
+ */
+const successorProvenance = (
+  current: { readonly provenance: string; readonly templateKey: string | null },
+  followsTemplate: boolean,
+  retiresCapabilities: boolean,
+): Option.Option<{ readonly provenance: RoleProvenance; readonly templateKey: string | null }> => {
+  if (retiresCapabilities) {
+    // Retiring a capability is the platform's, not a person's change: the role stays what it was.
+    return Option.map(decodeProvenance(current.provenance), (provenance) => ({
+      provenance,
+      templateKey: current.templateKey,
+    }));
+  }
+  if (!followsTemplate) {
+    return derivedProvenance(current);
+  }
+  return current.provenance === 'template'
+    ? Option.some({ provenance: 'template' as const, templateKey: current.templateKey })
+    : Option.none();
+};
 
 /**
  * A role revision is written only over the revision it was planned against, forward only, and never
@@ -601,7 +631,15 @@ const requireGrantorAssignments = Effect.fn('AccessChangesStore.requireGrantorAs
 
 // Mark only the slots actually renewed for a named decision. Ordinary editor changes and
 // unchanged siblings never advance the meaning of an existing cell.
-const storedCells = ({ batch, edit }: RoleRevisionWrite): readonly Cell[] => {
+const storedCells = (
+  { batch, edit, retiresCapabilities }: RoleRevisionWrite,
+  current: readonly Cell[],
+): readonly Cell[] => {
+  if (retiresCapabilities === true) {
+    // Configured cells omit decision metadata. Retirement must keep surviving JSON intact.
+    const removed = new Set(edit.removedCells.map(cellSlotKey));
+    return current.filter((cell) => !removed.has(cellSlotKey(cell)));
+  }
   if (batch === undefined) {
     return edit.cells;
   }
@@ -679,20 +717,25 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
       );
     }
   }
+  if (write.retiresCapabilities === true && edit.addedCells.length > 0) {
+    return yield* storeConflict('access_changes_record_conflict', 'A retirement cannot add cells');
+  }
   const successorIssue = revisionIssue(current.cellsJson, edit);
   if (successorIssue !== null) {
     return yield* storeConflict('access_changes_record_conflict', successorIssue);
   }
-  const derived = derivedProvenance(current);
+  const derived = successorProvenance(current, write.followsTemplate === true, write.retiresCapabilities === true);
   if (Option.isNone(derived)) {
     return yield* storeConflict(
       'access_changes_record_conflict',
-      `role revision ${current.roleRevisionId} names an unknown provenance "${current.provenance}"`,
+      write.followsTemplate === true
+        ? `role revision ${current.roleRevisionId} is ${current.provenance}, so it no longer follows its template`
+        : `role revision ${current.roleRevisionId} names an unknown provenance "${current.provenance}"`,
     );
   }
   yield* transaction.insert(accessRoleRevisions).values({
     catalogSnapshotId,
-    cellsJson: storedCells(write),
+    cellsJson: storedCells(write, current.cellsJson),
     createdAt: decidedAt,
     createdBy: decidedBy,
     provenance: derived.value.provenance,
@@ -846,7 +889,7 @@ const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentReleas
       'The published release changed. Reload before retrying.',
     );
   }
-  return yield* Effect.void;
+  return current?.catalogSnapshotId;
 });
 
 const lostDecisionAuthority = () =>
@@ -1103,11 +1146,16 @@ export const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges
   const undone = new Set<string>(
     decisionRows.flatMap((row) => (row.undoesDecisionId === null ? [] : [row.undoesDecisionId])),
   );
+  const decisionRevisions = new Map(decisionRows.map((row) => [row.decisionId, new Set(row.roleRevisionIds)]));
   const acceptedSlots = new Map<string, ReadonlySet<string>>();
   const history = revisionRows.toReversed();
   for (const row of revisionRows) {
     const slots = row.cellsJson.flatMap((cell: StoredRoleCell) =>
-      cell.acceptedDecision === undefined || undone.has(cell.acceptedDecision) ? [] : [cellSlotKey(cell)],
+      cell.acceptedDecision !== undefined &&
+      !undone.has(cell.acceptedDecision) &&
+      decisionRevisions.get(cell.acceptedDecision)?.has(row.roleRevisionId) === true
+        ? [cellSlotKey(cell)]
+        : [],
     );
     if (slots.length > 0) {
       acceptedSlots.set(row.roleRevisionId, new Set(slots));
@@ -1130,6 +1178,7 @@ interface SnapshotHeaderRow {
   readonly catalogSnapshotId: string;
   readonly digest: string;
   readonly publishedAt: Date | string;
+  readonly retiredJson: typeof accessCatalogSnapshots.$inferSelect.retiredJson;
 }
 
 /** One release as the model holds it, from its header and the entry rows pinned to it. */
@@ -1145,6 +1194,7 @@ const snapshotOf = Effect.fnUntraced(function* snapshotOfRows(
   });
   const release = yield* decodeStored(
     decodeSnapshot({
+      ...optionalProperty({}, 'retired', header.retiredJson.length === 0 ? null : header.retiredJson),
       digest: header.digest,
       entries,
       id: header.catalogSnapshotId,
@@ -1168,6 +1218,7 @@ const snapshotHeaderColumns = {
   catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
   digest: accessCatalogSnapshots.digest,
   publishedAt: accessCatalogSnapshots.publishedAt,
+  retiredJson: accessCatalogSnapshots.retiredJson,
 } as const;
 
 /**
@@ -1266,6 +1317,7 @@ const requireComposition = Effect.fn('AccessChangesStore.requireComposition')(fu
 const requireCompatible = Effect.fn('AccessChangesStore.requireCompatible')(function* requireCompatibleEffect(
   transaction: CoreTransaction,
   snapshot: CatalogSnapshot,
+  publishing: boolean,
 ) {
   const loader = joinedTenantIntentLoader(transaction);
   const rows = yield* transaction.select({ tenantId: tenants.tenantId }).from(tenants).orderBy(tenants.tenantId);
@@ -1275,10 +1327,24 @@ const requireCompatible = Effect.fn('AccessChangesStore.requireCompatible')(func
       const scope = yield* publicationScope(tenantId).pipe(
         Effect.mapError((error) => storeConflict('access_changes_catalog_conflict', error.reason)),
       );
-      const intent = yield* loader
-        .loadProjection(scope)
-        .pipe(Effect.mapError((error) => storeUnavailable('Cannot recheck tenant compatibility', error)));
-      const issue = projectionIssueOf({ catalog: snapshot, edits: [], intent });
+      const [intent, { roles }] = yield* Effect.all(
+        [
+          loader
+            .loadProjection(scope)
+            .pipe(Effect.mapError((error) => storeUnavailable('Cannot recheck tenant compatibility', error))),
+          readTenantChanges(transaction, scope),
+        ],
+        { concurrency: 1 },
+      );
+      const plan = planReleaseRoles(snapshot, roles, intent);
+      if (Result.isFailure(plan)) {
+        return yield* storeConflict('access_changes_catalog_conflict', `Tenant ${tenantId}: ${plan.failure}`);
+      }
+      const edits = [...plan.success.follows, ...plan.success.retirements].map(({ catalogSnapshotId, edit }) => ({
+        ...edit,
+        catalogSnapshotId,
+      }));
+      const issue = releaseProjectionIssueOf({ catalog: snapshot, edits, intent, publishing });
       if (issue !== undefined) {
         return yield* storeConflict(
           'access_changes_catalog_conflict',
@@ -1302,19 +1368,40 @@ const publishRelease = Effect.fn('AccessChangesStore.publishRelease')(function* 
 ) {
   const insertedRows = yield* transaction
     .insert(accessCatalogSnapshots)
-    .values({ catalogSnapshotId: snapshot.id, digest: snapshot.digest, publishedAt: snapshot.publishedAt })
+    .values({
+      catalogSnapshotId: snapshot.id,
+      digest: snapshot.digest,
+      publishedAt: snapshot.publishedAt,
+      retiredJson: snapshot.retired ?? [],
+    })
     .onConflictDoNothing()
     .returning({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId });
   const inserted = insertedRows.at(0);
   if (inserted === undefined) {
     const [existing] = yield* transaction
-      .select({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId })
+      .select(snapshotHeaderColumns)
       .from(accessCatalogSnapshots)
       .where(eq(accessCatalogSnapshots.digest, snapshot.digest));
     if (existing === undefined || existing.catalogSnapshotId !== snapshot.id) {
       return yield* storeConflict(
         'access_changes_catalog_conflict',
         `digest ${snapshot.digest} is already the identity of another release`,
+      );
+    }
+    const planned = snapshot.retired ?? [];
+    const stored = new Map(existing.retiredJson.map((item) => [item.key, item]));
+    const equivalent = Schema.toEquivalence(CatalogRetirementSchema);
+    if (
+      planned.length !== existing.retiredJson.length ||
+      new Set(planned.map(({ key }) => key)).size !== planned.length ||
+      planned.some((item) => {
+        const found = stored.get(item.key);
+        return found === undefined || !equivalent(found, item);
+      })
+    ) {
+      return yield* storeConflict(
+        'access_changes_catalog_conflict',
+        `release ${snapshot.id} stores different retirements`,
       );
     }
   }
@@ -1515,9 +1602,9 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
       return yield* durable(
         database.executor.transaction(
           Effect.fnUntraced(function* publishUnderFence(transaction: CoreTransaction) {
-            yield* requireCurrentRelease(transaction, expectedCurrentId, snapshot.id);
+            const currentId = yield* requireCurrentRelease(transaction, expectedCurrentId, snapshot.id);
             if (expectedCurrentId !== undefined) {
-              yield* requireCompatible(transaction, snapshot);
+              yield* requireCompatible(transaction, snapshot, currentId !== snapshot.id);
             }
             if (approvedCompositionRevision !== undefined) {
               yield* requireComposition(transaction, approvedCompositionRevision);
@@ -1581,9 +1668,17 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
           recordRevision(
             transaction,
             withOptional(
-              withOptional(write, 'expectedHolders', input.expectedHolders),
-              'grantorCover',
-              input.grantorCover,
+              withOptional(
+                withOptional(
+                  withOptional(write, 'expectedHolders', input.expectedHolders),
+                  'grantorCover',
+                  input.grantorCover,
+                ),
+                'followsTemplate',
+                input.followsTemplate,
+              ),
+              'retiresCapabilities',
+              input.retiresCapabilities,
             ),
           ),
         ),

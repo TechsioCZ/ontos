@@ -376,7 +376,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
     readTeamIds: () => Effect.die('the workload path read teams'),
   };
   const ports = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: { checkBulk: () => Effect.die('the workload path asked the grant engine') },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => authority },

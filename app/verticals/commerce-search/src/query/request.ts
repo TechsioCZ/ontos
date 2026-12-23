@@ -1,3 +1,4 @@
+import { FullSearchIntentSchema, textPurposeMatches } from '@app/commerce-search-contracts/domain/full-search-intent';
 import { Effect, Schema } from 'effect';
 
 import {
@@ -42,14 +43,6 @@ function derivePurpose(query: string | undefined, filters?: ListingFilters) {
     ? browsePurpose
     : emptyPurpose;
 }
-const textPurposeMatches = Schema.makeFilter(
-  ({ purpose, query }: { purpose: string; query: string }) => purpose === derivePurpose(query),
-);
-export const FullSearchIntentSchema = Schema.Struct({
-  ...StorefrontFullSearchRequestSchema.fields,
-  kind: Schema.Literal(fullSearchKind),
-  purpose: Schema.Literals([textPurpose, emptyPurpose]),
-}).check(textPurposeMatches);
 export type FullSearchIntent = typeof FullSearchIntentSchema.Type;
 export const ListingIntentSchema = Schema.Struct({
   ...StorefrontListingRequestSchema.fields,

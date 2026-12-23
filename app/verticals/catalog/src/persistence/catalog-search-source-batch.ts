@@ -7,6 +7,7 @@ import type { CatalogSearchBasis, CatalogSearchLocale } from '@app/catalog-selec
 import {
   CatalogSearchCandidateSchema,
   CatalogSearchDocDigestSchema,
+  CatalogSearchPublicClassificationSchema,
 } from '@app/catalog-selection-contracts/catalog-search-facts';
 import type { CatalogSearchPublicClassification } from '@app/catalog-selection-contracts/catalog-search-facts';
 import {
@@ -28,6 +29,10 @@ import type {
 import {
   CATALOG_SEARCH_FRAME_BYTES,
   CATALOG_SEARCH_PART_TEXT_BYTES,
+  CATALOG_SEARCH_PENDING_DIGEST,
+  catalogSearchDocumentDigestInput,
+  catalogSearchSourceCanonicalText,
+  catalogSearchSourceDigestInput,
   CatalogSearchSourceResponseSchema,
   CatalogSearchSourceRowSchema,
 } from '@app/catalog-selection-contracts/catalog-search-source-contract';
@@ -35,7 +40,6 @@ import type {
   CatalogSearchSourceRequest,
   CatalogSearchSourceResponse,
 } from '@app/catalog-selection-contracts/catalog-search-source-contract';
-import { LEXICAL_MARK_PATTERN } from '@app/core-runtime/search/lexical/text';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
@@ -80,20 +84,25 @@ import {
   catalogSearchClassificationStatements,
   readCatalogSearchClassificationClosure,
 } from './catalog-search-classifications.ts';
-import { hiddenCategorySubtree } from './hidden-categories.ts';
 import type { CategoryPublicationSource, ClassificationStatementRunner } from './catalog-search-classifications.ts';
-import { assembleCatalogSearchCodes, catalogSearchCodeStatements } from './catalog-search-code-facts.ts';
+import { assembleCatalogSearchCodes, catalogSearchCodePageStatement } from './catalog-search-code-facts.ts';
 import type { CatalogSearchCodeRow, CatalogSearchSkuRow } from './catalog-search-code-facts.ts';
 import { captureCatalogSearchReadInstant, readCatalogSearchBasis } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
+import type { CatalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import {
   assembleCatalogSearchMembers,
-  catalogSearchMemberStatements,
+  catalogSearchMemberPageStatement,
   resolveCatalogSearchMemberGrants,
 } from './catalog-search-member-facts.ts';
 import type { CatalogSearchMemberRows } from './catalog-search-member-facts.ts';
 import { readCatalogSearchImpacts } from './catalog-search-source-impact.ts';
-import { assembleCatalogSearchValues, catalogSearchValueStatements } from './catalog-search-value-facts.ts';
+import {
+  assembleCatalogSearchValues,
+  catalogSearchValuePageStatement,
+  catalogSearchValueStatements,
+} from './catalog-search-value-facts.ts';
 import type { CatalogSearchValueRows } from './catalog-search-value-facts.ts';
 import {
   DiscoveryFieldGrantedSchema,
@@ -122,8 +131,6 @@ const sku = 'SKU';
 const gtin = 'GTIN';
 const sequential = { concurrency: 1 } as const;
 const millisecondSpelling = sql.raw(`'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`);
-/** Stands in for the document digest while the digest itself is computed over the document. */
-const pendingDigest = '0'.repeat(64);
 const unavailable: CatalogSearchSourceResponse = { _tag: 'UNAVAILABLE' };
 
 /** Any owner read or assembly of one build read failed; the read answers UNAVAILABLE, never a guess. */
@@ -146,40 +153,13 @@ const productRefOf = (tenantId: string, productId: string) => ref(DISCOVERY_PROD
 // ---------------------------------------------------------------------------------------------
 // Canonical encoding and digests
 
-const CanonicalJsonSchema: Schema.Codec<Schema.Json> = Schema.suspend(() =>
-  Schema.Union([
-    Schema.Null,
-    Schema.Boolean,
-    Schema.Finite,
-    Schema.String,
-    Schema.Array(CanonicalJsonSchema),
-    Schema.Record(Schema.String, CanonicalJsonSchema),
-  ]),
-);
-const CanonicalJsonRecordSchema = Schema.Record(Schema.String, CanonicalJsonSchema);
-const CanonicalJsonStringSchema = Schema.fromJsonString(CanonicalJsonSchema);
 const compareText = (left: string, right: string) => (left < right ? -1 : Number(left > right));
-
-/** Sorted object keys at every depth, so the text depends on the value only. */
-const canonicalJson = (value: Schema.Json): Schema.Json => {
-  if (Array.isArray(value)) {
-    return value.map(canonicalJson);
-  }
-  if (Schema.is(CanonicalJsonRecordSchema)(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .toSorted(([left], [right]) => compareText(left, right))
-        .map(([key, child]) => [key, canonicalJson(child)]),
-    );
-  }
-  return value;
-};
-
 const canonicalText = (value: Schema.Json) =>
-  Schema.encodeEffect(CanonicalJsonStringSchema)(canonicalJson(value)).pipe(Effect.mapError(inconsistent));
-const digestOf = (domain: string, value: Schema.Json) =>
-  canonicalText(value).pipe(
-    Effect.map((text) => Hex.encode(sha256(utf8ToBytes(`catalog-search-source:v1:${domain}\n${text}`)))),
+  Effect.fromResult(catalogSearchSourceCanonicalText(value)).pipe(Effect.mapError(inconsistent));
+const digestOf = (input: ReturnType<typeof catalogSearchSourceDigestInput>) =>
+  Effect.fromResult(input).pipe(
+    Effect.mapError(inconsistent),
+    Effect.map((text) => Hex.encode(sha256(utf8ToBytes(text)))),
   );
 const sizeOf = (value: Schema.Json) => canonicalText(value).pipe(Effect.map((text) => utf8ToBytes(text).length));
 const sortedCanonically = (items: readonly Schema.Json[]) =>
@@ -189,13 +169,34 @@ const sortedCanonically = (items: readonly Schema.Json[]) =>
     ),
   );
 
-const encodeCandidate = Schema.encodeEffect(Schema.toCodecJson(CatalogSearchCandidateSchema));
 const encodeRow = Schema.encodeUnknownEffect(Schema.toCodecJson(CatalogSearchSourceRowSchema));
 const encodeMembers = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchRecordedMemberSchema)));
 const encodeValues = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchPublicValueSchema)));
 const encodeCodes = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchCodeSchema)));
 const encodePackages = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchPackageSchema)));
 const encodeBrand = Schema.encodeUnknownEffect(Schema.toCodecJson(CatalogSearchCandidateSchema.fields.brand));
+/**
+ * A category label as the classification digest reads it: text, locale and uses. The revision that approved
+ * them is not part of the public classification, so re-approving the same label leaves the digest equal (the
+ * document still carries the revision in its category field, so it is rewritten all the same).
+ */
+const classifiedLabel = Schema.optionalKey(
+  Schema.Struct({
+    locale: CatalogSearchGrantedTextSchema.fields.locale,
+    text: CatalogSearchGrantedTextSchema.fields.text,
+    uses: CatalogSearchGrantedTextSchema.fields.uses,
+  }),
+);
+const encodeAncestor = Schema.encodeEffect(
+  Schema.toCodecJson(
+    Schema.Struct({ ...CatalogSearchPublicClassificationSchema.fields.ancestors.value.fields, label: classifiedLabel }),
+  ),
+);
+const encodeDirect = Schema.encodeEffect(
+  Schema.toCodecJson(
+    Schema.Struct({ ...CatalogSearchPublicClassificationSchema.fields.direct.value.fields, label: classifiedLabel }),
+  ),
+);
 
 // ---------------------------------------------------------------------------------------------
 // Set statements
@@ -212,6 +213,38 @@ const sourceRows = <Row>(executor: CatalogSearchBasisExecutor, family: string, s
     .pipe(
       Effect.map((rows) => rows.map(({ row }) => row)),
       Effect.mapError(storage),
+    );
+};
+
+const FamilyRowsSchema = Schema.Array(Schema.Unknown);
+
+/**
+ * Runs one page statement that carries several families at once and returns each family's rows under
+ * its own name. The statement must answer exactly one row whose envelope names exactly the families
+ * the statement carries, each as an array of rows: a missing, unknown or malformed family refuses the
+ * page as INCONSISTENT through the envelope decode. The rows inside keep the owner aliases and are typed
+ * as {@link sourceRows} types its rows.
+ */
+const sourceFamilies = <Rows extends { readonly [Family in keyof Rows]: readonly unknown[] }>(
+  executor: CatalogSearchBasisExecutor,
+  family: string,
+  { families, statement }: CatalogSearchFamilyStatement<keyof Rows & string>,
+) => {
+  const marker = `/* catalog-search-source ${family} */`;
+  const decodeEnvelope = Schema.decodeUnknownEffect(
+    Schema.Struct(Object.fromEntries(families.map((name) => [name, FamilyRowsSchema] as const))),
+    CATALOG_SEARCH_PARSE_OPTIONS,
+  );
+  return executor
+    .select({ families: sql<Rows>`source_family.families` })
+    .from(sql`(${sql.raw(marker)} ${statement}) as source_family`)
+    .pipe(
+      Effect.mapError(storage),
+      Effect.flatMap(([answer, ...more]) =>
+        answer === undefined || more.length > 0
+          ? Effect.fail(inconsistent())
+          : decodeEnvelope(answer.families).pipe(Effect.mapError(inconsistent), Effect.as(answer.families)),
+      ),
     );
 };
 
@@ -405,7 +438,7 @@ const pageResources = (tenantId: string, productIds: readonly string[]) => {
     select pc.product_id, c.parent_category_id from page_categories pc
     join ${productCategories} c on (c.tenant_id, c.category_id) = (${tenant}, pc.category_id)
     where c.parent_category_id is not null
-  ), page_resources (product_id, resource_type, resource_id) as (
+  ), page_resources (product_id, resource_type, resource_id) as not materialized (
     select requested.product_id, ${DISCOVERY_PRODUCT_TYPE}::text, requested.product_id from unnest(${ids}) as requested(product_id)
     union all
     select b.product_id, ${brandType}::text, b.brand_id from ${productBrandAssignments} b
@@ -426,15 +459,31 @@ const pageResources = (tenantId: string, productIds: readonly string[]) => {
  * Every head matching one page Product's targets, each loaded once however many Products share it.
  * No count refuses a Product: the heads are as many as the page's own facts carry.
  */
-const pageAuthority = (productIds: readonly string[], matchingHeads: SQL) => sql`
-  , selected_heads as (
+const pageAuthority = (productIds: readonly string[], matchingHeads: SQL, heads: string) => sql`
+  , ${sql.raw(heads)} as (
     select distinct heads.head_id
     from unnest(${sql.param(productIds)}::uuid[]) as requested(product_id)
     cross join lateral (${matchingHeads}) as heads
   )`;
 
-/** The grant heads `selected_heads` names, each joined to its current decision at `at`. */
-const selectedGrants = (tenantId: string, at: DateTime.Utc) => {
+/** The grant heads of the page's targets, in the page locale or unlocalized. */
+const grantHeads = (tenantId: string, locale: string) => sql`
+  select g.grant_id as head_id from ${discoveryFieldGrants} g
+  where g.tenant_id = ${tenantId}::uuid and (g.language is null or g.language = ${locale}::text) and (
+    (g.resource_type, g.resource_id) in (select resource_type, resource_id from page_resources
+      where product_id = requested.product_id)
+    or g.member_variant_id in (select variant_id from page_variants where product_id = requested.product_id)
+  )`;
+
+/** The label heads of the page's targets, in the page locale. */
+const labelHeads = (tenantId: string, locale: string) => sql`
+  select l.label_id as head_id from ${discoveryLocalizedLabels} l
+  where l.tenant_id = ${tenantId}::uuid and l.locale = ${locale}::text
+    and (l.resource_type, l.resource_id) in (select resource_type, resource_id from page_resources
+      where product_id = requested.product_id)`;
+
+/** The grant heads `heads` names, each joined to its current decision at `at`. */
+const selectedGrants = (tenantId: string, at: DateTime.Utc, heads: string) => {
   const instant = sql`${DateTime.formatIso(at)}::timestamptz`;
   return sql`
   select g.grant_id as "grantId", g.scope, g.field, g.resource_type as "resourceType", g.resource_id as "resourceId",
@@ -445,122 +494,42 @@ const selectedGrants = (tenantId: string, at: DateTime.Utc) => {
     -- Membership comes from inWindow; the exact basis edge caps the published validity.
     to_char(date_trunc('milliseconds', r.effective_from) at time zone 'UTC', ${millisecondSpelling}) as "effectiveFrom",
     to_char(date_trunc('milliseconds', r.effective_to + interval '999 microseconds') at time zone 'UTC', ${millisecondSpelling}) as "effectiveTo"
-  from selected_heads h
+  from ${sql.raw(heads)} h
   join ${discoveryFieldGrants} g on (g.tenant_id, g.grant_id) = (${tenantId}::uuid, h.head_id)
   left join ${discoveryFieldGrantRevisions} r on (r.tenant_id, r.grant_id, r.revision) = (g.tenant_id, g.grant_id, g.current_revision)`;
 };
 
-const grantStatement = (tenantId: string, locale: string, productIds: readonly string[], at: DateTime.Utc) => sql`
-  ${pageResources(tenantId, productIds)}
-  ${pageAuthority(
-    productIds,
-    sql`
-    select g.grant_id as head_id from ${discoveryFieldGrants} g
-    where g.tenant_id = ${tenantId}::uuid and (g.language is null or g.language = ${locale}::text) and (
-      (g.resource_type, g.resource_id) in (select resource_type, resource_id from page_resources
-        where product_id = requested.product_id)
-      or g.member_variant_id in (select variant_id from page_variants where product_id = requested.product_id)
-    )`,
-  )}
-  ${selectedGrants(tenantId, at)}`;
-
-/** The label heads `selected_heads` names, each joined to its current decision. */
-const selectedLabels = (tenantId: string) => sql`
+/** The label heads `heads` names, each joined to its current decision. */
+const selectedLabels = (tenantId: string, heads: string) => sql`
   select l.label_id as "labelId", l.resource_type as "resourceType", l.resource_id as "resourceId", l.locale,
     r.revision, r.label, r.state
-  from selected_heads h
+  from ${sql.raw(heads)} h
   join ${discoveryLocalizedLabels} l on (l.tenant_id, l.label_id) = (${tenantId}::uuid, h.head_id)
   left join ${discoveryLocalizedLabelRevisions} r on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)`;
 
-const labelStatement = (tenantId: string, locale: string, productIds: readonly string[]) => sql`
-  ${pageResources(tenantId, productIds)}
-  ${pageAuthority(
-    productIds,
-    sql`
-    select l.label_id as head_id from ${discoveryLocalizedLabels} l
-    where l.tenant_id = ${tenantId}::uuid and l.locale = ${locale}::text
-      and (l.resource_type, l.resource_id) in (select resource_type, resource_id from page_resources
-        where product_id = requested.product_id)`,
-  )}
-  ${selectedLabels(tenantId)}`;
-
-/** `text` folded as `normalizeLexicalText` folds it, split into its word tokens; no empty token. */
-const foldedTokensSql = (text: SQL) => sql`array_remove(regexp_split_to_array(regexp_replace(
-    normalize(lower(regexp_replace(normalize(${text}, NFKD), ${LEXICAL_MARK_PATTERN}::text, '', 'g') collate pg_c_utf8), NFC),
-    '[^[:alnum:]]+', ' ', 'g'), ' '), '')`;
-
-interface CategorySearchRequest {
-  readonly limit: number;
-  readonly locale: CatalogSearchLocale;
-  readonly query: string;
-  readonly wordPrefix: boolean;
-}
-
-/** Exact, currently effective authored authority; identity is nonlocalized, label authority is locale-specific. */
-const categoryGrant = (
-  field: 'CATEGORY_IDENTITY' | 'CATEGORY_LABEL',
-  use: typeof display | typeof match,
-  locale: string,
-) => sql`
-  exists (
-    select 1 from ${discoveryFieldGrants} g
-    join ${discoveryFieldGrantRevisions} granted
-      on (granted.tenant_id, granted.grant_id, granted.revision) = (g.tenant_id, g.grant_id, g.current_revision)
-    where (g.tenant_id, g.resource_type, g.resource_id, g.scope, g.field, g."use") =
-      (c.tenant_id, ${categoryType}::text, c.category_id, ${DISCOVERY_SCOPE}::text, ${field}::text, ${use}::text)
-      and g.attribute_definition_id is null and g.member_variant_id is null
-      and ${field === 'CATEGORY_IDENTITY' ? sql`g.language is null` : sql`g.language = ${locale}::text`}
-      and granted.state = 'GRANTED'
-      and granted.effective_from <= statement_timestamp()
-      and (granted.effective_to is null or statement_timestamp() < granted.effective_to)
-  )`;
-
 /**
- * Public ACTIVE Categories whose APPROVED label in `locale` answers `query`, best first: rank 0 when the label
- * is the query, 1 when it begins with it, 2 when every query token is a label token; with `wordPrefix` a query token
- * may be a prefix of the label token it answers (of the last one only, for rank 1). Ties by label, then Category.
+ * The page's grant and label facts as ONE statement, each family's rows under its own name. The
+ * Category walk (`page_categories`, a recursive CTE, which PostgreSQL always evaluates once) is shared
+ * by both heads sets. `page_resources` is read by both heads sets and is NOT MATERIALIZED, so each of
+ * them inlines it exactly as its own statement did before: the Product filter of each heads set reaches
+ * every branch of it instead of rescanning one materialised closure per Product.
  */
-const categoryCandidatesStatement = (tenantId: string, request: CategorySearchRequest) => {
-  const prefix = sql`${request.wordPrefix}::boolean`;
-  return sql`
-  with query as (select ${foldedTokensSql(sql`${request.query}::text`)} as wanted),
-  labels as (
-    select c.category_id, c.position, r.label, ${foldedTokensSql(sql`r.label`)} as offered
-    from ${productCategories} c
-    join ${discoveryLocalizedLabels} l
-      on (l.tenant_id, l.resource_type, l.resource_id, l.locale) = (c.tenant_id, ${categoryType}::text, c.category_id, ${request.locale}::text)
-    join ${discoveryLocalizedLabelRevisions} r
-      on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)
-    where c.tenant_id = ${tenantId}::uuid and c.lifecycle_state = ${active} and r.state = 'APPROVED'
-      and c.category_id not in (${hiddenCategorySubtree(tenantId)})
-      and ${categoryGrant('CATEGORY_IDENTITY', display, request.locale)}
-      and ${categoryGrant('CATEGORY_LABEL', display, request.locale)}
-      and ${categoryGrant('CATEGORY_LABEL', match, request.locale)}
-  ),
-  ranked as (
-    select l.category_id, l.position, l.label, case
-        when l.offered = q.wanted then 0
-        when cardinality(l.offered) >= cardinality(q.wanted) and not exists (
-          select 1 from unnest(q.wanted) with ordinality as w(token, ordinal)
-          where l.offered[w.ordinal] <> w.token and not (
-            w.ordinal = cardinality(q.wanted) and ${prefix} and starts_with(l.offered[w.ordinal], w.token))
-        ) then 1
-        else 2
-      end as rank
-    from labels l cross join query q
-    where cardinality(q.wanted) > 0 and not exists (
-      select 1 from unnest(q.wanted) as w(token)
-      where not exists (
-        select 1 from unnest(l.offered) as o(token)
-        where o.token = w.token or (${prefix} and starts_with(o.token, w.token))
-      )
-    )
-  )
-  select category_id as "categoryId", label as title
-  from ranked
-  order by rank, position, label collate "C", category_id
-  limit ${request.limit}`;
-};
+export const catalogSearchAuthorityPageStatement = (
+  tenantId: string,
+  locale: string,
+  productIds: readonly string[],
+  at: DateTime.Utc,
+) =>
+  catalogSearchFamilyStatement(
+    {
+      grants: selectedGrants(tenantId, at, 'grant_heads'),
+      labels: selectedLabels(tenantId, 'label_heads'),
+    },
+    sql`
+  ${pageResources(tenantId, productIds)}
+  ${pageAuthority(productIds, grantHeads(tenantId, locale), 'grant_heads')}
+  ${pageAuthority(productIds, labelHeads(tenantId, locale), 'label_heads')}`,
+  );
 
 const OptionalText = Schema.OptionFromNullOr(Schema.String);
 const OptionalId = Schema.OptionFromNullOr(DiscoveryResourceIdSchema);
@@ -786,29 +755,6 @@ const categoryPublication = (
   ...optionalField('validUntil', cap),
 });
 
-// ---------------------------------------------------------------------------------------------
-// Public Category search
-
-const PublicCategoryMatchesSchema = Schema.Array(
-  Schema.Struct({ categoryId: DiscoveryResourceIdSchema, title: Schema.String }),
-);
-const isTargetLanguage = Schema.is(DiscoveryFieldTargetSchema.fields.language);
-
-/** Rank and return the very same approved label under all three public grants in one statement snapshot. */
-export const readPublicCategoryMatches = Effect.fn('Catalog.readPublicCategoryMatches')(
-  function* readPublicCategoryMatches(executor: CatalogSearchBasisExecutor, request: CategorySearchRequest) {
-    if (!isTargetLanguage(request.locale)) {
-      return [];
-    }
-    const rows = yield* sourceRows<unknown>(
-      executor,
-      'category-candidates',
-      categoryCandidatesStatement(executor.scope.tenantId, request),
-    );
-    return yield* Schema.decodeUnknownEffect(PublicCategoryMatchesSchema)(rows).pipe(Effect.mapError(inconsistent));
-  },
-);
-
 interface GrantRecord {
   readonly field: string;
   readonly resourceId: string;
@@ -890,7 +836,9 @@ interface PublishedMember {
   readonly member: CatalogSearchRecordedMember;
 }
 
-/** Attribute items store no actual language and no unit-revision binding on the axis path. */
+type MemberContext = PageContext & Pick<PageFacts['values'], 'measuredAxis'>;
+
+/** Text has no language evidence. Measurements require the effective owner source below. */
 const axisValue = ({ controlledRevision, value }: PrivateAxis['values'][number]) =>
   Match.value(value).pipe(
     Match.discriminatorsExhaustive('kind')({
@@ -906,12 +854,15 @@ const axisValue = ({ controlledRevision, value }: PrivateAxis['values'][number])
 
 /** An axis is published whole or not at all, and only by its own grant on this member. */
 const publishAxis = Effect.fn('Catalog.publishCatalogSearchAxis')(function* publishAxis(
-  context: PageContext,
+  context: MemberContext,
   member: PrivateMember,
   axis: PrivateAxis,
 ) {
-  const values = Option.all(axis.values.map(axisValue));
-  if (Option.isNone(values) || values.value.length === 0) {
+  const measured = axis.values.some(({ value }) => value.kind === 'MEASUREMENT')
+    ? context.measuredAxis(member, axis.selection)
+    : null;
+  const values = measured?.values ?? Option.getOrUndefined(Option.all(axis.values.map(axisValue)));
+  if (values === undefined || values.length === 0) {
     return [];
   }
   const { attributeDefinitionId, definitionRevision } = axis.selection;
@@ -931,9 +882,9 @@ const publishAxis = Effect.fn('Catalog.publishCatalogSearchAxis')(function* publ
           axis: {
             definitionRef: ref(attributeDefinitionType, attributeDefinitionId, context.tenantId),
             definitionRevision,
-            values: values.value.map((value) => ({ uses: decision.uses, value })),
+            values: values.map((value) => ({ uses: decision.uses, value })),
           },
-          expiries: decision.expiries,
+          expiries: [...decision.expiries, ...(measured?.expiries ?? [])],
           grant: { field: 'VARIANT_AXIS_VALUE', resourceId: attributeDefinitionId, uses: decision.uses },
         },
       ];
@@ -967,7 +918,7 @@ const localizedMemberFacts = (member: PrivateMember, usesFor: (field: string) =>
  * are attached later from their own readers.
  */
 const publishMember = Effect.fn('Catalog.publishCatalogSearchMember')(function* publishMember(
-  context: PageContext,
+  context: MemberContext,
   member: PrivateMember,
 ) {
   const decisions = yield* resolveCatalogSearchMemberGrants(
@@ -1043,20 +994,32 @@ const codeTarget = (context: PageContext, row: FamilyCodeRow) =>
 // ---------------------------------------------------------------------------------------------
 // One page of facts
 
+/** The two authority families the one page statement carries, under the names the statement uses. */
+interface PageAuthorityFamilies {
+  readonly grants: readonly unknown[];
+  readonly labels: readonly unknown[];
+}
+
+/** The two code families the one page statement carries, under the names the statement uses. */
+interface CatalogSearchCodeFamilies {
+  readonly gtins: readonly CatalogSearchCodeRow[];
+  readonly skus: readonly CatalogSearchSkuRow[];
+}
+
+type ValueRow<Family extends keyof CatalogSearchValueRows> = CatalogSearchValueRows[Family][number];
+/** The value families the page statement carries: all but the Tenant-wide ones read as rows of their own. */
+type PageValueFamilies = Omit<CatalogSearchValueRows, 'conversions' | 'unitSymbols'>;
+
 interface FactRows {
   readonly closure: readonly unknown[];
+  readonly codes: CatalogSearchCodeFamilies;
   readonly fence: readonly unknown[];
   readonly grants: readonly unknown[];
-  readonly gtins: readonly CatalogSearchCodeRow[];
   readonly labels: readonly unknown[];
   readonly members: CatalogSearchMemberRows;
   readonly productIds: readonly string[];
-  readonly skus: readonly CatalogSearchSkuRow[];
   readonly values: CatalogSearchValueRows;
 }
-
-type MemberRow<Family extends keyof CatalogSearchMemberRows> = CatalogSearchMemberRows[Family][number];
-type ValueRow<Family extends keyof CatalogSearchValueRows> = CatalogSearchValueRows[Family][number];
 
 /** Classification statements on the page executor, each marked with its family. */
 const classificationRunner =
@@ -1066,8 +1029,11 @@ const classificationRunner =
 
 /**
  * The fixed set statements of one page, in one order, all on the one captured read instant `at`:
- * the classification fence (share-locked before its closure, as its reader requires) and closure,
- * the profile heads, then the member, code and value families.
+ * the authority heads, the classification fence (share-locked before its closure, as its reader
+ * requires) and closure, then the code, member and value families and the Tenant's Unit revisions
+ * and BOUND bindings. The authority, code, member and page value families are each read by the one
+ * page statement that carries all of them, so a page walks its Category hierarchy once and stays one
+ * fixed number of round trips.
  */
 const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* readFactRows(
   executor: CatalogSearchBasisExecutor,
@@ -1076,17 +1042,13 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   const { tenantId } = executor.scope;
   const { at, locale } = input;
   const { productIds } = input;
-  const [grants, labels] = yield* Effect.all(
-    [
-      sourceRows<unknown>(executor, 'profile.grants', grantStatement(tenantId, locale, productIds, at)),
-      sourceRows<unknown>(executor, 'profile.labels', labelStatement(tenantId, locale, productIds)),
-    ],
-    sequential,
+  const authority = yield* sourceFamilies<PageAuthorityFamilies>(
+    executor,
+    'profile.authority',
+    catalogSearchAuthorityPageStatement(tenantId, locale, productIds, at),
   );
   const page = { asOf: at, locale, productIds, tenantId };
-  const member = catalogSearchMemberStatements(page);
-  const value = catalogSearchValueStatements(page);
-  const code = catalogSearchCodeStatements({ productIds, tenantId });
+  const tenantValues = catalogSearchValueStatements(page);
   const classificationPage = { productIds, tenantId };
   // The fence lock comes first; the bounded closure statements run after it on the same executor.
   const [fence, closure] = yield* Effect.all(
@@ -1106,33 +1068,29 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   );
   const families = yield* Effect.all(
     {
-      gtins: sourceRows<CatalogSearchCodeRow>(executor, 'codes.gtins', code.gtins),
-      members: Effect.all(
-        {
-          allowances: sourceRows<MemberRow<'allowances'>>(executor, 'members.allowances', member.allowances),
-          axes: sourceRows<MemberRow<'axes'>>(executor, 'members.axes', member.axes),
-          axisHeads: sourceRows<MemberRow<'axisHeads'>>(executor, 'members.axisHeads', member.axisHeads),
-          localized: sourceRows<MemberRow<'localized'>>(executor, 'members.localized', member.localized),
-          packages: sourceRows<MemberRow<'packages'>>(executor, 'members.packages', member.packages),
-          values: sourceRows<MemberRow<'values'>>(executor, 'members.values', member.values),
-          variants: sourceRows<MemberRow<'variants'>>(executor, 'members.variants', member.variants),
-        },
-        sequential,
+      codes: sourceFamilies<CatalogSearchCodeFamilies>(
+        executor,
+        'codes',
+        catalogSearchCodePageStatement({ productIds, tenantId }),
       ),
-      skus: sourceRows<CatalogSearchSkuRow>(executor, 'codes.skus', code.skus),
-      values: Effect.all(
-        {
-          rules: sourceRows<ValueRow<'rules'>>(executor, 'values.rules', value.rules),
-          sets: sourceRows<ValueRow<'sets'>>(executor, 'values.sets', value.sets),
-          units: sourceRows<ValueRow<'units'>>(executor, 'values.units', value.units),
-          variants: sourceRows<ValueRow<'variants'>>(executor, 'values.variants', value.variants),
-        },
-        sequential,
-      ),
+      conversions: sourceRows<ValueRow<'conversions'>>(executor, 'values.conversions', tenantValues.conversions),
+      members: sourceFamilies<CatalogSearchMemberRows>(executor, 'members', catalogSearchMemberPageStatement(page)),
+      unitSymbols: sourceRows<ValueRow<'unitSymbols'>>(executor, 'values.unitSymbols', tenantValues.unitSymbols),
+      values: sourceFamilies<PageValueFamilies>(executor, 'values', catalogSearchValuePageStatement(page)),
     },
     sequential,
   );
-  const rows: FactRows = { ...families, closure, fence, grants, labels, productIds };
+  const { conversions, unitSymbols, values } = families;
+  const rows: FactRows = {
+    closure,
+    codes: families.codes,
+    fence,
+    grants: authority.grants,
+    labels: authority.labels,
+    members: families.members,
+    productIds,
+    values: { ...values, conversions, unitSymbols },
+  };
   return rows;
 });
 
@@ -1151,11 +1109,11 @@ interface PageFacts {
 }
 
 const familyCodes = (rows: FactRows): readonly FamilyCodeRow[] => [
-  ...rows.skus.map((row): FamilyCodeRow => ({ ...row, family: sku })),
-  ...rows.gtins.map((row): FamilyCodeRow => ({ ...row, family: gtin })),
+  ...rows.codes.skus.map((row): FamilyCodeRow => ({ ...row, family: sku })),
+  ...rows.codes.gtins.map((row): FamilyCodeRow => ({ ...row, family: gtin })),
 ];
 
-const publishMembers = (context: PageContext, verifiedProducts: readonly MemberProduct[]) =>
+const publishMembers = (context: MemberContext, verifiedProducts: readonly MemberProduct[]) =>
   Effect.forEach(
     verifiedProducts.flatMap((entry) => (entry.status === verified ? [entry] : [])),
     (entry) =>
@@ -1187,10 +1145,10 @@ const assembleCodes = Effect.fn('Catalog.assembleCatalogSearchSourceCodes')(func
   const uses = new Map(decided.map(({ decision, row }) => [codeKey(row.family, row), decision.uses] as const));
   const assembled = yield* assembleCatalogSearchCodes({
     grant: (family, row) => Option.getOrUndefined(publicUses(uses.get(codeKey(family, row)) ?? [])),
-    gtins: rows.gtins,
+    gtins: rows.codes.gtins,
     members: publishedMembers,
     productIds: rows.productIds,
-    skus: rows.skus,
+    skus: rows.codes.skus,
     tenantId: context.tenantId,
   }).pipe(Effect.mapError(inconsistent));
   const byProduct = Map.groupBy(
@@ -1244,14 +1202,9 @@ const assembleFacts = Effect.fn('Catalog.assembleCatalogSearchFacts')(function* 
   if (classification.public === undefined || memberAssembly.status !== verified) {
     return yield* inconsistent();
   }
-  const published = yield* publishMembers(context, memberAssembly.products);
-  const { codes, values } = yield* Effect.all(
-    {
-      codes: assembleCodes(context, rows, published),
-      values: assembleCatalogSearchValues(page, rows.values, profile).pipe(Effect.mapError(inconsistent)),
-    },
-    sequential,
-  );
+  const values = yield* assembleCatalogSearchValues(page, rows.values, profile).pipe(Effect.mapError(inconsistent));
+  const published = yield* publishMembers({ ...context, measuredAxis: values.measuredAxis }, memberAssembly.products);
+  const codes = yield* assembleCodes(context, rows, published);
   const facts: PageFacts = {
     basisCap,
     categories: classification.public,
@@ -1339,7 +1292,7 @@ const familyVector = Effect.fn('Catalog.digestCatalogSearchFamily')(function* fa
   publishedCount: number,
 ) {
   const ordered = yield* sortedCanonically(source);
-  const digest = yield* digestOf(`family:${name}`, { published, source: ordered });
+  const digest = yield* digestOf(catalogSearchSourceDigestInput(`family:${name}`, { published, source: ordered }));
   return { digest, state: source.length > 0 || publishedCount > 0 ? present : 'ESTABLISHED_EMPTY' };
 });
 
@@ -1394,14 +1347,36 @@ const familySources = (facts: PageFacts, parts: CandidateParts) => {
       variantId,
     }),
   );
-  const units: readonly Schema.Json[] = ofProduct(values.units, productId).map(
-    ({ attributeDefinitionId, revision, unitRevision, unitSymbol }) => ({
+  const bound = ofProduct(values.units, productId);
+  // A measured value carries Catalog's conversions into the Tenant's other Units: through the Unit
+  // revisions, the Tenant's BOUND bindings and Catalog's standard symbol facts.
+  const units: readonly Schema.Json[] = [
+    ...bound.map(({ attributeDefinitionId, revision, unitRevision, unitSymbol }) => ({
       attributeDefinitionId,
       revision,
       unitRevision,
       unitSymbol,
-    }),
-  );
+    })),
+    ...(bound.length === 0
+      ? []
+      : [
+          ...values.conversions.map(({ revision, unitId }) => ({ revision, unitId })),
+          ...values.unitSymbols.map(({ attributeDefinitionId, eligible, revision, unitRevision, unitSymbol }) => ({
+            attributeDefinitionId,
+            eligible,
+            revision,
+            unitRevision,
+            unitSymbol,
+          })),
+          ...values.standardConversions.map(({ denominator, fromSymbol, measuredQuantity, numerator, toSymbol }) => ({
+            denominator,
+            fromSymbol,
+            measuredQuantity,
+            numerator,
+            toSymbol,
+          })),
+        ]),
+  ];
   const members: readonly Schema.Json[] = parts.members.members.map(({ revision, variantId }) => ({
     revision,
     variantId,
@@ -1436,6 +1411,51 @@ const grantsOf = (facts: PageFacts, parts: CandidateParts): readonly Schema.Json
   );
 };
 
+const byCategoryId = (left: { readonly resourceId: string }, right: { readonly resourceId: string }) =>
+  compareText(left.resourceId, right.resourceId);
+
+const sortedUses = (uses: CatalogSearchPublicUses): CatalogSearchPublicUses => uses.toSorted(compareText);
+const labelOf = (label: CatalogSearchPublicClassification['direct'][number]['label']) =>
+  label === undefined ? {} : { label: { locale: label.locale, text: label.text, uses: sortedUses(label.uses) } };
+
+/**
+ * The Product's own public classification in one spelling: every use set, label use set, via set,
+ * direct list and ancestor list in canonical order. Two Products, or two reads of one Product, with
+ * equal public classifications spell it identically, so the family digest moves exactly when that
+ * classification does: a rename, move, grant or use change of a Category the Product reaches, a
+ * label's text, locale or uses, or its own assignment. Nothing tenant-wide is part of it, and neither
+ * is a label's approval revision.
+ */
+const publishedClassification = Effect.fn('Catalog.encodeCatalogSearchClassification')(
+  function* publishedClassification({ ancestors, direct }: CatalogSearchPublicClassification) {
+    const encoded = yield* Effect.all(
+      {
+        ancestors: Effect.forEach(
+          ancestors,
+          ({ ancestorRef, label, uses, viaDirectCategories }) =>
+            encodeAncestor({
+              ancestorRef,
+              ...labelOf(label),
+              uses: sortedUses(uses),
+              viaDirectCategories: viaDirectCategories.toSorted(byCategoryId),
+            }),
+          sequential,
+        ),
+        direct: Effect.forEach(
+          direct,
+          ({ categoryRef, label, uses }) => encodeDirect({ categoryRef, ...labelOf(label), uses: sortedUses(uses) }),
+          sequential,
+        ),
+      },
+      sequential,
+    ).pipe(Effect.mapError(inconsistent));
+    return {
+      ancestors: yield* sortedCanonically(encoded.ancestors),
+      direct: yield* sortedCanonically(encoded.direct),
+    };
+  },
+);
+
 /** Source heads and published facts of every family, digested into the source vector. */
 const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vectorOf(
   facts: PageFacts,
@@ -1443,6 +1463,11 @@ const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vector
 ) {
   const allValues = [...parts.productValues, ...parts.variants.flatMap(({ effectiveValues }) => effectiveValues)];
   const measured = allValues.filter(({ value }) => value.kind === 'MEASUREMENT');
+  const measuredAxes = parts.variants.flatMap(({ axes, variantRef }) =>
+    axes.flatMap((axis) =>
+      axis.values.some(({ value }) => value.kind === 'MEASUREMENT') ? [{ axis, variantRef }] : [],
+    ),
+  );
   const allCodes = parts.variants.flatMap(({ codes }) => codes);
   const allPackages = parts.variants.flatMap(({ packages }) => packages);
   const brandFacts = parts.brand.claim.kind === unknownBrand ? [] : [parts.brand.claim];
@@ -1459,14 +1484,29 @@ const vectorOf = Effect.fn('Catalog.digestCatalogSearchVector')(function* vector
     },
     sequential,
   ).pipe(Effect.mapError(inconsistent));
+  const classification = yield* publishedClassification(parts.categories);
+  const { ancestors, direct } = parts.categories;
+  const withAxes = (values: Schema.Json): Schema.Json =>
+    measuredAxes.length === 0 ? values : { measuredAxes, values };
   return yield* Effect.all(
     {
-      attributes: familyVector('attributes', sources.attributes, published.attributes, allValues.length),
+      attributes: familyVector(
+        'attributes',
+        sources.attributes,
+        withAxes(published.attributes),
+        allValues.length + measuredAxes.length,
+      ),
       brand: familyVector('brand', brandSource(parts.head), published.brand, brandFacts.length),
-      classification: Effect.succeed(parts.categories.revision),
+      // Published facts only, no source rows: the digest is a function of the public classification alone.
+      classification: familyVector('classification', [], classification, direct.length + ancestors.length),
       codes: familyVector('codes', sources.codes, published.codes, allCodes.length),
       localized: Effect.succeed({ revision: parts.presentation.revision, state: present }),
-      measurementUnits: familyVector('measurementUnits', sources.units, published.measured, measured.length),
+      measurementUnits: familyVector(
+        'measurementUnits',
+        sources.units,
+        withAxes(published.measured),
+        measured.length + measuredAxes.length,
+      ),
       members: familyVector('members', sources.members, published.members, parts.variants.length),
       packages: familyVector('packages', sources.packages, published.packages, allPackages.length),
       product: Effect.succeed(parts.identity.revision),
@@ -1522,7 +1562,7 @@ const documentOf = Effect.fn('Catalog.assembleCatalogSearchDocument')(function* 
       brand: parts.brand.claim,
       categories: parts.categories,
       ...optionalField('description', description),
-      docDigest: pendingDigest,
+      docDigest: CATALOG_SEARCH_PENDING_DIGEST,
       lifecycle: active,
       locale,
       productRef: productRefOf(tenantId, productId),
@@ -1534,8 +1574,7 @@ const documentOf = Effect.fn('Catalog.assembleCatalogSearchDocument')(function* 
     },
     CATALOG_SEARCH_PARSE_OPTIONS,
   ).pipe(Effect.mapError(inconsistent));
-  const encoded = yield* encodeCandidate(provisional).pipe(Effect.mapError(inconsistent));
-  const docDigest = yield* digestOf('document', encoded);
+  const docDigest = yield* digestOf(catalogSearchDocumentDigestInput(provisional));
   return { ...provisional, docDigest };
 });
 

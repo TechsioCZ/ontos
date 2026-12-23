@@ -81,6 +81,8 @@ export const AccessAuditEvidenceSchema = Schema.Struct({
   invitationId: Schema.optionalKey(resourceId),
   outcome: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
   permission: Schema.optionalKey(CounterpartyPermissionCodeSchema),
+  /** Every permission one Action granted together, such as the authority group of a bootstrapped administrator. */
+  permissions: CounterpartyPermissionCodeSchema.pipe(Schema.Array, Schema.optionalKey),
   reason: Schema.optionalKey(boundedText),
   scopeKind: Schema.Literals(['counterparty', 'storefront']),
   storefrontKey: Schema.optionalKey(storefrontKey),

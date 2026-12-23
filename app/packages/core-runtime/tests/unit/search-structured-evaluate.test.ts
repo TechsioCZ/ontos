@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Result, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -28,6 +28,7 @@ import type {
 import { evaluateStructuredPage, structuredMemoryRowId } from '../../src/search/structured/evaluate.ts';
 import type { StructuredPageWindow } from '../../src/search/structured/evaluate.ts';
 import {
+  STRUCTURED_MAX_TOKEN_CODE_POINTS,
   STRUCTURED_VALUE_POSITION_GAP,
   structuredFacetUnitKey,
   structuredValueKey,
@@ -204,6 +205,7 @@ const product = (spec: ProductSpec): StructuredIndexDocument => {
     members: first === undefined ? [virtual] : [first, ...rest],
     productMetrics: [productPrice],
     productValueKeys,
+    requiredResourceIds: [],
     resourceId: spec.id,
     roleSpans: spans,
     short: shortOf(vector),
@@ -899,6 +901,51 @@ describe('numeric ranges', () => {
       },
     ]);
   });
+
+  it('counts a bucket whose own selection passes a matching price minimum that the lifted selection fails', () => {
+    const rods = snapshotOf({
+      id: 'rod',
+      members: [
+        { key: 'short', numbers: [['length', 'cm', '10']], price: '50' },
+        { key: 'long', numbers: [['length', 'cm', '20']], price: '500' },
+      ],
+      title: 'Tyc',
+    });
+    const page = run(
+      rods,
+      compiledOf({
+        counts: [
+          {
+            buckets: ['15'],
+            facet: 'length',
+            facetUnit: structuredFacetUnitKey('length', 'cm'),
+            filterIndex: 0,
+            kind: 'range',
+            unit: 'cm',
+          },
+        ],
+        filters: [
+          rangeFilter('length', 'cm', { max: inclusive('12') }),
+          priceFilter('matching', { min: inclusive('100') }),
+        ],
+      }),
+    );
+    expect(page.hits).toEqual([]);
+    // Without the length filter both members are selected and their minimum price, 50, fails the
+    // minimum, so no length is counted. The upper bucket alone selects only the long member at 500,
+    // which passes: the bucket counts the product although the lifted selection does not.
+    expect(page.counts).toEqual([
+      {
+        buckets: [
+          { count: 0, to: '15' },
+          { count: 1, from: '15' },
+        ],
+        facet: 'length',
+        kind: 'range',
+        unit: 'cm',
+      },
+    ]);
+  });
 });
 
 /*
@@ -1163,7 +1210,7 @@ const stands = snapshotOf(
 );
 const standQuery = (order: ResolvedOrder, parts: Partial<CompiledStructuredQuery> = {}): CompiledStructuredQuery =>
   compiledOf({
-    codes: { compatibility: 'strict', probes: ['stojan'] },
+    codes: { compatibility: 'strict', prefixes: [], probes: ['stojan'] },
     ...textQuery({ token: 'stojan', typos: ['stojen'] }),
     order,
     ...parts,
@@ -1235,6 +1282,12 @@ describe('relevance order', () => {
   });
 });
 
+const trikoQuery = (filters: readonly ResolvedFilter[], adjustments: readonly ResolvedRankAdjustment[]) =>
+  compiledOf({ ...textQuery({ token: 'triko' }), filters, order: relevance(adjustments) });
+/** The boosts and buries each hit ranked with, in page order. */
+const attributed = (page: CoreSearchStructuredPage) =>
+  page.hits.map(({ adjustments, document }) => [document.ref.resourceId, adjustments] as const);
+
 describe('rank adjustments', () => {
   it('lets a pin cross an ordinary tier but not the current exact code', () => {
     const page = run(stands, standQuery(relevance([{ kind: 'pin', order: 0, resourceId: 'r4' }])));
@@ -1287,6 +1340,84 @@ describe('rank adjustments', () => {
     expect(page.hits.some(({ pinned }) => pinned)).toBe(false);
   });
 
+  it('names the boosts and buries each hit ranked with, only when asked, and none for the protected hit', () => {
+    const adjustments: readonly ResolvedRankAdjustment[] = [
+      { kind: 'pin', order: 0, resourceId: 'r4' },
+      { amount: 1_000_000, kind: 'boost', selector: { kind: 'term', valueKey: structuredValueKey('brand', 'acme') } },
+      { amount: 1_000_000, kind: 'boost', selector: { kind: 'resources', resourceIds: ['r3', 'r5'] } },
+      { amount: 1_000_000, kind: 'bury', selector: { kind: 'resources', resourceIds: ['r5', 'r1'] } },
+      { amount: 10, kind: 'bury', selector: { kind: 'resources', resourceIds: ['r3'] } },
+    ];
+    const compiled = standQuery(relevance(adjustments));
+    const shopper = run(stands, compiled);
+    const explained = run(stands, compiled, { include: { adjustments: true, matchedMembers: 10, total: true } });
+    // Asking for the attribution changes nothing else, and a read that does not ask carries none.
+    expect(explained.hits.map((hit) => Struct.omit(hit, ['adjustments']))).toEqual(shopper.hits);
+    expect(shopper.hits.some((hit) => 'adjustments' in hit)).toBe(false);
+    expect(
+      explained.hits.map(({ adjustments: applied, document }) => [document.ref.resourceId, applied] as const),
+    ).toEqual([
+      // Protected: its rank ignores both the boost and the bury its selectors name.
+      ['r5', []],
+      // Pinned only: the pin is `pinned`, never an attributed adjustment.
+      ['r4', []],
+      // Brand boost, resource boost and a bury at once.
+      ['r3', [1, 2, 4]],
+      ['r6', []],
+      ['r2', []],
+      ['r1', [3]],
+    ]);
+    expect(explained.hits.map(({ pinned }) => pinned)).toEqual([false, true, false, false, false, false]);
+  });
+
+  it('names a boost applied to a pinned hit and to a historical code hit, though only the latter moves', () => {
+    const include = { adjustments: true, matchedMembers: 10, total: true } as const;
+    const pin: ResolvedRankAdjustment = { kind: 'pin', order: 0, resourceId: 'r4' };
+    const boost: ResolvedRankAdjustment = {
+      amount: 1_000_000,
+      kind: 'boost',
+      selector: { kind: 'resources', resourceIds: ['r4', 'r6'] },
+    };
+    const pinnedOnly = run(stands, standQuery(relevance([pin])), { include });
+    const boosted = run(stands, standQuery(relevance([pin, boost])), { include });
+    // The pinned typo hit keeps the position of its pin; the historical code hit crosses the exact title.
+    expect(ids(pinnedOnly)).toEqual(['r5', 'r4', 'r1', 'r6', 'r2', 'r3']);
+    expect(ids(boosted)).toEqual(['r5', 'r4', 'r6', 'r1', 'r2', 'r3']);
+    expect(attributed(boosted)).toEqual([
+      ['r5', []],
+      ['r4', [1]],
+      ['r6', [1]],
+      ['r1', []],
+      ['r2', []],
+      ['r3', []],
+    ]);
+    expect(boosted.hits.map(({ pinned }) => pinned)).toEqual([false, true, false, false, false, false]);
+  });
+
+  it('attributes a value boost only where a matched Variant carries the value, as the rank applies it', () => {
+    const red: ResolvedRankAdjustment = {
+      amount: 1_000_000,
+      kind: 'boost',
+      selector: { kind: 'term', valueKey: structuredValueKey('color', 'red') },
+    };
+    const include = { adjustments: true, matchedMembers: 10, total: true } as const;
+    // Size L leaves Alfa its blue L and Gama its blue L only: their red Variants do not match, Beta's red L does.
+    const large = [termsFilter('size', 'l')];
+    expect(ids(run(shirts, trikoQuery(large, [])))).toEqual(['p1', 'p2', 'p3']);
+    const boosted = run(shirts, trikoQuery(large, [red]), { include });
+    expect(attributed(boosted)).toEqual([
+      ['p2', [0]],
+      ['p1', []],
+      ['p3', []],
+    ]);
+    // Unfiltered, every Triko has a matched red Variant: each is attributed and the order is unchanged.
+    expect(attributed(run(shirts, trikoQuery([], [red]), { include }))).toEqual([
+      ['p1', [0]],
+      ['p2', [0]],
+      ['p3', [0]],
+    ]);
+  });
+
   it('clamps the summed adjustment of a hit to one million', () => {
     const page = run(
       stands,
@@ -1324,6 +1455,41 @@ describe('rank adjustments', () => {
     expect(adjusted.total).toBe(plain.total);
     expect(adjusted.counts).toEqual(plain.counts);
     expect(adjusted.counts).toEqual([{ facet: 'brand', kind: 'terms', values: [{ count: 1, value: 'acme' }] }]);
+  });
+
+  it('lets ascending matching price reverse exact-code relevance without counting a sold-out bargain', () => {
+    const stock = { availability: ['in-stock'] };
+    const catalog = (basicPrice: string) =>
+      snapshotOf(
+        {
+          codes: [{ kind: 'sku', state: 'current', value: 'stojan' }],
+          id: 'exact',
+          members: [
+            { key: 'excluded', price: '10', terms: { availability: ['sold-out'] } },
+            { key: 'premium', price: '500', terms: stock },
+          ],
+          title: 'Lampa',
+        },
+        { id: 'direct', members: [{ key: 'basic', price: basicPrice, terms: stock }], title: 'Stojan na kolo' },
+      );
+    const search = (order: ResolvedOrder, basicPrice = '100') =>
+      run(catalog(basicPrice), standQuery(order, { filters: [termsFilter('availability', 'in-stock')] }));
+
+    const ranked = search(relevance());
+    expect(ranked.total).toBe(2);
+    expect(ids(ranked)).toEqual(['exact', 'direct']);
+    expect(ranked.hits[0]?.protected).toBe(true);
+    expect(ranked.hits[1]?.tier).toBe('direct');
+
+    const cheapest = search(priceOrder('asc', 'matching'));
+    expect(cheapest.total).toBe(2);
+    expect(ids(cheapest)).toEqual(['direct', 'exact']);
+    expect(cheapest.hits.map(({ matchedMembers, metric }) => ({ matchedMembers, metric }))).toEqual([
+      { matchedMembers: ['basic'], metric: { key: 'price', value: '100' } },
+      { matchedMembers: ['premium'], metric: { key: 'price', value: '500' } },
+    ]);
+    // Changing only the matching member price must move the hit back, independent of title or id order.
+    expect(ids(search(priceOrder('asc', 'matching'), '600'))).toEqual(['exact', 'direct']);
   });
 
   it('is bypassed under a non-relevance order, where nothing is protected', () => {
@@ -1532,7 +1698,19 @@ describe('slot evidence', () => {
 });
 
 const codeQuery = (compatibility: 'broad' | 'strict', probe: string, filters: readonly ResolvedFilter[] = []) =>
-  compiledOf({ codes: { compatibility, probes: [probe] }, filters, order: relevance() });
+  compiledOf({ codes: { compatibility, prefixes: [], probes: [probe] }, filters, order: relevance() });
+
+const brandAndSibling = (label: string) =>
+  snapshotOf({
+    brand: 'Blue',
+    codes: [{ kind: 'sku', member: 'm1', state: 'current', value: 'blue' }],
+    id: 'blue',
+    members: [
+      { key: 'm1', label: 'Red', terms: { color: ['red'] } },
+      { key: 'm2', label },
+    ],
+    title: 'Shirt',
+  });
 
 describe('exact codes', () => {
   const coded = snapshotOf({
@@ -1546,6 +1724,22 @@ describe('exact codes', () => {
       { key: 'm2', terms: { color: ['blue'] } },
     ],
     title: 'Baterie',
+  });
+
+  it('distinguishes inherited brand text from a matching sibling beyond the member cap', () => {
+    const query = { ...codeQuery('strict', 'blue'), ...textQuery({ token: 'blue' }) };
+    const page = run(brandAndSibling('Blue'), query, { include: { matchedMembers: 1, total: true } });
+    expect(page.hits[0]?.matchedMembers).toEqual(['m1']);
+    expect(page.hits[0]?.slots?.[0]?.roles).toEqual(['brand']);
+    expect(page.hits[0]?.hasCompetingMemberText).toBe(true);
+    expect(run(brandAndSibling('Green'), query).hits[0]?.hasCompetingMemberText).toBeUndefined();
+    const expanded = { ...query, ...textQuery({ token: 'blue', typos: ['bleu'] }) };
+    expect(run(brandAndSibling('Bleu'), expanded).hits[0]?.hasCompetingMemberText).toBe(true);
+    expect(run(brandAndSibling('Bleu'), query).hits[0]?.hasCompetingMemberText).toBeUndefined();
+    expect(
+      run(brandAndSibling('Blue'), { ...query, filters: [termsFilter('color', 'red')] }).hits[0]
+        ?.hasCompetingMemberText,
+    ).toBeUndefined();
   });
 
   it('binds a member code to its member under strict compatibility', () => {
@@ -1856,11 +2050,15 @@ const lexicalHits = (snapshot: StructuredScopeSnapshot, query: string, options: 
 };
 
 describe('lexical parity through the production compiler and index builder', () => {
-  it.effect('requires every slot in any order and reports word prefix as direct (sten, drzak)', () =>
+  it.effect('requires every slot in any order and tells a direct word prefix apart (sten, drzak)', () =>
     Effect.gen(function* stenDrzak() {
       const holders = builtSnapshot('Držák   na\nstěnu', 'Polička na zeď');
       const direct = { mechanism: 'direct', roles: ['title'] };
+      // The word prefix keeps the direct mechanism and tier; only its evidence names the prefix.
       expect(yield* lexicalHits(holders, 'STEN drzak')).toEqual([
+        { id: 'd1', slots: [{ ...direct, prefixRoles: ['title'] }, direct], tier: 'direct' },
+      ]);
+      expect(yield* lexicalHits(holders, 'stenu drzak')).toEqual([
         { id: 'd1', slots: [direct, direct], tier: 'direct' },
       ]);
       expect(yield* lexicalHits(holders, 'sten chybi')).toEqual([]);
@@ -1988,6 +2186,202 @@ describe('lexical parity through the production compiler and index builder', () 
       expect(yield* lexicalHits(screens, 'tv', { prefix: false, rules })).toEqual([
         { id: 'd3', slots: [synonym], tier: 'synonym' },
       ]);
+    }),
+  );
+});
+
+const hitIds = (hits: readonly { readonly id: string }[]) => hits.map(({ id }) => id);
+
+describe('connector words of a role', () => {
+  const connectorProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
+    analyzer: { identity: identityInput, kind: 'morphology' },
+    exactTitle: true,
+    formatVersion: 2,
+    language: 'cs',
+    metrics: ['price'],
+    roles: [
+      { connectorWords: true, key: 'title', typo: true, weightClass: 'A' },
+      { key: 'brand', typo: true, weightClass: 'B' },
+      { key: 'variant-label', typo: false, weightClass: 'C' },
+      { key: 'description', typo: false, weightClass: 'D' },
+    ],
+  });
+  const labels = [
+    'Mikiny/svetry',
+    'Hi-Fi',
+    'Papíry A4/A5',
+    'Routery 4G/LTE',
+    'Pneumatiky 205/55 R16',
+    'Viz https://example.com/svetry-a-mikiny',
+    'Držák/stěnu',
+  ] as const;
+  const exact = { prefix: false };
+
+  it.effect('finds every word of a non-URL connector-joined label, digits included', () =>
+    Effect.gen(function* connectorWords() {
+      const categories = builtSnapshotWithProfile(connectorProfile, ...labels);
+      expect(hitIds(yield* lexicalHits(categories, 'svetry', exact))).toEqual(['d1']);
+      expect(yield* lexicalHits(categories, 'mikiny svetry', exact)).toEqual([
+        {
+          id: 'd1',
+          slots: [
+            { mechanism: 'direct', roles: ['title'] },
+            { mechanism: 'direct', roles: ['title'] },
+          ],
+          tier: 'direct',
+        },
+      ]);
+      expect((yield* lexicalHits(categories, 'mikiny/svetry', exact)).map(({ id, tier }) => [id, tier])).toEqual([
+        ['d1', 'exact_title'],
+      ]);
+      expect(hitIds(yield* lexicalHits(categories, 'fi', exact))).toEqual(['d2']);
+      expect(hitIds(yield* lexicalHits(categories, 'a5', exact))).toEqual(['d3']);
+      expect(hitIds(yield* lexicalHits(categories, 'lte', exact))).toEqual(['d4']);
+      expect(hitIds(yield* lexicalHits(categories, '55', exact))).toEqual(['d5']);
+      // A URL stays one token: none of its words is found on its own.
+      expect(hitIds(yield* lexicalHits(categories, 'mikiny', exact))).toEqual(['d1']);
+      expect(hitIds(yield* lexicalHits(categories, 'example', exact))).toEqual([]);
+    }),
+  );
+
+  it.effect('gives a letter word its word forms and typo vocabulary, and keeps a query connector token whole', () =>
+    Effect.gen(function* connectorExpansion() {
+      const categories = builtSnapshotWithProfile(connectorProfile, ...labels);
+      expect(yield* lexicalHits(categories, 'stena', { morphology: true, prefix: false })).toEqual([
+        { id: 'd7', slots: [{ mechanism: 'morphology', roles: ['title'] }], tier: 'morphology' },
+      ]);
+      expect(yield* lexicalHits(categories, 'svetyr', { prefix: false, typo: true })).toEqual([
+        { id: 'd1', slots: [{ mechanism: 'typo', roles: ['title'] }], tier: 'typo' },
+      ]);
+      // A query token joined by a connector is one slot and finds only the same joined token.
+      expect(hitIds(yield* lexicalHits(categories, 'svetry/mikiny', exact))).toEqual([]);
+    }),
+  );
+
+  it.effect('finds a joined label longer than the token bound by each of its words', () =>
+    Effect.gen(function* longJoinedLabel() {
+      const long = [
+        'Elektronika/počítače/notebooky/příslušenství/kabely/nabíječky/baterie/tašky/myši/klávesnice',
+        'monitory/tiskárny/reproduktory/sluchátka/mikrofony/skenery',
+      ].join('/');
+      // Every letter is one UTF-16 unit, so the length counts code points.
+      expect(long.length).toBeGreaterThan(STRUCTURED_MAX_TOKEN_CODE_POINTS);
+      const categories = builtSnapshotWithProfile(connectorProfile, long, 'Kabely do auta');
+      expect(hitIds(yield* lexicalHits(categories, 'notebooky', exact))).toEqual(['d1']);
+      expect(hitIds(yield* lexicalHits(categories, 'skenery monitory', exact))).toEqual(['d1']);
+      expect(hitIds(yield* lexicalHits(categories, 'kabely', exact)).toSorted()).toEqual(['d1', 'd2']);
+      // Its words own the joined token's position, so the title role's span covers it.
+      expect(categories.documents[0]?.roleSpans).toEqual(
+        builtSnapshotWithProfile(connectorProfile, 'Elektronika').documents[0]?.roleSpans,
+      );
+      // Without the flag the joined token is over the bound and nothing of it is indexed.
+      expect(hitIds(yield* lexicalHits(builtSnapshot(long), 'notebooky', exact))).toEqual([]);
+    }),
+  );
+
+  it.effect('indexes connector tokens whole without the flag', () =>
+    Effect.gen(function* withoutFlag() {
+      const categories = builtSnapshot(...labels);
+      expect(hitIds(yield* lexicalHits(categories, 'svetry', exact))).toEqual([]);
+      expect(hitIds(yield* lexicalHits(categories, 'lte', exact))).toEqual([]);
+      expect(hitIds(yield* lexicalHits(categories, 'mikiny/svetry', exact))).toEqual(['d1']);
+    }),
+  );
+
+  it('leaves a label without connector tokens exactly as the flagless build indexes it', () => {
+    const titles = ['Barové židle', 'Držák na stěnu'];
+    const flagged = builtSnapshotWithProfile(connectorProfile, ...titles).documents;
+    const plain = builtSnapshot(...titles).documents;
+    expect(flagged.map(({ full, roleSpans, short, typoTerms }) => ({ full, roleSpans, short, typoTerms }))).toEqual(
+      plain.map(({ full, roleSpans, short, typoTerms }) => ({ full, roleSpans, short, typoTerms })),
+    );
+    // The flag has one spelling, so a flagless profile keeps its fingerprint.
+    expect(
+      Result.isFailure(
+        Schema.decodeUnknownResult(CoreSearchStructuredProfileSchema)({
+          ...morphologyProfile,
+          roles: [{ connectorWords: false, key: 'title', typo: true, weightClass: 'A' }],
+        }),
+      ),
+    ).toBe(true);
+  });
+});
+
+const tiers = (hits: readonly { readonly id: string; readonly tier?: string | undefined }[]) =>
+  hits.map(({ id, tier }) => [id, tier]);
+
+describe('leading title', () => {
+  const leadingProfile = { ...morphologyProfile, leadingTitle: true as const };
+  const chairs = ['Barové židle', 'Dětské židle', 'Židle kancelářské', 'Židle', 'Židle barové'] as const;
+
+  it.effect('ranks a title that begins with the query first inside its tier, then by title', () =>
+    Effect.gen(function* leadingOrder() {
+      const leading = builtSnapshotWithProfile(leadingProfile, ...chairs);
+      // The exact title keeps its tier above every leading title.
+      expect(tiers(yield* lexicalHits(leading, 'židle', { prefix: false }))).toEqual([
+        ['d4', 'exact_title'],
+        ['d5', 'direct'],
+        ['d3', 'direct'],
+        ['d1', 'direct'],
+        ['d2', 'direct'],
+      ]);
+      // Without the option, direct hits tie on the field score and order by title.
+      expect(tiers(yield* lexicalHits(builtSnapshot(...chairs), 'židle', { prefix: false }))).toEqual([
+        ['d4', 'exact_title'],
+        ['d1', 'direct'],
+        ['d2', 'direct'],
+        ['d5', 'direct'],
+        ['d3', 'direct'],
+      ]);
+      // The last query word leads by word prefix only while word prefix is on.
+      const inflected = builtSnapshotWithProfile(leadingProfile, 'Barové židle', 'Židlemi židle');
+      expect(hitIds(yield* lexicalHits(inflected, 'židle', { prefix: false }))).toEqual(['d1', 'd2']);
+      expect(hitIds(yield* lexicalHits(inflected, 'židle'))).toEqual(['d2', 'd1']);
+      const office = builtSnapshotWithProfile(leadingProfile, 'Kancelářské židle', 'Židle kancelářské');
+      expect(hitIds(yield* lexicalHits(office, 'zidle kanc'))).toEqual(['d2', 'd1']);
+      expect(hitIds(yield* lexicalHits(builtSnapshot('Kancelářské židle', 'Židle kancelářské'), 'zidle kanc'))).toEqual(
+        ['d1', 'd2'],
+      );
+    }),
+  );
+
+  it.effect('matches a one-letter last query word exactly, never by prefix, at every word it starts', () =>
+    Effect.gen(function* oneLetterWord() {
+      const office = builtSnapshotWithProfile(leadingProfile, 'Kancelářské židle', 'Kancelářské ž');
+      // Word prefix needs two code points, as for Products (design §7.5): the first keystroke of a word adds no
+      // prefix hit, while a one-letter title word still matches exactly.
+      expect(hitIds(yield* lexicalHits(office, 'kancelářské ž'))).toEqual(['d2']);
+      expect(hitIds(yield* lexicalHits(office, 'kancelářské ži'))).toEqual(['d1']);
+    }),
+  );
+
+  it.effect('counts a connector-joined title token as its words when a role indexes connector words', () =>
+    Effect.gen(function* leadingConnector() {
+      const roles = morphologyProfile.roles.map((role) =>
+        role.key === 'title' ? { ...role, connectorWords: true as const } : role,
+      );
+      const [first, ...rest] = roles;
+      const connectorLeading = {
+        ...leadingProfile,
+        roles: first === undefined ? morphologyProfile.roles : ([first, ...rest] as const),
+      };
+      const labels = ['Dětské svetry', 'Mikiny/svetry dětské', 'Svetry'];
+      expect(
+        tiers(yield* lexicalHits(builtSnapshotWithProfile(connectorLeading, ...labels), 'svetry', { prefix: false })),
+      ).toEqual([
+        ['d3', 'exact_title'],
+        ['d1', 'direct'],
+        ['d2', 'direct'],
+      ]);
+      expect(
+        hitIds(yield* lexicalHits(builtSnapshotWithProfile(connectorLeading, ...labels), 'mikiny', { prefix: false })),
+      ).toEqual(['d2']);
+      const leadingWords = yield* lexicalHits(
+        builtSnapshotWithProfile(connectorLeading, 'Svetry a mikiny', 'Mikiny/svetry'),
+        'mikiny',
+        { prefix: false },
+      );
+      expect(hitIds(leadingWords)).toEqual(['d2', 'd1']);
     }),
   );
 });

@@ -74,21 +74,22 @@ export const openSpiceDbGrpcRpc = (configuration: SpiceDbConfigValue, timeoutMil
     interceptors: [deadlineInterceptor(timeoutMilliseconds)],
   });
   const deadline = spiceDbDeadline(timeoutMilliseconds);
+  // One client span per call, named after its method only, so a request's engine calls can be counted and timed.
   const call =
-    <Request, Response>(rpc: (request: Request) => Promise<Response>) =>
+    <Request, Response>(method: string, rpc: (request: Request) => Promise<Response>) =>
     (request: Request): Effect.Effect<Response, SpiceDbRpcError> =>
       Effect.tryPromise({
         catch: rpcFailure,
         // oxlint-disable-next-line typescript/promise-function-async -- Effect owns this foreign SDK Promise boundary.
         try: () => rpc(request),
-      }).pipe(Effect.timeoutOrElse(deadline));
+      }).pipe(Effect.timeoutOrElse(deadline), Effect.withSpan(`SpiceDB.${method}`, { kind: 'client' }));
   const { promises } = client;
   return {
-    checkBulkPermissions: call(promises.checkBulkPermissions.bind(promises)),
-    checkPermission: call(promises.checkPermission.bind(promises)),
+    checkBulkPermissions: call('checkBulkPermissions', promises.checkBulkPermissions.bind(promises)),
+    checkPermission: call('checkPermission', promises.checkPermission.bind(promises)),
     close: () => client.close(),
-    readRelationships: call(promises.readRelationships.bind(promises)),
-    writeRelationships: call(promises.writeRelationships.bind(promises)),
-    writeSchema: call(promises.writeSchema.bind(promises)),
+    readRelationships: call('readRelationships', promises.readRelationships.bind(promises)),
+    writeRelationships: call('writeRelationships', promises.writeRelationships.bind(promises)),
+    writeSchema: call('writeSchema', promises.writeSchema.bind(promises)),
   };
 };

@@ -48,6 +48,18 @@ class PricingQuotationValidity extends Context.Service<PricingQuotationValidity,
   '@app/pricing/services/quotation-validity.service/PricingQuotationValidity',
 ) {}
 
+/** The half-open interval of the quotation at a trusted Pricing observation, not a buyer-supplied time. */
+export const evaluateQuotationValidityAt = (
+  { quotationRef, validity }: PricingQuotationIssued,
+  evaluatedAt: string,
+): PricingQuotationValidityEvaluation => {
+  const fields = { evaluatedAt, quotationRef, validity };
+  if (evaluatedAt < validity.validFrom) {
+    return { ...fields, _tag: 'INVALID', reason: 'NOT_YET_VALID' };
+  }
+  return evaluatedAt >= validity.validUntil ? { ...fields, _tag: 'EXPIRED' } : { ...fields, _tag: 'VALID' };
+};
+
 /**
  * Evaluates one immutable quotation against its original exact purchase binding and owner-private
  * backend time. It deliberately has no Current Price, Discount, Fee, promotion, or source-read
@@ -87,30 +99,7 @@ export const makePricingQuotationValidityService = Effect.gen(function* makePric
         };
       }
 
-      const evaluatedAt = trustedOperationTime.value;
-      if (evaluatedAt < quotation.validity.validFrom) {
-        return {
-          _tag: 'INVALID' as const,
-          evaluatedAt,
-          quotationRef: quotation.quotationRef,
-          reason: 'NOT_YET_VALID' as const,
-          validity: quotation.validity,
-        };
-      }
-      if (evaluatedAt >= quotation.validity.validUntil) {
-        return {
-          _tag: 'EXPIRED' as const,
-          evaluatedAt,
-          quotationRef: quotation.quotationRef,
-          validity: quotation.validity,
-        };
-      }
-      return {
-        _tag: 'VALID' as const,
-        evaluatedAt,
-        quotationRef: quotation.quotationRef,
-        validity: quotation.validity,
-      };
+      return evaluateQuotationValidityAt(quotation, trustedOperationTime.value);
     }),
   } satisfies typeof PricingQuotationValidity.Service;
 });

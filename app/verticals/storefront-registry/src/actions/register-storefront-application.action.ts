@@ -24,6 +24,7 @@ import {
   rejectStorefrontCommand,
   storefrontApplicationRef,
   storefrontDataAccessEvidence,
+  storefrontApplicationChangedMessage,
   storefrontOutboxMessage,
   storefrontRecordedAt,
 } from './storefront-action-support.ts';
@@ -114,6 +115,7 @@ export const handleRegisterStorefrontApplication = Effect.fn('RegisterStorefront
         event,
         storefrontOutboxMessage('commerce.storefront-registry.storefront-application-registered.v1', eventPayload),
       );
+      yield* context.addOutboxMessage(event, storefrontApplicationChangedMessage);
     }
     return result;
   },

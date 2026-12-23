@@ -3,11 +3,31 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { Schema } from 'effect';
+import {
+  StorefrontCompanySelectionSchema,
+  StorefrontRetailSelectionSchema,
+  oneSignedInAudience,
+} from '../domain/company-selection.ts';
+import { StorefrontSearchDomainPolicyProblemSchema } from './storefront-search-domain-policy-problem.ts';
 import { StorefrontFullSearchRequestSchema, StorefrontFullSearchResponseSchema } from '../domain/storefront-search.ts';
 
-export const StorefrontSearchRequestSchema = StorefrontFullSearchRequestSchema;
+/** Full Search; only the internal storefront hop adds a Retail shopper's or a business buyer's selection. */
+export const StorefrontSearchRequestSchema = Schema.Struct({
+  ...StorefrontFullSearchRequestSchema.fields,
+  b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
+  retail: Schema.optionalKey(StorefrontRetailSelectionSchema),
+}).check(
+  oneSignedInAudience,
+  Schema.makeFilter(
+    ({ b2b, stock }) => stock === undefined || b2b === undefined || 'Stock is answered for B2C storefronts only',
+  ),
+);
 export type StorefrontSearchRequest = typeof StorefrontSearchRequestSchema.Type;
 export const StorefrontSearchResponseSchema = StorefrontFullSearchResponseSchema;
+
+export type { StorefrontSearchDomainPolicyProblem } from './storefront-search-domain-policy-problem.ts';
+export { StorefrontSearchDomainPolicyProblemSchema } from './storefront-search-domain-policy-problem.ts';
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const storefrontSearchOperation = moduleOperation({
@@ -46,6 +66,7 @@ export const StorefrontSearchApi = HttpApi.make('StorefrontSearchApi').add(
         StorefrontSearchNotFoundProblemSchema,
         StorefrontSearchPolicyConflictProblemSchema,
         StorefrontSearchPolicyProblemSchema,
+        StorefrontSearchDomainPolicyProblemSchema,
         StorefrontSearchUnavailableProblemSchema,
         StorefrontSearchInternalProblemSchema,
       ],

@@ -1,4 +1,5 @@
 import {
+  DATABASE_POOLS,
   TrustedPrincipalContextSchema,
   ScopedRoutineInvocationError,
   defineAction,
@@ -7,7 +8,11 @@ import {
   loadDatabaseConnectionPair,
   runAction,
 } from '@app/core-runtime';
-import type { ActionHandlerContext, OperationalScope } from '@app/core-runtime';
+import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { staffFirstBuildScope } from '@app/core-runtime/search/foundation/staff-first-build';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { installOperationalScope, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
@@ -20,6 +25,15 @@ import { ConfigProvider, DateTime, Effect, Layer, Option, Redacted, Result, Sche
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
+import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
+import { symmyJobStaffRecord } from '../../src/persistence/symmy-staff-records.ts';
+import { importJobStaffIndexUnit } from '../../src/search/import-job.staff-index.ts';
+import {
+  SymmyJobExecutionPersistence,
+  SymmyJobExecutionPersistenceLive,
+} from '../../src/services/symmy-job-execution-persistence.service.ts';
+import { writeSymmyJobStaffEntry } from '../../src/services/symmy-staff-index.service.ts';
+import { symmyIntegrationStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import type { SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import {
   SymmyFixtureExecutionPlanSchema,
@@ -352,6 +366,157 @@ const jobAdmissionFixture = Effect.gen(function* jobAdmissionFixture() {
   });
   return { admin, admit, connections, legalEntityId: fixture.legalEntityId, routeId, scope, scoped, tenantId };
 });
+
+const staffWriters = CoreSearchStaffWritersLive({
+  registrations: symmyIntegrationStaffSearchDeployment,
+  writerModuleKey: importJobStaffIndexUnit.writerModuleKey,
+});
+
+it.live(
+  'commits worker staff entries identical to the canonical job projection across retries and expired leases',
+  () =>
+    Effect.gen(function* staffParity() {
+      const { admin, admit, connections, scope, scoped, tenantId } = yield* jobAdmissionFixture;
+      const owner = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+      yield* owner.executor.transaction((transaction) =>
+        provisionOntosSearchStaffCorpus(transaction, {
+          moduleKey: importJobStaffIndexUnit.moduleId,
+          registrations: symmyIntegrationStaffSearchDeployment,
+          tenantId,
+        }),
+      );
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
+      const persistence = yield* SymmyJobExecutionPersistence;
+      const run = <A, E>(
+        work: (store: ExecutionStore, tx: ScopedTransactionExecutor) => Effect.Effect<A, E>,
+        caller = scope,
+      ) =>
+        runtime.transaction((raw) =>
+          Effect.gen(function* execute() {
+            const tx = yield* installOperationalScope(raw, caller);
+            return yield* work(persistence.storeFor(tx, caller.tenantId), tx);
+          }),
+        );
+      // Provisioning leaves the unit without a serving epoch. Publish the empty tenant before admission.
+      const unit = importJobStaffIndexUnit;
+      const buildScope = yield* staffFirstBuildScope(unit.moduleId, crypto.randomUUID(), tenantId);
+      const writers = yield* CoreSearchStaffWriters.pipe(Effect.provide(staffWriters));
+      yield* run(
+        (_, tx) =>
+          Effect.gen(function* publishEmptyUnit() {
+            const writer = yield* writers.forTransaction(tx);
+            const { buildingEpoch, servingEpoch } = yield* writer.changeEpoch(
+              { kind: 'begin-first', unit },
+              buildScope,
+            );
+            assert.isDefined(buildingEpoch);
+            yield* writer.changeEpoch(
+              { expectedEpoch: servingEpoch, kind: 'flip', nextEpoch: buildingEpoch, unit },
+              buildScope,
+            );
+          }),
+        buildScope,
+      );
+      const plan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+        items: ['first', 'second'].map((itemKey) => ({
+          effects: [
+            {
+              effectKey: 'create',
+              operation: {
+                entrypointKey: 'integration.symmy.fixture-effect',
+                moduleId: 'integration.symmy',
+                schemaVersion: '1',
+              },
+              originalTarget: {
+                moduleId: 'integration.symmy',
+                resourceId: crypto.randomUUID(),
+                resourceType: 'integration.symmy.fixture-target',
+                tenantId,
+              },
+            },
+          ],
+          itemKey,
+          source: { entityKind: 'product', issuerId: 'fixture', sourceNamespace: 'catalog', sourceRecordId: itemKey },
+          unsupportedBranches: [{ branchKey: 'CategoryHint', kind: 'CategoryHint' }],
+        })),
+      });
+      const { jobId } = yield* admit('staff-parity', 'productsBatch', plan);
+      const job = Option.getOrThrow(yield* scoped((_, store) => store.load(jobId)));
+      const [first, second] = job.effects.map(({ effect }) => effect.ref.effectId);
+      assert.isDefined(first);
+      assert.isDefined(second);
+      const served = (id: string) =>
+        admin.execute(
+          sql`
+      select v.tenant_id as tenant, v.version::text as version, v.revision::text as revision
+      from core.search_structured_staff_versions v
+      join core.search_structured_units u using (tenant_id, scope_id, unit_id)
+      join core.search_structured_entries e on e.entry_id = v.entry_id
+      where v.resource_id = ${id} and u.source_resource_type = ${importJobStaffIndexUnit.resourceType}
+        and v.unit_epoch = u.serving_epoch and v.live`,
+          'objects',
+        );
+      const parity = Effect.fnUntraced(function* parity(status: string) {
+        const canonical = Option.getOrThrow(yield* run((_, tx) => symmyJobStaffRecord(tx, jobId)));
+        expect(canonical.record.status).toBe(status);
+        expect(yield* served(jobId)).toMatchObject([{ tenant: tenantId, version: String(canonical.version) }]);
+        // Core refuses an equal-version replay unless the whole logical entry has the same fingerprint.
+        expect(
+          yield* run((_, tx) => writeSymmyJobStaffEntry(tx, scope, jobId).pipe(Effect.provide(staffWriters))),
+        ).toEqual({ applied: false });
+      });
+      const token = crypto.randomUUID();
+      const held = yield* run((store) => store.claim(jobId, first, token));
+      expect(held.mode).toBe('execute');
+      yield* parity('running');
+      const before = yield* served(jobId);
+      const missing = crypto.randomUUID();
+      expect(yield* run((store) => store.markBlocked(missing, first, token, held.version))).toBe(false);
+      expect(yield* served(missing)).toEqual([]);
+      expect(
+        yield* run(
+          (store) => store.markBlocked(jobId, first, token, held.version),
+          makeScope(crypto.randomUUID(), crypto.randomUUID()),
+        ),
+      ).toBe(false);
+      expect(yield* run((store) => store.markBlocked(jobId, first, token, held.version + 1))).toBe(false);
+      expect(yield* served(jobId)).toEqual(before);
+      yield* admin
+        .update(symmyJobEffects)
+        .set({ leaseUntil: new Date(0) })
+        .where(eq(symmyJobEffects.effectId, first));
+      const otherToken = crypto.randomUUID();
+      const other = yield* run((store) => store.claim(jobId, second, otherToken));
+      expect(other.mode).toBe('execute');
+      yield* parity('indeterminate');
+      const retryToken = crypto.randomUUID();
+      const retry = yield* run((store) => store.claim(jobId, first, retryToken));
+      expect(retry.mode).toBe('recover');
+      yield* parity('running');
+      const settle = (effectId: string, claimToken: string, version: number) =>
+        run((store) =>
+          store.settle(
+            jobId,
+            effectId,
+            claimToken,
+            version,
+            Schema.decodeUnknownSync(SymmyEffectOutcomeSchema)({
+              effectId,
+              owner: 'integration.symmy',
+              status: 'accepted_change',
+            }),
+          ),
+        );
+      expect(yield* settle(first, retryToken, retry.version)).toBe(true);
+      yield* parity('running');
+      expect(yield* settle(second, otherToken, other.version)).toBe(true);
+      yield* parity('completed_partial');
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(SymmyJobExecutionPersistenceLive.pipe(Layer.provide(staffWriters))),
+      Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer)),
+    ),
+);
 
 it.live('persists only the exact admitted GTIN on its declared settled Product and Variant receipts', () =>
   Effect.gen(function* nativeGtinResolution() {

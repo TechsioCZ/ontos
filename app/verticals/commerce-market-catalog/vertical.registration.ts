@@ -12,6 +12,7 @@ export const commerceMarketCatalogRegistration = defineVerticalRuntimeRegistrati
       // <generated-module-registration-apis>
       'assortment-fixture-market-association': () =>
         import('./src/api/assortment-fixture-market-association-client.ts'),
+      'b2b-projection-market-tuple': () => import('./src/api/b2b-projection-market-tuple-client.ts'),
       'current-market-catalog': () => import('./src/api/current-market-catalog-client.ts'),
       'eligible-market-tuples': () => import('./src/api/eligible-market-tuples-client.ts'),
       'guest-projection-market-tuple': () => import('./src/api/guest-projection-market-tuple-client.ts'),
@@ -20,6 +21,8 @@ export const commerceMarketCatalogRegistration = defineVerticalRuntimeRegistrati
       'market-retirement-effect-recovery': () => import('./src/api/market-retirement-effect-recovery-client.ts'),
       'pricing-current-market-evidence': () => import('./src/api/pricing-current-market-evidence-client.ts'),
       'resolve-commerce-market': () => import('@app/commerce-market-catalog-contracts/resolve-commerce-market/client'),
+      'staff-market-eligibility': () =>
+        import('@app/commerce-market-catalog-contracts/staff-market-eligibility/client'),
       'verify-market-eligibility-v1': () => import('./src/api/verify-market-eligibility-v1-client.ts'),
       // </generated-module-registration-apis>
     },

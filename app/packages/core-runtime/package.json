@@ -98,6 +98,7 @@
     "./testing/reads": "./src/testing/reads.ts",
     "./testing/sdk": "./src/testing/sdk.ts",
     "./testing/native-reads": "./src/testing/native-reads.ts",
+    "./testing/staff-writers": "./src/testing/staff-writers.ts",
     "./testing/isolated-native-database": "./src/testing/isolated-native-database.ts",
     "./testing/source-execution-fence-native": "./src/testing/source-execution-fence-native.ts",
     "./testing/workload-binding-native": "./src/testing/workload-binding-native.ts",
@@ -121,6 +122,7 @@
     "./search/lexical/unsupported": "./src/search/lexical/unsupported.ts",
     "./search/lexical/morphology/live": "./src/search/lexical/morphology/live.ts",
     "./search/foundation/contracts": "./src/search/foundation/contracts.ts",
+    "./search/foundation/staff-access-fence": "./src/search/foundation/staff-access-fence.ts",
     "./search/foundation/staff-corpus": "./src/search/foundation/staff-corpus.ts",
     "./search/foundation/staff-corpus-service": "./src/search/foundation/staff-corpus-service.ts",
     "./search/foundation/staff-first-build": "./src/search/foundation/staff-first-build.ts",
@@ -225,6 +227,7 @@
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",
     "happy-dom": "21.0.4",
+    "htmlparser2": "12.0.0",
     "pg": "8.22.0",
     "react-dom": "19.3.1",
     "yaml": "2.9.1"

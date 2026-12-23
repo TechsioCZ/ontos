@@ -74,7 +74,7 @@ const publicOfferPrice = Effect.scoped(
         ),
       ),
     );
-    const priceId = yield* runtime.transaction((transaction) =>
+    const { priceId } = yield* runtime.transaction((transaction) =>
       installOperationalScope(transaction, companyScope(legalEntityId)).pipe(
         Effect.flatMap((scoped) =>
           seedStorefrontPrice(scoped, companyScope(legalEntityId), {

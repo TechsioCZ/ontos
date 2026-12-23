@@ -3,7 +3,7 @@ import type { PrivacyDispatchLiveness } from '../access/enforcement/privacy-disp
 import { Context, Effect, Option } from 'effect';
 import type { DateTime } from 'effect';
 
-import { AccessPrincipalKindSource } from '../access/enforcement/actor.ts';
+import { AccessPrincipalKindSource, readDelegatedSubject } from '../access/enforcement/actor.ts';
 import type { AccessPrincipalKinds, PrincipalKindQuery } from '../access/enforcement/actor.ts';
 import { AccessDecisionLog } from '../access/enforcement/decision-log.ts';
 import type { AccessDecisionLogEntry, AccessDecisionLogWriter } from '../access/enforcement/decision-log.ts';
@@ -263,7 +263,20 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
     const joinedPorts = joinAccessEnforcementPorts(ports, transaction, operationAt);
     // A gate that can rebind is proved from the caller's transaction; a scripted gate that cannot
     // keeps answering itself, because it reads no ports at all.
-    return { context: contextOf(joinedPorts), seam: gate.rebind?.(decisionPortsOf(joinedPorts)) ?? gate };
+    // Only the readers built together can answer one another's questions. A replaced
+    // identity source or registry must always decide through its own joined port.
+    const { selection } = ports.candidates;
+    const decisionPorts = decisionPortsOf(joinedPorts);
+    const paired =
+      selection !== undefined &&
+      selection.principalKinds === ports.principalKinds &&
+      selection.workloadBindings === ports.workloadBindings;
+    const seam = gate.rebind?.(
+      paired
+        ? { ...decisionPorts, delegatedSubject: (scope) => readDelegatedSubject(transaction, scope) }
+        : decisionPorts,
+    );
+    return { context: contextOf(joinedPorts), seam: seam ?? gate };
   };
   return Object.freeze({
     decide: (input: GateInput, transaction?: CoreTransaction, operationAt?: DateTime.Utc) => {

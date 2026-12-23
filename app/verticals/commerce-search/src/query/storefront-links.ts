@@ -10,6 +10,7 @@ import { Duration, Effect, Match, Option, Ref } from 'effect';
 
 import {
   linkTargetOfCategory,
+  linkTargetOfContent,
   linkTargetOfProduct,
   linkTargetOfVariant,
   TEMPORARILY_UNAVAILABLE,
@@ -21,7 +22,12 @@ import {
   StorefrontLinkComposition,
 } from '../integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 import { storefrontEdgeRelay } from '../services/guest-admission.ts';
-import type { DiscoveryResponse } from './outcome.ts';
+import { canonicalLanguage } from './context.ts';
+import { timeGuestPhase } from './guest-timing.ts';
+import type { DiscoveryResponse, QueryUnavailable } from './outcome.ts';
+import { unavailableCoreQuery } from './order.ts';
+import { StorefrontReleaseGuard } from './release.ts';
+import type { ReleaseGuard } from './release.ts';
 
 /** What the page of one read is confirmed for. The visitor's text, cursor and filters take no part in it. */
 export interface StorefrontLinkPage {
@@ -47,25 +53,17 @@ type Links = ReadonlyMap<string, StorefrontSearchLink>;
 type Suggestions = Extract<DiscoveryResponse, { readonly state: 'suggestions' }>;
 type Results = Extract<DiscoveryResponse, { readonly state: 'results' }>;
 
-/**
- * What a Product hit is asked as: the Product with the hint its match justifies, and, when the match names one Variant,
- * that exact Variant as a second ask. The two are different things (a hint may not be applied, an exact link keeps the
- * Variant or is refused) and the second never replaces the first.
- */
-interface ProductAsks {
-  readonly exact: Option.Option<LinkTarget>;
-  readonly product: Option.Option<LinkTarget>;
-}
-
-const productAsks = (tenantId: string, hit: DiscoveryProductHit): ProductAsks => {
-  const { productRef } = hit.identity;
-  return {
-    exact:
-      hit.targetHint?.kind === 'variant'
-        ? linkTargetOfVariant(tenantId, productRef, hit.targetHint.variantRef)
-        : Option.none(),
-    product: linkTargetOfProduct(tenantId, productRef, hit.targetHint),
-  };
+const productTarget = (tenantId: string, { exactTarget, identity }: DiscoveryProductHit): Option.Option<LinkTarget> => {
+  if (exactTarget === undefined) {
+    return linkTargetOfProduct(tenantId, identity.productRef);
+  }
+  // Registry can preserve an exact Variant, but a Package Option is only a best-effort hint there.
+  return exactTarget.kind === 'variant'
+    ? linkTargetOfVariant(tenantId, identity.productRef, exactTarget.variantRef)
+    : Option.map(linkTargetOfProduct(tenantId, identity.productRef), (target) => ({
+        ...target,
+        hint: exactTarget.packageDefinitionRef.resourceId,
+      }));
 };
 const categoryTarget = (tenantId: string, hit: CommerceSearchCategoryHit): Option.Option<LinkTarget> =>
   linkTargetOfCategory(tenantId, hit.identity.categoryRef);
@@ -76,29 +74,22 @@ const linkOf = (links: Links, target: Option.Option<LinkTarget>): StorefrontSear
     onSome: ({ reference }) => links.get(reference) ?? TEMPORARILY_UNAVAILABLE,
   });
 
-/**
- * The exact Variant link when the application kept the Variant, otherwise the Product's own link (which says by its
- * hint whether the match's Variant was preselected). A refused or unanswered exact ask is never a link of its own.
- */
-const productLinkOf = (links: Links, { exact, product }: ProductAsks): StorefrontSearchLink =>
-  Option.flatMapNullishOr(exact, ({ reference }) => links.get(reference)).pipe(
-    Option.filter(({ state }) => state === 'available'),
-    Option.getOrElse(() => linkOf(links, product)),
-  );
-
 /** The three kinds of hit of an answered page, each as the contract types it. */
 interface PageHits {
   readonly categories: readonly CommerceSearchCategoryHit[];
+  readonly content: readonly CommerceSearchContentHit[];
   readonly products: readonly DiscoveryProductHit[];
 }
 
 const suggestedHits = ({ groups }: Suggestions): PageHits => ({
   categories: groups.flatMap((group) => (group.group === 'CATEGORIES' ? group.hits : [])),
+  content: groups.flatMap((group) => (group.group === 'CONTENT' ? group.hits : [])),
   products: groups.flatMap((group) => (group.group === 'PRODUCTS' ? group.hits : [])),
 });
 
 const resultHits = (response: Results): PageHits => ({
   categories: 'categories' in response && response.categories.state === 'ready' ? response.categories.hits : [],
+  content: 'content' in response && response.content.state === 'ready' ? response.content.hits : [],
   products: response.products.hits,
 });
 
@@ -106,22 +97,24 @@ const pageHitsOf = (response: DiscoveryResponse): PageHits =>
   Match.value(response).pipe(
     Match.when({ state: 'suggestions' }, suggestedHits),
     Match.when({ state: 'results' }, resultHits),
-    Match.orElse(() => ({ categories: [], products: [] })),
+    Match.orElse(() => ({ categories: [], content: [], products: [] })),
   );
 
-/** How each hit of a page takes its link. Content is never asked: its hit does not name the page use and scope. */
+const linkedGroupHit = <Hit extends CommerceSearchCategoryHit | CommerceSearchContentHit>(
+  hit: Hit,
+  link: StorefrontSearchLink,
+) => (link.state === 'unavailable' && link.reason === 'NO_ROUTE' ? [] : [{ ...hit, link }]);
+
 interface Linkers {
-  readonly category: (hit: CommerceSearchCategoryHit) => CommerceSearchCategoryHit;
-  readonly content: (hit: CommerceSearchContentHit) => CommerceSearchContentHit;
+  readonly category: (hit: CommerceSearchCategoryHit) => readonly CommerceSearchCategoryHit[];
+  readonly content: (hit: CommerceSearchContentHit) => readonly CommerceSearchContentHit[];
   readonly product: (hit: DiscoveryProductHit) => DiscoveryProductHit;
 }
 
-// A Content address is kept per page use and Content scope, and a Content hit carries neither, so no address target can
-// be formed and none is asked (#2233 R3-11): a Tenant text never stands in for a Storefront or Channel use.
-const linkersOf = (tenantId: string, links: Links): Linkers => ({
-  category: (hit) => ({ ...hit, link: linkOf(links, categoryTarget(tenantId, hit)) }),
-  content: (hit) => ({ ...hit, link: TEMPORARILY_UNAVAILABLE }),
-  product: (hit) => ({ ...hit, link: productLinkOf(links, productAsks(tenantId, hit)) }),
+const linkersOf = (tenantId: string, language: string | undefined, links: Links): Linkers => ({
+  category: (hit) => linkedGroupHit(hit, linkOf(links, categoryTarget(tenantId, hit))),
+  content: (hit) => linkedGroupHit(hit, linkOf(links, linkTargetOfContent(tenantId, language, hit))),
+  product: (hit) => ({ ...hit, link: linkOf(links, productTarget(tenantId, hit)) }),
 });
 
 const linkedSuggestions = (linkers: Linkers, response: Suggestions): Suggestions => ({
@@ -129,8 +122,11 @@ const linkedSuggestions = (linkers: Linkers, response: Suggestions): Suggestions
   groups: response.groups.map((group) =>
     Match.value(group).pipe(
       Match.discriminatorsExhaustive('group')({
-        CATEGORIES: (categories) => ({ ...categories, hits: categories.hits.map(linkers.category) }),
-        CONTENT: (content) => ({ ...content, hits: content.hits.map(linkers.content) }),
+        CATEGORIES: (categories) => ({
+          ...categories,
+          hits: categories.hits.flatMap(linkers.category),
+        }),
+        CONTENT: (content) => ({ ...content, hits: content.hits.flatMap(linkers.content) }),
         PRODUCTS: (products) => ({ ...products, hits: products.hits.map(linkers.product) }),
       }),
     ),
@@ -150,18 +146,23 @@ const linkedResults = (linkers: Linkers, response: Results): Results => {
     ...response,
     categories:
       response.categories.state === 'ready'
-        ? { ...response.categories, hits: response.categories.hits.map(linkers.category) }
+        ? { ...response.categories, hits: response.categories.hits.flatMap(linkers.category) }
         : response.categories,
     content:
       response.content.state === 'ready'
-        ? { ...response.content, hits: response.content.hits.map(linkers.content) }
+        ? { ...response.content, hits: response.content.hits.flatMap(linkers.content) }
         : response.content,
     products: linkedProducts(linkers, response.products),
   };
 };
 
-const linkedResponse = (tenantId: string, links: Links, response: DiscoveryResponse): DiscoveryResponse => {
-  const linkers = linkersOf(tenantId, links);
+const linkedResponse = (
+  tenantId: string,
+  language: string | undefined,
+  links: Links,
+  response: DiscoveryResponse,
+): DiscoveryResponse => {
+  const linkers = linkersOf(tenantId, language, links);
   return Match.value(response).pipe(
     Match.when({ state: 'suggestions' }, (suggestions) => linkedSuggestions(linkers, suggestions)),
     Match.when({ state: 'results' }, (results) => linkedResults(linkers, results)),
@@ -169,45 +170,58 @@ const linkedResponse = (tenantId: string, links: Links, response: DiscoveryRespo
   );
 };
 
-const confirmPage = (page: StorefrontLinkPage) =>
+const confirmPage = <E>(
+  page: StorefrontLinkPage,
+  guards: { readonly afterLookup: Effect.Effect<void, E>; readonly local: Effect.Effect<void, E> },
+) =>
   Effect.fn('StorefrontLinks.confirmPage')(function* confirmed(response: DiscoveryResponse) {
-    const { categories, products } = pageHitsOf(response);
+    // Registry requires the canonical spelling used to select the admitted lane, not the visitor's casing.
+    const language = canonicalLanguage(page.languageTag);
+    const { categories, content, products } = pageHitsOf(response);
     const targets = [
-      ...products.flatMap((hit) => {
-        const { exact, product } = productAsks(page.tenantId, hit);
-        // an exact ask of a Product that is not asked at all is never sent: it has nothing to be a Variant of
-        return Option.isSome(product) ? [product.value, ...Option.toArray(exact)] : [];
-      }),
+      ...products.flatMap((hit) => Option.toArray(productTarget(page.tenantId, hit))),
       ...categories.flatMap((hit) => Option.toArray(categoryTarget(page.tenantId, hit))),
+      ...content.flatMap((hit) => Option.toArray(linkTargetOfContent(page.tenantId, language, hit))),
     ];
     if (targets.length === 0) {
-      return linkedResponse(page.tenantId, new Map(), response);
+      return linkedResponse(page.tenantId, language, new Map(), response);
     }
     const service = yield* Effect.serviceOption(StorefrontAddressesLookupService);
-    const links = Option.isNone(service)
-      ? new Map<string, StorefrontSearchLink>()
-      : yield* service.value.confirm({
-          deadline: page.deadline,
-          language: page.languageTag,
-          market: page.market,
-          storefrontAppId: page.storefrontAppId,
-          storefrontApplicationId: page.storefrontApplicationId,
-          targets,
-          tenantId: page.tenantId,
-        });
-    return linkedResponse(page.tenantId, links, response);
+    if (Option.isNone(service)) {
+      return linkedResponse(page.tenantId, language, new Map(), response);
+    }
+    if (language === undefined) {
+      yield* guards.local;
+      return linkedResponse(page.tenantId, language, new Map(), response);
+    }
+    const request = {
+      deadline: page.deadline,
+      language,
+      market: page.market,
+      storefrontAppId: page.storefrontAppId,
+      storefrontApplicationId: page.storefrontApplicationId,
+      targets,
+      tenantId: page.tenantId,
+    };
+    if (service.value.isLocal?.(request, yield* StorefrontLinkComposition, yield* StorefrontLinkCorrelation) === true) {
+      yield* guards.local;
+      return linkedResponse(page.tenantId, language, new Map(), response);
+    }
+    const links = yield* service.value.confirm(request).pipe(timeGuestPhase('links'));
+    yield* guards.afterLookup.pipe(timeGuestPhase('recheck'));
+    return linkedResponse(page.tenantId, language, links, response);
   });
 
 /**
- * Gives each Product and Category hit of an answered page the public address of the application that owns it, or the typed
+ * Gives each eligible hit of an answered page the public address of the application that owns it, or the typed
  * reason there is none, confirmed now with one call for the page. Search keeps and composes no address: a hit whose address
  * could not be confirmed (no service installed, a foreign Tenant, a refusal, the deadline) says so and carries no earlier link.
- * Nothing here decides which hits are served: the page is already the verified one.
+ * Only a confirmed absence of a route removes a Category or Content hit.
  */
 export const withStorefrontLinks =
   (page: StorefrontLinkPage) =>
   <E, R>(query: Effect.Effect<DiscoveryResponse, E, R>): Effect.Effect<DiscoveryResponse, E, R> =>
-    query.pipe(Effect.flatMap(confirmPage(page)));
+    query.pipe(Effect.flatMap(confirmPage(page, { afterLookup: Effect.void, local: Effect.void })));
 
 /** How long the confirmation of a page may take; past it the page is served with every link "temporarily unavailable". */
 export const LINK_DEADLINES = {
@@ -231,24 +245,31 @@ const linkedRead = Effect.fn('StorefrontLinks.withRelayedStorefrontLinks')(funct
   const { scope } = context;
   const relay = storefrontEdgeRelay(scope);
   const servedMarket = yield* Ref.make(Option.none<string>());
-  const response = yield* run({ ...context, servedMarket });
+  const unavailable: ReleaseGuard = Effect.fail(unavailableCoreQuery());
+  const guard = yield* Ref.make({ afterLookup: unavailable, local: unavailable });
+  const response = yield* run({ ...context, servedMarket }).pipe(
+    Effect.updateService(StorefrontReleaseGuard, () => (afterLookup, local) => Ref.set(guard, { afterLookup, local })),
+  );
   if (relay === undefined) {
     return response;
   }
   // CURRENT coverage can admit the page without a separate Guest read. Only Shell's
   // signed registration may select a storefront for the subsequent Registry read.
   if (scope.trustedStorefrontResourceId === undefined) {
-    return linkedResponse(scope.tenantId, new Map(), response);
+    return linkedResponse(scope.tenantId, undefined, new Map(), response);
   }
   const marketId = Option.getOrUndefined(yield* Ref.get(servedMarket));
-  return yield* withStorefrontLinks({
-    deadline,
-    languageTag,
-    market: marketId === undefined ? undefined : { marketId, sellingLegalEntityId: relay.legalEntityId },
-    storefrontAppId: relay.storefrontAppId,
-    storefrontApplicationId: scope.trustedStorefrontResourceId,
-    tenantId: scope.tenantId,
-  })(Effect.succeed(response)).pipe(
+  return yield* confirmPage(
+    {
+      deadline,
+      languageTag,
+      market: marketId === undefined ? undefined : { marketId, sellingLegalEntityId: relay.legalEntityId },
+      storefrontAppId: relay.storefrontAppId,
+      storefrontApplicationId: scope.trustedStorefrontResourceId,
+      tenantId: scope.tenantId,
+    },
+    yield* Ref.get(guard),
+  )(response).pipe(
     Effect.updateService(StorefrontLinkComposition, () =>
       Option.fromNullishOr(readVerifiedGatewayCompositionRevision(scope)),
     ),
@@ -270,5 +291,5 @@ export const withRelayedStorefrontLinks =
   ) =>
   <E, R>(
     run: (served: Context & { readonly servedMarket: ServedMarket }) => Effect.Effect<DiscoveryResponse, E, R>,
-  ): Effect.Effect<DiscoveryResponse, E, R> =>
+  ): Effect.Effect<DiscoveryResponse, E | InstanceType<typeof QueryUnavailable>, R> =>
     linkedRead(context, languageTag, deadline, run);

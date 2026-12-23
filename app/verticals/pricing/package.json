@@ -21,6 +21,7 @@
     "./resources/commercial-fee": "./shared/resources/commercial-fee.ts",
     "./resources/price": "./shared/resources/price.ts",
     "./source-request-identity": "./shared/source-request-identity.ts",
+    "./testing/storefront-price": "./tests/support/storefront-price.fixture.ts",
     "./testing/c14-price-input-bootstrap": "./tests/support/c14-price-input-bootstrap.fixture.ts",
     "./testing/c14-source-authority-bootstrap": "./tests/support/c14-source-authority-bootstrap.fixture.ts",
     "./testing/c14-source-authority": "./tests/support/c14-source-authority.fixture.ts"

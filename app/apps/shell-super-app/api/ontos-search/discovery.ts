@@ -3,16 +3,17 @@ import type { LegalEntityScope, OperationalScope, TenantModuleStateServiceContra
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { isPendingFieldGroup } from '@app/core-runtime/access/enforcement';
 import type {
-  ReleasedSearchPathsService,
   AccessDecisionService,
   ListAccessDimension,
   ListManyInput,
+  ReleasedSearchPathsService,
+  ReleasedSearchUnit,
   UnitListAccess,
 } from '@app/core-runtime/access/enforcement';
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffAuthorizedUnit,
-  CoreSearchStaffPage,
+  CoreSearchStaffReferencePage,
   CoreSearchStaffUnitInput,
 } from '@app/core-runtime/search/foundation/contracts';
 import {
@@ -97,7 +98,9 @@ import { ShellProviderUnavailableError } from './provider-contracts.ts';
  *    units, row predicates, legal entities and hidden title and weight classes decide the visible
  *    population before matching, typo statistics, ordering, counting and limiting.
  *
- * No owner is called. A unit the caller may not list is not searched and not reported. A report
+ * An owner-checked unit's owner visibility function is a conjunct of Core's page statement: its records
+ * are admitted in the page's own snapshot, so the total is exact and no owner is called. A unit the
+ * caller may not list is not searched and not reported. A report
  * names only coverage the caller has: a unit of a module readable in the tenant whose records the
  * caller's own list access shows, but that discovery cannot (fully) search for this caller.
  */
@@ -154,13 +157,17 @@ export interface OntosSearchPageAdmission {
 }
 
 /** The admission's result: a complete short answer, or the one page it admits. */
-export type OntosSearchAdmission =
+export type OntosSearchAdmission = (
   | {
       readonly compositionRevision: string;
       readonly kind: 'answered';
       readonly response: OntosSearchResponse;
     }
-  | OntosSearchPageAdmission;
+  | OntosSearchPageAdmission
+) & {
+  /** The caller admission the request was admitted from, when the caller's access was decided for it. */
+  readonly caller?: OntosSearchCallerAdmission;
+};
 
 const unavailable = (kind?: string): ShellProviderUnavailableError =>
   new ShellProviderUnavailableError(kind === undefined ? {} : { cause: { kind } });
@@ -248,7 +255,8 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
 
 /**
  * The page request of one discovery: every term a mandatory slot, and the whole query as the one
- * independent exact identifier alternative. A query without words but with a code value is a
+ * independent identifier alternative, found exactly or as the start of an identifier while it is
+ * typed (`KVX20` finds `KVX2025-0001`). A query without words but with a code value is a
  * code-only request.
  */
 const pageRequest = (
@@ -284,7 +292,7 @@ const pageRequest = (
         };
   const coded: CoreSearchStructuredPageRequestInput = Option.match(admitted.code, {
     onNone: () => lexical,
-    onSome: (code) => ({ ...lexical, codes: { compatibility: 'strict', probes: [code] } }),
+    onSome: (code) => ({ ...lexical, codes: { compatibility: 'strict', prefix: true, probes: [code] } }),
   });
   return Option.match(admitted.after, { onNone: () => coded, onSome: (after) => ({ ...coded, after }) });
 };
@@ -334,8 +342,17 @@ interface UnitQuestion extends ScopeQuestion {
   readonly indexed: OntosSearchReleaseUnit;
 }
 
+/**
+ * The questions of one indexed unit. A unit whose entries name no company while its read is decided
+ * in the selected company (`unrecordedLegalEntity`) asks that company question, and its admission
+ * covers the entries without a company.
+ */
 const unitQuestions = (indexed: OntosSearchReleaseUnit, scope: OperationalScope): readonly UnitQuestion[] =>
-  scopeQuestions(indexed.carrier.legalEntityScope, scope).map((question) => ({ ...question, indexed }));
+  scopeQuestions(indexed.carrier.legalEntityScope, scope).map((question) => ({
+    ...question,
+    indexed,
+    tenantWide: question.tenantWide || indexed.carrier.unrecordedLegalEntity,
+  }));
 
 /** One question's answers: its row admission and the whole answer of each of its unit's field read gates. */
 interface QuestionAnswers {
@@ -451,17 +468,19 @@ const decideQuestion = (
   });
   const denied = carrier.fieldGates.filter((_gate, index) => covered[index] !== true);
   const hiddenWeightClasses: readonly CoreSearchWeightClass[] = [...new Set(denied.flatMap(({ classes }) => classes))];
+  const decided: CoreSearchStaffAuthorizedUnit = {
+    hiddenTitle: denied.some(({ title }) => title),
+    hiddenWeightClasses,
+    legalEntityIds: tenantWide || legalEntityId === undefined ? [] : [legalEntityId],
+    predicate,
+    registrationFingerprint: indexed.registrationFingerprint,
+    tenantWide,
+    unit,
+  };
+  // An owner-checked unit's records are admitted by its owner's function inside Core's page statement.
   const authorized: UnitDecision = {
     kind: 'authorized',
-    unit: {
-      hiddenTitle: denied.some(({ title }) => title),
-      hiddenWeightClasses,
-      legalEntityIds: tenantWide || legalEntityId === undefined ? [] : [legalEntityId],
-      predicate,
-      registrationFingerprint: indexed.registrationFingerprint,
-      tenantWide,
-      unit,
-    },
+    unit: indexed.ownerCheck === undefined ? decided : { ...decided, ownerFunction: indexed.ownerCheck.sqlFunction },
   };
   const narrowed = fields.some((field, index) => covered[index] !== true && field.decision.outcome === 'ALLOWED');
   return narrowed ? [authorized, unitReport(unit, CALLER_UNSUPPORTED, NARROWER_FIELD_REASON)] : [authorized];
@@ -478,6 +497,13 @@ const callerReportOf = ({ report }: VisibleReport): OntosSearchUnitReportInput =
   const { visibility: _visibility, ...shown } = report;
   return shown;
 };
+
+/** One active unit that asks the release history, with its list read and the question it asks. */
+interface AskedRelease {
+  readonly indexed: OntosSearchReleaseUnit;
+  readonly listRead: NonNullable<OntosSearchReleaseUnit['registration']['listRead']>;
+  readonly released: ReleasedSearchUnit;
+}
 
 /** One indexed unit under the released field history: searchable with its gates, or withheld and reported. */
 interface GovernedUnit {
@@ -623,12 +649,12 @@ const readableModules = Effect.fn('OntosSearch.readableModules')(function* reada
 
 /** The hits of a page, each a hit of an authorized unit of the caller's tenant; anything else is a contract breach. */
 const releasedHits = (
-  page: CoreSearchStaffPage,
+  page: CoreSearchStaffReferencePage,
   authorized: readonly CoreSearchStaffAuthorizedUnit[],
   tenantId: string,
 ): Effect.Effect<OntosSearchResponseInput['results'], ShellProviderUnavailableError> => {
   const authorizedKeys = new Set(authorized.map(({ unit }) => `${unit.moduleId}\u0000${unit.resourceType}`));
-  const results = page.hits.map(({ document: { ref, title } }) => {
+  const results = page.references.map(({ ref, title }) => {
     const hitRef = {
       moduleId: ref.moduleId,
       resourceId: ref.resourceId,
@@ -647,7 +673,7 @@ const releasedHits = (
 
 const decodeResponse = Schema.decodeUnknownEffect(OntosSearchResponseSchema, { onExcessProperty: 'error' });
 
-/** A page of released hits: the results, the exact total and the continuation after the last hit. */
+/** A page of released hits: the results, the continuation after the last hit and the exact total. */
 interface ReleasedPage {
   readonly next: Option.Option<string>;
   readonly results: OntosSearchResponseInput['results'];
@@ -661,12 +687,12 @@ const respond = (
   reports: readonly OntosSearchUnitReportInput[],
   page: ReleasedPage,
 ): Effect.Effect<OntosSearchResponse, ShellProviderUnavailableError> => {
-  const answer: OntosSearchResponseInput = {
+  const counted: OntosSearchResponseInput = {
     partial: reports.some(({ state }) => state !== NOTHING_TO_SEARCH),
     reports,
     results: page.results,
-    total: page.total,
   };
+  const answer = { ...counted, total: page.total };
   return page.next.pipe(
     Option.match({ onNone: () => answer, onSome: (next) => ({ ...answer, next }) }),
     decodeResponse,
@@ -675,13 +701,160 @@ const respond = (
 };
 
 /** The authorized units Core reports as serving nothing yet: not ready, never an empty match. */
-const notReadyReports = (page: CoreSearchStaffPage): readonly OntosSearchUnitReportInput[] =>
-  page.unavailableUnits.map((unit) => ({
+const notReadyReports = (
+  unavailableUnits: CoreSearchStaffReferencePage['unavailableUnits'],
+): readonly OntosSearchUnitReportInput[] =>
+  [...new Map(unavailableUnits.map((unit) => [coreSearchStaffUnitKey(unit), unit])).values()].map((unit) => ({
     moduleId: unit.moduleId,
     reason: NOT_READY_REASON,
     resourceType: unit.resourceType,
     state: 'not-ready' as const,
   }));
+
+/**
+ * The query-independent half of a discovery admission: everything the caller's access decides (the
+ * authorized units with their predicates, companies and hidden text, and the caller's reports), under
+ * one composition revision and index profile. A request of the same caller is admitted from it by
+ * `admitOntosSearchRequest` alone, so a process may keep it while nothing it was decided from changed.
+ */
+export interface OntosSearchCallerAdmission {
+  readonly authorization: CoreSearchStaffAuthorization;
+  readonly compositionRevision: string;
+  readonly profileFingerprint: string;
+  readonly reports: readonly OntosSearchUnitReportInput[];
+}
+
+const NO_CALLER = (compositionRevision: string): OntosSearchCallerAdmission => ({
+  authorization: { units: [] },
+  compositionRevision,
+  profileFingerprint: '',
+  reports: [],
+});
+
+type CallerArguments = readonly [
+  dependencies: OntosSearchAdmissionDependencies,
+  catalog: Pick<ShellInstalledCatalog, 'composition' | 'contracts'>,
+  operation: OntosSearchOperation,
+];
+
+/** The caller admission: the module states and the one batched access decision of every unit (`decideUnits`). */
+const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
+  ...[dependencies, catalog, operation]: CallerArguments
+): Effect.fn.Return<OntosSearchCallerAdmission, ShellProviderUnavailableError> {
+  const compositionRevision = catalog.composition.revision;
+  const adoption = yield* dependencies.release(catalog);
+  const visible = adoption.reports.flatMap((report): VisibleReport[] =>
+    report.visibility === undefined ? [] : [{ report, visibility: report.visibility }],
+  );
+  const none = { ...NO_CALLER(compositionRevision), profileFingerprint: adoption.profileFingerprint };
+  if (adoption.indexed.length === 0 && visible.length === 0) {
+    return none;
+  }
+  const readable = yield* readableModules(
+    dependencies.moduleStates,
+    [...adoption.indexed.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
+    operation.scope.tenantId,
+  );
+  const active = adoption.indexed.filter(({ moduleId }) => readable.has(moduleId));
+  const activeReports = visible.filter(({ report }) => readable.has(report.moduleId));
+  if (active.length === 0 && activeReports.length === 0) {
+    return none;
+  }
+  // Publication can advance independently of the cached composition. Rebind the
+  // field gates in this admission's transaction, keeping the owner's fingerprint: ONE
+  // read of the release history answers every unit exactly as its own `governed` and
+  // `otherReadGates` reads would, refusals included.
+  const asks = active.flatMap((indexed): readonly AskedRelease[] => {
+    const { listRead } = indexed.registration;
+    return listRead === undefined
+      ? []
+      : [
+          {
+            indexed,
+            listRead,
+            released: {
+              groups: listRead.accessFieldGroups,
+              unit: {
+                lineage: listRead.accessDeclaration.lineage,
+                moduleId: indexed.unit.moduleId,
+                parentKey: listRead.accessDeclaration.key,
+                resourceType: indexed.unit.resourceType,
+              },
+            },
+          },
+        ];
+  });
+  const gatesOf = yield* dependencies.releasedFieldPaths.gatesOf(asks.map(({ released }) => released)).pipe(
+    Effect.withSpan('OntosSearch.releasedPaths'),
+    Effect.mapError((error) => unavailable(error._tag)),
+  );
+  const governed = yield* Effect.forEach(
+    asks,
+    ({ indexed, listRead, released }): Effect.Effect<GovernedUnit, ShellProviderUnavailableError> =>
+      gatesOf(released).pipe(
+        Effect.map(({ governed: groups, otherReads }): GovernedUnit => {
+          if (!aliasContinuityProven(listRead, groups)) {
+            return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
+          }
+          if (!listReadContinuityProven(listRead, groups, otherReads)) {
+            return withheldUnit(indexed, UNKNOWN_LIST_READ);
+          }
+          const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
+          return fieldGates === undefined
+            ? withheldUnit(indexed, UNISOLATED_FIELD_GATES)
+            : { units: [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }], withheld: [] };
+        }),
+        Effect.catch((error) =>
+          error.unknownFieldMapping === true
+            ? Effect.succeed(withheldUnit(indexed, UNKNOWN_FIELD_PATHS))
+            : Effect.fail(unavailable(error._tag)),
+        ),
+      ),
+    { concurrency: 1 },
+  );
+  const { authorized, reports } = yield* decideUnits(
+    dependencies.access,
+    governed.flatMap(({ units }) => units),
+    [...activeReports, ...governed.flatMap(({ withheld }) => withheld)],
+    operation,
+  );
+  return { ...none, authorization: { units: authorized }, reports };
+});
+
+/** A validated request of a caller whose admission is decided: a complete short answer, or its one page. */
+const admitWithCaller = (
+  admitted: AdmittedRequest,
+  caller: OntosSearchCallerAdmission,
+  scope: OperationalScope,
+): Effect.Effect<OntosSearchAdmission, OntosSearchRequestRejected | ShellProviderUnavailableError> => {
+  const { compositionRevision } = caller;
+  const blank = admitted.terms.length === 0 && Option.isNone(admitted.code);
+  if (blank || caller.authorization.units.length === 0) {
+    const reports = blank ? [] : caller.reports;
+    return Option.isSome(admitted.after)
+      ? reject('cursor')
+      : respond(reports, NO_PAGE).pipe(
+          Effect.map((response): OntosSearchAdmission => ({ compositionRevision, kind: 'answered', response })),
+        );
+  }
+  return Effect.succeed({
+    authorization: caller.authorization,
+    compositionRevision,
+    kind: 'page',
+    reports: caller.reports,
+    request: pageRequest(admitted, caller.profileFingerprint, scope.tenantId),
+    scope,
+  });
+};
+
+/** One request of a caller admitted earlier (`OntosSearchCallerAdmission`): no module state or access decision is asked. */
+export const admitOntosSearchRequest = Effect.fn('OntosSearch.admitRequestOfCaller')(function* admitRequestOfCaller(
+  caller: OntosSearchCallerAdmission,
+  scope: OperationalScope,
+  request: OntosSearchRequest,
+): Effect.fn.Return<OntosSearchAdmission, OntosSearchRequestRejected | ShellProviderUnavailableError> {
+  return yield* admitWithCaller(yield* admitRequest(request), caller, scope);
+});
 
 type PrepareArguments = readonly [
   dependencies: OntosSearchAdmissionDependencies,
@@ -700,99 +873,14 @@ type PrepareArguments = readonly [
 export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* prepare(
   ...[dependencies, operation, request]: PrepareArguments
 ): Effect.fn.Return<OntosSearchAdmission, OntosSearchRequestRejected | ShellProviderUnavailableError> {
-  const { scope } = operation;
   const admitted = yield* admitRequest(request);
   const catalog = yield* dependencies.catalog.pipe(Effect.mapError((failure) => unavailable(failure._tag)));
-  const compositionRevision = catalog.composition.revision;
-  const noPopulation = (reports: readonly OntosSearchUnitReportInput[]) =>
-    Option.isSome(admitted.after)
-      ? reject('cursor')
-      : respond(reports, NO_PAGE).pipe(
-          Effect.map((response): OntosSearchAdmission => ({ compositionRevision, kind: 'answered', response })),
-        );
   if (admitted.terms.length === 0 && Option.isNone(admitted.code)) {
-    return yield* noPopulation([]);
+    return yield* admitWithCaller(admitted, NO_CALLER(catalog.composition.revision), operation.scope);
   }
-  const adoption = yield* dependencies.release(catalog);
-  const visible = adoption.reports.flatMap((report): VisibleReport[] =>
-    report.visibility === undefined ? [] : [{ report, visibility: report.visibility }],
-  );
-  if (adoption.indexed.length === 0 && visible.length === 0) {
-    return yield* noPopulation([]);
-  }
-  const readable = yield* readableModules(
-    dependencies.moduleStates,
-    [...adoption.indexed.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
-    scope.tenantId,
-  );
-  const active = adoption.indexed.filter(({ moduleId }) => readable.has(moduleId));
-  const activeReports = visible.filter(({ report }) => readable.has(report.moduleId));
-  if (active.length === 0 && activeReports.length === 0) {
-    return yield* noPopulation([]);
-  }
-  // Publication can advance independently of the cached composition. Rebind the
-  // field gates in this admission's transaction, keeping the owner's fingerprint.
-  const governed = yield* Effect.forEach(
-    active,
-    (indexed): Effect.Effect<GovernedUnit, ShellProviderUnavailableError> => {
-      const { listRead } = indexed.registration;
-      if (listRead === undefined) {
-        return Effect.succeed({ units: [], withheld: [] });
-      }
-      const { releasedFieldPaths } = dependencies;
-      const { key } = listRead.accessDeclaration;
-      const { moduleId, resourceType } = indexed.unit;
-      return Effect.all(
-        [
-          releasedFieldPaths.governed(key, listRead.accessFieldGroups),
-          releasedFieldPaths.otherReadGates({
-            lineage: listRead.accessDeclaration.lineage,
-            moduleId,
-            parentKey: key,
-            resourceType,
-          }),
-        ],
-        // Both read through the admission's one transaction.
-        { concurrency: 1 },
-      ).pipe(
-        Effect.map(([groups, others]): GovernedUnit => {
-          if (!aliasContinuityProven(listRead, groups)) {
-            return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
-          }
-          if (!listReadContinuityProven(listRead, groups, others)) {
-            return withheldUnit(indexed, UNKNOWN_LIST_READ);
-          }
-          const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
-          return fieldGates === undefined
-            ? withheldUnit(indexed, UNISOLATED_FIELD_GATES)
-            : { units: [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }], withheld: [] };
-        }),
-        Effect.catch((error) =>
-          error.unknownFieldMapping === true
-            ? Effect.succeed(withheldUnit(indexed, UNKNOWN_FIELD_PATHS))
-            : Effect.fail(unavailable(error._tag)),
-        ),
-      );
-    },
-    { concurrency: 1 },
-  );
-  const { authorized, reports } = yield* decideUnits(
-    dependencies.access,
-    governed.flatMap(({ units }) => units),
-    [...activeReports, ...governed.flatMap(({ withheld }) => withheld)],
-    operation,
-  );
-  if (authorized.length === 0) {
-    return yield* noPopulation(reports);
-  }
-  return {
-    authorization: { units: authorized },
-    compositionRevision,
-    kind: 'page',
-    reports,
-    request: pageRequest(admitted, adoption.profileFingerprint, scope.tenantId),
-    scope,
-  };
+  const caller = yield* admitCaller(dependencies, catalog, operation);
+  const admission = yield* admitWithCaller(admitted, caller, operation.scope);
+  return { ...admission, caller };
 });
 
 /** Core's page of an admitted request, its refusals mapped to the module's, and checked for foreign units. */
@@ -804,12 +892,12 @@ type CorePageArguments = readonly [
 
 const queryCorePage = Effect.fn('OntosSearch.queryCorePage')(function* queryCorePage(
   ...[corpusService, admission, request]: CorePageArguments
-): Effect.fn.Return<CoreSearchStaffPage, OntosSearchRequestRejected | ShellProviderUnavailableError> {
+): Effect.fn.Return<CoreSearchStaffReferencePage, OntosSearchRequestRejected | ShellProviderUnavailableError> {
   const { authorization, scope } = admission;
   const corpus = yield* corpusService.forTenant(scope.tenantId);
   const invalid = () =>
     request.after === undefined ? Effect.fail(unavailable('projection-invalid')) : reject('cursor');
-  const corePage = yield* corpus.queryPage(request, authorization, scope).pipe(
+  const corePage = yield* corpus.queryReferencePage(request, authorization, scope).pipe(
     Effect.catchTags({
       CoreSearchProjectionInvalid: invalid,
       CoreSearchProjectionUnavailable: () => Effect.fail(unavailable('projection-unavailable')),
@@ -827,28 +915,28 @@ const queryCorePage = Effect.fn('OntosSearch.queryCorePage')(function* queryCore
 });
 
 /**
- * The one Core page of an admitted discovery, run after the admission's transaction ended, in the
- * corpus's own snapshot: the released hits, the exact total, the continuation and every report.
+ * The page of an admitted discovery, run after the admission's transaction ended, in the corpus's own
+ * snapshot: the released hits, the continuation, every report and the exact total.
  */
 type PageArguments = readonly [corpusService: OntosSearchCorpusService, admission: OntosSearchPageAdmission];
 
 export const pageOntosSearch = Effect.fn('OntosSearch.page')(function* page(
   ...[corpusService, admission]: PageArguments
 ): Effect.fn.Return<OntosSearchResponse, OntosSearchRequestRejected | ShellProviderUnavailableError> {
-  const { authorization, reports, request, scope } = admission;
+  const { reports, request } = admission;
   const corePage = yield* queryCorePage(corpusService, admission, request);
-  if (corePage.total === undefined) {
+  const results = yield* releasedHits(corePage, admission.authorization.units, admission.scope.tenantId);
+  const { total } = corePage;
+  if (total === undefined) {
     return yield* unavailable('total');
   }
-  const { total } = corePage;
-  const results = yield* releasedHits(corePage, authorization.units, scope.tenantId);
   const next =
     corePage.next === undefined
       ? Option.none()
       : Option.some(
           yield* encodeContinuation(corePage.next).pipe(Effect.mapError((failure) => unavailable(failure._tag))),
         );
-  return yield* respond([...reports, ...notReadyReports(corePage)], { next, results, total });
+  return yield* respond([...reports, ...notReadyReports(corePage.unavailableUnits)], { next, results, total });
 });
 
 const decodeSuggestions = Schema.decodeUnknownEffect(OntosSearchSuggestionsResponseSchema, {
@@ -870,12 +958,12 @@ export const ontosSearchSuggestions = (
 export const suggestOntosSearch = Effect.fn('OntosSearch.suggest')(function* suggest(
   ...[corpusService, admission]: PageArguments
 ): Effect.fn.Return<OntosSearchSuggestionsResponse, OntosSearchRequestRejected | ShellProviderUnavailableError> {
-  const { authorization, request, scope } = admission;
-  const { after: _after, ...first } = request;
+  const { after: _after, ...first } = admission.request;
   const corePage = yield* queryCorePage(corpusService, admission, {
     ...first,
     include: { matchedMembers: 0, total: false },
     pageSize: ONTOS_SEARCH_MAX_SUGGESTIONS,
   });
-  return yield* ontosSearchSuggestions(yield* releasedHits(corePage, authorization.units, scope.tenantId));
+  const results = yield* releasedHits(corePage, admission.authorization.units, admission.scope.tenantId);
+  return yield* ontosSearchSuggestions(results.slice(0, ONTOS_SEARCH_MAX_SUGGESTIONS));
 });

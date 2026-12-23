@@ -19,7 +19,10 @@ import type {
   PricingQuotationBackedConfirmationIssuanceCandidate,
   PricingQuotationBackedConfirmationIssuanceService,
 } from '../services/quotation-backed-confirmation-issuance.service.ts';
-import type { PricingQuotationIssued } from '@app/pricing-contracts/domain/quotation';
+import type {
+  PricingQuotationIssued,
+  PricingQuotationAuthenticityVerificationEvidence,
+} from '@app/pricing-contracts/domain/quotation';
 import type { PricingCommitmentConfirmationOwnerVerificationInput } from '../services/commitment-confirmation-verification.service.ts';
 import {
   makePricingQuotationBackedConfirmationIssuanceService,
@@ -29,7 +32,14 @@ import { PricingQuotationBackedConfirmationBindingUnavailable } from '../service
 import { quotationPersistenceForScope } from '../services/quotation-persistence.service.ts';
 import { makePricingQuotationRevalidationService } from '../services/quotation-revalidation.service.ts';
 import { pricingCommitmentOwnerProof } from './commitment-confirmation-owner-proof.ts';
+import { evaluateQuotationValidityAt } from '../services/quotation-validity.service.ts';
 import { pricingFinalizationOwnerGateways } from './order-finalization-owner-gateways.ts';
+
+// One retained observation: signing may span a clock tick. The proof and its validity must agree.
+export const verifyRetainedQuotationValidity = (
+  { quotation }: { readonly quotation: PricingQuotationIssued },
+  { verifiedAt }: PricingQuotationAuthenticityVerificationEvidence,
+) => Effect.succeed(evaluateQuotationValidityAt(quotation, verifiedAt));
 
 const sameQuotation = Schema.toEquivalence(PricingQuotationIssuedSchema);
 const sameConfirmation = Schema.toEquivalence(PricingCommitmentConfirmationIssuedSchema);
@@ -239,23 +249,7 @@ export const commitmentConfirmationProductionForScope: ReadServiceFactory<
                   },
             ),
         },
-        validity: {
-          verify: Effect.fn('PricingQuotation.ownerTrustedValidity')(function* verify(request) {
-            const evaluatedAt = DateTime.formatIso(yield* DateTime.now);
-            const fields = {
-              evaluatedAt,
-              quotationRef: request.quotation.quotationRef,
-              validity: request.quotation.validity,
-            };
-            if (evaluatedAt < fields.validity.validFrom) {
-              return { ...fields, _tag: 'INVALID' as const, reason: 'NOT_YET_VALID' as const };
-            }
-            if (evaluatedAt >= fields.validity.validUntil) {
-              return { ...fields, _tag: 'EXPIRED' as const };
-            }
-            return { ...fields, _tag: 'VALID' as const };
-          }),
-        },
+        validity: { verify: verifyRetainedQuotationValidity },
       });
       return yield* makePricingQuotationBackedConfirmationIssuanceService({
         bindingAuthority: {

@@ -29,7 +29,7 @@ import { SYMMY_BATCH_MAX_PLAN_ITEMS, summarizeSymmyItemOutcome } from '@app/shar
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect, it } from 'effect-rstest';
-import { Clock, Context, DateTime, Deferred, Effect, Layer, Redacted, Schema, Stream } from 'effect';
+import { Clock, Context, DateTime, Deferred, Duration, Effect, Layer, Redacted, Schema, Stream } from 'effect';
 import type { Exit } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
@@ -39,6 +39,7 @@ import { FetchHttpClient, HttpClient } from 'effect/http';
 import { AdmitSymmyJobPayloadSchema } from '../../shared/domain/symmy-job-admission.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { admitSymmyJobAction } from '../../src/actions/admit-symmy-job.action.ts';
 import { symmyJobStatusRead } from '../../src/api/symmy-job-status.read.ts';
 import {
@@ -53,12 +54,14 @@ import {
 } from '../../src/services/symmy-job-privacy-dispatch-gateway.service.ts';
 import {
   SymmyEffectAdapters,
+  SymmyJobExecutionPersistence,
   SymmyJobExecutionPersistenceLive,
   SymmyJobWorkerLive,
   SymmyWorkerIdentity,
   SymmyWorkerIdentityLive,
 } from '../../src/services/symmy-job-worker.service.ts';
 import type { SymmyEffectAdapterInput } from '../../src/services/symmy-job-worker.service.ts';
+import { symmyWorkerStaffWritersLive } from '../../src/worker-host/layer.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import {
   fixtureOperation,
@@ -173,6 +176,35 @@ const seedFixture = Effect.fn('SymmyFullSizeJob.seed')(function* seed(admin: PgC
   return { integrationId, principal, systemId, tenantId };
 });
 
+const measuredPersistence = Effect.gen(function* measuredPersistence() {
+  const timing = { claim: 0, load: 0, settle: 0 };
+  const measure = <A, E>(phase: keyof typeof timing, operation: Effect.Effect<A, E>) =>
+    Effect.gen(function* measureOperation() {
+      const [duration, value] = yield* Effect.timed(operation);
+      timing[phase] += Duration.toMillis(duration);
+      return value;
+    });
+  const live = Context.get(
+    yield* Layer.build(SymmyJobExecutionPersistenceLive.pipe(Layer.provide(symmyWorkerStaffWritersLive))),
+    SymmyJobExecutionPersistence,
+  );
+  const persistence = Layer.succeed(
+    SymmyJobExecutionPersistence,
+    SymmyJobExecutionPersistence.of({
+      storeFor: (transaction, tenantId) => {
+        const store = live.storeFor(transaction, tenantId);
+        return {
+          ...store,
+          claim: (...args) => measure('claim', store.claim(...args)),
+          load: (...args) => measure('load', store.load(...args)),
+          settle: (...args) => measure('settle', store.settle(...args)),
+        };
+      },
+    }),
+  );
+  return { persistence, timing };
+});
+
 it.live(
   'finishes one job of the batch limit with dependent effects through deferred deliveries only',
   () =>
@@ -189,6 +221,12 @@ it.live(
         yield* isolated.publishInitialComposition(snapshot);
         const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
         const fixture = yield* seedFixture(admin);
+        yield* provisionFixtureStaffSearch({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+          principalId: fixture.systemId,
+          snapshot,
+          tenantId: fixture.tenantId,
+        });
         const redemptionClient = yield* PgClient.make({
           url: Redacted.make(isolated.connections.runtime.connectionString),
         });
@@ -279,7 +317,7 @@ it.live(
             registration: admitSymmyJobAction,
             transport: { correlationId: randomUUID(), idempotencyKey: randomUUID() },
           });
-        }).pipe(Effect.provide(runtimeLayer), Effect.scoped);
+        }).pipe(Effect.provide(runtimeLayer), Effect.provide(symmyWorkerStaffWritersLive), Effect.scoped);
 
         const executed = new Map<string, number>();
         let recoveries = 0;
@@ -318,8 +356,9 @@ it.live(
                 Effect.provide(SymmyWorkerIdentityLive.pipe(Layer.provide(SystemPrincipalContextResolverLive))),
                 Effect.provideService(CoreDatabase, database),
               );
+              const { persistence, timing } = yield* measuredPersistence;
               const workerLayer = SymmyJobWorkerLive.pipe(
-                Layer.provideMerge(SymmyJobExecutionPersistenceLive),
+                Layer.provideMerge(persistence),
                 Layer.provideMerge(Layer.succeed(SymmyEffectAdapters, adapters)),
                 Layer.provideMerge(Layer.succeed(SymmyWorkerIdentity, identity)),
                 Layer.provideMerge(SymmyJobNotificationLive),
@@ -374,12 +413,14 @@ it.live(
                 registrations: outboxWorkers,
                 subscriptions,
               });
+              yield* Effect.logInfo(`delivery ${cycle} starting at ${executed.size}/${effectCount} effects`);
               return yield* Deferred.await(completed).pipe(
                 Effect.raceFirst(
                   entry
                     .runLoop({ config: { claimOwner, maxDeliveries: 1, pollIntervalMs: 1000 } })
                     .pipe(Effect.andThen(Effect.never)),
                 ),
+                Effect.tap(() => Effect.logInfo(`delivery ${cycle} indexed store ms: ${JSON.stringify(timing)}`)),
               );
             }),
           );

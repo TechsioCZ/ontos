@@ -31,18 +31,24 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/morphology/live';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
+import { GatewaySearchCursorKeys, GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { FetchHttpClient, HttpRouter } from 'effect/http';
+import { HttpApiError } from 'effect/http-api';
 import { Reactivity } from 'effect/reactivity';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, Option, References, Tracer } from 'effect';
 
-import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../src/capabilities/registry.ts';
+import {
+  CommerceSearchCapabilities,
+  CommerceSearchCapabilitiesLive,
+  commerceSearchRequestContext,
+} from '../src/capabilities/registry.ts';
 import { EffectiveConfigurationCache, EffectiveConfigurationCacheLive } from '../src/query/configuration.ts';
+import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../src/query/fast-path.ts';
 import { commerceSearchApi } from '../shared/api.ts';
-import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
 import {
   DiscoveryGenerationRegistrationsLive,
   DiscoveryGenerationStoreLive,
@@ -51,6 +57,7 @@ import {
 } from '../src/query/lane-store.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
+import { previewCapabilitiesLayer, previewKeysLayer } from './preview-keys.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -63,19 +70,27 @@ import {
 // <generated-governed-http-handler-imports>
 import { activateStorefrontSearchConfigurationActionApiLive } from './activate-storefront-search-configuration-action-server.ts';
 import { activateTenantSearchConfigurationActionApiLive } from './activate-tenant-search-configuration-action-server.ts';
+import { guestPreviewReadApiLive } from './guest-preview-read-server.ts';
+import { publishStorefrontSearchActionApiLive } from './publish-storefront-search-action-server.ts';
 import { requestSearchProjectionWorkActionApiLive } from './request-search-projection-work-action-server.ts';
-import { saveSearchConfigurationDraftActionApiLive } from './save-search-configuration-draft-action-server.ts';
-import { saveSearchLexiconDraftActionApiLive } from './save-search-lexicon-draft-action-server.ts';
-import { saveSearchMerchandisingDraftActionApiLive } from './save-search-merchandising-draft-action-server.ts';
+import { saveStorefrontSearchConfigurationDraftActionApiLive } from './save-storefront-search-configuration-draft-action-server.ts';
+import { saveStorefrontSearchLexiconDraftActionApiLive } from './save-storefront-search-lexicon-draft-action-server.ts';
+import { saveStorefrontSearchMerchandisingDraftActionApiLive } from './save-storefront-search-merchandising-draft-action-server.ts';
+import { saveTenantSearchConfigurationDraftActionApiLive } from './save-tenant-search-configuration-draft-action-server.ts';
+import { saveTenantSearchLexiconDraftActionApiLive } from './save-tenant-search-lexicon-draft-action-server.ts';
+import { saveTenantSearchMerchandisingDraftActionApiLive } from './save-tenant-search-merchandising-draft-action-server.ts';
 import { searchConfigurationActivationStatusReadApiLive } from './search-configuration-activation-status-read-server.ts';
 import { searchConfigurationCapabilitiesReadApiLive } from './search-configuration-capabilities-read-server.ts';
 import { searchConfigurationCurrentReadApiLive } from './search-configuration-current-read-server.ts';
+import { searchConfigurationReadinessReadApiLive } from './search-configuration-readiness-read-server.ts';
 import { searchConfigurationRevisionsReadApiLive } from './search-configuration-revisions-read-server.ts';
 import { searchProjectionStatusReadApiLive } from './search-projection-status-read-server.ts';
+import { staffPreviewAuthorizeReadApiLive } from './staff-preview-authorize-read-server.ts';
 import { storefrontProductSearchReadApiLive } from './storefront-product-search-read-server.ts';
 import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts';
 import { storefrontSearchSuggestionsReadApiLive } from './storefront-search-suggestions-read-server.ts';
-import { validateSearchConfigurationActionApiLive } from './validate-search-configuration-action-server.ts';
+import { validateStorefrontSearchConfigurationActionApiLive } from './validate-storefront-search-configuration-action-server.ts';
+import { validateTenantSearchConfigurationActionApiLive } from './validate-tenant-search-configuration-action-server.ts';
 // </generated-governed-http-handler-imports>
 import { storefrontAddressConsumer } from '../src/integrations/storefront-addresses/consumer-configuration.ts';
 import { StorefrontLinkLookupDiagnosticLive } from '../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
@@ -165,27 +180,38 @@ const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: Commerc
   Effect.all(
     [
       CommerceSearchCapabilities,
+      GatewaySearchCursorKeys,
       EffectiveConfigurationCache,
+      StorefrontFastPathMemo,
       DiscoveryReadStores,
       CoreSearchProjectionStore,
-      moduleCursorKeyring,
       Effect.serviceOption(StorefrontAddressesLookupService),
     ],
-    { concurrency: 6 },
+    { concurrency: 7 },
   ).pipe(
-    Effect.map(([service, configurationCache, readStores, generations, keyring, addresses]) => (request) => {
-      const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service).pipe(
-        Effect.provideService(EffectiveConfigurationCache, configurationCache),
-        Effect.provideService(DiscoveryReadStores, readStores),
-        Effect.provideService(CoreSearchProjectionStore, generations),
-      );
-      const withAddresses = Option.isSome(addresses)
-        ? Effect.provideService(withCapabilities, StorefrontAddressesLookupService, addresses.value)
-        : withCapabilities;
-      return Option.isSome(keyring)
-        ? Effect.provideService(withAddresses, CursorKeyring, keyring.value)
-        : withAddresses;
-    }),
+    Effect.map(
+      ([service, cursorKeys, configurationCache, fastPathMemo, readStores, generations, addresses]) =>
+        (request) =>
+          commerceSearchRequestContext.pipe(
+            Effect.provideService(CommerceSearchCapabilities, service),
+            Effect.provideService(GatewaySearchCursorKeys, cursorKeys),
+            // Fail closed with the framework's empty 503: this middleware only adds request context.
+            Effect.catchTag('CursorKeyringUnavailable', () => Effect.die(new HttpApiError.ServiceUnavailable())),
+            Effect.flatMap((context) =>
+              request.pipe(
+                Effect.provideContext(
+                  Option.isSome(addresses)
+                    ? Context.add(context, StorefrontAddressesLookupService, addresses.value)
+                    : context,
+                ),
+                Effect.provideService(EffectiveConfigurationCache, configurationCache),
+                Effect.provideService(StorefrontFastPathMemo, fastPathMemo),
+                Effect.provideService(DiscoveryReadStores, readStores),
+                Effect.provideService(CoreSearchProjectionStore, generations),
+              ),
+            ),
+          ),
+    ),
   ),
   { global: true },
 );
@@ -250,28 +276,40 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     // <generated-governed-http-handler-layers>
     activateStorefrontSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     activateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    guestPreviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    publishStorefrontSearchActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     requestSearchProjectionWorkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    saveSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    saveSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    saveSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveStorefrontSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveStorefrontSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveStorefrontSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveTenantSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveTenantSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveTenantSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     searchConfigurationActivationStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCapabilitiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    searchConfigurationReadinessReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationRevisionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchProjectionStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    staffPreviewAuthorizeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchSuggestionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    validateSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    validateStorefrontSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    validateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(governedReadApiHandlersLive),
+    Layer.provide(previewKeysLayer),
     Layer.provide(
       commerceSearchHttpCapabilities.pipe(
         Layer.provide(
           Layer.mergeAll(
-            capabilities,
+            previewCapabilitiesLayer.pipe(Layer.provide(capabilities)),
+            GatewaySearchCursorKeysLive,
             EffectiveConfigurationCacheLive,
+            // The storefront fast path's per-process memo of Guest admissions and serving lanes.
+            StorefrontFastPathMemoLive,
             // Storefront reads page Czech lanes with the installed morphology lexicons the worker indexed them with.
             DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
             // Each storefront read checks the published generation of the lane it pages.

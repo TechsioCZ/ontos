@@ -3,16 +3,21 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
+import { attributeDefinitionDetailRead } from './api/attribute-definition-detail.read.ts';
+import { brandCurrentRead } from './api/brand-current.read.ts';
+import { controlledAttributeValueDetailRead } from './api/controlled-attribute-value-detail.read.ts';
 import { listProductCategoriesRead } from './api/list-product-categories.read.ts';
 import { listProductsRead } from './api/list-products.read.ts';
+import { productTypeDetailRead } from './api/product-type-detail.read.ts';
+import { packageDefinitionDetailRead } from './api/package-definition-detail.read.ts';
+import { productUnitDetailRead } from './api/product-unit-detail.read.ts';
+import { variantDetailRead } from './api/variant-detail.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'commerce.catalog';
 // <generated-staff-search-dimensions>
-const everyLegalEntityDimension = 'every-legal-entity';
-const legalEntityDimension = 'legal-entity';
-const noGovernedStaffReadDimension = 'no-governed-staff-read';
 const recordKeyDimension = 'record-key';
+const unrecordedLegalEntityDimension = 'unrecorded-legal-entity';
 // </generated-staff-search-dimensions>
 
 /**
@@ -23,58 +28,41 @@ export const catalogStaffSearchRegistrations: readonly OntosStaffSearchRegistrat
   // <generated-staff-search-registrations>
   {
     declaration: {
-      dimensions: [everyLegalEntityDimension, legalEntityDimension, recordKeyDimension],
+      dimensions: [recordKeyDimension, unrecordedLegalEntityDimension],
       exactLookup: true,
       fieldGrantsInexpressible: false,
-      legalEntityScope: 'required',
+      legalEntityScope: 'forbidden',
       searchable: true,
     },
     fields: { body: [], identifiers: [], secondary: ['lifecycle-state'], title: 'name' },
+    listRead: {
+      fieldGates: [
+        { field: 'name', gates: [] },
+        { field: 'lifecycle-state', gates: [] },
+      ],
+      read: brandCurrentRead,
+    },
     unit: { moduleId, resourceType: 'commerce.catalog.brand', writerModuleKey: moduleId },
   },
   {
     declaration: {
-      dimensions: [noGovernedStaffReadDimension, recordKeyDimension],
-      exactLookup: false,
+      dimensions: [recordKeyDimension],
+      exactLookup: true,
       fieldGrantsInexpressible: false,
       legalEntityScope: 'forbidden',
       searchable: true,
     },
-    fields: { body: [], identifiers: ['unit-code'], secondary: [], title: 'label' },
-    unit: { moduleId, resourceType: 'commerce.catalog.product-unit', writerModuleKey: moduleId },
-  },
-  {
-    declaration: {
-      dimensions: [noGovernedStaffReadDimension, recordKeyDimension],
-      exactLookup: false,
-      fieldGrantsInexpressible: false,
-      legalEntityScope: 'forbidden',
-      searchable: true,
+    fields: { body: ['content'], identifiers: ['sku', 'gtin'], secondary: [], title: 'code' },
+    listRead: {
+      fieldGates: [
+        { field: 'code', gates: [] },
+        { field: 'content', gates: [] },
+        { field: 'sku', gates: [] },
+        { field: 'gtin', gates: [] },
+      ],
+      read: packageDefinitionDetailRead,
     },
-    fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-    unit: { moduleId, resourceType: 'commerce.catalog.attribute-definition', writerModuleKey: moduleId },
-  },
-  {
-    declaration: {
-      dimensions: [noGovernedStaffReadDimension, recordKeyDimension],
-      exactLookup: false,
-      fieldGrantsInexpressible: false,
-      legalEntityScope: 'forbidden',
-      searchable: true,
-    },
-    fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-    unit: { moduleId, resourceType: 'commerce.catalog.controlled-attribute-value', writerModuleKey: moduleId },
-  },
-  {
-    declaration: {
-      dimensions: [noGovernedStaffReadDimension, recordKeyDimension],
-      exactLookup: false,
-      fieldGrantsInexpressible: false,
-      legalEntityScope: 'forbidden',
-      searchable: true,
-    },
-    fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-    unit: { moduleId, resourceType: 'commerce.catalog.product-type', writerModuleKey: moduleId },
+    unit: { moduleId, resourceType: 'commerce.catalog.package-definition', writerModuleKey: moduleId },
   },
   {
     declaration: {
@@ -102,9 +90,95 @@ export const catalogStaffSearchRegistrations: readonly OntosStaffSearchRegistrat
       legalEntityScope: 'forbidden',
       searchable: true,
     },
+    fields: { body: ['meaning'], identifiers: [], secondary: [], title: 'name' },
+    listRead: {
+      fieldGates: [
+        { field: 'name', gates: [] },
+        { field: 'meaning', gates: [] },
+      ],
+      read: attributeDefinitionDetailRead,
+    },
+    unit: { moduleId, resourceType: 'commerce.catalog.attribute-definition', writerModuleKey: moduleId },
+  },
+  {
+    declaration: {
+      dimensions: [recordKeyDimension],
+      exactLookup: true,
+      fieldGrantsInexpressible: false,
+      legalEntityScope: 'forbidden',
+      searchable: true,
+    },
+    fields: { body: ['meaning'], identifiers: [], secondary: [], title: 'name' },
+    listRead: {
+      fieldGates: [
+        { field: 'name', gates: [] },
+        { field: 'meaning', gates: [] },
+      ],
+      read: controlledAttributeValueDetailRead,
+    },
+    unit: { moduleId, resourceType: 'commerce.catalog.controlled-attribute-value', writerModuleKey: moduleId },
+  },
+  {
+    declaration: {
+      dimensions: [recordKeyDimension],
+      exactLookup: true,
+      fieldGrantsInexpressible: false,
+      legalEntityScope: 'forbidden',
+      searchable: true,
+    },
+    fields: { body: [], identifiers: ['sku', 'gtin'], secondary: ['code'], title: 'name' },
+    listRead: {
+      fieldGates: [
+        { field: 'name', gates: [] },
+        { field: 'code', gates: [] },
+        { field: 'sku', gates: [] },
+        { field: 'gtin', gates: [] },
+      ],
+      read: variantDetailRead,
+    },
+    unit: { moduleId, resourceType: 'commerce.catalog.variant', writerModuleKey: moduleId },
+  },
+  {
+    declaration: {
+      dimensions: [recordKeyDimension],
+      exactLookup: true,
+      fieldGrantsInexpressible: false,
+      legalEntityScope: 'forbidden',
+      searchable: true,
+    },
+    fields: { body: [], identifiers: ['unit-code'], secondary: [], title: 'label' },
+    listRead: {
+      fieldGates: [
+        { field: 'label', gates: [] },
+        { field: 'unit-code', gates: [] },
+      ],
+      read: productUnitDetailRead,
+    },
+    unit: { moduleId, resourceType: 'commerce.catalog.product-unit', writerModuleKey: moduleId },
+  },
+  {
+    declaration: {
+      dimensions: [recordKeyDimension],
+      exactLookup: true,
+      fieldGrantsInexpressible: false,
+      legalEntityScope: 'forbidden',
+      searchable: true,
+    },
     fields: { body: [], identifiers: [], secondary: [], title: 'name' },
     listRead: { fieldGates: [{ field: 'name', gates: [] }], read: listProductCategoriesRead },
     unit: { moduleId, resourceType: 'commerce.catalog.product-category', writerModuleKey: moduleId },
+  },
+  {
+    declaration: {
+      dimensions: [recordKeyDimension],
+      exactLookup: true,
+      fieldGrantsInexpressible: false,
+      legalEntityScope: 'forbidden',
+      searchable: true,
+    },
+    fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+    listRead: { fieldGates: [{ field: 'name', gates: [] }], read: productTypeDetailRead },
+    unit: { moduleId, resourceType: 'commerce.catalog.product-type', writerModuleKey: moduleId },
   },
   // </generated-staff-search-registrations>
 ];

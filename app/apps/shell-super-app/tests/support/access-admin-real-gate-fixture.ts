@@ -38,14 +38,17 @@ import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projec
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '@app/core-runtime/access/intent/projection-writer';
 import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '@app/core-runtime/access/bootstrap';
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
-import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
+import { LegalEntityIdSchema, RoleRevisionIdSchema } from '@app/core-runtime/access/ids';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import { recordObjectId, scopeObjectId } from '../../../../packages/core-runtime/src/access/compiler/object-id.ts';
 import type { AccessCatalogModule } from '../../../../packages/core-runtime/src/authorization/access-declaration.ts';
 import type { CoreDatabaseExecutor } from '../../../../packages/core-runtime/src/db/types.ts';
-import { Cause, Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import { AccessChangesStore } from '../../../../packages/core-runtime/src/access/changes/persistence/store.ts';
+import { followsFullAccess } from '../../../../packages/core-runtime/src/access/changes/release-roles.ts';
+import { planRoleCellEdit } from '../../../../packages/core-runtime/src/access/changes/role-edits.ts';
+import { Cause, Context, DateTime, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 
@@ -688,6 +691,7 @@ const projectRecord = (
 
 interface AccessGraph {
   readonly bootstrap: (typeof TenantAccessBootstrap)['Service'];
+  readonly changes: (typeof AccessChangesStore)['Service'];
   readonly executor: CoreDatabaseExecutor;
   readonly project: (input: {
     readonly moduleKey: string;
@@ -734,11 +738,45 @@ const buildAccessGraph = (input: { readonly adminUrl: string; readonly configura
     );
     return {
       bootstrap: Context.get(context, TenantAccessBootstrap),
+      changes: Context.get(context, AccessChangesStore),
       executor: Context.get(context, CoreDatabase).executor,
       project: (projection) => projectRecord(client, projection),
       writer: Context.get(context, AccessProjectionWriter),
     } satisfies AccessGraph;
   });
+
+/**
+ * A person's edit of the tenant's unchanged "Plný přístup": one approval cell out whose capability the role still runs,
+ * so it keeps every capability of its release but is an ordinary Role that only an Adoption gives anything new
+ * (ADR-0030, accepted 19 December 2026, #2249).
+ */
+const changeFullAccess = Effect.fn('AccessAdminFixture.changeFullAccess')(function* changeFullAccessEffect(
+  graph: AccessGraph,
+  scope: OperationalScope,
+) {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const full = (yield* graph.changes.loadTenantChanges(scope)).roles.find((role) => followsFullAccess(role));
+  const cells = full?.revision.cells ?? [];
+  const approval = cells.find(
+    (cell) =>
+      cell.mode === 'approve' &&
+      cells.some((other) => other.capabilityKey === cell.capabilityKey && other.mode === 'run'),
+  );
+  const release = yield* graph.changes.loadPublishedCatalog();
+  const edit =
+    full === undefined || approval === undefined
+      ? undefined
+      : planRoleCellEdit(full, [], [approval], RoleRevisionIdSchema.make(yield* crypto.uuidV4()));
+  if (edit === undefined || Option.isNone(release)) {
+    return yield* Effect.die(new Error('The tenant has no unchanged "Plný přístup" with an approval cell to take out'));
+  }
+  return yield* graph.changes.recordRoleRevision({
+    catalogSnapshotId: release.value.id,
+    decidedAt: yield* DateTime.nowAsDate,
+    edit: { ...edit, targetRevisionId: RoleRevisionIdSchema.make(edit.targetRevisionId) },
+    scope,
+  });
+}, Effect.orDie);
 
 /**
  * The real gate over one case's intent and engine. `endpoint` decides which engine it can reach, so
@@ -859,6 +897,11 @@ const seedsOf = Effect.gen(function* makePersonaSeeds() {
 interface AccessAdminCaseOptions {
   /** The older build the tenants are bootstrapped from; the case's catalog stays the current one. */
   readonly bootstrapCatalog?: (catalog: readonly AccessCatalogModule[]) => readonly AccessCatalogModule[];
+  /**
+   * A person changed the owner's "Plný přístup" before the case starts: it still holds its whole release, but the
+   * release step no longer follows it, so Novinky offers it changes for Adoption (ADR-0030, #2249).
+   */
+  readonly changedFullAccess?: true;
 }
 
 /**
@@ -1044,6 +1087,9 @@ export const acquireAccessAdminCase = Effect.fn('AccessAdminFixture.acquireCase'
     tenantId,
   });
 
+  if (options.changedFullAccess === true) {
+    yield* labelled('change-full-access', changeFullAccess(graph, yield* scopeFor('owner')));
+  }
   // One reconcile of the tenant through the single Core writer, exactly as a command would.
   yield* labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') }));
 

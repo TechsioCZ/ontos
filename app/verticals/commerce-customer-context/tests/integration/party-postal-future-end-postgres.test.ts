@@ -16,6 +16,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeGatewayScopeGrantRegistrar, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -1007,6 +1008,6 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
 it.layer(postalFixtureLayer, { excludeTestServices: true, timeout: 75_000 })((testIt) => {
   testIt.effect(
     'real Party whole future End remains usable through registered native CCC Add and Update until its exclusive end',
-    postalFutureEnd,
+    () => postalFutureEnd().pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });

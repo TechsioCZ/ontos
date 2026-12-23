@@ -119,7 +119,7 @@ const foreignBuyerFinalizationRequest = (guest: CurrentPricingDecisionRequest) =
       purchasingContext: {
         ...subjectRequest.decision.purchasingContext,
         actor: { kind: 'PRINCIPAL', principalId: foreignPrincipalId },
-        contextRef: 'ccc:order-finalization:44444444-4444-4444-8444-444444444444',
+        contextRef: 'ccc:order-finalization:approval-request:44444444-4444-4444-8444-444444444444:1',
       },
     },
   });

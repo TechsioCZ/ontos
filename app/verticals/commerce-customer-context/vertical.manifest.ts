@@ -15,7 +15,11 @@ import { EnsureRetailCustomerProfileActionApi } from './shared/apis/ensure-retai
 import { ChangeCustomerProfileIcoActionApi } from './shared/apis/change-customer-profile-ico-action.ts';
 import { UpdateCustomerGroupActionApi } from './shared/apis/update-customer-group-action.ts';
 import { CreateCustomerGroupActionApi } from './shared/apis/create-customer-group-action.ts';
-import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '@app/core-runtime';
+import {
+  defineOntosModuleManifest,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
+  shellRecordViewContribution,
+} from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 // <generated-module-manifest-imports>
@@ -38,7 +42,13 @@ import { assignConsentPortalRolesAction } from './src/actions/assign-consent-por
 import { assignCounterpartyPriceGroupAction } from './src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerGroupAction } from './src/actions/assign-customer-group.action.ts';
 import { assignCustomerPriceGroupAction } from './src/actions/assign-customer-price-group.action.ts';
+import { AssortmentRetailProfileCurrentApi } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
+import { assortmentRetailProfileCurrentRead } from './src/api/assortment-retail-profile-current.read.ts';
 import { attributeGuestRetailCustomerAction } from './src/actions/attribute-guest-retail-customer.action.ts';
+import { B2bDiscoveryCounterpartiesApi } from '@app/commerce-customer-context-contracts/b2b-discovery-counterparties';
+import { b2bDiscoveryCounterpartiesRead } from './src/api/b2b-discovery-counterparties.read.ts';
+import { B2bDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
+import { b2bDiscoverySliceBasisRead } from './src/api/b2b-discovery-slice-basis.read.ts';
 import { bindRetailPortalProfileAction } from './src/actions/bind-retail-portal-profile.action.ts';
 import { bootstrapCounterpartyAccessAdministratorAction } from './src/actions/bootstrap-counterparty-access-administrator.action.ts';
 import { changeCounterpartyPurchaseLimitAction } from './src/actions/change-counterparty-purchase-limit.action.ts';
@@ -147,6 +157,8 @@ import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-
 import { InvoiceRecipientResolutionApi } from './shared/apis/invoice-recipient-resolution.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { MarketBootstrapPolicyCurrentApi } from './shared/apis/market-bootstrap-policy-current.ts';
@@ -259,6 +271,8 @@ import { SetCustomerProfileNoteActionApi } from './shared/apis/set-customer-prof
 import { setCustomerProfileNoteAction } from './src/actions/set-customer-profile-note.action.ts';
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
+import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { SourceProfileSubjectApi } from './shared/apis/source-profile-subject.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
@@ -274,7 +288,10 @@ import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/ve
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
-import { guestProjectionOperationRequirements } from './src/integrations/guest-projection-requirements.ts';
+import {
+  b2bProjectionOperationRequirements,
+  guestProjectionOperationRequirements,
+} from './src/integrations/guest-projection-requirements.ts';
 import {
   INVITATION_BIND_REQUIREMENT,
   INVITATION_CONTACT_LINK_REQUIREMENTS,
@@ -330,6 +347,7 @@ const partyContactPointProviderEntrypoint = 'party.registry.api.party-contact-po
 const relayedBuyerCallers = [{ kind: 'person', legalEntityScope: 'subject' }] as const;
 const marketCatalogModuleId = 'commerce.market-catalog';
 const guestDiscoveryCondition = 'commerce.customer-context.condition.guest-storefront-discovery';
+const signedInDiscoveryCondition = 'commerce.customer-context.condition.signed-in-storefront-discovery';
 const marketEligibleTuplesEntrypoint = 'commerce.market-catalog.api.eligible-market-tuples';
 const marketResolveEntrypoint = 'commerce.market-catalog.api.resolve-commerce-market';
 const storefrontContextMarketCondition = 'commerce.customer-context.condition.storefront-purchasing-context-market';
@@ -471,6 +489,9 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'apply-customer-group-membership-source-action': ApplyCustomerGroupMembershipSourceActionApi,
       'assign-counterparty-price-group-action': AssignCounterpartyPriceGroupActionApi,
       'assign-customer-price-group-action': AssignCustomerPriceGroupActionApi,
+      'assortment-retail-profile-current': AssortmentRetailProfileCurrentApi,
+      'b2b-discovery-counterparties': B2bDiscoveryCounterpartiesApi,
+      'b2b-discovery-slice-basis': B2bDiscoverySliceBasisApi,
       'change-customer-profile-ico-action': ChangeCustomerProfileIcoActionApi,
       'change-organization-customer-profile-ico-action': ChangeOrganizationCustomerProfileIcoActionApi,
       'commerce-quantity-policy-current': CommerceQuantityPolicyCurrentApi,
@@ -521,6 +542,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'guest-payment-terms-resolution': GuestPaymentTermsResolutionApi,
       'guest-storefront-discovery-context': GuestStorefrontDiscoveryContextApi,
       'invoice-recipient-resolution': InvoiceRecipientResolutionApi,
+      'issue-storefront-discovery-proof': IssueStorefrontDiscoveryProofApi,
       'market-affected-use-assessment': MarketAffectedUseAssessmentApi,
       'market-bootstrap-policy-current': MarketBootstrapPolicyCurrentApi,
       'market-bootstrap-resolution': MarketBootstrapResolutionApi,
@@ -568,6 +590,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'saved-address-source-bindings': SavedAddressSourceBindingsApi,
       'saved-address-source-receipt': SavedAddressSourceReceiptApi,
       'set-customer-profile-note-action': SetCustomerProfileNoteActionApi,
+      'signed-in-storefront-discovery-context': SignedInStorefrontDiscoveryContextApi,
       'source-profile-subject': SourceProfileSubjectApi,
       'storefront-purchasing-context': StorefrontPurchasingContextApi,
       'update-customer-group-action': UpdateCustomerGroupActionApi,
@@ -607,6 +630,21 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'assign-customer-price-group-action',
         operationKey: 'assignCustomerPriceGroupAction.execute',
         registration: assignCustomerPriceGroupAction,
+      },
+      {
+        apiKey: 'assortment-retail-profile-current',
+        operationKey: 'assortmentRetailProfileCurrent.execute',
+        registration: assortmentRetailProfileCurrentRead,
+      },
+      {
+        apiKey: 'b2b-discovery-counterparties',
+        operationKey: 'b2bDiscoveryCounterparties.execute',
+        registration: b2bDiscoveryCounterpartiesRead,
+      },
+      {
+        apiKey: 'b2b-discovery-slice-basis',
+        operationKey: 'b2bDiscoverySliceBasis.execute',
+        registration: b2bDiscoverySliceBasisRead,
       },
       {
         apiKey: 'change-customer-profile-ico-action',
@@ -749,6 +787,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: guestStorefrontDiscoveryContextRead,
       },
       {
+        apiKey: 'issue-storefront-discovery-proof',
+        operationKey: 'issueStorefrontDiscoveryProof.execute',
+        registration: issueStorefrontDiscoveryProofRead,
+      },
+      {
         apiKey: 'market-affected-use-assessment',
         operationKey: 'marketAffectedUseAssessment.execute',
         registration: marketAffectedUseAssessmentRead,
@@ -869,6 +912,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: savedAddressSourceReceiptRead,
       },
       {
+        apiKey: 'signed-in-storefront-discovery-context',
+        operationKey: 'signedInStorefrontDiscoveryContext.execute',
+        registration: signedInStorefrontDiscoveryContextRead,
+      },
+      {
         apiKey: 'source-profile-subject',
         operationKey: 'sourceProfileSubject.execute',
         registration: sourceProfileSubjectRead,
@@ -949,7 +997,13 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(customerGroupDetailRead, 'commerce.customer-context.customer-group', {
+          record: 'group',
+          request: { groupRef: 'ref' },
+          title: 'businessCode',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>
@@ -989,6 +1043,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         entrypointKey,
       })),
       ...guestProjectionOperationRequirements,
+      ...b2bProjectionOperationRequirements,
       {
         condition: currentSourceProcessingCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,
@@ -1721,6 +1776,42 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         entrypointKey: guestStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
         evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
         key: 'commerce.customer-context.requirement.guest-market-resolve',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: signedInDiscoveryCondition,
+        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.storefront-application-current'],
+        key: 'commerce.customer-context.requirement.signed-in-storefront-current',
+        provider: {
+          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+          moduleId: 'commerce.storefront-registry',
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: signedInDiscoveryCondition,
+        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.eligible-tuples-current'],
+        key: 'commerce.customer-context.requirement.signed-in-market-eligible',
+        provider: {
+          entrypointKey: marketEligibleTuplesEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: signedInDiscoveryCondition,
+        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
+        key: 'commerce.customer-context.requirement.signed-in-market-resolve',
         provider: {
           entrypointKey: marketResolveEntrypoint,
           moduleId: marketCatalogModuleId,

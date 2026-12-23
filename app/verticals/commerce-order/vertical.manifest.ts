@@ -6,6 +6,7 @@ import {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
+  shellRecordViewContribution,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
@@ -18,6 +19,7 @@ import { acceptedOrdersRead } from './src/api/accepted-orders.read.ts';
 import { BuyerInvoicesApi } from '@app/commerce-order-contracts/buyer-invoices';
 import { buyerInvoicesRead } from './src/api/buyer-invoices.read.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
+import { commerceOrderStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { commitmentAttemptResourceDescriptor } from './shared/resources/commitment-attempt.ts';
 import { commitOrderAction } from './src/actions/commit-order.action.ts';
 import { CommittedOrderApprovalEvidenceApi } from '@app/commerce-order-contracts/committed-order-approval-evidence';
@@ -26,7 +28,11 @@ import { completeOrderPreparationAction } from './src/actions/complete-order-pre
 import { finalizationIntentResourceDescriptor } from './shared/resources/finalization-intent.ts';
 import { importOrderInvoicesAction } from './src/actions/import-order-invoices.action.ts';
 import { ImportOrderInvoicesActionApi } from './shared/apis/import-order-invoices-action.ts';
+import { MarketAffectedUseApi } from '@app/commerce-order-contracts/market-affected-use';
+import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { OrderCommitmentStateApi } from './shared/apis/order-commitment-state.ts';
+import { OrderDetailApi } from './shared/apis/order-detail.ts';
+import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { OrderFinalizationWorkApi } from './shared/apis/order-finalization-work.ts';
 import { orderResourceDescriptor } from './shared/resources/order.ts';
 import { PreparedOrderApprovalBindingApi } from '@app/commerce-order-contracts/prepared-order-approval-binding';
@@ -51,29 +57,10 @@ const staffSearchUnit = (resource: OntosResourceType): StaffSearchRegistration['
 
 /*
  * Staff search (F-3/F-4/F-8). Every Order read is scoped to the selling Legal Entity
- * (legalEntityScope 'required') and the module has no LIST read, so every unit's company scope is
- * 'required'.
- *
- * The Order is blocked, with exactLookup false and no staff index writer. The staff-facing Order
- * commitment state read is Legal Entity scoped without row selectors and the owner answers it only
- * for the Order's buyer principal, reporting every other Order as not found. That buyer-subject rule
- * is not a dimension Core Access evaluates, so an indexed entry would show every Order to the whole
- * Legal Entity. The reads that reach an Order without the buyer are not staff lookups: the
- * finalization worker's CONSUME work read finds an Order by its identifier only for the Order
- * module's own worker, and the committed approval evidence read admits Customer Context under its
- * own authority.
+ * (legalEntityScope 'required'). The Order is indexed under its staff detail read
+ * `commerce.order.order.read` (generated registration below); the commit and the approval consumption write its
+ * entry in their own transactions.
  */
-const orderStaffSearch: StaffSearchRegistration = {
-  declaration: {
-    dimensions: ['buyer-subject', 'legal-entity', 'record-key'],
-    exactLookup: false,
-    fieldGrantsInexpressible: false,
-    legalEntityScope: 'required',
-    searchable: true,
-  },
-  fields: { body: [], identifiers: ['order-id'], secondary: ['storefront'], title: 'counterparty' },
-  unit: staffSearchUnit(orderResourceDescriptor),
-};
 
 /**
  * The acceptance bundle, commitment attempt, finalization intent and proof request are parts of the
@@ -150,7 +137,9 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       'buyer-invoices': BuyerInvoicesApi,
       'committed-order-approval-evidence': CommittedOrderApprovalEvidenceApi,
       'import-order-invoices-action': ImportOrderInvoicesActionApi,
+      'market-affected-use': MarketAffectedUseApi,
       'order-commitment-state': OrderCommitmentStateApi,
+      'order-detail': OrderDetailApi,
       'order-finalization-work': OrderFinalizationWorkApi,
       'prepared-order-approval-binding': PreparedOrderApprovalBindingApi,
       'prepared-order-pricing-binding': PreparedOrderPricingBindingApi,
@@ -175,6 +164,8 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
         operationKey: 'importOrderInvoicesAction.execute',
         registration: importOrderInvoicesAction,
       },
+      { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
+      { apiKey: 'order-detail', operationKey: 'orderDetail.execute', registration: orderDetailRead },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
@@ -212,7 +203,13 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(orderDetailRead, 'commerce.order.order', {
+          record: 'order',
+          request: { orderRef: 'ref' },
+          title: 'number',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>
@@ -220,7 +217,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       timelines: [],
     },
     staffSearch: [
-      orderStaffSearch,
+      ...commerceOrderStaffSearchRegistrations,
       orderWorkPart(acceptanceBundleResourceDescriptor, 'bundle-id'),
       orderWorkPart(commitmentAttemptResourceDescriptor, 'attempt-id'),
       orderWorkPart(finalizationIntentResourceDescriptor, 'intent-id'),

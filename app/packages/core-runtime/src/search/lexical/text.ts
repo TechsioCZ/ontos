@@ -1,12 +1,14 @@
 import { Schema } from 'effect';
 
 /** Search-only folding. Never use this for Catalog identifiers or displayed owner values. */
-export const normalizeLexicalText = (value: string): string =>
-  value
-    .normalize('NFKD')
-    .replaceAll(/\p{M}+/gu, '')
-    .toLocaleLowerCase('und')
-    .normalize('NFC');
+export const normalizeLexicalText = (value: string): string => {
+  // ASCII needs neither decomposition nor recomposition. Default Unicode casing is locale independent.
+  if (!/\P{ASCII}/u.test(value)) {
+    return value.toLowerCase();
+  }
+  const folded = value.normalize('NFKD').replaceAll(/\p{M}/gu, '').toLowerCase();
+  return /\P{ASCII}/u.test(folded) ? folded.normalize('NFC') : folded;
+};
 
 const regexEscape = (codePoint: number): string =>
   codePoint > 0xff_ff
@@ -76,12 +78,12 @@ const chunkTokens = (chunk: string, offset: number): readonly LexicalToken[] => 
     index += 1;
     const { index: start } = word;
     let end = start + word[0].length;
-    const url = start === urlStart || (word[0].toLocaleLowerCase('und') === 'www' && chunk.charAt(end) === '.');
+    const url = start === urlStart || (chunk.charAt(end) === '.' && word[0].toLowerCase() === 'www');
     if (url) {
       end = chunk.length;
     } else {
       let next = words[index];
-      while (next !== undefined && /^[-_@./:]$/u.test(chunk.slice(end, next.index))) {
+      while (next !== undefined && next.index === end + 1 && '-_@./:'.includes(chunk.charAt(end))) {
         end = next.index + next[0].length;
         index += 1;
         next = words[index];
@@ -115,53 +117,177 @@ export const tokenizeLexicalText = (text: string): readonly LexicalToken[] => {
   return tokens;
 };
 
+/**
+ * The words of a connector-joined token (`Mikiny/svetry` gives `Mikiny` and `svetry`), each with its own folding and
+ * expandability; empty for a single word and for a URL, which stays one token. A token starts a URL exactly when its
+ * surface holds a scheme separator or starts with `www.`: a connector join never produces either.
+ */
+export const lexicalConnectorWords = (token: LexicalToken): readonly LexicalToken[] => {
+  if (token.expandable || token.surface.includes('://') || /^www\./iu.test(token.surface)) {
+    return [];
+  }
+  const words = [...token.surface.matchAll(/[\p{L}\p{N}\p{M}]+/gu)];
+  if (words.length < 2) {
+    return [];
+  }
+  return words.flatMap((word) => {
+    const normalized = normalizeLexicalText(word[0]);
+    return normalized.length === 0
+      ? []
+      : [
+          {
+            end: token.start + word.index + word[0].length,
+            expandable: /^[\p{L}\p{M}]+$/u.test(word[0]),
+            normalized,
+            start: token.start + word.index,
+            surface: word[0],
+          },
+        ];
+  });
+};
+
 /** The code points of a text, in order. */
 export const lexicalCodePoints = (text: string): readonly string[] => text.match(/./gsu) ?? [];
 
 /**
+ * Whether two code point ranges are at most one optimal-string-alignment edit apart. A shared
+ * prefix and suffix align for free, so only the differing middle is inspected; one edit leaves one
+ * side empty with the other at most one code point long, one substituted code point per side, or
+ * one swapped adjacent pair per side. Allocates nothing.
+ */
+const isWithinOneEdit = (
+  left: readonly string[],
+  leftStart: number,
+  leftEnd: number,
+  right: readonly string[],
+  rightStart: number,
+  rightEnd: number,
+): boolean => {
+  if (Math.abs(leftEnd - leftStart - (rightEnd - rightStart)) > 1) {
+    return false;
+  }
+  let fromLeft = leftStart;
+  let fromRight = rightStart;
+  while (fromLeft < leftEnd && fromRight < rightEnd && left[fromLeft] === right[fromRight]) {
+    fromLeft += 1;
+    fromRight += 1;
+  }
+  let toLeft = leftEnd;
+  let toRight = rightEnd;
+  while (fromLeft < toLeft && fromRight < toRight && left[toLeft - 1] === right[toRight - 1]) {
+    toLeft -= 1;
+    toRight -= 1;
+  }
+  const leftSpan = toLeft - fromLeft;
+  const rightSpan = toRight - fromRight;
+  if (leftSpan === 0) {
+    return rightSpan <= 1;
+  }
+  if (rightSpan === 0) {
+    return leftSpan <= 1;
+  }
+  if (leftSpan === 1 && rightSpan === 1) {
+    return true;
+  }
+  return (
+    leftSpan === 2 &&
+    rightSpan === 2 &&
+    left[fromLeft] === right[fromRight + 1] &&
+    left[fromLeft + 1] === right[fromRight]
+  );
+};
+
+/**
+ * Whether two nonempty code point ranges whose common prefix and suffix are trimmed are exactly
+ * two optimal-string-alignment edits apart. Every alignment starts at the first mismatch with a
+ * deletion, an insertion, a substitution or a transposition of the two leading symbols, so each
+ * branch consumes that first edit and asks whether the rest is within one edit. The transposition
+ * consumes both swapped code points on each side, so no later edit can overlap them.
+ */
+const isWithinTwoEdits = (
+  left: readonly string[],
+  leftStart: number,
+  leftEnd: number,
+  right: readonly string[],
+  rightStart: number,
+  rightEnd: number,
+): boolean => {
+  const leftSpan = leftEnd - leftStart;
+  const rightSpan = rightEnd - rightStart;
+  const lengthDelta = leftSpan - rightSpan;
+  if (lengthDelta >= 0 && isWithinOneEdit(left, leftStart + 1, leftEnd, right, rightStart, rightEnd)) {
+    return true;
+  }
+  if (lengthDelta <= 0 && isWithinOneEdit(left, leftStart, leftEnd, right, rightStart + 1, rightEnd)) {
+    return true;
+  }
+  if (
+    lengthDelta >= -1 &&
+    lengthDelta <= 1 &&
+    isWithinOneEdit(left, leftStart + 1, leftEnd, right, rightStart + 1, rightEnd)
+  ) {
+    return true;
+  }
+  return (
+    leftSpan >= 2 &&
+    rightSpan >= 2 &&
+    Math.abs(lengthDelta) <= 1 &&
+    left[leftStart] === right[rightStart + 1] &&
+    left[leftStart + 1] === right[rightStart] &&
+    isWithinOneEdit(left, leftStart + 2, leftEnd, right, rightStart + 2, rightEnd)
+  );
+};
+
+/**
  * `boundedLexicalEditDistance` of two texts already split into code points
  * (`lexicalCodePoints`), so a caller comparing one text with many splits each text once.
+ *
+ * Bounded optimal-string-alignment distance: insertion, deletion, substitution and adjacent
+ * transposition, with no distance matrix or row allocation. A shared prefix and suffix align for
+ * free; the differing middle is at distance zero when empty, at distance one or two through a
+ * single edit or a leading edit plus a suffix within one edit, and otherwise beyond the budget.
  */
 export const boundedCodePointEditDistance = (
   a: readonly string[],
   b: readonly string[],
   maximum: 0 | 1 | 2,
 ): number | undefined => {
-  if (Math.abs(a.length - b.length) > maximum) {
+  const leftLength = a.length;
+  const rightLength = b.length;
+  if (Math.abs(leftLength - rightLength) > maximum) {
     return undefined;
   }
-  if (a.length === b.length && a.every((point, index) => point === b[index])) {
-    return 0;
+  let leftStart = 0;
+  let rightStart = 0;
+  while (leftStart < leftLength && rightStart < rightLength && a[leftStart] === b[rightStart]) {
+    leftStart += 1;
+    rightStart += 1;
+  }
+  let leftEnd = leftLength;
+  let rightEnd = rightLength;
+  while (leftStart < leftEnd && rightStart < rightEnd && a[leftEnd - 1] === b[rightEnd - 1]) {
+    leftEnd -= 1;
+    rightEnd -= 1;
+  }
+  const leftSpan = leftEnd - leftStart;
+  const rightSpan = rightEnd - rightStart;
+  if (leftSpan === 0 || rightSpan === 0) {
+    const remaining = leftSpan + rightSpan;
+    return remaining <= maximum ? remaining : undefined;
   }
   if (maximum === 0) {
     return undefined;
   }
-  const outside = maximum + 1;
-  let previousPrevious: readonly number[] = [];
-  let previous: readonly number[] = Array.from({ length: b.length + 1 }, (_, index) =>
-    index <= maximum ? index : outside,
-  );
-  for (let row = 1; row <= a.length; row += 1) {
-    const current: number[] = Array.from({ length: b.length + 1 }, () => outside);
-    current[0] = row <= maximum ? row : outside;
-    const from = Math.max(1, row - maximum);
-    const to = Math.min(b.length, row + maximum);
-    for (let column = from; column <= to; column += 1) {
-      let distance = Math.min(
-        (previous[column] ?? outside) + 1,
-        (current[column - 1] ?? outside) + 1,
-        (previous[column - 1] ?? outside) + (a[row - 1] === b[column - 1] ? 0 : 1),
-      );
-      if (row > 1 && column > 1 && a[row - 1] === b[column - 2] && a[row - 2] === b[column - 1]) {
-        distance = Math.min(distance, (previousPrevious[column - 2] ?? outside) + 1);
-      }
-      current[column] = Math.min(distance, outside);
-    }
-    previousPrevious = previous;
-    previous = current;
+  const oneEdit =
+    (leftSpan === 1 && rightSpan === 1) ||
+    (leftSpan === 2 && rightSpan === 2 && a[leftStart] === b[rightStart + 1] && a[leftStart + 1] === b[rightStart]);
+  if (oneEdit) {
+    return 1;
   }
-  const distance = previous[b.length] ?? outside;
-  return distance <= maximum ? distance : undefined;
+  if (maximum === 1) {
+    return undefined;
+  }
+  return isWithinTwoEdits(a, leftStart, leftEnd, b, rightStart, rightEnd) ? 2 : undefined;
 };
 
 /**

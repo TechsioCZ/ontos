@@ -4943,6 +4943,94 @@
           "required": true,
           "type": "string"
         },
+        "200.variantAxes": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variantAxes[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.variantAxes[].axisId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.variantAxes[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.variantAxes[].values[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.variantAxes[].values[].items": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.variantAxes[].values[].items[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.variantAxes[].values[].items[].amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].kind": {
+          "enum": [
+            "controlled",
+            "measurement",
+            "special"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].state": {
+          "enum": [
+            "NONE",
+            "NOT_APPLICABLE",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].unitLabel": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].valueId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "200.variants": {
           "enum": [],
           "required": true,
@@ -4952,6 +5040,26 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.variants[].axisValues": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variants[].axisValues[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.variants[].axisValues[].axisId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.variants[].axisValues[].key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "200.variants[].name": {
           "enum": [],
@@ -5798,6 +5906,94 @@
           "required": false,
           "type": "string"
         },
+        "200.product.variantAxes": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variantAxes[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variantAxes[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variantAxes[].values[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variantAxes[].values[].items": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variantAxes[].values[].items[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variantAxes[].values[].items[].amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].kind": {
+          "enum": [
+            "controlled",
+            "measurement",
+            "special"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].state": {
+          "enum": [
+            "NONE",
+            "NOT_APPLICABLE",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].unitLabel": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].valueId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.product.variants": {
           "enum": [],
           "required": false,
@@ -5807,6 +6003,26 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.product.variants[].axisValues": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.product.variants[].axisValues[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.product.variants[].axisValues[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variants[].axisValues[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.product.variants[].name": {
           "enum": [],
@@ -6314,6 +6530,94 @@
           "required": false,
           "type": "string"
         },
+        "200.variantAxes": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variantAxes[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variantAxes[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variantAxes[].values[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variantAxes[].values[].items": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variantAxes[].values[].items[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variantAxes[].values[].items[].amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].kind": {
+          "enum": [
+            "controlled",
+            "measurement",
+            "special"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].label": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].state": {
+          "enum": [
+            "NONE",
+            "NOT_APPLICABLE",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].unitLabel": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].valueId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.variantId": {
           "enum": [],
           "required": false,
@@ -6333,6 +6637,26 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.variants[].axisValues": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.variants[].axisValues[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.variants[].axisValues[].axisId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variants[].axisValues[].key": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.variants[].name": {
           "enum": [],
@@ -8752,7 +9076,44 @@
           "required": true,
           "type": "object"
         },
+        "body.b2b": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.b2b.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.b2b.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "body.cursor": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.filters": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.filters.stock": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.filters.stock.inStock": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "body.filters.stock.minimum": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -8772,12 +9133,42 @@
           "required": true,
           "type": "string"
         },
+        "body.retail": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.retail.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail.retailProfileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.stock.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {
@@ -8941,6 +9332,20 @@
           "required": false,
           "type": "string"
         },
+        "200.groupOrder": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.groupOrder[]": {
+          "enum": [
+            "CATEGORIES",
+            "CONTENT",
+            "PRODUCTS"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.products": {
           "enum": [],
           "required": false,
@@ -8955,6 +9360,29 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.products.items[].exactTarget": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products.items[].exactTarget.kind": {
+          "enum": [
+            "package",
+            "variant"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].exactTarget.packageId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].exactTarget.variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.products.items[].link": {
           "enum": [],
@@ -9065,25 +9493,55 @@
           "required": false,
           "type": "string"
         },
-        "200.products.items[].target": {
+        "200.products.items[].stock": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.products.items[].target.kind": {
+        "200.products.items[].stock.state": {
           "enum": [
-            "package",
-            "variant"
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
           ],
           "required": false,
           "type": "string"
         },
-        "200.products.items[].target.packageId": {
+        "200.products.items[].stock.variants": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products.items[].stock.variants[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products.items[].stock.variants[].available": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products.items[].stock.variants[].available.amount": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.products.items[].target.variantId": {
+        "200.products.items[].stock.variants[].available.unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].stock.variants[].state": {
+          "enum": [
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].stock.variants[].variantId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -9105,6 +9563,18 @@
           ],
           "required": true,
           "type": "string"
+        },
+        "200.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.stock.state": {
+          "enum": [
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
         }
       }
     },
@@ -9116,6 +9586,21 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "body.b2b": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.b2b.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.b2b.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "body.cursor": {
           "enum": [],
@@ -9236,6 +9721,38 @@
           "required": true,
           "type": "string"
         },
+        "body.filters.price": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.filters.price.max": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.filters.price.min": {
+          "enum": [],
+          "required": false,
+          "type": "|string"
+        },
+        "body.filters.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.filters.stock.inStock": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "body.filters.stock.minimum": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.limit": {
           "enum": [],
           "required": false,
@@ -9251,13 +9768,47 @@
           "required": false,
           "type": "string"
         },
+        "body.retail": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.retail.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail.pricing": {
+          "enum": [
+            "one_unit"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "body.retail.retailProfileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "body.sort": {
           "enum": [
+            "PRICE_ASC",
+            "PRICE_DESC",
             "RELEVANCE",
             "TITLE_ASC",
             "TITLE_DESC"
           ],
           "required": false,
+          "type": "string"
+        },
+        "body.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.stock.marketId": {
+          "enum": [],
+          "required": true,
           "type": "string"
         },
         "header.ontos-channel": {
@@ -9266,6 +9817,11 @@
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {
@@ -9300,6 +9856,16 @@
           "required": false,
           "type": "object"
         },
+        "200.facets.items[].count": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.facets.items[].currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.facets.items[].key": {
           "enum": [],
           "required": false,
@@ -9314,13 +9880,16 @@
           "enum": [
             "attribute",
             "brand",
-            "category"
+            "category",
+            "price",
+            "stock"
           ],
           "required": false,
           "type": "string"
         },
         "200.facets.items[].kind": {
           "enum": [
+            "in_stock",
             "range",
             "values"
           ],
@@ -9421,6 +9990,101 @@
           "required": false,
           "type": "string"
         },
+        "200.facets.uncounted": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.facets.uncounted[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.facets.uncounted[].key": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.facets.uncounted[].key.attributeId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].key.kind": {
+          "enum": [
+            "attribute",
+            "brand",
+            "category"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.facets.uncounted[].values[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.facets.uncounted[].values[].value": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.facets.uncounted[].values[].value.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values[].value.brandId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values[].value.categoryId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values[].value.kind": {
+          "enum": [
+            "brand",
+            "category",
+            "controlled",
+            "measurement",
+            "special",
+            "text"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values[].value.state": {
+          "enum": [
+            "NONE",
+            "NOT_APPLICABLE",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values[].value.text": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values[].value.unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.uncounted[].values[].value.valueId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.items": {
           "enum": [],
           "required": false,
@@ -9430,6 +10094,29 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.items[].exactTarget": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].exactTarget.kind": {
+          "enum": [
+            "package",
+            "variant"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].exactTarget.packageId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].exactTarget.variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.items[].link": {
           "enum": [],
@@ -9535,31 +10222,182 @@
           "required": false,
           "type": "string"
         },
+        "200.items[].prices": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.items[].prices[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].prices[].amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].authority": {
+          "enum": [
+            "DISPLAY_ONLY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].evaluatedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].outcome": {
+          "enum": [
+            "PRICED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].packageId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].packageOptionId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].quantity": {
+          "enum": [
+            "1"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].taxBasis": {
+          "enum": [
+            "PRE_TAX"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].taxInclusive": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].prices[].taxInclusive.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].taxInclusive.currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].taxInclusive.reduction": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].prices[].taxInclusive.reduction.endsAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].taxInclusive.reduction.referenceAmount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].taxInclusive.reduction.startedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].taxInclusive.vatRatePercent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].prices[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.items[].productId": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.items[].target": {
+        "200.items[].stock": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.items[].target.kind": {
+        "200.items[].stock.state": {
           "enum": [
-            "package",
-            "variant"
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
           ],
           "required": false,
           "type": "string"
         },
-        "200.items[].target.packageId": {
+        "200.items[].stock.variants": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.items[].stock.variants[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].stock.variants[].available": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].stock.variants[].available.amount": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.items[].target.variantId": {
+        "200.items[].stock.variants[].available.unitId": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].stock.variants[].state": {
+          "enum": [
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].stock.variants[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.metricScope": {
+          "enum": [
+            "MATCHING_SELECTIONS",
+            "PRODUCT_LEVEL"
+          ],
           "required": false,
           "type": "string"
         },
@@ -9568,8 +10406,38 @@
           "required": false,
           "type": "string"
         },
+        "200.pricing": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.pricing.state": {
+          "enum": [
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.sort": {
           "enum": [
+            "PRICE_ASC",
+            "PRICE_DESC",
+            "RELEVANCE",
+            "TITLE_ASC",
+            "TITLE_DESC"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.sorts": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.sorts[]": {
+          "enum": [
+            "PRICE_ASC",
+            "PRICE_DESC",
             "RELEVANCE",
             "TITLE_ASC",
             "TITLE_DESC"
@@ -9585,10 +10453,466 @@
           "required": true,
           "type": "string"
         },
+        "200.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.stock.state": {
+          "enum": [
+            "unavailable"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.total": {
           "enum": [],
           "required": false,
           "type": "integer"
+        }
+      }
+    },
+    "search.preview": {
+      "method": "POST",
+      "path": "/storefront/v1/search-previews",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.b2b": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.b2b.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.b2b.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.executionNonce": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.explain": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.explain.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.limit": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.locale": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.query": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.receipt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.retail.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail.retailProfileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.revisionId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.live": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.live.groupOrder": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.live.groupOrder[]": {
+          "enum": [
+            "CATEGORIES",
+            "CONTENT",
+            "PRODUCTS"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.kind": {
+          "enum": [
+            "in_answer",
+            "not_in_answer"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.matches": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.live.matches[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.live.matches[].match": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.live.matches[].match.code": {
+          "enum": [
+            "GTIN",
+            "SKU"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.matches[].match.field": {
+          "enum": [
+            "ATTRIBUTE",
+            "BRAND_NAME",
+            "CATEGORY_TITLE",
+            "PRODUCT_DESCRIPTION",
+            "PRODUCT_TITLE",
+            "VARIANT_AXIS_VALUE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.matches[].match.filter": {
+          "enum": [
+            "ATTRIBUTE",
+            "BRAND",
+            "CATEGORY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.matches[].match.historical": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.live.matches[].match.kind": {
+          "enum": [
+            "code",
+            "filter",
+            "text"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.matches[].match.mechanism": {
+          "enum": [
+            "DIRECT",
+            "EXACT_TITLE",
+            "MORPHOLOGY",
+            "PREFIX",
+            "SYNONYM",
+            "TYPO"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.matches[].queryTerms": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.live.matches[].queryTerms[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.merchandising": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.live.merchandising.boosts": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.live.merchandising.boosts[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.merchandising.buries": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.live.merchandising.buries[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.merchandising.clamped": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.live.pinned": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.live.position": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.live.productIds": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.live.productIds[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.live.total": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.proposed": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.proposed.groupOrder": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.proposed.groupOrder[]": {
+          "enum": [
+            "CATEGORIES",
+            "CONTENT",
+            "PRODUCTS"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.kind": {
+          "enum": [
+            "in_answer",
+            "not_in_answer"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.matches": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.proposed.matches[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.proposed.matches[].match": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.proposed.matches[].match.code": {
+          "enum": [
+            "GTIN",
+            "SKU"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.matches[].match.field": {
+          "enum": [
+            "ATTRIBUTE",
+            "BRAND_NAME",
+            "CATEGORY_TITLE",
+            "PRODUCT_DESCRIPTION",
+            "PRODUCT_TITLE",
+            "VARIANT_AXIS_VALUE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.matches[].match.filter": {
+          "enum": [
+            "ATTRIBUTE",
+            "BRAND",
+            "CATEGORY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.matches[].match.historical": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.proposed.matches[].match.kind": {
+          "enum": [
+            "code",
+            "filter",
+            "text"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.matches[].match.mechanism": {
+          "enum": [
+            "DIRECT",
+            "EXACT_TITLE",
+            "MORPHOLOGY",
+            "PREFIX",
+            "SYNONYM",
+            "TYPO"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.matches[].queryTerms": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.proposed.matches[].queryTerms[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.merchandising": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.proposed.merchandising.boosts": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.proposed.merchandising.boosts[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.merchandising.buries": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.proposed.merchandising.buries[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.merchandising.clamped": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.proposed.pinned": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.proposed.position": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.proposed.productIds": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.proposed.productIds[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.proposed.total": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.state": {
+          "enum": [
+            "comparison",
+            "empty_query",
+            "explanation"
+          ],
+          "required": true,
+          "type": "string"
         }
       }
     },
@@ -9601,6 +10925,21 @@
           "required": true,
           "type": "object"
         },
+        "body.b2b": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.b2b.counterpartyId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.b2b.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "body.locale": {
           "enum": [],
           "required": true,
@@ -9611,12 +10950,32 @@
           "required": true,
           "type": "string"
         },
+        "body.retail": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.retail.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.retail.retailProfileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {
@@ -9671,6 +11030,29 @@
           "type": "string"
         },
         "200.groups[].items[].contentId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.groups[].items[].exactTarget": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.groups[].items[].exactTarget.kind": {
+          "enum": [
+            "package",
+            "variant"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.groups[].items[].exactTarget.packageId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.groups[].items[].exactTarget.variantId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -9785,29 +11167,6 @@
           "type": "string"
         },
         "200.groups[].items[].productId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.groups[].items[].target": {
-          "enum": [],
-          "required": false,
-          "type": "object"
-        },
-        "200.groups[].items[].target.kind": {
-          "enum": [
-            "package",
-            "variant"
-          ],
-          "required": false,
-          "type": "string"
-        },
-        "200.groups[].items[].target.packageId": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.groups[].items[].target.variantId": {
           "enum": [],
           "required": false,
           "type": "string"

@@ -30,6 +30,14 @@ interface MutableOwnershipPurposeInput {
   purpose: 'implementation-1118-symmy-job-admission' | 'stabilization-1287-core-operation-fence';
 }
 
+interface StandardSymbolConversionRow {
+  readonly denominator: string;
+  readonly from_symbol: string;
+  readonly measured_quantity: string;
+  readonly numerator: string;
+  readonly to_symbol: string;
+}
+
 // Test the cloner here, not as a repeated precondition of unrelated business scenarios.
 // Structured metadata produces an object-level diff and never reads table data or trust keys.
 const readSchemaCloneCatalog = Effect.fn('SchemaCloneTests.readCatalog')(function* readCatalog(
@@ -551,6 +559,31 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
       expect((yield* fixture.composition.observe()).phase).toBe('active');
     }),
   );
+  suite.effect(
+    'keeps the migration-owned standard symbol conversions in a schema-only clone without copying business rows',
+    () =>
+      Effect.gen(function* migrationReferenceRows() {
+        const source = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const sourceClient = yield* makeTestPgClient(source.admin.connectionString);
+        const expected = yield* sourceClient`select measured_quantity,from_symbol,to_symbol,numerator,denominator
+          from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`;
+        expect(expected).toEqual([
+          { denominator: '1', from_symbol: 'cm', measured_quantity: 'length', numerator: '10', to_symbol: 'mm' },
+          { denominator: '10', from_symbol: 'mm', measured_quantity: 'length', numerator: '1', to_symbol: 'cm' },
+        ]);
+        const fixture = yield* makeIsolatedNativeDatabaseFixture({
+          mode: 'schema-only',
+          purpose: 'stabilization-1258-privacy-drain',
+        });
+        const clone = yield* makeTestPgClient(fixture.connections.admin.connectionString);
+        expect(
+          yield* clone`select measured_quantity,from_symbol,to_symbol,numerator,denominator
+            from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`,
+        ).toEqual(expected);
+        const [other] = yield* clone<{ readonly tenants: number }>`select count(*)::int as tenants from core.tenants`;
+        expect(other?.tenants).toBe(0);
+      }),
+  );
   suite.effect('allocates an empty migrated preproposal source without sharing composition authority', () =>
     Effect.gen(function* preproposalSchemaClone() {
       const fixture = yield* makeIsolatedNativeDatabaseFixture({
@@ -566,6 +599,69 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
         (select count(*)::int from core.tenants) as tenants`;
       expect(state).toEqual({ authority: 0, tenants: 0 });
     }),
+  );
+  suite.effect(
+    'copies only migration-owned Catalog reference rows into a schema-only clone and leaves every other table empty',
+    () =>
+      Effect.gen(function* migrationReferenceRowsOnly() {
+        const sourceConnections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const fixture = yield* makeIsolatedNativeDatabaseFixture({
+          mode: 'schema-only',
+          purpose: 'implementation-1290-preproposal-native-source',
+        });
+        const source = yield* makeTestPgClient(sourceConnections.admin.connectionString);
+        const clone = yield* makeTestPgClient(fixture.connections.admin.connectionString);
+        const referenceRows = (client: typeof source) =>
+          client<StandardSymbolConversionRow>`select measured_quantity,from_symbol,to_symbol,numerator,denominator
+          from catalog.standard_symbol_conversions order by 1,2,3`;
+        const sourceRows = yield* referenceRows(source);
+        const cloneRows = yield* referenceRows(clone);
+        expect(cloneRows).toEqual(sourceRows);
+        expect(cloneRows).toEqual(
+          expect.arrayContaining([
+            {
+              denominator: '1',
+              from_symbol: 'cm',
+              measured_quantity: 'length',
+              numerator: '10',
+              to_symbol: 'mm',
+            },
+            {
+              denominator: '10',
+              from_symbol: 'mm',
+              measured_quantity: 'length',
+              numerator: '1',
+              to_symbol: 'cm',
+            },
+          ]),
+        );
+        const tables = yield* clone<{
+          readonly schemaname: string;
+          readonly tablename: string;
+        }>`select schemaname,tablename from pg_catalog.pg_tables
+        where schemaname not in ('pg_catalog','information_schema') order by schemaname,tablename`;
+        const exempt = new Set([
+          'catalog.standard_symbol_conversions',
+          'trust.gateway_audience_roles',
+          'trust.scope_sealing_keys',
+        ]);
+        const checkedTables = tables.filter(({ schemaname, tablename }) => !exempt.has(`${schemaname}.${tablename}`));
+        expect(checkedTables.length).toBeGreaterThan(0);
+        const cloneDatabase = yield* makeTestDatabaseFromClient(clone, coreRelations);
+        const populated = yield* cloneDatabase.execute<{ readonly name: string; readonly populated: boolean }>(
+          sql.join(
+            checkedTables.map(
+              ({ schemaname, tablename }) =>
+                sql`select ${sql.param(schemaname)}::text || '.' || ${sql.param(tablename)}::text as name,
+                exists(select 1 from ${sql.identifier(schemaname)}.${sql.identifier(tablename)} limit 1) as populated`,
+            ),
+            sql` union all `,
+          ),
+          'objects',
+        );
+        expect(populated).toHaveLength(checkedTables.length);
+        expect(populated.filter(({ populated: hasRows }) => hasRows)).toEqual([]);
+      }),
   );
   suite.effect('initializes clone-local trust without copying source secrets, grants or business data', () =>
     Effect.gen(function* cloneLocalTrust() {

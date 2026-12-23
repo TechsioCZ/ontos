@@ -6,11 +6,13 @@
 import type { CustomerProductDetailResponse } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
-import { Option } from 'effect';
+import { Effect, Match, Option } from 'effect';
+import type { Mac } from 'effect/crypto';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import { isInformationalShortage, mapAvailabilityDecision } from './owner-outcome-mapping.ts';
 import type { PricedPurchase, PurchasedPack } from './product-price.ts';
+import { publicVariantAxisValueKey } from './variant-axis-key.ts';
 import type {
   StorefrontProduct,
   StorefrontProductAvailability,
@@ -18,6 +20,8 @@ import type {
   StorefrontProductVariantPriceResponse,
   StorefrontProductsDetailResponse,
   StorefrontProductsListResponse,
+  StorefrontVariantAxis,
+  StorefrontVariantAxisValueItem,
 } from '@app/commerce-storefront-api-contracts/products';
 
 /** A missing translation is a notice; no other language is substituted. */
@@ -140,6 +144,25 @@ export const projectProductPrice = (
   };
 };
 
+type CatalogAxis = NonNullable<CustomerProductDetailResponse['variantAxes']>[number];
+type CatalogAxisItem = CatalogAxis['values'][number]['items'][number];
+
+/** One axis value item, field by field; a label is passed on only where Catalog gave one. */
+const projectAxisItem = (item: CatalogAxisItem): StorefrontVariantAxisValueItem =>
+  Match.value(item).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      CONTROLLED: ({ label, valueId }) =>
+        label === undefined
+          ? { kind: 'controlled' as const, valueId }
+          : { kind: 'controlled' as const, label, valueId },
+      MEASUREMENT: ({ amount, unitId, unitLabel }) =>
+        unitLabel === undefined
+          ? { amount, kind: 'measurement' as const, unitId }
+          : { amount, kind: 'measurement' as const, unitId, unitLabel },
+      SPECIAL: ({ state }) => ({ kind: 'special' as const, state }),
+    }),
+  );
+
 /** A listed pack as the storefront names it; the content revision the owners are asked with stays at the edge. */
 const listedPack = ({
   name,
@@ -153,19 +176,82 @@ const listedPack = ({
   return unitLabel === undefined ? unit : { ...unit, unitLabel };
 };
 
-export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
-  ...projectProduct(view),
-  channel: 'B2C',
-  provenance: {
-    product: STOREFRONT_OWNER_CAPABILITIES.product,
-    visibility: STOREFRONT_OWNER_CAPABILITIES.visibility,
-  },
-  variants: view.variants.map(({ name, packageOptions, unitId, unitLabel, variantId }) => {
-    const listed = { variantId };
-    const named = name === undefined ? listed : { ...listed, name };
-    const unit = unitId === undefined ? named : { ...named, unitId };
-    const labelled = unitLabel === undefined ? unit : { ...unit, unitLabel };
-    return packageOptions === undefined ? labelled : { ...labelled, packageOptions: packageOptions.map(listedPack) };
-  }),
-  visibilityContext: 'PUBLIC',
+const projectVariant = (
+  { name, packageOptions, unitId, unitLabel, variantId }: CustomerProductDetailResponse['variants'][number],
+  axisValues?: readonly { readonly axisId: string; readonly key: string }[],
+) => {
+  const listed = { variantId };
+  const named = name === undefined ? listed : { ...listed, name };
+  const unit = unitId === undefined ? named : { ...named, unitId };
+  const labelled = unitLabel === undefined ? unit : { ...unit, unitLabel };
+  const packed =
+    packageOptions === undefined ? labelled : { ...labelled, packageOptions: packageOptions.map(listedPack) };
+  return axisValues === undefined ? packed : { ...packed, axisValues };
+};
+
+/**
+ * The public answer of a Product detail. Where Catalog states Variant Axes, each value's Catalog key is replaced by its
+ * public key under `keyring`, which is read only then; Catalog's own key never leaves the edge.
+ */
+export const projectProductDetail = Effect.fn('ProductProjection.detail')(function* projectProductDetail<E, R>(
+  view: CustomerProductDetailResponse,
+  keyring: Effect.Effect<Mac.Key, E, R>,
+  tenantId: string,
+): Effect.fn.Return<StorefrontProductsDetailResponse, E, R | Mac.Mac> {
+  const detail = {
+    ...projectProduct(view),
+    channel: 'B2C' as const,
+    provenance: {
+      product: STOREFRONT_OWNER_CAPABILITIES.product,
+      visibility: STOREFRONT_OWNER_CAPABILITIES.visibility,
+    },
+    visibilityContext: 'PUBLIC' as const,
+  };
+  const { variantAxes } = view;
+  if (variantAxes === undefined) {
+    return { ...detail, variants: view.variants.map((variant) => projectVariant(variant)) };
+  }
+  const key = yield* keyring;
+  const { productId } = view;
+  // Each value's public key is derived once; a Variant's value is always one its axis names (the owner contract).
+  const derived = new Map<string, string>();
+  const publicKey = Effect.fnUntraced(function* publicKey(axisId: string, catalogKey: string) {
+    const entry = `${axisId} ${catalogKey}`;
+    const known = derived.get(entry);
+    if (known !== undefined) {
+      return known;
+    }
+    const made = yield* publicVariantAxisValueKey(key, { axisId, catalogKey, productId, tenantId });
+    derived.set(entry, made);
+    return made;
+  });
+  const projectValue = Effect.fnUntraced(function* projectValue(
+    axisId: string,
+    { items, key: catalogKey }: CatalogAxis['values'][number],
+  ) {
+    return { items: items.map(projectAxisItem), key: yield* publicKey(axisId, catalogKey) };
+  });
+  const projectAxis = Effect.fnUntraced(function* projectAxis({ axisId, label, values }: CatalogAxis) {
+    const projected = yield* Effect.forEach(values, (value) => projectValue(axisId, value), { concurrency: 1 });
+    const axis: StorefrontVariantAxis = { axisId, values: projected };
+    return label === undefined ? axis : { ...axis, label };
+  });
+  const keyedVariant = Effect.fnUntraced(function* keyedVariant(
+    variant: CustomerProductDetailResponse['variants'][number],
+  ) {
+    const { axisValues } = variant;
+    if (axisValues === undefined) {
+      return projectVariant(variant);
+    }
+    const keyed = yield* Effect.forEach(
+      axisValues,
+      ({ axisId, key: catalogKey }) =>
+        publicKey(axisId, catalogKey).pipe(Effect.map((valueKey) => ({ axisId, key: valueKey }))),
+      { concurrency: 1 },
+    );
+    return projectVariant(variant, keyed);
+  });
+  const axes = yield* Effect.forEach(variantAxes, projectAxis, { concurrency: 1 });
+  const variants = yield* Effect.forEach(view.variants, keyedVariant, { concurrency: 1 });
+  return { ...detail, variantAxes: axes, variants } satisfies StorefrontProductsDetailResponse;
 });

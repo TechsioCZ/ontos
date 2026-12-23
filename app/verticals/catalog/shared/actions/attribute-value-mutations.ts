@@ -16,13 +16,6 @@ const evidenceRefs = Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()
   Schema.Array,
   Schema.optionalKey,
 );
-const conversion = Schema.Struct({
-  denominator: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)),
-  from: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
-  numerator: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)),
-  quantity: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
-  to: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
-});
 
 /** A changed Product attribute may correct the record, but cannot silently replace an atomic realization. */
 export const ProductAttributeChangeClassificationSchema = Schema.Union([
@@ -121,7 +114,7 @@ const base = {
 };
 const values = Schema.Array(AttributeValueSchema).check(Schema.isNonEmpty());
 const productFields = { ...base, classification: ProductAttributeChangeClassificationSchema };
-const setFields = { ...base, conversions: conversion.pipe(Schema.Array, Schema.optionalKey), values };
+const setFields = { ...base, values };
 const variantFields = { ...base, variantRef: VariantRefSchema };
 
 export const SetProductAttributeValuesPayloadSchema = Schema.Struct({

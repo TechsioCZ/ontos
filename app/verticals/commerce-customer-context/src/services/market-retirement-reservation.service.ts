@@ -193,10 +193,10 @@ export const marketRetirementReservationServiceFromAuthorities = (
 
 export const marketRetirementReservationServiceFactory: ReadServiceFactory<MarketRetirementReservationService> = (
   transaction,
-  _scope,
+  scope,
   compositionRevision,
 ) =>
-  marketAffectedUseAssessmentServicesForTransaction(transaction).pipe(
+  marketAffectedUseAssessmentServicesForTransaction(transaction, scope).pipe(
     Effect.map((assessmentServices) =>
       marketRetirementReservationServiceFromAuthorities(assessmentServices, {
         execute: (payload, attribution) =>

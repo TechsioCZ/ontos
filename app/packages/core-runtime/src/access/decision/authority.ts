@@ -72,6 +72,11 @@ export interface ResolvedAccessScope {
    * only bounds the agent's paths instead of being read as the other holder's (D6, M2).
    */
   readonly holderDeadlines: readonly HolderMembershipDeadlines[];
+  /**
+   * The engine token of the tenant's last committed projection write, read in the same snapshot as the scope: every
+   * engine check of the decision asks at least as fresh as it. Absent before the tenant's first projection write.
+   */
+  readonly projectionToken?: string;
   readonly scope: AccessScope;
   readonly scopeId: AccessScopeId;
   readonly tenantId: TenantId;

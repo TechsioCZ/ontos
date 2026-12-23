@@ -47,8 +47,10 @@
         "!tools/oxlint/effect-native/tests/fixtures/**",
         "scripts/**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "quality-audit/knip-reporter.mts",
+        "scripts/bench/search-foundation/live-manifest.mts",
         "scripts/bench/search-foundation/run.mts",
         "scripts/search-dev-proof/cli.mts",
+        "scripts/search-dev-proof/customers-setup.mts",
         "scripts/search-local/cli.mts",
         "scripts/search-local/composition.mts",
         "scripts/search-local/module-credentials.mts"
@@ -191,6 +193,7 @@
         "tests/support/preproposal-basis-producer.fixture.ts",
         "tests/support/order-finalization-receiver.fixture.ts",
         "tests/support/order-finalization-config-bootstrap.fixture.ts",
+        "tests/support/order-worker-host.fixture.ts",
         "tests/fixtures/market-revision-native-backend.ts",
         "tests/support/market-revision-native-child.ts",
         "tests/support/privacy-completion-worker.ts",

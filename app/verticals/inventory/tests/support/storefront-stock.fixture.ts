@@ -23,16 +23,6 @@ class StockDatabase extends Context.Service<StockDatabase, TestDatabaseFromClien
   '@app/inventory/tests/support/storefront-stock/StockDatabase',
 ) {}
 
-const stockDatabase = Effect.fn(function* stockDatabase(connectionString: string) {
-  const client = yield* Layer.build(
-    PgClient.layer({ url: Redacted.make(connectionString) }).pipe(Layer.provide(Reactivity.layer)),
-  );
-  const database = yield* Layer.build(
-    layerTestDatabaseFromClient(StockDatabase, Context.get(client, PgClient.PgClient), inventoryRelations),
-  );
-  return Context.get(database, StockDatabase);
-});
-
 export interface StockedVariant {
   /** The exact selection meaning Catalog states for the Variant, to which the Stock Item is bound. */
   readonly exactSelectionMeaningId: string;
@@ -54,23 +44,26 @@ interface SeededStock {
 const uuid = () => globalThis.crypto.randomUUID();
 
 /** One WMS Inventory Backend, and for each Variant its Stock Item, binding, Locations, Positions and sharing. */
-export const seedStorefrontStock = Effect.fn(function* seedStorefrontStock(
-  connectionString: string,
-  input: {
-    /** An Inventory Backend an earlier call selected; this call selects none of its own. */
-    readonly backendConfigurationId?: string;
-    /** The Channel the shared Positions are shared into; B2C otherwise. */
-    readonly channel?: 'B2B' | 'B2C';
-    readonly customerConfigurationId: string;
-    readonly legalEntityId: string;
-    readonly marketId: string;
-    readonly storefrontAppId: string;
-    readonly tenantId: string;
-    readonly unitId: string;
-    readonly variants: readonly StockedVariant[];
-  },
+interface StockInput {
+  /** An Inventory Backend an earlier call selected; this call selects none of its own. */
+  readonly backendConfigurationId?: string;
+  /** The Channel the shared Positions are shared into; B2C otherwise. */
+  readonly channel?: 'B2B' | 'B2C';
+  readonly customerConfigurationId: string;
+  readonly legalEntityId: string;
+  readonly marketId: string;
+  readonly storefrontAppId: string;
+  readonly tenantId: string;
+  readonly unitId: string;
+  readonly variants: readonly StockedVariant[];
+}
+
+export const seedStorefrontStockFromClient = Effect.fn(function* seedStorefrontStockFromClient(
+  client: PgClient.PgClient,
+  input: StockInput,
 ) {
-  const database = yield* stockDatabase(connectionString);
+  const context = yield* Layer.build(layerTestDatabaseFromClient(StockDatabase, client, inventoryRelations));
+  const database = Context.get(context, StockDatabase);
   const { customerConfigurationId, legalEntityId, marketId, storefrontAppId, tenantId, unitId } = input;
   const at = DateTime.toDateUtc(DateTime.subtract(yield* DateTime.now, { hours: 1 }));
   const configurationId = input.backendConfigurationId ?? uuid();
@@ -183,4 +176,14 @@ export const seedStorefrontStock = Effect.fn(function* seedStorefrontStock(
     positionIds.push(created);
   }
   return { configurationId, positionIds } satisfies SeededStock;
+});
+
+export const seedStorefrontStock = Effect.fn(function* seedStorefrontStock(
+  connectionString: string,
+  input: StockInput,
+) {
+  const client = yield* Layer.build(
+    PgClient.layer({ url: Redacted.make(connectionString) }).pipe(Layer.provide(Reactivity.layer)),
+  );
+  return yield* seedStorefrontStockFromClient(Context.get(client, PgClient.PgClient), input);
 });

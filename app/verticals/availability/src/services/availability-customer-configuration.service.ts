@@ -18,10 +18,10 @@ export const availabilityCustomerConfigurationFor = ({ tenantId }: OperationalSc
       const matching = entries.filter((entry) => String(entry.tenantId) === tenantId);
       return matching.length === 1
         ? Option.fromUndefinedOr(matching[0]?.customerConfigurationId)
-        : Option.none<string>();
+        : Option.none<typeof CustomerConfigurationIdSchema.Type>();
     }),
     Effect.tapError(({ _tag }) =>
       Effect.logError('The Availability Customer Configuration setting is unusable', { failure: _tag }),
     ),
-    Effect.orElseSucceed(() => Option.none<string>()),
+    Effect.orElseSucceed(() => Option.none<typeof CustomerConfigurationIdSchema.Type>()),
   );

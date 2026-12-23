@@ -54,11 +54,31 @@ import {
   projectProductDetail,
 } from '../ingress/product-projection.ts';
 import { loadContext } from '../ingress/market-context.ts';
+import { variantAxisValueKeyring } from '../ingress/variant-axis-key.ts';
 
 import { callStorefrontOwner } from '../ingress/channel-gateway.ts';
 
 const unavailable: StorefrontProblemCause = { code: 'AUTHORIZATION_UNAVAILABLE' };
 const notCurrent: StorefrontProblemCause = { code: 'STOREFRONT_NOT_CURRENT' };
+
+/** Without its key no axis value can be stated without Catalog's own key, so the detail answers nothing. */
+const axisKeyUnusable = (channel: StorefrontChannelRequestContext) => (error: { readonly _tag: string }) =>
+  Effect.logError('The Variant Axis value key is unusable', { failure: error._tag }).pipe(
+    Effect.andThen(channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
+  );
+
+/** The key of the public Variant Axis value keys, read only when a detail states an axis. */
+const axisValueKeyringFor = Effect.fn('Storefront.axisValueKeyring')(function* axisValueKeyringFor(
+  channel: StorefrontChannelRequestContext,
+) {
+  return yield* variantAxisValueKeyring.pipe(Effect.catch(axisKeyUnusable(channel)));
+});
+
+/** The public detail of a Product the storefront's visibility shows. */
+export const publicDetail = (
+  channel: StorefrontChannelRequestContext,
+  product: Parameters<typeof projectProductDetail>[0],
+) => projectProductDetail(product, axisValueKeyringFor(channel), channel.tenantId);
 
 /** Hosts are ordered by code unit, never by locale: the order is the same on every host the edge runs on. */
 const hostOrder = (left: string, right: string): number => {
@@ -303,7 +323,7 @@ const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
     if (product.translationStatus !== 'PRESENT' || product.name === undefined) {
       return yield* maskPath(channel, query, route, 'PRODUCT');
     }
-    const result = { ...address, language, product: projectProductDetail(product) };
+    const result = { ...address, language, product: yield* publicDetail(channel, product) };
     const selected = query.variantId ?? query.hintVariantId;
     if (selected === undefined) {
       return result;
@@ -659,7 +679,7 @@ export const readIdentifierProduct = Effect.fn('Storefront.readIdentifierProduct
   ) {
     return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
   }
-  const product = projectProductDetail(verifiedProduct.product);
+  const product = yield* publicDetail(channel, verifiedProduct.product);
   // A product with no requested translation is still the existing noticed answer, never a public destination.
   if (verifiedProduct.product.translationStatus !== 'PRESENT' || verifiedProduct.product.name === undefined) {
     return product;
@@ -785,7 +805,8 @@ const withPurchase = Effect.fn('Storefront.withPurchase')(function* withPurchase
         channel.delegate('pricing'),
         finishBy,
       ),
-      readProductAvailability(channel, purchasingContext, purchase, finishBy),
+      // Stock is asked only for the Market the purchasing context was issued for.
+      readProductAvailability(channel, purchasingContext, { ...purchase, marketId }, finishBy),
     ],
     { concurrency: 2 },
   );

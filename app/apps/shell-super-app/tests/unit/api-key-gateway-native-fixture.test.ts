@@ -251,6 +251,28 @@ it('keeps session assertion replies private and validates the published gateway 
   ).toBe(false);
 });
 
+it('routes company Search setup through the selected staff session without accepting actor overrides', () => {
+  const decode = Schema.decodeUnknownResult(ShellNativeSetupGatewayRequestSchema, { onExcessProperty: 'error' });
+  const audience = 'commerce-search';
+  const company = { audience, legalEntityId: '33333333-3333-4333-8333-333333333333' };
+  expect(Result.isSuccess(decode({ audience }))).toBe(true);
+  expect(Result.isSuccess(decode(company))).toBe(true);
+  expect(Schema.is(ShellNativeTenantSetupGatewayRequestSchema)(company)).toBe(false);
+  expect(
+    Schema.is(ShellNativeSessionGatewayCommandSchema)({
+      _tag: 'session-gateway',
+      request: { ...company, compositionRevision: 'a'.repeat(64) },
+    }),
+  ).toBe(true);
+  for (const override of [
+    { legalEntityId: 'invalid' },
+    { principalId: 'caller-selected' },
+    { cookie: 'caller-selected' },
+  ]) {
+    expect(Result.isFailure(decode({ ...company, ...override }))).toBe(true);
+  }
+});
+
 it('bounds fixture setup assertions to finite audiences and their declared scope', () => {
   const decode = Schema.decodeUnknownResult(ShellNativeSetupGatewayRequestSchema, { onExcessProperty: 'error' });
   expect(Result.isSuccess(decode({ audience: 'catalog' }))).toBe(true);

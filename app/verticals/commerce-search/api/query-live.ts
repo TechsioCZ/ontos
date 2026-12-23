@@ -8,18 +8,22 @@ import { configurationStorageCodecs } from '../src/configuration/lifecycle/opera
 import { makeConfigurationRepository } from '../src/configuration/persistence/configuration-persistence.ts';
 import { makeQueryConfigurationReads } from '../src/query/configuration.ts';
 import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../src/query/configuration.ts';
+import { noteGuestRefusal } from '../src/query/guest-timing.ts';
 import type { DiscoveryContext } from '../src/query/context.ts';
-import type { DiscoveryFilter } from '../src/facets/model.ts';
-import { unavailableCounts } from '../src/query/core-query.ts';
-import type { DiscoveryListingTerms } from '../src/query/core-query.ts';
+import { resolveLaneListing } from '../src/query/listing-facets.ts';
+import type { ReadLaneFacets } from '../src/query/listing-facets.ts';
+import type { SignedInSelectionDenied } from '../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import type { DiscoveryResponse, QueryInvalid } from '../src/query/outcome.ts';
-import { makeSliceDirectory } from '../src/query/slice-directory.ts';
-import type { SliceDirectory } from '../src/query/slice-directory.ts';
+import type { GroupHitChecks } from '../src/query/group-readers.ts';
+import { makeGroupHitChecks } from '../src/query/group-hit-checks.ts';
+import { makeReleasedPopulationReader } from '../src/query/released-population.ts';
+import type { ReleasedPopulationReader } from '../src/query/released-population.ts';
+import { makeSliceDirectory, makeStorefrontFenceReads } from '../src/query/slice-directory.ts';
+import type { SliceDirectory, StorefrontFenceReads } from '../src/query/slice-directory.ts';
 import type { StorefrontListingRequest } from '@app/commerce-search-contracts/domain/storefront-search';
 
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
-const terms = 'terms';
 
 /**
  * Plan inputs from installed sources only. Catalog identity terms come from the attested scope; no
@@ -33,7 +37,7 @@ const resolveScopeTerms = Effect.fnUntraced(function* resolveScopeTerms(
   const capabilities = yield* CommerceSearchCapabilities;
   const facts = Option.getOrUndefined(capabilities.scopeEvidence(configuration.scope));
   if (facts?.catalog === undefined) {
-    return yield* unavailable();
+    return yield* noteGuestRefusal('ScopeFactsMissing').pipe(Effect.andThen(Effect.fail(unavailable())));
   }
   const states = yield* capabilities.read;
   return {
@@ -46,48 +50,14 @@ const resolveScopeTerms = Effect.fnUntraced(function* resolveScopeTerms(
   };
 });
 
-/**
- * Category and Brand predicates are the request's own refs; Core still checks them against the
- * enabled facet selections and the Tenant. Attribute predicates and the counts of enabled facets need
- * the lane's authorized facet dictionary or a metric source, which no installed source provides yet.
- * An Attribute predicate therefore fails closed; the counts are `unavailable`, and the listing still
- * answers its Products. With every facet disabled, `facets: 'include'` requests no count at all.
- */
-const compileListingTerms = (request: StorefrontListingRequest, configuration: EffectiveSearchConfiguration) =>
-  Effect.suspend(() => {
-    const { attributes = [], brands = [], categories = [] } = request.filters ?? {};
-    if (attributes.length > 0) {
-      return Effect.fail(unavailable());
-    }
-    const countsRequested =
-      request.facets === 'include' && configuration.options.facetSelections.some(({ enabled }) => enabled);
-    const brandFilter: DiscoveryFilter = {
-      key: { kind: 'brand' },
-      kind: terms,
-      values: brands.map((brandRef) => ({ brandRef, kind: 'brand' })),
-    };
-    const categoryFilter: DiscoveryFilter = {
-      key: { kind: 'category' },
-      kind: terms,
-      values: categories.map((categoryRef) => ({ categoryRef, kind: 'category' })),
-    };
-    const listingTerms: DiscoveryListingTerms = {
-      counts: countsRequested ? unavailableCounts : [],
-      filters: [brandFilter, categoryFilter].filter(({ values }) => values.length > 0),
-      metricFilters: [],
-    };
-    return Effect.succeed(listingTerms);
-  });
-
-/** Production options of the Product listing read; its public contract carries `total`. */
+/** Defer predicates and counts until the pipeline has validated and opened the serving lane. */
 export const storefrontListingQueryOptions = (request: StorefrontListingRequest) => ({
   resolveTerms: (discovery: DiscoveryContext, configuration: EffectiveSearchConfiguration) =>
     resolveScopeTerms(discovery, configuration).pipe(
-      Effect.flatMap((scopeTerms) =>
-        compileListingTerms(request, configuration).pipe(
-          Effect.map((listingTerms) => ({ ...scopeTerms, listingTerms })),
-        ),
-      ),
+      Effect.map((terms) => ({
+        ...terms,
+        resolveListing: (read: ReadLaneFacets) => resolveLaneListing(request, configuration, read),
+      })),
     ),
   total: true,
 });
@@ -98,10 +68,16 @@ export const storefrontFullSearchQueryOptions = { resolveTerms: resolveScopeTerm
 /** Production options of the suggestions read; suggestions never report a total. */
 export const storefrontSuggestionsQueryOptions = { resolveTerms: resolveScopeTerms };
 
-/** The Search transaction services of the discovery pipeline: lane directory and configuration reads. */
+/**
+ * The Search transaction services of the discovery pipeline: lane directory, configuration reads and the storefront
+ * fast path's owner-function fence reads.
+ */
 export interface DiscoveryQueryServices {
   readonly configuration: QueryConfigurationReads;
   readonly directory: SliceDirectory;
+  readonly groupHits?: GroupHitChecks;
+  readonly releasedPopulation?: ReleasedPopulationReader;
+  readonly storefrontFence?: StorefrontFenceReads;
 }
 
 export const discoveryQueryServiceFactory: ReadServiceFactory<DiscoveryQueryServices> = (transaction, scope) =>
@@ -113,6 +89,9 @@ export const discoveryQueryServiceFactory: ReadServiceFactory<DiscoveryQueryServ
       }),
     ),
     directory: makeSliceDirectory(transaction),
+    groupHits: makeGroupHitChecks(transaction),
+    releasedPopulation: makeReleasedPopulationReader(transaction),
+    storefrontFence: makeStorefrontFenceReads(transaction),
   }));
 
 const resultCount = (response: DiscoveryResponse): number => {
@@ -131,18 +110,19 @@ const resultCount = (response: DiscoveryResponse): number => {
 
 /**
  * The public answer of a storefront read. Pipeline failures become the generated retryable 503 or
- * the 400 problem; their reasons never carry request text, refs, counts or stages.
+ * the 400 problem; their reasons never carry request text, refs, counts or stages. Customer Context's denial of the
+ * selected Retail profile passes as the read's one declared domain refusal.
  */
 export const answerStorefrontQuery = <S extends Schema.Top, R>(
   query: Effect.Effect<
     DiscoveryResponse,
-    QueryInvalid | InstanceType<typeof QueryUnavailable> | ReadPermissionDenied,
+    QueryInvalid | InstanceType<typeof QueryUnavailable> | ReadPermissionDenied | SignedInSelectionDenied,
     R
   >,
   responseSchema: S,
 ): Effect.Effect<
   ReadHandlerResult<S['Type']>,
-  ReadHandlerUnavailable | ReadInputValidationError | ReadPermissionDenied,
+  ReadHandlerUnavailable | ReadInputValidationError | ReadPermissionDenied | SignedInSelectionDenied,
   R
 > =>
   query.pipe(

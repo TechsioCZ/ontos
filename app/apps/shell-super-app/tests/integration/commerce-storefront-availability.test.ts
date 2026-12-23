@@ -18,7 +18,7 @@ import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
-import { customerConfigurationId, seedStock } from '../support/commerce-storefront-availability.ts';
+import { customerConfigurationId, seedStock, seedZeroStock } from '../support/commerce-storefront-availability.ts';
 import { unitOfVariant } from '../support/commerce-storefront-price.ts';
 import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
 import {
@@ -438,6 +438,23 @@ const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
        * A changed selected backend (row 3) is not provable here: Inventory changes it only through a cutover, for
        * which it publishes no operation. The evaluator's own tests cover the authority mismatch.
        */
+
+      const zero = yield* seedZeroStock(accessCase, {
+        ...unbound,
+        backendConfigurationId: stock.configurationId,
+        legalEntityId: world.companyA,
+        marketId: world.marketId,
+        storefrontAppId: 'shop-cz',
+        tenantId: world.tenantA,
+      });
+      expect(yield* decide(unbound, '1')).toMatchObject({
+        currentness: 'OWNER_VERIFIED_CURRENT',
+        outcome: 'UNAVAILABLE',
+        reasons: ['CURRENT_ZERO'],
+      });
+      expect(yield* zero.recount()).toStrictEqual({ positionId: zero.positionId, revision: 2 });
+      expect((yield* decide(unbound, '5')).outcome).toBe('AVAILABLE');
+      expect((yield* decide(unbound, '6')).outcome).toBe('UNAVAILABLE');
 
       // Row 4: Inventory down after the subject is verified, then a subject that cannot be established.
       const stockProcess = world.processes.get(inventory);

@@ -1,11 +1,16 @@
-import { GuestCoverageSliceSchema } from '@app/assortment-contracts/guest-discovery-coverage';
-import type { ScopedRoutineInvoker } from '@app/core-runtime';
-import { sameCatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
+import type { CoreSearchProjectionInvalid, ScopedRoutineInvoker } from '@app/core-runtime';
+import { CatalogSearchDocDigestSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import {
+  CatalogSearchProductRefSchema,
+  sameCatalogSearchBasis,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
 import { Clock, Effect, Option, Predicate, Result, Schema } from 'effect';
 
 import { RequestSearchProjectionWorkResultSchema } from '../../../shared/actions/request-search-projection-work.ts';
 import type { RequestSearchProjectionWorkPayload } from '../../../shared/actions/request-search-projection-work.ts';
-import type { DiscoveryBuildSourcesService } from '../owner-sources/clients.ts';
+import { DiscoveryRevisionSchema } from '../run/activation-proof.ts';
+import { discoveryGenerationReadRegistration, discoveryProjectionUnit } from '../run/registration.ts';
+import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
 import {
   DiscoveryLaneEvidenceKeySchema,
   DiscoveryLaneIdSchema,
@@ -16,6 +21,8 @@ import {
 } from '../run/run-state.ts';
 import type { ReconcileLaneRow, RunState } from '../run/run-state.ts';
 import type { RunStateService } from '../run/run-state-service.ts';
+import { coverageSliceOf, statusRequest } from '../slice/coverage.ts';
+import type { DiscoveryCoverageSlice } from '../slice/coverage.ts';
 import { reconcileDiscoveryLanes } from '../runner/reconcile.ts';
 import type {
   DiscoveryReconciliationLane,
@@ -25,10 +32,10 @@ import type {
 import type { RunnerSteps } from '../runner/run.ts';
 
 import { laneUnavailable } from './build.ts';
+import type { DeliveryLanes } from './live.ts';
 
 type Unavailable = ReturnType<typeof laneUnavailable>;
 type StepInput = Parameters<RunnerSteps<never>['reconcile']>[0];
-type Owners = ReturnType<DiscoveryBuildSourcesService['Service']['forDelivery']>;
 type WithLease = StepInput['withLease'];
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -69,23 +76,17 @@ const leasedInvoker =
   <A, E>(work: (invoker: ScopedRoutineInvoker) => Effect.Effect<A, E>): Effect.Effect<A, Unavailable> =>
     withLease((scope) => work(scope.routineInvoker)).pipe(Effect.mapError(asUnavailable(reason)));
 
-const guestSlice = (tuple: Pick<RequestSearchProjectionWorkPayload, 'languageTag' | 'marketId' | 'storefrontAppId'>) =>
-  Schema.decodeUnknownEffect(
-    GuestCoverageSliceSchema,
-    strict,
-  )({
-    channel: 'B2C',
-    languageTag: tuple.languageTag,
-    marketId: tuple.marketId,
-    storefrontAppId: tuple.storefrontAppId,
-  }).pipe(Effect.mapError((cause) => laneUnavailable('The tuple is not a guest coverage slice', cause)));
+const laneSlice = (row: ReconcileLaneRow) =>
+  coverageSliceOf({ ...row, counterpartyId: Option.getOrNull(row.counterpartyId) }).pipe(
+    Effect.mapError((cause) => laneUnavailable('The serving lane is not a coverage slice', cause)),
+  );
 
 const reconciliationLane = (row: ReconcileLaneRow) =>
-  guestSlice(row).pipe(
+  laneSlice(row).pipe(
     Effect.map((slice): DiscoveryReconciliationLane => {
       const lane = {
         catalogBasis: row.catalogBasis,
-        coverage: { seal: { digest: row.coverageDigest, setId: row.coverageSetId }, slice, step: 'STATUS' },
+        coverage: statusRequest(slice, { digest: row.coverageDigest, setId: row.coverageSetId }),
         evidenceKey: row.evidenceKey,
         laneId: row.laneId,
         slice,
@@ -99,9 +100,9 @@ const reconciliationLane = (row: ReconcileLaneRow) =>
     }),
   );
 
-const firstPass = (nextPassMs: number, noticeGeneration: string): ReconciliationPass => ({
+const firstPass = (noticeGeneration: string): ReconciliationPass => ({
   enrolledExpiries: [],
-  nextPassMs,
+  nextPassMs: 0,
   noticeGeneration,
   remaining: [],
   requestIds: [],
@@ -112,7 +113,6 @@ const readSchedule = Effect.fn('CommerceSearch.readReconciliationSchedule')(func
   withLease: WithLease,
   runnerId: string,
 ) {
-  const now = yield* Clock.currentTimeMillis;
   const { lanes, schedule } = yield* leasedInvoker(
     withLease,
     'The reconciliation schedule is unavailable',
@@ -123,7 +123,7 @@ const readSchedule = Effect.fn('CommerceSearch.readReconciliationSchedule')(func
     ),
   );
   const pass = yield* Option.match(schedule.pass, {
-    onNone: () => Effect.succeed(firstPass(now, schedule.noticeGeneration)),
+    onNone: () => Effect.succeed(firstPass(schedule.noticeGeneration)),
     onSome: (stored) =>
       decodePass(stored).pipe(
         Effect.mapError((cause) => laneUnavailable('The stored reconciliation pass is malformed', cause)),
@@ -168,18 +168,103 @@ const requestRebuild = Effect.fn('CommerceSearch.requestReconciledLaneRebuild')(
   return requested ? yield* Effect.void : yield* laneUnavailable('The lane moved before its rebuild was queued');
 });
 
+type ReconciliationDelivery = Pick<DeliveryLanes, 'companies' | 'context' | 'owners' | 'seller' | 'stores'>;
+
 /**
- * The reconciliation pass of one delivery over the serving lanes: owner Catalog, Assortment and Customer
- * Context stamps are compared on the periodic pass, on a notice and on a RECONCILE request; a moved stamp
- * queues a REBUILD of that lane, which the next turn builds as a new generation and reseals in place. Core
- * document digests are not compared yet, so a lane whose stamps all hold is current.
+ * The owner stamps of a lane, each from its own audience's owner: the Guest lane asks the Guest slice basis and the
+ * Guest coverage build, a company lane the B2B slice basis of its tuple and its own company's coverage build.
  */
+const laneOwners = ({ companies, owners }: Pick<ReconciliationDelivery, 'companies' | 'owners'>) =>
+  ({
+    catalog: owners.catalog,
+    coverage: (request) =>
+      request.slice.channel === 'B2C'
+        ? owners.coverage({ ...request, slice: request.slice })
+        : companies.coverage({ ...request, slice: request.slice }),
+    sliceBasis: (slice: DiscoveryCoverageSlice) =>
+      slice.channel === 'B2C'
+        ? owners.sliceBasis(slice)
+        : companies.sliceBasis({
+            channel: 'B2B',
+            languageTag: slice.languageTag,
+            marketId: slice.marketId,
+            storefrontAppId: slice.storefrontAppId,
+          }),
+  }) satisfies DiscoveryReconciliationPorts['owners'];
+
+const decodePin = Schema.decodeUnknownEffect(
+  Schema.Tuple([DiscoveryRevisionSchema, DiscoveryRevisionSchema, DiscoveryRevisionSchema]),
+  strict,
+);
+const decodeDocuments = Schema.decodeUnknownOption(
+  Schema.Array(
+    Schema.Struct({
+      docDigest: CatalogSearchDocDigestSchema,
+      ref: CatalogSearchProductRefSchema,
+    }),
+  ),
+  strict,
+);
+
+/** The seal fences the rebuild request; Core pins each page to both generation revisions. */
+const readDigests = Effect.fn('CommerceSearch.readServingDigests')(function* readDigests(
+  delivery: ReconciliationDelivery,
+  lane: DiscoveryReconciliationLane,
+  offset: number,
+  limit: number,
+) {
+  const { tenantId } = delivery.seller;
+  if (lane.catalogBasis.tenantId !== tenantId) {
+    return yield* laneUnavailable('The serving lane belongs to another tenant');
+  }
+  const {
+    core,
+    pin: [, expectedActiveRevision, expectedInvalidationRevision],
+    unit,
+  } = yield* Effect.all(
+    {
+      core: delivery.stores.forRegistration(discoveryGenerationReadRegistration),
+      pin: decodePin(lane.evidenceKey.split(':')).pipe(Effect.mapError(asUnavailable('Invalid serving lane evidence'))),
+      unit: discoveryProjectionUnit({ laneId: lane.laneId, tenantId }).pipe(
+        Effect.mapError(asUnavailable('Invalid serving lane identity')),
+      ),
+    },
+    { concurrency: 3 },
+  );
+  const page = yield* core
+    .readRebuildPageForWorker(
+      { expectedActiveRevision, expectedInvalidationRevision, limit, offset, unit },
+      delivery.context,
+    )
+    .pipe(Effect.mapError(asUnavailable('Cannot read serving document digests')));
+  if (page === 'drift') {
+    return 'drift' as const;
+  }
+  const documents = decodeDocuments(
+    page.map(({ resourceId, sourceRevision }) => ({
+      docDigest: sourceRevision,
+      ref: {
+        moduleId: 'commerce.catalog',
+        resourceId,
+        resourceType: 'commerce.catalog.product',
+        tenantId,
+      },
+    })),
+  );
+  return Option.getOrElse(documents, () => 'drift' as const);
+});
+
+/** Compare owner stamps, then verify every serving document against Catalog before completing the pass. */
 export const reconcileStep =
-  (owners: Owners) =>
+  (
+    delivery: ReconciliationDelivery,
+    maintainSlices: (input: Pick<StepInput, 'deadlineMs' | 'withLease'>) => Effect.Effect<void>,
+  ) =>
   ({ deadlineMs, requests, runnerId, withLease }: StepInput) => {
     const ports: DiscoveryReconciliationPorts = {
-      owners,
-      readDigests: () => Effect.succeed([]),
+      maintainSlices: maintainSlices({ deadlineMs, withLease }),
+      owners: laneOwners(delivery),
+      readDigests: (lane, offset, limit) => readDigests(delivery, lane, offset, limit),
       readSchedule: () => readSchedule(withLease, runnerId),
       requestRebuild: (lane) => requestRebuild(withLease, { lane, runnerId }),
       writePass: (pass, dueAtMs) => writePass(withLease, { dueAtMs, pass, runnerId }),
@@ -280,6 +365,7 @@ const retireTuple = Effect.fn('CommerceSearch.retireDiscoveryTuple')(function* r
   const slice = slices.find(
     ({ key, retired }) =>
       !retired &&
+      key.subjectClass === 'GUEST' &&
       key.languageTag === request.languageTag &&
       key.marketId === request.marketId &&
       key.storefrontAppId === request.storefrontAppId,
@@ -305,24 +391,49 @@ const retireTuple = Effect.fn('CommerceSearch.retireDiscoveryTuple')(function* r
   return false;
 });
 
+/** How soon a reclamation pass that could not even read or record its lanes is tried again. */
+const RECLAIM_RETRY_MS = 30_000;
+
 /**
- * A RETIRE asks to check one tuple. Customer Context decides: NOT_APPLICABLE retires the live slice and its
- * lanes (queries stop serving it at once), an unavailable owner keeps the request, and an eligible tuple keeps
- * serving. A tuple without a live slice is already retired.
+ * A RETIRE asks to check one tuple's Guest slice. Customer Context decides: NOT_APPLICABLE retires the live slice and
+ * its lanes (queries stop serving it at once), an unavailable owner keeps the request, and an eligible tuple keeps
+ * serving. A tuple without a live slice is already retired. The company slices of the tuple follow the B2B basis and
+ * enrolment at every reconciliation pass.
+ *
+ * Every turn then reclaims the Core units of the seller's retired lanes, Guest and company alike, whichever step retired
+ * them. It settles no request: it only asks for the wake its unfinished or backing-off lanes need. A pass that fails as
+ * a whole (its lanes could not be read or recorded) is logged and tried again shortly.
  */
-export const retireStep = (runState: RunStateService['Service'], owners: Owners): RunnerSteps<Unavailable>['retire'] =>
-  Effect.fn('CommerceSearch.retireDiscoveryTuples')(function* retire({ requests, runnerId, withLease }: StepInput) {
+export const retireStep = (
+  runState: RunStateService['Service'],
+  owners: Owners,
+  reclaim: (input: StepInput) => Effect.Effect<Option.Option<number>, Unavailable | CoreSearchProjectionInvalid>,
+): RunnerSteps<Unavailable>['retire'] =>
+  Effect.fn('CommerceSearch.retireDiscoveryTuples')(function* retire(input: StepInput) {
+    const { requests, runnerId, withLease } = input;
     const retirements = requests.flatMap(({ request }) => (request.kind === 'RETIRE' ? [request] : []));
-    if (retirements.length === 0) {
-      return { pending: false };
-    }
     const lease = <A, E>(work: (state: RunState) => Effect.Effect<A, E>) =>
       withLease((scope) => work(runState.forScope(scope.routineInvoker, { runnerId }))).pipe(
         Effect.mapError(asUnavailable('Retirement failed')),
       );
-    const slices = yield* lease((state) => state.readSlices());
-    const pending = yield* Effect.forEach(retirements, (request) => retireTuple(owners, { lease, request, slices }), {
-      concurrency: 1,
-    });
-    return { pending: pending.some(Boolean) };
+    let pending = false;
+    if (retirements.length > 0) {
+      const slices = yield* lease((state) => state.readSlices());
+      const outcomes = yield* Effect.forEach(
+        retirements,
+        (request) => retireTuple(owners, { lease, request, slices }),
+        { concurrency: 1 },
+      );
+      pending = outcomes.some(Boolean);
+    }
+    const wake = yield* reclaim(input).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning('commerce-search.lane-reclamation-pass-failed').pipe(
+          Effect.annotateLogs({ reason: error.reason }),
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((now) => Option.some(now + RECLAIM_RETRY_MS)),
+        ),
+      ),
+    );
+    return Option.match(wake, { onNone: () => ({ pending }), onSome: (wakeAtMs) => ({ pending, wakeAtMs }) });
   });

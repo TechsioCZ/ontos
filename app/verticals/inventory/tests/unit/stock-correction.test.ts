@@ -1,4 +1,8 @@
-import { Effect, Option, Ref, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { RecordOpeningCountPayloadSchema } from '../../shared/actions/record-opening-count.ts';
+import { recordOpeningCount } from '../../src/services/opening-count.service.ts';
+import type { OpeningCountPorts } from '../../src/services/opening-count.service.ts';
+import { DateTime, Effect, Option, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { InventoryBackendConfigurationSchema } from '../../shared/domain/inventory-backend-configuration.ts';
@@ -252,8 +256,152 @@ const makeHarness = (
       sourceEvidence: { findCurrentById: () => Effect.succeed(Option.fromNullishOr(wmsEvidence)) },
       sourceImports: { lockAndReadAcceptedHistory: () => Effect.succeed(acceptedHistory) },
     });
-    return { applyCount, records, service };
+    return { applyCount, corrections, position, records, service };
   });
+
+const count = Schema.decodeUnknownSync(RecordOpeningCountPayloadSchema)({
+  countId: correctionId,
+  countReference: 'count:42',
+  customerConfigurationId,
+  expectedPositionRevision: 1,
+  observedAt,
+  positionRef,
+  quantity: { amount: '0', unitRef },
+  stockItemRef: itemRef,
+  stockLocationRef: locationRef,
+});
+const openingHarness = (external = false, effects: (typeof effect)[] = []) =>
+  Effect.gen(function* prepareCount() {
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(appliedAt)));
+    const { applyCount, corrections, position } = yield* makeHarness(assertion, effects);
+    yield* Ref.set(
+      position,
+      Schema.decodeUnknownSync(StockPositionSchema)({
+        ...initialPosition,
+        onHand: { _tag: 'UNKNOWN', meaning: 'ON_HAND', ownerConfigurationRef: configurationRef, unitRef },
+        revision: 1,
+      }),
+    );
+    const selected = external
+      ? configuration
+      : Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+          ...configuration,
+          selection: { ...configuration.selection, backend: 'ontos_wms', backendId: 'warehouse' },
+        });
+    const evidence = yield* Ref.make<readonly (typeof OntosWmsStockCorrectionSourceEvidenceSchema.Type)[]>([]);
+    const evaluated: Parameters<ReservationShortageImpactService['evaluate']>[0][] = [];
+    const ports: Parameters<typeof makeStockCorrectionService>[0] & Omit<OpeningCountPorts, 'correct'> = {
+      assertions: { findById: () => Effect.die('Opening counts never import assertions') },
+      backendConfigurations: { findCurrent: () => Effect.succeed(Option.some(selected)) },
+      corrections,
+      counts: {
+        hasEvidence: () => Ref.get(evidence).pipe(Effect.map((rows) => rows.length > 0)),
+        lockIdentity: () => Effect.void,
+        lockPosition: () => Effect.succeed(true),
+      },
+      impacts: {
+        evaluate: (trigger) => {
+          evaluated.push(trigger);
+          return Effect.void;
+        },
+      },
+      positions: {
+        lockEstablishmentTargets: () => Effect.void,
+        read: () => Ref.get(position).pipe(Effect.map(Option.some)),
+      },
+      sourceEvidence: {
+        appendTrusted: (entry) => Ref.update(evidence, (rows) => [...rows, entry]).pipe(Effect.as(entry)),
+        findCurrentById: (id) =>
+          Ref.get(evidence).pipe(Effect.map((rows) => Option.fromNullishOr(rows.find((row) => row.evidenceId === id)))),
+      },
+      sourceImports: { lockAndReadAcceptedHistory: () => Effect.die('Unexpected import') },
+    };
+    const owner = { ...ports, ...makeStockCorrectionService(ports) };
+    const record = (input: typeof count, context: typeof actor) => recordOpeningCount(input, context, owner);
+    return { applyCount, evaluated, evidence, position, record };
+  });
+const actor = { actionInvocationId, principalId, tenantId };
+describe('Opening counts', () => {
+  it.effect('reevaluates the unresolved opening baseline on replay without replacing newer stock', () =>
+    Effect.gen(function* replayImpact() {
+      const { applyCount, evaluated, evidence, position, record } = yield* openingHarness();
+      const first = yield* record(count, actor);
+      expect(first.correction).toMatchObject({ materialChange: 'UNRESOLVED_BASELINE' });
+      const trigger = {
+        changeId: correctionId,
+        changeKind: 'CORRECTION',
+        occurredAt: first.correction.appliedAt,
+        positionRef,
+      };
+      expect(evaluated).toEqual([trigger]);
+      yield* Ref.set(position, initialPosition);
+      expect(yield* record(count, { ...actor, actionInvocationId: effectId })).toEqual({
+        correction: first.correction,
+        outcome: 'EXACT_REPLAY',
+        position: initialPosition,
+      });
+      expect(evaluated).toEqual([trigger, trigger]);
+      expect(yield* Ref.get(position)).toEqual(initialPosition);
+      expect(yield* Ref.get(applyCount)).toBe(1);
+      expect(yield* Ref.get(evidence)).toHaveLength(1);
+    }),
+  );
+  it.effect('records an explicit zero and replays the original correction without another append', () =>
+    Effect.gen(function* replay() {
+      const { applyCount, evidence, record } = yield* openingHarness();
+      const first = yield* record(count, actor);
+      expect(first).toMatchObject({
+        outcome: 'APPLIED',
+        position: { onHand: { _tag: 'CURRENT', quantity: { amount: '0' } }, revision: 2 },
+      });
+      expect(yield* record(count, { ...actor, actionInvocationId: effectId })).toEqual({
+        ...first,
+        outcome: 'EXACT_REPLAY',
+      });
+      for (const changed of [
+        { ...count, countReference: 'another' },
+        { ...count, observedAt: appliedAt },
+        { ...count, quantity: assertion.quantity },
+        { ...count, stockItemRef: { ...count.stockItemRef, resourceId: effectId } },
+      ]) {
+        expect(
+          yield* record(Schema.decodeUnknownSync(RecordOpeningCountPayloadSchema)(changed), actor).pipe(Effect.flip),
+        ).toMatchObject({ reason: 'CORRECTION_ID_CONFLICT' });
+      }
+      expect(yield* Ref.get(applyCount)).toBe(1);
+      expect(yield* Ref.get(evidence)).toMatchObject([
+        {
+          coverage: [],
+          issuer: { backendKind: 'ontos_wms' },
+          orderingEvidence: { _tag: 'OWNER_ORDER_KEY' },
+          sourceReference: 'count:42',
+        },
+      ]);
+    }),
+  );
+  it.effect(
+    'refuses external ownership, movements, invalid times, scope changes and noninitial stock before append',
+    () =>
+      Effect.gen(function* refuse() {
+        for (const harness of [yield* openingHarness(true), yield* openingHarness(false, [effect])]) {
+          yield* harness.record(count, actor).pipe(Effect.flip);
+          expect(yield* Ref.get(harness.evidence)).toEqual([]);
+        }
+        const { evidence, position, record } = yield* openingHarness();
+        for (const invalid of [
+          { ...count, observedAt: configuration.selectedAt },
+          { ...count, observedAt: '2027-01-01T00:00:00.000Z' },
+          { ...count, customerConfigurationId: 'other' },
+          { ...count, stockLocationRef: { ...count.stockLocationRef, resourceId: itemId } },
+        ]) {
+          yield* record(Schema.decodeUnknownSync(RecordOpeningCountPayloadSchema)(invalid), actor).pipe(Effect.flip);
+        }
+        yield* Ref.set(position, initialPosition);
+        expect(yield* record(count, actor).pipe(Effect.flip)).toMatchObject({ reason: 'POSITION_REVISION_CONFLICT' });
+        expect(yield* Ref.get(evidence)).toEqual([]);
+      }),
+  );
+});
 
 describe('Stock Correction', () => {
   it.effect('evaluates Reservation shortage impact after an applied Correction and on exact replay', () =>

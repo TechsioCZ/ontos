@@ -8,6 +8,7 @@ import {
   readPrincipalBinding,
   bindingSubjectRead,
   resolveExternalSubjectRead,
+  resolveSessionSubjectRead,
   reservePrincipalBindingAction,
 } from '@app/core-runtime';
 import type {
@@ -72,11 +73,12 @@ import { ExternalIdentityHttpConfigurationService } from './configuration.ts';
 import type { ExternalIdentityWorkloadOperation } from './configuration.ts';
 import {
   ExternalIdentityHttpCorrelationId,
+  SessionSubjectRevision,
   provideExternalIdentityHttpCorrelation,
   provideExternalIdentityHttpWorkload,
 } from './request-context.ts';
 import { safeExternalIdentityHttpEffect } from './http-error-seam.ts';
-import { ExternalIdentityWorkloadAuthorization } from './workload-authorization.ts';
+import { ExternalIdentityWorkloadAuthorization, resolveWorkloadFor } from './workload-authorization.ts';
 import type {
   ExternalIdentityWorkloadAuthenticationError,
   ExternalIdentityWorkloadAuthorizationInput,
@@ -948,6 +950,25 @@ const resolveExternalSubjectHandler = Effect.fn('ExternalIdentityHttp.resolveExt
               targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
             });
             const configuration = yield* ExternalIdentityHttpConfigurationService;
+            const workload = resolveWorkloadFor(principal, subject.authenticationNamespaceId, configuration);
+            if (workload === undefined) {
+              return yield* Effect.fail(forbiddenProblem());
+            }
+            if (workload === 'core.identity-resolver') {
+              const runtime = yield* ReadRuntime;
+              return yield* runtime
+                .runRead({
+                  audience: ultramodernDeliveryUnit.appId,
+                  input: { ...subject, sessionRef: payload.authenticationRef },
+                  principal,
+                  registration: resolveSessionSubjectRead,
+                  transport: { correlationId: requestCorrelation },
+                })
+                .pipe(
+                  Effect.provideContext(Context.make(SessionSubjectRevision, compositionRevision)),
+                  Effect.mapError(mapReadError),
+                );
+            }
             const binding = yield* requireSubjectBinding(principal, subject, ultramodernDeliveryUnit.appId);
             const admission = yield* provideExternalIdentityHttpWorkload(
               {

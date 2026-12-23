@@ -121,7 +121,7 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `Authorization`          | always, `Bearer <access token>`                                                                                                     |
 | `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                                                                             |
-| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                                                                 |
+| `Ontos-Customer-Session` | customer routes, an explicit `retail` Product search and every `B2B` Search question: the Commerce Portal session cookie            |
 | `Ontos-Guest-Session`    | optional on public Variant price, availability and localized product purchases                                                      |
 | `Idempotency-Key`        | every change method but a Search question; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it                                       |
 | `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it                                                       |
@@ -135,6 +135,78 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 | `204`, no body                   | removed or cleared, also when it was already gone                                                                        |
 | `Idempotent-Replayed: true`      | a repeat the owner had already recorded, on some change routes only: nothing more changed ([which](#repeating-a-change)) |
 | `412` `ACTION_REVISION_CONFLICT` | the resource changed since the `ETag` sent; read it again before deciding                                                |
+
+### Product search as a signed-in customer
+
+On the `B2C` Channel every Search question (`product-searches`, `searches`, `search-suggestions`) can name the
+signed-in customer's Retail profile: include `retail` with both `marketId` and `retailProfileId` in the JSON body and
+send `Ontos-Customer-Session` on **every page**. Omitting `retail` asks the public Guest question, even with a session
+header. The answer holds only the Products Assortment discloses for that profile; Categories and Content stay the
+public ones. This B2C selection alone grants no private access or prices. A profile the session does not hold, or
+access revoked meanwhile, answers `403` `PROFILE_ACCESS_DENIED`; do not retry a refused signed-in question as Guest.
+If the result includes an `exactTarget`, use that precise Variant or Package Option; a text match alone does not
+select either.
+
+For one-unit display prices, add `"pricing": "one_unit"` inside `retail` on this route only. Omit `cursor`;
+all results must fit one page of 1–24 Products with at most 30 owner selections. At launch this includes price orders and
+ranges: count all visible matches before `filters.price`. On HTTP 413 `REQUEST_TOO_LARGE` there are more than 24
+matches: tell the shopper to narrow the search with other filters to see prices or sort or filter by price. Do not
+silently drop the range or change the order; to list all matches, ask again without `retail.pricing`, a price order
+or `filters.price` and show that list as unpriced. Offer only orders in `sorts` for this answer; unpriced pages offer
+neither price order. Display only authorized entries
+returned in each item's `prices[]`: the prices of the Product's relevant Variants and packages, and of an `exactTarget`
+that choice alone. Each entry identifies `variantId`, optional
+`packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode` and `evaluatedAt` (`DISPLAY_ONLY`, `PRE_TAX`,
+`PRICED`). Never substitute zero for a missing price or infer a minimum or availability yourself. The same priced
+request may add `filters.price` (`{ "min": "150", "max": "500" }`, either bound optional) and `sort: "PRICE_ASC"` or
+`"PRICE_DESC"` where the storefront offers them: each Product is compared by the lowest of exactly the prices it
+shows, those showing none come last (ties and those by Product id) and never match a range, so an answer where no
+Product shows a price is ordered by Product id and a range then matches nothing. Under a range or a stock filter
+each facet count is the number of Products the answer would have with that value added under the same filters; a
+group listed in `facets.uncounted` has no exact count from this answer: show its values as filters without a number,
+never as zero. A Product that has no price for this customer answers `prices: []` beside the priced ones (Pricing
+proved none, or none of its relevant choices can be priced): show it without a price, never as zero. No match
+answers empty results; more matches, or more Variants and packages you may see, than one priced page holds answers
+`REQUEST_TOO_LARGE`, so narrow the question rather than retry. The same priced question may also ask
+`stock: { marketId }` in the selected Market, with `filters.stock`: the stock filter applies first and the price range
+and order after it, under the answer's `metricScope` (under `MATCHING_SELECTIONS` an item then shows only the prices of
+its Variants that pass the stock filter, never of a package). When Pricing alone refuses,
+is out or does not answer in time, the answer is the same verified Products without any `prices[]` and with
+`pricing: { "state": "unavailable" }`, whatever the cause: show them without a price and ask again later for prices.
+A price range, a price order or facets with the Price facet cannot be answered then and are refused
+(`CUSTOMER_DATA_UNAVAILABLE`); a refused profile, customer context or discovery proof is never answered this way.
+
+Build the sort menu from the answer's `sorts`: the orders this storefront offers for this very question, in its
+configured order. Offer exactly those and ask the chosen one as `sort`; `sort` names the order the answer has. A price
+order is listed only on a signed-in `retail.pricing: "one_unit"` answer whose prices were released, so a Guest, an
+unpriced question, an answer without Products or `pricing: { "state": "unavailable" }` never lists one. A question that asks `retail.pricing` or
+`stock` also answers `metricScope`, the storefront's price and stock policy: under `MATCHING_SELECTIONS` the prices
+and stock belong to the Variants and packages that match the question, so a Variant name can label them; under
+`PRODUCT_LEVEL` they belong to the whole Product, so show the lowest price as "from" and never present a price or a
+stock state as that of the Variant a filter names. Each price and each stock line names its own Variant or package,
+and an `exactTarget` shows that choice's price alone under either policy.
+
+### Search as a business buyer
+
+On the `B2B` Channel every Search question (`product-searches`, `searches`, `search-suggestions`) names the one
+company the signed-in representative acts for: include `b2b` with `counterpartyId` and `marketId` in the JSON body and
+send `Ontos-Customer-Session` on **every page**. The B2B Channel has no anonymous question, and `b2b` is refused on
+`B2C`. The company is only a selection: Customer Context proves on each request that this session acts for it on this
+storefront and Market, and a company it does not hold, or a grant revoked meanwhile, answers `403`
+`PROFILE_ACCESS_DENIED`; never retry it as Guest or as another company. The answer holds only what that company may
+see; Categories and Content stay the public ones. There are no prices, so `b2b` never combines with `retail`, a price
+range or a price order. A cursor issued for another company, or for a result no longer served, answers
+`SEARCH_RESTART_REQUIRED`; an unavailable verification answers `SEARCH_UNAVAILABLE`, never an empty result.
+
+### Preview of a search configuration draft
+
+A staff member authorizes one exact request through `staff-preview-authorize` in Commerce Search.
+On `B2C`, the storefront backend sends the receipt and the same request to `POST /storefront/v1/search-previews`
+without a customer session for Guest. For signed-in tests, authorize `audience` with `channel: "B2C"` and the
+`retail` fields (`marketId`, `retailProfileId`), or `channel: "B2B"` and the `b2b` fields (`marketId`, `counterpartyId`).
+Send the matching `retail` or `b2b` object and `Ontos-Customer-Session` of the test account. The session must hold
+that profile or company now; staff permission never substitutes for it. No prices or stock are requested. The receipt works once within 30 seconds. A second use returns `403 STOREFRONT_NOT_PERMITTED`.
+The answer compares live and draft results, explains one Product on both sides, or reports `empty_query`.
 
 ### Browser origins
 
@@ -301,26 +373,26 @@ or format (#1415).
 
 ## What is published
 
-| Customer function                                      | State                                                                                                                                                            |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Business context (Seller, Channel, Market)             | Published                                                                                                                                                        |
-| Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                                      |
-| Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                                    |
-| Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                                     |
-| Guest session                                          | Existing reference, `B2C`; optional on Variant price, availability and localized product purchases ([Guest session](./COMMERCE_STOREFRONT_API.md#guest-session)) |
-| Guest Quotation                                        | Not published                                                                                                                                                    |
-| Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`                     |
-| Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                              |
-| The signed-in customer's subjects (`/me`)              | Published                                                                                                                                                        |
-| Retail profile and saved addresses                     | Published, including the seven address changes                                                                                                                   |
-| Retail Consent                                         | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                                       |
-| Payment terms                                          | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422`             |
-| Counterparty profile, address book and access          | Published, including access grant and revocation                                                                                                                 |
-| What happened to an unconfirmed change                 | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                                   |
-| Counterparty invitations: create, resend, read, revoke | Published; the owner's recorded delivery is shown, never a confirmed delivery (notice)                                                                           |
-| Counterparty invitation acceptance (claim)             | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                             |
-| Search (Product listing, full search, suggestions)     | Published for anonymous `B2C` visitors as questions: `POST` of the whole question as JSON, `200`, no `Idempotency-Key` (ADR-0037 amendment, proposed)            |
-| Cart, Checkout, Order, Approval, history               | Not part of this API version; later roadmap steps (some owner capabilities exist: [see below](#owner-capability-exists-not-routed))                              |
+| Customer function                                      | State                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Business context (Seller, Channel, Market)             | Published                                                                                                                                                                                                                                                                                                                                    |
+| Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                                                                                                                                                                                                                  |
+| Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                                                                                                                                                                                                                |
+| Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                                                                                                                                                                                                                 |
+| Guest session                                          | Existing reference, `B2C`; optional on Variant price, availability and localized product purchases ([Guest session](./COMMERCE_STOREFRONT_API.md#guest-session))                                                                                                                                                                             |
+| Guest Quotation                                        | Not published                                                                                                                                                                                                                                                                                                                                |
+| Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`                                                                                                                                                                                                 |
+| Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                                                                                                                                                                                                          |
+| The signed-in customer's subjects (`/me`)              | Published                                                                                                                                                                                                                                                                                                                                    |
+| Retail profile and saved addresses                     | Published, including the seven address changes                                                                                                                                                                                                                                                                                               |
+| Retail Consent                                         | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                                                                                                                                                                                                                   |
+| Payment terms                                          | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422`                                                                                                                                                                                         |
+| Counterparty profile, address book and access          | Published, including access grant and revocation                                                                                                                                                                                                                                                                                             |
+| What happened to an unconfirmed change                 | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                                                                                                                                                                                                               |
+| Counterparty invitations: create, resend, read, revoke | Published; the owner's recorded delivery is shown, never a confirmed delivery (notice)                                                                                                                                                                                                                                                       |
+| Counterparty invitation acceptance (claim)             | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                                                                                                                                                                                                         |
+| Search (Product listing, full search, suggestions)     | Published as questions: `POST` of the whole question as JSON, `200`, no `Idempotency-Key` (ADR-0037 amendment, proposed). Every `B2C` question accepts a signed-in [Retail selection](#product-search-as-a-signed-in-customer), only the Product listing with prices; every `B2B` question names [one company](#search-as-a-business-buyer). |
+| Cart, Checkout, Order, Approval, history               | Not part of this API version; later roadmap steps (some owner capabilities exist: [see below](#owner-capability-exists-not-routed))                                                                                                                                                                                                          |
 
 Published does not mean released. Publication decision (AD-11): all routes stay mounted; per-Tenant
 module activation (inactive by default) is the publication gate; approved by the user on 2026-12-02
@@ -394,9 +466,10 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `retail-profile.address.list`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                             | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                 |
 | `retail-profile.address.read`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                  | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                 |
 | `retail-profile.read`                              | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId`                                                       | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                 |
-| `search.full`                                      | POST `/commerce-storefront-api-api/storefront/v1/searches`                                                                        | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
-| `search.list`                                      | POST `/commerce-storefront-api-api/storefront/v1/product-searches`                                                                | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
-| `search.suggestions`                               | POST `/commerce-storefront-api-api/storefront/v1/search-suggestions`                                                              | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
+| `search.full`                                      | POST `/commerce-storefront-api-api/storefront/v1/searches`                                                                        | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
+| `search.list`                                      | POST `/commerce-storefront-api-api/storefront/v1/product-searches`                                                                | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
+| `search.preview`                                   | POST `/commerce-storefront-api-api/storefront/v1/search-previews`                                                                 | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
+| `search.suggestions`                               | POST `/commerce-storefront-api-api/storefront/v1/search-suggestions`                                                              | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
 
 <!-- storefront-route-tables:end -->
 
@@ -535,6 +608,15 @@ Permission, a visibility decision or a price.
 | Data Access Events, Action Invocations, Audit Events ([Data access](./DATA_ACCESS.md), [Actions](./ACTIONS.md)) | Core                 | governed evidence of owner Reads and Actions under each owner's evidence policy                                                                                                                                                              |
 | Assortment Decision Evidence of a Product detail                                                                | Assortment           | the visibility decision facts                                                                                                                                                                                                                |
 | Audit Event of `pnpm storefront:client`                                                                         | Core                 | operator Principal, reason, database login, binding identifiers                                                                                                                                                                              |
+
+**Guest Search latency.** The private request record can also report four non-overlapping waits in whole
+milliseconds once the request is identified as Guest Search. `searchPreRegistryMillis` runs from the edge
+boundary to the start of the Current application check or earlier admission failure.
+`searchRegistryMillis` measures that check, including any Registry credential exchange. `searchDelegationMillis`
+measures obtaining the Search credential, and `searchOwnerMillis` covers the Search client call through response
+decoding. A shared answer measures only this request's wait. A phase that fails or times out still counts; a phase
+not reached or outside 0–60,000 ms is omitted. Total latency also includes work outside these phases. These times
+are not owner-internal measurements, metric labels or response fields.
 
 **Rates.** The request record is the only operational measure. Its outcome class (`success`,
 `partial`, `accepted`, `rejected`, `limit`, `owner_unavailable`, `commit_unconfirmed`, `defect`),

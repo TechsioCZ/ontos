@@ -11,6 +11,7 @@ const DATABASE_IDENTITY_IDS = [
   'party_registry_request',
   'assortment_request',
   'party_registry_worker',
+  'assortment_worker',
 ] as const;
 export type DatabaseIdentityId = (typeof DATABASE_IDENTITY_IDS)[number];
 
@@ -20,6 +21,7 @@ const DATABASE_URL_KEYS = [
   'PARTY_REGISTRY_DATABASE_URL',
   'ASSORTMENT_DATABASE_URL',
   'PARTY_REGISTRY_WORKER_DATABASE_URL',
+  'ASSORTMENT_WORKER_DATABASE_URL',
 ] as const;
 export type DatabaseUrlKey = (typeof DATABASE_URL_KEYS)[number];
 
@@ -153,12 +155,32 @@ export const PARTY_REGISTRY_WORKER_IDENTITY: DatabaseIdentity = freezeIdentity({
   urlKey: 'PARTY_REGISTRY_WORKER_DATABASE_URL',
 });
 
+/**
+ * Assortment's release identity: the first build of Assortment's OntOS Search staff units, run by the migrator's
+ * release step under a session-set Tenant scope (the Assortment request identity takes its scope only from a gateway
+ * grant). It reads Assortment records only through Assortment's staff search routines and writes only Assortment's
+ * staff units.
+ */
+export const ASSORTMENT_WORKER_IDENTITY: DatabaseIdentity = freezeIdentity({
+  cloudflareHyperdrive: null,
+  gatewayScopeAudiences: [],
+  handlesBearerAssertions: false,
+  id: 'assortment_worker',
+  ownerModuleKey: 'commerce.assortment',
+  registersGatewayScopeGrants: false,
+  role: 'assortment_worker',
+  runsActions: false,
+  scopeAuthority: 'session_setting',
+  urlKey: 'ASSORTMENT_WORKER_DATABASE_URL',
+});
+
 export const DATABASE_IDENTITIES: readonly DatabaseIdentity[] = Object.freeze([
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
 ]);
 
 export const DEDICATED_IDENTITY_MODULE_KEYS: readonly string[] = Object.freeze([
@@ -171,6 +193,22 @@ export const BEARER_ASSERTION_ROLE_SETTINGS = Object.freeze([
   'log_parameter_max_length=0',
   'log_parameter_max_length_on_error=0',
 ] as const);
+
+/**
+ * Every application login runs without JIT compilation. Its statements are short OLTP reads and
+ * writes; a large plan's estimated cost still crosses the JIT thresholds, and compiling then costs
+ * far more than executing (a Core Search page: 0.1 s executing, 1 s compiling, 12.5 s once the
+ * cost crossed `jit_optimize_above_cost`).
+ */
+export const APPLICATION_ROLE_SETTINGS = Object.freeze(['jit=off'] as const);
+
+/** The exact role settings of an application login: no JIT, and no bearer assertion in a log line where it handles them. */
+export const databaseRoleSettings = ({
+  handlesBearerAssertions,
+}: Pick<DatabaseIdentity, 'handlesBearerAssertions'>): readonly string[] => [
+  ...APPLICATION_ROLE_SETTINGS,
+  ...(handlesBearerAssertions ? BEARER_ASSERTION_ROLE_SETTINGS : []),
+];
 
 /**
  * What one access decision reads and writes in `core`, as the least-privilege request identity sees it.
@@ -222,6 +260,13 @@ export const ACCESS_DECISION_REQUEST_GRANTS: readonly DatabaseTableGrant[] = Obj
     privileges: ['select'],
     reason: 'Core access/intent/tenant-intent-loader.ts resolves the scope a request asks in',
     table: 'core.access_scopes',
+  },
+  {
+    columns: { select: ['projection_token', 'tenant_id'] },
+    privileges: ['select'],
+    reason:
+      "Core access/intent/tenant-intent-loader.ts reads the tenant's last projection token the engine checks at least as fresh as",
+    table: 'core.access_projection_tokens',
   },
   {
     columns: {
@@ -499,4 +544,5 @@ export const STRUCTURED_SEARCH_STAFF_ROUTINES: readonly string[] = [
   'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
   'core.search_structured_staff_write(uuid,bigint,text,text,text,text,bigint,text,bigint,uuid,jsonb)',
   'core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)',
+  'core.search_structured_staff_alias(uuid,bigint,text,text,text,text,text[],text[],text,text,boolean)',
 ];

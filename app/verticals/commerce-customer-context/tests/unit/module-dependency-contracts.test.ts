@@ -5,23 +5,59 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
 import { commerceCustomerContextApi } from '../../shared/api.ts';
 
 describe('Customer Context owner-authored dependency contracts', () => {
-  it('registers both projection owner reads for both admitted build callers', () => {
+  it('registers the projection owner reads of the Guest and B2B bases for both admitted build callers', () => {
     const workloadKey = 'commerce.customer-context.discovery-build-facts';
     const { registeredWorkloadCalls, requirements } = commerceCustomerContextManifest;
     const calls = registeredWorkloadCalls?.filter((call) => call.workloadKey === workloadKey);
-    expect(calls).toHaveLength(4);
-    const owners = requirements?.operations.filter(
-      ({ entrypointKey }) => entrypointKey === 'commerce.customer-context.api.guest-discovery-slice-basis',
-    );
-    expect(owners?.map(({ provider }) => provider.moduleId)).toEqual([
-      'commerce.storefront-registry',
-      'commerce.market-catalog',
+    expect(calls).toHaveLength(6);
+    const owners = (basis: string) =>
+      requirements?.operations
+        .filter(({ entrypointKey }) => entrypointKey === `commerce.customer-context.api.${basis}-discovery-slice-basis`)
+        .map(({ callers, provider }) => [
+          provider.moduleId,
+          (callers ?? []).map((caller) => ('declarationKey' in caller ? caller.declarationKey : caller.kind)),
+        ]);
+    expect(owners('guest')).toEqual([
+      ['commerce.storefront-registry', ['commerce.storefront-registry.storefront-application.read-current']],
+      ['commerce.market-catalog', ['commerce.market-catalog.guest-projection-market-tuple.read']],
     ]);
-    expect(calls?.map(({ audience, sourceWorkloadKey }) => [audience, sourceWorkloadKey])).toEqual([
-      ['storefront-registry', 'commerce.assortment.discovery-build-facts'],
-      ['storefront-registry', 'commerce.search.discovery-projection'],
-      ['commerce-market-catalog', 'commerce.assortment.discovery-build-facts'],
-      ['commerce-market-catalog', 'commerce.search.discovery-projection'],
+    expect(owners('b2b')).toEqual([
+      ['commerce.storefront-registry', ['commerce.storefront-registry.storefront-application.read-current']],
+      ['commerce.market-catalog', ['commerce.market-catalog.b2b-projection-market-tuple.read']],
+    ]);
+    expect(
+      calls?.map(({ audience, declarationKey, sourceWorkloadKey }) => [audience, declarationKey, sourceWorkloadKey]),
+    ).toEqual([
+      [
+        'storefront-registry',
+        'commerce.storefront-registry.storefront-application.read-current',
+        'commerce.assortment.discovery-build-facts',
+      ],
+      [
+        'storefront-registry',
+        'commerce.storefront-registry.storefront-application.read-current',
+        'commerce.search.discovery-projection',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.guest-projection-market-tuple.read',
+        'commerce.assortment.discovery-build-facts',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.guest-projection-market-tuple.read',
+        'commerce.search.discovery-projection',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.b2b-projection-market-tuple.read',
+        'commerce.assortment.discovery-build-facts',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.b2b-projection-market-tuple.read',
+        'commerce.search.discovery-projection',
+      ],
     ]);
   });
 

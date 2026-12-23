@@ -12,6 +12,7 @@ import { editPromotionDraftAction } from './src/actions/edit-promotion-draft.act
 import { endPromotionAction } from './src/actions/end-promotion.action.ts';
 import { issuePromotionProofAction } from './src/actions/issue-promotion-proof.action.ts';
 import { previewPromotionsRead } from './src/api/preview-promotions.read.ts';
+import { promotionDetailRead } from './src/api/promotion-detail.read.ts';
 import { provisionVoucherAction } from './src/actions/provision-voucher.action.ts';
 import { publishPromotionAction } from './src/actions/publish-promotion.action.ts';
 import { readPromotionPoliciesRead } from './src/api/read-promotion-policies.read.ts';
@@ -21,6 +22,7 @@ import { retirePromotionAction } from './src/actions/retire-promotion.action.ts'
 import { setBasisPolicyAction } from './src/actions/set-basis-policy.action.ts';
 import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
 import { setShippingRankingAction } from './src/actions/set-shipping-ranking.action.ts';
+import { voucherDetailRead } from './src/api/voucher-detail.read.ts';
 import { verifyPromotionProofRead } from './src/api/verify-promotion-proof.read.ts';
 // </generated-module-registration-imports>
 
@@ -46,10 +48,12 @@ export const promotionRegistration = defineVerticalRuntimeRegistration({
     api: {
       // <generated-module-registration-apis>
       'preview-promotions': () => import('./src/api/preview-promotions-client.ts'),
+      'promotion-detail': () => import('./src/api/promotion-detail-client.ts'),
       'read-promotion-policies': () => import('./src/api/read-promotion-policies-client.ts'),
       'read-promotions': () => import('./src/api/read-promotions-client.ts'),
       'read-vouchers': () => import('./src/api/read-vouchers-client.ts'),
       'verify-promotion-proof': () => import('@app/promotion-contracts/verify-promotion-proof/client'),
+      'voucher-detail': () => import('./src/api/voucher-detail-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -77,9 +81,11 @@ export const promotionRegistration = defineVerticalRuntimeRegistration({
   reads: [
     // <generated-module-registration-reads>
     previewPromotionsRead,
+    promotionDetailRead,
     readPromotionPoliciesRead,
     readPromotionsRead,
     readVouchersRead,
+    voucherDetailRead,
     verifyPromotionProofRead,
     // </generated-module-registration-reads>
   ],

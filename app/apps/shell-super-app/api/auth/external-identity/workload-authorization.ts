@@ -125,6 +125,18 @@ const matchesWorkloadGrant = (
   grant.targetAudience === input.targetAudience &&
   grant.targetAuthenticationNamespaceId === input.targetAuthenticationNamespaceId;
 
+export const resolveWorkloadFor = (
+  principal: TrustedPrincipalContext,
+  targetAuthenticationNamespaceId: string,
+  configuration: ExternalIdentityHttpConfiguration,
+) => {
+  const grants = configuration.grants.filter((grant) =>
+    matchesWorkloadGrant(principal, { operation: 'resolve', targetAuthenticationNamespaceId }, configuration, grant),
+  );
+  const workloads = new Set(grants.map((grant) => grant.resolveWorkload ?? 'core.identity-provider'));
+  return workloads.size === 1 ? workloads.values().next().value : undefined;
+};
+
 const authenticateWorkload = Effect.fn('ExternalIdentityWorkloadAuthorization.authenticate')(
   function* authenticateWorkload(
     apiKey: Redacted.Redacted<string | undefined>,

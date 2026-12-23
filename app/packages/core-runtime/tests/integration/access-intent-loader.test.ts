@@ -40,6 +40,7 @@ import { accessMemberships, accessScopes, coreRelations } from '../../src/db/sch
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../src/db/types.ts';
 import { readAccessFieldPathStatements } from '../support/access-field-path-migrations.ts';
 import { makeTestDatabase, makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
+import { projectionTokenTableStatements } from '../support/projection-token-table.ts';
 
 /*
  * The tenant intent loader is the one reader of intent, so it has to be exact twice over: complete and
@@ -440,7 +441,11 @@ const makeIntentLoaderSchema = Effect.gen(function* intentLoaderSchema() {
     yield* admin.unsafe(statement);
   }
   const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
-  for (const statement of [...migration, ...(yield* readAccessFieldPathStatements)]) {
+  for (const statement of [
+    ...migration,
+    ...(yield* projectionTokenTableStatements),
+    ...(yield* readAccessFieldPathStatements),
+  ]) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

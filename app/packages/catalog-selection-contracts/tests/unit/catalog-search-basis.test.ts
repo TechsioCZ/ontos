@@ -331,3 +331,35 @@ it.each([
 ])('rejects the impact receipt change %j', (replacement) => {
   expect(() => decodeReceipt({ ...receipt, ...replacement })).toThrow();
 });
+
+const keyedImpact = (productRefs: readonly unknown[]) => ({
+  _tag: 'SHARED_KEYED',
+  impactSeq: '101',
+  productRefs,
+  sourceEpoch: '47',
+});
+const keyedIds = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    productRef(`aaaaaaaa-0000-4000-8000-${index.toString(16).padStart(12, '0')}`),
+  );
+
+it.each([
+  { ...single, impacts: [keyedImpact([])] },
+  { ...single, impacts: [keyedImpact([productRef(lower), productRef(next)])] },
+  { ...single, impacts: [keyedImpact(keyedIds(1000))] },
+])('accepts the keyed impact control %#', (replacement) => {
+  expect(decodeReceipt({ ...receipt, ...replacement }).throughImpactSeq).toBe(replacement.throughImpactSeq);
+});
+
+it.each([
+  { ...single, impacts: [keyedImpact([productRef(next), productRef(lower)])] },
+  { ...single, impacts: [keyedImpact([productRef(lower), productRef(lower)])] },
+  { ...single, impacts: [keyedImpact([productRef(lower, foreignTenantId)])] },
+  { ...single, impacts: [keyedImpact(keyedIds(1001))] },
+  {
+    impacts: [keyedImpact(keyedIds(600)), { ...keyedImpact(keyedIds(401)), impactSeq: '102' }],
+    throughImpactSeq: '102',
+  },
+])('rejects the keyed impact change %#', (replacement) => {
+  expect(() => decodeReceipt({ ...receipt, ...replacement })).toThrow();
+});

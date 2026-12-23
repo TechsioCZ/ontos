@@ -249,6 +249,7 @@ export {
   ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
   STRUCTURED_SEARCH_STAFF_ROUTINES,
@@ -1016,14 +1017,27 @@ export {
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
+  ShellRecordPageSchema,
+  ShellRecordViewSchema,
   ShellReportContributionSchema,
   ShellResourceDetailContributionSchema,
   ShellSearchContributionSchema,
   ShellTimelineContributionSchema,
   isReservedShellRouteRoot,
+  shellRecordPageIssue,
+  shellRecordPageLocation,
+  recordViewRequest,
+  shellRecordViewContribution,
   validateShellContributions,
 } from './modules/shell-contribution.ts';
-export type { OntosShellContributions, ShellContributionReferenceSets } from './modules/shell-contribution.ts';
+export type {
+  OntosShellContributions,
+  ShellContributionReferenceSets,
+  ShellRecordPage,
+  ShellRecordView,
+  ShellRecordViewInput,
+  ShellRecordViewTarget,
+} from './modules/shell-contribution.ts';
 export type {
   OntosActionContract,
   OntosApiContract,
@@ -1088,6 +1102,11 @@ export { coreActionCatalog } from './modules/actions/catalog.ts';
 export type { CoreActionDescriptor } from './modules/actions/catalog.ts';
 export { ONTOS_SPICEDB_SCHEMA } from './permissions/schema.ts';
 
+export { resolveSessionSubjectRead, SessionSubjectVerifier } from './auth/external-identity/session-subject.ts';
+export type {
+  SessionSubjectVerification,
+  SessionSubjectVerifierService,
+} from './auth/external-identity/session-subject.ts';
 export { bindingSubjectRead, readPrincipalBinding, resolveExternalSubjectRead } from './auth/external-identity/read.ts';
 export { GrantedProvisioningNamespaces } from './auth/external-identity/namespace-authority.ts';
 export type { GrantedProvisioningNamespacesService } from './auth/external-identity/namespace-authority.ts';

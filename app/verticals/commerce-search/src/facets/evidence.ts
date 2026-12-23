@@ -2,7 +2,11 @@ import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/c
 import type { CatalogSearchCandidate } from '@app/catalog-selection-contracts/catalog-search-facts';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import type { CatalogSearchValue } from '@app/catalog-selection-contracts/catalog-search-member';
-import { CoreSearchStructuredDocumentSchema } from '@app/core-runtime/search/structured/contracts';
+import {
+  CoreSearchStructuredDocumentSchema,
+  coreSearchStableDigest,
+  compareCoreSearchText,
+} from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Schema } from 'effect';
 
 import { FacetAttributeDefinitionRefSchema } from '@app/commerce-search-contracts/domain/facets';
@@ -40,6 +44,24 @@ export const FacetMappingOptionsSchema = Schema.Struct({
 });
 const invalid = () => new DiscoveryFacetInvalid({ code: 'invalid_facet_owner_facts' });
 type MappingPolicy = typeof FacetMappingOptionsSchema.Type;
+/**
+ * Facet selection is independent of the lexical profile. Do not mix documents indexed under different grants.
+ *
+ * `documentFormat` is the deliberate deploy-time rebuild rule: raising it makes every serving generation's facet
+ * binding differ from the expected one, so facets are withheld on that generation until its rebuild finishes. Raise
+ * it only for a layout change a serving reader depends on. The classification stamp change to
+ * `commerce.classification.v3.digest` deliberately did not (see `classificationDigestKey` in
+ * `projection/document/build.ts`): the periodic reconcile pass rebuilds each lane once instead.
+ */
+export const facetMappingBinding = (policy: MappingPolicy) =>
+  coreSearchStableDigest({
+    ...policy,
+    attributes: policy.attributes.map(facetKeyOf).toSorted(compareCoreSearchText),
+    axes: policy.axes
+      .map(({ definitionRef, enabled }) => [catalogSearchRefKey(definitionRef), enabled] as const)
+      .toSorted(([left], [right]) => compareCoreSearchText(left, right)),
+    documentFormat: 1,
+  });
 type CandidateInput = typeof Schema.Unknown.Type;
 type Facets = typeof CoreSearchStructuredDocumentSchema.Type.facets;
 type Value = Facets[number]['values'][number];
@@ -53,7 +75,19 @@ const publicValueOf = (value: CatalogSearchValue) =>
   Match.value(value).pipe(
     Match.discriminators('kind')({
       CONTROLLED: ({ valueRef }) => ({ kind: 'controlled', valueRef }),
-      MEASUREMENT: ({ amount, dimension, unit }) => ({ amount, dimension, kind: measurementKind, ...unit }),
+      MEASUREMENT: ({ amount, dimension, equivalents = [], unit }) => {
+        const measured = { amount, dimension, kind: measurementKind, ...unit };
+        return equivalents.length === 0
+          ? measured
+          : {
+              ...measured,
+              equivalents: equivalents.map((equivalent) => ({
+                amount: equivalent.amount,
+                dimension: equivalent.dimension,
+                ...equivalent.unit,
+              })),
+            };
+      },
       SPECIAL: ({ state }) => ({ kind: 'special', state }),
       TEXT: ({ text }) => ({ kind: 'text', text }),
     }),
@@ -82,9 +116,18 @@ const encodeFact = Effect.fn('CommerceSearch.encodeFacetFact')(function* encodeF
     return { entry: entryOf(key, publicValue) };
   }
   const amount = yield* toCoreDecimal(publicValue.amount);
+  // Catalog's equivalents let a range in another Unit find the same quantity without a new bucket.
+  const equivalents = yield* Effect.forEach(
+    publicValue.equivalents ?? [],
+    (equivalent) =>
+      toCoreDecimal(equivalent.amount).pipe(
+        Effect.map((converted) => ({ kind: numberKind, unit: facetUnitOf(equivalent), value: converted }) as const),
+      ),
+    { concurrency: 1 },
+  );
   return {
     entry: entryOf(key, { ...publicValue, amount }),
-    numeric: { kind: numberKind, unit: facetUnitOf(publicValue), value: amount } as const,
+    numerics: [{ kind: numberKind, unit: facetUnitOf(publicValue), value: amount } as const, ...equivalents],
   };
 });
 type EncodedFact = Effect.Success<ReturnType<typeof encodeFact>>;
@@ -93,11 +136,11 @@ const groupFacets = (facts: readonly EncodedFact[]) => {
   const facets = new Map<string, Map<string, Value>>();
   for (const {
     entry: { facet, term },
-    numeric,
+    numerics = [],
   } of facts) {
     const values = facets.get(facet) ?? new Map<string, Value>();
     values.set(term, { kind: termKind, value: term });
-    if (numeric !== undefined) {
+    for (const numeric of numerics) {
       values.set(`${numeric.unit}/${numeric.value}`, numeric);
     }
     facets.set(facet, values);

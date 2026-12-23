@@ -54,9 +54,12 @@ import type { StructuredNumberKey } from './paths.ts';
  * facets only, joined to the requested keys and grouped by distinct entry; no logical array of a
  * level is reassembled.
  *
- * Relations: `req` (the dictionary keys of the counted facets), `lf` (per entry and own filter
- * bit, the metric folds of the lifted paths), `tv` (per key and entry, the metric folds of the
- * carrying paths), `tc` (per key, the two entry counts).
+ * Relations: `req` (the dictionary keys of the counted facets), `lf` (entry eligibility masks
+ * or per-own-bit metric folds of lifted paths), `tv` (per key and entry, the metric folds of the
+ * carrying paths), `tc` (per key, the two entry counts), `rv<g>` (per entry, the extremes of every
+ * key and the folds of the lifted paths of unbucketed range counts that share an own filter bit),
+ * and `size` (how many rows `result` has, read by the total and by every lifted terms count instead
+ * of counting `result` once per reader).
  */
 
 const TERMS = 'terms';
@@ -70,6 +73,7 @@ const NUMBER_VALUE = sql`z.v`;
 const SELECTED_MINIMUM = sql`min(e.lo)`;
 const SELECTED_MAXIMUM = sql`max(e.hi)`;
 const PATH_DOC = sql`join doc d on d.entry_id = p.entry_id`;
+const ENTRY_COLUMN = sql`p.entry_id`;
 const LIFTED_COLUMNS = sql`p.entry_id, b.own_bit`;
 const CARRIED_COLUMNS = sql`x.key_id, x.own_bit, x.entry_id`;
 
@@ -179,23 +183,29 @@ const requestedKeysSql = (plan: StructuredSqlPlan): SQL => {
   return sql`select k.key_id, f.ci, f.own_bit, k.value_key from (values ${structuredSqlList(requests)}) f(facet_key, ci, own_bit, listed) join ${searchStructuredKeys} k on ${structuredScopePredicate(plan.scope, 'k')} and k.kind = ${structuredSqlInteger(STRUCTURED_KEY_KIND_TERM)} and k.facet_key = f.facet_key and (f.listed is null or k.value_key = any(f.listed))`;
 };
 
-/** Columns: `entry_id, own_bit, k<n>, m<n>`: per entry and own bit, the folds of its lifted paths. */
-const liftedFoldsSql = (compiled: CompiledStructuredQuery): SQL => {
-  const bits = [...new Set(termsCounts(compiled).map(({ request }) => ownBit(request.filterIndex)))];
+/**
+ * Without metric filters only existence matters. A passing live path qualifies every own bit
+ * (including zero); a single failure qualifies only its own bit. Discard all other paths before
+ * OR-ing failures so a multi-failure path cannot contribute any of its bits independently.
+ */
+const liftedFoldsSql = (compiled: CompiledStructuredQuery, bits: readonly number[], entryMask: boolean): SQL => {
+  if (entryMask) {
+    const nonzero = structuredIntegerArray(bits.filter((bit) => bit !== 0));
+    return sql`select p.entry_id, bool_or(p.fails = 0) as matched, bit_or(p.fails) as lifted from paths p where p.live and (p.fails = 0 or p.fails = any(${nonzero})) group by p.entry_id`;
+  }
   return sql`select ${structuredSqlList([LIFTED_COLUMNS, ...foldColumns(compiled)])} from paths p cross join unnest(${structuredIntegerArray(bits)}) b(own_bit) where p.live and (p.fails & ~b.own_bit) = 0 group by p.entry_id, b.own_bit`;
 };
 
 /** Columns: `key_id, own_bit, entry_id, k<n>, m<n>`. */
-const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan): SQL => {
+const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan, entryMask: boolean): SQL => {
   const facets = [...new Set(termsCounts(compiled).map(({ request }) => request.facet))];
   const productIncidences = structuredEntryTermIncidencesSql(scope, 'd', facets);
   const ownIncidences = structuredTermIncidencesSql(scope, structuredPathValues('p'), facets);
   // Expand each lifted entry or live path before joining the request dictionary. Otherwise a
   // nested loop with the dictionary outermost can repeat a physical segment probe for each key.
-  const productColumns = structuredSqlList([
-    sql`v.key_id, l.own_bit, l.entry_id`,
-    ...carriedFoldColumns(compiled, 'l'),
-  ]);
+  const productColumns = entryMask
+    ? sql`v.key_id, l.matched, l.lifted, l.entry_id`
+    : structuredSqlList([sql`v.key_id, l.own_bit, l.entry_id`, ...carriedFoldColumns(compiled, 'l')]);
   const ownColumns = structuredSqlList([sql`v.key_id, p.entry_id, p.fails`, ...pathFoldColumns(compiled)]);
   const matchedOwnColumns = structuredSqlList([
     sql`v.key_id, r.own_bit, v.entry_id`,
@@ -203,7 +213,9 @@ const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan): SQL => {
   ]);
   const productValues = sql`select ${productColumns} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences}) v`;
   const ownValues = sql`select ${ownColumns} from paths p cross join lateral (${ownIncidences}) v where p.live`;
-  const product = sql`select v.* from product_values v join req r on r.key_id = v.key_id and r.own_bit = v.own_bit`;
+  const product = entryMask
+    ? sql`select v.key_id, r.own_bit, v.entry_id from product_values v join req r on r.key_id = v.key_id where v.matched or (v.lifted & r.own_bit) <> 0`
+    : sql`select v.* from product_values v join req r on r.key_id = v.key_id and r.own_bit = v.own_bit`;
   const own = sql`select ${matchedOwnColumns} from own_values v join req r on r.key_id = v.key_id where (v.fails & ~r.own_bit) = 0`;
   return sql`with product_values as materialized (${productValues}), own_values as materialized (${ownValues}) select ${structuredSqlList([CARRIED_COLUMNS, ...combinedFoldColumns(compiled)])} from (${product} union all ${own}) x group by x.key_id, x.own_bit, x.entry_id`;
 };
@@ -216,17 +228,40 @@ const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan): SQL => {
 const hypotheticalMember = (compiled: CompiledStructuredQuery): SQL => {
   const joined = matchingFilters(compiled).map((filter, index) => {
     const real = structuredMetricColumn(AGG, filter.metricIndex);
-    const known = foldColumn('tv', 'k', index);
-    const minimum = foldColumn('tv', 'm', index);
+    const known = foldColumn(AGG, 'k', index);
+    const minimum = foldColumn(AGG, 'm', index);
     const joinedMinimum = sql`least(${minimum}, ${real})`;
-    return sql`(case when tv.own_bit <> 0 and a.matched_count > 0 then ${real} is not null and ${known} and ${structuredBoundsSql(joinedMinimum, filter)} else ${known} and ${structuredBoundsSql(minimum, filter)} end)`;
+    return sql`(case when a.own_bit <> 0 and a.matched_count > 0 then ${real} is not null and ${known} and ${structuredBoundsSql(joinedMinimum, filter)} else ${known} and ${structuredBoundsSql(minimum, filter)} end)`;
   });
   return structuredSqlAll([fixedMetricsHold(compiled), ...joined]);
 };
 
+/**
+ * Append the single real aggregate for each entry to its distinct carrying rows. Only that
+ * row supplies matched_count and metric values, so partition maxima broadcast them unchanged
+ * (including unknown metrics). Remove the seed after the window, never joining each incidence
+ * back to a potentially underestimated materialized agg.
+ */
+const termsWithMembershipSql = (compiled: CompiledStructuredQuery): SQL => {
+  const metrics = [...new Set(structuredMetricFilters(compiled).map(({ filter }) => filter.metricIndex))];
+  const real = [sql`matched_count`, ...metrics.map((index) => structuredSqlName('u', index))];
+  const carried = [sql`key_id`, sql`own_bit`, ...carriedFoldColumns(compiled, 'tv')];
+  const values = structuredSqlList([sql`entry_id`, ...carried, ...real.map((column) => sql`null as ${column}`)]);
+  const seeds = structuredSqlList([sql`entry_id`, ...carried.map(() => sql`null`), ...real]);
+  const columns = structuredSqlList([...carried, ...real.map((column) => sql`max(${column}) over w as ${column}`)]);
+  return sql`select ${columns} from (select ${values} from tv union all select ${seeds} from agg) tv window w as (partition by entry_id)`;
+};
+
 /** Columns: `key_id, hyp, carried`. */
-const termsTotalsSql = (compiled: CompiledStructuredQuery): SQL =>
-  sql`select tv.key_id, count(*) filter (where ${hypotheticalMember(compiled)}) as hyp, count(*) filter (where tv.own_bit <> 0 and ${structuredMemberPredicate(compiled, AGG, null)}) as carried from tv join agg a on a.entry_id = tv.entry_id group by tv.key_id`;
+const termsTotalsSql = (compiled: CompiledStructuredQuery): SQL => {
+  if (
+    structuredMetricFilters(compiled).length === 0 &&
+    termsCounts(compiled).every(({ request }) => request.filterIndex === null)
+  ) {
+    return sql`select key_id, count(*) as hyp, 0::bigint as carried from tv group by key_id`;
+  }
+  return sql`select a.key_id, count(*) filter (where ${hypotheticalMember(compiled)}) as hyp, count(*) filter (where a.own_bit <> 0 and ${structuredMemberPredicate(compiled, AGG, null)}) as carried from (${termsWithMembershipSql(compiled)}) a where a.key_id is not null group by a.key_id`;
+};
 
 /**
  * The relations the terms counts share, as `name, body` pairs in dependency order; empty when the
@@ -234,20 +269,39 @@ const termsTotalsSql = (compiled: CompiledStructuredQuery): SQL =>
  */
 export const structuredTermsCountRelations = (
   plan: StructuredSqlPlan,
-): readonly { readonly body: SQL; readonly name: string }[] =>
-  termsCounts(plan.compiled).length === 0
-    ? []
-    : [
-        { body: requestedKeysSql(plan), name: 'req' },
-        { body: liftedFoldsSql(plan.compiled), name: 'lf' },
-        { body: carriedValuesSql(plan), name: 'tv' },
-        { body: termsTotalsSql(plan.compiled), name: 'tc' },
-      ];
+): readonly { readonly body: SQL; readonly name: string }[] => {
+  const counts = termsCounts(plan.compiled);
+  if (counts.length === 0) {
+    return [];
+  }
+  const bits = [...new Set(counts.map(({ request }) => ownBit(request.filterIndex)))];
+  const entryMask = bits.length > 1 && structuredMetricFilters(plan.compiled).length === 0;
+  return [
+    { body: requestedKeysSql(plan), name: 'req' },
+    { body: liftedFoldsSql(plan.compiled, bits, entryMask), name: 'lf' },
+    { body: carriedValuesSql(plan, entryMask), name: 'tv' },
+    { body: termsTotalsSql(plan.compiled), name: 'tc' },
+  ];
+};
 
 const termsCountValue = (request: TermsCount): SQL =>
   request.filterIndex === null
     ? sql`coalesce(tc.hyp, 0)`
-    : sql`coalesce(tc.hyp, 0) + (select count(*) from result) - coalesce(tc.carried, 0)`;
+    : sql`coalesce(tc.hyp, 0) + (select n from size) - coalesce(tc.carried, 0)`;
+
+/** The name of the relation holding how many rows `result` has, counted once per statement. */
+export const STRUCTURED_RESULT_SIZE = 'size';
+
+/**
+ * The size of the `result` relation as one relation, `n`: the total and every terms count whose own
+ * filter is lifted read it. Counting `result` per reader scanned the materialized population once
+ * per count column; one relation is one scan, however many readers it has.
+ */
+export const structuredResultSizeSql = (): SQL => sql`select count(*)::integer as n from result`;
+
+/** Whether the statement reads the size of `result`: a requested total or a lifted terms count. */
+export const structuredReadsResultSize = (compiled: CompiledStructuredQuery, total: boolean): boolean =>
+  total || termsCounts(compiled).some(({ request }) => request.filterIndex !== null);
 
 /**
  * Listed values keep the request order and may count zero (a value the scope never allocated
@@ -274,12 +328,117 @@ const bucketIndex = (value: SQL, boundaries: readonly string[]): SQL =>
 const bucketCounts = (counted: SQL, boundaries: readonly string[]): SQL =>
   sql`(select jsonb_agg(coalesce(c.n, 0) order by g.bucket) from generate_series(0, ${structuredSqlInteger(boundaries.length)}) g(bucket) left join (${counted}) c on c.bucket = g.bucket)`;
 
-const countObject = (min: SQL, max: SQL, buckets: SQL | undefined): SQL =>
+const countObject = (min: SQL, max: SQL, buckets?: SQL): SQL =>
   sql`jsonb_build_object('buckets', ${buckets ?? NULL_JSONB}, 'max', ${decimalText(max)}, 'min', ${decimalText(min)})`;
 
 /** The values of one (facet, unit) a path `p` of entry `d` carries: its entry part and its own. Column `v`. */
 const pathNumbersSql = (scope: StructuredSqlScope, key: StructuredNumberKey): SQL =>
   sql`${structuredEntryNumberIncidencesSql(scope, 'd', key)} union all ${structuredNumberIncidencesSql(scope, structuredPathValues('p'), key)}`;
+
+const numberKeyOf = (plan: StructuredSqlPlan, request: RangeCount): StructuredNumberKey => ({
+  facet: request.facet,
+  keyId: plan.numberKeyIds.get(request.facetUnit) ?? STRUCTURED_NO_KEY_ID,
+  summaryKey: structuredNumberSummaryKey(request.facet, request.unit),
+});
+
+/** An entry of a range count's lifted paths stays a member: its fixed metrics and its folds hold. */
+const rangeHolds = (compiled: CompiledStructuredQuery): SQL =>
+  structuredSqlAll([fixedMetricsHold(compiled), foldsHold(compiled, 'e')]);
+
+/** The extremes of one key on one path, columns `lo, hi`: one row per path, null without a value. */
+const pathExtremesSql = (scope: StructuredSqlScope, key: StructuredNumberKey): SQL =>
+  sql`select min(z.v) as lo, max(z.v) as hi from (${pathNumbersSql(scope, key)}) z`;
+
+/** Unbucketed range counts with the same own filter bit, and the distinct keys they read. */
+interface RangeGroup {
+  readonly counts: readonly { readonly index: number; readonly request: RangeCount }[];
+  readonly filterIndex: number | null;
+  /** One request per distinct facet unit, in request order; key column k reads `keys[k]`. */
+  readonly keys: readonly RangeCount[];
+}
+
+/**
+ * Range counts without buckets that share their own filter bit with another such count, one group
+ * per bit in request order. The counts of a group lift the same filter, so they select the same
+ * paths and the same folds; only the key they read differs. A count alone on its bit, and every
+ * bucketed count, keeps its own pass.
+ */
+const rangeGroups = (compiled: CompiledStructuredQuery): readonly RangeGroup[] => {
+  const byBit = new Map<number, { index: number; request: RangeCount }[]>();
+  for (const [index, request] of compiled.counts.entries()) {
+    if (request.kind === RANGE && request.buckets === undefined) {
+      const bit = ownBit(request.filterIndex);
+      byBit.set(bit, [...(byBit.get(bit) ?? []), { index, request }]);
+    }
+  }
+  return [...byBit.values()].flatMap((counts) => {
+    const [first] = counts;
+    if (first === undefined || counts.length < 2) {
+      return [];
+    }
+    const keys = new Map<string, RangeCount>();
+    for (const { request } of counts) {
+      if (!keys.has(request.facetUnit)) {
+        keys.set(request.facetUnit, request);
+      }
+    }
+    return [{ counts, filterIndex: first.request.filterIndex, keys: [...keys.values()] }];
+  });
+};
+
+/** Name of the relation of the range group at `index` of `rangeGroups`. */
+const rangeGroupName = (index: number): string => `rv${Math.trunc(index)}`;
+
+/**
+ * The lifted paths of one group, once: per entry the minimum `lo<k>` and maximum `hi<k>` of every
+ * key k of the group and the folds. It is the per-count pass of `rangeCountSql` with one lateral per
+ * distinct key instead of one pass per count; every path still yields one row, so the folds are
+ * the same.
+ */
+const rangeGroupSql = (plan: StructuredSqlPlan, group: RangeGroup): SQL => {
+  const extremes = group.keys.flatMap((_, column) => [
+    sql`min(${structuredSqlName('n', column)}.lo) as ${structuredSqlName('lo', column)}`,
+    sql`max(${structuredSqlName('n', column)}.hi) as ${structuredSqlName('hi', column)}`,
+  ]);
+  const laterals = sql.join(
+    group.keys.map(
+      (request, column) =>
+        sql`left join lateral (${pathExtremesSql(plan.scope, numberKeyOf(plan, request))}) ${structuredSqlName('n', column)} on true`,
+    ),
+    sql` `,
+  );
+  const columns = structuredSqlList([ENTRY_COLUMN, ...extremes, ...foldColumns(plan.compiled)]);
+  return sql`select ${columns} from paths p ${PATH_DOC} ${laterals} where ${liftedPath(group.filterIndex)} group by p.entry_id`;
+};
+
+/**
+ * The relations the grouped range counts read, `rv<g>` per group in `rangeGroups` order; empty
+ * when no two unbucketed range counts share an own filter bit.
+ */
+export const structuredRangeCountRelations = (
+  plan: StructuredSqlPlan,
+): readonly { readonly body: SQL; readonly name: string }[] =>
+  rangeGroups(plan.compiled).map((group, index) => ({ body: rangeGroupSql(plan, group), name: rangeGroupName(index) }));
+
+/** The relation and key column of every grouped range count, by count index. */
+const groupedRangeCounts = (
+  compiled: CompiledStructuredQuery,
+): ReadonlyMap<number, { readonly column: number; readonly group: number }> =>
+  new Map(
+    rangeGroups(compiled).flatMap(({ counts, keys }, group) =>
+      counts.map(({ index, request }) => [
+        index,
+        { column: keys.findIndex((key) => key.facetUnit === request.facetUnit), group },
+      ]),
+    ),
+  );
+
+/** The extremes of a grouped range count: its key's columns of its group's relation. */
+const groupedRangeCountSql = (compiled: CompiledStructuredQuery, group: number, column: number): SQL => {
+  const minimum = sql`min(e.${structuredSqlName('lo', column)})`;
+  const maximum = sql`max(e.${structuredSqlName('hi', column)})`;
+  return sql`(select ${countObject(minimum, maximum)} from ${sql.raw(rangeGroupName(group))} e join agg a on a.entry_id = e.entry_id where ${rangeHolds(compiled)})`;
+};
 
 /**
  * Extremes: the own range filter is lifted and the values of the (facet, unit) are read from the
@@ -288,13 +447,9 @@ const pathNumbersSql = (scope: StructuredSqlScope, key: StructuredNumberKey): SQ
  */
 const rangeCountSql = (plan: StructuredSqlPlan, request: RangeCount): SQL => {
   const { compiled } = plan;
-  const key: StructuredNumberKey = {
-    facet: request.facet,
-    keyId: plan.numberKeyIds.get(request.facetUnit) ?? STRUCTURED_NO_KEY_ID,
-    summaryKey: structuredNumberSummaryKey(request.facet, request.unit),
-  };
+  const key = numberKeyOf(plan, request);
   const lifted = liftedPath(request.filterIndex);
-  const holds = structuredSqlAll([fixedMetricsHold(compiled), foldsHold(compiled, 'e')]);
+  const holds = rangeHolds(compiled);
   const folds = foldColumns(compiled);
   const selected = sql`select ${structuredSqlList([SELECTED_COLUMNS, ...folds])} from paths p ${PATH_DOC} left join lateral (select min(z.v) as lo, max(z.v) as hi from (${pathNumbersSql(plan.scope, key)}) z) n on true where ${lifted} group by p.entry_id`;
   const { buckets } = request;
@@ -324,12 +479,20 @@ const metricCountSql = (plan: StructuredSqlPlan, request: MetricCount): SQL => {
 /**
  * One scalar jsonb expression per count request, in request order: `StructuredTermsCountRow` for
  * a terms count, `StructuredRangeCountRow` otherwise. They read `doc`, `paths`, `agg`, `result`
- * and the relations of `structuredTermsCountRelations`.
+ * and the relations of `structuredTermsCountRelations` and `structuredRangeCountRelations`.
  */
-export const structuredCountExpressions = (plan: StructuredSqlPlan): readonly SQL[] =>
-  plan.compiled.counts.map((request, index) => {
+export const structuredCountExpressions = (plan: StructuredSqlPlan): readonly SQL[] => {
+  const grouped = groupedRangeCounts(plan.compiled);
+  return plan.compiled.counts.map((request, index) => {
     if (request.kind === TERMS) {
       return termsCountSql(request, index);
     }
-    return request.kind === RANGE ? rangeCountSql(plan, request) : metricCountSql(plan, request);
+    if (request.kind !== RANGE) {
+      return metricCountSql(plan, request);
+    }
+    const shared = grouped.get(index);
+    return shared === undefined
+      ? rangeCountSql(plan, request)
+      : groupedRangeCountSql(plan.compiled, shared.group, shared.column);
   });
+};
