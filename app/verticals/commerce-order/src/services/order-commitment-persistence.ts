@@ -5,7 +5,7 @@ import { PricingQuotationBindingSchema, PricingQuotationIssuedSchema } from '@ap
 import type { ConsumeOrderPurchaseApprovalResult } from '@app/commerce-customer-context/api/consume-order-purchase-approval-action';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema, Predicate } from 'effect';
 import { Hex } from 'effect/encoding';
 import {
@@ -945,6 +945,7 @@ export const makeOrderCommitmentPersistence = (
           eq(commitmentAttempts.tenantId, ownerScope.tenantId),
           eq(commitmentAttempts.legalEntityId, ownerScope.legalEntityId),
           eq(commitmentAttempts.buyerPrincipalId, buyerPrincipalId),
+          isNull(commitmentAttempts.submissionId),
           eq(commitmentAttempts.commitmentCorrelationId, input.commitmentCorrelationId),
         ),
       )
@@ -1008,6 +1009,7 @@ export const makeOrderCommitmentPersistence = (
           eq(commitmentAttempts.tenantId, ownerScope.tenantId),
           eq(commitmentAttempts.legalEntityId, ownerScope.legalEntityId),
           eq(commitmentAttempts.buyerPrincipalId, buyerPrincipalId),
+          isNull(commitmentAttempts.submissionId),
           eq(commitmentAttempts.commitmentCorrelationId, input.commitmentCorrelationId),
         ),
       )

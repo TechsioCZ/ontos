@@ -265,7 +265,7 @@ it.layer(databaseLayer, { excludeTestServices: true, timeout: 120_000 })((suite)
         const [journal] = yield* test.admin.unsafe<{ readonly count: number }>(
           'select count(*)::integer as count from drizzle.__drizzle_migrations_commerce_order',
         );
-        expect(journal?.count).toBe(14);
+        expect(journal?.count).toBe(15);
         const [grants] = yield* test.admin.unsafe<{
           readonly can_delete: boolean;
           readonly can_truncate: boolean;
