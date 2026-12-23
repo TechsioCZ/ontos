@@ -38,7 +38,23 @@ const line = Schema.Struct({
   ...measure,
   ...selection,
   configuration: Schema.Array(
-    Schema.Struct({ definition: catalog('ConfigurationDefinition'), unit: Schema.optionalKey(text), value: text }),
+    Schema.Struct({
+      choiceKey: text.pipe(Schema.brand('CatalogConfigurationChoiceKey')),
+      definition: catalog('ConfigurationDefinition'),
+      unit: Schema.optionalKey(text),
+      value: text,
+    }),
+  ).check(
+    Schema.makeFilter((choices) => {
+      const [first] = choices;
+      return (
+        new Set(choices.map(({ choiceKey }) => choiceKey)).size === choices.length &&
+        choices.every(
+          ({ definition }) =>
+            definition.id === first?.definition.id && definition.revision === first.definition.revision,
+        )
+      );
+    }),
   ),
   normalization: Schema.optionalKey(Schema.Struct({ ...measure, rule: catalog('QuantityRule') })),
   packageOption: Schema.optionalKey(

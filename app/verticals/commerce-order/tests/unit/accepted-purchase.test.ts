@@ -143,3 +143,17 @@ it('requires a verified pickup point or explicit no-delivery evidence for this s
   expect(valid({ ...purchase, deliveryDestination: noDelivery })).toBe(true);
   expect(valid({ ...purchase, deliveryDestination: { ...noDelivery, submissionId: 'other' } })).toBe(false);
 });
+
+it('requires distinct choice keys under one configuration definition revision', () => {
+  const purchase = acceptedPurchase();
+  const [line] = purchase.lines;
+  const definition = { ...line.product, kind: 'ConfigurationDefinition' };
+  const first = { choiceKey: 'finish', definition, value: 'red' };
+  const second = { ...first, choiceKey: 'length', value: '30' };
+  const accepts = (choice: typeof first) =>
+    valid({ ...purchase, lines: [{ ...line, configuration: [first, choice] }] });
+  expect(accepts(second)).toBe(true);
+  expect(accepts(first)).toBe(false);
+  expect(accepts({ ...second, definition: { ...definition, id: 'other' } })).toBe(false);
+  expect(accepts({ ...second, definition: { ...definition, revision: 3 } })).toBe(false);
+});

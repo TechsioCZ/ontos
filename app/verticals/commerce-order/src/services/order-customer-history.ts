@@ -41,21 +41,55 @@ type Authorize<E, R> = (request: Candidate & { readonly principalId: string; rea
   R
 >;
 
-const intent = (line: AcceptedPurchase['lines'][number]) => ({
-  catalogSelection: {
-    configuration: line.configuration,
-    product: line.product,
-    variant: line.variant,
-    ...(line.packageOption && { packageOption: line.packageOption.option }),
-    ...(line.set && { setComposition: line.set.composition }),
-  },
-  requestedQuantity: {
-    unit: line.unit,
-    value: line.quantity,
-    ...(line.packageOption && { packageContentBasis: line.packageOption.content }),
-  },
-  sourceLineRef: line.lineId,
-});
+const intent = (line: AcceptedPurchase['lines'][number]) => {
+  const ref = (type: string, resourceId: string) => ({
+    moduleId: 'commerce.catalog',
+    resourceId,
+    resourceType: `commerce.catalog.${type}`,
+    tenantId: line.product.tenantId,
+  });
+  const revision = (type: string, source: { readonly id: string; readonly revision: number }) => ({
+    revision: String(source.revision),
+    sourceRef: ref(type, source.id),
+  });
+  const [first] = line.configuration;
+  const contentRevision = line.packageOption && revision('package-definition', line.packageOption.content);
+  return {
+    catalogSelection: {
+      configuration:
+        first === undefined
+          ? { kind: 'NONE' as const }
+          : {
+              definitionRevision: revision('configuration-definition', first.definition),
+              kind: 'CONFIGURED' as const,
+              value: Object.fromEntries(
+                line.configuration.map(({ choiceKey, unit, value }) => [
+                  choiceKey,
+                  unit === undefined ? value : { unit, value },
+                ]),
+              ),
+            },
+      productRef: ref('product', line.product.id),
+      variantRef: ref('variant', line.variant.id),
+      ...(line.packageOption &&
+        contentRevision && {
+          packageOption: {
+            contentRevision,
+            packageOptionRef: ref('package-option', line.packageOption.option.id),
+          },
+        }),
+      ...(line.set === undefined
+        ? { variantKind: 'ATOMIC' as const }
+        : { setCompositionRevision: revision('set-composition', line.set.composition), variantKind: 'SET' as const }),
+    },
+    requestedQuantity: {
+      unitRef: ref('unit', line.unit),
+      value: line.quantity,
+      ...(contentRevision && { packageContentBasis: contentRevision }),
+    },
+    sourceLineRef: line.lineId,
+  };
+};
 
 /** Internal projection over scoped, validated v2 records in owner order.
  * Owner failures stay in the Effect error channel, including on list reads. */
