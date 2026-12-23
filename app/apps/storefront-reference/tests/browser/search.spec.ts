@@ -378,12 +378,12 @@ test.describe('interactive search', () => {
     await page.goto(search);
     const main = page.getByRole('main');
     const links = main.getByRole('link');
-    await expect(links).toHaveCount(7);
+    await expect(links).toHaveCount(9);
     expect(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href')))).toEqual([
       '/cs/p/3',
       '/cs/p/1',
       '/cs/p/2',
-      ...categories.map((item) => item.link.url),
+      ...categories.flatMap((item) => [item.link.url, `/category?category=${item.categoryId}&lang=cs-CZ`]),
       ...content.map((item) => item.link.url),
     ]);
     const total = main.locator('section:has(ol) > p');
@@ -430,7 +430,7 @@ test.describe('interactive search', () => {
     const stock = page.locator('main input[type=checkbox][id$="-stock"]');
     await stock.click();
     await expect(page).toHaveURL(/stock/u);
-    await expect(page.locator('main aside > p:not(:empty)')).toBeVisible();
+    await expect(page.getByRole('complementary').getByText('Počty u filtrů nyní nelze určit')).toBeVisible();
     await expect(page.locator('main aside fieldset')).toHaveCount(0);
     await expect(stock).toBeChecked();
     await stock.click();

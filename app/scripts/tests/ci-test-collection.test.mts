@@ -1812,14 +1812,17 @@ it('separates the Shell replay files into one bounded whole task, outside every 
   }
 });
 
-it('selects the reviewed role file exactly once outside all thirty numbered Shell shards', () => {
+it('selects the reviewed role file exactly once outside all numbered Shell shards', () => {
   const task = 'whole:reviewed-people-apply';
   const file = 'tests/integration/reviewed-people-apply.test.ts';
   const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
   expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
   const shards = tasks.filter((candidate) => candidate.startsWith(shellShardPrefix));
-  expect(shards).toHaveLength(30);
+  expect(shards.length).toBeGreaterThan(0);
+  expect(shards.toSorted()).toEqual(
+    Array.from({ length: shards.length }, (_, index) => `${shellShardPrefix}${index + 1}/${shards.length}`).toSorted(),
+  );
   const [whole, ...ordinary] = integrationCommands(read(integrationExecutorFile), [task, ...shards]);
   expect(whole).toContain('test:integration');
   expect(whole).toContain(file);

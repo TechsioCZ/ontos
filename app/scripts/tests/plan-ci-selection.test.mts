@@ -92,6 +92,7 @@ const BOOTSTRAP_NAME = 'Deployment Bootstrap and Node Federation Proof';
 const CORE_RUNTIME_MIGRATIONS = 'whole:core-runtime-migrations';
 const CUSTOMER_CONTEXT_MIGRATIONS = 'whole:customer-context-migrations';
 const PARTY_MIGRATIONS = 'whole:party-migrations';
+const isShellShard = (candidate: string) => candidate.startsWith('./apps/shell-super-app#');
 const ownerTasks = (entries: typeof templates.integration) => entries.flatMap(({ tasks }) => tasks ?? []);
 const sorted = (values: readonly string[]) => values.toSorted((left, right) => left.localeCompare(right));
 
@@ -287,6 +288,8 @@ it('selects the whole Shell replay exactly once whenever Shell is affected, and 
   expect(knownTask(task)).toBe(true);
   expect(knownTask(`${task}-unknown`)).toBe(false);
   expect(knownTask('whole:unknown')).toBe(false);
+  const shards = ownerTasks(templates.integration).filter(isShellShard).toSorted();
+  expect(shards.length).toBeGreaterThan(0);
   for (const changedPath of [
     'app/apps/shell-super-app/tests/integration/agent-entities-replay.test.ts',
     'app/apps/shell-super-app/src/internal.ts',
@@ -299,9 +302,7 @@ it('selects the whole Shell replay exactly once whenever Shell is affected, and 
       ownerTasks(selected.integration).filter((candidate) => candidate === task),
       changedPath,
     ).toEqual([task]);
-    expect(
-      ownerTasks(selected.integration).filter((candidate) => candidate.startsWith('./apps/shell-super-app#')),
-    ).toHaveLength(30);
+    expect(ownerTasks(selected.integration).filter(isShellShard).toSorted(), changedPath).toEqual(shards);
   }
   expect(ownerTasks(plan(`app/${FINANCE_DIRECTORY}/src/internal.ts`).integration)).not.toContain(task);
   const full = planCiChecks({
