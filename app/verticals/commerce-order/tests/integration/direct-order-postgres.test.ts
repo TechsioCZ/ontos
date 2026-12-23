@@ -215,25 +215,29 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     );
   }
 
-  suite.effect('rejects a conflicting submission and fences a late commit after closure', () =>
-    Effect.gen(function* closure() {
-      const scope = yield* freshScope;
-      const { commit, prepare } = yield* directOrderInput(scope);
-      yield* request(scope, (s) => s.prepare(prepare));
-      const conflict = {
-        ...prepare,
-        binding: { ...prepare.binding, attemptId: DirectBindingSchema.fields.attemptId.make(yield* uuid) },
-      };
-      yield* request(scope, (s) => s.prepare(conflict)).pipe(Effect.flip);
-      const other = yield* directOrderInput(scope, 'GUEST', 'two');
-      yield* request(scope, (s) => s.prepare({ ...prepare, bundle: other.prepare.bundle })).pipe(Effect.flip);
-      yield* request(scope, (s) => s.record(commit.proofs));
-      expect(yield* request(scope, (s) => s.close(commit))).toMatchObject({ status: 'CLOSED' });
-      yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip);
-      expect(yield* request(scope, (s) => s.outcome(prepare.binding))).toMatchObject({ status: 'CLOSED' });
-      expect(yield* history(scope)).toEqual([]);
-    }),
-  );
+  for (const kind of ['GUEST', 'RETAIL', 'COUNTERPARTY'] as const) {
+    suite.effect(`only permits replacement after closing the conflicting ${kind} attempt`, () =>
+      Effect.gen(function* closure() {
+        const scope = yield* freshScope;
+        const { commit, prepare } = yield* directOrderInput(scope, kind);
+        yield* request(scope, (s) => s.prepare(prepare));
+        const conflict = {
+          ...prepare,
+          binding: { ...prepare.binding, attemptId: DirectBindingSchema.fields.attemptId.make(yield* uuid) },
+        };
+        yield* request(scope, (s) => s.prepare(conflict)).pipe(Effect.flip);
+        const other = yield* directOrderInput(scope, 'GUEST', 'two');
+        yield* request(scope, (s) => s.prepare({ ...prepare, bundle: other.prepare.bundle })).pipe(Effect.flip);
+        yield* request(scope, (s) => s.record(commit.proofs));
+        expect(yield* request(scope, (s) => s.close(commit))).toMatchObject({ status: 'CLOSED' });
+        yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip);
+        expect(yield* request(scope, (s) => s.outcome(prepare.binding))).toMatchObject({ status: 'CLOSED' });
+        expect(yield* history(scope)).toEqual([]);
+        expect(yield* request(scope, (s) => s.prepare(conflict))).toEqual({ revision: 1, status: 'READY' });
+        yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip);
+      }),
+    );
+  }
 
   suite.effect('refuses missing, substituted and cross-purchase guarantees or an understated value', () =>
     Effect.gen(function* proofIdentity() {
@@ -249,6 +253,9 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         monetaryAmount: { ...commit.purchaseValue.monetaryAmount, amount: '199' },
       });
       for (const changed of [
+        { ...commit, authority: { ...commit.authority, decision: 'REVOKED' as const } },
+        { ...commit, authority: { ...commit.authority, expectedRevision: 2 } },
+        { ...commit, authority: { ...commit.authority, protectedThroughCommit: false } },
         { ...commit, proofs: replaced },
         { ...commit, proofs: other.commit.proofs },
         { ...commit, purchaseValue: lower },
@@ -376,7 +383,12 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
             onSuccess: (outcome) => outcome.status === 'COMMITTED' || 'orderRef' in outcome || 'orderNumber' in outcome,
           }),
         );
-      expect(yield* visible(scope, foreign)).toBe(false);
+      expect(yield* request(scope, (s) => s.outcome(foreign))).toEqual({ status: 'UNKNOWN' });
+      expect(
+        yield* request(scope, (s) =>
+          s.outcome({ ...foreign, attemptId: DirectBindingSchema.fields.attemptId.make('unknown') }),
+        ),
+      ).toEqual({ status: 'UNKNOWN' });
       yield* request(scope, (s) => s.commit({ ...commit, binding: foreign })).pipe(Effect.flip);
       for (const other of [
         scopeOf(yield* uuid, prepare.binding.legalEntityId),

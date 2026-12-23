@@ -7,6 +7,7 @@ import { expect, it, rs } from 'effect-rstest';
 import { CommitDirectSchema } from '../../shared/domain/direct-order.ts';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 import { commitOrderAction } from '../../src/actions/commit-order.action.ts';
+import { requiresPurchaseRecovery } from '../../src/services/order-authorization-overlay.ts';
 import { ApprovalOwnerGateway } from '../../src/services/approval-owner-gateway.ts';
 import type { OrderCommitmentServices } from '../../src/services/order-commitment.service.ts';
 import { commerceOrderRegistration } from '../../vertical.registration.ts';
@@ -67,7 +68,7 @@ const setup = Effect.fn('DirectOrderActionTest.setup')(function* setup(mode: 'al
   const harness = yield* makeActionTestHarness({
     access: mode === 'denied' ? 'denied' : 'allowed',
     onOwnerAuthorization: () => 'allowed',
-    onOwnerReplayAuthorization: ({ ownerFacts }) => (ownerFacts?.['purchasePath'] === 'direct' ? 'denied' : 'allowed'),
+    onOwnerReplayAuthorization: (input) => (requiresPurchaseRecovery(input) ? 'denied' : 'allowed'),
     ownerRegistration: commerceOrderRegistration,
     services: [bindActionTestServices(commitOrderAction, services)],
   });

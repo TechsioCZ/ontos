@@ -9,6 +9,7 @@ import type { OrderStaffRecord } from '../../shared/domain/order-staff-record.ts
 import { directOrderFacts } from './accepted-order-facts.ts';
 import { acceptedOrderColumns, acceptedOrderOf } from './accepted-order-read.ts';
 import type { StoredAcceptedOrder } from './accepted-order-read.ts';
+import { quantityText } from './order-cancellation.service.ts';
 import { acceptanceBundles, commitmentAttempts, committedOrders, consumptionObligations } from '../db/schema.ts';
 
 /** One committed Order of a Legal Entity, as staff read and search it. */
@@ -183,9 +184,9 @@ export const orderDetailRows = Effect.fn('OrderStaffRecords.detail')(function* d
       return {
         ...line,
         lastCancellation: {
-          cancelled: Decimal.format(cancelled),
+          cancelled: quantityText(cancelled),
           dispatchRevision: change.dispatchRevision,
-          remaining: Decimal.format(remaining),
+          remaining: quantityText(remaining),
           shipped: change.shipped,
         },
       };

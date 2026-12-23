@@ -117,6 +117,15 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
     return yield* Effect.fail('A payment term is required');
   }
   const commit = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema))({
+    authority: {
+      ...times,
+      decision: 'GRANTED',
+      expectedRevision: 1,
+      issuer: 'commerce.customer-context',
+      proofId: 'purchase-revalidation',
+      protectedThroughCommit: true,
+      submissionProof: purchase.authority.proof,
+    },
     binding,
     expectedRevision: 1,
     proofs: {
