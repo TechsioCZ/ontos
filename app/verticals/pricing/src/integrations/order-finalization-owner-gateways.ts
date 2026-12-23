@@ -146,6 +146,7 @@ export const pricingFinalizationOwnerGateways = Effect.fn('PricingFinalization.o
       !sameBinding(prepared.binding, binding) ||
       prepared.tenantId !== scope.tenantId ||
       prepared.legalEntityId !== scope.legalEntityId ||
+      prepared.buyerPrincipalId === undefined ||
       !finalizationBuyerMatchesSubject(prepared.buyerPrincipalId, scope.principalId) ||
       DateTime.isGreaterThan(prepared.observedAt, now) ||
       !DateTime.isGreaterThan(prepared.validUntil, now)

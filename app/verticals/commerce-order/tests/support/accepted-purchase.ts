@@ -75,6 +75,7 @@ export const acceptedPurchase = (
     ...scope,
     authority: {
       decision: 'GRANTED',
+      profileState: 'ACTIVE',
       ...scope,
       buyer,
       checkedAt: '2026-01-01T10:00:04Z',
