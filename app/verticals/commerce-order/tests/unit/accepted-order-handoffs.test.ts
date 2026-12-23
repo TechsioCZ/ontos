@@ -38,7 +38,10 @@ const record = Effect.fn('Test.record')(function* record(withPrivacy: boolean) {
     bundle,
     row: {
       ...binding,
+      approvalRequestId: null,
       bundle: yield* Schema.encodeEffect(Schema.toCodecJson(DirectBundleSchema))(bundle),
+      bundleApprovalRequestId: null,
+      buyerPrincipalId: null,
       committedAt: DateTime.toDateUtc(committedAt),
       orderId,
       orderNumber,
@@ -49,6 +52,7 @@ const record = Effect.fn('Test.record')(function* record(withPrivacy: boolean) {
         orderNumber,
         orderRef,
         paymentAuthorizationId: commit.proofs.payment.authorizationId,
+        version: 'accepted-order.v2',
       },
     },
   };
