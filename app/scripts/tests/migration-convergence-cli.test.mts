@@ -1,71 +1,42 @@
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Stream } from 'effect';
+import { Effect, FileSystem } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { CORE_MIGRATION_MANIFEST } from '../../packages/core-runtime/scripts/migration-equivalence.mts';
 import { PARTY_MIGRATION_MANIFESTS } from '../../verticals/party-registry/scripts/migration-equivalence.mts';
 import { checkOwnerSnapshot } from '../migration-convergence-cli.mts';
-import { collectToolingProcess } from './tooling-process-fixture.mts';
 
-const CHECK_TIMEOUT = '60 seconds';
+// These are independent CLI controls, not the migration implementation. Wait for the OS exit
+// status and both output streams together; success text alone must never pass a stalled check.
+const runControl = (command: string, args: readonly string[], cwd: string) => {
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: 'utf-8',
+    killSignal: 'SIGKILL',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 60_000,
+  });
+  const detail = `${command}: ${result.error?.message ?? result.signal ?? 'exited'}\n${result.stdout}\n${result.stderr}`;
+  expect(result.error, detail).toBeUndefined();
+  expect(result.signal, detail).toBeNull();
+  expect(result.status, detail).not.toBeNull();
+  return { detail, status: result.status };
+};
 
-// Keep the native executable as an independent control for the in-process migration check.
-const ownerSnapshotCheckCommand = (owner: 'core' | 'party', folder: string) => {
+const runSnapshotCheck = (owner: 'core' | 'party', folder: string, cwd?: string) => {
   const directory = fileURLToPath(
     new URL(owner === 'core' ? '../../packages/core-runtime/' : '../../verticals/party-registry/', import.meta.url),
   );
-  return ChildProcess.make(
+  return runControl(
     path.join(directory, 'node_modules/.bin/drizzle-kit'),
     ['check', '--dialect', 'postgresql', '--out', folder],
-    { cwd: directory, stderr: 'inherit', stdout: 'inherit' },
+    cwd ?? directory,
   );
 };
-
-// Drizzle printed success before a CI timeout. Distinguish a live CLI from a stalled exit wait,
-// and keep partial output even when interruption prevents the streams from reaching EOF.
-const runSnapshotCheck = Effect.fn(function* runSnapshotCheck(command: ReturnType<typeof ownerSnapshotCheckCommand>) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const handle = yield* spawner.spawn(
-    ChildProcess.make(command.command, command.args, {
-      ...command.options,
-      forceKillAfter: '2 seconds',
-      stderr: 'pipe',
-      stdout: 'pipe',
-    }),
-  );
-  const output = { stderr: '', stdout: '' };
-  const capture = (channel: keyof typeof output) =>
-    handle[channel].pipe(
-      Stream.decodeText(),
-      Stream.runForEach((chunk) =>
-        Effect.sync(() => {
-          output[channel] += chunk;
-        }),
-      ),
-    );
-  const [code] = yield* Effect.all([handle.exitCode, capture('stdout'), capture('stderr')], {
-    concurrency: 'unbounded',
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: CHECK_TIMEOUT,
-      orElse: () =>
-        Effect.gen(function* timeout() {
-          const running = yield* handle.isRunning;
-          // Closing this scope terminates the child, escalating to SIGKILL after the grace period.
-          return yield* Effect.fail(
-            new Error(
-              `Drizzle check timed out after ${CHECK_TIMEOUT} (pid=${handle.pid}, running=${running})\nstdout: ${output.stdout}\nstderr: ${output.stderr}`,
-            ),
-          );
-        }),
-    }),
-  );
-  return { code: Number(code), ...output };
-}, Effect.scoped);
 
 const sources = [
   { manifest: CORE_MIGRATION_MANIFEST, owner: 'core' },
@@ -78,18 +49,8 @@ for (const { manifest, owner } of sources) {
     Effect.fn(
       function* nativeOwnerCheck() {
         yield* checkOwnerSnapshot(owner, manifest);
-        const directory = fileURLToPath(
-          new URL(
-            owner === 'core' ? '../../packages/core-runtime/' : '../../verticals/party-registry/',
-            import.meta.url,
-          ),
-        );
-        const command = ownerSnapshotCheckCommand(owner, manifest.folder);
-        expect(command.command).toBe(path.join(directory, 'node_modules/.bin/drizzle-kit'));
-        expect(command.options.cwd).toBe(directory);
-        expect(command.args).toEqual(['check', '--dialect', 'postgresql', '--out', manifest.folder]);
-        const result = yield* runSnapshotCheck(command);
-        expect(result.code, result.stdout + result.stderr).toBe(0);
+        const result = runSnapshotCheck(owner, manifest.folder);
+        expect(result.status, result.detail).toBe(0);
       },
       Effect.scoped,
       Effect.provide(NodeServices.layer),
@@ -109,8 +70,8 @@ it.live(
       const refused = yield* Effect.flip(checkOwnerSnapshot('core', { ...CORE_MIGRATION_MANIFEST, folder }));
       expect(refused.history).toBe('core');
       expect(refused.reason).toContain('drizzle-kit check');
-      const result = yield* runSnapshotCheck(ownerSnapshotCheckCommand('core', folder));
-      expect(result.code, result.stdout + result.stderr).not.toBe(0);
+      const result = runSnapshotCheck('core', folder);
+      expect(result.status, result.detail).not.toBe(0);
     },
     Effect.scoped,
     Effect.provide(NodeServices.layer),
@@ -142,31 +103,20 @@ it.live(
         yield* fs.makeDirectory(directory, { recursive: true });
         yield* fs.writeFileString(path.join(directory, 'package.json'), manifest);
       }
+      // pnpm exec disables nested checks. Restore them in this separate, offline workspace.
       const invokePnpm = (args: readonly string[], cwd = workspace) =>
-        collectToolingProcess(
-          ChildProcess.make('pnpm', args, {
-            cwd,
-            // pnpm exec disables repeated checks in children; this control starts a new workspace.
-            env: { pnpm_config_verify_deps_before_run: 'error' },
-            extendEnv: true,
-            stderr: 'pipe',
-            stdout: 'pipe',
-          }),
-        ).pipe(Effect.timeout(CHECK_TIMEOUT));
-      const installed = yield* invokePnpm(['install', '--offline', '--no-frozen-lockfile', '--ignore-scripts']);
-      expect(installed.status, installed.stderr).toBe(0);
-      const complete = yield* invokePnpm(['--filter', 'shipped', 'exec', 'node', '--version']);
-      expect(complete.status, complete.stderr).toBe(0);
+        runControl('env', ['pnpm_config_verify_deps_before_run=error', 'pnpm', ...args], cwd);
+      const installed = invokePnpm(['install', '--offline', '--no-frozen-lockfile', '--ignore-scripts']);
+      expect(installed.status, installed.detail).toBe(0);
+      const complete = invokePnpm(['--filter', 'shipped', 'exec', 'node', '--version']);
+      expect(complete.status, complete.detail).toBe(0);
       yield* fs.rename(workspace, artifact);
       yield* fs.remove(path.join(artifact, 'packages/unshipped'), { recursive: true });
-      const reduced = yield* invokePnpm(['--filter', 'shipped', 'exec', 'node', '--version'], artifact);
-      expect(reduced.status).not.toBe(0);
+      const reduced = invokePnpm(['--filter', 'shipped', 'exec', 'node', '--version'], artifact);
+      expect(reduced.status, reduced.detail).not.toBe(0);
 
-      const native = ownerSnapshotCheckCommand('core', CORE_MIGRATION_MANIFEST.folder);
-      const result = yield* collectToolingProcess(
-        ChildProcess.make(native.command, native.args, { cwd: artifact, stderr: 'pipe', stdout: 'pipe' }),
-      ).pipe(Effect.timeout(CHECK_TIMEOUT));
-      expect(result.status, result.stderr).toBe(0);
+      const result = runSnapshotCheck('core', CORE_MIGRATION_MANIFEST.folder, artifact);
+      expect(result.status, result.detail).toBe(0);
     },
     Effect.scoped,
     Effect.provide(NodeServices.layer),
