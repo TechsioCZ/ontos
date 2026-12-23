@@ -4,6 +4,7 @@ import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import { DestinationSchema, MethodSchema, PurchaseSchema } from '../../shared/domain/applicability.ts';
 import { AdoptionInputSchema, PricedChargeSchema } from '../../shared/domain/charge.ts';
+import { PickupIdentitySchema, PickupSnapshotSchema } from '../../shared/domain/pickup.ts';
 import { ProviderRouteSchema } from '../../shared/domain/provider.ts';
 import { DeliveryEvidenceUnavailable } from './delivery-evidence.ts';
 
@@ -36,6 +37,14 @@ export const offerTerms = revision(
     route: Schema.optionalKey(ProviderRouteSchema),
     shortName: Schema.String,
     targetRef: Schema.String,
+  }),
+);
+export const pickupTerms = revision(
+  'terms',
+  Schema.Struct({
+    identity: PickupIdentitySchema,
+    serviceRevision: Schema.String,
+    snapshot: PickupSnapshotSchema,
   }),
 );
 export const shippingIdentity = revision(

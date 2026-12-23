@@ -121,6 +121,9 @@ it.effect('allows B2B alongside common, rejects overlap and records removal', ()
     const ended = yield* write(changed.state, { ...configuration, revision: 3 });
     expect(ended.changes).toEqual(['TARIFFS', 'B2B_REMOVED']);
     expect(ended.state.methods[0]?.tariffs).toHaveLength(1);
+    const reissued = { ...configuration, revision: 4, tariffs: [tariff, special] };
+    yield* Effect.flip(write(ended.state, reissued));
+    yield* write(ended.state, { ...reissued, tariffs: [tariff, { ...special, revision: 2 }] });
   }),
 );
 it.effect('keeps vault references out of audit and governed output and rejects fallback', () =>
@@ -128,6 +131,11 @@ it.effect('keeps vault references out of audit and governed output and rejects f
     const active = yield* write(initial, { revision: 1, route });
     expect(active.changes).toEqual(['ROUTE_ENABLED', 'ACCOUNT', 'CREDENTIAL_REFERENCE']);
     expect(active.target).not.toContain(route.credentialRef);
+    const edited = yield* write(active.state, {
+      revision: 2,
+      route: { ...route, environment: 'PRODUCTION', routeRef: 'replacement', validUntil: 90 },
+    });
+    expect(edited.changes).toEqual(['ENVIRONMENT', 'ROUTE_REFERENCE', 'VALIDITY']);
     const view = yield* Schema.decodeUnknownEffect(DeliveryConfigurationResponseSchema)(active.state);
     expect(view.providers[0]?.route).not.toHaveProperty('credentialRef');
     yield* Effect.flip(write(active.state, { revision: 2, route: { ...route, path: 'DIRECT' } }));

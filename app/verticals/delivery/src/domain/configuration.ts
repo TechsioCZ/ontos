@@ -116,6 +116,11 @@ const validMethod = (
         previous.method.serviceRef !== m.serviceRef)) ||
     state.methods.some((p) => p !== previous && sameIdentity(p, next)) ||
     !validTariffs(next, previous, scope) ||
+    state.retiredTariffs?.some(
+      (old) =>
+        old.methodRef === m.methodRef &&
+        next.tariffs.some((t) => t.tariffId === old.tariffId && t.revision <= old.revision),
+    ) === true ||
     state.providers.some((p) => p.route.enabled && p.route.methodRef === m.methodRef && !matchesMethod(p.route, next))
   );
 };
@@ -151,6 +156,48 @@ const methodChanges = (previous: MethodConfiguration | undefined, next: MethodCo
   }
   return changes;
 };
+const providerChanges = (previous: ProviderConfiguration | undefined, route: ProviderRoute) => {
+  const changes: string[] = [];
+  if (previous?.route.enabled !== route.enabled) {
+    changes.push(route.enabled ? 'ROUTE_ENABLED' : 'ROUTE_DISABLED');
+  }
+  if (previous !== undefined) {
+    for (const [field, category] of [
+      ['environment', 'ENVIRONMENT'],
+      ['path', 'PATH'],
+      ['routeRef', 'ROUTE_REFERENCE'],
+      ['validUntil', 'VALIDITY'],
+      ['symmyAvailable', 'SYMMY_AVAILABILITY'],
+    ] as const) {
+      if (previous.route[field] !== route[field]) {
+        changes.push(category);
+      }
+    }
+  }
+  if (previous?.route.accountRef !== route.accountRef) {
+    changes.push('ACCOUNT');
+  }
+  if (previous?.route.credentialRef !== route.credentialRef) {
+    changes.push('CREDENTIAL_REFERENCE');
+  }
+  return changes;
+};
+const retainRevisions = (
+  state: Configuration,
+  previous: MethodConfiguration | undefined,
+  next: MethodConfiguration,
+) => {
+  // Keep the last issued revision for removed tariffs outside the writable method payload.
+  const retiredTariffs = (state.retiredTariffs ?? []).filter(
+    (t) => t.methodRef !== next.method.methodRef || !next.tariffs.some((p) => p.tariffId === t.tariffId),
+  );
+  for (const t of previous?.tariffs ?? []) {
+    if (!next.tariffs.some((p) => p.tariffId === t.tariffId)) {
+      retiredTariffs.push({ methodRef: next.method.methodRef, revision: t.revision, tariffId: t.tariffId });
+    }
+  }
+  return retiredTariffs;
+};
 export const configureDelivery = Effect.fn('Delivery.configure')(function* configureDelivery(
   state: Configuration,
   scope: ConfigurationScope,
@@ -185,13 +232,7 @@ export const configureDelivery = Effect.fn('Delivery.configure')(function* confi
     ) {
       return yield* invalidConfiguration();
     }
-    const changes = [route.enabled ? 'ROUTE_ENABLED' : 'ROUTE_DISABLED'];
-    if (previous?.route.accountRef !== route.accountRef) {
-      changes.push('ACCOUNT');
-    }
-    if (previous?.route.credentialRef !== route.credentialRef) {
-      changes.push('CREDENTIAL_REFERENCE');
-    }
+    const changes = providerChanges(previous, route);
     return { changes, state: { ...state, providers }, target };
   }
   const { method: m } = next;
@@ -212,9 +253,10 @@ export const configureDelivery = Effect.fn('Delivery.configure')(function* confi
     previous === undefined
       ? [...state.methods, saved]
       : state.methods.map((item) => (item === previous ? saved : item));
+  const retiredTariffs = retainRevisions(state, previous, next);
   return {
     changes,
-    state: { ...state, methods },
+    state: { ...state, methods, retiredTariffs },
     target: m.methodRef,
   };
 });

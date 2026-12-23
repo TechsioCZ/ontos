@@ -104,6 +104,28 @@ const selectTariff = (input: ChargeInput): Tariff | Unavailable => {
   );
 };
 
+// A scheduled manual rate takes precedence even if the common tariff has not ended.
+const tariffExpiry = (input: ChargeInput, selected: Tariff) => {
+  let end = selected.validUntil;
+  if (input.purchase.channel === 'B2B' && selected.audience === 'COMMON') {
+    for (const t of input.tariffs) {
+      if (
+        t.audience === 'B2B' &&
+        t.tenantId === selected.tenantId &&
+        t.legalEntityId === selected.legalEntityId &&
+        t.marketId === selected.marketId &&
+        t.methodRef === selected.methodRef &&
+        t.country === selected.country &&
+        t.bandRef === selected.bandRef &&
+        t.validFrom > input.now
+      ) {
+        end = Math.min(end, t.validFrom);
+      }
+    }
+  }
+  return end;
+};
+
 const checkGoods = ({ goods, purchase }: ChargeInput): Unavailable | undefined => {
   if (goods === undefined) {
     return unavailable('GOODS_UNVERIFIED');
@@ -180,7 +202,7 @@ export const priceCharge = (input: ChargeInput): ChargeResult => {
     input.validUntil,
     goods.validUntil,
     service.validUntil,
-    tariff.validUntil,
+    tariffExpiry(input, tariff),
     tax?.validUntil ?? input.validUntil,
   );
   const result = {

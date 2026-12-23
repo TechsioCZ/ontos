@@ -138,7 +138,12 @@ const run = Effect.fn('Delivery.assess')(function* run(
       _tag: 'DELIVERY_NOT_REQUIRED',
       ...binding(purchase),
       evidenceRef: destination.evidenceRef,
-      validUntil: Math.min(purchase.validUntil, destination.validUntil),
+      validUntil: Math.min(
+        purchase.validUntil,
+        purchase.priceMode.validUntil,
+        destination.validUntil,
+        ...purchase.occurrences.map((o) => o.catalog.validUntil),
+      ),
     } as const;
   }
   if (!Schema.is(DestinationSchema)(destination)) {

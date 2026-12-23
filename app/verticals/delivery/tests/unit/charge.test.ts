@@ -71,6 +71,12 @@ const taxFor = (input: ReturnType<typeof fixture>, source: Tariff, displayMinor:
 });
 
 describe('merchant pricing', () => {
+  it('ends a common B2B offer at the first applicable manual tariff transition', () => {
+    const input = { ...fixture('NONPAYER'), tariffs: [tariff, { ...manual, validFrom: 25 }] };
+    expect(priceCharge(input)).toMatchObject({ amountMinor: 9900, validUntil: 25 });
+    expect(priceCharge({ ...input, now: 25 })).toMatchObject({ amountMinor: 8900, validUntil: 100 });
+    expect(priceCharge({ ...base, tariffs: input.tariffs })).toMatchObject({ amountMinor: 9900, validUntil: 100 });
+  });
   it('ignores carrier costs and cannot substitute them for missing or ambiguous tariffs', () => {
     for (const carrierCost of [7000, 8500]) {
       const input = { ...base, carrierCost };
