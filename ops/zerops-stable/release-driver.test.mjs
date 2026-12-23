@@ -121,6 +121,10 @@ if (args[0] === 'api') {
   process.exit(2);
 }
 if (args[0] === 'workflow' && args[1] === 'run') {
+  if (env.DISPATCH_ERROR) {
+    console.error(env.DISPATCH_ERROR);
+    process.exit(1);
+  }
   console.log('https://example.org/actions/runs/2');
   process.exit(0);
 }
@@ -182,6 +186,14 @@ test('resume checks full proof and dispatches the candidate even after trunk adv
   assert.equal(dispatch[dispatch.indexOf('--ref') + 1], 'candidate/test');
   assert.equal(dispatch[dispatch.indexOf('-f') + 1], `sha=${sha}`);
   assert.deepEqual(workflows.at(-1).slice(2, 4), ['disable', 'zerops-stage.yml']);
+});
+
+test('a refused stage dispatch reports the GitHub diagnostic and disables the workflow without retrying', (t) => {
+  const result = release(t, { DISPATCH_ERROR: 'HTTP 422: Unexpected value wait' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /stage dispatch failed: HTTP 422: Unexpected value wait/);
+  const actions = result.calls.filter(([tool, command]) => tool === 'gh' && command === 'workflow');
+  assert.deepEqual(actions.map((args) => args[2]), ['enable', 'run', 'disable']);
 });
 
 test('ahead candidate fast-forwards the trunk before proof', (t) => {

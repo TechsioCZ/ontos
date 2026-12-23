@@ -213,7 +213,10 @@ test('a release records earlier field paths and publishes its access catalog fir
   assert.ok(catalogs < served && served < collected && collected < vpn && vpn < access && access < portal);
   assert.equal(deliver.steps[catalogs].background, true);
   assert.equal(deliver.steps[collected].wait, deliver.steps[catalogs].id);
-  assert.equal(deliver.steps[collected].if, deliver.steps[catalogs].if);
+  assert.equal(deliver.steps[catalogs].if, deliver.steps[access].if);
+  for (const join of deliver.steps.filter((step) => step.wait)) {
+    assert.equal(join.if, undefined, `GitHub refuses a conditional wait for ${join.wait} at dispatch`);
+  }
   assert.ok(access < markets);
   const step = deliver.steps[access];
   for (const index of [catalogs, collected, access]) {

@@ -161,7 +161,7 @@ prove() {
     [ -n "$branch" ] || stop "no candidate proof of $sha, and only a candidate branch can be proven: push one there"
     since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printed="$(gh workflow run "$gates" -R "$repo" --ref "$branch" \
-      -f force-ci-full=true -f keep=true -f base-ref="$trunk" 2>&1)"
+      -f force-ci-full=true -f keep=true -f base-ref="$trunk" 2>&1)" || stop "candidate CI dispatch failed: $printed"
     run="$(dispatched_run "$printed" "$gates" "$since")"
     say "dispatched candidate CI run $run"
   fi
@@ -221,7 +221,7 @@ trap disable EXIT
 enabled=1
 gh workflow enable "$stage" -R "$repo"
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printed="$(gh workflow run "$stage" -R "$repo" --ref "$branch" -f sha="$sha" 2>&1)"
+printed="$(gh workflow run "$stage" -R "$repo" --ref "$branch" -f sha="$sha" 2>&1)" || stop "stage dispatch failed: $printed"
 release="$(dispatched_run "$printed" "$stage" "$since")"
 say "waiting for stage run $release (https://github.com/$repo/actions/runs/$release)"
 verdict="$(wait_run "$release")"

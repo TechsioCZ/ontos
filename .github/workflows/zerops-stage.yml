@@ -469,14 +469,9 @@ jobs:
           zerops-shared-ipv4: ${{ steps.plan.outputs.n1 == 'true' && vars.ZEROPS_SHARED_IPV4 || '' }}
           upload-warmup: ${{ inputs.upload_warmup && 'true' || 'false' }}
 
-      # The access catalog step of a promotion (#2249), the first step once the delivery verified that STABLE serves
-      # the release: the app's start only checks, and the steps below call governed APIs of the release (the Commerce
-      # portal lists the tenants' managed API keys, a read with field groups). It records the field paths of earlier
-      # releases first (until then every read with field groups of their parents answers 503), from the catalog of
-      # every sales-stable tag, then publishes the build's catalog
-      # (stage-access-release.mjs). A failure stops the release here, before the Commerce portal.
+      # GitHub rejects `if` on a native wait. Only the producer and the publication are conditional;
+      # joining a skipped producer is a no-op, and a failed collection must stop publication.
       - name: Require complete release catalog inputs
-        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         wait: release-catalogs
 
       # The access catalog step and, after it, the Commerce portal need the project VPN again (the app container over
