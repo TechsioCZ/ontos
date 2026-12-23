@@ -17,7 +17,7 @@ import path from 'node:path';
 import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { DateTime, Deferred, Duration, Effect, Layer, Option, Schema } from 'effect';
+import { DateTime, Deferred, Duration, Effect, Layer, Option, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -37,6 +37,7 @@ import {
 import {
   ApplicationCompositionAuthorityError,
   countDrainBlockers,
+  lockApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
   releaseOutboxSubscriptions,
 } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
@@ -82,6 +83,7 @@ const { topic: SYMMY_TOPIC, workerKey: SYMMY_JOB_WORKER } = executeSymmyJobWorke
 /** STABLE's three rows: 22 attempts each, next attempts due 4, 6 and 19 minutes after the refusal, past the budget. */
 const STABLE_BACKOFF_SECONDS = [25 * 60, 27 * 60, 40 * 60] as const;
 const STABLE_ATTEMPTS = 22;
+const publicationQueued = ([row]: readonly { readonly blocked: boolean }[]) => row?.blocked === true;
 
 /** The authority release 93a8c77fa3 wrote, byte for byte as its publication built it. */
 const retiringSubscriptionsJson: unknown = JSON.parse(
@@ -431,6 +433,65 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       const work = yield* f.durableWork;
       expect(work).toHaveLength(pending);
       expect(work.every(({ revision }) => revision === next.snapshot.composition.revision)).toBe(true);
+    }),
+  );
+
+  suite.effect('lets a late reader through a contended demo fence and publishes once in the same boot', () =>
+    Effect.gen(function* contendedDemoFence() {
+      const f = yield* fixture('due');
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-contended`, symmyWorker(Effect.void), 7200);
+      const { revision } = f.retiring.snapshot.composition;
+      const held = yield* Deferred.make<true>();
+      const queued = yield* Deferred.make<true>();
+      const read = yield* Deferred.make<true>();
+      let publications = 0;
+      // The first reader cannot finish before a later request. PostgreSQL queues that request behind
+      // the exclusive waiter, so it only succeeds if publication releases its place in the queue.
+      const firstReader = f.runtime.transaction((tx) =>
+        Effect.gen(function* holdAuthority() {
+          yield* lockApplicationCompositionAuthority(tx, revision, 'read');
+          yield* Deferred.succeed(held, true);
+          const waiting = tx.execute<{ readonly blocked: boolean }>(
+            sql`select exists (select 1 from pg_locks where locktype = 'advisory'
+              and not granted and mode = 'ExclusiveLock' and pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked`,
+            'objects',
+          );
+          yield* waiting.pipe(Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: publicationQueued }));
+          yield* Deferred.succeed(queued, true);
+          yield* Deferred.await(read);
+        }),
+      );
+      const publish = Deferred.await(held).pipe(
+        Effect.andThen(
+          publishApplicationCompositionAuthoritySnapshot(
+            next.snapshot,
+            Effect.sync(() => {
+              publications += 1;
+            }),
+            Effect.void,
+            'demo',
+          ),
+        ),
+        Effect.provide(f.layer),
+      );
+      const lateReader = Deferred.await(queued).pipe(
+        Effect.andThen(
+          f.runtime.transaction((tx) =>
+            Effect.gen(function* readBeforeHandover() {
+              yield* tx.execute(sql`set local lock_timeout = '3s'`, 'objects');
+              yield* lockApplicationCompositionAuthority(tx, revision, 'read');
+            }),
+          ),
+        ),
+        Effect.andThen(Deferred.succeed(read, true)),
+      );
+      yield* Effect.all([firstReader, publish, lateReader], { concurrency: 'unbounded' }).pipe(
+        Effect.timeout('12 seconds'),
+      );
+      expect(publications).toBe(1);
+      expect(
+        (yield* f.deliveries).every(({ debtRevision }) => debtRevision === next.snapshot.composition.revision),
+      ).toBe(true);
     }),
   );
 

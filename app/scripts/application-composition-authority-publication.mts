@@ -22,6 +22,7 @@ import type { SqlConnection } from 'effect/sql';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { findPostgresFailure } from '../packages/core-runtime/src/database/postgres-failure.ts';
+import type { PostgresFailureMetadata } from '../packages/core-runtime/src/database/postgres-failure.ts';
 import {
   CoreDatabase,
   CoreDatabaseLive,
@@ -389,6 +390,10 @@ const requireNoLegacyRuntimeTransactions = Effect.fn('ApplicationCompositionAuth
 
 /** PostgreSQL's `lock_not_available`: a `lock_timeout` expired while another session held a lock. */
 const LOCK_NOT_AVAILABLE = '55P03';
+const DEMO_NEEDS_DRAIN = 'Demo takeover requires the bounded drain';
+const lockTimedOut = ({ code }: PostgresFailureMetadata) => code === LOCK_NOT_AVAILABLE;
+const demoFenceError = (error: ApplicationCompositionAuthorityError) =>
+  Option.isSome(findPostgresFailure(error, lockTimedOut)) ? unavailable(DEMO_NEEDS_DRAIN, error) : error;
 
 /** How long one attempt of a fence waits for the exclusive authority lock while the running release serves. */
 const FENCE_LOCK_TIMEOUT = sql`set local lock_timeout = '1s'`;
@@ -409,7 +414,7 @@ const withBoundedFenceLock = <Value, Failure, Requirements>(fence: Effect.Effect
     Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
     Effect.retry({
       schedule: Schedule.spaced('1 second'),
-      while: (failure) => Option.isSome(findPostgresFailure(failure, ({ code }) => code === LOCK_NOT_AVAILABLE)),
+      while: (failure) => Option.isSome(findPostgresFailure(failure, lockTimedOut)),
     }),
   );
 
@@ -446,18 +451,15 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
         const core = yield* database.executor
           .transaction((transaction) =>
             Effect.gen(function* verifiedCoreTransition() {
-              if (boundedLockWait === 'demo') {
-                // Queue once behind existing readers, rather than yielding to new readers every second.
-                yield* transaction.execute(sql`set local lock_timeout = '25s'`, 'objects');
-              } else if (boundedLockWait) {
+              if (boundedLockWait !== false) {
                 yield* boundFenceLockWait(transaction);
               }
               // Runtime Actions acquire authority before touching owner tables. The publisher must
               // follow the same order; an activity observation is not an admission fence.
-              yield* lockApplicationCompositionPublication(transaction);
-              if (boundedLockWait === 'demo') {
-                yield* boundFenceLockWait(transaction);
-              }
+              // Only contention on this first lock can send the demo to the bounded drain. A timeout
+              // later in the transaction must not replay owner or provider effects.
+              const lock = lockApplicationCompositionPublication(transaction);
+              yield* boundedLockWait === 'demo' ? lock.pipe(Effect.mapError(demoFenceError)) : lock;
               yield* Deferred.succeed(authorityReady, true);
               const leased = yield* Deferred.await(ownersReady);
               // Native owner executors resolve their reserved transaction through Context. The
@@ -490,7 +492,6 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
 );
 
 const DEMO_IMPORT_WORKER = 'integration.symmy.execute-symmy-job';
-const DEMO_NEEDS_DRAIN = 'Other work requires a normal drain';
 
 // Only the demo may interrupt an in-flight Symmy import. The exclusive fence excludes new claims and owner
 // transactions. Revoke the old token and finish its attempt, never its job. A stale completion cannot win, and
