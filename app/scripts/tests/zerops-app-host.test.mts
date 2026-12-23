@@ -80,6 +80,37 @@ const requestAt = (path: string) =>
     HttpServerRequest.fromWeb(new Request(`http://127.0.0.1${path}`)),
   );
 
+it.effect('public readiness identifies only the serving checkout, never an unavailable or malformed release', () =>
+  Effect.gen(function* servingCheckout() {
+    const revision = '2'.repeat(40);
+    const ready = yield* Ref.make(true);
+    const serve = (stamp: string) =>
+      hostApplication(
+        new Map(),
+        ready,
+        Effect.succeed(Option.some('approved')),
+        makeHostRefusalLog(),
+        makeSupersedeDrain(),
+        {
+          owners: balanceProcesses(1),
+          search: balanceProcesses(1),
+          searchPorts: new Set(),
+          shell: balanceProcesses(1),
+        },
+        stamp,
+      ).pipe(requestAt('/_host/ready'));
+    const header = 'x-ontos-deployment-sha';
+    const response = yield* serve(`${revision}\n`);
+    expect(response.status).toBe(200);
+    expect(response.headers[header]).toBe(revision);
+    expect((yield* serve(`${revision}\nother`)).headers[header]).toBeUndefined();
+    yield* Ref.set(ready, false);
+    const unavailable = yield* serve(revision);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers[header]).toBeUndefined();
+  }),
+);
+
 it.effect('the control port answers probes from the start and never serves application traffic', () =>
   Effect.gen(function* controlPort() {
     const readiness = requestAt('/_host/ready');

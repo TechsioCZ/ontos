@@ -22,9 +22,14 @@ sleep "\${PUSH_SECONDS:-0}"
 [ "\${FAIL_SERVICE:-}" != "$PUSH_SERVICE_NAME" ] || exit 1
 echo 'submitted-version' >"$4"
 `;
-/** Answers the Zerops service read: the app service in APP_STATUS (default ACTIVE) on APP_VERSION (default HEAD). */
+/** The provider's label can already be HEAD even while the public origin still serves another version. */
 const fakeCurl = `#!/usr/bin/env bash
 printf 'curl %s\\n' "\${!#}" >>"$RUNNER_TEMP/calls"
+if [ "\${!#}" = "$STAGE_SHELL_URL/_host/ready" ]; then
+  [[ "$*" != *Authorization* && "$*" == *'%header{x-ontos-deployment-sha}'* ]] || exit 1
+  printf '%s\\n%s:%s' "\${READY_BODY-ready}" "\${READY_STATUS-200}" "\${SERVED_SHA-$RELEASE_SHA}"
+  exit 0
+fi
 printf '{"status":"%s","userData":[{"key":"appVersionName","content":"%s"}],"activeAppVersion":{"status":"%s","id":"%s"}}' \\
   "\${APP_STATUS:-ACTIVE}" "\${APP_VERSION:-$RELEASE_SHA}" "\${VERSION_STATE:-ACTIVE}" "\${ACTIVE_ID:-submitted-version}"
 `;
@@ -53,6 +58,7 @@ const fixture = Effect.gen(function* stagePushFixture() {
     PATH: `${bin}:${yield* Config.String('PATH')}`,
     RELEASE_SHA: HEAD,
     RUNNER_TEMP: directory,
+    STAGE_SHELL_URL: 'https://shell.example.test',
     ZEROPS_APP_SERVICE_ID: 'app-id',
     ZEROPS_N1_STOREFRONT_SERVICE_ID: 'n1-id',
     ZEROPS_SHOP_STOREFRONT_SERVICE_ID: 'shop-id',
@@ -101,6 +107,7 @@ it.effect('pushes the app first and each storefront only once the app is ACTIVE 
     expect(yield* calls).toEqual([
       `app|app-id|app|${HEAD}|${directory}`,
       'curl https://api.app-prg1.zerops.io/api/rest/public/service-stack/app-id',
+      'curl https://shell.example.test/_host/ready',
       `storefront|storefront-id|storefront|${HEAD}|${path.join(directory, 'storefront-push/storefront')}`,
       `shop|shop-id|storefront|${HEAD}|${path.join(directory, 'storefront-push/storefront')}`,
       `n1|n1-id|n1|${HEAD}|${path.join(directory, 'storefront-push/n1')}`,
@@ -200,7 +207,10 @@ it.effect('keeps the storefronts back while the app service is not ACTIVE on thi
   Effect.gen(function* notLive() {
     for (const live of [
       { APP_STATUS: 'UPGRADING' },
-      { APP_VERSION: 'c'.repeat(40) },
+      { SERVED_SHA: 'c'.repeat(40) },
+      { SERVED_SHA: '' },
+      { READY_STATUS: '302' },
+      { READY_BODY: 'starting' },
       // The service label is already the requested SHA, but the prior container is still serving.
       { ACTIVE_ID: 'previous-version' },
       { VERSION_STATE: 'DEPLOYING' },

@@ -120,9 +120,10 @@ api='https://api.app-prg1.zerops.io/api/rest/public'
 # answered the readinessCheck) and the service reads ACTIVE on this commit. Zerops can report the service a moment
 # after the process, so it is read again until APP_LIVE_SECONDS (default 120) pass.
 live_app() {
-  local service_id deadline stack status name expected active
+  local service_id deadline stack status expected active response
   service_id="${ZEROPS_APP_SERVICE_ID:?app service id is required}"
   : "${ZEROPS_TOKEN:?ZEROPS_TOKEN is required}"
+  : "${STAGE_SHELL_URL:?stage shell URL is required}"
   if [ ! -e "$state/app.status" ] || [ "$(cat "$state/app.status")" != 0 ]; then
     echo "::error::the app push of this job did not finish; no storefront push may start"
     return 1
@@ -135,16 +136,20 @@ live_app() {
   while true; do
     stack="$(curl -fsS --retry 3 -H "Authorization: Bearer $ZEROPS_TOKEN" "$api/service-stack/$service_id" || true)"
     status="$(jq -r '.status // empty' <<<"$stack" 2>/dev/null || true)"
-    name="$(jq -r '.userData[]? | select(.key == "appVersionName") | .content' <<<"$stack" 2>/dev/null || true)"
-    # appVersionName can change even when Zerops rolls back to the previous container.
+    # appVersionName can change even when Zerops rolls back. Require both the version we submitted
+    # and the SHA stamped into the archive that actually serves the public readiness request.
     active="$(jq -r '.activeAppVersion | select(.status == "ACTIVE") | .id // empty' <<<"$stack" 2>/dev/null || true)"
-    if [ "$status" = ACTIVE ] && [ "$name" = "$RELEASE_SHA" ] && [ "$active" = "$expected" ]; then
-      touch "$state/app.live"
-      echo "the app service is ACTIVE on $RELEASE_SHA (version $active); the storefront pushes may start"
-      return 0
+    if [ "$status" = ACTIVE ] && [ "$active" = "$expected" ]; then
+      response="$(curl -q -sS --max-time 10 --max-filesize 256 -H 'Cache-Control: no-cache' \
+        -w '%{response_code}:%header{x-ontos-deployment-sha}' "${STAGE_SHELL_URL%/}/_host/ready")" || response=''
+      if [ "$response" = $'ready\n200:'"$RELEASE_SHA" ]; then
+        touch "$state/app.live"
+        echo "the app service is ACTIVE on $RELEASE_SHA (version $active); the storefront pushes may start"
+        return 0
+      fi
     fi
     if ((SECONDS >= deadline)); then
-      echo "::error::the app service is ${status:-unreadable}, active version ${active:-unknown}, label ${name:-unknown}, not ACTIVE on $RELEASE_SHA ($expected); no storefront push starts"
+      echo "::error::the app service is ${status:-unreadable}, active version ${active:-unknown}, not ACTIVE on $RELEASE_SHA ($expected) at public readiness; no storefront push starts"
       summary "**The app did not go live on $RELEASE_SHA** (expected $expected, active ${active:-unknown}). No storefront was deployed."
       return 1
     fi

@@ -243,5 +243,5 @@ if [ -z "$token" ] && [ -r "$pat" ]; then token="$(cat "$pat")"; fi
 for service in app:AcUzxMdtSoSjmtPOShXrjg storefront:pY0EenoKTJC58aFi4gHjhg shop:tfB8wJ12QEaW2fCzuIBd2A n1:2WQe4BcQTMeAHtWsqZpCXQ; do
   curl -fsS -m 20 -H "Authorization: Bearer $token" \
     "https://api.app-prg1.zerops.io/api/rest/public/service-stack/${service#*:}" |
-    jq -r --arg name "${service%%:*}" '"\($name) \(.status) active: \(.activeAppVersion.name // "-") \(.activeAppVersion.created // "" | .[0:19])"'
+    jq -r --arg name "${service%%:*}" '"\($name) \(.status) active: \(.activeAppVersion.id // "-") \(.activeAppVersion.activationDate // "-")"'
 done

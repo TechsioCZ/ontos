@@ -2066,7 +2066,9 @@ export const hostApplication = <Failure, Requirements>(
     readonly searchPorts: ReadonlySet<number>;
     readonly shell: ProcessBalancer;
   },
+  deploymentStamp?: string,
 ) => {
+  const deploymentSha = /^(?<sha>[0-9a-f]{40})\n?$/u.exec(deploymentStamp ?? '')?.groups?.['sha'];
   const forwardDispatcher = new Agent({
     bodyTimeout: 0,
     connect: { timeout: Duration.toMillis(DRAIN_FORWARD_CONNECT_TIMEOUT) },
@@ -2099,6 +2101,11 @@ export const hostApplication = <Failure, Requirements>(
     }
     const control = yield* hostControlResponse(request, ready, loadComposition, refusals);
     if (Option.isSome(control)) {
+      // Only a serving container can attest to the packed checkout. In particular a superseded
+      // host relays its successor's response above, and must not stamp it with its own revision.
+      if (request.url === READY_PATH && control.value.status === 200 && deploymentSha !== undefined) {
+        return HttpServerResponse.setHeader(control.value, 'x-ontos-deployment-sha', deploymentSha);
+      }
       return control.value;
     }
     const route = routeRequest(relayed.value, ports);
@@ -2456,6 +2463,9 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     'objects',
   );
   const pointer = yield* makeCompositionPointer(readAuthority);
+  const deploymentStamp = yield* (yield* FileSystem.FileSystem)
+    .readFileString(path.join(workspaceRoot, '.zerops/state/deployment-sha'))
+    .pipe(Effect.option);
 
   // The provided server is the loopback control port. The public port opens below, once this host can serve, and
   // closes when a newer release takes the authority: from then on this host refuses every governed request.
@@ -2487,7 +2497,17 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   }).pipe(
     Effect.mapError(() => failure(`public port ${String(publicPort)} could not be opened`)),
     Effect.flatMap((server) =>
-      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, processBalancers)),
+      server.serve(
+        hostApplication(
+          ports,
+          ready,
+          pointer.load,
+          refusals,
+          drain,
+          processBalancers,
+          Option.getOrUndefined(deploymentStamp),
+        ),
+      ),
     ),
     Scope.provide(publicScope),
     Effect.andThen(Console.log(`[app-host] accepting application traffic on port ${String(publicPort)}`)),
