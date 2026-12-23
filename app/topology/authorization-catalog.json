@@ -14402,6 +14402,205 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.collection-capability.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "collection-capability",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.collection-capability",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.delivery-checkout.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-checkout",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.delivery-checkout",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.delivery-configuration.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-configuration",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.delivery-configuration",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.delivery-health.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-health",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.delivery-health",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.method.configure",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "method",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.configure-method",
+            "moduleKey": "commerce.delivery",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.pickup-directory.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "pickup-directory",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.pickup-directory",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.provider.configure",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "provider",
+              "level": "extended"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.configure-provider",
+            "moduleKey": "commerce.delivery",
+            "role": "action",
+            "scope": "tenant"
+          }
+        }
+      ],
+      "moduleId": "commerce.delivery",
+      "searchAliasesRecorded": true
+    },
+    {
+      "descriptors": [
+        {
+          "accessDeclaration": {
             "key": "commerce.inventory.backend-configuration.read",
             "kind": "read",
             "modes": [

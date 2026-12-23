@@ -277,6 +277,7 @@ it.effect(
         'content',
         commerceSearchOwner,
         'channel-publication',
+        'delivery',
       ]);
       // Controller metadata is asserted at its actual source inventory, rather than its former inline location.
       expect(
@@ -299,6 +300,7 @@ it.effect(
         'contacts',
         'content',
         'core',
+        'delivery',
         'inventory',
         'party',
         'payment',

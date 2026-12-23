@@ -3149,6 +3149,88 @@ importers:
         specifier: 4.137.0
         version: 4.137.0(@cloudflare/workers-types@5.20260923.1)(@types/node@26.6.6)
 
+  verticals/delivery:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../../packages/core-runtime
+      '@app/gateway-principal-verifier':
+        specifier: workspace:*
+        version: link:../../packages/gateway-principal-verifier
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../../packages/shared-contracts
+      '@effect/opentelemetry':
+        specifier: 4.2.1
+        version: 4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.2.1)
+      '@effect/platform-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.3.0(@opentelemetry/api@1.10.0))
+      '@effect/sql-pg':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)
+      '@modern-js/backend-federation-contracts':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.1'
+      '@modern-js/bff-effect':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.1(@effect/opentelemetry@4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.2.1))(@types/react@19.3.4)(core-js@3.52.0)(effect@4.2.1)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.2.0(react@19.3.1))(react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+      '@modern-js/plugin-bff':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-plugin-bff@3.17.0-ultramodern.1(9b047b49ea6ec90695d383819f725666)'
+      '@module-federation/modern-js-v3':
+        specifier: npm:@bleedingdev/mf-modern-js-v3@2.9.6
+        version: '@bleedingdev/mf-modern-js-v3@2.9.6(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@7.1.2)(webpack@5.113.0(@swc/core@1.16.31(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@10.2.0(postcss@8.5.35))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.6(@types/node@26.6.6))(svgo@4.1.0))'
+      '@module-federation/runtime':
+        specifier: npm:@bleedingdev/mf-runtime@2.9.5
+        version: '@bleedingdev/mf-runtime@2.9.5'
+      '@noble/hashes':
+        specifier: 2.2.0
+        version: 2.2.0
+      drizzle-orm:
+        specifier: 1.0.0-rc.5-ab785fc
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.1(effect@4.2.1))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.2.1)(pg@8.22.0)(zod@4.6.7)
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+    devDependencies:
+      '@modern-js/app-tools':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
+      '@modern-js/app-tools-extensions':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+      '@modern-js/plugin-bff-build-extensions':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
+      '@modern-js/ultramodern-app-tools':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.1(468d7da8b86e5755f799a7a84be1ec1b)'
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.52.0)(happy-dom@21.0.4)
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.6
+      drizzle-kit:
+        specifier: 1.0.0-rc.5-ab785fc
+        version: 1.0.0-rc.5-ab785fc
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.52.0)(happy-dom@21.0.4))(effect@4.2.1)
+      pg:
+        specifier: 8.22.0
+        version: 8.22.0
+      rsbuild-plugin-dts:
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz(@rsbuild/core@2.3.10(core-js@3.52.0))(typescript@7.1.2)
+      typescript:
+        specifier: 7.1.2
+        version: 7.1.2
+      wrangler:
+        specifier: 4.137.0
+        version: 4.137.0(@cloudflare/workers-types@5.20260923.1)(@types/node@26.6.6)
+
   verticals/inventory:
     dependencies:
       '@app/catalog-selection-contracts':

@@ -28,6 +28,7 @@
     "ULTRAMODERN_PUBLIC_URL_COMMUNICATIONS": "https://ontos-stage-communications.bleeding.dev",
     "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API": "https://ontos-stage-commerce-storefront-api.bleeding.dev",
     "ULTRAMODERN_PUBLIC_URL_CONTENT": "https://ontos-stage-content.bleeding.dev",
+    "ULTRAMODERN_PUBLIC_URL_DELIVERY": "https://ontos-stage-delivery.bleeding.dev",
     "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION": "https://ontos-stage-channel-publication.bleeding.dev"
   },
   "retiredWorkers": [],
@@ -41,6 +42,7 @@
     "commerce-customer-context",
     "payment-term-catalog",
     "payment",
+    "delivery",
     "commerce-market-catalog",
     "commerce-search",
     "catalog",

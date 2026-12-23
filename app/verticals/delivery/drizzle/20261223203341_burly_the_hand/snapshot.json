@@ -1,0 +1,432 @@
+{
+  "version": "8",
+  "dialect": "postgres",
+  "id": "ea0a1a11-b642-4b6b-8fc8-cbecdbbd8b9c",
+  "prevIds": [
+    "00000000-0000-0000-0000-000000000000"
+  ],
+  "ddl": [
+    {
+      "name": "delivery",
+      "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_audit",
+      "entityType": "tables",
+      "schema": "delivery"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configurations",
+      "entityType": "tables",
+      "schema": "delivery"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "health_observations",
+      "entityType": "tables",
+      "schema": "delivery"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invocation",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "at",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "changes",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "observation",
+      "entityType": "columns",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "invocation"
+      ],
+      "nameExplicit": false,
+      "name": "configuration_audit_pkey",
+      "entityType": "pks",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "nameExplicit": false,
+      "name": "configurations_pkey",
+      "entityType": "pks",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "health_observations_pkey",
+      "entityType": "pks",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"configuration_audit\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configuration_audit\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configuration_audit_select",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"delivery\".\"configuration_audit\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configuration_audit\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "configuration_audit_insert",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"configuration_audit\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configuration_audit\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"delivery\".\"configuration_audit\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configuration_audit\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "configuration_audit_update",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"configuration_audit\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configuration_audit\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configuration_audit_delete",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configuration_audit"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"configurations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configurations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configurations_select",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"delivery\".\"configurations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configurations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "configurations_insert",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"configurations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configurations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"delivery\".\"configurations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configurations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "configurations_update",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"configurations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"configurations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configurations_delete",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "configurations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"health_observations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"health_observations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "health_observations_select",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"delivery\".\"health_observations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"health_observations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "health_observations_insert",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"health_observations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"health_observations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"delivery\".\"health_observations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"health_observations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "health_observations_update",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "health_observations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"delivery\".\"health_observations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"delivery\".\"health_observations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "health_observations_delete",
+      "entityType": "policies",
+      "schema": "delivery",
+      "table": "health_observations"
+    }
+  ],
+  "renames": []
+}

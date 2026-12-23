@@ -43,6 +43,7 @@ const DECLARED_OUTSIDE_THE_COMPOSITION = [
   'commerce.availability',
   'commerce.cart',
   'commerce.content',
+  'commerce.delivery',
   'commerce.order',
   'commerce.promotion',
   'commerce.search',
