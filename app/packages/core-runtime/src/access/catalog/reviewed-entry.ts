@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import type { SQLWrapper } from 'drizzle-orm';
 
 import { accessCatalogEntries, accessCatalogFieldPaths } from '../../db/schema.ts';
 import type { CatalogSnapshotEntry } from '../model.ts';
@@ -15,13 +16,14 @@ const pathsOfEntry = sql`(
 /** The paths an operator recorded beside an entry whose release was published before releases carried them. */
 export const recordedFieldPaths = sql<CatalogSnapshotEntry['fields'] | null>`${pathsOfEntry}`;
 
-const withRecordedPaths = sql`case
+/** A point read supplies a correlated lookup; a bulk read supplies the paths grouped by the same two keys. */
+export const reviewedEntryWithPaths = (paths: SQLWrapper) => sql<CatalogSnapshotEntry>`case
   when ${accessCatalogEntries.entryJson} -> 'fields' is not null then ${accessCatalogEntries.entryJson}
-  else ${accessCatalogEntries.entryJson} || jsonb_strip_nulls(jsonb_build_object('fields', ${pathsOfEntry}))
+  else ${accessCatalogEntries.entryJson} || jsonb_strip_nulls(jsonb_build_object('fields', ${paths}))
 end`;
 
 /**
  * The stored entry as it was reviewed, for every reader that decides what a grant covers: the recorded
  * paths are read as its own. Only the check of the release's identity reads the stored row.
  */
-export const reviewedEntryJson = sql<CatalogSnapshotEntry>`${withRecordedPaths}`;
+export const reviewedEntryJson = sql<CatalogSnapshotEntry>`${reviewedEntryWithPaths(pathsOfEntry)}`;

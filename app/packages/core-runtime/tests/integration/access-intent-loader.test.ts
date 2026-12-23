@@ -208,6 +208,7 @@ const tenantContextScopeSchema = Schema.TaggedStruct('TenantContext', { tenantId
 
 const moduleKey = 'test.access';
 const readKey = 'test.access.invoice.read';
+const fieldsKey = 'test.access.invoice.details';
 const voidKey = 'test.access.invoice.void';
 const payKey = 'test.access.invoice.pay';
 /** A key no pinned release declares, so nothing can say whether a money limit applies to it. */
@@ -272,25 +273,26 @@ const meaningOf = (capabilityKey: string): NonNullable<AuthorityCell['meaning']>
 
 const assertReleasePins = (projection: TenantProjectionIntent): void => {
   // Two releases are pinned at once, and a key resolves to the current release's meaning (O1).
-  expect(projection.catalogEntries.map(({ key }) => key).toSorted()).toEqual(
-    [payKey, readKey, teamKey, voidKey].toSorted(),
-  );
+  const keys = [fieldsKey, payKey, readKey, teamKey, voidKey].toSorted();
+  expect(projection.catalogEntries.map(({ key }) => key).toSorted()).toEqual(keys);
   expect(projection.catalogEntries.find(({ key }) => key === payKey)?.risk).toBe('sensitive');
-  // Three declarations are identical across releases. Each pin must still contain all four,
+  expect(projection.catalogEntries.find(({ key }) => key === fieldsKey)?.fields).toEqual(['total']);
+  // Three declarations are identical across releases. Each pin must still contain all five,
   // and a repeated current declaration must also survive as a retained meaning.
   const releases = projection.releaseCatalogEntries ?? [];
   expect(releases.map(({ catalogSnapshotId }) => catalogSnapshotId).toSorted()).toEqual(
     [snapshot1, snapshot2].toSorted(),
   );
   for (const { catalogSnapshotId, entries } of releases) {
-    expect(entries.map(({ key }) => key).toSorted()).toEqual([payKey, readKey, teamKey, voidKey].toSorted());
+    expect(entries.map(({ key }) => key).toSorted()).toEqual(keys);
+    expect(entries.find(({ key }) => key === fieldsKey)?.fields).toEqual(
+      catalogSnapshotId === snapshot1 ? ['amount', 'note'] : ['total'],
+    );
     expect(entries.find(({ key }) => key === payKey)?.risk).toBe(
       catalogSnapshotId === snapshot1 ? 'routine' : 'sensitive',
     );
   }
-  expect(projection.retainedCatalogEntries?.map(({ key }) => key).toSorted()).toEqual(
-    [payKey, readKey, teamKey, voidKey].toSorted(),
-  );
+  expect(projection.retainedCatalogEntries?.map(({ key }) => key).toSorted()).toEqual(keys);
   expect(projection.retainedCatalogEntries?.find(({ key }) => key === payKey)?.risk).toBe('routine');
 };
 
@@ -361,6 +363,11 @@ const entryValues = (snapshotId: string, risk: string): string =>
   releaseEntries(risk)
     .map((input) => `('${snapshotId}', '${input.key}', '${JSON.stringify(entry(input))}'::jsonb)`)
     .join(',\n      ');
+
+const pathlessDetails = JSON.stringify({
+  ...entry({ key: fieldsKey, kind: 'field_read', modes: ['run'], risk: 'sensitive', selectors: [] }),
+  parentKey: readKey,
+});
 
 /** The trusted request scope a loader call runs in: one session principal of one tenant. */
 const scopeOf = (tenantId: string, principalId: string, legalEntityId?: string): Effect.Effect<OperationalScope> =>
@@ -573,9 +580,16 @@ const seedIntent = (admin: PgClient.PgClient) =>
     yield* admin.unsafe(`insert into "core"."access_catalog_snapshots" (catalog_snapshot_id, digest, published_at) values
       ('${snapshot1}', '${'a'.repeat(64)}', now() - interval '2 days'),
       ('${snapshot2}', '${'b'.repeat(64)}', now() - interval '1 day')`);
+    // Identical pathless declarations, different reviewed paths. Neither release may inherit the other's fields.
     yield* admin.unsafe(`insert into "core"."access_catalog_entries" (catalog_snapshot_id, capability_key, entry_json) values
       ${entryValues(snapshot1, 'routine')},
-      ${entryValues(snapshot2, 'sensitive')}`);
+      ${entryValues(snapshot2, 'sensitive')},
+      ('${snapshot1}', '${fieldsKey}', '${pathlessDetails}'::jsonb),
+      ('${snapshot2}', '${fieldsKey}', '${pathlessDetails}'::jsonb)`);
+    yield* admin.unsafe(`insert into "core"."access_catalog_field_paths" (catalog_snapshot_id, capability_key, field_path) values
+      ('${snapshot1}', '${fieldsKey}', 'note'),
+      ('${snapshot1}', '${fieldsKey}', 'amount'),
+      ('${snapshot2}', '${fieldsKey}', 'total')`);
 
     // ---- two roles, each pinned to the release it was saved against ---------------------------
     yield* admin.unsafe(`insert into "core"."access_roles" (role_id, tenant_id, created_by, legal_entity_id, name) values

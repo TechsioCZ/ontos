@@ -11,6 +11,7 @@ import {
   accessAgentConnections,
   accessAssignments,
   accessCatalogEntries,
+  accessCatalogFieldPaths,
   accessCatalogSnapshots,
   accessConsentSnapshots,
   accessDelegations,
@@ -27,7 +28,7 @@ import {
 import type { CoreTransaction } from '../../db/types.ts';
 import { tenantStatesAllowingAccess } from '../../modules/module-state-access.ts';
 import { catalogReleaseLines } from '../catalog/release.ts';
-import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
+import { reviewedEntryJson, reviewedEntryWithPaths } from '../catalog/reviewed-entry.ts';
 import { configureBasesOf } from '../changes/authority.ts';
 import type { AccessConfigureBasis } from '../changes/authority.ts';
 import type { OperationalScope } from '../../operations/context.ts';
@@ -979,6 +980,19 @@ const makeIntentLoaderOver = (
     transaction: CoreTransaction,
     ids: readonly string[],
   ) {
+    // Historical fields are sparse. Read them once for the pinned releases, not once per declaration.
+    const paths = transaction
+      .select({
+        capabilityKey: accessCatalogFieldPaths.capabilityKey,
+        catalogSnapshotId: accessCatalogFieldPaths.catalogSnapshotId,
+        fields: sql`jsonb_agg(${accessCatalogFieldPaths.fieldPath} order by ${accessCatalogFieldPaths.fieldPath})`.as(
+          'fields',
+        ),
+      })
+      .from(accessCatalogFieldPaths)
+      .where(inArray(accessCatalogFieldPaths.catalogSnapshotId, [...ids]))
+      .groupBy(accessCatalogFieldPaths.catalogSnapshotId, accessCatalogFieldPaths.capabilityKey)
+      .as('recorded_paths');
     return yield* Effect.all(
       [
         transaction
@@ -993,11 +1007,19 @@ const makeIntentLoaderOver = (
         // operator-recorded fields), not just the key or its current meaning. Keep every pin.
         transaction
           .select({
-            capabilityKey: accessCatalogEntries.capabilityKey,
-            catalogSnapshotIds: sql<readonly string[]>`jsonb_agg(${accessCatalogEntries.catalogSnapshotId})`,
-            entryJson: reviewedEntryJson.as('reviewed_entry'),
+            // Capability keys are constrained ASCII identifiers. Group by bytes, not locale sort order.
+            capabilityKey: sql<string>`${accessCatalogEntries.capabilityKey} collate "C"`.as('reviewed_key'),
+            catalogSnapshotIds: sql<readonly string[]>`to_jsonb(array_agg(${accessCatalogEntries.catalogSnapshotId}))`,
+            entryJson: reviewedEntryWithPaths(paths.fields).as('reviewed_entry'),
           })
           .from(accessCatalogEntries)
+          .leftJoin(
+            paths,
+            and(
+              eq(paths.catalogSnapshotId, accessCatalogEntries.catalogSnapshotId),
+              eq(paths.capabilityKey, accessCatalogEntries.capabilityKey),
+            ),
+          )
           .where(inArray(accessCatalogEntries.catalogSnapshotId, [...ids]))
           .groupBy(({ capabilityKey, entryJson }) => [capabilityKey, entryJson]),
       ],
