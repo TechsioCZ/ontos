@@ -306,6 +306,25 @@ jobs:
       - name: Make sure the unit directory exists
         run: mkdir -p "$RUNNER_TEMP/dists"
 
+      - name: Download the proven run's storefronts
+        if: steps.plan.outputs.storefront == 'true' || steps.plan.outputs.shop == 'true' || steps.plan.outputs.n1 == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: zerops-storefront-*
+          path: ${{ runner.temp }}/proven-storefronts
+          run-id: ${{ steps.proof.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify the selected storefronts before any mutation
+        working-directory: app
+        shell: mise exec -- bash -eo pipefail {0}
+        env:
+          AKROS: ${{ steps.plan.outputs.storefront == 'true' || steps.plan.outputs.shop == 'true' }}
+          N1: ${{ steps.plan.outputs.n1 }}
+        run: |
+          if [[ "$AKROS" == true ]]; then bash scripts/zerops/build-storefront.sh akros-storefront storefront --take; fi
+          if [[ "$N1" == true ]]; then bash scripts/zerops/build-storefront.sh n1-storefront n1 --take; fi
+
       # delivery-plan.mts MUTATION_MARKER: the next plan reads whether this step succeeded in any attempt of this run.
       # It precedes every secret sync and push, so a run that never got past it changed nothing on stage.
       # Only a run whose first planned service already runs a newer commit (a later run delivered first) skips, so

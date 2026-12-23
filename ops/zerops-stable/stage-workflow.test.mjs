@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,61 @@ import { test } from 'node:test';
 const { parse } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
 const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-stage.yml', import.meta.url), 'utf8'));
 const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
+
+test('stage takes only the selected proven Next server, with its own build id and the checkout configuration', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ontos-proven-front-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const script = 'scripts/zerops/build-storefront.sh';
+  const sha = 'a'.repeat(40);
+  const env = { PATH: process.env.PATH, RELEASE_SHA: sha, RUNNER_TEMP: directory, GITHUB_ENV: join(directory, 'env') };
+  const check = steps.find((step) => step.name === 'Verify the selected storefronts before any mutation');
+  const take = (AKROS, N1) => spawnSync('bash', ['-eo', 'pipefail', '-c', check.run], {
+    cwd: directory, encoding: 'utf8', env: { ...env, AKROS: String(AKROS), N1: String(N1) },
+  });
+  const digest = (data) => createHash('sha256').update(data).digest('hex');
+  mkdirSync(join(directory, 'scripts/zerops'), { recursive: true });
+  writeFileSync(join(directory, script), readFileSync(new URL(`../../app/${script}`, import.meta.url)));
+  writeFileSync(join(directory, 'zerops.yaml'), 'from the checkout');
+  execFileSync('git', ['init', '-q'], { cwd: directory, env });
+  const stage = (setup, name) => {
+    const dir = join(directory, 'proven-storefronts', `zerops-storefront-${setup}`);
+    const server = join(directory, name, name);
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(server, '.next'), { recursive: true });
+    writeFileSync(join(server, 'server.js'), 'process.exitCode = 0;');
+    writeFileSync(join(server, '.next/BUILD_ID'), 'tested-build');
+    writeFileSync(join(dir, 'zerops.yaml'), 'never copied');
+    const archive = join(dir, '.zerops-storefront.tar.gz');
+    execFileSync('tar', ['-czf', archive, name], { cwd: directory });
+    const manifest = { setup, package: name, sourceRevision: sha, platform: 'linux', arch: 'x64', node: process.versions.node,
+      inputDigest: digest(''), nativeAddons: 0, archiveSha256: digest(readFileSync(archive)) };
+    const record = (overrides = {}) =>
+      writeFileSync(join(dir, '.zerops-storefront.json'), JSON.stringify({ ...manifest, ...overrides }));
+    record();
+    return { archive, record };
+  };
+  const akros = stage('storefront', 'akros-storefront');
+  const selected = take(true, false);
+  assert.equal(selected.status, 0, selected.stderr);
+  const push = join(directory, 'storefront-push/storefront/app');
+  assert.deepEqual(readFileSync(join(push, '.zerops-storefront.tar.gz')), readFileSync(akros.archive));
+  assert.equal(readFileSync(join(push, 'zerops.yaml'), 'utf8'), 'from the checkout');
+  assert.notEqual(take(true, true).status, 0);
+  const n1 = stage('n1', 'n1-storefront');
+  for (const mismatch of [{ sourceRevision: 'b'.repeat(40) }, { inputDigest: 'a'.repeat(64) },
+    { setup: 'storefront' }, { package: 'akros-storefront' }, { nativeAddons: 1 }, { node: '0.0.0' }]) {
+    n1.record(mismatch);
+    assert.notEqual(take(false, true).status, 0);
+  }
+  n1.record();
+  const full = take(true, true);
+  assert.equal(full.status, 0, full.stderr);
+  assert.equal(readFileSync(env.GITHUB_ENV, 'utf8'), 'STAGE_N1_BUILD_ID=tested-build\n');
+  writeFileSync(n1.archive, readFileSync(akros.archive));
+  assert.notEqual(take(false, true).status, 0);
+  n1.record({ archiveSha256: digest(readFileSync(n1.archive)) });
+  assert.notEqual(take(false, true).status, 0);
+});
 
 /** Runs a step's shell under strict Bash in a scratch directory; `tools` are scripts put first on PATH. */
 const runStep = (step, env, tools = {}, plan) => {

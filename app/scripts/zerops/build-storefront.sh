@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds one storefront on the runner and stages its push (zerops-stage.yml, the delivery job), from app/.
+# Build and prove a storefront in CI, or take that run's exact output for STABLE. Run from app/.
 #
-#   build-storefront.sh <package> <setup>     akros-storefront storefront | n1-storefront n1
+#   build-storefront.sh <package> <setup> [--take]     akros-storefront storefront | n1-storefront n1
 #
 # tsrs typecheck, then `next build` with the build-time environment the setup declares in zerops.yaml. The Zerops
 # `storefront` and `n1` setups only check and unpack this archive (app/zerops.yaml); they never install or build.
@@ -17,6 +17,39 @@ case "$package:$setup" in
   akros-storefront:storefront | n1-storefront:n1) ;;
   *) echo "unknown storefront $package with setup $setup" >&2; exit 2 ;;
 esac
+push="$RUNNER_TEMP/storefront-push/$setup/app"
+inputs=("$package" apps packages verticals tsconfig.json tsconfig.base.json)
+inputs+=(package.json pnpm-lock.yaml pnpm-workspace.yaml patches .mise.toml)
+input_digest="$(git ls-files -s -- "${inputs[@]}" | sha256sum | cut -d' ' -f1)"
+if [[ $# == 3 && $3 == --take ]]; then
+  # Only the run that proved RELEASE_SHA can supply these files. Never execute a downloaded
+  # script or take deployment configuration from the archive.
+  artifact="$RUNNER_TEMP/proven-storefronts/zerops-storefront-$setup"
+  manifest="$artifact/.zerops-storefront.json"
+  archive="$artifact/.zerops-storefront.tar.gz"
+  [[ -s "$manifest" && -s "$archive" && ! -L "$manifest" && ! -L "$archive" ]] ||
+    { echo "::error::Missing proven $package; refusing release" >&2; exit 1; }
+  digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+  node_version="$(node -p 'process.versions.node')"
+  jq -se --arg setup "$setup" --arg package "$package" --arg revision "$RELEASE_SHA" \
+    --arg inputs "$input_digest" --arg digest "$digest" --arg node "$node_version" '
+      length == 1 and (.[0] | .setup == $setup and .package == $package and
+      .sourceRevision == $revision and .inputDigest == $inputs and .archiveSha256 == $digest and
+      .node == $node and .platform == "linux" and .arch == "x64" and .nativeAddons == 0)' "$manifest" >/dev/null ||
+    { echo "::error::The proven $package does not match this release" >&2; exit 1; }
+  server_size="$(tar -xOzf "$archive" "$package/$package/server.js" | wc -c)"
+  ((server_size > 0)) || { echo "::error::Empty $package server" >&2; exit 1; }
+  if [[ "$setup" == n1 ]]; then
+    build_id="$(tar -xOzf "$archive" "$package/$package/.next/BUILD_ID")"
+    [[ "$build_id" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Invalid N1 build id' >&2; exit 1; }
+    printf 'STAGE_N1_BUILD_ID=%s\n' "$build_id" >>"${GITHUB_ENV:?GITHUB_ENV is required}"
+  fi
+  mkdir -p "$push"
+  cp "$archive" "$manifest" zerops.yaml "$push/"
+  echo "Took the proven $package for $RELEASE_SHA"
+  exit 0
+fi
+[[ $# == 2 ]] || { echo 'Expected a package and setup, optionally followed by --take' >&2; exit 2; }
 started="$(date +%s)"
 export NEXT_TELEMETRY_DISABLED=1
 # The release commit the storefronts are built from, not the dispatch's trunk head: the artifact proof and the
@@ -49,7 +82,6 @@ fi
 # Alpine (musl) and this runner is glibc: a native addon would load on neither side safely, so any `.node` file fails
 # here. Symlinks must stay relative so they resolve after the move.
 out="$RUNNER_TEMP/storefront-runtime/$setup"
-push="$RUNNER_TEMP/storefront-push/$setup/app"
 rm -rf "$out" "$push"
 mkdir -p "$out" "$push"
 mv "$package/.next/standalone" "$out/$package"
@@ -63,10 +95,6 @@ absolute="$(find "$out" -type l -lname '/*' -print)"
 if [ -n "$absolute" ]; then echo "::error::absolute symlinks in the standalone server:"; echo "$absolute"; exit 1; fi
 tar --create --gzip --sort=name --owner=0 --group=0 --numeric-owner \
   --file "$push/.zerops-storefront.tar.gz" -C "$out" "$package"
-# The committed inputs of this build: the storefront, the workspace sources N1 imports, and the install.
-inputs=("$package" apps packages verticals tsconfig.json tsconfig.base.json)
-inputs+=(package.json pnpm-lock.yaml pnpm-workspace.yaml patches .mise.toml)
-input_digest="$(git ls-files -s -- "${inputs[@]}" | sha256sum | cut -d' ' -f1)"
 jq -n --arg setup "$setup" --arg package "$package" --arg sourceRevision "$RELEASE_SHA" \
   --arg inputDigest "$input_digest" \
   --arg archiveSha256 "$(sha256sum "$push/.zerops-storefront.tar.gz" | cut -d' ' -f1)" \
