@@ -2,7 +2,7 @@ import { Schema } from 'effect';
 import { AcceptedPurchaseSchema } from '../../shared/domain/accepted-purchase.ts';
 import type { AcceptedPurchase } from '../../shared/domain/accepted-purchase.ts';
 
-const scope = {
+const defaults = {
   cartId: 'cart-1',
   cartRevision: 2,
   legalEntityId: 'seller-1',
@@ -10,22 +10,27 @@ const scope = {
   submissionId: 'submission-1',
   tenantId: 'tenant-1',
 };
-const ref = <O extends string, K extends string>(owner: O, kind: K, id: string) => ({
-  id,
-  kind,
-  owner,
-  revision: 2,
-  tenantId: scope.tenantId,
-});
-const customer = <K extends string>(kind: K) => ref('commerce.customer-context', kind, `${kind}-1`);
 const address = { city: 'Prague', country: 'CZ', postalCode: '11000', street: 'Main 1' };
 const operationTime = '2026-01-01T10:00:00Z';
 
-export const acceptedPurchase = (kind: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GUEST'): AcceptedPurchase => {
+export const acceptedPurchase = (
+  path: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GUEST',
+  overrides: Partial<typeof defaults> = {},
+): AcceptedPurchase => {
+  const scope = { ...defaults, ...overrides };
+  const ref = <O extends string, K extends string>(owner: O, kind: K, id: string) => ({
+    id,
+    kind,
+    owner,
+    revision: 2,
+    tenantId: scope.tenantId,
+  });
+  const customer = <K extends string>(kind: K) => ref('commerce.customer-context', kind, `${kind}-1`);
+
   const identity = { partyId: 'party-1', profileId: 'profile-1' };
   const guestEvidenceRef = customer('GuestPurchaseContext');
   const counterpartyId = 'counterparty-1';
-  const principalId = 'principal-1';
+  const principalId = '12345678-4321-4123-a123-123456789abc';
   const { buyer, origin, right } = (
     {
       COUNTERPARTY: {
@@ -59,7 +64,7 @@ export const acceptedPurchase = (kind: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GU
         },
       },
     } as const
-  )[kind];
+  )[path];
   const resolution = {
     cartRevision: scope.cartRevision,
     legalEntityId: scope.legalEntityId,
@@ -87,7 +92,7 @@ export const acceptedPurchase = (kind: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GU
       email: 'buyer@example.test',
       evidence: customer('Contact'),
       purpose: 'ORDER_CONFIRMATION',
-      recipientId: kind === 'GUEST' ? 'guest-1' : principalId,
+      recipientId: path === 'GUEST' ? 'guest-1' : principalId,
       role: 'ORDERER',
       usedAt: operationTime,
     },
