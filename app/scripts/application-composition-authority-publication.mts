@@ -375,9 +375,10 @@ const requireNoLegacyRuntimeTransactions = Effect.fn('ApplicationCompositionAuth
 /** PostgreSQL's `lock_not_available`: a `lock_timeout` expired while another session held a lock. */
 const LOCK_NOT_AVAILABLE = '55P03';
 const DEMO_NEEDS_DRAIN = 'Demo takeover requires the bounded drain';
+const DEMO_FENCE_BUSY = 'The initial demo publication fence is busy';
 const lockTimedOut = ({ code }: PostgresFailureMetadata) => code === LOCK_NOT_AVAILABLE;
 const demoFenceError = (error: ApplicationCompositionAuthorityError) =>
-  Option.isSome(findPostgresFailure(error, lockTimedOut)) ? unavailable(DEMO_NEEDS_DRAIN, error) : error;
+  Option.isSome(findPostgresFailure(error, lockTimedOut)) ? unavailable(DEMO_FENCE_BUSY, error) : error;
 
 /** How long one attempt of a fence waits for the exclusive authority lock while the running release serves. */
 const FENCE_LOCK_TIMEOUT = sql`set local lock_timeout = '1s'`;
@@ -440,7 +441,7 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
               }
               // Runtime Actions acquire authority before touching owner tables. The publisher must
               // follow the same order; an activity observation is not an admission fence.
-              // Only contention on this first lock can send the demo to the bounded drain. A timeout
+              // Only contention on this first lock can retry the atomic demo takeover. A timeout
               // later in the transaction must not replay owner or provider effects.
               const lock = lockApplicationCompositionPublication(transaction);
               yield* boundedLockWait === 'demo' ? lock.pipe(Effect.mapError(demoFenceError)) : lock;
@@ -1774,8 +1775,18 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
               }),
             'demo',
           ).pipe(
+            // On STABLE the first busy reader sent an otherwise transferable release through three more
+            // exclusive fences (31 s). Give readers a full second between short attempts. No owner lease,
+            // journal or provider call has run at this point. Real blockers go directly to the drain.
+            Effect.retry({
+              schedule: Schedule.spaced('1 second').pipe(Schedule.upTo({ times: FENCE_ATTEMPTS - 1 })),
+              while: (error) =>
+                Schema.is(ApplicationCompositionAuthorityError)(error) && error.reason === DEMO_FENCE_BUSY,
+            }),
             Effect.catchIf(
-              (error) => Schema.is(ApplicationCompositionAuthorityError)(error) && error.reason === DEMO_NEEDS_DRAIN,
+              (error) =>
+                Schema.is(ApplicationCompositionAuthorityError)(error) &&
+                (error.reason === DEMO_NEEDS_DRAIN || error.reason === DEMO_FENCE_BUSY),
               () => Effect.succeed(null),
             ),
           ),

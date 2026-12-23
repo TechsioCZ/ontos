@@ -364,6 +364,10 @@ const contendedDemoFence = (kind: 'replacement' | 'restart' | 'renewal') =>
     const queued = yield* Deferred.make<true>();
     const read = yield* Deferred.make<true>();
     let publications = 0;
+    let cutovers = 0;
+    const verifyCutover = Effect.sync(() => {
+      cutovers += 1;
+    });
     // The first reader cannot finish before a later request. PostgreSQL queues that request behind
     // the exclusive waiter, so it only succeeds if publication releases its place in the queue.
     const firstReader = f.runtime.transaction((tx) =>
@@ -387,7 +391,7 @@ const contendedDemoFence = (kind: 'replacement' | 'restart' | 'renewal') =>
       Effect.andThen(
         kind === 'renewal'
           ? renewApplicationCompositionAuthoritySnapshot(snapshot, journal)
-          : publishApplicationCompositionAuthoritySnapshot(snapshot, journal, Effect.void, 'demo'),
+          : publishApplicationCompositionAuthoritySnapshot(snapshot, journal, verifyCutover, 'demo'),
       ),
       Effect.provide(f.layer),
     );
@@ -406,6 +410,8 @@ const contendedDemoFence = (kind: 'replacement' | 'restart' | 'renewal') =>
       Effect.timeout('12 seconds'),
     );
     expect(publications).toBe(1);
+    // Contention before any write must not send a transferable release through the multi-fence drain.
+    expect(cutovers).toBe(kind === 'replacement' ? 1 : 0);
     const [active] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
     expect(active?.validUntil).toEqual(DateTime.toDateUtc(snapshot.validUntil));
     expect((yield* f.deliveries).every(({ debtRevision }) => debtRevision === snapshot.composition.revision)).toBe(
