@@ -50,4 +50,7 @@ cp .github/workflows/support/sales-renderers.mjs /tmp/runtime/.github/workflows/
   HOME=/tmp/native-home NODE_ENV=production node ../.github/workflows/support/sales-renderers.mjs
 )
 printf '%s\n' "$revision" >/tmp/revision
+# Ship the large, rarely changing store separately. Its digest and installer stay in the proven
+# release, so a builder can use the bytes it already has only for this exact installation.
+mv .zerops-release/store/dependencies.tar.zst /output/dependencies.tar.zst
 tar -cf /output/native.tar -C /tmp revision digests.tsv -C /build/source .zerops-release

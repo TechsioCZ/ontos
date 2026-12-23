@@ -208,12 +208,15 @@ it.effect("builds the proving run's STABLE units in the environment the release 
       expect(identity?.env?.[name], name).toBe(stageUnits.env?.[name]);
     }
     expect(releaseEnv['ONTOS_INTERNAL_SYMMY_INGRESS']).toBe(stageUnits.env?.['ONTOS_INTERNAL_SYMMY_INGRESS']);
-    // The runtime proof consumes the shards; the release selects the one resulting native archive.
+    // Both layers come from the runtime proof of the same shards.
     const download = runtime.steps.find((candidate) => candidate.name === DOWNLOAD_STEP);
     expect(runtime.needs).toContain('stage-units');
     expect(runtime.steps.find((step) => step.name === 'Upload the proven Alpine release')?.with?.['name']).toBe(
       'zerops-native',
     );
+    expect(
+      runtime.steps.find((step) => step.name === 'Upload the proven Alpine dependency store')?.with?.['name'],
+    ).toBe('zerops-dependencies');
     const upload = stageUnits.steps.find((candidate) => candidate.name === "Upload the shard's STABLE unit builds");
     expect(
       path.matchesGlob(

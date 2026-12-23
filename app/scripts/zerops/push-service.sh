@@ -80,7 +80,7 @@ case "$package" in
       log_error 'the proven native app differs from the requested release'
       exit 1
     fi
-    for file in expected-revision expected-units native.sha256 assemble.sh download.conf zerops.yaml; do
+    for file in expected-revision expected-units native.sha256 dependencies.sha256 assemble.sh download.conf dependencies.conf zerops.yaml; do
       test -s "$native/$file"
       cp "$native/$file" "$work/source/"
     done

@@ -141,6 +141,7 @@ const PLAIN_UPLOAD = '/upload';
 /** The setup to push (default `app`) and extra checkout files, keyed by their repository path. */
 const SETUP_PATH = 'app/zerops.yaml';
 const NATIVE_GRANT = 'download.conf';
+const STORE_GRANT = 'dependencies.conf';
 const PREBUILT_UNITS = 'app/.zerops-prebuilt.tar.zst';
 interface PushCheckout {
   readonly files?: Readonly<Record<string, string>>;
@@ -264,8 +265,19 @@ const runPush = (
         revision = made.stdout.trim();
         if (pushCheckout.native === true) {
           yield* fs.makeDirectory(path.join(checkout, 'native'));
-          for (const file of ['assemble.sh', NATIVE_GRANT, 'expected-units', 'native.sha256', 'zerops.yaml']) {
-            yield* fs.writeFileString(path.join(checkout, 'native', file), file === NATIVE_GRANT ? 'SECRET' : file);
+          for (const file of [
+            'assemble.sh',
+            NATIVE_GRANT,
+            STORE_GRANT,
+            'dependencies.sha256',
+            'expected-units',
+            'native.sha256',
+            'zerops.yaml',
+          ]) {
+            yield* fs.writeFileString(
+              path.join(checkout, 'native', file),
+              file === NATIVE_GRANT || file === STORE_GRANT ? 'SECRET' : file,
+            );
           }
           yield* fs.writeFileString(path.join(checkout, 'native/expected-revision'), `${revision}\n`);
         }
@@ -346,6 +358,8 @@ it.live('STABLE uploads only the native assembly inputs and refuses a different 
     expect(result.curlArguments).not.toContain('SECRET');
     expect(result.packageFiles).toEqual([
       'assemble.sh',
+      STORE_GRANT,
+      'dependencies.sha256',
       NATIVE_GRANT,
       'expected-revision',
       'expected-units',

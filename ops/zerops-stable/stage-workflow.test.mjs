@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,13 +14,21 @@ const { parse } = createRequire(new URL('../../app/package.json', import.meta.ur
 const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-stage.yml', import.meta.url), 'utf8'));
 const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
 
-test('STABLE only gives the builder a short-lived read of the one proven Alpine pack', () => {
+test('STABLE only gives the builder short-lived reads of the two layers from the same Alpine proof', () => {
   const revision = 'a'.repeat(40);
   const digest = 'b'.repeat(64);
   const artifact = { id: 5, name: 'zerops-native', size_in_bytes: 510750854, expired: false, digest: `sha256:${digest}`,
     workflow_run: { id: 22, head_sha: revision } };
-  const select = (...artifacts) => selectArtifact({ artifacts }, '22', revision);
+  const select = (...artifacts) => selectArtifact({ artifacts }, '22', revision, 'zerops-native');
   assert.deepEqual(select(artifact), { id: 5, digest, bytes: 510750854 });
+  const store = { ...artifact, id: 6, name: 'zerops-dependencies', size_in_bytes: 345078674 };
+  const selectStore = (...artifacts) => selectArtifact({ artifacts }, '22', revision, 'zerops-dependencies');
+  assert.deepEqual(selectStore(store), { id: 6, digest, bytes: 345078674 });
+  assert.throws(() => selectStore(artifact));
+  assert.throws(() => select(store));
+  assert.throws(() => selectStore({ ...store, workflow_run: { id: 23, head_sha: revision } }));
+  assert.throws(() => selectStore({ ...store, workflow_run: { id: 22, head_sha: '0'.repeat(40) } }));
+  assert.throws(() => selectArtifact({ artifacts: [artifact] }, '22', revision));
   assert.throws(() => select());
   assert.throws(() => select(artifact, artifact));
   for (const override of [{ expired: true }, { size_in_bytes: 0 }, { size_in_bytes: 1.5 }, { name: 'zerops-units-0' }, { digest: 'sha256:abc' },
@@ -53,39 +61,52 @@ test('STABLE only gives the builder a short-lived read of the one proven Alpine 
   assert.deepEqual(native.deploy, app.deploy);
   assert.deepEqual(native.build.addToRunPrepare, app.build.addToRunPrepare);
   assert.deepEqual(native.build.deployFiles, app.build.deployFiles);
-  assert.equal(native.build.cache, undefined);
+  assert.equal(native.build.cache, '.native-dependencies.tar.zst');
 });
 
-test('the actual Alpine assembly rejects an altered ZIP, another commit or other unit builds before promotion', (t) => {
+test('Alpine assembly authenticates both layers before promotion and reuses only exact verified store bytes', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ontos-native-assembly-'));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const write = (file, body) => writeFileSync(join(root, file), body);
   const pack = join(root, 'pack');
-  mkdirSync(join(pack, '.zerops-release'), { recursive: true });
+  const hash = (value) => createHash('sha256').update(value).digest('hex');
+  mkdirSync(join(pack, '.zerops-release/store'), { recursive: true });
   write('pack/.zerops-release/app.tar.zst', 'proven');
+  write('pack/.zerops-release/store/dependencies.tar.zst.sha256', `${hash('verified-store')}\n`);
   write('pack/revision', 'revision');
   write('pack/digests.tsv', 'units');
   execFileSync('tar', ['-cf', 'native.tar', 'revision', 'digests.tsv', '.zerops-release'], { cwd: pack });
   execFileSync('zip', ['-0', '-q', 'payload.zip', 'native.tar'], { cwd: pack });
+  const packStore = (body) => {
+    write('pack/dependencies.tar.zst', body);
+    execFileSync('zip', ['-0', '-q', 'dependencies.zip', 'dependencies.tar.zst'], { cwd: pack });
+    write('dependencies.sha256', `${hash(readFileSync(join(pack, 'dependencies.zip')))}  native.zip\n`);
+  };
+  packStore('verified-store');
   write('curl', `#!/bin/sh
 set -eu
 test "$1" = -q
-grep -q SECRET download.conf
+case "$*" in
+  *dependencies.conf*) grep -q SECRET dependencies.conf; echo get >>store-requests; payload=pack/dependencies.zip ;;
+  *) grep -q SECRET download.conf; payload=pack/payload.zip ;;
+esac
 # Complete in reverse order. A truncated part must never reach extraction.
-tail -c +12 pack/payload.zip >native.part1
-head -c 11 pack/payload.zip >native.part0
+tail -c +12 "$payload" >native.part1
+head -c 11 "$payload" >native.part0
 if test -f truncate; then : >native.part1; fi
 `);
   chmodSync(join(root, 'curl'), 0o700);
   const assemble = () => {
     write('download.conf', 'SECRET');
+    write('dependencies.conf', 'SECRET');
     const result = spawnSync('sh', [new URL('../../.github/actions/deliver-stage/assemble-native.sh', import.meta.url).pathname],
       { cwd: root, encoding: 'utf8', env: { PATH: `${root}:${process.env.PATH}` } });
     assert.doesNotMatch(result.stdout + result.stderr, /SECRET/);
-    for (const name of ['download.conf', 'native.zip', 'native.tar', 'native.part0', 'native.part1']) assert.ok(!existsSync(join(root, name)));
+    for (const name of ['download.conf', 'dependencies.conf', 'native.zip', 'native.tar', 'native.part0', 'native.part1']) assert.ok(!existsSync(join(root, name)));
+    assert.ok(!readdirSync(root).some((name) => name.startsWith('.assembly.')));
     return result;
   };
-  const expected = createHash('sha256').update(readFileSync(join(pack, 'payload.zip'))).digest('hex');
+  const expected = hash(readFileSync(join(pack, 'payload.zip')));
   const released = join(root, '.zerops-release/app.tar.zst');
   for (const [digest, revision, units] of [['0'.repeat(64), 'revision', 'units'], [expected, 'wrong', 'units'],
     [expected, 'revision', 'wrong']]) {
@@ -100,9 +121,38 @@ if test -f truncate; then : >native.part1; fi
   assert.notEqual(assemble().status, 0);
   assert.ok(!existsSync(released));
   rmSync(join(root, 'truncate'));
-  const success = assemble();
-  assert.equal(success.status, 0, success.stderr);
-  assert.equal(readFileSync(released, 'utf8'), 'proven');
+  assert.ok(!existsSync(join(root, 'store-requests')));
+  const cache = join(root, '.native-dependencies.tar.zst');
+  const promote = (requests) => {
+    const success = assemble();
+    assert.equal(success.status, 0, success.stderr);
+    assert.equal(readFileSync(released, 'utf8'), 'proven');
+    assert.equal(readFileSync(join(root, '.zerops-release/store/dependencies.tar.zst'), 'utf8'), 'verified-store');
+    assert.equal(readFileSync(cache, 'utf8'), 'verified-store');
+    assert.equal(readFileSync(join(root, 'store-requests'), 'utf8'), 'get\n'.repeat(requests));
+    rmSync(join(root, '.zerops-release'), { recursive: true });
+  };
+  promote(1);
+  promote(1);
+  write('.native-dependencies.tar.zst', 'corrupt');
+  promote(2);
+  rmSync(cache);
+  symlinkSync(pack, cache);
+  promote(3);
+  assert.ok(!existsSync(join(pack, 'dependencies.next')));
+  rmSync(cache);
+  mkdirSync(cache);
+  assert.notEqual(assemble().status, 0);
+  assert.ok(!existsSync(released));
+  rmSync(cache, { recursive: true });
+  write('dependencies.sha256', `${'0'.repeat(64)}  native.zip\n`);
+  assert.notEqual(assemble().status, 0);
+  assert.ok(!existsSync(released));
+  assert.ok(!existsSync(cache));
+  packStore('authenticated but from a different installation');
+  assert.notEqual(assemble().status, 0);
+  assert.ok(!existsSync(released));
+  assert.ok(!existsSync(cache));
 });
 
 test('deploy-only containers install the right standalone server, never a partial or mismatched one', (t) => {

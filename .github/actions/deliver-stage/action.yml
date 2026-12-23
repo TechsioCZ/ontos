@@ -76,8 +76,8 @@ runs:
         fi
 
     # Do not let the bearer token reach the upload or its detached waiter. Only an expiring read
-    # of the selected blob travels to the builder, and only the verified archives leave the builder.
-    - name: Authorize one Alpine artifact for the builder
+    # of each selected layer travels to the builder, and only the verified archives leave the builder.
+    - name: Authorize the two proven Alpine layers for the builder
       if: inputs.app == 'true'
       shell: bash
       env:
@@ -94,7 +94,7 @@ runs:
         ONTOS_PUSH_UPLOAD_WARMUP: ${{ inputs.upload-warmup }}
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
       run: |
-        trap 'rm -f "$RUNNER_TEMP/zerops-native/download.conf"' EXIT
+        trap 'rm -f "$RUNNER_TEMP/zerops-native/download.conf" "$RUNNER_TEMP/zerops-native/dependencies.conf"' EXIT
         bash app/scripts/zerops/stage-push.sh start app
 
     # Measurement only, in the background from the push on: where the new container's boot goes. It starts right after
