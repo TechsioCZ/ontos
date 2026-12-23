@@ -8,13 +8,12 @@ type ShellContributions = ModuleContract['manifest']['publicSurface']['shellCont
 const symmyFederationRemote = 'verticalSymmyIntegration';
 
 /**
- * The public components Symmy's built contract publishes: one for each Shell public component contribution, exposed
- * by Symmy's own remote, exactly as the module contract generator derives them.
+ * Both pages and embedded components refer to exposes on Symmy's own remote.
  */
 export const symmyContractComponents = (
   shellContributions: ShellContributions,
 ): ModuleContract['manifest']['publicSurface']['components'] =>
-  shellContributions.publicComponents.map(({ componentKey, expose }) => ({
+  [...shellContributions.pages, ...shellContributions.publicComponents].map(({ componentKey, expose }) => ({
     expose,
     key: componentKey,
     mfBoundaryId: symmyFederationRemote,
