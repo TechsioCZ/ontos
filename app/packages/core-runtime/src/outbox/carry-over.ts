@@ -140,29 +140,9 @@ const completionDebtCarries = (keys: ReleaseCarryOverKeys) =>
         )})
       )`;
 
-/**
- * Work the retiring revision hands to the next one. Common to both kinds: the delivery is `pending` and unclaimed,
- * and its message is matched. Then either:
- *
- * - **Untouched core-system work**: a carried-over core-system key, zero attempts, no completion debt, and no
- *   `core.outbox_delivery_resolutions` row (a redriven delivery is also pending with zero attempts and no claim, but
- *   an operator chose to run it on *this* release, so this release drains it). Core's handler is a whole-tenant
- *   reconcile that ignores its payload, so the next release reaching the same state does not depend on it.
- * - **Tried, scheduled or completion-bound work**: an idle-carried-over key, a live consumer (its module background-eligible in an
- *   active tenant, the claim's own terms), no completion debt or debt that carries with it
- *   ({@link releaseCarryOverInvariant}), and the delivery has already been tried (a retry backing off, **due or
- *   not**) or waits for a future wake (an owner's deferral, a scheduled message). It is unclaimed, so nothing of the
- *   retiring release is running it; the next release's host claims it at `available_at` and runs its next attempt
- *   under the same attempt count and budget. Whether it is due does not matter, so the answer cannot change while a
- *   sealed authority admits no worker: a row that carried over at the seal still carries over when the migration
- *   ends. A due first attempt with transferable debt also crosses: otherwise a burst of admitted jobs has to
- *   run to completion before publication. Ordinary due traffic and operator redrives still drain locally.
- *
- * Every condition is load-bearing: a claim means a host of the retiring release is running it; an unmatched message
- * still owes deliveries; debt the next release could not settle belongs to its revision; a row without a live
- * consumer would be parked with nobody to run it, so it stays refused by name.
- */
-export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | undefined => {
+/** Whether resetting a claim to pending would produce transferable work. This does not release a
+ * claim: the drain itself always requires the delivery to already be pending and unclaimed. */
+export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys): SQL | undefined => {
   const untouched =
     keys.carriedOverWorkerKeys.length === 0
       ? undefined
@@ -206,15 +186,42 @@ export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | unde
   const or = sql` or `;
   const either = sql`(${sql.join(clauses, or)})`;
   return sql`(
-    ${outboxDeliveries.status} = 'pending'
-    and ${outboxDeliveries.claimedBy} is null
-    and exists (
+    exists (
       select 1 from ${outboxMessages}
       where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
         and ${outboxMessages.matchedAt} is not null
     )
     and ${either}
   )`;
+};
+
+/**
+ * Work the retiring revision hands to the next one. Common to both kinds: the delivery is `pending` and unclaimed,
+ * and its message is matched. Then either:
+ *
+ * - **Untouched core-system work**: a carried-over core-system key, zero attempts, no completion debt, and no
+ *   `core.outbox_delivery_resolutions` row (a redriven delivery is also pending with zero attempts and no claim, but
+ *   an operator chose to run it on *this* release, so this release drains it). Core's handler is a whole-tenant
+ *   reconcile that ignores its payload, so the next release reaching the same state does not depend on it.
+ * - **Tried, scheduled or completion-bound work**: an idle-carried-over key, a live consumer (its module background-eligible in an
+ *   active tenant, the claim's own terms), no completion debt or debt that carries with it
+ *   ({@link releaseCarryOverInvariant}), and the delivery has already been tried (a retry backing off, **due or
+ *   not**) or waits for a future wake (an owner's deferral, a scheduled message). It is unclaimed, so nothing of the
+ *   retiring release is running it; the next release's host claims it at `available_at` and runs its next attempt
+ *   under the same attempt count and budget. Whether it is due does not matter, so the answer cannot change while a
+ *   sealed authority admits no worker: a row that carried over at the seal still carries over when the migration
+ *   ends. A due first attempt with transferable debt also crosses: otherwise a burst of admitted jobs has to
+ *   run to completion before publication. Ordinary due traffic and operator redrives still drain locally.
+ *
+ * Every condition is load-bearing: a claim means a host of the retiring release is running it; an unmatched message
+ * still owes deliveries; debt the next release could not settle belongs to its revision; a row without a live
+ * consumer would be parked with nobody to run it, so it stays refused by name.
+ */
+export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | undefined => {
+  const eligible = eligibleForCarryOverWhenPending(keys);
+  return eligible === undefined
+    ? undefined
+    : sql`(${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.claimedBy} is null and ${eligible})`;
 };
 
 /**

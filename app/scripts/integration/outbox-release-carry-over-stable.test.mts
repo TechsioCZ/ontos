@@ -344,6 +344,7 @@ const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFix
     messageIds,
     retiring,
     runtime,
+    tenantId,
   };
 });
 
@@ -475,6 +476,68 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       yield* repository.complete(owned, yield* DateTime.nowAsDate).pipe(Effect.flip);
       yield* runHostCycle(f.runtime, next, worker);
       expect((yield* f.deliveries).every((row) => row.status === 'done')).toBe(true);
+      expect(yield* f.durableWork).toEqual([]);
+    }),
+  );
+
+  suite.effect('drains a Search projection without waiting for a simultaneous demo import', () =>
+    Effect.gen(function* mixedDemoHandover() {
+      const f = yield* fixture('due');
+      const worker = symmyWorker(Effect.void);
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-projection`, worker, 7200);
+      const repository = makeOutboxRepository(f.runtime, yield* SecureRandom.SecureRandom);
+      const authority = makeActiveApplicationCompositionService(Effect.succeed(f.retiring.snapshot));
+      const owned = Option.getOrThrow(
+        yield* withWorkerRuntimeBinding(
+          { authority, expectedDeployment: f.retiring.contract.deployment, registrations: [worker] },
+          repository.claimNext(
+            [worker],
+            FIXTURE_NAME,
+            yield* DateTime.nowAsDate,
+            f.retiring.snapshot.composition.revision,
+          ),
+        ).pipe(Effect.provideService(ActiveApplicationCompositionService, authority)),
+      );
+      const projection = 'commerce.search.observe-catalog-variant-axes-changed';
+      yield* f.runtime
+        .insert(tenantModuleStates)
+        .values({ moduleKey: 'commerce.search', state: 'active', tenantId: f.tenantId });
+      yield* f.admin.executor.execute(
+        sql`
+        with added as (
+          insert into core.outbox_messages (tenant_id, domain_event_id, producer_module_key, topic, matched_at)
+          select tenant_id, domain_event_id, 'commerce.catalog', 'commerce.catalog.variant-axes-changed.v1', matched_at
+          from core.outbox_messages where outbox_message_id = ${f.messageIds[0]} returning outbox_message_id
+        )
+        insert into core.outbox_deliveries (outbox_message_id, worker_key, consumer_module_key)
+        select outbox_message_id, ${projection}, 'commerce.search' from added`,
+        'objects',
+      );
+      // The Search consumer finishes its own work after admission closes. Symmy never acknowledges.
+      let completed = false;
+      const finishProjection = Effect.gen(function* finishProjection() {
+        const [row] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
+        if (row?.phase === 'active' && row.durableWorkAdmission === 'closed') {
+          expect((yield* f.deliveries).every(({ status }) => status === 'pending')).toBe(true);
+          const updated = yield* f.admin.executor
+            .update(outboxDeliveries)
+            .set({ status: 'done' })
+            .where(sql`${outboxDeliveries.workerKey} = ${projection} and ${outboxDeliveries.status} = 'pending'`)
+            .returning({ id: outboxDeliveries.outboxDeliveryId });
+          expect(updated).toHaveLength(1);
+          completed = true;
+        }
+      });
+      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, finishProjection, 'demo').pipe(
+        Effect.provide(f.layer),
+        Effect.timeout('10 seconds'),
+      );
+      expect(completed).toBe(true);
+      expect(
+        (yield* f.deliveries).every(({ debtRevision }) => debtRevision === next.snapshot.composition.revision),
+      ).toBe(true);
+      yield* repository.complete(owned, yield* DateTime.nowAsDate).pipe(Effect.flip);
+      yield* runHostCycle(f.runtime, next, worker);
       expect(yield* f.durableWork).toEqual([]);
     }),
   );

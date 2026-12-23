@@ -61,7 +61,10 @@ import type {
 } from '../packages/core-runtime/src/outbox/undrainable-work.ts';
 import type { StoredOutboxSubscription } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 import type { OutboxConsumerKey } from '../packages/core-runtime/src/outbox/consumer-eligibility.ts';
-import { carriesOverToNextRelease } from '../packages/core-runtime/src/outbox/carry-over.ts';
+import {
+  carriesOverToNextRelease,
+  eligibleForCarryOverWhenPending,
+} from '../packages/core-runtime/src/outbox/carry-over.ts';
 import type { ReleaseCarryOverKeys } from '../packages/core-runtime/src/outbox/carry-over.ts';
 import {
   abandonApplicationCompositionDrain,
@@ -491,7 +494,8 @@ const DEMO_NEEDS_DRAIN = 'Other work requires a normal drain';
 
 // Only the demo may interrupt an in-flight Symmy import. The exclusive fence excludes new claims and owner
 // transactions. Revoke the old token and finish its attempt, never its job. A stale completion cannot win, and
-// both the revocation and its audit roll back unless the successor takes the debt in this very transaction.
+// the audit commits with the revocation. A failed atomic takeover rolls both back. In a mixed drain the job
+// remains pending under the old revision until transfer; if publication fails, the old worker can resume it.
 const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interruptDemoImports')(
   function* interruptDemoImports(
     transaction: CoreTransaction,
@@ -503,7 +507,8 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
       return yield* Effect.void;
     }
     const keys = yield* releaseCarryOverSets(transaction, successor);
-    if (!keys.idleCarriedOverWorkerKeys.includes(DEMO_IMPORT_WORKER)) {
+    const transferable = eligibleForCarryOverWhenPending(keys);
+    if (transferable === undefined || !keys.idleCarriedOverWorkerKeys.includes(DEMO_IMPORT_WORKER)) {
       return yield* Effect.void;
     }
     const revoked = yield* transaction
@@ -515,7 +520,7 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
         status: 'pending',
         updatedAt: sql`clock_timestamp()`,
       })
-      .where(sql`${outboxDeliveries.workerKey} = ${DEMO_IMPORT_WORKER}
+      .where(sql`${transferable} and ${outboxDeliveries.workerKey} = ${DEMO_IMPORT_WORKER}
       and ${outboxDeliveries.status} = 'processing' and ${outboxDeliveries.attemptsCount} < ${terms.maxAttempts}
       and exists (select 1 from ${outboxMessages} where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
         and ${outboxMessages.completionOriginalRevision} = ${revision}
@@ -1112,12 +1117,16 @@ const waitForDurablePublicationWork = Effect.fn('ApplicationCompositionAuthority
     reported: Ref.Ref<string>,
     successor: readonly StoredOutboxSubscription[],
     reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
+    cutover: 'drain' | 'demo',
   ) {
     const database = yield* CoreDatabase;
     // Pick up rows matched or returned to pending since the preceding observation.
     const poll = liveFenceTransaction(database.executor, reservePending, (transaction) =>
       // Settlement takes the exclusive fence first. Retry it and the ledger read as one transaction.
       settleParkedEnrollmentPublicationWork(transaction, revision).pipe(
+        // A projection or unmatched message can force a mixed drain. Revoke a transferable import here
+        // too, under the same fence, including any claim won before the next pending-row reservation.
+        Effect.andThen(cutover === 'demo' ? interruptDemoImports(transaction, revision, successor) : Effect.void),
         Effect.andThen(isApplicationCompositionDurableWorkDrained(transaction, revision, successor)),
       ),
     );
@@ -1238,10 +1247,12 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
     successor: readonly StoredOutboxSubscription[],
     {
       budgetMs = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
+      cutover = 'drain',
       reservePending = Effect.void,
       state,
     }: {
       readonly budgetMs?: number;
+      readonly cutover?: 'drain' | 'demo';
       readonly reservePending?: Effect.Effect<void, ApplicationCompositionAuthorityError>;
       readonly state?: PublicationState;
     },
@@ -1308,7 +1319,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             progressState.phase = DURABLE_DRAIN;
             yield* withApplicationCompositionPublicationProgress(
               'drain durable workflows',
-              waitForDurablePublicationWork(current.revision, reported, successor, reservePending),
+              waitForDurablePublicationWork(current.revision, reported, successor, reservePending, cutover),
               logApplicationCompositionDrainBlockers,
             );
             progressState.phase = 'enter-draining';
@@ -1764,6 +1775,7 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
                 yield* settleParkedEnrollmentPublicationWork(transaction, current.revision);
                 const blockers = yield* countDrainBlockers(transaction, successor);
                 if (blockers.deliveries || blockers.durable || blockers.unmatched) {
+                  yield* Effect.logInfo('Demo handover requires other work to drain', blockers);
                   return yield* unavailable(DEMO_NEEDS_DRAIN);
                 }
                 yield* drainApplicationCompositionAuthority(transaction, current.revision, successor);
@@ -1785,7 +1797,10 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
         reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
       ) {
         if (current.phase !== 'migrated') {
-          yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, successor, { reservePending });
+          yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, successor, {
+            cutover,
+            reservePending,
+          });
         }
         // A recovered row is not proof that this deployment observed legacy absence.
         yield* verifyInitialCutover;
