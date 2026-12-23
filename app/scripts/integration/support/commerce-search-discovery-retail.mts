@@ -22,6 +22,7 @@ import {
   discoveryUnavailableLink,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
+import type { DiscoveryMetricClient } from './commerce-search-discovery-guest.mts';
 import { servingRevision, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import type { Phase } from './commerce-search-discovery-metric-expectations.mts';
 import { opaqueCursor } from './commerce-search-discovery-policy-exchange.mts';
@@ -421,7 +422,7 @@ const searchStages = (transcript: string, correlationId: string) => {
 };
 
 const listingFailure = Effect.fnUntraced(function* listingFailure(
-  storefront: GuardedStorefront,
+  storefront: Pick<GuardedStorefront, 'failureSummary' | 'searchTranscript'>,
   label: string,
   duration: Duration.Duration,
   { body, correlationId, headers, status }: Answer,
@@ -526,8 +527,12 @@ const subjectListing = Effect.fnUntraced(function* subjectListing(
   return next;
 });
 
-export const metricReader = (client: GuardedStorefront, selection: Selection) => {
-  const request = (query: MetricQuestion) => ask(client, 'subject', selection, undefined, query);
+export const metricReader = (
+  client: Omit<GuardedStorefront, 'bearer'> & DiscoveryMetricClient,
+  selection: Selection,
+) => {
+  const request = (metric?: MetricQuestion, page?: MetricQuestion) =>
+    client.bearer.pipe(Effect.flatMap((bearer) => ask({ ...client, bearer }, 'subject', selection, page, metric)));
   return {
     listing: Effect.fnUntraced(function* metricListing(query: MetricQuestion, phase: Phase) {
       const [duration, answer] = yield* Effect.timed(request(query));
@@ -543,9 +548,7 @@ export const metricReader = (client: GuardedStorefront, selection: Selection) =>
     refused: (query: MetricQuestion, code: 'PRODUCT_DATA_UNAVAILABLE' | 'CUSTOMER_DATA_UNAVAILABLE') =>
       request(query).pipe(Effect.flatMap((answer) => verifyRefusal(answer, 503, code))),
     stockOnly: Effect.fnUntraced(function* stockOnly() {
-      const [duration, answer] = yield* Effect.timed(
-        ask(client, 'subject', selection, { stock: { marketId: selection.marketId } }),
-      );
+      const [duration, answer] = yield* Effect.timed(request(undefined, { stock: { marketId: selection.marketId } }));
       const result = Option.getOrUndefined(decodeSubject(answer.body));
       if (answer.status !== 200 || answer.headers['content-type']?.split(';')[0] !== 'application/json' || !result) {
         return yield* listingFailure(client, 'stock only', duration, answer);
@@ -619,10 +622,12 @@ const openRetail = Effect.fnUntraced(function* openRetail(input: RetailSessionIn
   return { guarded, limitProductIds, signed };
 });
 
-export const openDiscoveryMetrics = Effect.fnUntraced(function* openDiscoveryMetrics(input: RetailSessionInput) {
-  const { guarded, limitProductIds, signed } = yield* openRetail(input);
+export const openDiscoveryMetrics = Effect.fnUntraced(function* openDiscoveryMetrics(
+  input: Omit<RetailSessionInput, 'bearer'> & DiscoveryMetricClient,
+) {
+  const { guarded, limitProductIds, signed } = yield* openRetail({ ...input, bearer: yield* input.bearer });
   yield* subjectListing(guarded, limitProductIds, signed);
-  return metricReader(guarded, signed);
+  return metricReader({ ...guarded, bearer: input.bearer }, signed);
 });
 
 /** Reuse the same Portal session after revocation: only the customer's access should have changed. */

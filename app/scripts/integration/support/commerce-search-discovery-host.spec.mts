@@ -83,7 +83,11 @@ import { observeDiscoveryGroupLexical } from './commerce-search-discovery-group-
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryDiagnostics } from './commerce-search-discovery-diagnostics.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
-import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
+import {
+  makeDiscoveryMetricClient,
+  mintDiscoveryGuestClient,
+  startDiscoveryGuest,
+} from './commerce-search-discovery-guest.mts';
 import { runDiscoveryHidden } from './commerce-search-discovery-hidden.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
@@ -775,7 +779,7 @@ const runMetricJourney = Effect.fnUntraced(function* runMetricJourney(host: Host
   const activate = (options: (typeof discoveryMetricPolicies)[keyof typeof discoveryMetricPolicies]) =>
     activateDiscoveryOptions({ ...access, current }, { kind: 'STOREFRONT', storefrontAppId }, options);
   yield* activate(discoveryMetricPolicies.matching);
-  const client = yield* mintDiscoveryGuestClient(guest);
+  const client = yield* makeDiscoveryMetricClient(guest);
   const read = yield* openDiscoveryMetrics({ ...client, ...retailInput, marketId, projectionRevision });
   yield* runDiscoveryMetrics(
     host,

@@ -5,14 +5,14 @@ import { seedRetailProfile } from '../../../apps/shell-super-app/tests/support/c
 import { assignDiscoveryPrivatePrice } from '../../../apps/shell-super-app/tests/support/commerce-storefront-private-price.ts';
 import { STOREFRONT_SEARCH_PAGE_MAXIMUM } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { signInDiscoveryPerson } from './commerce-search-discovery-companies.mts';
-import type { DiscoveryStorefrontClient } from './commerce-search-discovery-companies.mts';
+import type { DiscoveryMetricClient } from './commerce-search-discovery-guest.mts';
 import { metricReader } from './commerce-search-discovery-retail.mts';
 import { checkPrivatePrice, checkWithheld, hasPrice } from './commerce-search-discovery-private-price-check.mts';
 import { seedDiscoveryPortalPerson } from './commerce-search-discovery-retail-authority.spec.mts';
 
 type Input = Parameters<typeof assignDiscoveryPrivatePrice>[0] &
   Omit<Parameters<typeof assignDiscoveryPrivatePrice>[1], 'profileId' | 'principalId'> &
-  DiscoveryStorefrontClient & {
+  DiscoveryMetricClient & {
     readonly cccBaseUrl: string;
     readonly limitProductIds: readonly string[];
     readonly privateAmount: string;

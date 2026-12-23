@@ -6,7 +6,7 @@ import {
 } from '../../../apps/shell-super-app/tests/support/commerce-storefront-availability.ts';
 import { seedDisplayPrices } from '../../../apps/shell-super-app/tests/support/commerce-storefront-price.ts';
 import { runDiscoveryPrivatePrice } from './commerce-search-discovery-private-price.mts';
-import type { DiscoveryStorefrontClient } from './commerce-search-discovery-companies.mts';
+import type { DiscoveryMetricClient } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import type { Host } from './commerce-search-discovery-host.spec.mts';
 import type { DiscoveryMetricReader } from './commerce-search-discovery-retail.mts';
@@ -15,7 +15,7 @@ import type { MetricSelections, Phase } from './commerce-search-discovery-metric
 
 interface Fixture {
   readonly axis: DiscoveryAxis;
-  readonly client: DiscoveryStorefrontClient;
+  readonly client: DiscoveryMetricClient;
   readonly gtinVariantId: string;
   readonly limitProductIds: readonly string[];
   readonly marketId: string;

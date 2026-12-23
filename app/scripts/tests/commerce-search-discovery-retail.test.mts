@@ -7,6 +7,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { Console, DateTime, Effect, Logger } from 'effect';
+import { TestClock } from 'effect/testing';
 import { discoveryQueryCalls } from '../../verticals/commerce-search/src/requirements/query-calls.ts';
 import { admitStorefrontRetail } from '../../verticals/commerce-search/src/services/retail-admission.ts';
 import type { Schema } from 'effect';
@@ -467,6 +468,42 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
     }),
   );
 
+  it.effect('renews only the storefront bearer before a late metric read without replaying the request', () =>
+    Effect.gen(function* renew() {
+      const { events, run } = journey(undefined, undefined, undefined, yield* problem('PRODUCT_DATA_UNAVAILABLE'));
+      const error = yield* Effect.flip(run(revision, TestClock.adjust('290 seconds')));
+      expect(error.message).toContain('HTTP 503 (PRODUCT_DATA_UNAVAILABLE');
+      expect(events.filter((event) => ['oauth', 'portal', 'metric'].includes(event))).toEqual([
+        'oauth',
+        'portal',
+        'oauth',
+        'metric',
+      ]);
+    }),
+  );
+  it.effect('stops before the metric read when the storefront credential cannot be renewed', () =>
+    Effect.gen(function* refused() {
+      let issued = false;
+      const { events, run } = journey(
+        (stage, reply) => {
+          if (stage === 'oauth') {
+            if (issued) {
+              return 'offline';
+            }
+            issued = true;
+          }
+          return reply;
+        },
+        undefined,
+        undefined,
+        yield* problem('PRODUCT_DATA_UNAVAILABLE'),
+      );
+      const error = yield* Effect.flip(run(revision, TestClock.adjust('5 minutes')));
+      expect(error.message).toBe('D24: Storefront Client token unavailable');
+      expect(events.at(-1)).toBe('oauth');
+      expect(events).not.toContain('metric');
+    }),
+  );
   it.effect('identifies the failed metric request without exposing owner text', () =>
     Effect.gen(function* metricFailure() {
       const refusal = yield* problem('SEARCH_UNAVAILABLE');
