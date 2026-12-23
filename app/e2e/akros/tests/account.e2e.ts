@@ -43,7 +43,7 @@ async function withDraft(shop: Shop, browser: Browser, token: string, run: (name
     return (await response.json()).collection?.activeCartId ?? 'default';
   });
   await selector.getByRole('button', 'Přidat košík').click();
-  const field = browser.locator('body').getByRole('textbox', 'Název košíku');
+  const field = browser.locator('#new-cart-name');
   await field.fill(name);
   const saved = browser.waitForResponse({ method: 'POST', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 });
   try {
