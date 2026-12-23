@@ -326,9 +326,18 @@ const convergeNeutralReservationLifecycle = Effect.gen(function* externalIdentit
   const scope = yield* makeScope(tenantId);
 
   const runPrepare = makeRunPrepare(database, scope, subject, tenantId);
+  const principalWrites: string[] = [];
+  const observePrincipalWrites = injectStatementFaults((statement) =>
+    Effect.sync(() => {
+      if (/^(?:insert into|delete from) "core"\."principals"/iu.test(statement)) {
+        principalWrites.push(statement.split(' ')[0] ?? '');
+      }
+    }),
+  );
   const [preparedA, preparedB] = yield* Effect.all([runPrepare(yield* nextUuid), runPrepare(yield* nextUuid)], {
     concurrency: 2,
-  });
+  }).pipe(observePrincipalWrites);
+  expect(principalWrites).toEqual(['insert']);
   expect(preparedA.authBindingId).toBe(preparedB.authBindingId);
   expect(preparedA.principalId).toBe(preparedB.principalId);
   expect(preparedA.bindingStatus).toBe('pending');
@@ -394,6 +403,15 @@ const convergeNeutralReservationLifecycle = Effect.gen(function* externalIdentit
   const activated = yield* runActivate(1, yield* nextUuid);
   expect(activated.bindingRevision).toBe(2);
   expect(activated.bindingStatus).toBe('active');
+  const existing = yield* runPrepare(yield* nextUuid).pipe(observePrincipalWrites);
+  expect(existing).toEqual({
+    authBindingId: activated.authBindingId,
+    bindingRevision: 2,
+    bindingStatus: 'active',
+    outcome: 'EXISTING',
+    principalId: activated.principalId,
+  });
+  expect(principalWrites).toEqual(['insert']);
 
   const boundAdmission = yield* makeBoundAdmission(
     subject,

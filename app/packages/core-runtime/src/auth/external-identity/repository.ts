@@ -2,7 +2,7 @@
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Context, DateTime, Effect, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
@@ -491,6 +491,13 @@ const validateReactivation = (
   }).pipe(Effect.flatMap((subject) => requireSubjectAdmission(input.admission, subject, binding.tenantId)));
 };
 
+export const externalIdentityQueryHash = (subject: ExternalUserSubject): string =>
+  Hex.encode(
+    sha256(
+      utf8ToBytes(`${subject.authenticationNamespaceId}\u0000${subject.subjectType}\u0000${subject.providerSubjectId}`),
+    ),
+  );
+
 const prepare = (
   transaction: ScopedTransactionExecutor,
   dependencies: ExternalIdentityRepositoryDependencies,
@@ -504,6 +511,34 @@ const prepare = (
     yield* authorizeNamespace(dependencies, subject.authenticationNamespaceId);
     if (registration.requiresOperationAdmission || input.admission !== undefined) {
       yield* requireSubjectAdmission(input.admission, subject, input.tenantId);
+    }
+
+    // Serialize only reservations of this Tenant's exact subject. Take a fresh READ COMMITTED
+    // snapshot after the winner commits, before allocating a Principal: deleting a speculative
+    // loser would force PostgreSQL to check every referencing ledger, including the audit history.
+    const reservationKey = `external-identity:${input.tenantId}:${externalIdentityQueryHash(subject)}`;
+    const [tenant] = yield* transaction
+      .select({ lock: sql`pg_advisory_xact_lock(hashtextextended(${reservationKey}, 0))` })
+      .from(tenants)
+      .where(eq(tenants.tenantId, input.tenantId))
+      .pipe(Effect.mapError((cause) => persistenceFailure('The external identity could not be reserved', cause)));
+    if (tenant === undefined) {
+      return yield* persistenceFailure('The external identity Tenant is unavailable');
+    }
+    const existing = yield* loadBySubject(transaction, {
+      ...subject,
+      provider: registration.provider,
+      tenantId: input.tenantId,
+    });
+    if (Option.isSome(existing)) {
+      yield* validateRegistration(existing.value, registration);
+      return {
+        authBindingId: existing.value.authBindingId,
+        bindingRevision: existing.value.bindingRevision,
+        bindingStatus: existing.value.bindingStatus,
+        outcome: 'EXISTING' as const,
+        principalId: existing.value.principalId,
+      };
     }
 
     const insertedPrincipal = yield* transaction
@@ -534,14 +569,6 @@ const prepare = (
         subjectType: subject.subjectType,
         tenantId: input.tenantId,
       })
-      .onConflictDoNothing({
-        target: [
-          principalAuthBindings.tenantId,
-          principalAuthBindings.authenticationNamespaceId,
-          principalAuthBindings.subjectType,
-          principalAuthBindings.providerSubjectId,
-        ],
-      })
       .returning({
         authBindingId: principalAuthBindings.principalAuthBindingId,
         bindingRevision: principalAuthBindings.bindingRevision,
@@ -553,46 +580,15 @@ const prepare = (
         ),
       );
     const [binding] = insertedBinding;
-    if (binding !== undefined) {
-      if (binding.bindingRevision !== 1 || binding.status !== 'pending') {
-        return yield* persistenceFailure('The new external identity reservation has an invalid initial state');
-      }
-      return {
-        authBindingId: binding.authBindingId,
-        bindingRevision: 1 as const,
-        bindingStatus: 'pending' as const,
-        outcome: 'RESERVED' as const,
-        principalId: principal.principalId,
-      };
+    if (binding === undefined || binding.bindingRevision !== 1 || binding.status !== 'pending') {
+      return yield* persistenceFailure('The new external identity reservation has an invalid initial state');
     }
-
-    // The unique K constraint serialized a concurrent winner. Remove the
-    // losing transaction's unbound Principal before resolving that winner.
-    yield* transaction
-      .delete(principals)
-      .where(and(eq(principals.tenantId, input.tenantId), eq(principals.principalId, principal.principalId)))
-      .pipe(
-        Effect.mapError((cause) =>
-          persistenceFailure('The losing Principal reservation could not be rolled back', cause),
-        ),
-      );
-    const existing = yield* loadBySubject(transaction, {
-      authenticationNamespaceId: subject.authenticationNamespaceId,
-      provider: registration.provider,
-      providerSubjectId: subject.providerSubjectId,
-      subjectType: subject.subjectType,
-      tenantId: input.tenantId,
-    });
-    if (Option.isNone(existing)) {
-      return yield* conflict('The winning external identity reservation could not be resolved');
-    }
-    yield* validateRegistration(existing.value, registration);
     return {
-      authBindingId: existing.value.authBindingId,
-      bindingRevision: existing.value.bindingRevision,
-      bindingStatus: existing.value.bindingStatus,
-      outcome: 'EXISTING' as const,
-      principalId: existing.value.principalId,
+      authBindingId: binding.authBindingId,
+      bindingRevision: 1 as const,
+      bindingStatus: 'pending' as const,
+      outcome: 'RESERVED' as const,
+      principalId: principal.principalId,
     };
   });
 
@@ -896,13 +892,6 @@ export const externalIdentityRepositoryFromTransaction = (
     read: read(transaction, dependencies),
     resolve: resolve(transaction, dependencies),
   });
-
-export const externalIdentityQueryHash = (subject: ExternalUserSubject): string =>
-  Hex.encode(
-    sha256(
-      utf8ToBytes(`${subject.authenticationNamespaceId}\u0000${subject.subjectType}\u0000${subject.providerSubjectId}`),
-    ),
-  );
 
 export interface ExternalIdentityBindingSubjectLookupInput {
   readonly authBindingId: string;
