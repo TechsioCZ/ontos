@@ -1,0 +1,3 @@
+ALTER TABLE "commerce_order"."finalization_intents" ALTER COLUMN "buyer_principal_id" DROP NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "order_direct_proof_revision_uk" ON "commerce_order"."finalization_intents" ("tenant_id","legal_entity_id","attempt_id",("data"->>'expectedRevision')) WHERE "data"->>'version' = 'order-commitment-proof-set.v2';--> statement-breakpoint
+ALTER TABLE "commerce_order"."finalization_intents" ADD CONSTRAINT "order_finalization_subject_ck" CHECK ("buyer_principal_id" is not null or ("stage" = 'PROOF' and "data"->>'version' is not distinct from 'order-commitment-proof-set.v2'));

@@ -289,7 +289,7 @@ export const finalizationIntents = commerceOrderSchema.table.withRLS(
     ...scopeColumns(),
     attemptId: text('attempt_id'),
     businessKey: text('business_key').notNull(),
-    buyerPrincipalId: uuid('buyer_principal_id').notNull(),
+    buyerPrincipalId: uuid('buyer_principal_id'),
     data: jsonb('data').$type<Schema.Json>().notNull(),
     inputHash: text('input_hash').notNull(),
     intentId: text('intent_id').notNull(),
@@ -299,6 +299,13 @@ export const finalizationIntents = commerceOrderSchema.table.withRLS(
     status: text('status').$type<'PENDING' | 'COMPLETE' | 'FAILED'>().notNull(),
   },
   (table) => [
+    check(
+      'order_finalization_subject_ck',
+      sql`${table.buyerPrincipalId} is not null or (${table.stage} = 'PROOF' and ${table.data}->>'version' is not distinct from 'order-commitment-proof-set.v2')`,
+    ),
+    uniqueIndex('order_direct_proof_revision_uk')
+      .on(table.tenantId, table.legalEntityId, table.attemptId, sql`(${table.data}->>'expectedRevision')`)
+      .where(sql`${table.data}->>'version' = 'order-commitment-proof-set.v2'`),
     unique('order_finalization_scope_id_uk').on(table.tenantId, table.legalEntityId, table.intentId),
     unique('order_finalization_business_uk').on(
       table.tenantId,
