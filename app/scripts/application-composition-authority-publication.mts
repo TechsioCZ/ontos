@@ -910,8 +910,7 @@ export const retryWhileLockNotAvailable = <Value, Failure, Requirements>(
   restore.pipe(
     Effect.retry({
       schedule: Schedule.exponential('250 millis').pipe(Schedule.upTo({ times: RESTORE_LOCK_RETRIES })),
-      while: (failure: Failure) =>
-        Option.isSome(findPostgresFailure(failure, ({ code }) => code === LOCK_NOT_AVAILABLE)),
+      while: (failure: Failure) => Option.isSome(findPostgresFailure(failure, lockTimedOut)),
     }),
   );
 
@@ -1650,12 +1649,20 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
   },
 );
 
-/**
- * Draining commits before promotion, so an outstanding delivery cannot undo the write fence.
- * A separate publication lock serializes every writer through provider readback. A renewal keeps
- * owner work running during provider I/O and updates its lease only after success. A replacement
- * holds the authority lock through provider I/O; failure preserves the old admission phase.
- */
+// A restart of the same revision is a renewal too. Neither may queue readers behind an exclusive
+// waiter until statement_timeout. Only repeat the database transaction, never the provider write.
+const renewNativeAuthority = (executor: CoreDatabaseExecutor, snapshot: ActiveApplicationCompositionSnapshot) =>
+  withApplicationCompositionPublicationProgress(
+    'renew native authority',
+    retryWhileLockNotAvailable(
+      executor.transaction((transaction) =>
+        boundFenceLockWait(transaction).pipe(
+          Effect.andThen(publishApplicationCompositionAuthority(transaction, snapshot)),
+        ),
+      ),
+    ),
+  );
+
 /**
  * Renews the authority this release holds, and nothing else: under the publication lock it re-reads the row and
  * refuses unless the row still names this release's revision. A host superseded while its renewal waited for the lock
@@ -1690,16 +1697,18 @@ export const renewApplicationCompositionAuthoritySnapshot = Effect.fn('Applicati
         return yield* unavailable('Application Composition freshness cannot regress');
       }
       yield* publishProviderPointer;
-      return yield* withApplicationCompositionPublicationProgress(
-        'renew native authority',
-        database.executor.transaction((transaction) => publishApplicationCompositionAuthority(transaction, approved)),
-      );
+      return yield* renewNativeAuthority(database.executor, approved);
     });
     return yield* withApplicationCompositionPublicationLock(renewal);
   },
 );
 
-/** Publishes this snapshot (a renewal of the same revision, or a drained replacement); returns its committed hold. */
+/**
+ * Draining commits before promotion, so an outstanding delivery cannot undo the write fence.
+ * A separate publication lock serializes every writer through provider readback. A renewal keeps
+ * owner work running during provider I/O and updates its lease only after success. A replacement
+ * holds the authority lock through provider I/O; failure preserves the old admission phase.
+ */
 export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
   'ApplicationCompositionAuthority.publishSnapshot',
 )(function* publishApplicationCompositionAuthoritySnapshot<Failure, Requirements, InitialFailure, InitialRequirements>(
@@ -1727,10 +1736,7 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
           return yield* unavailable('Application Composition freshness cannot regress');
         }
         yield* publishProviderPointer;
-        return yield* withApplicationCompositionPublicationProgress(
-          'renew native authority',
-          database.executor.transaction((transaction) => publishApplicationCompositionAuthority(transaction, approved)),
-        );
+        return yield* renewNativeAuthority(database.executor, approved);
       }
       const promoteAndPublish = (transaction: CoreTransaction) =>
         publishApplicationCompositionAuthority(transaction, approved).pipe(Effect.tap(() => publishProviderPointer));

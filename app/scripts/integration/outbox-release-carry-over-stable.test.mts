@@ -71,6 +71,7 @@ import { executeSymmyJobWorker } from '../../verticals/symmy-integration/src/wor
 import {
   APPLICATION_COMPOSITION_PUBLICATION_BUDGETS,
   publishApplicationCompositionAuthoritySnapshot,
+  renewApplicationCompositionAuthoritySnapshot,
 } from '../application-composition-authority-publication.mts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
@@ -350,6 +351,67 @@ const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFix
   };
 });
 
+const contendedDemoFence = (kind: 'replacement' | 'restart' | 'renewal') =>
+  Effect.gen(function* contendedDemoFenceEffect() {
+    const f = yield* fixture('due');
+    const snapshot =
+      kind === 'replacement'
+        ? (yield* symmyRelease(`${FIXTURE_NAME}-contended`, symmyWorker(Effect.void), 7200)).snapshot
+        : { ...f.retiring.snapshot, validUntil: DateTime.addDuration(yield* DateTime.now, Duration.seconds(7200)) };
+    const { revision } = f.retiring.snapshot.composition;
+    const held = yield* Deferred.make<true>();
+    const queued = yield* Deferred.make<true>();
+    const read = yield* Deferred.make<true>();
+    let publications = 0;
+    // The first reader cannot finish before a later request. PostgreSQL queues that request behind
+    // the exclusive waiter, so it only succeeds if publication releases its place in the queue.
+    const firstReader = f.runtime.transaction((tx) =>
+      Effect.gen(function* holdAuthority() {
+        yield* lockApplicationCompositionAuthority(tx, revision, 'read');
+        yield* Deferred.succeed(held, true);
+        const waiting = tx.execute<{ readonly blocked: boolean }>(
+          sql`select exists (select 1 from pg_locks where locktype = 'advisory'
+              and not granted and mode = 'ExclusiveLock' and pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked`,
+          'objects',
+        );
+        yield* waiting.pipe(Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: publicationQueued }));
+        yield* Deferred.succeed(queued, true);
+        yield* Deferred.await(read);
+      }),
+    );
+    const journal = Effect.sync(() => {
+      publications += 1;
+    });
+    const publish = Deferred.await(held).pipe(
+      Effect.andThen(
+        kind === 'renewal'
+          ? renewApplicationCompositionAuthoritySnapshot(snapshot, journal)
+          : publishApplicationCompositionAuthoritySnapshot(snapshot, journal, Effect.void, 'demo'),
+      ),
+      Effect.provide(f.layer),
+    );
+    const lateReader = Deferred.await(queued).pipe(
+      Effect.andThen(
+        f.runtime.transaction((tx) =>
+          Effect.gen(function* readBeforeHandover() {
+            yield* tx.execute(sql`set local lock_timeout = '3s'`, 'objects');
+            yield* lockApplicationCompositionAuthority(tx, revision, 'read');
+          }),
+        ),
+      ),
+      Effect.andThen(Deferred.succeed(read, true)),
+    );
+    yield* Effect.all([firstReader, publish, lateReader], { concurrency: 'unbounded' }).pipe(
+      Effect.timeout('12 seconds'),
+    );
+    expect(publications).toBe(1);
+    const [active] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
+    expect(active?.validUntil).toEqual(DateTime.toDateUtc(snapshot.validUntil));
+    expect((yield* f.deliveries).every(({ debtRevision }) => debtRevision === snapshot.composition.revision)).toBe(
+      true,
+    );
+  });
+
 it.layer(services, { excludeTestServices: true })('the STABLE Symmy release deadlock of 17 December 2026', (suite) => {
   suite.effect('counts unrelated work even when its id resembles a transferable message', () =>
     Effect.gen(function* distinguishOwnerWork() {
@@ -436,64 +498,11 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
     }),
   );
 
-  suite.effect('lets a late reader through a contended demo fence and publishes once in the same boot', () =>
-    Effect.gen(function* contendedDemoFence() {
-      const f = yield* fixture('due');
-      const next = yield* symmyRelease(`${FIXTURE_NAME}-contended`, symmyWorker(Effect.void), 7200);
-      const { revision } = f.retiring.snapshot.composition;
-      const held = yield* Deferred.make<true>();
-      const queued = yield* Deferred.make<true>();
-      const read = yield* Deferred.make<true>();
-      let publications = 0;
-      // The first reader cannot finish before a later request. PostgreSQL queues that request behind
-      // the exclusive waiter, so it only succeeds if publication releases its place in the queue.
-      const firstReader = f.runtime.transaction((tx) =>
-        Effect.gen(function* holdAuthority() {
-          yield* lockApplicationCompositionAuthority(tx, revision, 'read');
-          yield* Deferred.succeed(held, true);
-          const waiting = tx.execute<{ readonly blocked: boolean }>(
-            sql`select exists (select 1 from pg_locks where locktype = 'advisory'
-              and not granted and mode = 'ExclusiveLock' and pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked`,
-            'objects',
-          );
-          yield* waiting.pipe(Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: publicationQueued }));
-          yield* Deferred.succeed(queued, true);
-          yield* Deferred.await(read);
-        }),
-      );
-      const publish = Deferred.await(held).pipe(
-        Effect.andThen(
-          publishApplicationCompositionAuthoritySnapshot(
-            next.snapshot,
-            Effect.sync(() => {
-              publications += 1;
-            }),
-            Effect.void,
-            'demo',
-          ),
-        ),
-        Effect.provide(f.layer),
-      );
-      const lateReader = Deferred.await(queued).pipe(
-        Effect.andThen(
-          f.runtime.transaction((tx) =>
-            Effect.gen(function* readBeforeHandover() {
-              yield* tx.execute(sql`set local lock_timeout = '3s'`, 'objects');
-              yield* lockApplicationCompositionAuthority(tx, revision, 'read');
-            }),
-          ),
-        ),
-        Effect.andThen(Deferred.succeed(read, true)),
-      );
-      yield* Effect.all([firstReader, publish, lateReader], { concurrency: 'unbounded' }).pipe(
-        Effect.timeout('12 seconds'),
-      );
-      expect(publications).toBe(1);
-      expect(
-        (yield* f.deliveries).every(({ debtRevision }) => debtRevision === next.snapshot.composition.revision),
-      ).toBe(true);
-    }),
-  );
+  for (const kind of ['replacement', 'restart', 'renewal'] as const) {
+    suite.effect(`lets a late reader through a contended ${kind} fence and publishes once in the same boot`, () =>
+      contendedDemoFence(kind),
+    );
+  }
 
   suite.effect('interrupts a live demo import only on commit and rejects its stale acknowledgement', () =>
     Effect.gen(function* interruptOnDemo() {
