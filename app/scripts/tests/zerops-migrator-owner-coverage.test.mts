@@ -1,11 +1,12 @@
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 
 import { loadApplicationMigrationInventory } from '../application-migration-inventory.mts';
+import { resolveApplicationVerificationSelection } from '../verify-application-db-schema.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 const requiredOwners = [
@@ -43,6 +44,23 @@ it.effect('the primary migration inventory includes each required application ow
     const inventory = yield* loadApplicationMigrationInventory();
     const directories = inventory.filter(({ database }) => database === 'primary').map(({ directory }) => directory);
     expect(directories).toEqual(expect.arrayContaining(requiredOwners.map((owner) => `verticals/${owner}`)));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('the full release verifier checks the configured portal through its own gateway exactly once', () =>
+  Effect.gen(function* configuredPortal() {
+    const inventory = yield* loadApplicationMigrationInventory();
+    const selected = yield* resolveApplicationVerificationSelection({
+      inventory,
+      ownersOption: Option.none(),
+      requirements: {
+        mode: 'all',
+        owners: [{ migrate: true, ownerId: 'commerce-customer-context-portal-auth', verify: true }],
+      },
+    });
+    expect(
+      selected.streams.filter((owner) => owner.database === 'portal-auth').flatMap((owner) => owner.verifierPaths),
+    ).toEqual(['verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts']);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

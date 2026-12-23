@@ -312,7 +312,7 @@ const migrations = Effect.gen(function* migrationsEffect() {
     yield* Effect.gen(function* portalAuthDatabaseEffect() {
       yield* migrate('verticals/commerce-customer-context', 'drizzle.portal-auth.config.ts');
       yield* runAppScript('verticals/commerce-customer-context/scripts/bootstrap-portal-auth-runtime-role.mts');
-      yield* runAppScript('verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts');
+      // The full verifier below includes this configured portal, even on a separate database.
     }).pipe(timedBootStage('migrator.portal-auth'));
   }
   return yield* Effect.void;
@@ -331,12 +331,17 @@ const OWNER_VERIFIER_CONCURRENCY = 6;
 const verificationAndReleaseCheck = Effect.gen(function* verificationAndReleaseCheckEffect() {
   yield* verifyApplicationDatabase(Option.none(), Option.none(), OWNER_VERIFIER_CONCURRENCY).pipe(
     Effect.scoped,
+    Effect.mapError((problem) => new MigratorError(problem.reason)),
     timedBootStage('migrator.schema-verification'),
   );
   // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its owners
   // take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled. Access follows only after
   // live publication.
-  return yield* releaseStaffSearch.pipe(Effect.scoped, timedBootStage('migrator.release-staff-search'));
+  return yield* releaseStaffSearch.pipe(
+    Effect.scoped,
+    Effect.mapError(() => new MigratorError('Staff search provisioning failed')),
+    timedBootStage('migrator.release-staff-search'),
+  );
 });
 
 const main = Effect.scoped(
