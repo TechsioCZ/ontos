@@ -7,16 +7,15 @@ import { fileURLToPath } from 'node:url';
 
 import { assertProjectServices } from './maintenance.mjs';
 import { createSecretStore } from './secret-store.mjs';
-import { applySecrets, ownerRecord } from './secrets.mjs';
-import { preservePortalSettings, STABLE_PORTAL_TARGET } from './stage-commerce-portal.mjs';
+import { applySecrets } from './secrets.mjs';
+import { STABLE_PORTAL_TARGET } from './stage-commerce-portal.mjs';
+import { verifyStageOwners } from './stage-storefront-keys.mjs';
 
 const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
 
 export const syncStageOwnerSecrets = async ({ desired, store, assertServices = assertProjectServices }) => {
   const config = STABLE_PORTAL_TARGET;
-  const stored = (await store.list(config.services.app)).filter(({ key }) => key === OWNER_SECRETS);
-  if (stored.length !== 1) throw new Error('Expected one installed owner map');
-  const owners = preservePortalSettings(ownerRecord(desired), ownerRecord(stored[0].content));
+  const owners = verifyStageOwners(await store.list(config.services.app), desired);
   return applySecrets({
     apply: true,
     assertServices,

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import { preservePortalSettings, PORTAL_SETTINGS, STABLE_PORTAL_TARGET, stageCommercePortal } from './stage-commerce-portal.mjs';
 import { syncStageOwnerSecrets } from './stage-owner-secrets.mjs';
+import { verifyStageOwners } from './stage-storefront-keys.mjs';
 
 const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
 const app = STABLE_PORTAL_TARGET.services.app;
@@ -13,7 +14,8 @@ const migrated = JSON.stringify({ tenant: { coreIdentityApiKey: 'identity-provid
 
 /** The GitHub owner map of the release: the portal still holds the token-only key. */
 const githubMap = (extra = {}) => ({
-  'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: tokenOnly, ONTOS_PURCHASING_CONTEXT_KEY: 'purchasing', ...extra },
+  'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: tokenOnly, ONTOS_PURCHASING_CONTEXT_KEY: Buffer.alloc(32, 1).toString('base64'), ...extra },
+  'commerce-storefront-api': { ONTOS_STOREFRONT_CURSOR_KEY: Buffer.alloc(32, 2).toString('base64') },
   'shell-super-app': { BETTER_AUTH_SECRET: 'auth', ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: '{"old":true}' },
 });
 
@@ -39,6 +41,28 @@ const fakeStore = (initial) => {
 
 const sync = (desired, store) => syncStageOwnerSecrets({ assertServices: async () => ({}), desired: JSON.stringify(desired), store });
 const live = (store) => JSON.parse(store.entries.get(OWNER_SECRETS).content);
+
+test('the next release accepts portal-owned grants absent from GitHub without letting the sync rotate or omit other settings', async () => {
+  const desired = githubMap();
+  const held = githubMap({
+    COMMERCE_TENANT_CREDENTIALS: migrated,
+    COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: '{"managed":true}',
+  });
+  held['shell-super-app'].ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT = '{"new":true}';
+  const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(held) });
+  verifyStageOwners(await store.list(app), JSON.stringify(desired));
+  const result = await sync(desired, store);
+  assert.equal(result.changes[0].action, 'unchanged');
+  assert.deepEqual(live(store), held);
+
+  const extra = githubMap({ OTHER: 'not owned by the portal' });
+  const unexpected = fakeStore({ [OWNER_SECRETS]: JSON.stringify(extra) });
+  assert.throws(() => verifyStageOwners([{ key: OWNER_SECRETS, content: JSON.stringify(extra) }], JSON.stringify(desired)), operationalError);
+  await assert.rejects(sync(desired, unexpected), operationalError);
+  assert.deepEqual(live(unexpected), extra);
+  await assert.rejects(sync(githubMap({ ONTOS_PURCHASING_CONTEXT_KEY: Buffer.alloc(32, 3).toString('base64') }), store), operationalError);
+  assert.deepEqual(live(store), held);
+});
 
 test('a release keeps the portal settings the app already holds and takes every other setting from the GitHub map', () => {
   assert.ok(PORTAL_SETTINGS.some(([owner, setting]) => owner === 'commerce-customer-context' && setting === 'COMMERCE_TENANT_CREDENTIALS'));
