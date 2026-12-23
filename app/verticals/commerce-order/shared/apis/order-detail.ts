@@ -10,7 +10,16 @@ export const OrderDetailRequestSchema = Schema.Struct({
   orderRef: OrderRefSchema,
 });
 export type OrderDetailRequest = typeof OrderDetailRequestSchema.Type;
-export const OrderDetailResponseSchema = Schema.Struct({ order: OrderStaffRecordSchema });
+// The internal row stays complete. Core can project either sensitive group away before release.
+const { fields } = OrderStaffRecordSchema;
+export const OrderDetailResponseSchema = Schema.Struct({
+  order: Schema.Struct({
+    ...fields,
+    invoiceAddress: Schema.optionalKey(fields.invoiceAddress),
+    lines: Schema.optionalKey(fields.lines),
+    purchaseValue: Schema.optionalKey(fields.purchaseValue),
+  }),
+});
 
 export const OrderDetailAuthenticationProblemSchema = makeProblemDetailsSchema('OrderDetailAuthenticationProblem', 401);
 export const OrderDetailInvalidProblemSchema = makeProblemDetailsSchema('OrderDetailInvalidProblem', 400);

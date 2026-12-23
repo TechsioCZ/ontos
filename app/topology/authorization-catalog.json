@@ -16453,7 +16453,8 @@
               "fieldClass": "financial_amounts",
               "fields": [
                 "taxCandidate.pricing.publishedLines",
-                "taxCandidate.shipping"
+                "taxCandidate.shipping",
+                "bundle.commercial"
               ],
               "key": "commerce.order.commitment.prepare-commercial-amounts",
               "kind": "field_write",
@@ -16655,6 +16656,35 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.order.order-summaries.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "order-summaries",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.order.api.order-summaries",
+            "moduleKey": "commerce.order",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "amountInput": "derived.purchaseValue",
             "ephemeral": true,
             "key": "commerce.order.order.commit",
@@ -16694,9 +16724,54 @@
               "level": "basic"
             },
             "risk": "sensitive",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
-          "accessFieldGroups": [],
+          "accessFieldGroups": [
+            {
+              "meaningVersion": "scope.required",
+              "fieldClass": "personal_data",
+              "fields": [
+                "order.invoiceAddress",
+                "order.deliveryAddress"
+              ],
+              "key": "commerce.order.order.addresses.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sensitive-fields",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            {
+              "meaningVersion": "scope.required",
+              "fieldClass": "financial_amounts",
+              "fields": [
+                "order.purchaseValue",
+                "order.lines",
+                "order.totals",
+                "order.payable",
+                "order.purchaseTaxTotal",
+                "order.delivery.shippingCharge"
+              ],
+              "key": "commerce.order.order.amounts.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sensitive-fields",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            }
+          ],
           "entrypoint": {
             "access": "read",
             "authorization": {

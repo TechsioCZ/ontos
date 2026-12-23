@@ -34,6 +34,7 @@ const unavailable = (cause: unknown) => {
 };
 
 const ownerModuleKey = 'commerce.order';
+const meaningVersion = 'scope.required' as const;
 const orderDetailEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
@@ -68,12 +69,43 @@ export const orderDetailRead = defineRead(
     accessDeclaration: {
       key: 'commerce.order.order.read',
       kind: 'read',
-      meaningVersion: 'scope.required',
+      meaningVersion,
       modes: ['run'],
       placement: { group: 'orders', level: 'basic' },
       risk: 'sensitive',
       selectors: ['all'],
     },
+    accessFieldGroups: [
+      {
+        fieldClass: 'personal_data',
+        fields: ['order.invoiceAddress', 'order.deliveryAddress'],
+        key: 'commerce.order.order.addresses.read',
+        kind: 'field_read',
+        meaningVersion,
+        modes: ['run'],
+        placement: { group: 'sensitive-fields', level: 'extended' },
+        risk: 'sensitive',
+        selectors: [],
+      },
+      {
+        fieldClass: 'financial_amounts',
+        fields: [
+          'order.purchaseValue',
+          'order.lines',
+          'order.totals',
+          'order.payable',
+          'order.purchaseTaxTotal',
+          'order.delivery.shippingCharge',
+        ],
+        key: 'commerce.order.order.amounts.read',
+        kind: 'field_read',
+        meaningVersion,
+        modes: ['run'],
+        placement: { group: 'sensitive-fields', level: 'extended' },
+        risk: 'sensitive',
+        selectors: [],
+      },
+    ],
     accessKind: 'detail',
     accessTarget: (input) => ({ moduleKey: ownerModuleKey, recordKey: input.orderRef.resourceId }),
     entrypoint: orderDetailEntrypoint,
