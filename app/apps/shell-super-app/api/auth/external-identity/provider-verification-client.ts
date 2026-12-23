@@ -152,7 +152,17 @@ export const ExternalIdentityVerificationClientLive = Layer.effect(
       request: ExternalIdentityVerificationRequest,
       options: { readonly requestCorrelation: string },
     ) {
-      const authorization = yield* acquireExternalIdentityWorkloadAssertion(configuration, request, installed.appId);
+      const authorization = yield* acquireExternalIdentityWorkloadAssertion(
+        configuration,
+        request,
+        installed.appId,
+      ).pipe(
+        Effect.tapError(() =>
+          request.authenticationOperation === delegationRevalidation
+            ? reportSessionFailure('verification_assertion')
+            : Effect.void,
+        ),
+      );
       const url = new URL(
         `/${installed.appId}-api${installed.declaration.verification.path}`,
         installed.backendBaseUrl,

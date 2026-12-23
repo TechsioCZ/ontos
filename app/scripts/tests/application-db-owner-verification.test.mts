@@ -171,15 +171,18 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       const fs = yield* FileSystem.FileSystem;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fixture = yield* ownerFixture(`
-        import { writeFileSync } from 'node:fs';
+        import { renameSync, writeFileSync } from 'node:fs';
         process.once('SIGTERM', () => {
           setTimeout(() => {
             writeFileSync(new URL('./stopped', import.meta.url), 'finalized');
             process.exit(0);
           }, 50);
         });
-        writeFileSync(new URL('./ready', import.meta.url), String(process.pid));
+        // An orphan exits on its own even if the runner never interrupts its scope.
         setTimeout(() => process.exit(99), 10000);
+        const pending = new URL('./pending', import.meta.url);
+        writeFileSync(pending, String(process.pid));
+        renameSync(pending, new URL('./ready', import.meta.url));
       `);
       const readyPath = path.join(fixture.directory, 'ready');
       // Exercise the production footer verbatim, substituting only the database-free main.
@@ -194,24 +197,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
         const main = verifyOwnerSchema(${encodeJson(fixture.file)}).pipe(Effect.provide(NodeServices.layer));
         ${source.slice(footerOffset)}
       `;
-      // Reap an orphan even when testing a broken footer that never interrupts its scope.
-      yield* Effect.addFinalizer(() =>
-        spawner
-          .exitCode(
-            ChildProcess.make(process.execPath, [
-              '-e',
-              `
-              const { existsSync, readFileSync } = require('node:fs');
-              if (existsSync(${encodeJson(readyPath)})) {
-                const pid = Number(readFileSync(${encodeJson(readyPath)}, 'utf8'));
-                try { process.kill(pid, 'SIGKILL'); }
-                catch (error) { if (error.code !== 'ESRCH') throw error; }
-              }
-            `,
-            ]),
-          )
-          .pipe(Effect.orDie),
-      );
       const runner = yield* spawner.spawn(
         ChildProcess.make(process.execPath, ['--input-type=module', '-e', runnerSource], {
           stderr: 'inherit',
@@ -225,6 +210,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
           Effect.timeout('5 seconds'),
         );
       const ownerPid = Number(yield* fs.readFileString(readyPath));
+      expect(Number.isSafeInteger(ownerPid) && ownerPid > 1).toBe(true);
 
       yield* runner.kill({ killSignal: signal }).pipe(Effect.timeout('5 seconds'));
 

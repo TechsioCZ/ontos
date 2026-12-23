@@ -38,6 +38,7 @@ import { FetchHttpClient } from 'effect/http';
 
 import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
 import { GatewayIssuer } from '../gateway-issuer.ts';
+import { reportSessionFailure } from '../gateway-session-diagnostic.ts';
 import { ExternalIdentityWorkloadAuthorization, resolveWorkloadFor } from './workload-authorization.ts';
 import { ExternalIdentityHttpConfigurationService } from './configuration.ts';
 import {
@@ -541,7 +542,10 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
       revalidate: Effect.fn('ProviderDelegatedSession.revalidate')(function* revalidate(
         question: DelegatedSessionQuestion,
       ) {
-        const installed = yield* resolver.resolve.pipe(Effect.mapError(sessionUnreadable));
+        const installed = yield* resolver.resolve.pipe(
+          Effect.tapError(() => reportSessionFailure('provider_resolution')),
+          Effect.mapError(sessionUnreadable),
+        );
         const [nonce, operationRef] = yield* Effect.all([crypto.uuidV4(), Effect.suspend(() => crypto.uuidV4())], {
           concurrency: 1,
         }).pipe(Effect.mapError(sessionUnreadable));
@@ -557,7 +561,10 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
           sessionRef: question.sessionRef,
           subjectType: 'user',
           tenantId: question.tenantId,
-        }).pipe(Effect.mapError(sessionUnreadable));
+        }).pipe(
+          Effect.tapError(() => reportSessionFailure('verification_request')),
+          Effect.mapError(sessionUnreadable),
+        );
         // The workload context lives for this one provider call; its grant is rechecked before anything is signed.
         const result = yield* provideExternalIdentityHttpWorkload(
           {
@@ -581,9 +588,14 @@ export const ProviderDelegatedSessionAuthorityLive = Layer.effect(
           return Option.none();
         }
         if (result.outcome === 'UNAVAILABLE' || !matchesProviderResult(result, request)) {
+          yield* reportSessionFailure('verification_result');
           return yield* sessionUnreadable();
         }
-        return Option.some(yield* revalidatedSubjectContext(configuration, installed, question.receivingAudience));
+        return Option.some(
+          yield* revalidatedSubjectContext(configuration, installed, question.receivingAudience).pipe(
+            Effect.tapError(() => reportSessionFailure('verification_registration')),
+          ),
+        );
       }),
     };
   }),

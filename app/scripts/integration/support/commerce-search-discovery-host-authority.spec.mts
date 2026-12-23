@@ -692,6 +692,17 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
           release: shell.releaseDiagnostics(),
         },
         { concurrency: 1 },
+      ).pipe(
+        // Keep the bounded refusal codes visible even with the CI logger's shallow object inspection.
+        Effect.map(({ delegation, issuer, release }) =>
+          JSON.stringify({
+            delegation: delegation.outcomes.filter(({ status }) => status >= 400),
+            issuer: issuer.filter(({ outcome }) => outcome !== 'success'),
+            release,
+            sessions: delegation.sessions,
+            total: delegation.total,
+          }),
+        ),
       ),
     ...authority,
     issueRequesterFor: issueRequesterFor(initial.secret),
