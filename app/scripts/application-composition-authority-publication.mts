@@ -33,7 +33,6 @@ import type { CoreDatabaseExecutor, CoreTransaction } from '../packages/core-run
 import { DatabaseConfig, parseDatabaseConnectionPair } from '../packages/core-runtime/src/db/config.ts';
 import {
   applicationCompositionAuthority,
-  applicationCompositionDurableWork,
   outboxAttempts,
   outboxDeliveries,
   outboxDeliveryResolutions,
@@ -75,6 +74,7 @@ import {
   releaseOutboxSubscriptions,
   closeApplicationCompositionDurableAdmission,
   countDrainBlockers,
+  readDrainBlockerGroups,
   drainApplicationCompositionAuthority,
   isApplicationCompositionDurableWorkDrained,
   isApplicationCompositionWorkDrained,
@@ -223,38 +223,22 @@ export const withApplicationCompositionPublicationProgress = <
     return value;
   });
 
-/** Ten oldest identifiers per blocker category bound logs without exposing business payloads. */
-export const logApplicationCompositionDrainBlockers = Effect.gen(function* describeDrainBlockers() {
-  const database = yield* CoreDatabase;
-  const [blockers] = yield* database.executor.execute<{
-    readonly deliveries: unknown;
-    readonly durable: unknown;
-    readonly messages: unknown;
-  }>(
-    sql`select
-      (select coalesce(json_agg(b), '[]'::json) from (
-        select owner_module_key, original_revision, work_id, created_at
-        from ${applicationCompositionDurableWork} order by created_at, owner_module_key, work_id limit 10
-      ) b) as durable,
-      (select coalesce(json_agg(b), '[]'::json) from (
-        select outbox_message_id, producer_module_key, topic, created_at
-        from ${outboxMessages} where matched_at is null order by created_at, outbox_message_id limit 10
-      ) b) as messages,
-      (select coalesce(json_agg(b), '[]'::json) from (
-        select outbox_delivery_id, outbox_message_id, worker_key, consumer_module_key, status,
-          attempts_count, available_at, claim_expires_at
-        from ${outboxDeliveries} where status <> 'done' order by created_at, outbox_delivery_id limit 10
-      ) b) as deliveries`,
-    'objects',
+/** One bounded, payload-free observation, outside the publication fence. */
+const logApplicationCompositionDrainBlockers = (successor: readonly StoredOutboxSubscription[]) =>
+  Effect.gen(function* describeDrainBlockers() {
+    const database = yield* CoreDatabase;
+    const groups = yield* readDrainBlockerGroups(database.executor, successor);
+    for (const { blocked, kind, owner } of groups) {
+      const key = /^[a-z0-9._-]{1,180}$/u.test(owner) ? owner : 'other';
+      yield* Effect.logInfo(`[release-blocker] ${kind} owner=${key} count=${String(blocked)}`);
+    }
+  }).pipe(
+    Effect.timeout(Duration.seconds(5)),
+    Effect.matchEffect({
+      onFailure: () => Effect.logWarning('Application Composition drain blocker diagnostics unavailable'),
+      onSuccess: () => Effect.void,
+    }),
   );
-  yield* Effect.logInfo('Application Composition drain blockers (up to 10 oldest per category)', blockers);
-}).pipe(
-  Effect.timeout(Duration.seconds(5)),
-  Effect.matchEffect({
-    onFailure: () => Effect.logWarning('Application Composition drain blocker diagnostics unavailable'),
-    onSuccess: () => Effect.void,
-  }),
-);
 
 /** Administrative publication uses the existing native pool and distinct configured database identities. */
 const ApplicationCompositionAuthorityAdminDatabaseConfigLive = Layer.effect(
@@ -1320,7 +1304,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             yield* withApplicationCompositionPublicationProgress(
               'drain durable workflows',
               waitForDurablePublicationWork(current.revision, reported, successor, reservePending, cutover),
-              logApplicationCompositionDrainBlockers,
+              logApplicationCompositionDrainBlockers(successor),
             );
             progressState.phase = 'enter-draining';
           });
@@ -1367,7 +1351,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
         yield* withApplicationCompositionPublicationProgress(
           'drain unmatched messages and unfinished deliveries',
           waitForOutboxPublicationWork(current.revision, window, successor, reservePending),
-          logApplicationCompositionDrainBlockers,
+          logApplicationCompositionDrainBlockers(successor),
         );
       }).pipe(
         Effect.timeoutOrElse({

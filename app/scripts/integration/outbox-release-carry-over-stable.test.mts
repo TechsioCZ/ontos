@@ -37,6 +37,7 @@ import {
 import {
   ApplicationCompositionAuthorityError,
   countDrainBlockers,
+  readDrainBlockerGroups,
   lockApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
   releaseOutboxSubscriptions,
@@ -418,6 +419,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       const f = yield* fixture('due');
       const next = yield* symmyRelease(`${FIXTURE_NAME}-mixed`, symmyWorker(Effect.void), 7200);
       const successor = yield* releaseOutboxSubscriptions(next.snapshot);
+      expect(yield* readDrainBlockerGroups(f.admin.executor, successor)).toEqual([]);
       const originalRevision = f.retiring.snapshot.composition.revision;
       yield* f.admin.executor.insert(applicationCompositionDurableWork).values([
         { originalRevision, ownerModuleKey: SYMMY, workId: 'outbox:not-a-uuid:integration.symmy' },
@@ -425,6 +427,9 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       ]);
       const blockers = yield* f.admin.executor.transaction((transaction) => countDrainBlockers(transaction, successor));
       expect(blockers).toEqual({ deliveries: 0, durable: 2, unmatched: 0 });
+      expect(yield* readDrainBlockerGroups(f.admin.executor, successor)).toEqual([
+        { blocked: 2, kind: 'durable', owner: SYMMY },
+      ]);
     }),
   );
 

@@ -137,6 +137,9 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
       accessCatalogEntries,
       and(
         eq(accessCatalogEntries.catalogSnapshotId, accessCatalogSnapshots.catalogSnapshotId),
+        // Only children can match a parent. Filter before the history sort, not in WHERE:
+        // keep empty releases and let the recursive walk still see root declarations.
+        sql`${accessCatalogEntries.entryJson}->>'parentKey' is not null`,
         historicalParent(parentKey),
       ),
     )

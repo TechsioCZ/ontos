@@ -175,16 +175,14 @@ refusal() {
     if [ -n "$pushed" ]; then
       echo 'The app push says:'
       echo
-      printf '```text\n%s\n```\n\n' "$pushed"
+      printf '~~~text\n%s\n~~~\n\n' "$pushed"
     fi
     if [ -n "$reasons" ]; then
       echo 'The app says why it refused:'
       echo
-      printf '```text\n%s\n```\n' "$reasons"
+      printf '~~~text\n%s\n~~~\n' "$reasons"
     else
-      echo 'The app runtime log carries no refusal line; its last lines:'
-      echo
-      printf '```text\n%s\n```\n' "$(tail -n 40 "$runtime" 2>/dev/null || true)"
+      echo 'No refusal remains in the live log. See the candidate boot stages and release blockers collected during this push.'
     fi
   } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }

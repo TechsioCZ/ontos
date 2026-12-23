@@ -141,6 +141,43 @@ it.live('never fails the delivery: an unreadable log or a boot that has not ende
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.live('identifies the blocked candidate even when it never served and the live log has rolled over', () =>
+  Effect.gen(function* blockedCandidate() {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const out = path.join(directory, 'app-boot-stages');
+    const summary = path.join(directory, 'summary.md');
+    const sha = 'a'.repeat(40);
+    const problem = '[release-blocker] durable owner=commerce.customer-context count=1';
+    const blocked = line('18:44:10.000000', NEW, `[18:44:10] INFO (#1): ${problem}`);
+    yield* fs.makeDirectory(out);
+    yield* fs.writeFileString(
+      path.join(out, 'log'),
+      [
+        line('18:42:11.000000', NEW, `[app-host] starting deployment ${sha}`),
+        NEW_MIGRATOR,
+        blocked,
+        line('18:42:12.000000', OLD, `[app-host] starting deployment ${'b'.repeat(40)}`),
+        line('18:45:00.000000', OLD, '[release-blocker] durable owner=integration.symmy count=18'),
+        line('18:45:01.000000', NEW, 'private request details'),
+        blocked,
+      ].join('\n'),
+    );
+    const report = yield* collectToolingProcess(
+      ChildProcess.make('bash', [SCRIPT, 'report'], {
+        env: { GITHUB_STEP_SUMMARY: summary, RELEASE_SHA: sha, RUNNER_TEMP: directory },
+        extendEnv: true,
+      }),
+    );
+    expect(report.status).toBe(0);
+    const text = yield* fs.readFileString(summary);
+    expect(text.split(problem)).toHaveLength(2);
+    expect(text).toContain('stage=host.migrator ms=104450');
+    expect(text).not.toContain('integration.symmy');
+    expect(text).not.toContain('private request');
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live('shows a failed Symmy demo bootstrap stage with its reason and fails the release verification', () =>
   Effect.gen(function* failedSymmyBootstrap() {
     const reason =

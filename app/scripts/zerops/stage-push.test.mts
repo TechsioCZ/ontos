@@ -200,6 +200,10 @@ it.effect('touches no storefront after a failed app deploy and says why the app 
     // A held boot's reason reaches the summary once, however many minutes it repeated.
     expect(written.split(BOOT_REFUSAL)).toHaveLength(2);
     expect(written).not.toContain('app booting');
+    yield* fs.writeFileString(runtime, 'unrelated customer request');
+    const rolledOver = yield* stagePush(['refusal', runtime]);
+    expect(rolledOver.stdout).toContain('release blockers');
+    expect(yield* summary).not.toContain('unrelated customer request');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

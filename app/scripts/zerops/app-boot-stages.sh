@@ -74,7 +74,9 @@ collect() {
   while [ $(($(date +%s) - started)) -lt "$POLL_LIMIT_SECONDS" ]; do
     if zcli service log --project-id "$ZEROPS_PROJECT_ID" --service-id "$ZEROPS_APP_SERVICE_ID" \
       --limit 1000 --format FULL >"$read_log" 2>/dev/null; then
-      cat "$read_log" >>"$out/log"
+      # Retain boot evidence even for a host that never logs start-to-serving. Do not accumulate
+      # thousands of unrelated request lines from the serving container on every read.
+      grep -aE "$HANDOVER|\\[boot-timing\\]|unpacked app release|app release .* is already unpacked|accepting application traffic|\\[app-host\\] (stage Symmy|starting deployment)|\\[symmy-demo-[a-z-]+\\]|\\[release-blocker\\]" "$read_log" >>"$out/log" || true
       if [ -z "$booted" ]; then
         node="$(newest_boot "$read_log")"
         if [ -n "$node" ] && [ "$node" != "$before" ]; then booted="$(date +%s)"; fi
@@ -99,7 +101,28 @@ case "${1:-}" in
     ;;
   report)
     if [ ! -e "$out/stages" ]; then
-      echo 'the new app container had not finished its boot when the delivery ended'
+      {
+        echo 'the new app container had not finished its boot when the delivery ended'
+        # A failed candidate can be gone from the live tail long before the failure step runs.
+        # Bind evidence to its stamped SHA and node, never an old serving host or a request body.
+        if [[ ${RELEASE_SHA:-} =~ ^[0-9a-f]{40}$ && -f "$out/log" ]]; then
+          LC_ALL=C sort -u -k2,2 -k3,3 -k8 "$out/log" | awk -v sha="$RELEASE_SHA" '
+            $8 == "[app-host]" && $9 == "starting" && $10 == "deployment" {
+              candidate[$3] = ($11 == sha); next
+            }
+            !candidate[$3] { next }
+            $8 == "[boot-timing]" && $9 ~ /^stage=(host|migrator)\.[a-z.-]+$/ &&
+              $10 ~ /^ms=[0-9]+$/ && $11 ~ /^outcome=(ok|failed|interrupted)$/ {
+              stage = $2 " " $9 " " $10 " " $11
+            }
+            match($0, /\[release-blocker\] (durable|delivery|unmatched) owner=[a-z0-9._-]+ count=[0-9]+$/) {
+              message = substr($0, RSTART, RLENGTH)
+              if (!seen[message]++) print $2, message
+            }
+            END { if (stage) print "Last observed boot stage:", stage }
+          ' | tail -n 16
+        fi
+      } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
       exit 0
     fi
     # Read while the handover goes on: the boot is complete, the handover so far is what the log held.

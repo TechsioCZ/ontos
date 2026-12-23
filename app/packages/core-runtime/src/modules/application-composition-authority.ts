@@ -718,6 +718,36 @@ const blockingDurableWork = (keys: ReleaseCarryOverKeys) => {
 const pendingDurableWork = (keys: ReleaseCarryOverKeys) =>
   sql`exists (select 1 from ${applicationCompositionDurableWork} where ${blockingDurableWork(keys)})`;
 
+/** Explain a slow handover without taking the publication fence or logging business identifiers.
+ * The oldest pending jobs can all be transferable; report only work this successor would wait for. */
+export const readDrainBlockerGroups = Effect.fn('ApplicationCompositionAuthority.readDrainBlockerGroups')(
+  function* readDrainBlockerGroupsEffect(
+    executor: Pick<CoreTransaction, 'execute' | 'select'>,
+    successor: readonly StoredOutboxSubscription[],
+  ) {
+    const keys = yield* releaseCarryOverSets(executor, successor);
+    return yield* executor.execute<{
+      readonly blocked: number;
+      readonly kind: 'durable' | 'unmatched' | 'delivery';
+      readonly owner: string;
+    }>(
+      sql`select 'durable' as kind, owner_module_key as owner, count(*)::int as blocked
+          from ${applicationCompositionDurableWork} where ${blockingDurableWork(keys)}
+          group by owner_module_key
+        union all
+        select 'unmatched', producer_module_key, count(*)::int
+          from ${outboxMessages} where ${outboxMessages.matchedAt} is null
+          group by producer_module_key
+        union all
+        select 'delivery', worker_key, count(*)::int
+          from ${outboxDeliveries} where ${blockingDelivery(keys)}
+          group by worker_key
+        order by kind, owner`,
+      'objects',
+    );
+  },
+);
+
 /**
  * What a promote or seal of the retiring revision would block on right now, counted with the very predicates
  * `requireDrainedWork` asks: durable owner workflows, unmatched messages, and deliveries that do not carry over.

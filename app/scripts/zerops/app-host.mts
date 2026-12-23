@@ -2052,6 +2052,8 @@ const discardBody = (response: HttpServerResponse.HttpServerResponse) =>
     Match.orElse(() => Effect.void),
   );
 
+const deploymentShaOf = (stamp: string | undefined) => /^(?<sha>[0-9a-f]{40})\n?$/u.exec(stamp ?? '')?.groups?.['sha'];
+
 export const hostApplication = <Failure, Requirements>(
   ports: ReadonlyMap<string, number>,
   ready: Ref.Ref<boolean>,
@@ -2067,7 +2069,7 @@ export const hostApplication = <Failure, Requirements>(
   },
   deploymentStamp?: string,
 ) => {
-  const deploymentSha = /^(?<sha>[0-9a-f]{40})\n?$/u.exec(deploymentStamp ?? '')?.groups?.['sha'];
+  const deploymentSha = deploymentShaOf(deploymentStamp);
   const forwardDispatcher = new Agent({
     bodyTimeout: 0,
     connect: { timeout: Duration.toMillis(DRAIN_FORWARD_CONNECT_TIMEOUT) },
@@ -2463,6 +2465,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const deploymentStamp = yield* (yield* FileSystem.FileSystem)
     .readFileString(path.join(workspaceRoot, '.zerops/state/deployment-sha'))
     .pipe(Effect.option);
+  const bootSha = deploymentShaOf(Option.getOrUndefined(deploymentStamp));
+  if (bootSha !== undefined) {
+    yield* Console.log(`[app-host] starting deployment ${bootSha}`);
+  }
 
   // The provided server is the loopback control port. The public port opens below, once this host can serve, and
   // closes when a newer release takes the authority: from then on this host refuses every governed request.
