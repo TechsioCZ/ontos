@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Pushes the current checkout, as it is on disk (prebuilt dist/ included), to one Zerops service and waits for its
+# Pushes the release commit and proven bundles to one Zerops service and waits for its
 # build and deploy. Like `zcli push`, but the package uploads over HTTP/1.1 with curl: Zerops silently drops a zcli
 # upload that runs longer than about 30 s.
 #
-#   ZEROPS_TOKEN=… [PUSH_EXCLUDE=<path>] push-service.sh <service-id> <setup> <version-name> [deployed-id-file]
+#   ZEROPS_TOKEN=… push-service.sh <service-id> <setup> <version-name> [deployed-id-file]
 #
 # The `storefront`, `shop` and `n1` setups ship only app/zerops.yaml and the storefront the runner built
 # (scripts/zerops/build-storefront.sh): app/.zerops-storefront.tar.gz and its manifest app/.zerops-storefront.json, run
@@ -37,6 +37,8 @@
 #   CANCEL_CONFIRM_SECONDS=180      how long a cancellation may take to show on the process before the waiter reports
 #                                   the process still running.
 set -euo pipefail
+# Include packaging and every upload in the end-to-end duration. The truncation budget is per attempt.
+push_started=$SECONDS
 
 service_id="${1:?service id is required}"
 setup="${2:?zerops.yaml setup is required}"
@@ -61,10 +63,7 @@ stamp() {
 log() { printf '%s [%s] %s\n' "$(stamp)" "$service_name" "$*"; }
 log_error() { log "$@" >&2; }
 
-# POSIX (pax) headers like zcli's Go archive/tar; Zerops rejects the GNU format. Installed node_modules are never
-# shipped, but the two tracked files of the root node_modules are: a missing tracked file leaves the build's Git tree
-# dirty, and every release identity then reads as `workspace`. Patterns are anchored at the member name, and `*`
-# spans directories.
+# POSIX (pax) headers like zcli's Go archive/tar; Zerops rejects the GNU format.
 # Member names carry no './' prefix, as zcli writes them; Zerops cannot identify an archive of './…' members.
 # Stage a service-specific package, never mutate the runner's shared Git index.
 mkdir -p "$work/source"
@@ -83,31 +82,38 @@ case "$setup" in
     ;;
   app)
     # The runner-built units (scripts/zerops/pack-prebuilt-units.sh). Without them the Zerops build would rebuild all
-    # 28 units in its slow build container, so an app push without them fails here, before any Zerops call.
+    # served units in its slow build container, so an app push without them fails here, before any Zerops call.
     if [ ! -s app/.zerops-prebuilt.tar.zst ]; then
       log_error "the app push needs app/.zerops-prebuilt.tar.zst (the packed unit builds)"
       exit 1
     fi
-    # Keep manifests/configs for the frozen workspace install. A storefront archive in the checkout never ships here.
-    exclude=(--exclude='*/node_modules' --exclude='*/.output' --exclude='*.map'
-      --exclude='*/tests' --exclude='docs' --exclude='app/docs' --exclude='*/.codex'
-      --exclude='app/.zerops' --exclude='*/.next' --exclude='*/.cache' --exclude='app/.zerops-storefront.*'
-      --exclude='app/akros-storefront/src' --exclude='app/akros-storefront/public'
-      --exclude='app/n1-storefront/src' --exclude='app/n1-storefront/public'
-      --exclude="${PUSH_EXCLUDE:-}")
-    mapfile -t entries < <(find . -mindepth 1 -maxdepth 1 -printf '%P\n' | sort)
-    tar --format=pax --anchored "${exclude[@]}" -cf - -- "${entries[@]}" | tar -xf - -C "$work/source"
-    # Merchandise's catalog operator reads these JSON inputs directly, even in the app workspace.
-    if [ -d app/akros-storefront/src/catalog-import ]; then
-      mkdir -p "$work/source/app/akros-storefront/src"
-      cp -a app/akros-storefront/src/catalog-import "$work/source/app/akros-storefront/src/"
+    # Send the selected snapshot once. The build already needs its Git objects to resolve build inputs, so
+    # re-create the work files there instead of also uploading a second, gzip-compressed copy. A fresh index
+    # carries no credentials, hooks, local changes, untracked files, other branches or history from the runner.
+    revision="$(git rev-parse --verify 'HEAD^{commit}')"
+    if [ "$revision" != "$version_name" ]; then
+      log_error 'the app source commit differs from the requested release'
+      exit 1
     fi
-    if [ -d "$work/source/.git" ]; then
-      # Omitted tracked files must not turn every release identity into `workspace`. Git objects remain available
-      # to the committed-input planner; skip-worktree affects only the service package's working-tree presence.
-      git -C "$work/source" ls-files --deleted -z |
-        git -C "$work/source" update-index --skip-worktree -z --stdin
-    fi
+    source_dir="$work/source"
+    git init --quiet --template= --object-format=sha1 "$source_dir"
+    {
+      git rev-parse "$revision" "$revision^{tree}"
+      git ls-tree -rt --full-tree --format='%(objectname)' "$revision"
+    } | git pack-objects --quiet --threads=2 "$source_dir/.git/objects/pack/pack" >/dev/null
+    printf '%s\n' "$revision" >"$source_dir/.git/HEAD"
+    printf '%s\n' "$revision" >"$source_dir/.git/shallow"
+    git -C "$source_dir" read-tree "$revision"
+    # The materialized setup and build.prepareCommands' installer must already be present before checkout-index.
+    # Keep the canonical catalog inputs the Merchandise operator reads, not the storefront or the test trees.
+    git -C "$source_dir" ls-files -z -- app/zerops.yaml app/scripts/install-zerops-bun.sh \
+      ':(glob)**/node_modules/**' ':(glob)**/.output/**' '*.map' ':(glob)**/tests/**' docs app/docs \
+      ':(glob)**/.codex/**' ':(glob)**/.next/**' ':(glob)**/.cache/**' \
+      app/akros-storefront/src app/akros-storefront/public app/n1-storefront/src app/n1-storefront/public \
+      ':(exclude)app/akros-storefront/src/catalog-import' | git -C "$source_dir" update-index --skip-worktree -z --stdin
+    mkdir -p "$source_dir/app/scripts"
+    git show "$revision:app/scripts/install-zerops-bun.sh" >"$source_dir/app/scripts/install-zerops-bun.sh"
+    cp app/zerops.yaml app/.zerops-prebuilt.tar.zst "$source_dir/app/"
     ;;
   *)
     log_error "unknown zerops.yaml setup: $setup"
@@ -424,7 +430,7 @@ while true; do
     FINISHED)
       # Only the version submitted for deployment, never an abandoned upload or a mutable service label.
       if [ -n "$deployed_id_file" ]; then printf '%s\n' "$version_id" >"$deployed_id_file"; fi
-      log "$setup deployed in $(($(date +%s) - started))s"
+      log "$setup deployed in $((SECONDS - push_started))s"
       zerops_timeline "$state"
       exit 0
       ;;

@@ -20,8 +20,8 @@ const UPLOAD_ROUTE = 'PUT /upload';
 /**
  * The real `curl` against a local stand-in for the Zerops API: the shim only points the script's fixed API origin at
  * the local server, so curl's own retry and back-off decide every transient answer. `find -printf` and
- * `tar --anchored` are GNU-only, so their shims list the directory and write a stub package; the stub records the
- * files staged for the package (the directory after `-C`), so a test can assert what a service ships.
+ * the transport archive are stubbed. Record its members and exercise the real git checkout from those files
+ * before the push script discards its temporary directory.
  */
 const shims = {
   curl: `#!/usr/bin/env bash
@@ -93,6 +93,11 @@ for arg in "$@"; do
   if [ "$previous" = -czf ]; then
     printf 'package' >"$arg"
     [ -z "$directory" ] || (cd "$directory" && command -p find . -type f) >"$RUNNER_TEMP/package-files"
+    if [ -d "$directory/.git" ]; then
+      (cd "$directory" && git checkout-index --all && git diff --quiet HEAD -- &&
+        git rev-parse HEAD && cat app/zerops.yaml && cat app/scripts/install-zerops-bun.sh &&
+        command -p find app -type f | sort) >"$RUNNER_TEMP/restored" || exit 1
+    fi
   fi
   previous="$arg"
 done
@@ -131,12 +136,14 @@ const localOrigin = Effect.gen(function* localServerOrigin() {
 const PLAIN_UPLOAD = '/upload';
 
 /** The setup to push (default `app`) and extra checkout files, keyed by their repository path. */
+const SETUP_PATH = 'app/zerops.yaml';
 const PREBUILT_UNITS = 'app/.zerops-prebuilt.tar.zst';
 interface PushCheckout {
   readonly files?: Readonly<Record<string, string>>;
   /** An app push without the packed unit builds the deploy job always adds. */
   readonly omitUnits?: boolean;
   readonly setup?: string;
+  readonly wrongRevision?: boolean;
 }
 
 const runPush = (
@@ -211,7 +218,7 @@ const runPush = (
       const checkout = path.join(directory, 'checkout');
       yield* fs.makeDirectory(bin);
       yield* fs.makeDirectory(path.join(checkout, 'app'), { recursive: true });
-      yield* fs.writeFileString(path.join(checkout, 'app/zerops.yaml'), 'zerops: []\n');
+      yield* fs.writeFileString(path.join(checkout, SETUP_PATH), 'zerops: []\n');
       // Every app push carries the packed unit builds, as the deploy job packs them.
       const files: Record<string, string> = {};
       if ((pushCheckout.setup ?? 'app') === 'app' && pushCheckout.omitUnits !== true) {
@@ -221,6 +228,35 @@ const runPush = (
       for (const [file, body] of Object.entries(files)) {
         yield* fs.makeDirectory(path.dirname(path.join(checkout, file)), { recursive: true });
         yield* fs.writeFileString(path.join(checkout, file), body);
+      }
+      let revision = 'version';
+      if ((pushCheckout.setup ?? 'app') === 'app') {
+        const made = yield* collectToolingProcess(
+          ChildProcess.make(
+            'sh',
+            [
+              '-ec',
+              `
+            git init --quiet --template= --object-format=sha1
+            mkdir -p app/scripts
+            echo 'pinned installer' >app/scripts/install-zerops-bun.sh
+            git add app
+            git rm --cached --ignore-unmatch --quiet app/.zerops-prebuilt.tar.zst
+            git -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m initial
+            git rev-parse HEAD
+            echo 'materialized setup' >app/zerops.yaml
+            echo 'local only' >app/local-only.txt
+          `,
+            ],
+            {
+              cwd: checkout,
+              env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', PATH: searchPath },
+              extendEnv: false,
+            },
+          ),
+        );
+        expect(made.status, made.stderr).toBe(0);
+        revision = made.stdout.trim();
       }
       for (const [name, body] of Object.entries(shims)) {
         yield* fs.writeFileString(path.join(bin, name), body);
@@ -237,7 +273,7 @@ const runPush = (
             path.join(import.meta.dirname, PUSH_SERVICE_SCRIPT),
             SERVICE_ID,
             pushCheckout.setup ?? 'app',
-            'version',
+            pushCheckout.wrongRevision === true ? '0'.repeat(40) : revision,
             versionFile,
           ],
           {
@@ -269,7 +305,9 @@ const runPush = (
       expect(submitted).toBe(result.status === 0 ? 'version-1\n' : undefined);
       expect(output).not.toContain(TOKEN);
       expect(output).not.toContain('SECRET');
-      return { ...result, calls, curlArguments, packageFiles, polls };
+      const restored = path.join(directory, 'restored');
+      const built = (yield* fs.exists(restored)) ? (yield* fs.readFileString(restored)).trim().split('\n') : [];
+      return { ...result, built, calls, curlArguments, packageFiles, polls, revision };
     }).pipe(Effect.provide(api));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
@@ -604,11 +642,7 @@ it.live('a storefront push ships only zerops.yaml and the runner-built archive w
         },
       );
       expect(result.status, result.stderr).toBe(0);
-      expect(result.packageFiles).toEqual([
-        'app/.zerops-storefront.json',
-        'app/.zerops-storefront.tar.gz',
-        'app/zerops.yaml',
-      ]);
+      expect(result.packageFiles).toEqual(['app/.zerops-storefront.json', 'app/.zerops-storefront.tar.gz', SETUP_PATH]);
     }
   }),
 );
@@ -618,6 +652,44 @@ it.live('a storefront push without the runner-built archive fails before any Zer
     const result = yield* runPush(() => processState('FINISHED'), {}, {}, { setup: 'n1' });
     expect(result.status).toBe(1);
     expect(result.calls).toEqual([]);
+  }),
+);
+
+it.live('ships one committed snapshot and restores only build inputs, including the operator catalog', () =>
+  Effect.gen(function* restoredBuild() {
+    const catalog = 'app/akros-storefront/src/catalog-import/generated/catalog.generated.json';
+    const result = yield* runPush(
+      () => processState('FINISHED'),
+      {},
+      {},
+      {
+        files: {
+          'app/akros-storefront/src/app/page.tsx': 'unneeded',
+          'app/scripts/zerops/app-host.mts': 'host',
+          'app/verticals/merchandise/tests/unneeded.ts': 'unneeded',
+          [catalog]: '{}',
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.packageFiles.filter((file) => !file.startsWith('.git/'))).toEqual([
+      PREBUILT_UNITS,
+      'app/scripts/install-zerops-bun.sh',
+      SETUP_PATH,
+    ]);
+    expect(result.built).toEqual([
+      result.revision,
+      'materialized setup',
+      'pinned installer',
+      PREBUILT_UNITS,
+      catalog,
+      'app/scripts/install-zerops-bun.sh',
+      'app/scripts/zerops/app-host.mts',
+      SETUP_PATH,
+    ]);
+    const wrong = yield* runPush(() => processState('FINISHED'), {}, {}, { wrongRevision: true });
+    expect(wrong.status).toBe(1);
+    expect(wrong.calls).toEqual([]);
   }),
 );
 
