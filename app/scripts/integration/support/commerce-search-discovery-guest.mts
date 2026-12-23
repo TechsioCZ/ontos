@@ -1,8 +1,12 @@
-import { Effect, Redacted, Schema } from 'effect';
+import { Duration, Effect, Redacted, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 import { HttpApiClient } from 'effect/http-api';
 
+import {
+  GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
+  GATEWAY_ASSERTION_TTL_SECONDS,
+} from '../../../packages/shared-contracts/src/gateway-context.ts';
 import { StorefrontClientTokenApi } from '../../../packages/shared-contracts/src/storefront-client-token.ts';
 import { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
 import { readDiscoveryGuest, verifyDiscoveryUnavailable } from './commerce-search-discovery-retail.mts';
@@ -61,6 +65,18 @@ export const mintDiscoveryGuestClient = Effect.fnUntraced(function* mintDiscover
   }
   return { bearer: Redacted.make(token.access_token), d24BaseUrl };
 });
+
+// The two-policy journey can outlive a machine token. Renew before a read, never by replaying a refusal.
+export const makeDiscoveryMetricClient = Effect.fnUntraced(function* makeDiscoveryMetricClient(
+  input: Omit<GuestInput, 'catalog'>,
+) {
+  const bearer = yield* Effect.cachedWithTTL(
+    mintDiscoveryGuestClient(input).pipe(Effect.map((client) => client.bearer)),
+    Duration.seconds(GATEWAY_ASSERTION_TTL_SECONDS - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS),
+  );
+  return { bearer, d24BaseUrl: input.d24BaseUrl };
+});
+export type DiscoveryMetricClient = Effect.Success<ReturnType<typeof makeDiscoveryMetricClient>>;
 
 export const startDiscoveryGuest = Effect.fn('Discovery.startGuest')(function* startGuest(input: GuestInput) {
   const { catalog, storefront } = input;
