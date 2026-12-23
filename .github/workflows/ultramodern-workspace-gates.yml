@@ -1695,6 +1695,11 @@ jobs:
           done
           mise exec -- node scripts/zerops/prove-app-runtime.mts
 
+      - name: Render Sales customers and Symmy imports from the STABLE bundles
+        working-directory: app
+        timeout-minutes: 1
+        run: NODE_ENV=production mise exec -- node ../.github/workflows/support/sales-renderers.mjs
+
   # storefront and shop share one AKROS standalone server. N1 ships its own.
   storefront-build:
     name: Build production ${{ matrix.package }}
