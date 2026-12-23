@@ -251,11 +251,14 @@ const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: E
     ...optionalField('route', route),
     targetRef,
   });
-  const price = { ...priced, selectedOffer: { ...priced.selectedOffer, ownerRevision: offerRevision } };
-  const pickup = kind === 'HOME' ? undefined : yield* checkPoint(e, request, price, directory);
+  const initialPrice = { ...priced, selectedOffer: { ...priced.selectedOffer, ownerRevision: offerRevision } };
+  const pickup = kind === 'HOME' ? undefined : yield* checkPoint(e, request, initialPrice, directory);
   if (pickup !== undefined && 'status' in pickup) {
     return pickup;
   }
+  // The selected price, Promotion evidence and TAX adoption share the shortest proof lifetime.
+  const validUntil = Math.min(priced.validUntil, pickup?.validUntil ?? priced.validUntil);
+  const price = { ...initialPrice, selectedOffer: { ...initialPrice.selectedOffer, validUntil }, validUntil };
   const offer: Offer = {
     ...termsPrice(price),
     destinationRef,
@@ -269,12 +272,12 @@ const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: E
     requiresPhone,
     serviceRef,
     shortName,
-    validUntil: Math.min(price.validUntil, pickup?.validUntil ?? price.validUntil),
+    validUntil,
   };
   return {
     collectionTermsRef,
     ...optionalField('carrierRef', method.providerRef),
-    input: { ...input, ownerRevision: offerRevision },
+    input: { ...input, ownerRevision: offerRevision, validUntil },
     offer,
     price,
     ...optionalField('pickup', pickup),

@@ -176,6 +176,12 @@ const notIndexed = {
   'commerce-search': {},
   'commerce-storefront-api': {},
   communications: {},
+  delivery: {
+    'commerce.delivery.delivery-method': nothingToSearch,
+    'commerce.delivery.delivery-offer': nothingToSearch,
+    'commerce.delivery.pickup-destination': nothingToSearch,
+    'commerce.delivery.shipping-charge': nothingToSearch,
+  },
   pricing: {
     'commerce.pricing.commercial-fee': nothingToSearch,
     'commerce.pricing.price': nothingToSearch,
