@@ -261,7 +261,7 @@ export const makeSystemPrincipalContextResolver = (database: {
 /** Public identity capability. Database construction stays inside Core infrastructure. */
 export class SystemPrincipalContextResolver extends Context.Service<
   SystemPrincipalContextResolver,
-  ReturnType<typeof makeSystemPrincipalContextResolver>
+  Pick<ReturnType<typeof makeSystemPrincipalContextResolver>, 'resolveEnrolled'>
 >()('@app/core-runtime/auth/system-principal-context/SystemPrincipalContextResolver') {}
 
 /** The resolver over the Core database the surrounding layers provide, for Core code already inside them. */
@@ -271,5 +271,5 @@ export const SystemPrincipalContextResolverFromCoreDatabase = CoreDatabase.pipe(
 
 export const SystemPrincipalContextResolverLive = Layer.effect(
   SystemPrincipalContextResolver,
-  SystemPrincipalContextResolverFromCoreDatabase,
+  SystemPrincipalContextResolverFromCoreDatabase.pipe(Effect.map(({ resolveEnrolled }) => ({ resolveEnrolled }))),
 );

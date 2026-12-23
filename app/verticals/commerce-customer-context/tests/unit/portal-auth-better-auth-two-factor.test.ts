@@ -6,7 +6,6 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   OTP_CODE_PATTERN,
-  VERIFIED_BETTER_AUTH_VERSION,
   otpStorageIdentifierOf,
   storedOneTimeCodeOf,
 } from '../../api/portal-auth/provider/better-auth-two-factor.ts';
@@ -20,7 +19,7 @@ const installedVersion = (): string =>
 
 describe('The Better Auth two-factor coupling (E-08 canary)', () => {
   it('the installed Better Auth is the release the adapter was verified against', () => {
-    expect(installedVersion()).toBe(VERIFIED_BETTER_AUTH_VERSION);
+    expect(installedVersion()).toBe('1.7.23');
   });
 
   it('the adapter reads exactly the shapes it names', () => {

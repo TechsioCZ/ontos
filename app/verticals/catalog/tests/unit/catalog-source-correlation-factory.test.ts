@@ -262,6 +262,7 @@ it.effect('keeps the source create immutable while Czech localized facts change 
           locale,
           name: command.name,
           productId,
+          shortDescription: null,
           state: 'SET',
           tenantId,
         };

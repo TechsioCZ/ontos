@@ -299,14 +299,14 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     tenantId,
   });
   const commerceReaderId = yield* uuid;
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-    values(${commerceReaderId},${tenantId},'system','active','AKROS Commerce source reader')`;
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+    values(${commerceReaderId},${tenantId},'system','active','AKROS Commerce source reader',${commerceReaderWorkload})`;
   const receivers: (readonly [string, string])[] = [];
   for (const workload of receiverWorkloads) {
     const receiverId = yield* uuid;
     const displayName = `AKROS ${workload}`;
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-      values(${receiverId},${tenantId},'system','active',${displayName})`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+      values(${receiverId},${tenantId},'system','active',${displayName},${workload})`;
     receivers.push([receiverId, workload]);
   }
   const holdings = [

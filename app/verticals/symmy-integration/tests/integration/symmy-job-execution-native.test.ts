@@ -60,8 +60,7 @@ import {
   SymmyJobWorkerError,
   SymmyJobWorkerLive,
   SymmyJobExecutionPersistenceLive,
-  SymmyWorkerIdentity,
-  makeSymmyWorkerIdentity,
+  SymmyWorkerIdentityLive,
 } from '../../src/services/symmy-job-worker.service.ts';
 import type { SymmyEffectAdapterInput } from '../../src/services/symmy-job-worker.service.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
@@ -167,9 +166,9 @@ const seedFixture = Effect.fn('SymmyExecutionNative.seed')(function* seed(admin:
     values (${accessScopeId}, ${tenantId}, ${tenantId})`;
   yield* admin`insert into core.access_scope_fences (scope_id, tenant_id, state, revision)
     values (${accessScopeId}, ${tenantId}, 'Ready', 1)`;
-  yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name)
-    values (${integrationId}, ${tenantId}, 'integration', 'active', 'Native fixture submitter'),
-      (${systemId}, ${tenantId}, 'system', 'active', 'Native fixture worker')`;
+  yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name, system_workload_key)
+    values (${integrationId}, ${tenantId}, 'integration', 'active', 'Native fixture submitter', null),
+      (${systemId}, ${tenantId}, 'system', 'active', 'Native fixture worker', 'integration.symmy.execute-symmy-job')`;
   yield* admin`insert into core.principal_auth_bindings
     (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
     values (${authBindingId}, ${tenantId}, ${integrationId}, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth', 'api_key', ${providerSubjectId}, 'active')`;
@@ -413,7 +412,6 @@ it.live(
         // entry verifies its release and database claim before invoking the actual registered worker.
         const deliver = (
           loseResponse: boolean,
-          systemPrincipalId = fixture.systemId,
           options?: {
             readonly callback: {
               readonly policy: SymmyJobNotificationPolicy;
@@ -430,14 +428,11 @@ it.live(
               const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
               const database = { executor };
               const governed = yield* Layer.build(runtimeLayer);
-              const identity = yield* makeSymmyWorkerIdentity(systemPrincipalId).pipe(
-                Effect.provide(SystemPrincipalContextResolverLive),
-                Effect.provideService(CoreDatabase, database),
-              );
               const workerLayer = SymmyJobWorkerLive.pipe(
                 Layer.provideMerge(SymmyJobExecutionPersistenceLive.pipe(Layer.provide(UnrecordedStaffWritersLive))),
                 Layer.provideMerge(Layer.succeed(SymmyEffectAdapters, adapters(loseResponse, governed))),
-                Layer.provideMerge(Layer.succeed(SymmyWorkerIdentity, identity)),
+                Layer.provideMerge(SymmyWorkerIdentityLive),
+                Layer.provideMerge(SystemPrincipalContextResolverLive),
                 Layer.provideMerge(
                   options === undefined
                     ? SymmyJobNotificationLive
@@ -604,13 +599,19 @@ it.live(
         const foreignSlug = `foreign-symmy-${foreignTenantId}`;
         yield* admin`insert into core.tenants (tenant_id, name, slug, status, default_locale)
           values (${foreignTenantId}, 'Foreign native worker fixture', ${foreignSlug}, 'active', 'en')`;
-        yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name)
-          values (${foreignSystemId}, ${foreignTenantId}, 'system', 'active', 'Foreign native system principal')`;
+        yield* admin`insert into core.principals (principal_id, tenant_id, kind, status, display_name, system_workload_key)
+          values (${foreignSystemId}, ${foreignTenantId}, 'system', 'active', 'Foreign native system principal',
+            'integration.symmy.execute-symmy-job')`;
         yield* admin`insert into core.access_workload_bindings (binding_id, incarnation, principal_id, tenant_id, workload_key, status)
           values (${randomUUID()}, ${randomUUID()}, ${foreignSystemId}, ${foreignTenantId}, 'integration.symmy.execute-symmy-job', 'active')`;
+        // Another Tenant's enrollment never serves this one: without its own job binding the delivery is refused.
+        yield* admin`update core.access_workload_bindings set status = 'revoked', revoked_at = clock_timestamp()
+    where principal_id = ${fixture.systemId} and workload_key = 'integration.symmy.execute-symmy-job'`;
         const beforeForeignWorker = calls.length;
-        expect(yield* deliver(false, foreignSystemId)).toMatchObject({ claimed: 1, retried: 1, succeeded: 0 });
+        expect(yield* deliver(false)).toMatchObject({ claimed: 1, retried: 1, succeeded: 0 });
         expect(calls).toHaveLength(beforeForeignWorker);
+        yield* admin`update core.access_workload_bindings set status = 'active', revoked_at = null
+    where principal_id = ${fixture.systemId} and workload_key = 'integration.symmy.execute-symmy-job'`;
         expect(yield* deliver(false)).toMatchObject({ claimed: 1, succeeded: 1 });
         expect(yield* poll(second.jobId)).toMatchObject({ phase: 'completed_all' });
         const [allCommitted] = yield* admin<{
@@ -670,7 +671,7 @@ it.live(
         };
         const withCallback = yield* admit('native-execution-callback');
         const callbackNow = yield* DateTime.nowAsDate;
-        expect(yield* deliver(false, fixture.systemId, { callback })).toMatchObject({
+        expect(yield* deliver(false, { callback })).toMatchObject({
           claimed: 1,
           dead: 0,
           failed: 0,
@@ -698,7 +699,7 @@ it.live(
         expect(pending.dueAtMs - callbackNow.getTime()).toBeGreaterThan(1_800_000);
         const callsAfterCallback = calls.length;
         expect(
-          yield* deliver(false, fixture.systemId, {
+          yield* deliver(false, {
             callback,
             now: DateTime.toDateUtc(DateTime.makeUnsafe(pending.dueAtMs - 1)),
           }),
@@ -710,7 +711,7 @@ it.live(
           update symmy_integration.job_notifications set next_attempt_at=clock_timestamp()-interval '1 second'
           where job_id=${withCallback.jobId}
         `;
-        expect(yield* deliver(false, fixture.systemId, { callback, now: pending.availableAt })).toMatchObject({
+        expect(yield* deliver(false, { callback, now: pending.availableAt })).toMatchObject({
           claimed: 1,
           succeeded: 1,
         });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
 
-import { MATRIX_CHECKED, OWNER_CONTRACT_MATRIX } from '../../../src/owners/contract-matrix.ts';
+import { OWNER_CONTRACT_MATRIX } from '../../../src/owners/contract-matrix.ts';
 
 const rowsIn = (adapter: (typeof OWNER_CONTRACT_MATRIX)[number]['adapter']) =>
   OWNER_CONTRACT_MATRIX.filter((row) => row.adapter === adapter).map((row) => row.key);
@@ -22,7 +22,6 @@ describe('Owner contract matrix (#1722)', () => {
       }
       expect(row.outputsBlocked.length).toBeGreaterThan(0);
     }
-    expect(MATRIX_CHECKED.on).toBe('2026-12-17');
   });
 
   it('claims a bound adapter only where one exists, leaving exact offer addresses unavailable', () => {

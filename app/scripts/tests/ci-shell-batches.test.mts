@@ -52,7 +52,7 @@ it('keeps complete, small Shell batches and separates the former straggler files
     expect(files.length).toBeGreaterThan(0);
     const batches = shellTasks.map((task) => list(task.slice(`${shell}#`.length)));
     expect(batches.flat().toSorted()).toEqual(files.toSorted());
-    // PR1561's two-file bound fits main's 32 files. Demo's 30 file shards cover 90 runnable files.
+    // Keep the Demo batches small as new Shell suites arrive.
     for (const batch of batches) {
       expect(batch.length).toBeGreaterThan(0);
       expect(batch.length).toBeLessThanOrEqual(3);

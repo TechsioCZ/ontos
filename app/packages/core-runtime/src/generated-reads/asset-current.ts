@@ -67,13 +67,12 @@ export const assetCurrentRead = defineRead<
   MediaRestoreHold | ObjectStorage
 >(
   {
-    // The Shell host answers this read for a MODULE that relays its requester (#1443 P2, #1456). Each module is
-    // allow-listed here, by name, and the requester must hold `core.media.asset-current.read` themselves (`rights`):
-    // a module's own service credential adds no permission, and no other capability of Core Media accepts a module.
+    // The receiving host binds the modules that may relay a requester. Until bound, no module is admitted.
+    // The requester's own Current right is still required; a module credential adds no permission.
     accessActor: {
-      callers: ['catalog', 'content'],
-      reason:
-        'Catalog and Content resolve for the requester the Current of the Media Assets assigned to a Product or Variant, or placed in published Content',
+      callerBinding: 'receiving-host',
+      callers: [],
+      reason: 'A host-bound module resolves assigned Media Assets Current for the requester',
       subject: 'rights',
     },
     accessDeclaration: {

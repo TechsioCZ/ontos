@@ -58,8 +58,8 @@ export const prepareInternalSyncAuthority = Effect.fn('InternalC14Sync.prepareAu
       values(${legalEntityId},${tenantId},'INTERNAL_C14 explicitly selected Group company','CZ','INTERNAL_C14_SYNC','active')`;
   const integration = yield* seedCustomerFixtureProviderPrincipal(admin, tenantId, 'integration', shell.providerUserId);
   const systemPrincipalId = randomUUID();
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-      values(${systemPrincipalId},${tenantId},'system','active','INTERNAL_C14 exact synchronous owner executor')`;
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+      values(${systemPrincipalId},${tenantId},'system','active','INTERNAL_C14 exact synchronous owner executor',${internalSyncJobKey})`;
   for (const module of snapshot.composition.modules) {
     yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
   }

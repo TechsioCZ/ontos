@@ -104,8 +104,8 @@
     "topic": "commerce.catalog.package-definition-revised.v1"
   },
   "commerce.search.observe-catalog-product-category-changed": {
-    "payloadSchemaSha256": "9c194217ffd3a7a38b911c8ad0fbbc2ae94a4eb2d3983d8810217c8ebd241143",
-    "topic": "commerce.catalog.product-category-changed.v1"
+    "payloadSchemaSha256": "6848db5755f180775b4ae2715ea7c22964956630df7911de11a586a78f828365",
+    "topic": "commerce.catalog.product-category-changed.v2"
   },
   "commerce.search.observe-catalog-product-configuration-published": {
     "payloadSchemaSha256": "dbcd800124e375b427baff2471b61dffee7c58ebaba7817a6ac7df077a89a6bf",

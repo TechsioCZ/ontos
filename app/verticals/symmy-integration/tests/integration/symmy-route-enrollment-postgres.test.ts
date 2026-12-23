@@ -192,7 +192,7 @@ const makeFixture = Effect.fn('SymmyRouteEnrollmentPostgres.fixture')(function* 
     yield* admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)
       values(${crypto.randomUUID()},${tenantId},${principalId},${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','api_key',${crypto.randomUUID()},${keyStatus})`;
   }
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name) values(${systemId},${tenantId},'system','active','Symmy worker')`;
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key) values(${systemId},${tenantId},'system','active','Symmy worker',${SYMMY_JOB_KEY})`;
   for (const moduleKey of [catalogModule, 'integration.symmy']) {
     yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${moduleKey},'active')`;
   }
@@ -1190,8 +1190,8 @@ it.effect(
     Effect.gen(function* appendOnlyNativeFeature() {
       const fixture = yield* makeFeatureFixture({ compatiblePeer: true });
       const receiverId = crypto.randomUUID();
-      yield* fixture.admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-        values(${receiverId},${fixture.tenantId},'system','active','Independent Catalog receiver')`;
+      yield* fixture.admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+        values(${receiverId},${fixture.tenantId},'system','active','Independent Catalog receiver','commerce.catalog.symmy-product-read')`;
       yield* fixture.admin`update core.access_workload_bindings set principal_id=${receiverId}
         where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId}
           and workload_key='commerce.catalog.symmy-product-read' and status='active'`;

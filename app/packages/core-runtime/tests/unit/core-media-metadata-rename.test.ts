@@ -206,7 +206,8 @@ const harness = (options: {
     principalKinds: kinds,
     privacyDispatchLiveness: { read: () => Effect.succeed(false) },
     workloadBindings: {
-      readWorkloadAuthority: () => Effect.succeed({ activeCompanyIds: new Set(), workloadKeys: new Set() }),
+      readWorkloadAuthority: () =>
+        Effect.succeed({ activeCompanyIds: new Set(), workloadKeys: new Set(options.workloads) }),
     },
   });
 };

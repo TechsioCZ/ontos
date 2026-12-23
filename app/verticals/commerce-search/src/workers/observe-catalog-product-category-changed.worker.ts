@@ -2,13 +2,13 @@
 // @ontos-outbox-worker-key commerce.search.observe-catalog-product-category-changed
 // @ontos-outbox-worker-owner commerce.search
 // @ontos-outbox-worker-producer commerce.catalog
-// @ontos-outbox-worker-topic commerce.catalog.product-category-changed.v1
+// @ontos-outbox-worker-topic commerce.catalog.product-category-changed.v2
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-category-changed-v1';
+} from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-category-changed-v2';
 
 import { discoveryNoticeWorker } from './discovery-notice.ts';
 

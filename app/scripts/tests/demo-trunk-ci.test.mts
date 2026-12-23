@@ -117,7 +117,11 @@ const namedPaths = (referrer: string, text: string): NamedPaths => {
   const files = new Set<string>();
   const trees = new Set<string>();
   const globs = new Set<string>();
-  const words = text
+  // TypeScript rootDir controls output layout, not input selection. Still scan files, include and references.
+  const inputs = /(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/u.test(referrer)
+    ? text.replaceAll(/"rootDir"\s*:\s*"[^"\n]*"/gu, '')
+    : text;
+  const words = inputs
     .replaceAll(/\$\{[^}]*\}|\$[A-Za-z_]\w*/gu, '*')
     .split(/[\s'"`()[\]{},;=<>|&]+/u)
     .filter((word) => word.length > 0);
@@ -412,6 +416,9 @@ it('tells a reference from a same-named file in another directory', () => {
   // A relative import names the file it resolves to, not every file with its basename.
   const importer = 'app/scripts/demo/prepare.mts';
   const verifyImport = "import { X } from '../ops/stage-demo-verify.mjs';";
+  const tsconfig = 'app/scripts/integration/support/tsconfig.test.json';
+  expect(names(tsconfig, '{"compilerOptions":{"rootDir":"../.."}}', PROVE_APP_RUNTIME)).toBe(false);
+  expect(names(tsconfig, '{"files":["../../zerops/prove-app-runtime.mts"]}', PROVE_APP_RUNTIME)).toBe(true);
   expect(names(importer, verifyImport, 'app/scripts/ops/stage-demo-verify.mjs')).toBe(true);
   expect(names(importer, verifyImport, 'ops/zerops-stable/verify.mjs')).toBe(false);
   // A prose or package-path mention of a basename is not a read of the stable file.

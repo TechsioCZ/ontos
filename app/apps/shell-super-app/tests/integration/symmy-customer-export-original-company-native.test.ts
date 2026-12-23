@@ -75,10 +75,10 @@ it.live('revoking the original customer-export company fences mint, onward selec
         yield* execute(sql`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
       values(${companyId}::uuid,${tenantId}::uuid,'Export company','CZ','1','active'),
         (${otherCompanyId}::uuid,${tenantId}::uuid,'Other company','CZ','2','active')`);
-        yield* execute(sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status)
-      values(${originalId}::uuid,${tenantId}::uuid,'integration','Original export','active'),
-        (${commerceId}::uuid,${tenantId}::uuid,'system','Commerce export receiver','active'),
-        (${partyId}::uuid,${tenantId}::uuid,'system','Party export receiver','active')`);
+        yield* execute(sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key)
+      values(${originalId}::uuid,${tenantId}::uuid,'integration','Original export','active',null),
+        (${commerceId}::uuid,${tenantId}::uuid,'system','Commerce export receiver','active','commerce.customer-context.customer-export'),
+        (${partyId}::uuid,${tenantId}::uuid,'system','Party export receiver','active','party.registry.customer-export')`);
         yield* execute(sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)
       values(${authBindingId}::uuid,${tenantId}::uuid,${originalId}::uuid,${namespace},'better_auth','api_key','synthetic-export-key','active')`);
         yield* execute(sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status)

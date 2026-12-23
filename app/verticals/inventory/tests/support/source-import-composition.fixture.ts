@@ -170,8 +170,8 @@ export const sourceImportGatewayFixture = Effect.fn('InventorySourceImportTest.g
   yield* database.executor.transaction((transaction) =>
     transaction
       .execute(
-        sql`insert into core.principals (tenant_id, principal_id, display_name, kind, status)
-      values (${input.tenantId}::uuid, ${principalId}::uuid, 'Inventory fixture source executor', 'system', 'active')`,
+        sql`insert into core.principals (tenant_id, principal_id, display_name, kind, status,system_workload_key)
+      values (${input.tenantId}::uuid, ${principalId}::uuid, 'Inventory fixture source executor', 'system', 'active',${jobKey})`,
         'objects',
       )
       .pipe(

@@ -341,6 +341,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
             kind: 'system',
             principalId: systemPrincipalId,
             status: 'active',
+            systemWorkloadKey: 'identity-runtime-integration',
             tenantId,
           },
           {
@@ -357,6 +358,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
             platformRole: 'access_release_actor',
             principalId: releaseActorPrincipalId,
             status: 'active',
+            systemWorkloadKey: 'core.access-release',
             tenantId,
           },
         ]);

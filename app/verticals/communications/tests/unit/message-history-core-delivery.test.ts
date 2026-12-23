@@ -21,8 +21,6 @@ import {
 } from '../../src/api/message-history-core-delivery.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../../src/handoff/outbox-worker-defaults.ts';
 import {
-  CORE_DELIVERY_DUE_SLACK,
-  CORE_DELIVERY_RUNNING_LIMIT,
   coreDeliveryTimelineOf,
   isStuckCoreDelivery,
   withCoreDeliveries,
@@ -174,14 +172,12 @@ describe('Core delivery facts in the message history (#1660, #1672)', () => {
 
   it('stuck is judged per state from Core own redelivery policy, with no number of this module: it is only possibly stalled', () => {
     const { leaseDurationMs, retryPolicy } = OUTBOX_WORKER_GENERATED_DEFAULTS;
-    expect(Duration.toMillis(CORE_DELIVERY_DUE_SLACK)).toBe(retryPolicy.maxBackoffMs);
-    expect(Duration.toMillis(CORE_DELIVERY_RUNNING_LIMIT)).toBe(leaseDurationMs + retryPolicy.maxBackoffMs);
     // due at 12:05, possibly stalled once Core's longest redelivery wait has passed
-    const dueLimit = DateTime.addDuration(after(300), CORE_DELIVERY_DUE_SLACK);
+    const dueLimit = DateTime.addDuration(after(300), Duration.millis(retryPolicy.maxBackoffMs));
     expect(isStuckCoreDelivery(fact('WAITING'), dueLimit)).toBe(false);
     expect(isStuckCoreDelivery(fact('WAITING'), justPast(dueLimit))).toBe(true);
     // begun at 12:03, once its lease and that wait have passed
-    const runningLimit = DateTime.addDuration(after(180), CORE_DELIVERY_RUNNING_LIMIT);
+    const runningLimit = DateTime.addDuration(after(180), Duration.millis(leaseDurationMs + retryPolicy.maxBackoffMs));
     expect(isStuckCoreDelivery(fact('IN_PROGRESS'), runningLimit)).toBe(false);
     expect(isStuckCoreDelivery(fact('IN_PROGRESS'), justPast(runningLimit))).toBe(true);
     // deferred: never while its next attempt is ahead

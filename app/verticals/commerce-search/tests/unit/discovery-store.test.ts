@@ -29,7 +29,7 @@ import {
   outboxProducerModuleKey as catalogProducerModuleKey,
   outboxTopic as productDescriptionChangedTopic,
 } from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-description-changed-v1';
-import { outboxTopic as productCategoryChangedTopic } from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-category-changed-v1';
+import { outboxTopic as productCategoryChangedTopic } from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-category-changed-v2';
 import { outboxTopic as productLifecycleChangedTopic } from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-lifecycle-changed-v1';
 import { CoreSearchProjectionUnavailable, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import type {
@@ -775,7 +775,7 @@ it('registers Catalog description, lifecycle and Category, Assortment policy and
     expect.arrayContaining([
       'commerce.catalog.product-description-changed.v1',
       'commerce.catalog.product-lifecycle-changed.v1',
-      'commerce.catalog.product-category-changed.v1',
+      'commerce.catalog.product-category-changed.v2',
       'commerce.assortment.binding-replaced.v1',
       'commerce.customer-context.b2b-discovery-enrolment.changed',
       'commerce.customer-context.market-bootstrap-policy.changed',

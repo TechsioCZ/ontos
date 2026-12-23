@@ -20,6 +20,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Result } from 'eff
 import { expect, it, rs } from 'effect-rstest';
 
 import { fetchClientMetadataResource } from '../../api/auth/cimd-transport.node.ts';
+import { AuthDatabase } from '../../api/auth/db/client.ts';
 import { AuthConfig } from '../../api/auth/config.ts';
 import { BetterAuthNativeAdapter } from '../../api/auth/better-auth-native-adapter.ts';
 import type { ShellBetterAuth, ShellSessionOptions } from '../../api/auth/better-auth-provider-types.ts';
@@ -139,6 +140,14 @@ const legalEntityContext = {
 };
 const context = Layer.mergeAll(
   controlledRuntime,
+  Layer.succeed(AuthDatabase, {
+    get adapter(): AuthDatabase['Service']['adapter'] {
+      throw new Error('Document resolution must not open the sign-in adapter');
+    },
+    get executor(): AuthDatabase['Service']['executor'] {
+      throw new Error('Document resolution must not reserve a sign-in attempt');
+    },
+  }),
   Layer.succeed(OAuthConnectionHooks, {
     consentReferenceId: () => Effect.die('Document resolution must not create an OAuth connection'),
     customAccessTokenClaims: () => Effect.die('Document resolution must not mint OAuth claims'),

@@ -34,5 +34,5 @@ export const OutboxPayloadSchema = Schema.Struct({
 );
 export type OutboxPayload = Schema.Schema.Type<typeof OutboxPayloadSchema>;
 
-export const outboxTopic = 'commerce.catalog.product-category-changed.v1' as const;
+export const outboxTopic = 'commerce.catalog.product-category-changed.v2' as const;
 export const outboxProducerModuleKey = 'commerce.catalog' as const;

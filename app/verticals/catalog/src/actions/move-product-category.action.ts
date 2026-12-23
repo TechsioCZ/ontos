@@ -23,7 +23,7 @@ import {
   recordCategoryAccess,
   recordCategoryChange,
 } from './product-category-action-support.ts';
-import { createMoveProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './move-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+import { createMoveProductCategoryCommerceCatalogProductCategoryChangedV2OutboxMessage } from './move-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 
 export { MoveProductCategoryPayloadSchema } from '../../shared/actions/move-product-category.ts';
 export type { MoveProductCategoryPayload } from '../../shared/actions/move-product-category.ts';
@@ -69,7 +69,7 @@ export const handleMoveProductCategory = Effect.fn('MoveProductCategoryAction.ha
       yield* recordCategoryChange(
         context,
         categoryChangeNotice(context.scope.tenantId, 'MOVED', result),
-        createMoveProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage,
+        createMoveProductCategoryCommerceCatalogProductCategoryChangedV2OutboxMessage,
       );
     }
     return result;
@@ -157,9 +157,9 @@ export const moveProductCategoryAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { createMoveProductCategoryCommerceCatalogProductCategoryChangedV1OutboxMessage } from './move-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { MoveProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './move-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { MoveProductCategoryCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './move-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export { MoveProductCategoryCommerceCatalogProductCategoryChangedV1OutboxTopic } from './move-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
-export type { MoveProductCategoryCommerceCatalogProductCategoryChangedV1OutboxPayload } from './move-product-category-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { createMoveProductCategoryCommerceCatalogProductCategoryChangedV2OutboxMessage } from './move-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { MoveProductCategoryCommerceCatalogProductCategoryChangedV2OutboxPayloadSchema } from './move-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { MoveProductCategoryCommerceCatalogProductCategoryChangedV2OutboxProducerModuleKey } from './move-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export { MoveProductCategoryCommerceCatalogProductCategoryChangedV2OutboxTopic } from './move-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
+export type { MoveProductCategoryCommerceCatalogProductCategoryChangedV2OutboxPayload } from './move-product-category-commerce-catalog-product-category-changed-v2.outbox-message.ts';
 // </generated-outbox-message-exports>

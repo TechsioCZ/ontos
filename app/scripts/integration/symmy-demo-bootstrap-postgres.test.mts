@@ -88,8 +88,8 @@ const seedScope = Effect.fn('SymmyDemoBootstrap.seedScope')(function* seedScope(
     'pricing.price-group-catalog.source-read',
   ]) {
     yield* admin`with holder as (
-      insert into core.principals (principal_id,tenant_id,kind,status,display_name)
-      values (gen_random_uuid(),${tenantId},'system','active',${key}) returning principal_id
+      insert into core.principals (principal_id,tenant_id,kind,status,display_name,system_workload_key)
+      values (gen_random_uuid(),${tenantId},'system','active',${key},${key}) returning principal_id
     ) insert into core.access_workload_bindings (binding_id,incarnation,tenant_id,principal_id,workload_key,status)
       select gen_random_uuid(),gen_random_uuid(),${tenantId},principal_id,${key},'active' from holder`;
   }

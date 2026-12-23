@@ -322,9 +322,8 @@ it('rides the machine carrier on the upload legs, the integrity record and the d
   expect(documentLink.accessWorkload).toBeUndefined();
   // Current is a consumer's read decided as the requester: no machine carrier.
   expect(current.accessWorkload).toBeUndefined();
-  // Only Current accepts a module that relays its requester, and only Catalog and Content; the requester's own right
-  // decides.
-  expect(current.accessActor).toMatchObject({ callers: ['catalog', 'content'], subject: 'rights' });
+  // The host binds the approved callers for its composition. The unbound registration admits none.
+  expect(current.accessActor).toMatchObject({ callerBinding: 'receiving-host', callers: [], subject: 'rights' });
   for (const other of [upload, confirm, rename, integrity, documentLink, metadata, download]) {
     expect(other.accessActor).toBeUndefined();
   }

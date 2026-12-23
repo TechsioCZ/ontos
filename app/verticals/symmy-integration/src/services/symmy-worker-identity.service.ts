@@ -28,19 +28,7 @@ export class SymmyWorkerIdentity extends Context.Service<SymmyWorkerIdentity, Sy
   '@app/symmy-integration/services/symmy-worker-identity.service/SymmyWorkerIdentity',
 ) {}
 
-/** The operator configures this principal; job data never supplies a credential or system identity. */
-export const makeSymmyWorkerIdentity = Effect.fn('SymmyWorkerIdentity.make')(function* makeIdentity(
-  principalId: string,
-) {
-  const resolver = yield* SystemPrincipalContextResolver;
-  return {
-    resolve: (input: { readonly runReference: string; readonly tenantId: string }) =>
-      resolver
-        .resolve({ ...input, principalId, registration: symmyExecutionRegistration })
-        .pipe(Effect.mapError(symmyJobWorkerUnavailable)),
-  } satisfies SymmyWorkerIdentityService;
-});
-
+/** Only the Tenant enrollment chooses the worker principal. */
 export const SymmyWorkerIdentityLive = Layer.effect(
   SymmyWorkerIdentity,
   Effect.gen(function* configuredIdentity() {

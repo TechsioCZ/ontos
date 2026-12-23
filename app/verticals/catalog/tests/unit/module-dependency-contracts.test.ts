@@ -183,6 +183,7 @@ describe('Catalog owner-authored dependency contracts', () => {
         'product-units-by-code',
         'variant-codes',
         'catalog-category-source',
+        'catalog-document-disclosure',
         'catalog-media-current',
         'assign-catalog-media-action',
         'reorder-catalog-media-action',

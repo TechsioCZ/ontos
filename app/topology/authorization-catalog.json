@@ -22344,10 +22344,8 @@
             "scope": "system"
           },
           "actor": {
-            "callers": [
-              "catalog",
-              "content"
-            ],
+            "callerBinding": "receiving-host",
+            "callers": [],
             "subject": "rights"
           }
         },

@@ -660,7 +660,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
-  it.effect('reactivation needs what activation needs: a localized name and an ACTIVE Variant', () =>
+  it.effect('reactivation fails closed without exact-selection evidence', () =>
     Effect.gen(function* reactivateWithoutSelectionEvidence() {
       const { persistence, state } = yield* persistenceFor({
         localizedNames: [{ name: 'Kladivo', state: 'SET' }],
@@ -672,13 +672,19 @@ describe('Product lifecycle acceptance (#414)', () => {
         expectedRevision: 3,
         principalId,
         productId,
-        reason: 'Product retired by mistake',
+        reason: 'Product lacks Current evidence',
         tenantId,
       });
-      expect(Predicate.isTagged(outcome, 'reactivated')).toBe(true);
-      expect(state.product['lifecycleState']).toBe('ACTIVE');
-      expect(state.revisions).toHaveLength(1);
-      expect(state.lifecycleEvents).toHaveLength(1);
+      const refused = Match.value(outcome).pipe(
+        Match.tag('not_catalog_ready', (value) => value),
+        Match.orElse(() => null),
+      );
+      expect(refused?.reasons).toEqual([
+        'Current Product Type, required facts, Variant axes, Unit and dependent content are not verified',
+      ]);
+      expect(state.product['lifecycleState']).toBe('RETIRED');
+      expect(state.revisions).toHaveLength(0);
+      expect(state.lifecycleEvents).toHaveLength(0);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
       .pipe(Effect.provide(UnrecordedStaffWritersLive)),

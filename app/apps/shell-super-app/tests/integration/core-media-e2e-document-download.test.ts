@@ -1,9 +1,6 @@
 import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { catalogDocumentLink } from '../../../../packages/catalog-customer-product-contracts/src/apis/catalog-document-disclosure.ts';
-import {
-  CatalogDocumentAssetCheck,
-  fetchCatalogDocumentBytes,
-} from '../../../../verticals/catalog/src/integrations/core-media-document-bytes.ts';
+import { CatalogDocumentAssetCheck, fetchCatalogDocumentBytes } from '@app/catalog/testing/core-media-document-bytes';
 import { CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD } from '@app/core-runtime/media/linked-owner';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { ConfigProvider, Effect, Predicate, Stream } from 'effect';
