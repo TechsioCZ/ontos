@@ -6,7 +6,7 @@ import { FileSystem } from 'effect/FileSystem';
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Console, Effect, Exit, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Exit, Layer, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { compareCatalogTables } from '../src/database/catalog.ts';
@@ -999,14 +999,13 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     });
   }
   yield* Console.log('Verified Catalog database schema, columns, and security metadata');
-}).pipe(
-  Effect.scoped,
-  Effect.provide(Reactivity.layer),
-  Effect.provide(NodeFileSystem.layer),
-  Effect.tapError(Console.error),
-);
+}).pipe(Effect.scoped, Effect.tapError(Console.error));
 
+export const databaseVerification = Layer.effectDiscard(verification).pipe(
+  Layer.provide(Reactivity.layer),
+  Layer.provide(NodeFileSystem.layer),
+);
 if (import.meta.main) {
-  const exit = await Effect.runPromiseExit(verification);
+  const exit = await Effect.runPromiseExit(Effect.scoped(Layer.build(databaseVerification)));
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }

@@ -64,6 +64,8 @@ const main = Effect.scoped(
     return yield* Console.log('property-portfolio database verification passed');
   }),
 );
-const verificationLive = Layer.effectDiscard(main).pipe(Layer.provide(Reactivity.layer));
-const result = await Effect.runPromiseExit(Effect.scoped(Layer.build(verificationLive)));
-process.exitCode = Exit.isFailure(result) ? 1 : process.exitCode;
+export const databaseVerification = Layer.effectDiscard(main).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  const result = await Effect.runPromiseExit(Effect.scoped(Layer.build(databaseVerification)));
+  process.exitCode = Exit.isFailure(result) ? 1 : process.exitCode;
+}

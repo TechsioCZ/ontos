@@ -1,6 +1,6 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Redacted, Schema } from 'effect';
+import { Console, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { compareCommerceCustomerContextCatalog } from '../src/database/catalog.ts';
@@ -576,7 +576,15 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
   });
 });
 
-await Effect.runPromise(verify.pipe(Effect.scoped, Effect.provide(Reactivity.layer)));
-process.stdout.write(
-  `Verified ${COMMERCE_CUSTOMER_CONTEXT_TABLES.length} governed tables in ${COMMERCE_CUSTOMER_CONTEXT_SCHEMA_NAME}\n`,
-);
+export const databaseVerification = Layer.effectDiscard(
+  verify.pipe(
+    Effect.tap(() =>
+      Console.log(
+        `Verified ${COMMERCE_CUSTOMER_CONTEXT_TABLES.length} governed tables in ${COMMERCE_CUSTOMER_CONTEXT_SCHEMA_NAME}`,
+      ),
+    ),
+  ),
+).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

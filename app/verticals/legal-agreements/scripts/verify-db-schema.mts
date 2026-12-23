@@ -64,17 +64,19 @@ const main = Effect.scoped(
     return yield* Console.log('legal-agreements database verification passed');
   }),
 );
-const mainLive = Layer.effectDiscard(main).pipe(Layer.provide(Reactivity.layer));
-const result = await Effect.runPromiseExit(
-  Effect.scoped(Layer.build(mainLive)).pipe(
-    Effect.tapCause((cause) =>
-      Console.error(
-        'Owner database verification failed',
-        cause.reasons.map((reason) => reason._tag),
+export const databaseVerification = Layer.effectDiscard(main).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  const result = await Effect.runPromiseExit(
+    Effect.scoped(Layer.build(databaseVerification)).pipe(
+      Effect.tapCause((cause) =>
+        Console.error(
+          'Owner database verification failed',
+          cause.reasons.map((reason) => reason._tag),
+        ),
       ),
     ),
-  ),
-);
-if (Exit.isFailure(result)) {
-  process.exitCode = 1;
+  );
+  if (Exit.isFailure(result)) {
+    process.exitCode = 1;
+  }
 }

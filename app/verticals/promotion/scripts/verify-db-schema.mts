@@ -96,15 +96,16 @@ const program = Effect.gen(function* verifyPromotion() {
   );
 });
 const configuration = Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)));
-await Effect.runPromise(
-  Effect.scoped(program).pipe(
-    Effect.provide(
-      PromotionDatabaseLive.pipe(
-        Layer.provide(PromotionPgClientLive),
-        Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
-        Layer.provide(Reactivity.layer),
-        Layer.provide(configuration),
-      ),
+export const databaseVerification = Layer.effectDiscard(program).pipe(
+  Layer.provide(
+    PromotionDatabaseLive.pipe(
+      Layer.provide(PromotionPgClientLive),
+      Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
+      Layer.provide(Reactivity.layer),
+      Layer.provide(configuration),
     ),
   ),
 );
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

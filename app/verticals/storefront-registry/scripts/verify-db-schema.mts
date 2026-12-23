@@ -2,7 +2,7 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Console, Effect, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { STOREFRONT_REGISTRY_SCHEMA_NAME, STOREFRONT_REGISTRY_TABLES } from '../src/database/schema.ts';
@@ -275,11 +275,13 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
   return { tableCount: actualTables.length };
 });
 
-await Effect.runPromise(
-  Effect.scoped(verification).pipe(
-    Effect.provide(Reactivity.layer),
+export const databaseVerification = Layer.effectDiscard(
+  verification.pipe(
     Effect.tap(({ tableCount }) =>
       Console.log(`Verified ${tableCount} tables in PostgreSQL schema ${STOREFRONT_REGISTRY_SCHEMA_NAME}`),
     ),
   ),
-);
+).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

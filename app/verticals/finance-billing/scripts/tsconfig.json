@@ -4,5 +4,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["reset-demo.mts"]
+  "include": ["reset-demo.mts", "verify-db-schema.mts"]
 }

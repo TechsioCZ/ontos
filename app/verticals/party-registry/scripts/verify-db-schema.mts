@@ -9,7 +9,7 @@ import {
 } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { Effect, Layer, Schema } from 'effect';
+import { Console, Effect, Layer, Schema } from 'effect';
 
 import { comparePartyCatalog } from '../src/db/catalog.ts';
 import { PartyDatabase, PartyDatabaseLive } from '../src/db/client.ts';
@@ -282,6 +282,13 @@ const runtime = PartyDatabaseLive.pipe(
   Layer.provide(Layer.effect(DatabaseConfig, loadDatabaseConfig({ identity: PARTY_REGISTRY_REQUEST_IDENTITY }))),
   Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
-const result = await Effect.runPromise(Effect.provide(verification, runtime));
-
-console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${PARTY_SCHEMA_NAME}`);
+export const databaseVerification = Layer.effectDiscard(
+  verification.pipe(
+    Effect.tap((result) =>
+      Console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${PARTY_SCHEMA_NAME}`),
+    ),
+  ),
+).pipe(Layer.provide(runtime));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

@@ -1,7 +1,7 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { getTableName } from 'drizzle-orm';
-import { Effect, Redacted, Schema } from 'effect';
+import { Console, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import {
   COMMERCE_CART_SCHEMA_NAME,
@@ -109,7 +109,15 @@ const verify = Effect.gen(function* verifyCartSchemaEffect() {
   }
   return state;
 });
-await Effect.runPromise(verify.pipe(Effect.scoped, Effect.provide(Reactivity.layer)));
-process.stdout.write(
-  `Verified ${COMMERCE_CART_BUSINESS_TABLES.length} governed business tables and one technical ingress table in ${COMMERCE_CART_SCHEMA_NAME}\n`,
-);
+export const databaseVerification = Layer.effectDiscard(
+  verify.pipe(
+    Effect.tap(() =>
+      Console.log(
+        `Verified ${COMMERCE_CART_BUSINESS_TABLES.length} governed business tables and one technical ingress table in ${COMMERCE_CART_SCHEMA_NAME}`,
+      ),
+    ),
+  ),
+).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

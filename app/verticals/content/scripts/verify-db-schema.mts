@@ -309,4 +309,7 @@ const program = Effect.scoped(
   }),
 );
 
-await Effect.runPromise(program);
+export const databaseVerification = Layer.effectDiscard(program);
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

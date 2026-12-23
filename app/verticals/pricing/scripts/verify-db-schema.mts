@@ -1,7 +1,7 @@
 // @effect-diagnostics globalConsole:off nodeBuiltinImport:off -- Operator-only database verification adapts the PostgreSQL driver at the infrastructure edge; expires: 2027-03-31.
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Console, Effect, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import {
@@ -1035,11 +1035,13 @@ const verification = Effect.gen(function* verifyPricingDatabase() {
   return { tableCount: actualTables.length };
 });
 
-await Effect.runPromise(
-  Effect.scoped(verification).pipe(
-    Effect.provide(Reactivity.layer),
+export const databaseVerification = Layer.effectDiscard(
+  verification.pipe(
     Effect.tap(({ tableCount }) =>
       Console.log(`Verified ${tableCount} tables in PostgreSQL schema ${PRICING_SCHEMA_NAME}`),
     ),
   ),
-);
+).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

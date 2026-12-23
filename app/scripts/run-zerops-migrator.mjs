@@ -302,9 +302,8 @@ const migrations = Effect.gen(function* migrationsEffect() {
 });
 
 /**
- * Owner schema verifiers at once on stage. Each is one Node process with one or two admin connections for read-only
- * catalog queries, so six add at most twelve connections to db18 (150 slots) while the old release still serves from
- * its pools of six per process and role, and about 1 GiB of short-lived processes beside the starting owners.
+ * Owner schema verifiers at once on stage. Sharing Node's module cache does not share the owners' database
+ * pools: keep the connection limit while the old release still serves.
  */
 const OWNER_VERIFIER_CONCURRENCY = 6;
 

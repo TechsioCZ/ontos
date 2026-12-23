@@ -630,4 +630,7 @@ const program = Effect.scoped(
   }),
 );
 
-await Effect.runPromise(program.pipe(Effect.provide(NodeFileSystem.layer)));
+export const databaseVerification = Layer.effectDiscard(program).pipe(Layer.provide(NodeFileSystem.layer));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

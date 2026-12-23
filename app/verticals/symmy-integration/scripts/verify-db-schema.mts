@@ -468,11 +468,10 @@ const adminClientLive = Layer.unwrap(
     Effect.map((connections) => PgClient.layer({ url: Redacted.make(connections.admin.connectionString) })),
   ),
 );
+export const databaseVerification = Layer.effectDiscard(verification).pipe(
+  Layer.provide(adminClientLive),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer)),
+);
 if (import.meta.main) {
-  await Effect.runPromise(
-    verification.pipe(
-      Effect.provide(adminClientLive),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer)),
-    ),
-  );
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
 }

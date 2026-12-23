@@ -179,21 +179,46 @@ const verifyApplicationCatalog = (client: PgClient.PgClient, expected: Applicati
     return yield* Effect.void;
   });
 
-/** Owner CLIs may start asynchronous runtimes and report failure only through their exit code. */
+// The standard vertical gateway exports a closed layer, never a fire-and-forget CLI.
+// Share the module cache, not the owner's resources: build and close a new scope per invocation.
+const anyLayer = Schema.declare(Layer.isLayer);
+const ownerGateway = Schema.Struct({
+  databaseVerification: Schema.declare<Layer.Layer<never, unknown>>((value): value is Layer.Layer<never, unknown> =>
+    Schema.is(anyLayer)(value),
+  ),
+});
+
+export const verifyOwnerGateway = Effect.fn('ApplicationDatabase.verifyOwnerGateway')(function* verifyOwnerGateway(
+  url: URL,
+) {
+  const gateway = yield* Effect.tryPromise({
+    catch: () => verificationFailure(`Cannot load owner database verifier ${url.pathname}`),
+    try: async () => Schema.decodeUnknownOption(ownerGateway)(await import(url.href)),
+  });
+  if (Option.isNone(gateway)) {
+    return yield* verificationFailure(`Missing database verification layer in ${url.pathname}`);
+  }
+  return yield* Effect.scoped(Layer.build(gateway.value.databaseVerification)).pipe(
+    Effect.mapError(() => verificationFailure(`Owner database verifier ${url.pathname} failed`)),
+    Effect.asVoid,
+  );
+});
+
+/** Only the inventory's standard vertical script implements the layer contract. Other gateways own their exit code. */
 export const verifyOwnerSchema = Effect.fn('ApplicationDatabase.verifyOwnerSchema')(function* verifyOwnerSchema(
   ownerVerifierPath: string,
 ) {
+  const url = new URL(ownerVerifierPath, new URL('../', import.meta.url));
+  if (/^verticals\/[a-z][a-z0-9-]*\/scripts\/verify-db-schema\.mts$/u.test(ownerVerifierPath)) {
+    return yield* verifyOwnerGateway(url);
+  }
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const code = yield* spawner
     .exitCode(
-      ChildProcess.make(
-        process.execPath,
-        [fileURLToPath(new URL(ownerVerifierPath, new URL('../', import.meta.url)))],
-        {
-          stderr: 'inherit',
-          stdout: 'inherit',
-        },
-      ),
+      ChildProcess.make(process.execPath, [fileURLToPath(url)], {
+        stderr: 'inherit',
+        stdout: 'inherit',
+      }),
     )
     .pipe(
       Effect.mapError((cause) => verificationFailure(`Owner database verifier ${ownerVerifierPath} failed`, cause)),
@@ -205,9 +230,8 @@ export const verifyOwnerSchema = Effect.fn('ApplicationDatabase.verifyOwnerSchem
 });
 
 /**
- * Each owner verifier is its own Node process holding one or two admin connections for read-only catalog queries.
- * The ceiling bounds both the connections the check adds beside a release that still serves and the memory of the
- * processes it starts at once; the default stays at four for local and CI runs, the stage migrator asks for more.
+ * The ceiling bounds live owner pools and isolated CLIs beside a release that still serves.
+ * The default stays at four for local and CI runs, the stage migrator asks for more.
  */
 export const MAX_VERIFIER_CONCURRENCY = 8;
 
@@ -221,7 +245,7 @@ export const validateVerifierConcurrency = (
       );
 
 /**
- * Preserve canonical source order while joining every isolated child, including on cancellation. Every owner verifier
+ * Preserve canonical source order while closing every scope and joining every child, including on cancellation. Every owner verifier
  * runs to its end, so one release check reports each owner whose schema does not match, not only the first.
  */
 export const verifyOwnerSchemas = (paths: readonly string[], concurrency = 4) =>

@@ -2,7 +2,7 @@
 import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Schema } from 'effect';
 import { comparePaymentTermCatalog } from '../src/database/catalog.ts';
 import { PaymentTermCatalogDatabase, PaymentTermCatalogDatabaseLive } from '../src/database/client.ts';
 import { PAYMENT_TERM_CATALOG_SCHEMA_NAME, PAYMENT_TERM_CATALOG_TABLES } from '../src/database/schema.ts';
@@ -307,5 +307,15 @@ const runtime = PaymentTermCatalogDatabaseLive.pipe(
   Layer.provide(Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)))),
   Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
-const result = await Effect.runPromise(Effect.provide(verification, runtime));
-console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${PAYMENT_TERM_CATALOG_SCHEMA_NAME}`);
+export const databaseVerification = Layer.effectDiscard(
+  verification.pipe(
+    Effect.tap((result) =>
+      Console.log(
+        `Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${PAYMENT_TERM_CATALOG_SCHEMA_NAME}`,
+      ),
+    ),
+  ),
+).pipe(Layer.provide(runtime));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

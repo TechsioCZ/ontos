@@ -3,7 +3,7 @@
 import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Effect, Layer, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { comparePriceGroupCatalog } from '../src/database/catalog.ts';
@@ -469,5 +469,15 @@ const runtime = Layer.merge(
   ),
   Reactivity.layer,
 );
-const result = await Effect.runPromise(Effect.provide(Effect.scoped(verification), runtime));
-console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${PRICE_GROUP_CATALOG_SCHEMA_NAME}`);
+export const databaseVerification = Layer.effectDiscard(
+  verification.pipe(
+    Effect.tap((result) =>
+      Console.log(
+        `Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${PRICE_GROUP_CATALOG_SCHEMA_NAME}`,
+      ),
+    ),
+  ),
+).pipe(Layer.provide(runtime));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

@@ -1,6 +1,6 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { Array as EffectArray, Effect, Order, Schema, Redacted } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Redacted, Schema } from 'effect';
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 
@@ -562,9 +562,17 @@ const verify = Effect.gen(function* verifyPrivacyDatabase() {
     }
     yield* Effect.void;
   });
-}).pipe(Effect.scoped, Effect.provide(Reactivity.layer));
+}).pipe(Effect.scoped);
 
-await Effect.runPromise(verify);
-process.stdout.write(
-  `Verified ${EXPECTED_TABLES.length - INGRESS_TABLES.size} governed tables, ${INGRESS_TABLES.size} ingress tables, ${EXPECTED_FOREIGN_KEYS.length} foreign keys, and ${EXPECTED_IMMUTABLE_TRIGGERS.length} immutable ledgers in ${PRIVACY_SCHEMA_NAME}\n`,
-);
+export const databaseVerification = Layer.effectDiscard(
+  verify.pipe(
+    Effect.tap(() =>
+      Console.log(
+        `Verified ${EXPECTED_TABLES.length - INGRESS_TABLES.size} governed tables, ${INGRESS_TABLES.size} ingress tables, ${EXPECTED_FOREIGN_KEYS.length} foreign keys, and ${EXPECTED_IMMUTABLE_TRIGGERS.length} immutable ledgers in ${PRIVACY_SCHEMA_NAME}`,
+      ),
+    ),
+  ),
+).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

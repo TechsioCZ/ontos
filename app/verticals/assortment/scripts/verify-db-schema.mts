@@ -1,7 +1,7 @@
 // @effect-diagnostics globalConsole:off strictEffectProvide:off -- Operator verifier boundary; expires: 2027-03-31.
 import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Schema } from 'effect';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Reactivity } from 'effect/reactivity';
 import { AssortmentDatabase, AssortmentDatabaseLive, AssortmentPgClientLive } from '../src/database/client.ts';
@@ -542,5 +542,13 @@ const runtime = AssortmentDatabaseLive.pipe(
     ),
   ),
 );
-const result = await Effect.runPromise(Effect.provide(verification, runtime));
-console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${ASSORTMENT_SCHEMA_NAME}`);
+export const databaseVerification = Layer.effectDiscard(
+  verification.pipe(
+    Effect.tap((result) =>
+      Console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${ASSORTMENT_SCHEMA_NAME}`),
+    ),
+  ),
+).pipe(Layer.provide(runtime));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

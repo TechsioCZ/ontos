@@ -585,6 +585,7 @@ const verifierLive = PgClient.layerFrom(
     Effect.flatMap(({ admin }) => openDatabasePool(Redacted.make(admin.connectionString), DATABASE_POOLS.operator)),
   ),
 ).pipe(Layer.provide(Reactivity.layer));
-if (process.argv[1] === import.meta.filename) {
-  await Effect.runPromise(verifyCommerceSearchSchema.pipe(Effect.provide(verifierLive)));
+export const databaseVerification = Layer.effectDiscard(verifyCommerceSearchSchema).pipe(Layer.provide(verifierLive));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
 }

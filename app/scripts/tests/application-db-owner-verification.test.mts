@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,6 +11,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import {
   MAX_VERIFIER_CONCURRENCY,
   validateVerifierConcurrency,
+  verifyOwnerGateway,
   verifyOwnerSchema,
   verifyOwnerSchemas,
 } from '../verify-application-db-schema.mts';
@@ -80,6 +82,51 @@ const ownerFixture = (source: string) =>
     return { directory, file: pathToFileURL(file).href };
   });
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const effectUrl = pathToFileURL(createRequire(import.meta.url).resolve('effect')).href;
+
+it.live('runs the same cached gateway twice with independent lifetimes and awaits both releases', () =>
+  Effect.gen(function* verifyScopedGateway() {
+    const fs = yield* FileSystem.FileSystem;
+    const fixture = yield* ownerFixture(`
+      import { appendFileSync } from 'node:fs';
+      import { Effect, Layer } from ${encodeJson(effectUrl)};
+      const event = (name) => Effect.sync(() => appendFileSync(new URL('./events', import.meta.url), name));
+      export const databaseVerification = Layer.effectDiscard(Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sleep(10).pipe(Effect.andThen(event('closed;'))));
+        yield* Effect.sleep(10);
+        yield* event('verified;');
+      }));
+    `);
+    const execute = verifyOwnerGateway(new URL(fixture.file));
+    yield* execute;
+    yield* execute;
+    expect(yield* fs.readFileString(path.join(fixture.directory, 'events'))).toBe('verified;closed;verified;closed;');
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live('neither a missing gateway nor a delayed layer failure counts as schema verification', () =>
+  Effect.gen(function* failClosedGateway() {
+    const fs = yield* FileSystem.FileSystem;
+    const missing = yield* ownerFixture('export const databaseVerification = {};');
+    const failed = yield* ownerFixture(`
+      import { writeFileSync } from 'node:fs';
+      import { Effect, Layer } from ${encodeJson(effectUrl)};
+      export const databaseVerification = Layer.effectDiscard(Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => writeFileSync(new URL('./closed', import.meta.url), 'closed')));
+        yield* Effect.sleep(10);
+        return yield* Effect.fail('private driver details');
+      }));
+    `);
+    const invalid = yield* Effect.flip(verifyOwnerGateway(new URL(missing.file)));
+    expect(invalid.reason).toContain('Missing database verification layer');
+    const problem = yield* Effect.flip(verifyOwnerGateway(new URL(failed.file)));
+    expect(problem.reason).toContain('verify-owner.mjs failed');
+    expect(problem.reason).not.toContain('private driver details');
+    expect(yield* fs.exists(path.join(failed.directory, 'closed'))).toBe(true);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect('waits for asynchronous owner verification before reporting readiness', () =>
   Effect.gen(function* waitForOwner() {
     const fs = yield* FileSystem.FileSystem;
@@ -116,7 +163,6 @@ it.effect('keeps each owner exit status isolated from subsequent successful veri
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const verifierUrl = new URL('../verify-application-db-schema.mts', import.meta.url);
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

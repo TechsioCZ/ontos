@@ -2,7 +2,7 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { Array as EffectArray, Console, Effect, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { AVAILABILITY_SCHEMA_NAME, AVAILABILITY_TABLES } from '../src/database/schema.ts';
@@ -75,4 +75,7 @@ const verification = Effect.gen(function* verifyAvailabilityDatabase() {
   return yield* Console.log('Availability database schema verified');
 });
 
-await Effect.runPromise(verification.pipe(Effect.scoped, Effect.provide(Reactivity.layer)));
+export const databaseVerification = Layer.effectDiscard(verification).pipe(Layer.provide(Reactivity.layer));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}

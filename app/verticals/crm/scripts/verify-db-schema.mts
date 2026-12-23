@@ -177,6 +177,10 @@ const cli = Command.make(
   },
   ({ requireSeed }) => main(requireSeed),
 );
+export const databaseVerification = Layer.effectDiscard(main(false)).pipe(
+  Layer.provide(runtimePgLive),
+  Layer.provide(NodeServices.layer),
+);
 const mainLive = Layer.effectDiscard(Command.run(cli, { version: '1.0.0' })).pipe(
   Layer.provide(runtimePgLive),
   Layer.provide(NodeServices.layer),

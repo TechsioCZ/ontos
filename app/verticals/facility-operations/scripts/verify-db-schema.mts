@@ -267,17 +267,19 @@ const runtimeLive = PgClient.layerFrom(
     Effect.flatMap((pair) => PgClient.makeClient({ url: Redacted.make(pair.runtime.connectionString) })),
   ),
 );
-const verificationLive = Layer.mergeAll(
+export const databaseVerification = Layer.mergeAll(
   Layer.effectDiscard(catalogVerification).pipe(Layer.provide(adminLive)),
   Layer.effectDiscard(verifyReads).pipe(Layer.provide(runtimeLive)),
 ).pipe(Layer.provide(Reactivity.layer));
-const result = await Effect.runPromiseExit(
-  Effect.scoped(Layer.build(verificationLive)).pipe(
-    Effect.tap(() => Console.log('Verified Facility Operations schema, grants, policies, and typed read probes')),
-    // Driver causes can contain connection details or SQL; report only a fixed diagnostic.
-    Effect.tapCause(() => Console.error('Facility Operations schema verification failed')),
-  ),
-);
-if (Exit.isFailure(result)) {
-  process.exitCode = 1;
+if (import.meta.main) {
+  const result = await Effect.runPromiseExit(
+    Effect.scoped(Layer.build(databaseVerification)).pipe(
+      Effect.tap(() => Console.log('Verified Facility Operations schema, grants, policies, and typed read probes')),
+      // Driver causes can contain connection details or SQL; report only a fixed diagnostic.
+      Effect.tapCause(() => Console.error('Facility Operations schema verification failed')),
+    ),
+  );
+  if (Exit.isFailure(result)) {
+    process.exitCode = 1;
+  }
 }

@@ -1,7 +1,7 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Array as EffectArray, Effect, Layer, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Layer, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { matchesHistoryConstraint } from '../src/database/history-constraint.ts';
 import {
@@ -678,9 +678,15 @@ const databaseLayer = Layer.effect(
     );
   }),
 ).pipe(Layer.provide(Reactivity.layer));
-const tableCount = await Effect.runPromise(
-  verify.pipe(Effect.scoped, Effect.provide(Layer.mergeAll(Reactivity.layer, databaseLayer))),
-);
-process.stdout.write(
-  `Verified ${tableCount} communications tables: replay ledger, append-only template, intake and history facts least privilege down to every column, the closed-activation and finished-attempt history triggers, the hardened scoped worker routines, forced RLS on every governed table and validated constraints\n`,
-);
+export const databaseVerification = Layer.effectDiscard(
+  verify.pipe(
+    Effect.tap((tableCount) =>
+      Console.log(
+        `Verified ${tableCount} communications tables: replay ledger, append-only template, intake and history facts least privilege down to every column, the closed-activation and finished-attempt history triggers, the hardened scoped worker routines, forced RLS on every governed table and validated constraints`,
+      ),
+    ),
+  ),
+).pipe(Layer.provide(Layer.mergeAll(Reactivity.layer, databaseLayer)));
+if (import.meta.main) {
+  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+}
