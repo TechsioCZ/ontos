@@ -8,6 +8,7 @@ import type { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Config, Effect, FileSystem, Layer, Option, Predicate, Ref, Schema } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
+import { startProcessDatabasePools } from '../../zerops/process-database-pools.mts';
 import { holdC14ModuleCredential } from './symmy-c14-module-credential-channel.mts';
 
 class ProductOwnerChildUnavailable extends Schema.TaggedError<ProductOwnerChildUnavailable>()(
@@ -123,6 +124,7 @@ const serve = Effect.scoped(
       Schema.Int.check(Schema.isBetween({ maximum: 65_535, minimum: 1 })),
       'ONTOS_C14_OWNER_PORT',
     );
+    yield* startProcessDatabasePools;
     const owner = yield* Effect.tryPromise({
       catch: unavailable,
       try: async () => await Schema.decodeUnknownPromise(ownerModuleSchema)(await import(pathToFileURL(artifact).href)),
