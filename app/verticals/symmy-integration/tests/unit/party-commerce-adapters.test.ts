@@ -441,6 +441,7 @@ const peerConfiguration = ConfigProvider.fromEnvRecord({
   ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
 });
 
+const sellingLegalEntityId = '10000000-0000-4000-8000-000000000090';
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const routeId = '10000000-0000-4000-8000-000000000002';
 const effectId = '10000000-0000-4000-8000-000000000003';
@@ -1327,19 +1328,48 @@ describe('governed internal Party adapter', () => {
   );
 });
 describe('original native invocation recovery authority', () => {
-  it.effect.each(['rejected', 'failed'])(
-    'never invokes a write or receipt Read for a kernel invocation in %s',
-    (status) =>
-      Effect.gen(function* noncommittedFact() {
-        reset();
-        peer.fact = { actionInvocationId: invocationId, status };
-        const adapter = yield* createAdapter;
-        const recovered = yield* adapter.recover(yield* withOriginalRequest(input()));
-        expect(recovered).toEqual({ status: 'unavailable' });
-        expect(peer.create.sent).toHaveLength(0);
-        expect(peer.receipt.sent).toHaveLength(0);
-        expect(peer.gateway).toHaveLength(0);
-      }).pipe(asSymmyWorker),
+  it.effect('settles an exactly rejected create-party without sending it again or claiming success', () =>
+    Effect.gen(function* rejectedCreate() {
+      reset();
+      peer.fact = { actionInvocationId: invocationId, status: 'rejected' };
+      const adapter = yield* createAdapter;
+      const pinned = yield* withOriginalRequest({ ...input(), legalEntityId: sellingLegalEntityId });
+      expect(yield* adapter.recover(pinned)).toEqual({
+        outcome: { effectId, owner: 'party.registry', status: 'denied' },
+        status: 'settled',
+      });
+      expect(peer.factReads).toBe(1);
+      expect(peer.create.sent).toHaveLength(0);
+      expect(peer.receipt.sent).toHaveLength(0);
+      expect(peer.gateway).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+  it.effect('keeps failure, conflicting evidence and an unpinned create-party distinct from a rejection', () =>
+    Effect.gen(function* uncertainCreate() {
+      reset();
+      const adapter = yield* createAdapter;
+      const pinned = yield* withOriginalRequest(input());
+      const unavailable = { status: 'unavailable' };
+      peer.fact = { actionInvocationId: invocationId, status: 'failed' };
+      expect(yield* adapter.recover(pinned)).toEqual(unavailable);
+      peer.fact = { actionInvocationId: invocationId, status: 'rejected' };
+      expect(
+        yield* adapter.recover({ ...pinned, originalInvocationId: '10000000-0000-4000-8000-000000000099' }),
+      ).toEqual(unavailable);
+      const originalOwnerReceipt = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema)({
+        _tag: 'PartyCreated',
+        actionInvocationId: invocationId,
+        partyRef: canonicalPartyRef,
+      });
+      expect(yield* adapter.recover({ ...pinned, originalOwnerReceipt })).toEqual(unavailable);
+      expect(yield* adapter.recover({ ...pinned, originalRequestHash: '0'.repeat(64) })).toEqual(unavailable);
+      expect(yield* adapter.recover({ ...input(), canExecuteNewEffects: false })).toEqual(unavailable);
+      peer.fact = null;
+      expect(yield* adapter.recover({ ...pinned, canExecuteNewEffects: false })).toEqual(unavailable);
+      expect(peer.create.sent).toHaveLength(0);
+      expect(peer.receipt.sent).toHaveLength(0);
+      expect(peer.gateway).toHaveLength(0);
+    }).pipe(asSymmyWorker),
   );
   it.effect.each(['received', 'running'])(
     'lets the worker retry a kernel invocation in %s using only current exact write authority',
@@ -1388,7 +1418,6 @@ describe('original native invocation recovery authority', () => {
     }).pipe(asSymmyWorker),
   );
 });
-const sellingLegalEntityId = '10000000-0000-4000-8000-000000000090';
 const retailDependencyEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
   ...effect,
   dependsOn: [{ effectKey: 'create-party', itemKey: 'customer-1' }],

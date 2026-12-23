@@ -2302,11 +2302,8 @@ const recoverGroup = Effect.fn('SymmyPartyCommerceAdapters.recoverGroup')(functi
   );
 });
 
-const originalMembershipHashMatches = Effect.fn('SymmyPartyCommerceAdapters.originalMembershipHashMatches')(
-  function* originalMembershipHashMatches(
-    input: SymmyEffectAdapterInput,
-    intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'CustomerGroupMembership' }>,
-  ) {
+const originalCommandHashMatches = Effect.fn('SymmyPartyCommerceAdapters.originalCommandHashMatches')(
+  function* originalCommandHashMatches(input: SymmyEffectAdapterInput, intent: SymmyPartyCommerceIntent) {
     if (input.originalExecutorPrincipalId === undefined || input.originalRequestHash === undefined) {
       return false;
     }
@@ -2332,7 +2329,7 @@ const recoverMembership = Effect.fn('SymmyPartyCommerceAdapters.recoverMembershi
   if (input.originalExecutorPrincipalId === undefined || input.originalRequestHash === undefined) {
     return unavailableRecovery;
   }
-  if (!(yield* originalMembershipHashMatches(input, intent))) {
+  if (!(yield* originalCommandHashMatches(input, intent))) {
     return unavailableRecovery;
   }
   const query = {
@@ -2903,14 +2900,22 @@ const recoverWithOriginalCommand = Effect.fn('SymmyPartyCommerceAdapters.recover
     if (
       Option.isSome(erp) &&
       originalInput.originalRequestHash !== undefined &&
-      !(yield* originalMembershipHashMatches(originalInput, erp.value))
+      !(yield* originalCommandHashMatches(originalInput, erp.value))
     ) {
       return unavailableRecovery;
     }
+    // Only an exact terminal rejection can settle a lost create-party acknowledgement without a receipt.
+    const partyCreate = operation.tag === 'PartyCreate' && originalInput.context !== undefined;
     const original = yield* readOriginalOwnerAttempt(
       originalInput,
-      Option.isSome(erp) ? { outcome: yield* outcome(originalInput, 'denied'), status: 'settled' } : undefined,
+      partyCreate || Option.isSome(erp)
+        ? { outcome: yield* outcome(originalInput, 'denied'), when: partyCreate ? 'rejected' : 'fenced' }
+        : undefined,
     );
+    if (partyCreate && original.status === 'settled') {
+      const intent = yield* decodeIntent(originalInput, operation);
+      return (yield* originalCommandHashMatches(originalInput, intent)) ? original : unavailableRecovery;
+    }
     if (original.status !== 'committed') {
       return original;
     }

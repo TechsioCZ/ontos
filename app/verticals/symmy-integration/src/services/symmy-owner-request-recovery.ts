@@ -11,7 +11,10 @@ type OriginalOwnerAttempt =
       readonly status: 'committed';
     };
 
-type FencedDenial = Extract<SymmyOriginalEffectRecovery, { readonly status: 'settled' }>;
+interface DenialPolicy {
+  readonly outcome: Extract<SymmyOriginalEffectRecovery, { readonly status: 'settled' }>['outcome'];
+  readonly when: 'fenced' | 'rejected';
+}
 const classifyOriginal = (
   input: SymmyEffectAdapterInput,
   original: {
@@ -19,7 +22,7 @@ const classifyOriginal = (
     readonly sourceEffectOutcome?: 'changed' | 'unchanged' | 'rejected';
     readonly status: string;
   },
-  fencedDenial?: FencedDenial,
+  denial?: DenialPolicy,
 ): OriginalOwnerAttempt => {
   const { actionInvocationId, sourceEffectOutcome, status } = original;
   const { originalInvocationId } = input;
@@ -27,7 +30,9 @@ const classifyOriginal = (
     return { status: 'unavailable' };
   }
   if ((status === 'rejected' || status === 'failed') && input.originalOwnerReceipt === undefined) {
-    return fencedDenial ?? { status: 'unavailable' };
+    return denial !== undefined && (status === 'rejected' || denial.when === 'fenced')
+      ? { outcome: denial.outcome, status: 'settled' }
+      : { status: 'unavailable' };
   }
   if (status === 'succeeded') {
     return { invocationId: actionInvocationId, sourceEffectOutcome, status: 'committed' };
@@ -46,7 +51,7 @@ const classifyOriginal = (
 export const readOriginalOwnerAttempt = Effect.fn('SymmyOwnerRequest.readOriginalAttempt')(
   function* readOriginalOwnerAttempt(
     input: SymmyEffectAdapterInput,
-    fencedDenial?: FencedDenial,
+    denial?: DenialPolicy,
   ): Effect.fn.Return<OriginalOwnerAttempt, SymmyJobWorkerError> {
     const { originalAuthContextRef, originalExecutorPrincipalId, originalInvocationId, originalRequestHash } = input;
     const hasAcknowledgement = originalInvocationId !== undefined || input.originalOwnerReceipt !== undefined;
@@ -54,7 +59,7 @@ export const readOriginalOwnerAttempt = Effect.fn('SymmyOwnerRequest.readOrigina
       // Before the complete tuple was pinned, all adapter versions stopped short of the owner call.
       if (!input.canExecuteNewEffects) {
         // A reclaimed claim has a new token/version. An older worker can no longer pin its first request.
-        return fencedDenial ?? { status: 'unavailable' };
+        return denial?.when === 'fenced' ? { outcome: denial.outcome, status: 'settled' } : { status: 'unavailable' };
       }
       return { status: originalExecutorPrincipalId === undefined ? 'not_committed' : 'retry_original_key' };
     }
@@ -74,6 +79,6 @@ export const readOriginalOwnerAttempt = Effect.fn('SymmyOwnerRequest.readOrigina
     if (Option.isNone(original)) {
       return { status: !hasAcknowledgement && input.canExecuteNewEffects ? 'retry_original_key' : 'unavailable' };
     }
-    return classifyOriginal(input, original.value, fencedDenial);
+    return classifyOriginal(input, original.value, denial);
   },
 );
