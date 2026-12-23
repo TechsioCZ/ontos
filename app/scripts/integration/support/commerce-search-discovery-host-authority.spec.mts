@@ -685,7 +685,15 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     ),
     /** What the Shell gateway recorded: why it refused a request names its cause only here. */
     gatewayDiagnostics: () =>
-      Effect.all({ delegations: shell.gatewayDiagnostics(), issuer: shell.issuerDiagnostics() }),
+      Effect.all({ delegations: shell.gatewayDiagnostics(), issuer: shell.issuerDiagnostics() }).pipe(
+        // The integration logger truncates nested objects. Keep only the bounded, schema-checked refusal codes.
+        Effect.map(({ delegations, issuer }) =>
+          JSON.stringify({
+            delegations: delegations.filter(({ status }) => status >= 400),
+            issuer: issuer.filter(({ outcome }) => outcome !== 'success'),
+          }),
+        ),
+      ),
     ...authority,
     issueRequesterFor: issueRequesterFor(initial.secret),
     // Core binds preview correlation from the governed Read header, not the Shell session assertion.

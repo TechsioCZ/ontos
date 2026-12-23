@@ -9,6 +9,7 @@ import {
 } from '@app/commerce-customer-context/portal-auth/verification';
 import {
   LegalEntityContext,
+  makeActiveApplicationCompositionLayer,
   OperationContextUnavailable,
   PrincipalBindingInactiveError,
   PrincipalBindingMissingError,
@@ -61,6 +62,7 @@ import { issueDelegatedGatewayContextAssertion } from '../../api/auth/gateway-de
 import { makeGatewayDelegationVerificationLayer } from '../../api/auth/gateway-delegation-verification.ts';
 import { GatewayNativeEvidenceLive } from '../../api/auth/gateway-native-evidence.service.ts';
 import { GatewayNativeRoutePolicy } from '../../api/auth/gateway-native-route-policy.ts';
+import { symmyOwnerReleaseFetchLive } from '../../api/symmy/owner-release-transport.ts';
 import { symmyNativeRoutePolicy } from '../../api/symmy/native-evidence-policy.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
 import { ShellCryptoLive, makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
@@ -589,6 +591,12 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       verifiedProviderKeyId: `${caller}-module-key`,
     })
       .pipe(
+        // The gateway handler also serves native Symmy reads. Its private relay must never handle Portal verification.
+        Effect.provide(
+          symmyOwnerReleaseFetchLive.pipe(
+            Layer.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))),
+          ),
+        ),
         Effect.provide(
           input.authorityAbsent === true
             ? withoutAuthority
