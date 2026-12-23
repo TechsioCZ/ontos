@@ -5,11 +5,15 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Config, Console, Duration, Effect, Layer, Option } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { OwnerMigrationPlanner, OwnerMigrationPlannerLive } from './application-migration-pending.mts';
+import { runOwnerMigrationConvergence } from './migration-convergence-cli.mts';
+import { migrationDatabaseLayer } from './migration-convergence.mts';
+import { bootstrapApplicationRoles } from './postgres/bootstrap-runtime-role.mts';
+import { bootstrapSpiceDatabase } from './postgres/bootstrap-spicedb-database.mts';
 import { timedBootStage } from './zerops/boot-stage-timing.mts';
 import { loadOptionalCommercePortalAuthDatabaseConfig } from '../verticals/commerce-customer-context/scripts/portal-auth-database-config.mts';
 
@@ -116,9 +120,17 @@ const run = Effect.fn('run')(
 const runAppScript = (relativePath, scriptArguments = []) =>
   run(process.execPath, [path.join(appDirectory, relativePath), ...scriptArguments]);
 
-/** @param {'core' | 'party'} owner - Reviewed owner whose histories converge as one ordered group. */
+/**
+ * Share loaded code, never the owner's connection or transaction. Await finalizers before the next owner.
+ * @param {'core' | 'party'} owner - Reviewed owner whose histories converge as one ordered group.
+ */
 const migrateConvergentOwner = (owner) =>
-  run(process.execPath, [path.join(appDirectory, 'scripts/migration-convergence-cli.mts'), owner]);
+  Layer.effectDiscard(runOwnerMigrationConvergence(owner)).pipe(
+    Layer.provide(migrationDatabaseLayer(owner)),
+    Layer.build,
+    Effect.scoped,
+    Effect.asVoid,
+  );
 
 /**
  * One owner's native migration. `drizzle-kit migrate` is left out only when its journal provably holds every local
@@ -283,14 +295,17 @@ const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
 const migrations = Effect.gen(function* migrationsEffect() {
   // Validate the optional owner's complete configuration before any migration writes.
   const portalAuthDatabase = yield* loadOptionalCommercePortalAuthDatabaseConfig();
-  yield* runAppScript('scripts/postgres/bootstrap-spicedb-database.mts').pipe(
+  yield* bootstrapSpiceDatabase.pipe(
+    Effect.mapError(() => new MigratorError('SpiceDB database bootstrap failed')),
     timedBootStage('migrator.spicedb-database-bootstrap'),
   );
-  yield* runAppScript('scripts/postgres/bootstrap-runtime-role.mts').pipe(timedBootStage('migrator.runtime-role'));
-  yield* ownerMigrations.pipe(timedBootStage('migrator.owner-migrations'));
-  yield* runAppScript('scripts/postgres/bootstrap-runtime-role.mts').pipe(
-    timedBootStage('migrator.runtime-role-after-migrations'),
+  // Both passes open their own admin connection and print only the bootstrap's sanitized refusal reason.
+  const checkRoles = bootstrapApplicationRoles.pipe(
+    Effect.mapError(() => new MigratorError('Application role bootstrap failed')),
   );
+  yield* checkRoles.pipe(timedBootStage('migrator.runtime-role'));
+  yield* ownerMigrations.pipe(timedBootStage('migrator.owner-migrations'));
+  yield* checkRoles.pipe(timedBootStage('migrator.runtime-role-after-migrations'));
   if (Option.isSome(portalAuthDatabase)) {
     yield* Effect.gen(function* portalAuthDatabaseEffect() {
       yield* migrate('verticals/commerce-customer-context', 'drizzle.portal-auth.config.ts');
@@ -337,8 +352,7 @@ const main = Effect.scoped(
  * the platform services, so they are provided to it and kept for the migrator's own child processes.
  */
 const MigratorLive = OwnerMigrationPlannerLive(appDirectory).pipe(
-  Layer.provide(Reactivity.layer),
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer)),
 );
 
 // SIGTERM (a container stop) interrupts the migrator instead of killing it, so its running child is stopped

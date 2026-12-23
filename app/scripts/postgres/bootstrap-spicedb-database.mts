@@ -109,7 +109,7 @@ const bootstrapDatabase = (
     }
   });
 
-const main = Effect.gen(function* mainEffect() {
+export const bootstrapSpiceDatabase = Effect.gen(function* mainEffect() {
   const configuration = yield* loadRootConfiguration();
   const client = yield* connectAdmin(Redacted.make(configuration.adminUrl));
   yield* bootstrapDatabase(client, configuration);
@@ -119,7 +119,9 @@ const main = Effect.gen(function* mainEffect() {
   Effect.tapError((failure) => Console.error(failure.reason)),
 );
 
-const exit = await Effect.runPromiseExit(
-  main.pipe(Effect.provide(NodeFileSystem.layer), Effect.provide(Reactivity.layer)),
-);
-process.exitCode = Exit.isFailure(exit) ? 1 : 0;
+if (import.meta.main) {
+  const exit = await Effect.runPromiseExit(
+    bootstrapSpiceDatabase.pipe(Effect.provide(NodeFileSystem.layer), Effect.provide(Reactivity.layer)),
+  );
+  process.exitCode = Exit.isFailure(exit) ? 1 : 0;
+}

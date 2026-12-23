@@ -37,7 +37,7 @@ const readRuntimePassword = (
     ),
   );
 
-const main = Effect.gen(function* mainEffect() {
+export const bootstrapApplicationRoles = Effect.gen(function* mainEffect() {
   const mode = yield* Config.schema(RuntimeRoleBootstrapModeSchema, 'DATABASE_LOGIN_ROLE_POLICY').pipe(
     Config.withDefault('reconcile'),
     Effect.mapError(() => bootstrapFailure('DATABASE_LOGIN_ROLE_POLICY must be reconcile or initialize-local')),
@@ -66,9 +66,10 @@ const main = Effect.gen(function* mainEffect() {
   return yield* Effect.void;
 }).pipe(
   Effect.scoped,
-  Effect.provide(Reactivity.layer),
   Effect.tapError((failure) => Effect.logError(failure.reason)),
 );
 
-const exit = await Effect.runPromiseExit(main);
-process.exitCode = Exit.isFailure(exit) ? 1 : 0;
+if (import.meta.main) {
+  const exit = await Effect.runPromiseExit(bootstrapApplicationRoles.pipe(Effect.provide(Reactivity.layer)));
+  process.exitCode = Exit.isFailure(exit) ? 1 : 0;
+}
