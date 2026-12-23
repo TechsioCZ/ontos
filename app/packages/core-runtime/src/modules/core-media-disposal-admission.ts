@@ -14,19 +14,21 @@ import { recordAssetDisposalOutcomeAction } from './actions/record-asset-disposa
  * runs as and from inside its own transaction, before anything is written. The request Action is its only caller.
  */
 
+export const disposalRecordingQuestion = (mediaAssetId: string) => ({
+  carrier: recordAssetDisposalOutcomeAction.descriptor,
+  legalEntityScope: recordAssetDisposalOutcomeAction.descriptor.legalEntityScope,
+  target: {
+    moduleKey: ModuleKeySchema.make(CORE_MEDIA_MODULE_ID),
+    recordKey: RecordKeySchema.make(mediaAssetId),
+  },
+});
+
 export const requireDisposalRecording = Effect.fn('CoreMediaDisposalAdmission.requireRecording')(
   function* requireRecording(decideOwnAccess: ActionOwnAccessQuestion | undefined, mediaAssetId: MediaAssetId) {
     if (decideOwnAccess === undefined) {
       return yield* mediaUnavailable('The permission to record the disposal could not be decided');
     }
-    const { outcome } = yield* decideOwnAccess({
-      carrier: recordAssetDisposalOutcomeAction.descriptor,
-      legalEntityScope: recordAssetDisposalOutcomeAction.descriptor.legalEntityScope,
-      target: {
-        moduleKey: ModuleKeySchema.make(CORE_MEDIA_MODULE_ID),
-        recordKey: RecordKeySchema.make(mediaAssetId),
-      },
-    });
+    const { outcome } = yield* decideOwnAccess(disposalRecordingQuestion(mediaAssetId));
     if (outcome === 'UNAVAILABLE') {
       return yield* mediaUnavailable('The permission to record the disposal could not be decided');
     }

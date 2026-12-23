@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { CreateProductPayloadSchema } from '@app/catalog/api/create-product-action';
 import { CreateProductRecoveryResponseSchema } from '@app/catalog/api/create-product-recovery';
 import { ProductActionInvocationIdSchema } from '@app/catalog/domain/product';
@@ -429,8 +430,18 @@ export const assertInternalSyncCatalog = Effect.fn('InternalC14Sync.catalogReadi
         expect(confirmed.variant.variantRef).toEqual(initialVariantRef);
         expect(confirmed.variant.lifecycle).toBe('ACTIVE');
         expect(confirmed.combinationAxisRevision).toBe(axes.axisRevision);
-        // Independent SHA-256 known vector for the axis-free [] encoding, not the Action's own result.
-        expect(confirmed.combinationKey).toBe('4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945');
+        // A sourced Variant is distinguished by its original record even on a Product with no axes.
+        const sourceIdentity = [
+          tenantId,
+          'source-record',
+          internalSyncSource.issuerId,
+          input.sourceRouteId,
+          internalSyncSource.namespace,
+          `variant:sku:${key}`,
+        ]
+          .map((part) => `${part.length}:${part}`)
+          .join('');
+        expect(confirmed.combinationKey).toBe(createHash('sha256').update(`[${sourceIdentity}]`).digest('hex'));
         assert.isDefined(confirmed.variantRevision);
         const variantReceipt = yield* Schema.decodeUnknownEffect(variantReceiptSchema)(
           Option.getOrUndefined(confirmRow.owner_receipt),

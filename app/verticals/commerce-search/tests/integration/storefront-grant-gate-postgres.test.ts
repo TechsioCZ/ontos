@@ -88,6 +88,7 @@ const validateKey = 'commerce.search.storefront-search-configuration.validate';
 const activateKey = 'commerce.search.storefront-search-configuration.activate';
 const tenantKey = 'commerce.search.tenant-search-configuration-draft.save';
 const moduleKey = saveStorefrontSearchConfigurationDraftAction.descriptor.owningModuleKey;
+const deniedEvidence = (actionKey: string) => ({ actionKey, reasonCodes: ['deny.insufficient_grant'] });
 const storefrontActionKey = saveStorefrontSearchConfigurationDraftAction.descriptor.actionKey;
 const tenantActionKey = saveTenantSearchConfigurationDraftAction.descriptor.actionKey;
 // The gate decides before composition admission, so no authority row is published.
@@ -496,9 +497,9 @@ it.live(
         expect(audit).toHaveLength(4);
         expect(audit).toEqual(
           expect.arrayContaining([
-            { ...refused, evidence: { actionKey: storefrontActionKey }, target: 'shop-b' },
-            { ...refused, evidence: { actionKey: storefrontActionKey }, target: 'shop-missing' },
-            { ...refused, evidence: { actionKey: tenantActionKey }, target: null },
+            { ...refused, evidence: deniedEvidence(storefrontActionKey), target: 'shop-b' },
+            { ...refused, evidence: deniedEvidence(storefrontActionKey), target: 'shop-missing' },
+            { ...refused, evidence: deniedEvidence(tenantActionKey), target: null },
             {
               eventType: 'action.executed',
               evidence: {

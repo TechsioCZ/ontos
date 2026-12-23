@@ -504,7 +504,7 @@ const publishBuild = (tenant: Tenant, input: PublishAccessReleaseInput) =>
     const stores = Layer.mergeAll(
       AccessChangesStoreLive,
       AccessReleasePublicationStoreLive,
-      TenantIntentLoaderLive,
+      Layer.succeed(TenantIntentLoader, tenant.intent),
     ).pipe(
       Layer.provide(
         Layer.mergeAll(

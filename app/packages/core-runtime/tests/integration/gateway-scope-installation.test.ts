@@ -151,8 +151,8 @@ const insertGrantFixture = Effect.fn('GatewayScopeInstallationTest.insertGrantFi
       [tenantId, `gateway-${tenantId}`, otherTenantId, `gateway-${otherTenantId}`],
     );
     yield* admin.unsafe(
-      `insert into core.principals (principal_id, tenant_id, kind, display_name, status) values ($1, $2, $3, 'Gateway principal', 'active')`,
-      [principalId, tenantId, principalKind],
+      `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key) values ($1, $2, $3, 'Gateway principal', 'active', $4)`,
+      [principalId, tenantId, principalKind, principalKind === 'system' ? 'integration.symmy.route-read' : null],
     );
   },
 );

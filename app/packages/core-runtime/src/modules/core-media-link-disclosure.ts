@@ -16,6 +16,15 @@ import type { MediaAssetId } from '../media/identity.ts';
  * caller.
  */
 
+export const linkDownloadQuestion = (mediaAssetId: string) => ({
+  carrier: assetDownloadRead.descriptor,
+  legalEntityScope: assetDownloadRead.descriptor.legalEntityScope,
+  target: {
+    moduleKey: ModuleKeySchema.make(CORE_MEDIA_MODULE_ID),
+    recordKey: RecordKeySchema.make(mediaAssetId),
+  },
+});
+
 export const requireLinkDownload = Effect.fn('CoreMediaLinkDisclosure.requireDownload')(function* requireDownload(
   decideOwnAccess: ActionOwnAccessQuestion | undefined,
   mediaAssetId: MediaAssetId,
@@ -23,14 +32,7 @@ export const requireLinkDownload = Effect.fn('CoreMediaLinkDisclosure.requireDow
   if (decideOwnAccess === undefined) {
     return yield* mediaUnavailable('The download permission could not be decided');
   }
-  const { outcome } = yield* decideOwnAccess({
-    carrier: assetDownloadRead.descriptor,
-    legalEntityScope: assetDownloadRead.descriptor.legalEntityScope,
-    target: {
-      moduleKey: ModuleKeySchema.make(CORE_MEDIA_MODULE_ID),
-      recordKey: RecordKeySchema.make(mediaAssetId),
-    },
-  });
+  const { outcome } = yield* decideOwnAccess(linkDownloadQuestion(mediaAssetId));
   if (outcome === 'UNAVAILABLE') {
     return yield* mediaUnavailable('The download permission could not be decided');
   }

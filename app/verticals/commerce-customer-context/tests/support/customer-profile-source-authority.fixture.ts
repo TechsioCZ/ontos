@@ -1,3 +1,4 @@
+import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { makeSystemPrincipalContextResolver } from '@app/core-runtime';
 import type { SystemWorkloadRegistration } from '@app/core-runtime';
@@ -42,7 +43,7 @@ export const seedCustomerProfileSourceAuthorityNativeFixture = Effect.fn('Custom
     return yield* withVerifiedCustomerContextFixture(
       input,
       Effect.fn('CustomerProfileSourceAuthorityFixture.configure')(
-        function* configureSourceRoute(transaction, database) {
+        function* configureSourceRoute(transaction, database, operatorScope, inspection) {
           const actual = yield* makeSystemPrincipalContextResolver({ executor: database }).resolveEnrolled({
             registration: input.worker,
             runReference: 'customer-profile-source-authority-fixture',
@@ -66,11 +67,12 @@ export const seedCustomerProfileSourceAuthorityNativeFixture = Effect.fn('Custom
               scope: target,
               tenantId: yield* Schema.decodeUnknownEffect(TenantIdSchema)(route.tenantId),
             },
-            transaction,
+            inspection,
           );
           if (!workloads.workloadKeys.has('commerce.customer-context.source-write')) {
             return yield* unavailable();
           }
+          yield* installOperationalScope(inspection, operatorScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
           const row = {
             active: route.active,
             issuer: route.issuer,

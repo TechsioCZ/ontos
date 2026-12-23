@@ -233,23 +233,17 @@ const seedDeployment = Effect.fn('SymmyCustomerImport.seedDeployment')(function*
   yield* admin`insert into core.access_memberships(membership_id,tenant_id,scope_id,principal_id,recorded_by,kind,status,valid_from)
     values(${yield* uuid},${tenantId},${tenantScope},${ownerId},${ownerId},'owner','active',clock_timestamp())`;
   const integration = yield* seedPrincipal(admin, tenantId, 'integration', shell.providerUserId);
-  // The normal release publishes these holders; the Symmy job worker's own binding is its system enrollment.
-  const bind = Effect.fn('SymmyCustomerImport.bind')(function* bind(principalId: string, workloadKey: string) {
-    const bindingId = yield* uuid;
-    const incarnation = yield* uuid;
-    yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-      values(${bindingId},${incarnation},${tenantId},${principalId},${workloadKey},'active')`;
-  });
-  yield* bind(workerId, workerKey);
+  // The job's single enrolled SYSTEM principal holds all three receiver bindings on STABLE.
   for (const workloadKey of [
+    workerKey,
     'commerce.customer-context.source-read',
     'commerce.customer-context.source-write',
     'pricing.price-group-catalog.source-read',
   ]) {
-    const holder = yield* uuid;
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
-      values(${holder},${tenantId},'system','active',${workloadKey},${workloadKey})`;
-    yield* bind(holder, workloadKey);
+    const bindingId = yield* uuid;
+    const incarnation = yield* uuid;
+    yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+      values(${bindingId},${incarnation},${tenantId},${workerId},${workloadKey},'active')`;
   }
   yield* provisionFixtureStaffSearch({
     principalId: workerId,

@@ -152,6 +152,7 @@ const executorRefusal = Effect.fn('SymmyDemoCustomerReadiness.executor')(functio
   }
   const executors = yield* selectWorkloadExecutors(transaction, {
     enrollmentMode: enrollmentMode.value,
+    executorJobKey: symmyWorker,
     legalEntityId: input.legalEntityId,
     tenantId: input.tenantId,
     workloadKey,

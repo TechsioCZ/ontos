@@ -244,12 +244,12 @@ const withOptionalProperty = <Base extends object, Key extends PropertyKey, Valu
 /** The gate an owner may ask from inside its own transaction, about this request's own scope and instant only. */
 const ownAccessQuestion =
   (
-    gate: BoundAccessGate,
+    decide: BoundAccessGate['decide'],
     request: Pick<GateInput, 'now' | 'scope'>,
     transaction: CoreTransaction,
   ): ActionOwnAccessQuestion =>
   ({ carrier, legalEntityScope, target }) =>
-    gate.decide(
+    decide(
       withOptionalProperty(
         { carrier, legalEntityScope, now: request.now, scope: request.scope },
         target !== undefined,
@@ -2752,6 +2752,14 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           return yield* rejectPermission(proposeNotRequiredFailure());
         }
         const fieldDecisions = yield* authorizeFieldWrites(now);
+        if (accessDecision?.prepare !== undefined) {
+          const extra = declaredCarrier.accessOwnerQuestion?.(payload);
+          if (extra !== undefined) {
+            // Only prepare. The handler decides whether this operation requires the extra permission,
+            // and consumes the exact carrier/target proof against the transaction's current authority.
+            yield* decideInvocationAccess({ ...extra, now, scope });
+          }
+        }
         if (targetSet !== undefined) {
           targetSetAdmission = Object.freeze({
             actionInvocationId: invocation.actionInvocationId,
@@ -3828,7 +3836,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 : {
                     ...baseContext,
                     decideOwnAccess: ownAccessQuestion(
-                      accessDecision,
+                      decideInvocationAccess,
                       { now: operationDate, scope },
                       drizzleTransaction,
                     ),

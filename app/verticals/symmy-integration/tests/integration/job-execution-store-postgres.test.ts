@@ -1862,6 +1862,11 @@ it.effect(
               {
                 dependsOn: ['product-create'],
                 effectKey: 'inventory-provision',
+                intent: {
+                  _tag: 'CatalogProductDependentEffect',
+                  parent: { effectKey: 'product-create', itemKey: 'product-0' },
+                  request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
+                },
                 operation: {
                   entrypointKey: 'commerce.inventory.provision-source-stock-item',
                   moduleId: 'commerce.inventory',
@@ -1917,15 +1922,6 @@ it.effect(
       );
       const token = crypto.randomUUID();
       const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, provision.ref.effectId, token));
-      const dependent = {
-        _tag: 'CatalogProductDependentEffect',
-        parent: { effectKey: 'product-create', itemKey: 'product-0' },
-        request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
-      };
-      yield* admin
-        .update(symmyJobEffects)
-        .set({ effect: pinnedWith(provision, dependent, null) })
-        .where(eq(symmyJobEffects.effectId, provision.ref.effectId));
       const native = {
         _tag: 'InventoryProvision',
         payload: Schema.encodeSync(ProvisionSourceStockItemPayloadSchema)(

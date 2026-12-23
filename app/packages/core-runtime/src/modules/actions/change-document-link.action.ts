@@ -19,7 +19,7 @@ import { resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts'
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { MediaRestoreHold } from '../../media/restore-hold.ts';
 import type { MediaRestoreHoldService } from '../../media/restore-hold.ts';
-import { requireLinkDownload } from '../core-media-link-disclosure.ts';
+import { linkDownloadQuestion, requireLinkDownload } from '../core-media-link-disclosure.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
 /*
@@ -117,6 +117,8 @@ export const changeDocumentLinkAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.change-document-link.access.v1',
     },
+    accessOwnerQuestion: (input) =>
+      input.change === 'LINK' ? linkDownloadQuestion(mediaAssetTarget(input.mediaAssetRef).recordKey) : undefined,
     accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.change-document-link',
     auditProfile: 'standard',

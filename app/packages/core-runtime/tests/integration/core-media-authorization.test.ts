@@ -2044,7 +2044,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
           });
           expect(decision.outcome).toBe('DENIED');
           expect(Schema.is(ReadPermissionDenied)(yield* failedWith(downloadAs(world, AGENT, ref)))).toBe(true);
-          // A role that would let an agent run the sensitive download is refused when the grant is written to the engine.
+          // The projection withholds the unsafe assignment without blocking the rest of the tenant.
           yield* insertRoleWithCells(scenario.admin, scenario.tenantId, {
             capabilityKeys: [DOWNLOAD],
             catalogSnapshotId: seeded.bootstrapped.catalogSnapshotId,
@@ -2061,10 +2061,8 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             roleRevisionId: uid(911),
             scopeId: seeded.tenantScope,
           });
-          const projected = yield* Effect.exit(
-            scenario.scopeFor(OWNER).pipe(Effect.flatMap((scope) => scenario.writer.reconcileTenant({ scope }))),
-          );
-          expect(Exit.isFailure(projected)).toBe(true);
+          yield* reconcile(scenario);
+          expect(Schema.is(ReadPermissionDenied)(yield* failedWith(downloadAs(world, AGENT, ref)))).toBe(true);
           expect(yield* providerCalls(world)).toBe(callsBefore);
         }),
       ),

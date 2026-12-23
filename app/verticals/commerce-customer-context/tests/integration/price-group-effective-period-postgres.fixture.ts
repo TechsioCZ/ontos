@@ -1072,7 +1072,7 @@ const verifyCurrentOwner = Effect.fn('TemporalNative.verifyCurrentOwner')(functi
   if (scenario === 'substituted') {
     expect(code).not.toBe(0);
     expect([...errors, ...output].join('')).toMatch(
-      /runtimeRoutines=(?<count>\d+)\/\k<count>, missingRoutines=\[lock_profile_ico_correlation\], unexpectedRoutines=\[substituted_runtime_routine\], unsafeRoutines=0\[\]/u,
+      /runtimeRoutines=(?<count>\d+)\/\k<count>, missingRoutines=\[lock_profile_ico_correlation\], unexpectedRoutines=\[substituted_runtime_routine\], profileExportRoutines=3\/3, unsafeRoutines=0\[\]/u,
     );
     return;
   }

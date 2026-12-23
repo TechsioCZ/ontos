@@ -95,25 +95,22 @@ const executorKey = 'integration.symmy.execute-symmy-job';
  */
 const executorWorkloads = [
   executorKey,
+  'privacy.core.source-processing-check',
+  'party.registry.source-read',
   'party.registry.source-write',
   'commerce.customer-context.source-write',
+  'commerce.customer-context.source-read',
+  'pricing.price-group-catalog.source-read',
 ] as const;
 /** The native receivers the release enrolls, each its own system principal as on every environment. */
 const receiverWorkloads = [
-  'party.registry.source-read',
   'commerce.customer-context.source-profile-proof',
   'commerce.customer-context.organization-ico-facts.read',
-  'privacy.core.source-processing-check',
   'privacy.core.organization-business-check',
   'privacy.core.organization-profile-ico-check',
   'integration.symmy.source-organization-facts.read',
-  'pricing.price-group-catalog.source-read',
 ] as const;
-/**
- * The native Commerce source reader the normal release enrolls (as on every environment, a system principal of its
- * own): the receiver of the reads the Shell makes for the integration, among them a member's current profile.
- */
-const commerceReaderWorkload = 'commerce.customer-context.source-read';
+
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
 
 /** Symmy's documented public bodies (`app/apps/shell-super-app/api/symmy/docs.ts`). */
@@ -163,13 +160,12 @@ const terminal: ReadonlySet<string> = new Set([
 const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease')(function* seedPreviousRelease(
   admin: PgClient.PgClient,
   identities: {
-    readonly commerceReaderId: string;
     readonly executorId: string;
     readonly governanceId: string;
     readonly integrationId: string;
   },
 ) {
-  const { commerceReaderId, executorId, governanceId, integrationId } = identities;
+  const { executorId, governanceId, integrationId } = identities;
   for (const key of ['integration.symmy-admit', 'integration.symmy-poll', 'privacy.core.source-processing-intake']) {
     const ids = stageWorkloadBindingIds(tenantId, integrationId, key);
     const companyIds = stageWorkloadCompanyIds(tenantId, ids.bindingId, legalEntityId);
@@ -203,7 +199,7 @@ const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease'
     (tenant_id,legal_entity_id,route_id,route_revision,mapping_revision,issuer,namespace,record_type,
       principal_id,active,source_reader_principal_ids)
     values(${tenantId},${legalEntityId},${SYMMY_DEMO_CUSTOMERS_ROUTE},${revision},${revision},${issuer},${namespace},
-      'CUSTOMER',${executorId},true,ARRAY[${commerceReaderId}]::uuid[])`;
+      'CUSTOMER',${executorId},true,ARRAY[${executorId}]::uuid[])`;
   yield* admin`insert into commerce_customer_context.saved_address_source_routes
     (tenant_id,legal_entity_id,route_ref,route_revision,mapping_revision,issuer,namespace,record_type,principal_id,active)
     values(${tenantId},${legalEntityId},${SYMMY_DEMO_CUSTOMERS_ROUTE},${revision},${revision},${issuer},${namespace},
@@ -212,7 +208,7 @@ const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease'
     (tenant_id,legal_entity_id,route_id,route_revision,mapping_revision,issuer,namespace,
       principal_id,active,source_reader_principal_ids)
     values(${tenantId},${legalEntityId},${SYMMY_DEMO_GROUPS_SOURCE_ROUTE},${revision},${revision},${issuer},${namespace},
-      ${executorId},true,ARRAY[${integrationId},${commerceReaderId}]::uuid[])`;
+      ${executorId},true,ARRAY[${integrationId},${executorId}]::uuid[])`;
   yield* admin`insert into commerce_customer_context.customer_group_membership_source_routes
     (tenant_id,legal_entity_id,route_id,route_revision,issuer,source_namespace,principal_id,active,allow_complete)
     values(${tenantId},${legalEntityId},${SYMMY_DEMO_GROUPS_SOURCE_ROUTE},${revision},${issuer},${namespace},
@@ -224,7 +220,7 @@ const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease'
     governancePrincipalId: governanceId,
     integrationPrincipalId: integrationId,
     legalEntityId,
-    privacyReceiverPrincipalId: commerceReaderId,
+    privacyReceiverPrincipalId: executorId,
     tenantId,
   };
   const spec = symmyDemoCustomerPrivacyAuthority({ ...input, issuer, namespace, routeId: SYMMY_DEMO_CUSTOMERS_ROUTE });
@@ -298,9 +294,6 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
     snapshot,
     tenantId,
   });
-  const commerceReaderId = yield* uuid;
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
-    values(${commerceReaderId},${tenantId},'system','active','AKROS Commerce source reader',${commerceReaderWorkload})`;
   const receivers: (readonly [string, string])[] = [];
   for (const workload of receiverWorkloads) {
     const receiverId = yield* uuid;
@@ -309,11 +302,7 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
       values(${receiverId},${tenantId},'system','active',${displayName},${workload})`;
     receivers.push([receiverId, workload]);
   }
-  const holdings = [
-    ...executorWorkloads.map((workload) => [executorId, workload] as const),
-    [commerceReaderId, commerceReaderWorkload] as const,
-    ...receivers,
-  ];
+  const holdings = [...executorWorkloads.map((workload) => [executorId, workload] as const), ...receivers];
   for (const [holder, workload] of holdings) {
     const bindingId = yield* uuid;
     yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
@@ -353,7 +342,6 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   ]);
   if (history === 'stable') {
     yield* seedPreviousRelease(admin, {
-      commerceReaderId,
       executorId,
       governanceId,
       integrationId: integration.principalId,

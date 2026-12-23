@@ -15,7 +15,6 @@ import { SetSourceProductVisibilityPayloadSchema } from '../../shared/domain/sou
 import {
   applicabilityBindingEndFacts,
   applicabilityBindings,
-  ruleRetirementFacts,
   ruleRevisions,
   stableRules,
 } from '../../src/database/schema.ts';
@@ -27,7 +26,13 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { RetireRulePayloadSchema } from '../../shared/actions/policy-administration.ts';
+import type { SourceVisibilityRuleCreation } from '../../src/services/source-product-visibility.service.ts';
+import {
+  assortmentMeaningFingerprint,
+  assortmentPolicyPersistenceForScope,
+  stableRuleRef,
+} from '../../src/services/policy-administration.service.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 
 const enrollment = defineDatabaseIdentityEnrollment([]);
@@ -87,24 +92,29 @@ const rulesOf = (fixture: GuestVisibilityFixture, productId: string) =>
       ),
     );
 
-/** Retires one rule of the fixture's Tenant, as the administration routine of the owner would. */
-const retire = (sealed: GuestVisibilityDatabases, fixture: GuestVisibilityFixture, stableRuleId: string) =>
-  sealed.admin.transaction((transaction) =>
-    installOperationalScope(transaction, fixture.scope, enrollment).pipe(
-      Effect.flatMap((scoped) =>
-        scoped.insert(ruleRetirementFacts).values({
-          actionInvocationId: randomUUID(),
-          actorPrincipalId: fixture.scope.principalId,
-          effectiveAt: DateTime.toDateUtc(DateTime.makeUnsafe('2020-01-01T00:00:00.000Z')),
-          idempotencyKey: randomUUID(),
-          provenanceRef: 'acceptance:retire',
-          reason: 'Retire the source rule',
-          stableRuleId,
-          tenantId: fixture.tenantId,
-        }),
-      ),
-    ),
-  );
+/** Retire through the Tenant's enrolled Assortment request role, not the administrative login. */
+const retire = (fixture: GuestVisibilityFixture, rule: SourceVisibilityRuleCreation) =>
+  fixture.asTenantRuntime((transaction) => {
+    const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...scope } = fixture.scope;
+    const payload = Schema.decodeUnknownSync(RetireRulePayloadSchema)({
+      effectiveAt: '2020-01-01T00:00:00.000Z',
+      expectedBasisFingerprint: assortmentMeaningFingerprint({
+        latestRevisionId: rule.ruleRevisionId,
+        latestRevisionNumber: rule.revisionNumber,
+        retired: false,
+        stableCode: rule.stableCode,
+      }),
+      provenanceRef: 'acceptance:retire',
+      reason: 'Retire the source rule',
+      stableRuleRef: stableRuleRef(fixture.tenantId, rule.stableRuleId),
+    });
+    return assortmentPolicyPersistenceForScope(transaction, scope).retireRule({
+      ...payload,
+      actionInvocationId: randomUUID(),
+      actorPrincipalId: scope.principalId,
+      tenantId: fixture.tenantId,
+    });
+  });
 
 it.live('writes the source rules of a Product once, changes only what differs and keeps other rules', () =>
   Effect.scoped(
@@ -172,7 +182,7 @@ it.live('gives each company its own bindings and continues on a new rule after t
       if (allow === undefined) {
         return yield* Effect.die(new Error('Expected the source rule'));
       }
-      yield* retire(sealed, first, allow.stableRuleId);
+      expect(yield* retire(first, allow)).toEqual({ retired: true });
       const hidden = yield* state(first, productId, { B2B: false, B2C: false });
       const shown = yield* state(first, productId, offered);
       expect(hidden.createdBindings).toHaveLength(2);
@@ -250,7 +260,7 @@ it.live('replaces a binding left on a retired rule when the source states the sa
       if (allow === undefined) {
         return yield* Effect.die(new Error('Expected the source rule'));
       }
-      yield* retire(sealed, fixture, allow.stableRuleId);
+      expect(yield* retire(fixture, allow)).toEqual({ retired: true });
       const restated = yield* state(fixture, productId, offered);
       expect([...restated.endedBindingIds].toSorted()).toEqual(
         written.createdBindings.map(({ bindingId }) => bindingId).toSorted(),

@@ -372,7 +372,17 @@ it.live('atomically correlates source groups, isolates issuers, pages and recove
       );
       const secondAssociationAtRevision = yield* readSecondAssociation;
       expect(secondAssociationAtRevision.associations).toEqual([
-        { priceGroupRef: secondDefinition.priceGroupRef, sourceCorrelation: secondRevisionInput.sourceCorrelation },
+        {
+          group: {
+            businessCode: secondInput.businessCode,
+            catalogRevision: secondRevision.acceptedCatalogRevision,
+            definition: secondRevision,
+            lifecycle: { activeFrom: secondInput.effectiveFrom.toISOString(), retiredAt: null, state: 'ACTIVE' },
+            meaningFingerprint: secondRevision.meaningFingerprint,
+          },
+          priceGroupRef: secondDefinition.priceGroupRef,
+          sourceCorrelation: secondRevisionInput.sourceCorrelation,
+        },
       ]);
       const headBeforeNativeCreateReplay = yield* readHead;
       const readSecondCreateReceipt = inScope((invoker, selected) =>

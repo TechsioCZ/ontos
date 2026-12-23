@@ -24,7 +24,7 @@ import {
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { mediaPublicUseStoreFromTransaction } from '../../media/public-use-store.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
-import { requireDisposalRecording } from '../core-media-disposal-admission.ts';
+import { disposalRecordingQuestion, requireDisposalRecording } from '../core-media-disposal-admission.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
 /*
@@ -142,6 +142,7 @@ export const requestAssetDisposalAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.request-asset-disposal.access.v1',
     },
+    accessOwnerQuestion: (input) => disposalRecordingQuestion(mediaAssetTarget(input.mediaAssetRef).recordKey),
     accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.request-asset-disposal',
     auditEvidenceSchema: RequestAssetDisposalAuditEvidenceSchema,

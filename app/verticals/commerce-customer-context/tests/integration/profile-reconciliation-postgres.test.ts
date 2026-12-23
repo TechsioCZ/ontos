@@ -456,7 +456,7 @@ it.live(
             sql`select saved_address_id from ${sql.identifier(SCHEMA)}.add_saved_address(${scope}, ${profileId}, 'RETAIL', null,
                   'COMMERCE_ONLY', 'Home', array['DELIVERY'], null, null, null,
                   '{"addressLine1":"Dlouha 1","city":"Praha","postalCode":"11000","countryCode":"CZ"}'::jsonb,
-                  'Added by the proof', ${operator.principalId}::uuid, ${randomUUID()}::uuid)`,
+                  'Added by the proof', ${operator.principalId}::uuid, ${randomUUID()}::uuid, null, null, null)`,
           ).pipe(
             Effect.flatMap(([row]) =>
               row === undefined ? Effect.die('No address was added') : Effect.succeed(row.saved_address_id),
