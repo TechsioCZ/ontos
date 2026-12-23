@@ -1,8 +1,7 @@
 name: Deliver and verify stage
 description: >-
-  Every stage mutation of a run and every proof after it, on one runner (.github/workflows/zerops-stage.yml): the app
-  secrets and the app push first, then the proven storefronts from that same CI run. Only once the
-  app is ACTIVE on this commit do the storefront secrets, pushes and origin check follow. A failed app deploy touches no
+  Deploy the app, prove it serves this commit, then start the selected storefront pushes. The caller joins
+  those pushes while publishing access for the live app. A failed app deploy touches no
   storefront and puts the app's own refusal in the job summary. Run from the repository root after the caller's own
   "Mark the actual deployment attempt" step and its install-app of the root importer. Every step up to the app upload
   runs only bash, curl, jq, tar, zstd and git; the whole workspace installs from that pnpm store after the upload,
@@ -48,18 +47,6 @@ inputs:
     default: ''
   n1-storefront-api-key:
     description: The N1 storefront key (n1).
-    default: ''
-  cloudflare-api-token:
-    description: The Cloudflare token that routes the N1 hostname (n1).
-    default: ''
-  cloudflare-account-id:
-    description: The Cloudflare account (n1).
-    default: ''
-  cloudflare-zone-id:
-    description: The Cloudflare stage zone (n1).
-    default: ''
-  zerops-shared-ipv4:
-    description: The project's shared Zerops IPv4 address (n1).
     default: ''
 
 runs:
@@ -202,33 +189,17 @@ runs:
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
       run: bash app/scripts/zerops/stage-push.sh start n1
 
-    - name: Wait for the storefront deployments
-      if: inputs.storefront == 'true' || inputs.shop == 'true' || inputs.n1 == 'true'
+    - name: Report the new app container's boot stages
+      if: always() && steps.boot-stages.outcome == 'success'
       shell: bash
-      env:
-        PUSH_STOREFRONT: ${{ inputs.storefront }}
-        PUSH_SHOP: ${{ inputs.shop }}
-        PUSH_N1: ${{ inputs.n1 }}
-      run: |
-        services=()
-        if [ "$PUSH_STOREFRONT" = true ]; then services+=(storefront); fi
-        if [ "$PUSH_SHOP" = true ]; then services+=(shop); fi
-        if [ "$PUSH_N1" = true ]; then services+=(n1); fi
-        bash app/scripts/zerops/stage-push.sh wait "${services[@]}"
+      run: bash app/scripts/zerops/app-boot-stages.sh report
 
-    # The N1 hostname routes only after the n1 service has its zerops.yaml ports (the push above); before that Zerops
-    # rejects the routing for port 3071. Idempotent Zerops public routing (its certificate follows) plus DNS-only A and
-    # AAAA.
-    - name: Route the N1 stage hostname
-      if: inputs.n1 == 'true'
+    # app-host publishes a release whose Symmy demo bootstrap failed rather than hold every other service back; the
+    # release still fails here, with the failed stage and its reason, so a broken Symmy route never ships unseen.
+    - name: Fail the release on a failed Symmy demo bootstrap
+      if: always() && steps.boot-stages.outcome == 'success'
       shell: bash
-      env:
-        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
-        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
-        CLOUDFLARE_ZONE_ID: ${{ inputs.cloudflare-zone-id }}
-        ZEROPS_SHARED_IPV4: ${{ inputs.zerops-shared-ipv4 }}
-        ZEROPS_TOKEN: ${{ inputs.zerops-token }}
-      run: bash app/scripts/zerops/route-stage-domains.sh ontos-stage-n1.web-revolution.cz "$ZEROPS_N1_STOREFRONT_SERVICE_ID" 3071
+      run: bash app/scripts/zerops/app-boot-stages.sh verify
 
     # Every push this job started ends before the job does, even after a failed step, so the next run never pushes
     # over a Zerops process of this one.
@@ -254,27 +225,3 @@ runs:
         # The CLI selects the latest appVersion; correlate it with the failed push process.
         zcli service log --project-id "$ZEROPS_PROJECT_ID" --service-id "$ZEROPS_APP_SERVICE_ID" --show-build-logs --limit 300 || true
         bash app/scripts/zerops/stage-push.sh refusal "$runtime"
-
-    # Hotfix delivery: no proofs, only that every public origin answers.
-    - name: Check that the stage origins answer
-      shell: bash
-      run: |
-        origins=("$STAGE_SHELL_URL" "$STAGE_STOREFRONT_URL")
-        if [[ "$STAGE_DELIVERY_SCOPE" != app-akros ]]; then origins+=("$STAGE_SHOP_URL" "$STAGE_N1_URL"); fi
-        for url in "${origins[@]}"; do
-          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 5 --retry-delay 5 --retry-all-errors "$url" || true)"
-          echo "$url $code"
-          case "$code" in 2*|3*) ;; *) echo "::warning::$url answered $code" ;; esac
-        done
-
-    - name: Report the new app container's boot stages
-      if: always() && steps.boot-stages.outcome == 'success'
-      shell: bash
-      run: bash app/scripts/zerops/app-boot-stages.sh report
-
-    # app-host publishes a release whose Symmy demo bootstrap failed rather than hold every other service back; the
-    # release still fails here, with the failed stage and its reason, so a broken Symmy route never ships unseen.
-    - name: Fail the release on a failed Symmy demo bootstrap
-      if: always() && steps.boot-stages.outcome == 'success'
-      shell: bash
-      run: bash app/scripts/zerops/app-boot-stages.sh verify

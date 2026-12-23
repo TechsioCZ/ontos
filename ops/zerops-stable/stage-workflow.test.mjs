@@ -373,9 +373,30 @@ test('manual app-akros delivery requires matching scoped history and action sele
   assert.notEqual(runStep(operator, { STAGE_DELIVERY_SCOPE: 'app-akros' }).status, 0);
 });
 
+test('access publication overlaps only accepted store pushes; every selected store must finish before portal activation', () => {
+  const join = deliverAt('Wait for the storefront deployments');
+  const route = deliverAt('Route the N1 stage hostname');
+  const started = deliverAt('Deliver and verify stage');
+  const access = deliverAt('Record earlier field paths and publish the access catalog');
+  assert.ok(started < access && access < join && join < route && route < deliverAt('Reconcile the Commerce portal'));
+  const step = deliver.steps[join];
+  assert.equal(deliver.steps[started].id, 'delivery');
+  assert.match(step.if, /^always\(\) && steps\.delivery\.outcome == 'success' && /u);
+  assert.ok(!step['continue-on-error']);
+  assert.equal(deliver.steps[route].if, `\${{ !cancelled() && steps.${step.id}.outcome == 'success' && steps.plan.outputs.n1 == 'true' }}`);
+  assert.ok(!secretsOf(deliver.steps[started]).includes('CLOUDFLARE_API_TOKEN'));
+  assert.ok(secretsOf(deliver.steps[route]).includes('CLOUDFLARE_API_TOKEN'));
+  for (const stores of [['storefront'], ['shop'], ['n1'], ['storefront', 'shop', 'n1']]) {
+    const env = Object.fromEntries(['storefront', 'shop', 'n1'].map((name) => [`PUSH_${name.toUpperCase()}`, String(stores.includes(name))]));
+    const result = runStep({ run: `bash() { printf '%s\\0' "$@" >"$SCRATCH/calls"; return 43; }\n${step.run}` }, env);
+    assert.equal(result.status, 43);
+    assert.deepEqual(result.calls.split('\0').slice(0, -1), ['app/scripts/zerops/stage-push.sh', 'wait', ...stores]);
+  }
+});
+
 test('origin probes respect app-akros while normal delivery still checks all four services', () => {
-  const action = parse(readFileSync(new URL('../../.github/actions/deliver-stage/action.yml', import.meta.url), 'utf8'));
-  const probe = action.runs.steps.find((step) => step.name === 'Check that the stage origins answer');
+  const probe = deliver.steps[deliverAt('Check that the stage origins answer')];
+  assert.equal(probe.env.STAGE_DELIVERY_SCOPE, '${{ inputs.scope }}');
   const calls = (scope) => runStep(probe, {
     STAGE_DELIVERY_SCOPE: scope, STAGE_SHELL_URL: 'app', STAGE_STOREFRONT_URL: 'akros', STAGE_SHOP_URL: 'shop', STAGE_N1_URL: 'n1',
   }, { curl: 'for url do :; done; echo "$url" >> "$SCRATCH/calls"; echo 200' }).calls.trim().split('\n');

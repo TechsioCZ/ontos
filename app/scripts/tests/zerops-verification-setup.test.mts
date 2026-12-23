@@ -34,20 +34,12 @@ const Step = Schema.Struct({
 });
 const Job = Schema.Struct({ steps: Schema.Array(Step), 'timeout-minutes': Schema.Number });
 const Workflow = Schema.Struct({ jobs: Schema.Struct({ deliver: Job }) });
-const Action = Schema.Struct({ runs: Schema.Struct({ steps: Schema.Array(Step) }) });
 const repository = path.resolve(import.meta.dirname, '../../..');
 const readWorkflow = Effect.gen(function* readVerificationWorkflow() {
   const fs = yield* FileSystem.FileSystem;
   const source = yield* fs.readFileString(path.join(repository, '.github/workflows/zerops-stage.yml'));
   return yield* Schema.decodeUnknownEffect(Workflow)(parse(source));
 });
-/** The delivery the release job runs (.github/actions/deliver-stage): pushes, waits, then the origin check. */
-const readDelivery = Effect.gen(function* readDeliveryAction() {
-  const fs = yield* FileSystem.FileSystem;
-  const source = yield* fs.readFileString(path.join(repository, '.github/actions/deliver-stage/action.yml'));
-  return (yield* Schema.decodeUnknownEffect(Action)(parse(source))).runs.steps;
-});
-
 const fakeCurl = `#!/bin/bash
 case "\${!#}" in
   "$STAGE_SHELL_URL") touch "$UNAVAILABLE"; printf '503' ;;
@@ -58,7 +50,7 @@ esac
 it.effect('continues after an HTTP 503 under strict Bash without shop or N1 configuration', () =>
   Effect.gen(function* originsAnswer() {
     const fs = yield* FileSystem.FileSystem;
-    const command = (yield* readDelivery).find((step) => step.name === ORIGINS_CHECK)?.run;
+    const command = (yield* readWorkflow).jobs.deliver.steps.find((step) => step.name === ORIGINS_CHECK)?.run;
     if (command === undefined) {
       return yield* Effect.die('The delivery must check the stage origins');
     }
