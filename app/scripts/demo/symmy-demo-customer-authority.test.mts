@@ -716,9 +716,6 @@ const previousReleaseDatabase = (statements: string[]) => {
         },
       ]);
     }
-    if (statement.includes('inner join "core"."tenants"')) {
-      return Effect.succeed([{ kind: 'system', principalStatus: 'active', tenantStatus: 'active' }]);
-    }
     if (statement.includes('trust.scope_mac')) {
       return Effect.succeed([{ key: 'scripted-decision-key' }]);
     }

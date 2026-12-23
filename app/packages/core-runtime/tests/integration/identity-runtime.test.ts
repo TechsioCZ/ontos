@@ -26,6 +26,7 @@ import { registerSystemWorkload } from '../../src/auth/system-workload-registrat
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import {
   actionInvocations,
+  accessWorkloadBindings,
   auditEvents,
   coreRelations,
   dataAccessEvents,
@@ -267,6 +268,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
         yield* admin
           .delete(principalAuthBindings)
           .where(inArray(principalAuthBindings.tenantId, [tenantId, foreignTenantId]));
+        yield* admin
+          .delete(accessWorkloadBindings)
+          .where(inArray(accessWorkloadBindings.tenantId, [tenantId, foreignTenantId]));
         yield* admin.delete(principals).where(inArray(principals.tenantId, [tenantId, foreignTenantId]));
         yield* admin.delete(tenants).where(eq(tenants.tenantId, foreignTenantId));
         // Core retains access intent (D27): the Tenant's scope and fence, and so the Tenant, stay.
@@ -341,7 +345,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
             kind: 'system',
             principalId: systemPrincipalId,
             status: 'active',
-            systemWorkloadKey: 'identity-runtime-integration',
+            systemWorkloadKey: 'core.identity.integration-job',
             tenantId,
           },
           {
@@ -818,12 +822,20 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
             .values({ displayName: 'Robot', integrationKind: 'symmy', kind: 'service', status: 'active', tenantId }),
         );
 
+        yield* admin.insert(accessWorkloadBindings).values({
+          bindingId: yield* nextUuid,
+          createdAt: DateTime.toDateUtc(yield* DateTime.now),
+          incarnation: yield* nextUuid,
+          principalId: systemPrincipalId,
+          status: 'active',
+          tenantId,
+          workloadKey: 'core.identity.integration-job',
+        });
         const systemPrincipal = yield* makeSystemPrincipalContextResolver({
           executor: runtimeDatabase,
-        }).resolve({
-          principalId: systemPrincipalId,
+        }).resolveEnrolled({
           registration: registerSystemWorkload({
-            jobKey: 'identity-runtime-integration',
+            jobKey: 'core.identity.integration-job',
           }),
           runReference: yield* nextUuid,
           tenantId,

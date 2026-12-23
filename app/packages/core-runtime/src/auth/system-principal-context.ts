@@ -158,8 +158,7 @@ const isEligibleSystemPrincipal = (
 };
 
 /**
- * Resolves a workload's identity only through the Tenant's enrollment: the exported capability takes no Principal id, so
- * no caller chooses which system Principal it acts as.
+ * Core validates fixed release actors directly. Workload callers receive only the enrollment-based resolver.
  */
 export const systemPrincipalContextResolverFromRepository = <Result extends SystemPrincipalContextRepositoryLoadResult>(
   repository: SystemPrincipalContextRecordReader<Result>,
@@ -254,22 +253,26 @@ export const systemPrincipalContextResolverFromRepository = <Result extends Syst
   };
 };
 
-export const makeSystemPrincipalContextResolver = (database: {
+const resolverForCoreDatabase = (database: {
   readonly executor: Pick<CoreDatabaseExecutor, 'select' | 'transaction'>;
 }) => systemPrincipalContextResolverFromRepository(systemPrincipalContextRepositoryFromDatabase(database));
+
+/** Only Core release operations may name their pre-established release actor. */
+export const makeSystemPrincipalContextResolver = (database: Parameters<typeof resolverForCoreDatabase>[0]) => {
+  const { resolveEnrolled } = resolverForCoreDatabase(database);
+  return { resolveEnrolled };
+};
 
 /** Public identity capability. Database construction stays inside Core infrastructure. */
 export class SystemPrincipalContextResolver extends Context.Service<
   SystemPrincipalContextResolver,
-  Pick<ReturnType<typeof makeSystemPrincipalContextResolver>, 'resolveEnrolled'>
+  ReturnType<typeof makeSystemPrincipalContextResolver>
 >()('@app/core-runtime/auth/system-principal-context/SystemPrincipalContextResolver') {}
 
 /** The resolver over the Core database the surrounding layers provide, for Core code already inside them. */
-export const SystemPrincipalContextResolverFromCoreDatabase = CoreDatabase.pipe(
-  Effect.map(makeSystemPrincipalContextResolver),
-);
+export const SystemPrincipalContextResolverFromCoreDatabase = CoreDatabase.pipe(Effect.map(resolverForCoreDatabase));
 
 export const SystemPrincipalContextResolverLive = Layer.effect(
   SystemPrincipalContextResolver,
-  SystemPrincipalContextResolverFromCoreDatabase.pipe(Effect.map(({ resolveEnrolled }) => ({ resolveEnrolled }))),
+  CoreDatabase.pipe(Effect.map(makeSystemPrincipalContextResolver)),
 );
