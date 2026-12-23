@@ -149,13 +149,16 @@ const canonicalJson = (value: Schema.Json): Schema.Json => {
   }
   return value;
 };
+export const hashOrderIdentity = (encoded: Schema.Json) =>
+  Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(canonicalJson(encoded)).pipe(
+    Effect.map((value) => Hex.encode(sha256(utf8ToBytes(value)))),
+  );
 /** Sorted JSON object keys keep the exact identity stable across PostgreSQL JSONB round trips. */
 export const computeOrderBundleHash = (
   bundle: Omit<OrderAcceptanceBundle, 'bundleHash'> & { readonly bundleHash?: string },
 ) =>
   Schema.encodeEffect(Schema.toCodecJson(BundleIdentitySchema))(bundle).pipe(
-    Effect.flatMap((encoded) => Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(canonicalJson(encoded))),
-    Effect.map((encoded) => Hex.encode(sha256(utf8ToBytes(encoded)))),
+    Effect.flatMap(hashOrderIdentity),
     Effect.mapError(unavailable),
   );
 
@@ -785,7 +788,7 @@ export const makeOrderCommitmentPersistence = (
           ),
         )
         .pipe(Effect.mapError(unavailable));
-      if (attempt === undefined) {
+      if (attempt === undefined || attempt.buyerPrincipalId === null) {
         return yield* rejected('order_commitment_not_found', 'Prepared Order evidence is unavailable');
       }
       // Pricing and Customer Context verify a preparation on behalf of its buyer, never another subject.
@@ -843,7 +846,7 @@ export const makeOrderCommitmentPersistence = (
           ),
         )
         .pipe(Effect.mapError(unavailable));
-      if (attempt === undefined) {
+      if (attempt === undefined || attempt.buyerPrincipalId === null) {
         return yield* unavailable();
       }
       // The buyer is an immutable owner row fact. It never comes from the service caller or its payload.
@@ -1722,7 +1725,7 @@ export const makeOrderCommitmentPersistence = (
         ),
       )
       .pipe(Effect.mapError(unavailable));
-    if (attempt === undefined) {
+    if (attempt === undefined || attempt.buyerPrincipalId === null) {
       return yield* conflict();
     }
     yield* requireBuyerSubject(scope.principalId, attempt.buyerPrincipalId);
