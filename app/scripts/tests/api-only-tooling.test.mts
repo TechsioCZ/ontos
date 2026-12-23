@@ -2288,6 +2288,7 @@ const evaluatePartyBuildGlobalVars = Effect.fn(function* scenario20(shellOrigin:
         harnessPath,
         `import * as effect from ${JSON.stringify(effectModuleUrl)};
 import * as databaseIdentities from ${JSON.stringify(databaseIdentitiesUrl)};
+import * as ownerSsr from ${JSON.stringify(pathToFileURL(path.join(workspaceRoot, 'module-federation.owner-ssr.ts')).href)};
 import * as sharedBuild from ${JSON.stringify(pathToFileURL(path.join(workspaceRoot, 'packages/shared-contracts/tooling/modern-config.ts')).href)};
 import { runInNewContext } from 'node:vm';
 import * as nodeUrl from 'node:url';
@@ -2319,6 +2320,7 @@ runInNewContext(${JSON.stringify(code)}, {
     effect,
     'effect/Result': effect.Result,
     'effect/Schema': effect.Schema,
+    '../../module-federation.owner-ssr.ts': ownerSsr,
     '../../packages/party-registry-identity-contracts/src/database-identity-data.ts': databaseIdentities,
     'node:url': nodeUrl,
     'node:path': nodePath,
