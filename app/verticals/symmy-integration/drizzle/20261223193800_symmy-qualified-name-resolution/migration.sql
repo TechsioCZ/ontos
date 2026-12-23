@@ -276,7 +276,18 @@ BEGIN
           jsonb_build_object('productRef',p_resolved#>'{ref,originalTarget}')))
       OR v_gtin_transition
       OR (v_effect.effect#>>'{intent,request,_tag}'='UpdateProduct' AND p_resolved#>>'{intent,_tag}'='CatalogUpdateProduct')
-      OR (v_effect.effect#>>'{intent,request,_tag}'='SetProductLocalizedFacts' AND p_resolved#>>'{intent,_tag}'='CatalogReadinessName')
+      OR (v_effect.effect#>>'{intent,request,_tag}'='SetProductLocalizedFacts'
+        AND p_resolved#>>'{intent,_tag}'='CatalogSetProductLocalizedFacts'
+        AND p_resolved#>>'{ref,originalTarget,resourceType}'='commerce.catalog.product'
+        AND p_resolved#>'{intent,payload,productRef}' = p_resolved#>'{ref,originalTarget}'
+        AND (p_resolved#>'{intent,payload}') - 'productRef' - 'expectedRevision' = v_effect.effect#>'{intent,request,payload}')
+      OR (v_effect.effect#>>'{intent,request,_tag}'='AssignVariantSku'
+        AND p_resolved#>>'{intent,_tag}'='CatalogAssignVariantSku'
+        AND p_resolved#>>'{ref,originalTarget,resourceType}'='commerce.catalog.variant'
+        AND p_resolved#>'{intent,payload,target}' = jsonb_build_object('kind','VARIANT','tenantId',p_tenant,
+          'variantId',p_resolved#>>'{ref,originalTarget,resourceId}')
+        AND p_resolved#>'{intent,payload,expectedRevision}' = '0'::jsonb
+        AND (p_resolved#>'{intent,payload}') - 'target' - 'expectedRevision' - 'sourceCorrelation' = v_effect.effect#>'{intent,request,payload}')
       OR (v_effect.effect#>>'{intent,request,_tag}'='SetProductSupplementaryFacts' AND p_resolved#>>'{intent,_tag}'='CatalogSetProductSupplementaryFacts')
       OR (v_effect.effect#>>'{intent,request,_tag}'='SetProductCategories'
         AND p_resolved#>>'{intent,_tag}'='CatalogSetProductCategories'

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+import { ORDER_BUYER_PORTAL_ROLE } from '@app/commerce-order-contracts/portal-roles';
 import { ActionRuntime, ContextAccessLive, ReadRuntime, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { legalEntityScopeId } from '@app/core-runtime/access/bootstrap';
 import { LegalEntityIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
@@ -96,6 +97,7 @@ const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
 const ACTIVATION_ROLES = [
+  ORDER_BUYER_PORTAL_ROLE,
   PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
   RETAIL_CUSTOMER_PORTAL_ROLE,
   PRICING_CUSTOMER_PORTAL_ROLE,

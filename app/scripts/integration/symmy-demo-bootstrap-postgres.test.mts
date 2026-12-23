@@ -81,17 +81,19 @@ const seedScope = Effect.fn('SymmyDemoBootstrap.seedScope')(function* seedScope(
     yield* admin`insert into core.tenant_module_states (tenant_id,module_key,state)
       values (${tenantId},${moduleKey},'active')`;
   }
-  // These three workloads are published by the normal release, not registered additively by customer bootstrap.
+  // The released job executor, not a separate system principal per receiver, holds the customer bindings.
+  const workerId = 'b0000000-0000-4000-8000-000000000006';
+  const workerKey = 'integration.symmy.execute-symmy-job';
+  yield* admin`insert into core.principals (principal_id,tenant_id,kind,status,display_name,system_workload_key)
+    values (${workerId},${tenantId},'system','active','Symmy job worker',${workerKey})`;
   for (const key of [
+    workerKey,
     'commerce.customer-context.source-read',
     'commerce.customer-context.source-write',
     'pricing.price-group-catalog.source-read',
   ]) {
-    yield* admin`with holder as (
-      insert into core.principals (principal_id,tenant_id,kind,status,display_name,system_workload_key)
-      values (gen_random_uuid(),${tenantId},'system','active',${key},${key}) returning principal_id
-    ) insert into core.access_workload_bindings (binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-      select gen_random_uuid(),gen_random_uuid(),${tenantId},principal_id,${key},'active' from holder`;
+    yield* admin`insert into core.access_workload_bindings (binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+      values (gen_random_uuid(),gen_random_uuid(),${tenantId},${workerId},${key},'active')`;
   }
   return yield* Effect.void;
 });

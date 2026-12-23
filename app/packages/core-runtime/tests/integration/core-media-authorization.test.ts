@@ -2576,10 +2576,10 @@ it.layer(suiteLayer, { excludeTestServices: true })(
                 true,
               );
             }
-            // A company selected for a company-less asset, and none selected for a company's own asset.
+            // The owner workload has no company binding. A selected company is refused before asset lookup.
             expect(
-              Schema.is(ReadHandlerNotFound)(
-                yield* failedWith(downloadAs(world, SYSTEM_MACHINE, linked, { legalEntityId: COMPANY_A })),
+              Schema.is(ReadPermissionDenied)(
+                yield* readRefusalOf(downloadAs(world, SYSTEM_MACHINE, linked, { legalEntityId: COMPANY_A })),
               ),
             ).toBe(true);
             const inCompanyA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
@@ -2590,13 +2590,12 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               ),
             ).toBe(true);
             expect(yield* activeLinkCount(world, inCompanyA)).toBe(0);
-            for (const company of [{}, { legalEntityId: COMPANY_B }]) {
-              expect(
-                Schema.is(ReadHandlerNotFound)(
-                  yield* failedWith(downloadAs(world, SYSTEM_MACHINE, inCompanyA, company)),
-                ),
-              ).toBe(true);
-            }
+            expect(yield* absent(downloadAs(world, SYSTEM_MACHINE, inCompanyA))).toBe(true);
+            expect(
+              Schema.is(ReadPermissionDenied)(
+                yield* readRefusalOf(downloadAs(world, SYSTEM_MACHINE, inCompanyA, { legalEntityId: COMPANY_B })),
+              ),
+            ).toBe(true);
             // No other machine, whatever else it is bound for, and no metadata-only person.
             yield* scenario.bindWorkload({ principalId: INTEGRATION_MACHINE, workloadKey: INGEST });
             yield* scenario.bindWorkload({ principalId: IMPORT_MACHINE, workloadKey: INTEGRITY_WORKLOAD });
