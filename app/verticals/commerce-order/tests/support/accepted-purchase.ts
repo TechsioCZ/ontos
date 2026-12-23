@@ -138,7 +138,7 @@ export const acceptedPurchase = (
       },
     ],
     locale: 'cs-CZ',
-    market: ref('commerce.market', 'Market', 'market-1'),
+    market: ref('commerce.market-catalog', 'Market', 'market-1'),
     operationTime,
   });
 };

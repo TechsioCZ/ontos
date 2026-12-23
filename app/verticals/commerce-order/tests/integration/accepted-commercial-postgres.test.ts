@@ -4,29 +4,14 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { Effect, Schema } from 'effect';
-import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { directOrderPersistence } from '../../src/services/direct-order-persistence.ts';
 import { orderDetailRows } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
-import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 
-const actor = moduleActor('commerce-order');
-const uuid = SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4()));
-const scopeOf = (tenantId: string, legalEntityId: string) =>
-  verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
-const freshScope = Effect.gen(function* freshScope() {
-  return scopeOf(yield* uuid, yield* uuid);
-});
-type Scope = Effect.Success<typeof freshScope>;
-type Store = ReturnType<typeof directOrderPersistence>;
+import { freshScope, request } from '../support/direct-order-database.ts';
 
-const request = <A, E, R>(scope: Scope, work: (store: Store) => Effect.Effect<A, E, R>) =>
-  uuid.pipe(
-    Effect.flatMap((operationId) => inScope(scope, (tx) => work(directOrderPersistence(tx, { operationId, scope })))),
-  );
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
   timeout: 120_000,
