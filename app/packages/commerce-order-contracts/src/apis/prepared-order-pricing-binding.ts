@@ -12,7 +12,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 export const PreparedOrderPricingBindingRequestSchema = PricingCommitmentConfirmationBindingSchema;
 export type PreparedOrderPricingBindingRequest = typeof PreparedOrderPricingBindingRequestSchema.Type;
-export const PreparedOrderPricingBindingResponseSchema = Schema.Struct({
+const approvedResponse = Schema.Struct({
   binding: PricingCommitmentConfirmationBindingSchema,
   buyerPrincipalId: OrderBuyerPrincipalIdSchema,
   cartCandidateHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
@@ -23,6 +23,22 @@ export const PreparedOrderPricingBindingResponseSchema = Schema.Struct({
   tenantId: OrderTenantIdSchema,
   validUntil: Schema.DateTimeUtcFromString,
 });
+export const PreparedDirectPricingBindingResponseSchema = Schema.Struct({
+  ...approvedResponse.fields,
+  buyerPrincipalId: Schema.optional(OrderBuyerPrincipalIdSchema),
+  provenance: Schema.Literal('commerce.order.prepared-pricing-binding.v2'),
+  quotationRef: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
+}).check(
+  Schema.makeFilter(
+    ({ binding, buyerPrincipalId }) =>
+      binding.decisionBundleVersion === 'order-acceptance-bundle.v2' &&
+      (binding.purchase.subject.kind === 'GUEST') === (buyerPrincipalId === undefined),
+  ),
+);
+export const PreparedOrderPricingBindingResponseSchema = Schema.Union([
+  approvedResponse,
+  PreparedDirectPricingBindingResponseSchema,
+]);
 export type PreparedOrderPricingBindingResponse = typeof PreparedOrderPricingBindingResponseSchema.Type;
 
 export const PreparedOrderPricingBindingAuthenticationProblemSchema = makeProblemDetailsSchema(

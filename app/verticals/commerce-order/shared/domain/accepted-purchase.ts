@@ -94,6 +94,7 @@ export const AcceptedPurchaseSchema = Schema.Struct({
   ...scope,
   authority: Schema.Struct({
     decision: Schema.Literal('GRANTED'),
+    profileState: Schema.Literal('ACTIVE'),
     ...scope,
     buyer,
     checkedAt: instant,
