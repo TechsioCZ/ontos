@@ -92,6 +92,7 @@ export const orderStaffRecordsOf = (transaction: ScopedTransactionExecutor) => {
           eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
           eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
           eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
+          eq(acceptanceBundles.bundleHash, commitmentAttempts.bundleHash),
         ),
       )
       .leftJoin(
