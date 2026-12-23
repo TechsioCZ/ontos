@@ -895,10 +895,8 @@ const ERP_EDITOR_GRANTS_SETTINGS = [
 ] as const;
 
 /**
- * On every boot of every deployment (stage and stable, demo fixtures or not), each shop operator of a tenant with ERP
- * products holds that tenant's "Úpravy produktů z ERP" role with exactly the cells the ERP editor calls
- * (`scripts/demo/erp-editor-grants.mts`). It never holds the boot: it answers whether it succeeded, so its boot timing
- * line says `failed` when it did not.
+ * Outside the managed demo rollout, reconcile the shop operators against the installed catalog on boot.
+ * The STABLE delivery owns this step after publication, when it can see the new catalog.
  */
 export const reconcileErpEditorGrants = Effect.gen(function* reconcileErpEditorGrants() {
   const settings: ChildEnvironment = {};
@@ -2939,10 +2937,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         { concurrency: 2 },
       );
       yield* releaseAccessProof;
-      // This writes human grants. It must not race the access proof above.
-      yield* reconcileErpEditorGrants.pipe(
-        timedBootStageJudged('host.erp-editor-grants', (granted: boolean) => granted),
-      );
+      // On the canonical demo the delivery reconciles grants against the served catalog and fails on
+      // error (stage-access-release.mjs). Never write this build's roles against its predecessor first.
+      if (!demoCutover) {
+        yield* reconcileErpEditorGrants.pipe(
+          timedBootStageJudged('host.erp-editor-grants', (granted: boolean) => granted),
+        );
+      }
     });
     // Symmy needs registrations, not the human projection or Shell keys. Its system and external workload
     // bindings are not platform-internal credential holders. Keep the fixture commands in dependency order,

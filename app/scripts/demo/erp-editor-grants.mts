@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * App boot step of every deployment, stage and stable alike: each reviewed shop operator login edits its tenant's
+ * Shop role release step: each reviewed shop operator login edits its tenant's
  * ERP products in OntOS (/cs/katalog/produkty: rename, category, lifecycle, price, customer-group price, stock, main
  * image) through one tenant role this step owns, "Úpravy produktů z ERP". Nothing it relies on is made by hand:
  *
@@ -28,9 +28,9 @@
  *   customer's onboarding and the pages are decided in the company, where the operator's company role "Správce
  *   e-shopu" already holds them.
  *
- * A second run writes nothing. An operator it cannot grant fails the run (exit 1), so the app host's boot line
- * `host.erp-editor-grants` says `failed`. Any other operator must already be a member of its tenant and a company: its
- * account setup admits it, this step does not.
+ * A second run writes nothing. An operator it cannot grant fails the run (exit 1). The canonical demo runs this
+ * after its catalog is published; other deployments report the result at boot. Any other operator must already
+ * be a member of its tenant and a company: its account setup admits it, this step does not.
  *
  *   node scripts/demo/erp-editor-grants.mts [--dry-run]
  *
