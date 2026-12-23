@@ -17,22 +17,34 @@ const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
 test('STABLE only gives the builder a short-lived read of the one proven Alpine pack', () => {
   const revision = 'a'.repeat(40);
   const digest = 'b'.repeat(64);
-  const artifact = { id: 5, name: 'zerops-native', expired: false, digest: `sha256:${digest}`,
+  const artifact = { id: 5, name: 'zerops-native', size_in_bytes: 510750854, expired: false, digest: `sha256:${digest}`,
     workflow_run: { id: 22, head_sha: revision } };
   const select = (...artifacts) => selectArtifact({ artifacts }, '22', revision);
-  assert.deepEqual(select(artifact), { id: 5, digest });
+  assert.deepEqual(select(artifact), { id: 5, digest, bytes: 510750854 });
   assert.throws(() => select());
   assert.throws(() => select(artifact, artifact));
-  for (const override of [{ expired: true }, { name: 'zerops-units-0' }, { digest: 'sha256:abc' },
+  for (const override of [{ expired: true }, { size_in_bytes: 0 }, { size_in_bytes: 1.5 }, { name: 'zerops-units-0' }, { digest: 'sha256:abc' },
     { workflow_run: { id: 21, head_sha: revision } }, { workflow_run: { id: 22, head_sha: '0'.repeat(40) } }]) {
     assert.throws(() => select({ ...artifact, ...override }));
   }
   const link = `https://result1.blob.core.windows.net/pack?sr=b&sp=r&sig=SECRET&se=${new Date(Date.now() + 600000).toISOString()}`;
-  assert.equal(downloadConfig(link), `url = "${link}"\n`);
+  const transfers = downloadConfig(link, artifact.size_in_bytes).trim().split('\nnext\n');
+  assert.equal(transfers.length, 8);
+  let offset = 0;
+  for (const [index, transfer] of transfers.entries()) {
+    assert.ok(transfer.includes(`url = "${link}"`));
+    assert.ok(transfer.includes(`output = "native.part${index}"`));
+    const [, start, end] = /^range = "(\d+)-(\d+)"$/m.exec(transfer);
+    assert.equal(Number(start), offset);
+    assert.ok(transfer.includes(`max-filesize = ${Number(end) - offset + 1}\n`));
+    offset = Number(end) + 1;
+  }
+  assert.equal(offset, artifact.size_in_bytes);
+  assert.throws(() => downloadConfig(link, NaN));
   for (const bad of [null, link.replace('https:', 'http:'), link.replace('.net', '.net.example.com'),
     link.replace('sp=r', 'sp=rw'), link.replace('sr=b', 'sr=c'), `${link}"\ntrace = -`,
     link.replace(/se=.*/, 'se=2000-01-01'), link.replace(/se=.*/, 'se=2099-01-01')]) {
-    assert.throws(() => downloadConfig(bad), (error) => !error.message.includes('SECRET'));
+    assert.throws(() => downloadConfig(bad, artifact.size_in_bytes), (error) => !error.message.includes('SECRET'));
   }
   const source = readFileSync(new URL('../../app/zerops.yaml', import.meta.url), 'utf8');
   const app = parse(source).zerops.find(({ setup }) => setup === 'app');
@@ -55,14 +67,22 @@ test('the actual Alpine assembly rejects an altered ZIP, another commit or other
   write('pack/digests.tsv', 'units');
   execFileSync('tar', ['-cf', 'native.tar', 'revision', 'digests.tsv', '.zerops-release'], { cwd: pack });
   execFileSync('zip', ['-0', '-q', 'payload.zip', 'native.tar'], { cwd: pack });
-  write('curl', '#!/bin/sh\ncp pack/payload.zip native.zip\n');
+  write('curl', `#!/bin/sh
+set -eu
+test "$1" = -q
+grep -q SECRET download.conf
+# Complete in reverse order. A truncated part must never reach extraction.
+tail -c +12 pack/payload.zip >native.part1
+head -c 11 pack/payload.zip >native.part0
+if test -f truncate; then : >native.part1; fi
+`);
   chmodSync(join(root, 'curl'), 0o700);
   const assemble = () => {
     write('download.conf', 'SECRET');
     const result = spawnSync('sh', [new URL('../../.github/actions/deliver-stage/assemble-native.sh', import.meta.url).pathname],
       { cwd: root, encoding: 'utf8', env: { PATH: `${root}:${process.env.PATH}` } });
     assert.doesNotMatch(result.stdout + result.stderr, /SECRET/);
-    for (const name of ['download.conf', 'native.zip', 'native.tar']) assert.ok(!existsSync(join(root, name)));
+    for (const name of ['download.conf', 'native.zip', 'native.tar', 'native.part0', 'native.part1']) assert.ok(!existsSync(join(root, name)));
     return result;
   };
   const expected = createHash('sha256').update(readFileSync(join(pack, 'payload.zip'))).digest('hex');
@@ -76,6 +96,10 @@ test('the actual Alpine assembly rejects an altered ZIP, another commit or other
     assert.ok(!existsSync(released));
   }
   write('expected-units', 'units');
+  write('truncate', '');
+  assert.notEqual(assemble().status, 0);
+  assert.ok(!existsSync(released));
+  rmSync(join(root, 'truncate'));
   const success = assemble();
   assert.equal(success.status, 0, success.stderr);
   assert.equal(readFileSync(released, 'utf8'), 'proven');
