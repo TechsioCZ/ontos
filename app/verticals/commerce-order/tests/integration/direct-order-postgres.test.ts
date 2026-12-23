@@ -1,66 +1,153 @@
+import {
+  PrivacyMeasureSchema,
+  PrivacyOwnerCoverageResultSchema,
+  PrivacyOwnerExecutionOutcomeSchema,
+} from '@app/shared-contracts';
 import { CommitDirectSchema, DirectBindingSchema } from '../../shared/domain/direct-order.ts';
 import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { findPostgresFailure } from '@app/core-runtime';
-import { and, eq } from 'drizzle-orm';
-import { Deferred, Effect, Fiber, Option, Schema } from 'effect';
-import { SecureRandom } from 'effect/crypto';
+import { DateTime, Deferred, Effect, Fiber, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { acceptanceBundles, commitmentAttempts, committedOrders } from '../../src/db/schema.ts';
-import { acceptedOrderColumns, acceptedOrderOf } from '../../src/services/accepted-order-read.ts';
-import { directOrderPersistence } from '../../src/services/direct-order-persistence.ts';
+import { orderMarketAffectedUseService } from '../../src/services/market-affected-use.service.ts';
 import { orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
 import { inScope, OrderRecordsDatabase, orderRecordsLayer } from '../support/order-records-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 
-const actor = moduleActor('commerce-order');
-const uuid = SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4()));
-const scopeOf = (tenantId: string, legalEntityId: string) =>
-  verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
-const freshScope = Effect.gen(function* freshScope() {
-  return scopeOf(yield* uuid, yield* uuid);
-});
-type Scope = Effect.Success<typeof freshScope>;
-type Store = ReturnType<typeof directOrderPersistence>;
+import { actor, freshScope, history, request, scopeOf, uuid } from '../support/direct-order-database.ts';
+import type { Scope } from '../support/direct-order-database.ts';
 
-const request = <A, E, R>(scope: Scope, work: (store: Store) => Effect.Effect<A, E, R>) =>
-  uuid.pipe(
-    Effect.flatMap((operationId) => inScope(scope, (tx) => work(directOrderPersistence(tx, { operationId, scope })))),
-  );
 const staff = (scope: Scope, id: string) => inScope(scope, (tx) => orderStaffRecordsOf(tx).byId(id));
-const history = (scope: Scope) =>
-  inScope(scope, (tx) =>
-    tx
-      .select(acceptedOrderColumns)
-      .from(committedOrders)
-      .innerJoin(
-        commitmentAttempts,
-        and(
-          eq(committedOrders.tenantId, commitmentAttempts.tenantId),
-          eq(committedOrders.legalEntityId, commitmentAttempts.legalEntityId),
-          eq(committedOrders.attemptId, commitmentAttempts.attemptId),
-        ),
-      )
-      .innerJoin(
-        acceptanceBundles,
-        and(
-          eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
-          eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
-          eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
-        ),
-      )
-      .pipe(Effect.flatMap((rows) => Effect.all(rows.map((row) => acceptedOrderOf(row))))),
-  );
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {
+  suite.effect(
+    'reports blocked deletion for the immutable Bundle, commit and proof copies without claiming complete coverage',
+    () =>
+      Effect.gen(function* immutableCopies() {
+        const { admin } = yield* OrderRecordsDatabase;
+        const scope = yield* freshScope;
+        const { commit, prepare } = yield* directOrderInput(scope);
+        const { binding, proofs } = commit;
+        const { legalEntityId, tenantId } = binding;
+        yield* request(scope, (s) => s.prepare(prepare));
+        yield* request(scope, (s) => s.record(proofs));
+        const { result } = yield* request(scope, (s) => s.commit(commit));
+        const orderId = result.orderRef.resourceId;
+        const copies = [
+          [
+            'bundle',
+            binding.bundleId,
+            'delete from commerce_order.acceptance_bundles where tenant_id=$1 and bundle_id=$2',
+          ],
+          ['commit', orderId, 'delete from commerce_order.committed_orders where tenant_id=$1 and order_id=$2'],
+          [
+            'proofs',
+            proofs.requestId,
+            'delete from commerce_order.finalization_intents where tenant_id=$1 and intent_id=$2',
+          ],
+        ] as const;
+        for (const [, ref, statement] of copies) {
+          const denied = yield* admin.unsafe(statement, [tenantId, ref]).pipe(Effect.flip);
+          expect(Option.map(findPostgresFailure(denied), ({ constraint }) => constraint)).toEqual(
+            Option.some('order_immutable_commitment_ck'),
+          );
+        }
+        expect(yield* request(scope, (s) => s.commit(commit))).toEqual({ first: false, result });
+        expect(yield* history(scope)).toMatchObject([{ bundle: prepare.bundle }]);
+        const confirmedAt = DateTime.formatIso(yield* DateTime.now);
+        const measure = yield* Schema.decodeUnknownEffect(PrivacyMeasureSchema)({
+          expectedEvidenceRefs: [],
+          idempotencyKey: 'delete-1',
+          intendedOutcome: 'DELETE',
+          measureRef: 'measure-1',
+          preconditionRefs: [],
+          requestedAt: confirmedAt,
+          scope: {
+            controllerRef: legalEntityId,
+            ownerCapability: 'commerce.order',
+            requestedScopePartRefs: ['bundle', 'commit', 'proofs', 'responses', 'index'],
+            requestedScopeRef: orderId,
+            subject: { _tag: 'ANONYMOUS_PRIVACY_CONTEXT', contextRef: 'context-1' },
+            tenantId,
+            trustedLookupRefs: [orderId],
+          },
+          sourceDecisionRef: 'decision-1',
+          sourceDecisionRevision: '1',
+          targetContentRefs: [binding.bundleId, orderId, proofs.requestId],
+        });
+        const coverage = yield* Schema.decodeUnknownEffect(PrivacyOwnerCoverageResultSchema)({
+          assessedAt: confirmedAt,
+          contentStatus: 'FOUND',
+          coverageParts: copies.map(([scopeRef, contentRef]) => ({
+            coverageStatus: 'COMPLETE',
+            evidenceRefs: [binding.bundleHash],
+            foundContentRefs: [contentRef],
+            observedAt: confirmedAt,
+            scopeRef,
+          })),
+          coverageStatus: 'PARTIAL',
+          evidenceRefs: [binding.bundleHash],
+          scope: measure.scope,
+        });
+        expect(Schema.is(PrivacyOwnerCoverageResultSchema)({ ...coverage, contentStatus: 'NO_DATA' })).toBe(false);
+        const outcome = yield* Schema.decodeUnknownEffect(PrivacyOwnerExecutionOutcomeSchema)({
+          affectedContentRefs: [],
+          confirmedAt,
+          evidenceRefs: [binding.bundleHash],
+          measureRef: measure.measureRef,
+          outcomeRef: 'outcome-1',
+          reason: 'immutable-order-records',
+          reconciliationRequired: false,
+          remainingContentRefs: measure.targetContentRefs,
+          scope: measure.scope,
+          sourceDecisionRef: measure.sourceDecisionRef,
+          sourceDecisionRevision: measure.sourceDecisionRevision,
+          status: 'BLOCKED',
+        });
+        expect(measure.intendedOutcome).toBe('DELETE');
+        expect(outcome).toMatchObject({
+          affectedContentRefs: [],
+          remainingContentRefs: [binding.bundleId, orderId, proofs.requestId],
+          status: 'BLOCKED',
+        });
+      }),
+  );
+
+  suite.effect('counts a direct purchase as a live Market use until commitment and as history thereafter', () =>
+    Effect.gen(function* marketUse() {
+      const scope = yield* freshScope;
+      const { commit, prepare } = yield* directOrderInput(scope);
+      const evaluatedAt = yield* DateTime.now;
+      const { market, tenantId } = prepare.bundle.purchase;
+      const assess = () =>
+        inScope(scope, (tx) =>
+          orderMarketAffectedUseService(tx, scope).read({
+            evaluatedAt,
+            marketRef: {
+              moduleId: market.owner,
+              resourceId: market.id,
+              resourceType: 'commerce.market-catalog.market',
+              tenantId,
+            },
+            tenantId,
+          }),
+        );
+      yield* request(scope, (s) => s.prepare(prepare));
+      expect(yield* assess()).toMatchObject({ liveUses: { count: 1 }, retainedHistory: { count: 0 } });
+      yield* request(scope, (s) => s.record(commit.proofs));
+      yield* request(scope, (s) => s.commit(commit));
+      expect(yield* assess()).toMatchObject({ liveUses: { count: 0 }, retainedHistory: { count: 1 } });
+    }),
+  );
+
   for (const kind of ['GUEST', 'RETAIL', 'COUNTERPARTY'] as const) {
     suite.effect(`retains the accepted ${kind} purchase across concurrent retries and subsequent reads`, () =>
       Effect.gen(function* retry() {

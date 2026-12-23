@@ -183,7 +183,7 @@ export const AcceptedPurchaseSchema = Schema.Struct({
   }),
   lines: Schema.NonEmptyArray(line),
   locale: text,
-  market: source('commerce.market', 'Market'),
+  market: source('commerce.market-catalog', 'Market'),
   operationTime: instant,
 });
 export type AcceptedPurchase = typeof AcceptedPurchaseSchema.Type;

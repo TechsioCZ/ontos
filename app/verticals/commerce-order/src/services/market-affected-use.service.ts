@@ -19,8 +19,7 @@ import {
   OrderCommitmentIdSchema,
 } from '../../shared/domain/order-commitment.ts';
 
-/** The Market an Attempt is bound to: its Bundle's frozen purchase proposal context. */
-const bundleMarketId = sql<string>`${acceptanceBundles.snapshot}->'proposal'->'context'->>'marketId'`;
+const bundleMarketId = sql<string>`coalesce(${acceptanceBundles.snapshot}->'purchase'->'market'->>'id', ${acceptanceBundles.snapshot}->'proposal'->'context'->>'marketId')`;
 const committableStatus = sql`${commitmentAttempts.status} IN (${sql.join(
   CommittableAttemptStatusSchema.literals.map((status) => sql`${status}`),
   sql`, `,
@@ -34,7 +33,7 @@ export type CommittableAttempt = (typeof CommittableAttemptsSchema.Type)[number]
 
 /**
  * The contract's rule, decided by the same predicates the commit paths use: an Attempt is a live use exactly
- * while it can still commit (committable status and proposal still open at the assessed instant); every other
+ * while it can still commit (committable status and unexpired proposal or direct authority); every other
  * Attempt of the Market is retained history.
  */
 export const classifyOrderMarketUse = (
@@ -151,9 +150,9 @@ export const orderMarketAffectedUseService = (transaction: ScopedTransactionExec
     const [row] = yield* transaction
       .select({
         attemptCount: sql<number>`count(*)::int`.mapWith(Number),
-        committable: sql<unknown>`coalesce(jsonb_agg(jsonb_build_object('attemptId', ${commitmentAttempts.attemptId}, 'proposalExpiresAt', ${acceptanceBundles.snapshot}->'proposal'->>'expiresAt') ORDER BY ${commitmentAttempts.attemptId}) FILTER (WHERE ${committableStatus}), '[]'::jsonb)`,
+        committable: sql<unknown>`coalesce(jsonb_agg(jsonb_build_object('attemptId', ${commitmentAttempts.attemptId}, 'proposalExpiresAt', coalesce(${acceptanceBundles.snapshot}->'purchase'->'authority'->>'expiresAt', ${acceptanceBundles.snapshot}->'proposal'->>'expiresAt')) ORDER BY ${commitmentAttempts.attemptId}) FILTER (WHERE ${committableStatus}), '[]'::jsonb)`,
         // Status and identity both enter the digest, so a concluded commitment changes the evidence.
-        digest: sql<string>`encode(sha256(convert_to(${predicateRef} || chr(0) || coalesce(string_agg(${commitmentAttempts.attemptId} || '=' || ${commitmentAttempts.status}, ',' ORDER BY ${commitmentAttempts.attemptId}), ''), 'UTF8')), 'hex')`,
+        digest: sql<string>`encode(sha256(convert_to(${predicateRef}, 'UTF8') || decode('00', 'hex') || convert_to(coalesce(string_agg(${commitmentAttempts.attemptId} || '=' || ${commitmentAttempts.status}, ',' ORDER BY ${commitmentAttempts.attemptId}), ''), 'UTF8')), 'hex')`,
       })
       .from(commitmentAttempts)
       .innerJoin(acceptanceBundles, bundleJoin)

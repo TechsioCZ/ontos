@@ -2,56 +2,14 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { and, eq } from 'drizzle-orm';
 import { Effect } from 'effect';
-import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { acceptanceBundles, commitmentAttempts, committedOrders } from '../../src/db/schema.ts';
-import { acceptedOrderColumns, acceptedOrderOf } from '../../src/services/accepted-order-read.ts';
-import { directOrderPersistence } from '../../src/services/direct-order-persistence.ts';
 import { orderCustomerHistory } from '../../src/services/order-customer-history.ts';
 import { directOrderInput } from '../support/direct-order.ts';
-import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
-import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
+import { orderRecordsLayer } from '../support/order-records-database.ts';
 
-const actor = moduleActor('commerce-order');
-const uuid = SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4()));
-const scopeOf = (tenantId: string, legalEntityId: string) =>
-  verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
-const freshScope = Effect.gen(function* freshScope() {
-  return scopeOf(yield* uuid, yield* uuid);
-});
-type Scope = Effect.Success<typeof freshScope>;
-type Store = ReturnType<typeof directOrderPersistence>;
-
-const request = <A, E, R>(scope: Scope, work: (store: Store) => Effect.Effect<A, E, R>) =>
-  uuid.pipe(
-    Effect.flatMap((operationId) => inScope(scope, (tx) => work(directOrderPersistence(tx, { operationId, scope })))),
-  );
-const history = (scope: Scope) =>
-  inScope(scope, (tx) =>
-    tx
-      .select(acceptedOrderColumns)
-      .from(committedOrders)
-      .innerJoin(
-        commitmentAttempts,
-        and(
-          eq(committedOrders.tenantId, commitmentAttempts.tenantId),
-          eq(committedOrders.legalEntityId, commitmentAttempts.legalEntityId),
-          eq(committedOrders.attemptId, commitmentAttempts.attemptId),
-        ),
-      )
-      .innerJoin(
-        acceptanceBundles,
-        and(
-          eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
-          eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
-          eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
-        ),
-      )
-      .pipe(Effect.flatMap((rows) => Effect.all(rows.map((row) => acceptedOrderOf(row))))),
-  );
+import { freshScope, history, request } from '../support/direct-order-database.ts';
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
