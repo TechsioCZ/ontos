@@ -41,6 +41,7 @@
     "@app/commerce-cart-finalization-contracts": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/commerce-order-contracts": "workspace:*",
+    "@app/communications-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/payment-term-catalog-contracts": "workspace:*",
@@ -65,10 +66,10 @@
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
     "@types/node": "^26.4.1",
-    "typescript": "7.1.2",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
-    "wrangler": "4.137.0",
-    "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz"
+    "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
+    "typescript": "7.1.2",
+    "wrangler": "4.137.0"
   },
   "engines": {
     "node": ">=26.10.0"
