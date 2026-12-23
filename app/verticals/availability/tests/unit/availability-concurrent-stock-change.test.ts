@@ -1,6 +1,7 @@
 import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
 import { CatalogToStockBindingResolutionResponseSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { CurrentStockEvidenceForAvailabilityResponseSchema } from '@app/inventory/api/current-stock-evidence-for-availability';
 import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory/api/inventory-backend-configuration-current';
@@ -20,7 +21,10 @@ import {
   availabilityConsumerContractService,
   availabilityConsumerCurrentnessLive,
 } from '../../src/services/availability-consumer-contract.service.ts';
-import { availabilityConsumerOwnerService } from '../../src/services/availability-consumer-owner.service.ts';
+import {
+  availabilityConsumerOwnerService,
+  openingBackendForSet,
+} from '../../src/services/availability-consumer-owner.service.ts';
 import type { AvailabilityInventoryReads } from '../../src/services/availability-inventory-evidence.service.ts';
 import { configuration, position } from '../support/availability-decision.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
@@ -358,6 +362,68 @@ const decideWith = (
     Effect.map(({ currentDecision }) => currentDecision),
   );
 };
+
+it.effect('shares only the opening backend of a stock set, not bindings, revalidation, retries or the next set', () =>
+  Effect.gen(function* openingBackend() {
+    const inventory = inventoryReads({ kind: 'UNCHANGED' });
+    const configurationId = CustomerConfigurationIdSchema.make('customer');
+    let configurations = 0;
+    let bindings = 0;
+    const read: AvailabilityInventoryReads['backendConfiguration'] = (input) =>
+      Effect.gen(function* select() {
+        configurations += 1;
+        yield* Effect.yieldNow;
+        return yield* inventory.backendConfiguration(input);
+      });
+    const owner = availabilityConsumerOwnerService(
+      {
+        assortment: {
+          attest: () => Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('ASSORTMENT') }),
+        },
+        catalog: catalogReplies().catalog,
+        customerConfigurationId: Option.some(configurationId),
+        inventory: {
+          ...inventory,
+          backendConfiguration: read,
+          binding: (input) => {
+            bindings += 1;
+            return inventory.binding(input);
+          },
+        },
+        purchasingContext: {
+          attest: () =>
+            Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('COMMERCE_PURCHASING_CONTEXT') }),
+          resolve: () => Effect.succeed(decidedSubject.purchasingContext),
+        },
+        scope: { ...scope, legalEntityId: seller },
+      },
+      yield* openingBackendForSet(read, configurationId),
+    );
+    const question = { subject: decidedSubject, useBoundary: { kind: 'INFORMATIONAL', requiredAt: at } } as const;
+    const candidates = yield* Effect.forEach(
+      ['1', '2', '3', '4'],
+      (amount) => {
+        const subject = Schema.decodeUnknownSync(Schema.toType(AvailabilitySubjectSchema))({
+          ...decidedSubject,
+          quantity: { ...decidedSubject.quantity, amount },
+        });
+        return owner.readCurrent({ ...question, phase: 'opening', subject });
+      },
+      { concurrency: 4 },
+    );
+    expect({ bindings, configurations }).toEqual({ bindings: 4, configurations: 1 });
+    for (const candidate of candidates) {
+      const proof = yield* owner.verify({ ...question, evidence: candidate, subject: candidate.subject });
+      expect(Predicate.isTagged(proof, 'VALID')).toBe(true);
+    }
+    expect({ bindings, configurations }).toEqual({ bindings: 8, configurations: 5 });
+    yield* owner.readCurrent({ ...question, phase: 'retry' });
+    expect({ bindings, configurations }).toEqual({ bindings: 9, configurations: 6 });
+    const nextSet = yield* openingBackendForSet(read, configurationId);
+    yield* nextSet({ customerConfigurationId: configurationId });
+    expect(configurations).toBe(7);
+  }),
+);
 
 it.effect('states AVAILABLE when the stock the decision read is the stock it verified', () =>
   Effect.gen(function* unchanged() {

@@ -104,11 +104,11 @@ const runScripted = (answers: Exchange[], committed = true) =>
 it.effect('passes Guest answers that count only the visible Products after the rule', () =>
   Effect.gen(function* disclosed() {
     const { hides, needs, verdicts } = yield* runScripted([
-      listing([...visible, hidden], 3, 1),
+      listing([...visible, hidden], 3, 2),
       // The rule is not applied yet: waited out until the answer counts only what stays visible.
-      listing([...visible, hidden], 3, 1),
-      listing(visible, 2, 1),
-      listing(visible, 2, 1),
+      listing([...visible, hidden], 3, 2),
+      listing(visible, 2, 2),
+      listing(visible, 2, 2),
       full(visible),
     ]);
     expect(hides).toBe(1);
@@ -120,9 +120,9 @@ it.effect('passes Guest answers that count only the visible Products after the r
 it.effect('fails a total or bucket that still counts the hidden Product once its hit is gone', () =>
   Effect.gen(function* leaks() {
     const { verdicts } = yield* runScripted([
-      listing([...visible, hidden], 3, 1),
-      ...Array.from({ length: 3 }, () => listing(visible, 3, 1)),
-      ...Array.from({ length: 3 }, () => listing(visible, 2, 1, 3)),
+      listing([...visible, hidden], 3, 2),
+      ...Array.from({ length: 3 }, () => listing(visible, 3, 2)),
+      ...Array.from({ length: 3 }, () => listing(visible, 2, 2, 3)),
       ...Array.from({ length: 3 }, () => full(visible, 3)),
     ]);
     expect(verdicts).toEqual(['PASS', 'FAIL', 'FAIL', 'FAIL']);
@@ -131,7 +131,7 @@ it.effect('fails a total or bucket that still counts the hidden Product once its
 
 it.effect('fails a header or a hit name that leaks the hidden Product after the rule hides it', () =>
   Effect.gen(function* sharedLeakCheck() {
-    const headerLeak = { ...listing(visible, 2, 1), headers: [['x-ontos-debug', hidden] as const] };
+    const headerLeak = { ...listing(visible, 2, 2), headers: [['x-ontos-debug', hidden] as const] };
     const fullBodyLeak: Exchange = {
       ...full(visible),
       body: JSON.stringify({
@@ -143,9 +143,9 @@ it.effect('fails a header or a hit name that leaks the hidden Product after the 
       }),
     };
     const { verdicts } = yield* runScripted([
-      listing([...visible, hidden], 3, 1),
+      listing([...visible, hidden], 3, 2),
       ...Array.from({ length: 3 }, () => headerLeak),
-      ...Array.from({ length: 3 }, () => listing(visible, 2, 1)),
+      ...Array.from({ length: 3 }, () => listing(visible, 2, 2)),
       ...Array.from({ length: 3 }, () => fullBodyLeak),
     ]);
     expect(verdicts).toEqual(['PASS', 'FAIL', 'PASS', 'FAIL']);
@@ -154,10 +154,10 @@ it.effect('fails a header or a hit name that leaks the hidden Product after the 
 
 it.effect('never hides a Product the storefront did not serve first, nor judges answers without the rule', () =>
   Effect.gen(function* notServed() {
-    const neverServed = yield* runScripted(Array.from({ length: 3 }, () => listing(visible, 2, 1)));
+    const neverServed = yield* runScripted(Array.from({ length: 3 }, () => listing(visible, 2, 2)));
     expect(neverServed.hides).toBe(0);
     expect(neverServed.verdicts).toEqual(['FAIL', 'BLOCKED']);
-    const refused = yield* runScripted([listing([...visible, hidden], 3, 1)], false);
+    const refused = yield* runScripted([listing([...visible, hidden], 3, 2)], false);
     expect(refused.verdicts.slice(2)).toEqual(['PASS', 'BLOCKED']);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );

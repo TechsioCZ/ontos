@@ -70,6 +70,7 @@ it('allows a customer session refusal exactly where the contract declares it', (
       );
     }
   }
+  expect(dispositionOf('me.read', 'CUSTOMER_SESSION_EXPIRED')).toEqual({ kind: 'SESSION_REFUSED' });
   expect(dispositionOf('retail-product-price.read', 'CUSTOMER_SESSION_INVALID')).toEqual({ kind: 'SESSION_REFUSED' });
   expect(dispositionOf('search.suggestions', 'CUSTOMER_SESSION_REQUIRED')).toEqual({ kind: 'SESSION_REFUSED' });
   expect(dispositionOf('products.detail', 'CUSTOMER_SESSION_REQUIRED').kind).not.toBe('SESSION_REFUSED');

@@ -10,6 +10,7 @@ import {
   CustomerProfileSourceAssertionSchema,
   CustomerProfilePartySourceReferenceSchema,
 } from '../domain/customer-profile-source.ts';
+import { CustomerProfileNoteSchema } from '../domain/customer-profile-note.ts';
 import { CommerceCustomerProfileRefSchema } from '../domain/profile-decisions.ts';
 import { CommerceCustomerProfileSubjectSchema, ProfileInstantSchema } from '../domain/profile-contracts.ts';
 import { OrganizationProfileSourceReceiptSchema } from '../domain/organization-profile-source.ts';
@@ -49,6 +50,7 @@ export const CustomerProfileSourceRequestSchema = Schema.Union([
 export type CustomerProfileSourceRequest = typeof CustomerProfileSourceRequestSchema.Type;
 export const CustomerProfileSourceItemSchema = Schema.Struct({
   icoAuthority: Schema.optionalKey(Schema.Literals(['PERSONAL', 'ORGANIZATION'])),
+  note: Schema.optionalKey(CustomerProfileNoteSchema),
   partyRef: PartyRefSchema,
   partySourceReference: CustomerProfilePartySourceReferenceSchema,
   profile: Schema.Struct({

@@ -100,6 +100,7 @@ const confirmAction = 'confirm-variant-combination';
 const variantAction = 'catalog-create-variant';
 const authorityAction = 'govern-discovery-authority';
 const createProductAction = 'create-product';
+const productResourceType = 'commerce.catalog.product';
 const createAction = 'create-product-category';
 const localizedFactsAction = 'set-product-localized-facts';
 const catalogModuleId = 'commerce.catalog';
@@ -527,14 +528,14 @@ const initializeHierarchy = Effect.fn('Discovery.initializeHierarchy')(function*
   if (!category.changed || category.category.categoryRef.tenantId !== tenantId || category.hierarchyRevision !== 1) {
     return yield* unexpected(createAction);
   }
-  return yield* Effect.void;
+  return category.category.categoryRef;
 });
 
 export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function* seedCatalog(
   access: DiscoveryCatalogAccess,
 ) {
   const act = catalogActions(access);
-  yield* initializeHierarchy(act, access.tenantId);
+  const pricingCategory = yield* initializeHierarchy(act, access.tenantId);
   const permitted = yield* createMug(access, intent.permittedTitle);
   const hidden = yield* createMug(access, intent.hiddenTitle);
   const ids = {
@@ -578,7 +579,7 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
       return yield* Effect.cached(reviseLookup(act, lookup, 'GRANTED'));
     }),
   );
-  return { catalog: ids, permittedSources, revokeSkuLookup };
+  return { catalog: ids, permittedSources, pricingCategory, revokeSkuLookup };
 });
 
 type PrivateDefinition = Effect.Success<ReturnType<typeof seedDiscoveryPrivateDefinition>>;
@@ -859,6 +860,7 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   englishTitle: string,
   identities: Set<string>,
   pieceUnit: PieceUnit,
+  plainVariants: readonly Mug['variantRef'][],
 ) {
   const { productRef, variantRef: red } = mug;
   const { tenantId } = productRef;
@@ -1061,6 +1063,7 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
     grant(blue, sizeAttributeId),
     grant(red, capacityAttributeId),
     grant(blue, capacityAttributeId),
+    ...plainVariants.map((variant) => grant(variant)),
     { decision: { definitionRef, expectedRevision: 0, unit, unitSymbol }, kind: 'MEASUREMENT_UNIT_BINDING' },
   ] as const;
   const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
@@ -1213,7 +1216,7 @@ export const renameDiscoveryProduct = Effect.fn('Discovery.renameProduct')(funct
   const productRef = yield* Schema.decodeUnknownEffect(CatalogSearchProductRefSchema)({
     moduleId: catalogModuleId,
     resourceId: rename.productId,
-    resourceType: 'commerce.catalog.product',
+    resourceType: productResourceType,
     tenantId: access.tenantId,
   }).pipe(Effect.mapError(() => new Error(`Discovery fixture ${localizedFactsAction}: invalid Product reference`)));
   const localized = yield* catalogActions(access)(
@@ -1245,9 +1248,9 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
 ) {
   const act = catalogActions(access);
   const { identities, products } = yield* createDistinctProducts(access, discoveryLimitCorpus.products);
-  const [, dual] = products;
+  const [unpriced, dual] = products;
   const gtin = products.at(4);
-  if (dual === undefined) {
+  if (unpriced === undefined || dual === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture needs a second limit Product'));
   }
   if (gtin === undefined) {
@@ -1255,6 +1258,8 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
   }
   const gtinVariantId = gtin.variantRef.resourceId;
   let axis: DiscoveryAxis | undefined;
+  // Catalog verifies every selection on the Retail page, including unpriced and unstocked variants.
+  const plainVariants: Mug['variantRef'][] = [];
   const dualVariantId = dual.variantRef.resourceId;
   const pieceUnit = yield* createPieceUnit(act, access.tenantId);
   for (const [index, product] of products.entries()) {
@@ -1264,7 +1269,7 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       return yield* Effect.fail(new Error('Discovery fixture needs an English title for each limit Product'));
     }
     if (index === 5) {
-      axis = yield* seedAxis(act, draft, generation, englishTitle, identities, pieceUnit);
+      axis = yield* seedAxis(act, draft, generation, englishTitle, identities, pieceUnit, plainVariants);
       continue;
     }
     if (index === 0) {
@@ -1289,6 +1294,9 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       });
       yield* grantCode(act, gtin.variantRef, gtinVariantId, 'GTIN');
     }
+    if (product !== dual && product !== gtin) {
+      plainVariants.push(product.variantRef);
+    }
   }
   if (!axis) {
     return yield* unexpected('axis Product');
@@ -1299,6 +1307,7 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
     gtinVariantId,
     limitProductIds: products.map(({ productRef }) => productRef.resourceId),
     pieceUnit,
+    unpricedVariantId: unpriced.variantRef.resourceId,
   };
 });
 
@@ -1345,6 +1354,35 @@ export const seedDiscoveryPackage = Effect.fn('Discovery.seedPackage')(function*
   yield* confirmGtin(act, discoveryPackageGtin, { kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId });
   yield* grantCode(act, active.definitionRef, form.variantRef.resourceId, 'GTIN');
   return { contentRevision: active.contentRevision.revision, packageDefinitionId };
+});
+
+// PRICING requires a direct Category even for unpriced candidates. The hierarchy root has no discovery grants.
+export const classifyDiscoveryRetail = Effect.fn('Discovery.classifyRetail')(function* classifyRetail(
+  access: DiscoveryCatalogAccess,
+  categoryRef: Effect.Success<ReturnType<typeof initializeHierarchy>>,
+  productIds: Effect.Success<ReturnType<typeof seedDiscoveryLimitProducts>>['limitProductIds'],
+) {
+  const act = catalogActions(access);
+  const action = 'add-product-category-assignment';
+  for (const resourceId of productIds) {
+    const productRef = {
+      moduleId: catalogModuleId,
+      resourceId,
+      resourceType: productResourceType,
+      tenantId: access.tenantId,
+    } as const;
+    const assignment = yield* act(action, AddProductCategoryAssignmentResultSchema, (...args) =>
+      executeAddProductCategoryAssignmentWithAuthorization({ categoryRef, productRef, reason }, ...args),
+    );
+    if (
+      !assignment.changed ||
+      !sameProduct(assignment.productRef, productRef) ||
+      !sameResource(assignment.categoryRef, categoryRef)
+    ) {
+      return yield* unexpected(action);
+    }
+  }
+  return yield* Effect.void;
 });
 
 export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(function* seedCategories(
@@ -1414,7 +1452,7 @@ export const seedDiscoveryCategories = Effect.fn('Discovery.seedCategories')(fun
     const productRef = {
       moduleId: catalogModuleId,
       resourceId,
-      resourceType: 'commerce.catalog.product',
+      resourceType: productResourceType,
       tenantId,
     } as const;
     const assignment = yield* act(assignAction, AddProductCategoryAssignmentResultSchema, (...args) =>

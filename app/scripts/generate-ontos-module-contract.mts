@@ -299,9 +299,15 @@ const loadOwnerValues = (workspaceRoot: string, verticalDirectory: string, verti
       const fileSystem = yield* FileSystem.FileSystem;
       const platformPath = yield* Path.Path;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      // Generation may run beside source scanners. Keep executable bundles inside the existing artifact boundary,
+      // while retaining the owning vertical's package/dependency resolution for external imports.
+      const artifactDirectory = platformPath.join(verticalDirectory, '.codex', 'module-contract-bundles');
+      yield* fileSystem
+        .makeDirectory(artifactDirectory, { recursive: true })
+        .pipe(Effect.mapError((cause) => failure('unable to create the module contract artifact directory', cause)));
       const temporaryDirectory = yield* fileSystem
         .makeTempDirectoryScoped({
-          directory: verticalDirectory,
+          directory: artifactDirectory,
           prefix: '.ontos-contract-',
         })
         .pipe(Effect.mapError((cause) => failure('unable to create the module contract temporary directory', cause)));

@@ -23,8 +23,13 @@ const refusedDefinition = () => {
  * The core-owned system workloads: the system modules Core itself runs, which have no installed module contract and no
  * Tenant module state, so a Tenant administrator enrolls their system Principal against this declaration alone.
  */
-it('declares core.media with the one system workload its integrity recorder runs as', () => {
-  expect(coreSystemModuleDeclarations).toEqual([{ moduleId: 'core.media', systemWorkloads: ['core.media.integrity'] }]);
+it('declares core.media with the system workloads of the owner download, the integrity recorder and module uploads', () => {
+  expect(coreSystemModuleDeclarations).toEqual([
+    {
+      moduleId: 'core.media',
+      systemWorkloads: ['core.media.catalog-document-download', 'core.media.integrity', 'core.media.module-ingest'],
+    },
+  ]);
   expect(Object.isFrozen(coreSystemModuleDeclarations)).toBe(true);
   for (const declaration of coreSystemModuleDeclarations) {
     expect(Object.isFrozen(declaration)).toBe(true);

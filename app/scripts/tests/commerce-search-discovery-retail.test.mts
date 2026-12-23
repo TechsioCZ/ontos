@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Schema } from 'effect';
+import { Console as NodeConsole } from 'node:console';
+import { Writable } from 'node:stream';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
+import { Console, DateTime, Effect, Logger, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { discoveryQueryCalls } from '../../verticals/commerce-search/src/requirements/query-calls.ts';
+import { admitStorefrontRetail } from '../../verticals/commerce-search/src/services/retail-admission.ts';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -18,6 +27,7 @@ import {
   offlinePassword,
   page,
   privateCatalogIds,
+  problem,
   retail,
   retailMarketId,
   retailCursor,
@@ -28,7 +38,9 @@ import {
   title,
 } from './support/commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 
+const retailTitle = 'retail:title';
 const guestQueries = ['guest:exactSku', 'guest:title'] as const;
 const missingExactSku = 'missing:exactSku';
 const retailExactSku = 'retail:exactSku';
@@ -109,7 +121,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           missingExactSku,
           'portal',
           guestSubject,
-          'retail:title',
+          retailTitle,
           retailExactSku,
           'retail:subject',
           ...retailQuestions,
@@ -397,6 +409,176 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
     }),
   );
 
+  it.effect('reads a governed Retail admission refusal from the runtime console without provider data', () =>
+    Effect.gen(function* admissionDiagnostic() {
+      const refusal = yield* problem('SEARCH_UNAVAILABLE');
+      const scope = trustVerifiedGatewayPrincipalContext(
+        {
+          authBindingId: randomUUID(),
+          authContextRef: 'unit:shop',
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+          authMethod: 'api_key',
+          correlationId: refusal.body.correlationId,
+          legalEntityId: randomUUID(),
+          principalId: randomUUID(),
+          tenantId: randomUUID(),
+          trustedStorefrontId: 'shop-cz',
+        },
+        'a'.repeat(64),
+        undefined,
+        { appId: 'commerce-storefront-api', buildMarker: 'test', principalId: randomUUID() },
+      );
+      const { call } = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
+        answers: { signedIn: () => Effect.succeed({ _tag: 'Unavailable', reason: cookie, retryable: true } as const) },
+        operationAt: yield* DateTime.now,
+        services: () => ({}),
+      });
+      const lines: string[] = [];
+      const output = new NodeConsole(
+        new Writable({
+          write(chunk: Buffer, _encoding, done) {
+            lines.push(chunk.toString());
+            done();
+          },
+        }),
+      );
+      const failed = yield* admitStorefrontRetail(
+        'cs-CZ',
+        { discoveryProof: initialToken, marketId: retailMarketId },
+        { call, scope },
+      ).pipe(
+        Effect.flip,
+        Effect.provide(Logger.layer(redactingRuntimeLoggers)),
+        Effect.provideService(Console.Console, output),
+      );
+      expect(failed).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
+      const transcript = lines.join('\n');
+      for (const secret of [cookie, initialToken, scope.tenantId, scope.principalId]) {
+        expect(transcript).not.toContain(secret);
+      }
+      const { run } = journey(
+        (stage, reply) => (stage === retailTitle ? refusal : reply),
+        undefined,
+        Effect.succeed(transcript),
+      );
+      const error = yield* Effect.flip(run(revision));
+      expect(error.message).toMatch(/Search stages: RetailAdmissionUnavailable\)$/u);
+    }),
+  );
+
+  it.effect('renews only the storefront bearer before a late metric read without replaying the request', () =>
+    Effect.gen(function* renew() {
+      const { events, run } = journey(undefined, undefined, undefined, yield* problem('PRODUCT_DATA_UNAVAILABLE'));
+      const error = yield* Effect.flip(run(revision, TestClock.adjust('290 seconds')));
+      expect(error.message).toContain('HTTP 503 (PRODUCT_DATA_UNAVAILABLE');
+      expect(events.filter((event) => ['oauth', 'portal', 'metric'].includes(event))).toEqual([
+        'oauth',
+        'portal',
+        'oauth',
+        'metric',
+      ]);
+    }),
+  );
+  it.effect('stops before the metric read when the storefront credential cannot be renewed', () =>
+    Effect.gen(function* refused() {
+      let issued = false;
+      const { events, run } = journey(
+        (stage, reply) => {
+          if (stage === 'oauth') {
+            if (issued) {
+              return 'offline';
+            }
+            issued = true;
+          }
+          return reply;
+        },
+        undefined,
+        undefined,
+        yield* problem('PRODUCT_DATA_UNAVAILABLE'),
+      );
+      const error = yield* Effect.flip(run(revision, TestClock.adjust('5 minutes')));
+      expect(error.message).toBe('D24: Storefront Client token unavailable');
+      expect(events.at(-1)).toBe('oauth');
+      expect(events).not.toContain('metric');
+    }),
+  );
+  it.effect('identifies the failed metric request without exposing owner text', () =>
+    Effect.gen(function* metricFailure() {
+      const refusal = yield* problem('SEARCH_UNAVAILABLE');
+      const marker = `storefront-read-failure ${refusal.body.correlationId}`;
+      const { run } = journey(
+        undefined,
+        undefined,
+        Effect.succeed(`${marker} RetailPricingOwnerUnavailable ${cookie}\n${marker} PagePricingUnavailable`),
+        refusal,
+      );
+      const error = yield* Effect.flip(run(revision));
+      expect(error.message).toMatch(
+        /^D24 metrics matching PRICE_ASC capped=true stock=false: expected a JSON listing, HTTP 503 \(SEARCH_UNAVAILABLE, Retry-After absent, \d+ms, Search stages: RetailPricingOwnerUnavailable \(trailing data\), PagePricingUnavailable\)$/u,
+      );
+    }),
+  );
+  it.effect('checks the signed stock roster without pricing or a stock filter', () =>
+    Effect.gen(function* stockFailure() {
+      const { events, run } = journey(
+        undefined,
+        undefined,
+        undefined,
+        yield* problem('PRODUCT_DATA_UNAVAILABLE'),
+        true,
+      );
+      const error = yield* Effect.flip(run(revision));
+      expect(events.at(-1)).toBe('stock-only');
+      expect(error.message).toContain('D24 stock only: expected a JSON listing, HTTP 503 (PRODUCT_DATA_UNAVAILABLE');
+      expect(error.message).not.toContain(cookie);
+    }),
+  );
+  it.effect('never retries a refused combined request as a stock-only listing', () =>
+    Effect.gen(function* combinedFailure() {
+      const { events, run } = journey(undefined, undefined, undefined, yield* problem('PRODUCT_DATA_UNAVAILABLE'));
+      const error = yield* Effect.flip(run(revision));
+      expect(events.at(-1)).toBe('metric');
+      expect(events).not.toContain('stock-only');
+      expect(error.message).toContain('HTTP 503 (PRODUCT_DATA_UNAVAILABLE, Retry-After absent)');
+      expect(error.message).not.toContain(cookie);
+    }),
+  );
+  it.effect('recognizes a correlated owner timeout without treating it as an accepted listing', () =>
+    Effect.gen(function* metricTimeout() {
+      const timeout = yield* problem('OWNER_SERVICE_TIMEOUT');
+      const { run } = journey(undefined, undefined, undefined, timeout);
+      const error = yield* Effect.flip(run(revision));
+      expect(error.message).toContain('HTTP 504 (OWNER_SERVICE_TIMEOUT, Retry-After absent)');
+    }),
+  );
+  it.effect('reports only correlated, safe Search stages when Retail is unavailable', () =>
+    Effect.gen(function* unavailable() {
+      const refusal = yield* problem('SEARCH_UNAVAILABLE');
+      const marker = `storefront-read-failure ${refusal.body.correlationId}`;
+      const transcript = [
+        `storefront-read-failure ${randomUUID()} CatalogStale`,
+        `[12:00:00.123] WARN (#3): ${marker} WithdrawalCompleteInput`,
+        `${marker} GuestNotCurrent`,
+        `${marker} GuestCallerNotAdmitted`,
+        `${marker} GuestInvalidAnswer`,
+        `${marker} GuestProviderUnreachable`,
+        `${marker} QueryProjectionUnavailable ${cookie}`,
+        `${marker} CorePageDecode`,
+        `${marker} ${cookie}`,
+        `${marker} CoreUnavailable`,
+      ].join('\n');
+      const { run } = journey(
+        (stage, reply) => (stage === retailTitle ? refusal : reply),
+        undefined,
+        Effect.succeed(transcript),
+      );
+      const error = yield* Effect.flip(run(revision));
+      expect(error.message).toMatch(
+        /^D24 Retail title: expected a JSON listing, HTTP 503 \(SEARCH_UNAVAILABLE, Retry-After absent, \d+ms, Search stages: WithdrawalCompleteInput, GuestNotCurrent, GuestCallerNotAdmitted, GuestInvalidAnswer, GuestProviderUnreachable, QueryProjectionUnavailable \(trailing data\), CorePageDecode, other, CoreUnavailable\)$/u,
+      );
+    }),
+  );
+
   it.effect('stops before the next request if disclosure verification or revocation fails', () =>
     Effect.gen(function* stopped() {
       for (const stage of ['disclosure', 'revoke'] as const) {
@@ -481,7 +663,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
 
   it.effect('rejects offline responses and private headers', () =>
     Effect.gen(function* noLeaks() {
-      for (const target of ['portal', 'retail:title', revokedTitle]) {
+      for (const target of ['portal', retailTitle, revokedTitle]) {
         const { run } = journey((stage, reply) => (stage === target ? 'offline' : reply));
         const failure = yield* Effect.flip(run(revision));
         expect(failure).toBeInstanceOf(Error);
@@ -520,7 +702,7 @@ describe('Guest discovery across search enrollment', () => {
       const changes: readonly ((reply: Reply) => Reply | 'offline')[] = [
         () => 'offline',
         () => ({
-          body: { items: [], sort: 'RELEVANCE', state: 'results' },
+          body: { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' },
           headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
           status: 200,
         }),

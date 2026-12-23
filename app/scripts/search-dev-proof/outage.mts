@@ -1,4 +1,18 @@
-import { Clock, Duration, Effect, Option, Schema } from 'effect';
+import { MarketHistoryRequestSchema } from '../../verticals/commerce-market-catalog/shared/apis/market-history.ts';
+import type { MarketHistoryResponse } from '../../verticals/commerce-market-catalog/shared/apis/market-history.ts';
+import {
+  ActivateMarketPayloadSchema,
+  SuspendMarketPayloadSchema,
+} from '../../verticals/commerce-market-catalog/shared/action-contracts.ts';
+import { executeMarketHistoryWithAuthorization } from '../../verticals/commerce-market-catalog/src/api/market-history-client.ts';
+import { executeActivateMarketWithAuthorization } from '../../verticals/commerce-market-catalog/src/api/activate-market-action-client.ts';
+import { executeSuspendMarketWithAuthorization } from '../../verticals/commerce-market-catalog/src/api/suspend-market-action-client.ts';
+import { governedAction } from '../search-local/owner-call.mts';
+import type { StaffSession } from '../search-local/session.mts';
+import type { PinnedConfig } from './storefront.mts';
+import { openGuestReader, tenantRef } from './storefront.mts';
+import type { DevProofConfig } from './config.mts';
+import { Clock, DateTime, Duration, Effect, Option, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
 
 import {
@@ -14,7 +28,7 @@ import { GUEST_ROUTES, Outcome, classifyAnswer, isCatchingUp } from './outcomes.
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { check, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
-import { STOREFRONT_LOCALE, ownerStep } from './seed.mts';
+import { STOREFRONT_LOCALE, ownerStep, idempotencyKey, reason } from './seed.mts';
 import { typedPrefix } from './staff.mts';
 
 /*
@@ -309,4 +323,250 @@ export const runOutageProof = (input: OutageProofInput) =>
       return;
     }
     yield* recordRebuild(yield* observeRebuild(input.read.value, input.product.value, input.timeout));
+  });
+
+const marketNeed =
+  'Supply --outage-client <600 JSON file> for a second B2C storefront with its own exclusively associated ACTIVE Market, productId and query served on all three routes, plus the normal --storefront-client and demo-owner.';
+const sharedRefused =
+  'Refused: --outage-client names the client, Market, storefront app or application of --storefront-client, the shared Demo storefront; supply a dedicated storefront with its own Market.';
+const restoreStep = 'H3 restore original active Market and Guest answers';
+const marketStep = (route: GuestRoute) => `H3 suspended Market: ${route} declares 503 or catching up`;
+const blockedMarket = (restore: boolean, expected = marketNeed) =>
+  Effect.forEach(
+    [...GUEST_ROUTES.map(marketStep), ...(restore ? [restoreStep] : [])],
+    (step) => record(check(PHASE, step, 'BLOCKED', { expected })),
+    { discard: true },
+  );
+interface MarketWindow<R> {
+  readonly product: ServedProduct;
+  readonly read: GuestRead;
+  readonly restore: Effect.Effect<boolean, never, R>;
+  readonly suspend: Effect.Effect<boolean, never, R>;
+  /** How long Search may take to observe the suspension and, after reactivation, to serve the Product again. */
+  readonly timeout: Duration.Duration;
+}
+const matchesProduct = (id: string) => (item: { readonly productId: string }) => item.productId === id;
+/** Whether one strict 200 answer of the route names the Product: suggestions in their PRODUCTS group. */
+const servesProduct = (route: GuestRoute, answer: Exchange, productId: string) => {
+  if (answer.status !== 200) {
+    return false;
+  }
+  if (route === 'suggestions') {
+    return Option.exists(
+      suggestionsAnswer(answer.body),
+      (page) =>
+        page.state === 'suggestions' &&
+        page.groups.some((group) => group.group === 'PRODUCTS' && group.items.some(matchesProduct(productId))),
+    );
+  }
+  return judgeRebuildAnswer(route, answer, productId) === 'served';
+};
+const visible = <R,>({ product, read }: MarketWindow<R>) =>
+  Effect.gen(function* baseline() {
+    for (const route of GUEST_ROUTES) {
+      if (!servesProduct(route, yield* read(route, questionFor(route, product.query)), product.productId)) {
+        return false;
+      }
+    }
+    return true;
+  });
+/** Asks every second until all three routes serve the Product again, or the bound passes. */
+const servedAgain = <R,>(window: MarketWindow<R>) =>
+  Effect.gen(function* untilServed() {
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(window.timeout);
+    for (;;) {
+      if (yield* visible(window)) {
+        return true;
+      }
+      if ((yield* Clock.currentTimeMillis) + Duration.toMillis(POLL_INTERVAL) >= deadline) {
+        return false;
+      }
+      yield* Effect.sleep(POLL_INTERVAL);
+    }
+  });
+/**
+ * Search observes a suspension through its own notice, so a route may still serve the Product for a while. Each route
+ * is asked every second until it stops serving it: a declared 503 or a lane catching up passes, any other answer (a
+ * complete answer without the Product, an empty suggestion list, a refusal, a lost or malformed answer) fails, and a
+ * route still serving the Product when the bound passes fails.
+ */
+const suspendedRoutes = <R,>(window: MarketWindow<R>) =>
+  Effect.gen(function* untilDeclared() {
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(window.timeout);
+    const verdicts = new Map<GuestRoute, { readonly ok: boolean; readonly reading: RebuildReading }>();
+    for (;;) {
+      for (const route of GUEST_ROUTES.filter((pending) => !verdicts.has(pending))) {
+        const answer = yield* window.read(route, questionFor(route, window.product.query));
+        const reading = judgeRebuildAnswer(route, answer, window.product.productId);
+        if (!servesProduct(route, answer, window.product.productId)) {
+          const ok =
+            (answer.status === 503 && reading === DECLARED_UNAVAILABLE) ||
+            (reading === CATCHING_UP && isCatchingUp(route, answer));
+          verdicts.set(route, { ok, reading });
+        }
+      }
+      if (
+        verdicts.size === GUEST_ROUTES.length ||
+        (yield* Clock.currentTimeMillis) + Duration.toMillis(POLL_INTERVAL) >= deadline
+      ) {
+        break;
+      }
+      yield* Effect.sleep(POLL_INTERVAL);
+    }
+    for (const route of GUEST_ROUTES) {
+      const verdict = verdicts.get(route);
+      yield* record(
+        check(PHASE, marketStep(route), verdict?.ok === true ? 'PASS' : 'FAIL', {
+          expected: 'a declared 503 or a lane catching up once Search observed the suspension, within the bound',
+          fields: { reading: verdict?.reading ?? 'served' },
+        }),
+      );
+    }
+  });
+export const marketWindow = <R,>(window?: MarketWindow<R>) =>
+  Effect.gen(function* suspendAndRead() {
+    if (!window || !(yield* visible(window))) {
+      yield* blockedMarket(true);
+      return;
+    }
+    const restore = Effect.gen(function* reactivate() {
+      const restored = (yield* window.restore) && (yield* servedAgain(window));
+      yield* record(
+        check(PHASE, restoreStep, restored ? 'PASS' : 'FAIL', {
+          expected: 'original ACTIVE lifecycle and same Product on all three routes',
+        }),
+      );
+    });
+    yield* Effect.gen(function* suspended() {
+      if (!(yield* window.suspend)) {
+        yield* blockedMarket(false);
+        return;
+      }
+      yield* suspendedRoutes(window);
+    }).pipe(Effect.ensuring(restore));
+  });
+
+type Definition = MarketHistoryResponse['definitions'][number];
+const marketControls = (session: StaffSession, runId: string, client: NonNullable<DevProofConfig['outageClient']>) =>
+  Effect.gen(function* controls() {
+    const audience = 'commerce-market-catalog';
+    const marketRef = tenantRef(session, 'commerce.market-catalog', 'commerce.market-catalog.market', client.marketId);
+    const common = { audience, phase: PHASE, session } as const;
+    const history = governedAction({
+      ...common,
+      candidate: { marketRef },
+      execute: executeMarketHistoryWithAuthorization,
+      idempotencyKey: idempotencyKey({ runId }, 'history'),
+      schema: MarketHistoryRequestSchema,
+      step: 'Market history',
+    }).pipe(
+      Effect.option,
+      Effect.map(
+        Option.flatMap((result: MarketHistoryResponse) => {
+          if (
+            !result.associations.length ||
+            result.associations.some((a) => a.storefrontRef.appId !== client.storefrontAppId)
+          ) {
+            return Option.none<Definition>();
+          }
+          return Option.fromNullishOr([...result.definitions].toSorted((a, b) => b.revision - a.revision)[0]);
+        }),
+      ),
+    );
+    const change = (current: Definition, activate: boolean, step: string) =>
+      Effect.gen(function* lifecycle() {
+        const candidate = {
+          effectiveAt: DateTime.formatIso(yield* DateTime.now),
+          expectedCurrentDefinitionRevisionRef: current.definitionRevisionRef,
+          expectedRevision: current.revision,
+          marketRef,
+          reason: reason({ runId }),
+        };
+        const args = { ...common, candidate, idempotencyKey: idempotencyKey({ runId }, step), step };
+        return yield* Effect.option(
+          activate
+            ? governedAction({
+                ...args,
+                execute: executeActivateMarketWithAuthorization,
+                schema: ActivateMarketPayloadSchema,
+              })
+            : governedAction({
+                ...args,
+                execute: executeSuspendMarketWithAuthorization,
+                schema: SuspendMarketPayloadSchema,
+              }),
+        );
+      });
+    /** Activates the dedicated Market whenever it is SUSPENDED, then reads it again. */
+    const reactivate = (step: string) =>
+      Effect.gen(function* activeAgain() {
+        const current = yield* history;
+        if (Option.isSome(current) && current.value.lifecycle === 'SUSPENDED') {
+          yield* change(current.value, true, step);
+        }
+        return yield* history;
+      });
+    let original = yield* history;
+    if (Option.isNone(original) || original.value.sellingLegalEntityRef.resourceId !== client.sellingLegalEntityId) {
+      return null;
+    }
+    // A run that died while its suspension held left the dedicated Market SUSPENDED: repair it before anything else.
+    if (original.value.lifecycle === 'SUSPENDED') {
+      original = yield* reactivate('repair dedicated Market left suspended');
+      const repaired = Option.exists(original, (d) => d.lifecycle === 'ACTIVE');
+      yield* record(
+        check(
+          PHASE,
+          'H3 repair: a dedicated Market an earlier run left SUSPENDED is ACTIVE again',
+          repaired ? 'PASS' : 'FAIL',
+          {
+            expected: 'ACTIVE once Market Catalog activated it',
+          },
+        ),
+      );
+    }
+    if (Option.isNone(original) || original.value.lifecycle !== 'ACTIVE') {
+      return null;
+    }
+    const { lifecycle, marketRef: originalRef } = original.value;
+    return {
+      restore: Effect.map(reactivate('activate dedicated Market'), (current) =>
+        Option.exists(current, (d) => d.lifecycle === lifecycle && d.marketRef.resourceId === originalRef.resourceId),
+      ),
+      suspend: Effect.map(
+        change(original.value, false, 'suspend dedicated Market'),
+        Option.exists((result) => result.changed && result.lifecycle === 'SUSPENDED'),
+      ),
+    };
+  });
+export const runMarketSuspension = (
+  config: PinnedConfig,
+  actor: Option.Option<StaffSession>,
+  runId: string,
+  timeout: Duration.Duration,
+) =>
+  Effect.gen(function* dedicated() {
+    const client = config.outageClient;
+    const demo = Option.getOrUndefined(config.storefrontClient);
+    if (!client || !demo || Option.isNone(actor)) {
+      yield* blockedMarket(true);
+      return;
+    }
+    // Only a storefront that shares nothing with the shared Demo storefront may have its Market suspended.
+    if (
+      client.clientId === demo.clientId ||
+      client.marketId === demo.marketId ||
+      client.storefrontAppId === demo.storefrontAppId ||
+      client.storefrontApplicationId === demo.storefrontApplicationId
+    ) {
+      yield* blockedMarket(true, sharedRefused);
+      return;
+    }
+    const read = yield* openGuestReader(config, client);
+    const controls = yield* marketControls(actor.value, runId, client);
+    if (!controls || Option.isNone(read)) {
+      yield* blockedMarket(true);
+      return;
+    }
+    yield* marketWindow({ ...controls, product: client, read: read.value, timeout });
   });

@@ -96,18 +96,26 @@ const recordAssignmentTime = Effect.fn('AssignCustomerPriceGroupAction.recordAss
   context: AssignCustomerPriceGroupContext,
 ) {
   const recordedAt = yield* context.services.now;
-  if (isPriceGroupInstantBefore(payload.effectiveFrom, recordedAt)) {
+  const effectiveFrom = payload.effectiveFrom ?? recordedAt;
+  if (
+    isPriceGroupInstantBefore(effectiveFrom, recordedAt) ||
+    (payload.effectiveTo !== undefined && !isPriceGroupInstantBefore(effectiveFrom, payload.effectiveTo))
+  ) {
     return yield* new CustomerPriceGroupRetroactiveScheduleRejected({
       code: 'customer_price_group_retroactive_schedule_rejected',
       reason: 'PriceGroup assignment must take effect now or in the future',
     });
   }
-  return recordedAt;
+  return { effectiveFrom, recordedAt };
 });
 
 const validateAssignableProfile = Effect.fn('AssignCustomerPriceGroupAction.validateAssignableProfile')(
-  function* validate(payload: AssignCustomerPriceGroupPayload, context: AssignCustomerPriceGroupContext) {
-    const profileValidation = yield* context.services.profileValidation.inspect(payload.profile, payload.effectiveFrom);
+  function* validate(
+    payload: AssignCustomerPriceGroupPayload,
+    context: AssignCustomerPriceGroupContext,
+    effectiveFrom: string,
+  ) {
+    const profileValidation = yield* context.services.profileValidation.inspect(payload.profile, effectiveFrom);
     if (profileValidation._tag === 'NOT_FOUND') {
       return yield* new CustomerPriceGroupProfileNotFound({
         code: 'customer_price_group_profile_not_found',
@@ -166,8 +174,12 @@ const resolveAssignableCatalogPriceGroup = Effect.fn(
 });
 
 const resolveAssignmentRevisionConflict = Effect.fn('AssignCustomerPriceGroupAction.resolveAssignmentRevisionConflict')(
-  function* resolve(payload: AssignCustomerPriceGroupPayload, context: AssignCustomerPriceGroupContext) {
-    const latest = yield* context.services.profileValidation.inspect(payload.profile, payload.effectiveFrom);
+  function* resolve(
+    payload: AssignCustomerPriceGroupPayload,
+    context: AssignCustomerPriceGroupContext,
+    effectiveFrom: string,
+  ) {
+    const latest = yield* context.services.profileValidation.inspect(payload.profile, effectiveFrom);
     if (latest._tag === 'NOT_FOUND') {
       return yield* new CustomerPriceGroupProfileNotFound({
         code: 'customer_price_group_profile_not_found',
@@ -188,6 +200,7 @@ const resolveAssignmentPersistenceResult = Effect.fn(
   stored: AssignCustomerPriceGroupStoreResult,
   payload: AssignCustomerPriceGroupPayload,
   context: AssignCustomerPriceGroupContext,
+  effectiveFrom: string,
 ) {
   if (stored._tag === 'overlap') {
     return yield* new CustomerPriceGroupOverlapConflict({
@@ -202,7 +215,7 @@ const resolveAssignmentPersistenceResult = Effect.fn(
     });
   }
   if (stored._tag === 'profile_revision_conflict') {
-    return yield* resolveAssignmentRevisionConflict(payload, context);
+    return yield* resolveAssignmentRevisionConflict(payload, context, effectiveFrom);
   }
   if (stored._tag === 'profile_ineligible') {
     return yield* new CustomerPriceGroupProfileIneligible({
@@ -225,10 +238,11 @@ const recordAssignmentDataAccess = Effect.fn('AssignCustomerPriceGroupAction.rec
     payload: AssignCustomerPriceGroupPayload,
     catalogOutcome: UsablePriceGroupCatalogOutcome,
     context: AssignCustomerPriceGroupContext,
+    effectiveFrom: string,
   ) {
     yield* context.recordDataAccess({
       accessKind: 'read',
-      queryHash: `customer-price-group-assign:${payload.profile.resourceId}:${payload.effectiveFrom}`,
+      queryHash: `customer-price-group-assign:${payload.profile.resourceId}:${effectiveFrom}`,
       resultCount: 1,
       servingModuleKey: 'commerce.customer-context',
       targetModuleKey: payload.profile.moduleId,
@@ -281,13 +295,13 @@ export const handleAssignCustomerPriceGroup = Effect.fn(
 )(function* assign(payload: AssignCustomerPriceGroupPayload, context: AssignCustomerPriceGroupContext) {
   yield* validateAssignmentScope(payload, context);
   yield* context.services.validateAssignmentSource({ _tag: 'RETAIL', payload });
-  const recordedAt = yield* recordAssignmentTime(payload, context);
-  yield* validateAssignableProfile(payload, context);
+  const { effectiveFrom, recordedAt } = yield* recordAssignmentTime(payload, context);
+  yield* validateAssignableProfile(payload, context, effectiveFrom);
   const catalogOutcome = yield* resolveAssignableCatalogPriceGroup(payload, context, recordedAt);
   const stored = yield* context.services.store.assign({
     actionInvocationId: context.actionInvocationId,
     compatibility: catalogOutcome.compatibility,
-    effectiveFrom: payload.effectiveFrom,
+    effectiveFrom,
     effectiveTo: payload.effectiveTo ?? null,
     expectedProfileRevision: payload.expectedProfileRevision,
     priceGroupRef: catalogOutcome.priceGroupRef,
@@ -297,13 +311,13 @@ export const handleAssignCustomerPriceGroup = Effect.fn(
     recordedAt,
     tenantId: context.scope.tenantId,
   });
-  const result = yield* resolveAssignmentPersistenceResult(stored, payload, context);
+  const result = yield* resolveAssignmentPersistenceResult(stored, payload, context, effectiveFrom);
   let auditEvidence: typeof CustomerPriceGroupAssignedAuditEvidenceSchema.Type = {
     assignmentId: result.assignment.assignmentRef.resourceId,
     assignmentRevision: result.assignment.revision,
     changed: result.changed,
     operation: 'ASSIGN',
-    requestedEffectiveFrom: payload.effectiveFrom,
+    requestedEffectiveFrom: effectiveFrom,
   };
   if (result.replacedAssignmentRef !== null) {
     auditEvidence = { ...auditEvidence, replacedAssignmentId: result.replacedAssignmentRef.resourceId };
@@ -312,7 +326,7 @@ export const handleAssignCustomerPriceGroup = Effect.fn(
     auditEvidence = { ...auditEvidence, requestedEffectiveTo: payload.effectiveTo };
   }
   yield* context.recordAuditEvidence(auditEvidence);
-  yield* recordAssignmentDataAccess(payload, catalogOutcome, context);
+  yield* recordAssignmentDataAccess(payload, catalogOutcome, context, effectiveFrom);
   yield* publishAssignmentEvent(result, context);
 
   const committedResult = {

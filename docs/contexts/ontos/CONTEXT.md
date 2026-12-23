@@ -396,6 +396,18 @@ retrieve its bytes while the grant is current. See [ADR-0031](../../adr/0031-cor
 **Media Link** — Core-recorded association between a Media Asset and another Resource. It does
 not transfer ownership of the target's business meaning or assignment, nor grant Permission.
 
+**Media Content Disposal** — Core Media's execution of a Privacy
+[Disposition Decision](../privacy/CONTEXT.md#retention-and-disposition) `DELETE` on the content of
+one Media Asset. From its acceptance the content is withheld. The decision, the acceptance and the
+Owner Execution Outcome of the erasure are separate facts, and the outcome does not cover copies.
+_Avoid_: deleting the Media Asset.
+
+**Media Tombstone** — The Media Asset that stays after a Media Content Disposal, with its Media
+Links, so that a reference resolves to disposed content and not to an absent asset.
+
+**Disposal Marker** — Record kept beside the stored content, outside the database, saying that an
+erasure of one Media Asset's content was begun. It lets a restore of either store be reconciled.
+
 **Resource Alias** — Owner-maintained durable mapping from a superseded Resource identity to a
 surviving Resource identity after correction, merge, or reconciliation. It preserves lookup and
 historical explanation. It does not merge business facts, broaden Permission, or authorize a caller.

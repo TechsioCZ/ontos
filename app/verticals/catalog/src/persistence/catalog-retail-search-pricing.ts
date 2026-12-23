@@ -15,15 +15,25 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { readCatalogSearchPricing, readCatalogSearchSelections } from './catalog-search-selections.ts';
-import type { CatalogSearchSelectionsRequest } from './catalog-search-selections.ts';
+import type { CatalogSearchSelectionsRequest, SearchSelectionDiagnostic } from './catalog-search-selections.ts';
 
 const unavailable = { kind: 'unavailable' } as const;
+type Failure = NonNullable<SearchSelectionDiagnostic['reason']>;
+const withheld = (
+  stage: 'selections' | 'pricing' | 'release' | 'start' | 'dispatch',
+  reason: Failure | 'incomplete' | 'unavailable' | 'mismatch' | 'stale',
+) => Effect.logWarning('Catalog retail search pricing withheld', { reason, stage }).pipe(Effect.as(unavailable));
+
 interface Owners {
   readonly pricing: (
     request: CatalogSearchSelectionsRequest,
     amount: string,
+    diagnostic: SearchSelectionDiagnostic,
   ) => ReturnType<typeof readCatalogSearchPricing>;
-  readonly selections: (request: CatalogSearchSelectionsRequest) => ReturnType<typeof readCatalogSearchSelections>;
+  readonly selections: (
+    request: CatalogSearchSelectionsRequest,
+    diagnostic: SearchSelectionDiagnostic,
+  ) => ReturnType<typeof readCatalogSearchSelections>;
 }
 
 export const readCatalogRetailSearchPricingWith = Effect.fn('Catalog.readRetailSearchPricing')(function* readWith(
@@ -38,11 +48,15 @@ export const readCatalogRetailSearchPricingWith = Effect.fn('Catalog.readRetailS
   const input = { expectedBasis, productRefs };
   const start = yield* DateTime.now;
   if (!catalogRetailBasisCurrent(start, expectedBasis.nextBoundary)) {
-    return unavailable;
+    return yield* withheld('start', 'stale');
   }
-  const selections = yield* owners.selections(input);
+  const diagnostic: SearchSelectionDiagnostic = {};
+  const selections = yield* owners.selections(input, diagnostic);
   if (selections.kind !== 'verified' || !catalogSearchSelectionsMatchRequest(input, selections)) {
-    return unavailable;
+    return yield* withheld(
+      'selections',
+      selections.kind === 'verified' ? 'mismatch' : (diagnostic.reason ?? selections.kind),
+    );
   }
   // A verified roster past one batch is a fact about the question: no price is read, and no retry can price it.
   if (
@@ -53,16 +67,16 @@ export const readCatalogRetailSearchPricingWith = Effect.fn('Catalog.readRetailS
   }
   const dispatch = yield* DateTime.now;
   if (DateTime.isLessThan(dispatch, start) || !catalogRetailBasisCurrent(dispatch, expectedBasis.nextBoundary)) {
-    return unavailable;
+    return yield* withheld('dispatch', 'stale');
   }
-  const pricing = yield* owners.pricing(input, amount);
+  const pricing = yield* owners.pricing(input, amount, diagnostic);
   if (pricing.kind !== 'verified' || !catalogSearchPricingMatchesRequest(parsed.value, pricing, selections.products)) {
-    return unavailable;
+    return yield* withheld('pricing', pricing.kind === 'verified' ? 'mismatch' : (diagnostic.reason ?? pricing.kind));
   }
   const release = yield* DateTime.now;
   const paired = { kind: 'verified', pricing, selections } as const;
   return DateTime.isLessThan(release, dispatch) || !catalogRetailSearchPricingCurrent(paired, release)
-    ? unavailable
+    ? yield* withheld('release', 'stale')
     : paired;
 });
 
@@ -72,6 +86,6 @@ export const readCatalogRetailSearchPricing = (
   request: CatalogSearchPricingRequest,
 ) =>
   readCatalogRetailSearchPricingWith(request, {
-    pricing: (input, amount) => readCatalogSearchPricing(transaction, scope, input, amount),
-    selections: (input) => readCatalogSearchSelections(transaction, scope, input),
+    pricing: (input, amount, diagnostic) => readCatalogSearchPricing(transaction, scope, input, amount, diagnostic),
+    selections: (input, diagnostic) => readCatalogSearchSelections(transaction, scope, input, diagnostic),
   });

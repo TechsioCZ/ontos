@@ -142,7 +142,7 @@ const structuredCorrectness = 'structured-correctness';
 const truthfulOutcomes = 'truthful-outcomes';
 const offlineMachineKey = 'offline-machine-key';
 const offlineStorefront = 'offline-storefront';
-const owners = {
+const commonOwners = {
   assortment: 'commerce.assortment',
   catalog: 'commerce.catalog',
   'commerce-cart': 'commerce.cart',
@@ -152,6 +152,13 @@ const owners = {
   'commerce-storefront-api': 'commerce.storefront-api',
   content: 'commerce.content',
   'storefront-registry': 'commerce.storefront-registry',
+};
+const owners = {
+  ...commonOwners,
+  availability: 'commerce.availability',
+  inventory: 'commerce.inventory',
+  'price-group-catalog': 'pricing.price-group-catalog',
+  pricing: 'commerce.pricing',
 };
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const buildSha = compositionFixtureContentDigest(randomUUID());
@@ -237,6 +244,15 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
   const inventory = yield* runInventory(loss.initialProjectionRevision);
   const lexicalProof = yield* runLexical({ ...host, ...groups, ...controls });
   const tenantsProof = yield* runTenants({ ...host, ...groups, ...controls, tenants: pair });
+  const ranking = {
+    ...host,
+    ...groups,
+    ...controls,
+    rankingProductIds,
+    tenants: pair,
+    tenantsProof,
+  };
+  const rankingProof = yield* runRanking(ranking);
   return {
     ...groups,
     ...controls,
@@ -248,19 +264,12 @@ const observations = Effect.fnUntraced(function* observations(host: Effect.Succe
     compatibilityProof: yield* runCompatibility({ ...host, ...groups, axis }),
     diagnosticsProof: yield* runDiagnostics({ ...host, ...controls, tenants: pair }),
     fieldsetProof: yield* runFieldset({ ...host, ...groups, ...controls, tenants: pair }),
-    hiddenProof: yield* runHidden({ ...host, ...groups, axis, tenants: pair }),
+    hiddenProof: yield* runHidden({ ...ranking, axis, rankingProof }),
     lexicalProof,
     maximumProductIds,
     publicationProof: yield* runPublication({ ...host, ...groups, ...controls }),
     rankingProductIds,
-    rankingProof: yield* runRanking({
-      ...host,
-      ...groups,
-      ...controls,
-      rankingProductIds,
-      tenants: pair,
-      tenantsProof,
-    }),
+    rankingProof,
     readAuditProof: yield* runReadAudit({ ...host, tenants: pair }),
     rebuildProof: yield* runRebuild({ ...host, ...loss, tenants: pair }),
     tenants: pair,
@@ -1269,7 +1278,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
         expect(row.observedSafeFields.httpStatus).toBe(status);
         expect(row.observedSafeFields.total).toBeUndefined();
         expect(row.configRevision === host.composition.revision).toBe(
-          scenario !== 'cursor' && scenario !== 'revoked' && scenario !== 'policyIsolation',
+          scenario === 'privateFacts' || scenario === 'staffRefusal',
         );
         const serialized = JSON.stringify({ manifest, row });
         for (const value of [
@@ -1333,6 +1342,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       expect(row.configRevision).not.toBe(host.composition.revision);
       const other = yield* observations(basis);
       for (const patch of [
+        { hiddenProof: other.hiddenProof },
         { orderProof: { ...host.orderProof } },
         { orderProof: other.orderProof },
         { revocationProof: other.revocationProof },
@@ -2421,7 +2431,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 116 proof inputs only after checking this run’s compiled Shell and nine owners', () =>
+  it.effect('publishes 116 proof inputs only after checking this run’s compiled Shell and thirteen owners', () =>
     Effect.gen(function* published() {
       const basis = yield* input();
       const observed = { ...basis, ...(yield* observations(basis)) };
@@ -2580,6 +2590,9 @@ describe('H1–H6 native D24 scenario evidence', () => {
       const host = yield* input();
       const { composition } = host;
       const partial = yield* input(Object.entries(owners).slice(1));
+      const common = yield* input(Object.entries(commonOwners));
+      const missingMetric = yield* input(Object.entries(owners).filter(([owner]) => owner !== 'inventory'));
+      const extra = yield* input([...Object.entries(owners), ['party-registry', 'party.registry']]);
       const modules = composition.modules.map((owner) => ({
         ...owner,
         contractDocument: `${owner.contractDocument} `,
@@ -2590,6 +2603,9 @@ describe('H1–H6 native D24 scenario evidence', () => {
         { buildSha: 'workspace' },
         { composition: { ...composition, modules } },
         { composition: partial.composition },
+        { composition: common.composition },
+        { composition: missingMetric.composition },
+        { composition: extra.composition },
         { projectionRevision: '' },
         { projectionRevision: randomUUID() },
         { projectionRevision: 'unexecuted' },

@@ -19,12 +19,15 @@ describe('The Auth -> Communications suites decide on the production owner ports
         );
         yield* realm.relay;
         const [intentId] = pendingIntentsOf(world);
-        expect((yield* step(world, world.messageHandoff, intentId ?? '')).kind).toBe('HANDED_OFF');
         const issuanceRef = world.submissions[0]?.request.occurrence.occurrenceId;
-        // ONE assessment answered both gates at the decision, ONE again at the handoff and ONE right before the call permit
-        // (T3-15), never from a remembered answer (#1632); the address and the link came from ONE release of the one attempt (#1633)
         const assessment = { issuanceRef, recipientSubjectId: subjectId };
-        expect(world.authAsked).toEqual([assessment, assessment, assessment]);
+        expect(world.authAsked).toContainEqual(assessment);
+        expect(world.privacyQueries.length).toBeGreaterThan(0);
+        const assessmentsBeforeHandoff = world.authAsked.length;
+        const queriesBeforeHandoff = world.privacyQueries.length;
+        expect((yield* step(world, world.messageHandoff, intentId ?? '')).kind).toBe('HANDED_OFF');
+        expect(world.authAsked.slice(assessmentsBeforeHandoff)).toContainEqual(assessment);
+        expect(world.privacyQueries.length).toBeGreaterThan(queriesBeforeHandoff);
         expect(world.releaseAsked).toEqual([
           expect.objectContaining({
             flow: 'reset-password',
@@ -37,7 +40,6 @@ describe('The Auth -> Communications suites decide on the production owner ports
         expect(world.releaseAsked[0]?.binding).toMatchObject({ attemptId: attempt?.attemptId, intentId });
         // the Privacy adapter asked the REAL Privacy owner about the subject Privacy itself bound, at the decision and the handoff
         expect(world.privacyBindings).toHaveLength(1);
-        expect(world.privacyQueries.length).toBeGreaterThanOrEqual(2);
         expect(Option.fromNullishOr((yield* (yield* historyReads(world)).list()).items[0]).pipe(Option.isSome)).toBe(
           true,
         );

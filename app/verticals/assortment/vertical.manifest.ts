@@ -64,6 +64,8 @@ import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-gu
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { StableRuleDetailApi } from './shared/apis/stable-rule-detail.ts';
 import { stableRuleDetailRead } from './src/api/stable-rule-detail.read.ts';
+import { SetSourceProductVisibilityActionApi } from './shared/apis/set-source-product-visibility-action.ts';
+import { setSourceProductVisibilityAction } from './src/actions/set-source-product-visibility.action.ts';
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
@@ -291,6 +293,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       replaceApplicabilityBindingAction,
       replaceClosedAssortmentBoundaryAction,
       retireRuleAction,
+      setSourceProductVisibilityAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -308,6 +311,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'rule-revision-detail': RuleRevisionDetailApi,
       'seal-counterparty-discovery-coverage': SealCounterpartyDiscoveryCoverageApi,
       'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
+      'set-source-product-visibility-action': SetSourceProductVisibilityActionApi,
       'stable-rule-detail': StableRuleDetailApi,
       'storefront-product-listing': StorefrontProductListingApi,
       'storefront-product-visibility': StorefrontProductVisibilityApi,
@@ -384,6 +388,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         registration: sealGuestDiscoveryCoverageRead,
       },
       { apiKey: 'stable-rule-detail', operationKey: 'stableRuleDetail.execute', registration: stableRuleDetailRead },
+      {
+        apiKey: 'set-source-product-visibility-action',
+        operationKey: 'setSourceProductVisibilityAction.execute',
+        registration: setSourceProductVisibilityAction,
+      },
       {
         apiKey: 'storefront-product-listing',
         operationKey: 'storefrontProductListing.execute',

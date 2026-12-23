@@ -1,3 +1,10 @@
+import type { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
+import {
+  loadGatewayModuleBindingOf,
+  admitIntegrationCredential,
+  ModuleCredentialEnrolmentSourceLive,
+  loadGatewayModuleBindings,
+} from './auth/gateway-delegation-policy.ts';
 import { PeopleSearchReadLive } from '@app/core-runtime/people/search';
 import { ShellPeopleSystemSearchLive } from './modules/shell-system-search.ts';
 import { requestPeopleSearchRebuild } from './people-search-rebuild.ts';
@@ -20,11 +27,6 @@ import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusa
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import {
-  admitIntegrationCredential,
-  ModuleCredentialEnrolmentSourceLive,
-  loadGatewayModuleBindings,
-} from './auth/gateway-delegation-policy.ts';
 import {
   delegationNamespaceRegistryEffect,
   delegationNamespaceRegistryOf,
@@ -107,6 +109,7 @@ import {
   assetCurrentRead,
   assetMetadataRead,
   renameDisplayFilenameAction,
+  changeDocumentLinkAction,
   uploadAssetAction,
   tenantThemeRead,
   saveTenantThemeAction,
@@ -164,12 +167,15 @@ import {
   References,
   Result,
   Schema,
+  Stream,
   Tracer,
   Logger,
 } from 'effect';
 import type { Types } from 'effect';
 import { FetchHttpClient, HttpClient, HttpRouter, HttpServerRequest, UrlParams } from 'effect/http';
 import { authenticationQueryRedactions } from '@app/shared-contracts/credential-url';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { Hex } from 'effect/encoding';
 import { Reactivity } from 'effect/reactivity';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from './database-identity-enrollment.ts';
 import { flow } from 'effect/Function';
@@ -178,6 +184,9 @@ import {
   TrustedCompanyPrincipalContextSchema,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime/actions/principal-context';
+import { hasPublicMediaSignature, PUBLIC_MEDIA_MIME_TYPES } from '@app/core-runtime/media/public-use-contract';
+import { UploadAssetPayloadSchema } from '@app/core-runtime/media/upload-contract';
+import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
 import {
   assetByteSourceRead,
   assetDownloadRead,
@@ -185,11 +194,14 @@ import {
   confirmAssetAction,
   confirmAssetRequest,
   confirmReservedUpload,
+  disposalAttemptKey,
+  disposeMediaContent,
   downloadResponseHeaders,
   ingestMediaBytes,
   integrityRecordRequest,
   isMediaFailure,
   loadS3ObjectStorageConfig,
+  isCallersReservation,
   logMediaRecovery,
   makeS3ObjectStorage,
   mediaAssetNotFound,
@@ -202,8 +214,11 @@ import {
   mediaUnavailable,
   ObjectStorage,
   parseContentLength,
+  ProvenMediaDisposalFinding,
   ProvenMediaIntegrityFinding,
+  recordAssetDisposalOutcomeAction,
   recordAssetIntegrityFailureAction,
+  requestAssetDisposalAction,
   StoredMediaObjectVerification,
   streamConfirmedBytes,
   unconfiguredObjectStorage,
@@ -370,11 +385,14 @@ import type {
   ResolvedModuleTarget,
   ResolveModuleTargetPayload,
   ResolveModuleTargetsPayload,
+  MediaActionProblem,
+  ShellContentErasedProblem,
   ShellLengthRequiredProblem,
   ShellInvalidRequestProblem,
   ShellPolicyConflictProblem,
   ShellPolicyUnprocessableProblem,
   ShellPreconditionRequiredProblem,
+  ShellRateLimitedProblem,
   ShellSearchRestartRequiredProblem,
   ShellSelectionRequiredProblem,
   ShellReloadRequiredProblem,
@@ -438,7 +456,7 @@ import {
   ExternalIdentityProviderContextAccessLive,
   ExternalIdentityProviderDeploymentLive,
 } from './auth/external-identity-provider-deployment.ts';
-import type { AuthenticationRuntimeError, SwitchTenantRuntimeError } from './auth/errors.ts';
+import type { AuthenticationRuntimeError, StaffSignInThrottled, SwitchTenantRuntimeError } from './auth/errors.ts';
 import {
   GatewayIssuer,
   GatewayIssuerLive,
@@ -453,7 +471,7 @@ import {
   externalIdentityGroupLive,
   externalIdentityWorkloadAuthorizationLive,
 } from './auth/external-identity/index.ts';
-import { ExternalIdentityNotInstalledLive } from './auth/external-identity-runtime.ts';
+import { ExternalIdentityNotInstalledLive, SessionSubjectInstallation } from './auth/external-identity-runtime.ts';
 import type { ExternalIdentityDeploymentLayer } from './auth/external-identity-runtime.ts';
 import type { GatewayIssuerError } from './auth/gateway-issuer.ts';
 import { GatewayTimings, observeGatewayPhase } from './auth/gateway-timing.ts';
@@ -754,7 +772,7 @@ const failApiKeyGatewayProblem = <Failure extends GatewayContextProblem>(gateway
 
 const hasCompanyScope = Schema.is(TrustedCompanyPrincipalContextSchema);
 
-const failIdentityProblem = (problem: IdentityProblem) =>
+const failIdentityProblem = <Problem extends MediaActionProblem>(problem: Problem) =>
   (Predicate.isTagged(problem, 'ShellAuthenticationRequiredProblem') ? bearerChallenge : Effect.void).pipe(
     Effect.andThen(Effect.fail(problem)),
   );
@@ -990,6 +1008,23 @@ const problem = (error: AuthenticationRuntimeError): AuthenticationProblem =>
     Match.exhaustive,
   );
 
+const signInProblem = (
+  error: AuthenticationRuntimeError | StaffSignInThrottled,
+): AuthenticationProblem | ShellRateLimitedProblem =>
+  Match.value(error).pipe(
+    Match.tag('StaffSignInThrottled', ({ retryAfterSeconds }) =>
+      extendedProblemDetails(
+        'ShellRateLimitedProblem',
+        'Too many sign-in attempts. Please try again later.',
+        429,
+        'Sign-in rate limited',
+        'https://ontos.dev/problems/sign-in-rate-limited',
+        { retryAfterSeconds },
+      ),
+    ),
+    Match.orElse(problem),
+  );
+
 const currentAccessBlockedResponse = (session: Extract<ShellContextResult, { readonly state: 'access_blocked' }>) => ({
   identity: session.identity,
   state: 'access_blocked' as const,
@@ -1101,6 +1136,16 @@ const shellAuthenticationRequiredProblem = (): ShellAuthenticationRequiredProble
     'https://ontos.dev/problems/shell-authentication-required',
   );
 
+/** The same declared 401 for a caller that sent an API key: it never tells a machine to sign in to the Shell. */
+const apiKeyAuthenticationRequiredProblem = (): ShellAuthenticationRequiredProblem =>
+  problemDetails(
+    'ShellAuthenticationRequiredProblem',
+    'A valid API key is required.',
+    401,
+    'API key authentication required',
+    'https://ontos.dev/problems/api-key-authentication-required',
+  );
+
 const shellCapabilityUnavailableProblem = (): ShellCapabilityUnavailableProblem =>
   extendedProblemDetails(
     'ShellCapabilityUnavailableProblem',
@@ -1127,6 +1172,15 @@ const shellLengthRequiredProblem = (): ShellLengthRequiredProblem =>
     411,
     'Content length required',
     'https://ontos.dev/problems/content-length-required',
+  );
+
+const shellContentErasedProblem = (): ShellContentErasedProblem =>
+  problemDetails(
+    'ShellContentErasedProblem',
+    'The content of this file was erased.',
+    410,
+    'Content erased',
+    'https://ontos.dev/problems/content-erased',
   );
 
 const shellSelectionRequiredProblem = (): ShellSelectionRequiredProblem =>
@@ -1245,7 +1299,9 @@ const identityActionPolicyProblem = (
   return shellCapabilityUnavailableProblem();
 };
 
-const identityApiKeyRateLimitedProblem = (rateLimit: IdentityApiKeyRateLimited): IdentityProblem =>
+const identityApiKeyRateLimitedProblem = (
+  rateLimit: Pick<IdentityApiKeyRateLimited, 'retryAfterSeconds'>,
+): IdentityProblem =>
   extendedProblemDetails(
     'ShellRateLimitedProblem',
     'The credential provider rate limit was exceeded.',
@@ -1419,8 +1475,19 @@ const authenticationGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'au
           yield* noStore;
           const authentication = yield* AuthenticationService;
           const result = yield* authentication
-            .signIn(payload.email, Redacted.value(payload.password), requestHeaders(request.headers))
-            .pipe(Effect.mapError(problem));
+            .signIn(payload.email, payload.password, requestHeaders(request.headers))
+            .pipe(
+              Effect.mapError(signInProblem),
+              Effect.tapErrorTag('ShellRateLimitedProblem', ({ retryAfterSeconds }) =>
+                HttpEffect.appendPreResponseHandler((_request, response) =>
+                  response.pipe(
+                    noStoreResponse,
+                    HttpServerResponse.setHeader('retry-after', String(retryAfterSeconds)),
+                    Effect.succeed,
+                  ),
+                ),
+              ),
+            );
           yield* forwardSetCookieHeaders(result.setCookieHeaders);
           return yield* decodeResponse(
             SignInResponseSchema,
@@ -3321,6 +3388,54 @@ export const issueApiKeyContext = Effect.fn('ShellGateway.issueApiKeyContext')(f
     Effect.catch((error) => pipe(error, gatewayIssuerProblem, failGatewayProblem)),
   );
 });
+/** Core Media ingest and own-upload metadata opt into tenant API keys; a supplied key never falls back to a session. */
+const resolveCoreMediaIngressPrincipal = Effect.fn('CoreMedia.resolveIngressPrincipal')(function* resolveIngress(
+  request: RequestWithHeaders,
+) {
+  const rawKey = headerValue(request.headers, 'x-api-key');
+  if (rawKey !== undefined) {
+    yield* noStore;
+    const legalEntityId = headerValue(request.headers, 'x-legal-entity-id');
+    // The key is judged first: the company header of a caller whose key is not accepted is never answered about.
+    const malformedLegalEntityId =
+      legalEntityId !== undefined && !Schema.is(Schema.String.check(Schema.isUUID()))(legalEntityId);
+    const identity = yield* resolveApiKeyGatewayPrincipal(
+      rawKey,
+      malformedLegalEntityId ? undefined : legalEntityId,
+    ).pipe(
+      Effect.mapError((error): IdentityProblem =>
+        Match.value(error).pipe(
+          Match.tags({
+            GatewayAuthenticationRequiredProblem: apiKeyAuthenticationRequiredProblem,
+            GatewayForbiddenProblem: shellTargetForbiddenProblem,
+            GatewayRateLimitedProblem: identityApiKeyRateLimitedProblem,
+            GatewayUnavailableProblem: shellCapabilityUnavailableProblem,
+          }),
+          Match.exhaustive,
+        ),
+      ),
+    );
+    // Native API-key resolution excludes Core system principals; never create their attestation at this edge.
+    if (identity.principalKind !== 'integration' && identity.principalKind !== 'service') {
+      return yield* failIdentityProblem(shellTargetForbiddenProblem());
+    }
+    if (malformedLegalEntityId) {
+      return yield* failIdentityProblem(shellPolicyUnprocessableProblem());
+    }
+    const principal: TrustedPrincipalContext = identity.principal;
+    return { principal };
+  }
+  const authentication = yield* AuthenticationService;
+  const resolved = yield* authentication
+    .resolveTenantContext(requestHeaders(request.headers))
+    .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+  yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+  if (resolved.state !== 'authenticated') {
+    return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+  }
+  return { principal: resolved.principal };
+});
+
 /** Forward the caller’s safe correlation ID to the owner; defect logs prefer the edge request ID. */
 const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* symmyCorrelation(
   request: HttpServerRequest.HttpServerRequest,
@@ -4604,14 +4719,7 @@ const coreReadAssetMetadataGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeAssetMetadata', ({ payload, request }) =>
       Effect.gen(function* executeAssetMetadataCoreRead() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
         const runtime = yield* ReadRuntime;
         return yield* runtime
           .runRead({
@@ -4720,9 +4828,29 @@ const settleReservedUpload = Effect.fn('shell.coreMedia.settleReservedUpload')(f
   if (Option.isNone(offered)) {
     return yield* mediaUnavailable('The reserved asset could not be read');
   }
-  return yield* confirmReservedUpload<Failure, Exclude<Requirements, StoredMediaObjectVerification>>({
+  const actions = yield* ActionRuntime;
+  // The same attempt as `run`, under the same key, told that an uncertain answer is the expected one.
+  const decide = actions.runAction({
+    expectedFailureTag: 'MediaIngestUncertain',
+    payload,
+    principal,
+    registration: confirmAssetAction,
+    savedReply: 'answer',
+    transport,
+  });
+  return yield* confirmReservedUpload<
+    Failure | Effect.Error<typeof decide>,
+    Exclude<Requirements | Effect.Services<typeof decide>, StoredMediaObjectVerification>
+  >({
     asset: offered.value,
-    confirm: (verification) => run.pipe(Effect.provideService(StoredMediaObjectVerification, verification)),
+    confirm: (verification, beforeReadBack) => {
+      const attempt: Effect.Effect<
+        ConfirmAssetResult,
+        Failure | Effect.Error<typeof decide>,
+        Requirements | Effect.Services<typeof decide>
+      > = beforeReadBack === true ? decide : run;
+      return attempt.pipe(Effect.provideService(StoredMediaObjectVerification, verification));
+    },
     mediaAssetRef,
     principalId: principal.principalId,
     selectedLegalEntityId: principal.legalEntityId,
@@ -4740,11 +4868,12 @@ const provideConfirmAssetEvidence =
 // @ontos-core-action rename-display-filename
 const coreActionRenameDisplayFilenameProblem = (
   error: ActionCoreError | typeof renameDisplayFilenameAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(renameDisplayFilenameAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
         }),
         Match.exhaustive,
@@ -4788,12 +4917,13 @@ const coreActionRenameDisplayFilenameGroupLive = HttpApiBuilder.group(
 // @ontos-core-action confirm-asset
 const coreActionConfirmAssetProblem = (
   error: ActionCoreError | typeof confirmAssetAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(confirmAssetAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
           MediaContentConflict: shellPolicyConflictProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaIngestUncertain: shellCapabilityUnavailableProblem,
           MediaIntegrityFailed: shellPolicyUnprocessableProblem,
           MediaNotReady: shellPolicyConflictProblem,
@@ -4809,21 +4939,15 @@ const coreActionConfirmAssetGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeConfirmAsset', ({ headers, payload, request }) =>
       Effect.gen(function* executeConfirmAssetCoreAction() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
+
         const idempotencyKey = yield* requiredIdempotencyKey(headers);
         const correlationId = correlationFromRequest(request);
         const runtime = yield* ActionRuntime;
         return yield* provideConfirmAssetEvidence({
           payload,
           principal: resolved.principal,
-          transport: { correlationId },
+          transport: { correlationId, idempotencyKey },
         })(
           runtime.runAction({
             payload,
@@ -4840,7 +4964,6 @@ const coreActionConfirmAssetGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
-
 // @ontos-core-action upload-asset
 const coreActionUploadAssetProblem = (
   error: ActionCoreError | typeof uploadAssetAction.descriptor.domainErrorSchema.Type,
@@ -4862,14 +4985,8 @@ const coreActionUploadAssetGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeUploadAsset', ({ headers, payload, request }) =>
       Effect.gen(function* executeUploadAssetCoreAction() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
+
         const idempotencyKey = yield* requiredIdempotencyKey(headers);
         const correlationId = correlationFromRequest(request);
         const runtime = yield* ActionRuntime;
@@ -4986,14 +5103,65 @@ const coreActionAttachTenantThemeGroupLive = HttpApiBuilder.group(
     ),
 );
 
+// @ontos-core-action change-document-link
+const coreActionChangeDocumentLinkProblem = (
+  error: ActionCoreError | typeof changeDocumentLinkAction.descriptor.domainErrorSchema.Type,
+): MediaActionProblem =>
+  Schema.is(changeDocumentLinkAction.descriptor.domainErrorSchema)(error)
+    ? Match.value(error).pipe(
+        Match.tags({
+          MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
+          MediaForbidden: shellTargetForbiddenProblem,
+          MediaUnavailable: shellCapabilityUnavailableProblem,
+        }),
+        Match.exhaustive,
+      )
+    : identityProblem(error);
+
+const coreActionChangeDocumentLinkGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreActionChangeDocumentLink',
+  (handlers) =>
+    handlers.handle('executeChangeDocumentLink', ({ headers, payload, request }) =>
+      Effect.gen(function* executeChangeDocumentLinkCoreAction() {
+        const authentication = yield* AuthenticationService;
+        const resolved = yield* authentication
+          .resolveTenantContext(requestHeaders(request.headers))
+          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+        if (resolved.state !== 'authenticated') {
+          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+        }
+        const idempotencyKey = yield* requiredIdempotencyKey(headers);
+        const correlationId = correlationFromRequest(request);
+        const runtime = yield* ActionRuntime;
+        return yield* runtime
+          .runAction({
+            payload,
+            principal: resolved.principal,
+            registration: changeDocumentLinkAction,
+            savedReply: 'answer',
+            transport: { correlationId, idempotencyKey },
+          })
+          .pipe(Effect.catch((error) => pipe(error, coreActionChangeDocumentLinkProblem, failIdentityProblem)));
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell Core Action defect', () =>
+          failIdentityProblem(shellInternalProblem()),
+        ),
+      ),
+    ),
+);
+
 // @ontos-core-action grant-public-use
 const coreActionGrantPublicUseProblem = (
   error: ActionCoreError | typeof grantPublicUseAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(grantPublicUseAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaNotReady: shellPolicyConflictProblem,
           MediaTypeNotPublic: shellPolicyUnprocessableProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
@@ -5083,7 +5251,78 @@ const coreActionRevokePublicUseGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
+
 // @ontos-codesmith-core-action-server-groups:end
+
+/**
+ * The one delivery of exact bytes, for whoever asks: the governed `download` Core Read decides afresh as `principal`,
+ * and only an allowed decision opens the stored object, behind the verifier. `HEAD` stats it and reads no byte.
+ */
+const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function* deliverCoreMediaBytes(input: {
+  /** Named only by a document owner workload; the download Read matches it against the asset's links. */
+  readonly documentRef?: typeof LinkedDocumentRefSchema.Type | undefined;
+  readonly mediaAssetId: string;
+  readonly principal: TrustedPrincipalContext;
+  readonly request: HttpServerRequest.HttpServerRequest;
+  readonly statOnly?: boolean | undefined;
+}) {
+  const runtime = yield* ReadRuntime;
+  let offered = Option.none<MediaVerifiableAssetOffer>();
+  // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
+  const mediaAssetRef = {
+    moduleId: 'core.media',
+    resourceId: input.mediaAssetId,
+    resourceType: 'core.media.asset',
+    tenantId: input.principal.tenantId,
+  } as const;
+  const authorization = yield* runtime
+    .runRead({
+      input: input.documentRef === undefined ? { mediaAssetRef } : { documentRef: input.documentRef, mediaAssetRef },
+      principal: input.principal,
+      registration: assetDownloadRead,
+      transport: { correlationId: correlationFromRequest(input.request) },
+    })
+    .pipe(
+      Effect.provideService(MediaDownloadSource, {
+        offer: (asset) =>
+          Effect.sync(() => {
+            offered = Option.some(asset);
+          }),
+      }),
+      Effect.catch((error) =>
+        Match.value(error).pipe(
+          Match.tag('MediaContentErased', () => failIdentityProblem(shellContentErasedProblem())),
+          Match.tag('MediaNotReady', () => failIdentityProblem(shellPolicyConflictProblem())),
+          Match.orElse((other) => pipe(other, identityProblem, failIdentityProblem)),
+        ),
+      ),
+    );
+  // The Read offered the stored object's facts after its decision; they are used only now that it completed.
+  if (Option.isNone(offered)) {
+    return yield* failIdentityProblem(shellCapabilityUnavailableProblem());
+  }
+  // HEAD falls back to this GET route: it is its own decision too. It stats the stored object and reads no byte,
+  // so it never answers success for an object GET would refuse before its first byte.
+  if (input.statOnly === true || input.request.method === 'HEAD') {
+    yield* checkConfirmedBytes(offered.value).pipe(
+      Effect.catchTags({
+        MediaContentErased: () => failIdentityProblem(shellContentErasedProblem()),
+        MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
+        MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
+      }),
+    );
+    return HttpServerResponse.empty({ headers: downloadResponseHeaders(authorization) });
+  }
+  const download = yield* streamConfirmedBytes(offered.value, authorization).pipe(
+    Effect.catchTags({
+      MediaContentErased: () => failIdentityProblem(shellContentErasedProblem()),
+      MediaIntegrityFailed: () => failIdentityProblem(shellPolicyUnprocessableProblem()),
+      MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
+      MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
+    }),
+  );
+  return HttpServerResponse.stream(download.body, { headers: downloadResponseHeaders(authorization) });
+});
 
 /**
  * Core Media byte delivery (#1443 download, #1436 transfer). Each request is its own decision: it authenticates,
@@ -5103,59 +5342,11 @@ const coreMediaDownloadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 
       if (resolved.state !== 'authenticated') {
         return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
       }
-      const runtime = yield* ReadRuntime;
-      let offered = Option.none<MediaVerifiableAssetOffer>();
-      const authorization = yield* runtime
-        .runRead({
-          input: {
-            // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
-            mediaAssetRef: {
-              moduleId: 'core.media',
-              resourceId: params.mediaAssetId,
-              resourceType: 'core.media.asset',
-              tenantId: resolved.principal.tenantId,
-            },
-          },
-          principal: resolved.principal,
-          registration: assetDownloadRead,
-          transport: { correlationId: correlationFromRequest(request) },
-        })
-        .pipe(
-          Effect.provideService(MediaDownloadSource, {
-            offer: (asset) =>
-              Effect.sync(() => {
-                offered = Option.some(asset);
-              }),
-          }),
-          Effect.catch((error) =>
-            Predicate.isTagged(error, 'MediaNotReady')
-              ? failIdentityProblem(shellPolicyConflictProblem())
-              : pipe(error, identityProblem, failIdentityProblem),
-          ),
-        );
-      // The Read offered the stored object's facts after its decision; they are used only now that it completed.
-      if (Option.isNone(offered)) {
-        return yield* failIdentityProblem(shellCapabilityUnavailableProblem());
-      }
-      // HEAD falls back to this GET route: it is its own decision too. It stats the stored object and reads no byte,
-      // so it never answers success for an object GET would refuse before its first byte.
-      if (request.method === 'HEAD') {
-        yield* checkConfirmedBytes(offered.value).pipe(
-          Effect.catchTags({
-            MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
-            MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
-          }),
-        );
-        return HttpServerResponse.empty({ headers: downloadResponseHeaders(authorization) });
-      }
-      const download = yield* streamConfirmedBytes(offered.value, authorization).pipe(
-        Effect.catchTags({
-          MediaIntegrityFailed: () => failIdentityProblem(shellPolicyUnprocessableProblem()),
-          MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
-          MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
-        }),
-      );
-      return HttpServerResponse.stream(download.body, { headers: downloadResponseHeaders(authorization) });
+      return yield* deliverCoreMediaBytes({
+        mediaAssetId: params.mediaAssetId,
+        principal: resolved.principal,
+        request,
+      });
     }).pipe(
       recoverUnexpectedDefect(request, 'Unexpected Core Media download defect', () =>
         failIdentityProblem(shellInternalProblem()),
@@ -5164,9 +5355,109 @@ const coreMediaDownloadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 
   ),
 );
 
+/** The one Core Media workload of the first document owner (#1791): it carries no other capability. */
+const catalogDocumentDownloadWorkload = registerSystemWorkload({ jobKey: 'core.media.catalog-document-download' });
+const CATALOG_APP_ID = 'catalog';
+
+/**
+ * Authenticates one module deployment (`appId`) by the module credential it already holds, and only while that credential
+ * attests exactly the installed app, build and composition and Core still resolves it: an active binding of an active
+ * `service` principal in an active tenant, the same admission as the delegated issuance. Any other key, a person's or
+ * another module's, is refused. The module's principal lives in the platform tenant and serves every tenant, so its tenant
+ * is not compared with the asset's: the asset's tenant is bounded by that tenant's own workload enrolment.
+ */
+const authenticateMediaModuleCaller = Effect.fn('ShellCoreMedia.authenticateModuleCaller')(
+  function* authenticateMediaModuleCaller(appId: string, rawKey: string | undefined) {
+    if (rawKey === undefined || rawKey.trim().length === 0) {
+      return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+    }
+    const keys = yield* ApiKeyService;
+    const verified = yield* keys
+      .verify(rawKey.trim())
+      .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+    const attested = yield* loadGatewayModuleBindingOf(verified.providerKeyId).pipe(
+      Effect.catchTag('InstalledModuleCatalogUnavailableError', () =>
+        failIdentityProblem(shellCapabilityUnavailableProblem()),
+      ),
+      Effect.catchTag('GatewayDelegationPolicyUnavailable', () =>
+        failIdentityProblem(shellCapabilityUnavailableProblem()),
+      ),
+    );
+    const catalog = yield* ShellInstalledModuleCatalog;
+    const installed = yield* catalog.load.pipe(
+      Effect.catchTag('InstalledModuleCatalogUnavailableError', () =>
+        failIdentityProblem(shellCapabilityUnavailableProblem()),
+      ),
+    );
+    const binding = Option.getOrUndefined(attested);
+    const contract = installed.contracts.find((candidate) => candidate.deployment.appId === appId);
+    if (
+      binding?.sourceAppId !== appId ||
+      binding.compositionRevision !== installed.composition.revision ||
+      binding.sourceBuildMarker !== contract?.deployment.buildMarker
+    ) {
+      return yield* failIdentityProblem(shellTargetForbiddenProblem());
+    }
+    const caller = yield* (yield* PrincipalResolver)
+      .resolveBetterAuthApiKey(verified.providerKeyId)
+      .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+    if (caller.principalKind !== 'service') {
+      return yield* failIdentityProblem(shellTargetForbiddenProblem());
+    }
+    return yield* Effect.void;
+  },
+);
+
+/**
+ * The byte transport of the document owner (#1791). Catalog authenticates as its deployment; the Shell, which alone holds
+ * the object store, then runs the download as the asset tenant's one enrolled workload of that owner. The `download` Read
+ * still requires an active link of the exact asset to the exact document the caller names, so neither the credential
+ * nor the enrolment alone opens anything. The workload selects no company: only a company-less asset is delivered this way.
+ */
+const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreMediaDocumentDownload',
+  (handlers) =>
+    handlers.handle('downloadDocumentAsset', ({ headers, payload, request }) =>
+      Effect.gen(function* downloadCatalogDocumentAsset() {
+        yield* authenticateMediaModuleCaller(CATALOG_APP_ID, headers['x-api-key']);
+        const crypto = yield* SecureRandom.SecureRandom;
+        const runReference = yield* crypto.uuidV4();
+        const resolver = yield* SystemPrincipalContextResolver;
+        const principal = yield* resolver
+          .resolveEnrolled({
+            registration: catalogDocumentDownloadWorkload,
+            runReference,
+            tenantId: payload.mediaAssetRef.tenantId,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              failIdentityProblem(
+                Predicate.isTagged(error, 'SystemPrincipalContextDeniedError')
+                  ? shellTargetForbiddenProblem()
+                  : shellCapabilityUnavailableProblem(),
+              ),
+            ),
+          );
+        return yield* deliverCoreMediaBytes({
+          documentRef: payload.documentRef,
+          mediaAssetId: payload.mediaAssetRef.resourceId,
+          principal,
+          request,
+          statOnly: payload.statOnly,
+        });
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Core Media document download defect', () =>
+          failIdentityProblem(shellInternalProblem()),
+        ),
+      ),
+    ),
+);
+
 /**
  * The failure of a Core Media upload as the client sees it: the media outcomes keep the status ERRORS.md gives them
- * (403 refused capability, 404 absent, foreign or another principal's, 409 state or content conflict, 411 body of unstated length,
+ * (403 refused capability, 404 absent, foreign or another principal's, 409 state or content conflict, 410 disposed content,
+ * 411 body of unstated length,
  * 422 proven corruption, 503 uncertain or unavailable), and every Action or Read failure of the confirm step keeps
  * its identity mapping. No problem carries a key, a digest, a locator or a provider message.
  */
@@ -5179,6 +5470,8 @@ const mediaUploadProblem = (error: IdentityRuntimeError | MediaFailure): MediaUp
       ActionRequestHashConflict: shellPolicyConflictProblem,
       MediaAssetNotFound: shellTargetNotFoundProblem,
       MediaContentConflict: shellPolicyConflictProblem,
+      MediaContentErased: shellContentErasedProblem,
+      MediaDisposalBlocked: shellPolicyConflictProblem,
       MediaForbidden: shellTargetForbiddenProblem,
       MediaIngestUncertain: shellCapabilityUnavailableProblem,
       MediaIntegrityFailed: shellPolicyUnprocessableProblem,
@@ -5197,6 +5490,256 @@ const privateUploadResponse = HttpEffect.appendPreResponseHandler((_request, res
 );
 
 /**
+ * The byte hop and the confirm of one reserved asset for one authenticated principal: the reserved row is read
+ * through the `authenticated_principal` byte-source Read, the request body is streamed into the object store outside
+ * any Core transaction, and the confirm Action, run as the same principal, seals the asset `ready`.
+ */
+const readReservedMediaAsset = Effect.fn('ShellCoreMedia.readReservedAsset')(function* readReservedMediaAsset(
+  principal: TrustedPrincipalContext,
+  mediaAssetRef: MediaAssetRef,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const reads = yield* ReadRuntime;
+  let offered = Option.none<MediaByteSourceOffer>();
+  yield* reads
+    .runRead({
+      input: { mediaAssetRef },
+      // A copy of a machine principal would lose the provenance Core trusts it by, so only a selection is stripped.
+      principal: principal.legalEntityId === undefined ? principal : withoutSelectedLegalEntity(principal),
+      registration: assetByteSourceRead,
+      transport: { correlationId: correlationFromRequest(request) },
+    })
+    .pipe(
+      Effect.provideService(MediaByteSource, {
+        offer: (asset) =>
+          Effect.sync(() => {
+            offered = Option.some(asset);
+          }),
+      }),
+      Effect.mapError(mediaUploadProblem),
+    );
+  // The Read offered the reserved row after its decision; it is used only now that the Read completed.
+  if (Option.isNone(offered)) {
+    return yield* Effect.fail(shellCapabilityUnavailableProblem());
+  }
+  return offered.value;
+});
+
+const receiveCoreMediaBytes = Effect.fn('ShellCoreMedia.receiveBytes')(function* receiveCoreMediaBytes<BodyError>(
+  principal: TrustedPrincipalContext,
+  mediaAssetRef: MediaAssetRef,
+  request: HttpServerRequest.HttpServerRequest,
+  body: Stream.Stream<Uint8Array, BodyError>,
+) {
+  const correlationId = correlationFromRequest(request);
+  const asset = yield* readReservedMediaAsset(principal, mediaAssetRef, request);
+  const actions = yield* ActionRuntime;
+  // Each request is its own fresh decision of the confirm capability, even when two requests share a correlation
+  // and a clock reading; the asset row arbitrates, never the key.
+  const [nanos, first, second] = yield* Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], {
+    concurrency: 1,
+  });
+  const attempt = `${correlationId}\0${nanos}\0${first}\0${second}`;
+  const confirmation = confirmAssetRequest(mediaAssetRef, attempt);
+  const lateWrite = confirmAssetRequest(mediaAssetRef, `${attempt}\0late-write`);
+  return yield* ingestMediaBytes({
+    asset,
+    body,
+    confirm: (verification, beforeBytes) => {
+      // A late write is reported after this attempt's invocation ended: it is a request of its own.
+      const { idempotencyKey, payload } = verification.outcome === 'late_write_left' ? lateWrite : confirmation;
+      return actions
+        .runAction({
+          expectedFailureTag: beforeBytes === true ? 'MediaIngestUncertain' : undefined,
+          payload,
+          principal,
+          registration: confirmAssetAction,
+          transport: { correlationId, idempotencyKey },
+        })
+        .pipe(Effect.provideService(StoredMediaObjectVerification, verification));
+    },
+    // Read again after the bytes moved, when a disposal may have been accepted in between.
+    contentDisposed: readReservedMediaAsset(principal, mediaAssetRef, request).pipe(
+      Effect.map((current) => current.contentDisposalRequestedAt !== null),
+    ),
+    contentLength: parseContentLength(headerValue(request.headers, 'content-length')),
+    mediaAssetRef,
+    principalId: principal.principalId,
+    selectedLegalEntityId: principal.legalEntityId,
+  }).pipe(Effect.mapError(mediaUploadProblem));
+});
+
+/** The one module that stores images it fetched itself, the workload it stores them as, and the largest one. */
+const SYMMY_APP_ID = 'symmy-integration';
+const moduleIngestWorkload = registerSystemWorkload({ jobKey: 'core.media.module-ingest' });
+const MODULE_ASSET_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * The module credential serves every Tenant, so what bounds it is the named Tenant's own enrolment of the ingest
+ * workload: a Tenant without one is refused.
+ */
+const resolveModuleIngestPrincipal = Effect.fn('ShellCoreMedia.resolveModuleIngest')(
+  function* resolveModuleIngestPrincipal(tenantId: string) {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const resolver = yield* SystemPrincipalContextResolver;
+    return yield* resolver
+      .resolveEnrolled({ registration: moduleIngestWorkload, runReference: yield* crypto.uuidV4(), tenantId })
+      .pipe(
+        Effect.catch((error) =>
+          failIdentityProblem(
+            Predicate.isTagged(error, 'SystemPrincipalContextDeniedError')
+              ? shellTargetForbiddenProblem()
+              : shellCapabilityUnavailableProblem(),
+          ),
+        ),
+      );
+  },
+);
+
+interface ReceivedModuleBytes {
+  length: number;
+  readonly parts: Uint8Array[];
+}
+
+/**
+ * The whole image of a module upload, read before anything is reserved: no more than its stated length, and bytes
+ * that are the declared image and have the declared digest. What fails here leaves no asset behind.
+ */
+const readModuleAsset = Effect.fn('ShellCoreMedia.readModuleAsset')(function* readModuleAsset(
+  request: HttpServerRequest.HttpServerRequest,
+  declared: { readonly byteSize: number; readonly contentSha256: string; readonly mimeType: string },
+) {
+  const chunks = yield* request.stream.pipe(
+    Stream.mapError(() => shellCapabilityUnavailableProblem()),
+    Stream.runFoldEffect(
+      (): ReceivedModuleBytes => ({ length: 0, parts: [] }),
+      (received, chunk) => {
+        received.parts.push(chunk);
+        received.length += chunk.byteLength;
+        return received.length > declared.byteSize
+          ? Effect.fail(shellPolicyConflictProblem())
+          : Effect.succeed(received);
+      },
+    ),
+  );
+  if (chunks.length !== declared.byteSize) {
+    return yield* Effect.fail(shellPolicyConflictProblem());
+  }
+  const bytes = new Uint8Array(chunks.length);
+  let offset = 0;
+  for (const part of chunks.parts) {
+    bytes.set(part, offset);
+    offset += part.byteLength;
+  }
+  if (!hasPublicMediaSignature(declared.mimeType, bytes) || Hex.encode(sha256(bytes)) !== declared.contentSha256) {
+    return yield* failIdentityProblem(shellPolicyUnprocessableProblem());
+  }
+  return bytes;
+});
+
+/** A grant answers the current public id when there is one, so every request states its own. */
+const grantModuleAsset = Effect.fn('ShellCoreMedia.grantModuleAsset')(function* grantModuleAsset(
+  principal: TrustedPrincipalContext,
+  mediaAssetRef: MediaAssetRef,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const actions = yield* ActionRuntime;
+  return yield* actions
+    .runAction({
+      payload: { mediaAssetRef },
+      principal,
+      registration: grantPublicUseAction,
+      transport: { correlationId: correlationFromRequest(request), idempotencyKey: yield* crypto.uuidV4() },
+    })
+    .pipe(Effect.catch((error) => pipe(error, coreActionGrantPublicUseProblem, failIdentityProblem)));
+});
+
+/**
+ * One image a module stored for its own records. The module authenticates as its deployment; the Shell, which alone
+ * holds the object store, reserves the asset, takes its bytes, seals it and publishes it for the Storefront as the
+ * Tenant's one enrolled `core.media.module-ingest` workload, so a Tenant without that enrolment stores nothing. A
+ * repeated request with the same key completes the same asset.
+ */
+const coreMediaModuleIngestGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreMediaModuleIngest',
+  (handlers) =>
+    handlers
+      .handle('ingestModuleAsset', ({ headers, request }) =>
+        Effect.gen(function* ingestModuleAsset() {
+          yield* privateUploadResponse;
+          yield* authenticateMediaModuleCaller(SYMMY_APP_ID, headers['x-api-key']);
+          const byteSize = parseContentLength(headerValue(request.headers, 'content-length'));
+          if (byteSize === undefined) {
+            return yield* Effect.fail(shellLengthRequiredProblem());
+          }
+          const mimeType = headers['content-type'];
+          if (byteSize > MODULE_ASSET_MAX_BYTES || !PUBLIC_MEDIA_MIME_TYPES.includes(mimeType)) {
+            return yield* failIdentityProblem(shellPolicyUnprocessableProblem());
+          }
+          const payload = yield* Schema.decodeUnknownEffect(UploadAssetPayloadSchema)({
+            declaredByteSize: byteSize,
+            declaredContentSha256: headers['x-media-content-sha256'],
+            displayFilename: headers['x-media-file-name'],
+            ingestionSource: 'integration',
+            mimeType,
+          }).pipe(Effect.catchTag('SchemaError', () => failIdentityProblem(shellPolicyUnprocessableProblem())));
+          // The body is read only for a Tenant that enrolled the ingest workload.
+          const { bytes, principal } = yield* resolveModuleIngestPrincipal(headers['x-media-tenant-id']).pipe(
+            Effect.flatMap((enrolled) =>
+              readModuleAsset(request, { byteSize, contentSha256: payload.declaredContentSha256, mimeType }).pipe(
+                Effect.map((received) => ({ bytes: received, principal: enrolled })),
+              ),
+            ),
+          );
+          const actions = yield* ActionRuntime;
+          const correlationId = correlationFromRequest(request);
+          const reserved = yield* actions
+            .runAction({
+              payload,
+              principal,
+              registration: uploadAssetAction,
+              savedReply: 'answer',
+              transport: { correlationId, idempotencyKey: headers['idempotency-key'] },
+            })
+            .pipe(Effect.catch((error) => pipe(error, coreActionUploadAssetProblem, failIdentityProblem)));
+          yield* receiveCoreMediaBytes(principal, reserved.mediaAssetRef, request, Stream.make(bytes));
+          const granted = yield* grantModuleAsset(principal, reserved.mediaAssetRef, request);
+          return { mediaAssetRef: granted.mediaAssetRef, publicId: granted.publicId };
+        }).pipe(
+          recoverUnexpectedDefect(request, 'Unexpected Core Media module upload defect', () =>
+            Effect.fail(shellInternalProblem()),
+          ),
+        ),
+      )
+      .handle('publishModuleAsset', ({ headers, params, request }) =>
+        Effect.gen(function* publishModuleAsset() {
+          yield* privateUploadResponse;
+          yield* authenticateMediaModuleCaller(SYMMY_APP_ID, headers['x-api-key']);
+          const principal = yield* resolveModuleIngestPrincipal(headers['x-media-tenant-id']);
+          const mediaAssetRef = {
+            moduleId: 'core.media',
+            resourceId: params.mediaAssetId,
+            resourceType: 'core.media.asset',
+            tenantId: principal.tenantId,
+          } as const;
+          const asset = yield* readReservedMediaAsset(principal, mediaAssetRef, request);
+          // Only what this ingest workload stored is its to publish: a person's private file stays private.
+          if (asset.processingStatus !== 'ready' || !isCallersReservation(asset, principal)) {
+            return yield* failIdentityProblem(shellTargetNotFoundProblem());
+          }
+          const granted = yield* grantModuleAsset(principal, mediaAssetRef, request);
+          return { mediaAssetRef: granted.mediaAssetRef, publicId: granted.publicId };
+        }).pipe(
+          recoverUnexpectedDefect(request, 'Unexpected Core Media module publication defect', () =>
+            Effect.fail(shellInternalProblem()),
+          ),
+        ),
+      ),
+);
+
+/**
  * Core Media byte ingress (#1433 upload, #1430): the middle leg of reserve, stream, confirm. It authenticates the
  * caller, reads the reserved row through the `authenticated_principal` byte-source Read (no capability: the row and
  * the reserving principal authorize the byte hop), streams the body into the object store OUTSIDE any Core
@@ -5208,6 +5751,50 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
   handlers.handle('uploadAssetBytes', ({ params, request }) =>
     Effect.gen(function* uploadCoreMediaBytes() {
       yield* privateUploadResponse;
+      const { principal } = yield* resolveCoreMediaIngressPrincipal(request);
+      // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
+      const mediaAssetRef = {
+        moduleId: 'core.media',
+        resourceId: params.mediaAssetId,
+        resourceType: 'core.media.asset',
+        tenantId: principal.tenantId,
+      } as const;
+      return yield* receiveCoreMediaBytes(principal, mediaAssetRef, request, request.stream);
+    }).pipe(
+      recoverUnexpectedDefect(request, 'Unexpected Core Media upload defect', () =>
+        Effect.fail(shellInternalProblem()),
+      ),
+    ),
+  ),
+);
+
+/** The failures of the two disposal Actions as the client sees them, with the status ERRORS.md gives them. */
+const coreMediaDisposalProblem = (
+  error: ActionCoreError | typeof requestAssetDisposalAction.descriptor.domainErrorSchema.Type,
+): IdentityProblem =>
+  Schema.is(requestAssetDisposalAction.descriptor.domainErrorSchema)(error)
+    ? Match.value(error).pipe(
+        Match.tags({
+          MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentConflict: shellPolicyConflictProblem,
+          MediaDisposalBlocked: shellPolicyConflictProblem,
+          MediaForbidden: shellTargetForbiddenProblem,
+          MediaUnavailable: shellCapabilityUnavailableProblem,
+        }),
+        Match.exhaustive,
+      )
+    : identityProblem(error);
+
+/**
+ * Core Media content disposal (ADR-0042, #1558). Every call is the caller's own: the request Action under the client's
+ * idempotency key, then the erasure with no Core transaction held, recorded by the outcome Action with the erasure as
+ * its request-scoped proof. A key that already committed authorizes nothing, so the request is then decided again under
+ * a key of this call: the same decision changes nothing and lets the disposal resume. A restore hold does not apply:
+ * a disposal only takes content away.
+ */
+const coreMediaDisposalGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'coreMediaDisposal', (handlers) =>
+  handlers.handle('disposeAsset', ({ headers, params, payload, request }) =>
+    Effect.gen(function* disposeCoreMediaAsset() {
       const authentication = yield* AuthenticationService;
       const resolved = yield* authentication
         .resolveTenantContext(requestHeaders(request.headers))
@@ -5216,6 +5803,7 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
       if (resolved.state !== 'authenticated') {
         return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
       }
+      const idempotencyKey = yield* requiredIdempotencyKey(headers);
       const { principal } = resolved;
       // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
       const mediaAssetRef = {
@@ -5225,58 +5813,40 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
         tenantId: principal.tenantId,
       } as const;
       const correlationId = correlationFromRequest(request);
-      const reads = yield* ReadRuntime;
-      let offered = Option.none<MediaByteSourceOffer>();
-      yield* reads
-        .runRead({
-          input: { mediaAssetRef },
-          principal: withoutSelectedLegalEntity(principal),
-          registration: assetByteSourceRead,
-          transport: { correlationId },
-        })
-        .pipe(
-          Effect.provideService(MediaByteSource, {
-            offer: (asset) =>
-              Effect.sync(() => {
-                offered = Option.some(asset);
-              }),
-          }),
-          Effect.mapError(mediaUploadProblem),
-        );
-      // The Read offered the reserved row after its decision; it is used only now that the Read completed.
-      if (Option.isNone(offered)) {
-        return yield* Effect.fail(shellCapabilityUnavailableProblem());
-      }
       const actions = yield* ActionRuntime;
-      return yield* ingestMediaBytes({
-        asset: offered.value,
-        body: request.stream,
-        confirm: (verification) =>
-          Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
-            Effect.flatMap(([nanos, first, second]) => {
-              // Each request is its own fresh decision of the confirm capability, even when two requests share a
-              // correlation and a clock reading; the asset row arbitrates, never the key.
-              const confirmation = confirmAssetRequest(
-                mediaAssetRef,
-                `${correlationId}\0${nanos}\0${first}\0${second}`,
-              );
-              return actions.runAction({
-                payload: confirmation.payload,
-                principal,
-                registration: confirmAssetAction,
-                transport: { correlationId, idempotencyKey: confirmation.idempotencyKey },
-              });
-            }),
-            Effect.provideService(StoredMediaObjectVerification, verification),
-          ),
-        contentLength: parseContentLength(headerValue(request.headers, 'content-length')),
+      const attemptKey = Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
+        Effect.map(([nanos, first, second]) =>
+          disposalAttemptKey(mediaAssetRef, `${correlationId}\0${nanos}\0${first}\0${second}`),
+        ),
+      );
+      const requestDisposal = (key: string) =>
+        actions.runAction({
+          payload: { decision: payload.decision, mediaAssetRef },
+          principal,
+          registration: requestAssetDisposalAction,
+          transport: { correlationId, idempotencyKey: key },
+        });
+      return yield* disposeMediaContent({
         mediaAssetRef,
-        principalId: principal.principalId,
-        selectedLegalEntityId: principal.legalEntityId,
-      }).pipe(Effect.mapError(mediaUploadProblem));
+        record: (finding) =>
+          attemptKey.pipe(
+            Effect.flatMap((key) =>
+              actions.runAction({
+                payload: { mediaAssetRef },
+                principal,
+                registration: recordAssetDisposalOutcomeAction,
+                transport: { correlationId, idempotencyKey: key },
+              }),
+            ),
+            Effect.provideService(ProvenMediaDisposalFinding, finding),
+          ),
+        request: requestDisposal(idempotencyKey).pipe(
+          Effect.catchTag('ActionAlreadyCommitted', () => attemptKey.pipe(Effect.flatMap(requestDisposal))),
+        ),
+      }).pipe(Effect.catch((error) => pipe(error, coreMediaDisposalProblem, failIdentityProblem)));
     }).pipe(
-      recoverUnexpectedDefect(request, 'Unexpected Core Media upload defect', () =>
-        Effect.fail(shellInternalProblem()),
+      recoverUnexpectedDefect(request, 'Unexpected Core Media disposal defect', () =>
+        failIdentityProblem(shellInternalProblem()),
       ),
     ),
   ),
@@ -5372,10 +5942,21 @@ const coreMediaObjectStoreLive = Layer.effect(
  * What every Core Media route needs from the host: the object store and, beside it, the digest step guard that the
  * routes digesting bytes (download, byte PUT, confirm) read.
  */
+const coreMediaRestoreHoldLive = mediaRestoreHoldLayer();
+
+/** The metadata Read and the rename Action are withheld for a held tenant like the byte routes (#1792). */
+const coreReadAssetMetadataHeldGroupLive = coreReadAssetMetadataGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive));
+const coreActionRenameDisplayFilenameHeldGroupLive = coreActionRenameDisplayFilenameGroupLive.pipe(
+  Layer.provide(coreMediaRestoreHoldLive),
+);
+const coreActionChangeDocumentLinkHeldGroupLive = coreActionChangeDocumentLinkGroupLive.pipe(
+  Layer.provide(coreMediaRestoreHoldLive),
+);
+
 const coreMediaObjectStorageLive = Layer.mergeAll(
   coreMediaObjectStoreLive,
   coreMediaDigestStepTimeoutLive,
-  mediaRestoreHoldLayer(),
+  coreMediaRestoreHoldLive,
 );
 
 /** The one workload that may record proven corruption: it carries no other capability (ADR-0030, `accessWorkload`). */
@@ -5430,8 +6011,25 @@ const coreMediaIntegrityRecorderLive = Layer.effect(
 const coreMediaDownloadHandlersLive = coreMediaDownloadGroupLive.pipe(
   Layer.provide(Layer.mergeAll(coreMediaObjectStorageLive, coreMediaIntegrityRecorderLive)),
 );
+/** The document owner's byte route: the same object store and recorder, plus the workload resolver. */
+const coreMediaDocumentDownloadHandlersLive = coreMediaDocumentDownloadGroupLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      coreMediaObjectStorageLive,
+      coreMediaIntegrityRecorderLive,
+      SystemPrincipalContextResolverLive,
+      ShellCryptoLive,
+    ),
+  ),
+);
+/** The module upload route: the object store and the workload resolver of the Tenant's enrolled ingest principal. */
+const coreMediaModuleIngestHandlersLive = coreMediaModuleIngestGroupLive.pipe(
+  Layer.provide(Layer.mergeAll(coreMediaObjectStorageLive, SystemPrincipalContextResolverLive, ShellCryptoLive)),
+);
 /** The upload route with its composed dependency: the object store. The confirm Action runs under the caller. */
 const coreMediaUploadHandlersLive = coreMediaUploadGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
+/** The disposal route with its composed dependency: the object store it erases from. Both Actions run as the caller. */
+const coreMediaDisposalHandlersLive = coreMediaDisposalGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 const publicMediaHandlersLive = publicMediaGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 
 // @ontos-codesmith-core-action-server-handlers:start
@@ -5671,10 +6269,23 @@ export const makeShellAuthenticationApiRuntime = (
     moduleGatesLive.pipe(Layer.provide(selectedModuleStateLayer)),
     operationalScopeResolverLayer,
   );
+  const moduleCredentialEnrolmentLayer = ModuleCredentialEnrolmentSourceLive.pipe(
+    Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, runtimeAuthPersistenceLive)),
+  );
+  const sessionSubjectLayer = Layer.unwrap(SessionSubjectInstallation.pipe(Effect.map(({ layer }) => layer))).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        externalIdentityDeploymentLayer,
+        issuerLayer,
+        moduleCatalogLayer,
+        externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(moduleCredentialEnrolmentLayer)),
+      ),
+    ),
+  );
   // The one read runtime: the canonical access gate's decisions join the read's own transaction, and the Shell's
   // database identity enrollment stays available to owner reads.
   const readRuntimeLayer = ReadRuntimeLive.pipe(
-    Layer.provide(Layer.mergeAll(sharedOperationLayers, accessEnforcementLive)),
+    Layer.provide(Layer.mergeAll(sharedOperationLayers, accessEnforcementLive, sessionSubjectLayer)),
     Layer.provide(databaseIdentitiesLive),
   );
   // Agent-platform proposal preparation runs through the same canonical gate as every other protected surface.
@@ -6002,9 +6613,6 @@ export const makeShellAuthenticationApiRuntime = (
     Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, runtimeAuthPersistenceLive)),
   );
   const nativeGatewayEvidenceLayer = GatewayNativeEvidenceLive.pipe(Layer.provide(runtimeCorePersistenceLive));
-  const moduleCredentialEnrolmentLayer = ModuleCredentialEnrolmentSourceLive.pipe(
-    Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, runtimeAuthPersistenceLive)),
-  );
   const agentConnectionStoreLive = AgentConnectionStoreLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, databaseIdentitiesLive)),
   );
@@ -6013,6 +6621,10 @@ export const makeShellAuthenticationApiRuntime = (
   );
   // Use the shared, already-built AuthDatabase and tenant module state without exposing the hosted route's
   // redemption service or gates to other routes. The hosted read keeps its selected composition authority.
+  const documentDownloadHandlersLive = coreMediaDocumentDownloadHandlersLive;
+  const moduleIngestHandlersLive = coreMediaModuleIngestHandlersLive;
+  // The Core operations this host serves to modules: the object store, the verifier of the Shell-audience assertion,
+  // its single-use redemption in the Shell's own private store, and the approved release it is checked against.
   const coreHostedOperationsHandlersLive = coreHostedOperationsGroupLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -6203,6 +6815,48 @@ export const makeShellAuthenticationApiRuntime = (
     PaymentReconciliationBoundaryLive,
   );
   const paymentGatewayHandlersLive = Layer.mergeAll(PaymentNotificationHandlersLive, PaymentReconciliationHandlersLive);
+  // The Core Read, Action and byte upload routes read their API-key callers' module bindings from this source.
+  const coreOperationHandlersLive = Layer.mergeAll(
+    // @ontos-codesmith-core-read-server-layers:start
+
+    // @ontos-core-read legal-entity-detail
+    coreReadLegalEntityDetailGroupLive,
+
+    // @ontos-core-read asset-metadata
+    coreReadAssetMetadataHeldGroupLive,
+
+    // @ontos-core-read tenant-theme
+    coreReadTenantThemeGroupLive,
+    // @ontos-codesmith-core-read-server-layers:end
+
+    // @ontos-codesmith-core-action-server-layers:start
+
+    // @ontos-core-action rename-display-filename
+    coreActionRenameDisplayFilenameHeldGroupLive,
+
+    // @ontos-core-action confirm-asset
+    coreActionConfirmAssetHandlersLive,
+
+    // @ontos-core-action upload-asset
+    coreActionUploadAssetHandlersLive,
+
+    // @ontos-core-action save-tenant-theme
+    coreActionSaveTenantThemeGroupLive,
+
+    // @ontos-core-action attach-tenant-theme
+    coreActionAttachTenantThemeGroupLive,
+
+    // @ontos-core-action change-document-link
+    coreActionChangeDocumentLinkHeldGroupLive,
+
+    // @ontos-core-action grant-public-use
+    coreActionGrantPublicUseGroupLive,
+
+    // @ontos-core-action revoke-public-use
+    coreActionRevokePublicUseGroupLive,
+    // @ontos-codesmith-core-action-server-layers:end
+    coreMediaUploadHandlersLive,
+  );
   const apiHandlersLive = Layer.mergeAll(
     ShellEmailReceiptHandlersLive,
     authenticationGroupLive,
@@ -6219,43 +6873,11 @@ export const makeShellAuthenticationApiRuntime = (
     documentGatewayGroupLive,
     oauthConnectGroupLive,
     storefrontClientTokenHandlersLive,
-    // @ontos-codesmith-core-read-server-layers:start
-
-    // @ontos-core-read legal-entity-detail
-    coreReadLegalEntityDetailGroupLive,
-
-    // @ontos-core-read asset-metadata
-    coreReadAssetMetadataGroupLive,
-
-    // @ontos-core-read tenant-theme
-    coreReadTenantThemeGroupLive,
-    // @ontos-codesmith-core-read-server-layers:end
-
-    // @ontos-codesmith-core-action-server-layers:start
-
-    // @ontos-core-action rename-display-filename
-    coreActionRenameDisplayFilenameGroupLive,
-
-    // @ontos-core-action confirm-asset
-    coreActionConfirmAssetHandlersLive,
-
-    // @ontos-core-action upload-asset
-    coreActionUploadAssetHandlersLive,
-
-    // @ontos-core-action save-tenant-theme
-    coreActionSaveTenantThemeGroupLive,
-
-    // @ontos-core-action attach-tenant-theme
-    coreActionAttachTenantThemeGroupLive,
-
-    // @ontos-core-action grant-public-use
-    coreActionGrantPublicUseGroupLive,
-
-    // @ontos-core-action revoke-public-use
-    coreActionRevokePublicUseGroupLive,
-    // @ontos-codesmith-core-action-server-layers:end
+    coreOperationHandlersLive,
     coreMediaDownloadHandlersLive,
-    coreMediaUploadHandlersLive,
+    documentDownloadHandlersLive,
+    moduleIngestHandlersLive,
+    coreMediaDisposalHandlersLive,
     publicMediaHandlersLive,
     coreHostedOperationsHandlersLive,
     externalIdentityGroupLive,

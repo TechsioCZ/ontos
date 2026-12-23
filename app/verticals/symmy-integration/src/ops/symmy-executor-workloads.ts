@@ -1,3 +1,4 @@
+import { SymmyRouteContextRequestSchema } from '../../shared/apis/symmy-route-context.ts';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   AccessWorkloadBindingIdSchema,
@@ -379,7 +380,16 @@ export const withdrawSymmyExecutorWorkloads = Effect.fn('SymmyExecutorWorkloads.
     // One transaction serves one statement at a time.
     { concurrency: 1 },
   ).pipe(Effect.mapError(unavailable('The executor grants could not be read')));
-  const inUse = symmyExecutorWorkloadsInUse(routes, contracts);
+  const enrolled = yield* Effect.forEach(
+    routes,
+    (row) =>
+      Schema.decodeUnknownEffect(SymmyRouteContextRequestSchema.fields.routeKey)(row.routeKey).pipe(
+        Effect.map((routeKey) => ({ ...row, routeKey })),
+        Effect.mapError(unavailable('An active route is not supported by this deployment')),
+      ),
+    { concurrency: 1 },
+  );
+  const inUse = symmyExecutorWorkloadsInUse(enrolled, contracts);
   const unused = (grant: (typeof grants)[number]) =>
     grant.kind === 'binding'
       ? !inUse.uses(grant.workloadKey)

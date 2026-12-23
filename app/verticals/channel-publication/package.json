@@ -39,7 +39,7 @@
     "serve": "ultramodern serve",
     "test:integration": "node ../../scripts/generate-ontos-module-contract.mts --vertical channel-publication --target dist && rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json",
     "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
   },
   "dependencies": {

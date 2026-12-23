@@ -30,11 +30,12 @@ const published = (kind: 'ARTICLE' | 'PAGE', title: string) => ({
   dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
   kind,
   language,
+  mediaPublicUse: 'ANSWERED',
   title,
 });
 const journey = (
   stage = -1,
-  patch: Readonly<Record<string, string | readonly never[]>> = {},
+  patch: Readonly<Record<string, string | readonly never[]>> | 'omitMedia' = {},
   header?: [string, string],
   selected = hits,
 ) => {
@@ -65,9 +66,13 @@ const journey = (
       }
       const visible = [published('PAGE', 'Horní hrnek průvodce'), published('ARTICLE', 'Horní hrnek novinky')];
       const body = index === 2 ? yield* makeStorefrontProblem({ code: 'CONTENT_NOT_FOUND' }, id) : visible[index];
+      const patched =
+        patch === 'omitMedia'
+          ? Object.fromEntries(Object.entries(body ?? {}).filter(([key]) => key !== 'mediaPublicUse'))
+          : { ...body, ...patch };
       return HttpClientResponse.fromWeb(
         request,
-        Response.json(stage === index ? { ...body, ...patch } : body, { headers, status: index === 2 ? 404 : 200 }),
+        Response.json(stage === index ? patched : body, { headers, status: index === 2 ? 404 : 200 }),
       );
     }),
   );
@@ -93,6 +98,21 @@ describe('D24 Guest Content detail', () => {
       const { correlations, run } = journey();
       yield* run;
       expect(correlations.size).toBe(3);
+    }),
+  );
+  it.effect('requires answered media and rejects withheld or internal fields on both texts', () =>
+    Effect.gen(function* reject() {
+      for (const stage of [0, 1]) {
+        for (const patch of [
+          'omitMedia' as const,
+          { mediaPublicUse: 'UNAVAILABLE' },
+          { destinations: [] },
+          { titleSubjects: [] },
+          { extra: 'unexpected' },
+        ]) {
+          yield* Effect.flip(journey(stage, patch).run);
+        }
+      }
     }),
   );
   it.effect('rejects substituted hits, stale publications and noncanonical refusals', () =>

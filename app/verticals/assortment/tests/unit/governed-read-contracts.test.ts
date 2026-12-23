@@ -24,6 +24,7 @@ import {
 } from '../../shared/domain/policy-errors.ts';
 import { assortmentConfigurationReadService } from '../../src/services/governed-configuration-read.service.ts';
 import { importSymmyRuleAction } from '../../src/actions/import-symmy-rule.action.ts';
+import { setSourceProductVisibilityAction } from '../../src/actions/set-source-product-visibility.action.ts';
 import {
   assortmentDiscoveryRequirements,
   discoveryDisclosureRequirementKeys,
@@ -223,6 +224,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     'rule-revision-detail',
     'seal-counterparty-discovery-coverage',
     'seal-guest-discovery-coverage',
+    'set-source-product-visibility-action',
     'stable-rule-detail',
     'storefront-product-listing',
     'storefront-product-visibility',
@@ -242,6 +244,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     ['seal-counterparty-discovery-coverage', sealCounterpartyDiscoveryCoverageRead],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
     ['stable-rule-detail', stableRuleDetailRead],
+    ['set-source-product-visibility-action', setSourceProductVisibilityAction],
     ['storefront-product-listing', storefrontProductListingRead],
     ['storefront-product-visibility', storefrontProductVisibilityRead],
     ['storefront-purchase-eligibility', storefrontPurchaseEligibilityRead],

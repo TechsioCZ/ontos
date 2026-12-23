@@ -25,6 +25,9 @@
   ],
   "references": [
     {
+      "path": "../../scripts/tsconfig.migration-reader.json"
+    },
+    {
       "path": "../../packages/assortment-contracts"
     },
     {

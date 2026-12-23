@@ -12,13 +12,11 @@ type Input = Parameters<typeof runDiscoveryReplacementCycle>[0] & {
 };
 const failure = (reason: string) => new Error(`Discovery staged replacement: ${reason}`);
 const waiterUnavailable = () => failure('waiter unavailable');
-// Pin only this disposable fixture's existing serving lane. FK key-share checks remain compatible.
-export const discoveryLaneLock = (
-  input: Pick<
-    Input,
-    'tenantId' | 'legalEntityId' | 'languageTag' | 'marketId' | 'storefrontAppId' | 'projectionRevision'
-  > & { readonly admin: Statement.Constructor },
-) => input.admin<{ readonly pid: number }>`
+type LaneInput = Pick<
+  Input,
+  'tenantId' | 'legalEntityId' | 'languageTag' | 'marketId' | 'storefrontAppId' | 'projectionRevision'
+> & { readonly admin: Statement.Constructor };
+const servingLane = (input: LaneInput, lock: string) => input.admin<{ readonly pid: number }>`
   select pg_backend_pid() as pid from commerce_search.discovery_slices s
   join commerce_search.slice_lanes l on l.tenant_id=s.tenant_id and l.slice_id=s.slice_id and l.lane_id=s.serving_lane_id
   where s.tenant_id=${input.tenantId} and s.selling_legal_entity_id=${input.legalEntityId}
@@ -27,7 +25,11 @@ export const discoveryLaneLock = (
     and s.state='ACTIVE' and l.state='SERVING'
     and l.lane_id::text || ':' || l.seal_revision::text || ':' || l.core_active_revision::text || ':' ||
       l.core_invalidation_revision::text = ${input.projectionRevision}
-  for share of l`;
+  ${input.admin.literal(lock)}`;
+// Pin only this disposable fixture's existing serving lane. FK key-share checks remain compatible.
+export const discoveryLaneLock = (input: LaneInput) => servingLane(input, 'for share of l');
+/** The same lane, read without a lock, so it never queues behind a waiting successor: does it still serve as held? */
+export const discoveryLaneServing = (input: LaneInput) => servingLane(input, '');
 interface Waiter {
   readonly pid: number;
   readonly started: string;
@@ -129,18 +131,21 @@ const behindStage = (admin: Statement.Constructor, stage: number) => admin<{ rea
     and pid <> pg_backend_pid() and ${stage}::integer=any(pg_blocking_pids(pid))`;
 
 /**
- * Hold a REBUILD of the serving lane exactly where its staged successor waits to go live, start `during` there, then let
- * it go live. Unlike the interruption above it neither cancels nor proves the lane's generation history, so it also
- * holds a lane that has been rebuilt before. Answers the serving revision after the rebuild went live.
+ * Hold a REBUILD of the serving lane exactly where its staged successor waits to go live, start `during` there, then fail
+ * that switch once and let it go live. Unlike the interruption above it does not prove the lane's generation history,
+ * so it also holds a lane that has been rebuilt before. Answers the serving revision after the rebuild went live.
  *
  * The waiting staging statement keeps the seller's runner and the lane's slice locked, as it does for its few
  * milliseconds in production, and Core cancels it after its statement timeout. Work that serializes with it, such as a
- * configuration activation, may queue behind it: the hold then ends while the successor still waits, the staging
- * commits and `during` completes after it. Otherwise `during` completes while the successor still waits.
+ * configuration activation, may queue behind it. Either way, once `during` completed or queued, the fixture cancels the
+ * still waiting staging statement: the switch fails and rolls back, the lane keeps serving its previous generation and
+ * a queued activation goes on. `rolledBack` runs in that state, proven before and after by the lane still serving at
+ * the held revision. Only then is the lane released, and the worker's own retry of the same request goes live.
  */
-export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(function* holdReplacement<R>(
+export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(function* holdReplacement<R, F>(
   input: Input,
   during: Effect.Effect<void, Error, R>,
+  rolledBack: Effect.Effect<void, Error, F>,
 ) {
   const held = yield* Deferred.make<number>();
   const lock = yield* input.admin
@@ -160,6 +165,12 @@ export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(f
       Effect.forkScoped,
     );
   const holder = yield* Effect.raceFirst(Deferred.await(held), Fiber.join(lock));
+  const stillServing = discoveryLaneServing(input).pipe(
+    Effect.mapError(() => failure('serving lane unreadable')),
+    Effect.flatMap((rows) =>
+      rows.length === 1 ? Effect.void : Effect.fail(failure('the lane left its held revision before the release')),
+    ),
+  );
   const { idle } = yield* runDiscoveryCycleAround(
     input,
     Effect.gen(function* whileHeld() {
@@ -172,16 +183,6 @@ export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(f
       if (waiter === null) {
         return yield* Effect.fail(failure('missing successor waiter'));
       }
-      // The same staged successor must still be waiting: nothing went live before the hold ends.
-      const stillWaiting = discoveryWaiter(input.admin, holder).pipe(
-        Effect.mapError(waiterUnavailable),
-        Effect.flatMap(checkDiscoveryWaiter),
-        Effect.flatMap((still) =>
-          still?.pid === waiter.pid && still.started === waiter.started
-            ? Effect.void
-            : Effect.fail(failure('the staged successor stopped waiting while held')),
-        ),
-      );
       const running = yield* Effect.forkChild(during);
       const queued = behindStage(input.admin, waiter.pid).pipe(
         Effect.mapError(waiterUnavailable),
@@ -190,15 +191,19 @@ export const holdDiscoveryReplacement = Effect.fn('Discovery.holdReplacement')(f
           until: (rows) => rows.length > 0,
         }),
       );
-      const first = yield* Effect.raceFirst(
-        Fiber.join(running).pipe(Effect.as('completed' as const)),
-        queued.pipe(Effect.as('queued' as const)),
+      yield* Effect.raceFirst(Fiber.join(running), Effect.asVoid(queued));
+      // The same staged successor must still be waiting, and the cancellation revalidates it: nothing went live.
+      const cancelled = yield* discoveryCancel(input.admin, holder, waiter).pipe(
+        Effect.mapError(() => failure('cancellation unavailable')),
       );
-      yield* stillWaiting;
-      yield* Fiber.interrupt(lock);
-      if (first === 'queued') {
-        yield* Fiber.join(running);
+      if (cancelled.length !== 1 || cancelled[0]?.cancelled !== true) {
+        return yield* Effect.fail(failure('the staged successor stopped waiting while held'));
       }
+      yield* Fiber.join(running);
+      yield* stillServing;
+      yield* rolledBack;
+      yield* stillServing;
+      yield* Fiber.interrupt(lock);
       return yield* Effect.void;
     }),
   );

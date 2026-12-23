@@ -1,4 +1,5 @@
 import { Schema } from 'effect';
+import { CustomerProfileSourceKeySchema } from '@app/commerce-customer-context-contracts/domain/customer-profile-source-authority';
 import {
   SourcePersonAdmissionReferenceSchema,
   SourcePersonAdmissionResponseSchema,
@@ -27,29 +28,12 @@ export const CustomerProfileCurrentAdmissionSchema = Schema.Union([
 /** Source-owned effective dealer discount: hundredths of one percent, not a price-list selector. */
 export const DealerDiscountBpsSchema = Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 0 }));
 
-const KeySchema = Schema.toEncoded(
-  Schema.String.check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(300),
-    Schema.makeFilter((value) =>
-      value.trim() === value ? undefined : 'must preserve one canonical nonblank source key',
-    ),
-  ).pipe(Schema.brand('CustomerProfileSourceKey')),
-);
-export const CustomerProfileSourceAuthoritySchema = Schema.Struct({
-  issuer: KeySchema,
-  mappingRevision: KeySchema,
-  namespace: KeySchema,
-  recordType: KeySchema,
-  route: Schema.Struct({ id: KeySchema, revision: KeySchema }),
+export {
+  CustomerProfileSourceAssertionSchema,
+  CustomerProfileSourceAuthoritySchema,
+} from '@app/commerce-customer-context-contracts/domain/customer-profile-source-authority';
+export type { CustomerProfileSourceAssertion } from '@app/commerce-customer-context-contracts/domain/customer-profile-source-authority';
+export const CustomerProfileSourceEffectSchema = Schema.Struct({
+  effectId: CustomerProfileSourceKeySchema,
+  replayed: Schema.Boolean,
 });
-export const CustomerProfileSourceAssertionSchema = Schema.Struct({
-  ...CustomerProfileSourceAuthoritySchema.fields,
-  effectId: KeySchema,
-  occurrenceId: KeySchema,
-  order: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(2_147_483_647)),
-  recordId: KeySchema,
-  revision: KeySchema,
-});
-export type CustomerProfileSourceAssertion = typeof CustomerProfileSourceAssertionSchema.Type;
-export const CustomerProfileSourceEffectSchema = Schema.Struct({ effectId: KeySchema, replayed: Schema.Boolean });

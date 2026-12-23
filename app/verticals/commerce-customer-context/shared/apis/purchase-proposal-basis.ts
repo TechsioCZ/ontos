@@ -3,7 +3,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { ActionInvocationIdSchema, PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
-import { PurchaseProposalRevisionSchema } from '../domain/purchasing-approval.ts';
+import { CheckoutPurchaseProposalSchema, PurchaseProposalRevisionSchema } from '../domain/purchasing-approval.ts';
 import { PurchaseProposalBasisRefSchema } from '../resources/purchase-proposal-basis.ts';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingQuotationIssuedSchema } from '@app/pricing-contracts/domain/quotation';
@@ -42,7 +42,7 @@ export const PreparePurchaseProposalBasisPayloadSchema = Schema.Struct({
     Schema.brand('ProposalBasisIntentKey'),
     Schema.decodeTo(Schema.String),
   ),
-  proposal: PurchaseProposalRevisionSchema,
+  proposal: CheckoutPurchaseProposalSchema,
 });
 export const CompletePurchaseProposalBasisPayloadSchema = Schema.Struct({
   pricingIssuanceInvocationId: ActionInvocationIdSchema,

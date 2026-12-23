@@ -119,7 +119,7 @@ it.effect('requires a current seller-matching CUSTOMER Role in addition to Activ
     Effect.tap((result) =>
       Effect.sync(() => {
         expect(result.gate).toEqual({ canAcceptNewOrder: true, outcome: 'ACTIVE' });
-        expect(result.provenance[1]).toMatchObject({
+        expect(result.provenance.find((entry) => entry.projection === 'PARTY_REGISTRY')).toMatchObject({
           freshness: {
             revision: '2026-09-09T10:00:00.000Z',
             sourceModuleId: 'party.registry',
@@ -141,11 +141,13 @@ it.effect('denies a non-eligible Role instead of treating global profile uniquen
           canAcceptNewOrder: false,
           outcome: 'COUNTERPARTY_ROLE_NOT_ELIGIBLE',
         });
-        expect(result.provenance[1]).toMatchObject({
+        expect(result.provenance.find((entry) => entry.projection === 'PARTY_REGISTRY')).toMatchObject({
           freshness: { sourceModuleId: 'party.registry', status: 'CURRENT' },
           projection: 'PARTY_REGISTRY',
         });
-        expect(result.provenance[1]).not.toHaveProperty('sourceResourceRef');
+        expect(result.provenance.find((entry) => entry.projection === 'PARTY_REGISTRY')).not.toHaveProperty(
+          'sourceResourceRef',
+        );
       }),
     ),
   ),
@@ -164,7 +166,7 @@ it.effect('fails closed when an eligible Role belongs to another seller', () =>
           canAcceptNewOrder: false,
           outcome: 'COUNTERPARTY_ROLE_NOT_ELIGIBLE',
         });
-        expect(result.provenance[1]).toMatchObject({
+        expect(result.provenance.find((entry) => entry.projection === 'PARTY_REGISTRY')).toMatchObject({
           freshness: {
             sourceModuleId: 'party.registry',
             status: 'INDETERMINATE',

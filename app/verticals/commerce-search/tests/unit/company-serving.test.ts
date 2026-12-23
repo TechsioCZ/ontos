@@ -12,10 +12,7 @@ import {
   CounterpartyStorefrontDiscoveryContextSchema,
   signedInStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import {
-  CommerceSearchCategoryHitSchema,
-  CommerceSearchContentHitSchema,
-} from '@app/commerce-search-contracts/domain/identity';
+import { CommerceSearchCategoryHitSchema } from '@app/commerce-search-contracts/domain/identity';
 import { StorefrontProductSearchRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import type { StorefrontProductSearchResponseSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import { StorefrontSearchRequestSchema } from '@app/commerce-search-contracts/storefront-search';
@@ -76,14 +73,17 @@ import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { runProductListing } from '../../src/query/listing.ts';
 import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
+import { contentGroupUnit, publishedContentHit } from '../support/content-group-unit.ts';
+import type { PublishedPage } from '../support/content-group-unit.ts';
 import {
   categoryIndexHit,
-  contentIndexHit,
+  CONTENT_UNIT_ID,
   groupPointersOf,
   ownerGroupChecks,
-  withGroupPages,
+  pageChoiceOf,
+  withCategoryPages,
 } from '../support/group-page-fakes.ts';
-import type { DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
+import type { DiscoveryGroupPointers, DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { CompanyAdmission } from '../../src/services/company-admission.ts';
 
@@ -116,6 +116,7 @@ const scope = trustVerifiedGatewayPrincipalContext(
     principalId,
     tenantId,
     trustedStorefrontId: storefrontAppId,
+    trustedStorefrontResourceId: storefrontApplicationId,
   },
   'a'.repeat(64),
   undefined,
@@ -146,6 +147,7 @@ const product = (resourceId: string): ProductRef => ({
 });
 const publicProduct = product(id(60));
 const privateProduct = product(id(61));
+const thirdProduct = product(id(69));
 const privateVariant = {
   moduleId: 'commerce.catalog',
   resourceId: id(62),
@@ -159,24 +161,9 @@ const publicCategoryHit = Schema.decodeUnknownSync(CommerceSearchCategoryHitSche
   identity: category,
   title: 'Tables',
 });
-/** A published Content hit every audience is shown the same way. */
-const publicContentHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
-  identity: {
-    contentRef: {
-      moduleId: 'commerce.content',
-      resourceId: id(12),
-      resourceType: 'commerce.content.content',
-      tenantId,
-    },
-    kind: 'content',
-    language: languageTag,
-    pageUse: 'guide',
-    publicationRevision: '1',
-    publicationScope: 'TENANT',
-    representationId: 'page',
-  },
-  title: 'Table guide',
-});
+/** A published page every audience is shown the same way, read from a real Content unit beside each lane. */
+const guide: PublishedPage = { title: 'Table guide', useKey: 'guide' };
+const publicContentHit = publishedContentHit(tenantId, languageTag, guide);
 
 /** Each audience's own lane: only company A's sealed set holds A's private Product. */
 const audiences = {
@@ -187,8 +174,14 @@ const audiences = {
 type Audience = keyof typeof audiences;
 const titleOf = (ref: ProductRef) => (ref.resourceId === privateProduct.resourceId ? 'Table private' : 'Table public');
 
-const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOnly: boolean) {
+const activate = Effect.fnUntraced(function* activate(
+  aPrivate: boolean,
+  guestOnly: boolean,
+  withThird: boolean,
+  contentPages: readonly PublishedPage[],
+) {
   const { options } = discoveryDefaultsV1;
+  const content = yield* contentGroupUnit({ languageTag, options, storefrontAppId, tenantId, unitId: CONTENT_UNIT_ID });
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'PRODUCTS',
@@ -211,7 +204,9 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOn
     // Without A's private Product, A's lane holds exactly what B's and the Guest's hold.
     // A Guest-only Product is in the Guest lane while neither company's seal includes it.
     let products: readonly ProductRef[] = sealed;
-    if (audience === 'A' && !aPrivate) {
+    if (audience === 'A' && withThird) {
+      products = [...sealed, thirdProduct];
+    } else if (audience === 'A' && !aPrivate) {
       products = [publicProduct];
     } else if (audience === 'guest' && guestOnly) {
       products = [publicProduct, privateProduct];
@@ -224,6 +219,7 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOn
         }),
         validateCoverage: () => Effect.void,
       },
+      content.registration,
     ];
     const memory = yield* makeInMemoryCoreSearchStructuredSearch(registrations).pipe(
       Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
@@ -288,6 +284,8 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOn
       },
       worker,
     );
+    // Core holds the storefront's one Content unit beside every lane; a group read runs beside the lane's page.
+    yield* content.publish(memory.projectionStore, contentPages);
     lanes.push({ generation: yield* memory.projectionStore.readGeneration(unit, scope), laneId, memory, unit });
   }
   const laneOf = (sliceKey: string) => {
@@ -318,9 +316,7 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOn
         if (lane === undefined) {
           throw new Error('Expected a lane of this test');
         }
-        return withGroupPages(lane.memory.structuredStore, (group) =>
-          group === 'CATEGORIES' ? [categoryIndexHit(publicCategoryHit)] : [contentIndexHit(publicContentHit)],
-        );
+        return withCategoryPages(lane.memory.structuredStore, () => [categoryIndexHit(publicCategoryHit)]);
       }),
   });
   return {
@@ -416,12 +412,17 @@ const guestAdmission = (at: DateTime.Utc) =>
   });
 
 /** What Assortment answers for the company seal, or an outage of Assortment itself. */
-const sealAnswers = Schema.Literals(['CURRENT', 'CATCHING_UP', 'STALE', 'UNVERIFIABLE', 'outage']);
+const sealAnswers = Schema.Literals(['CURRENT', 'RESTRICTED', 'CATCHING_UP', 'STALE', 'UNVERIFIABLE', 'outage']);
 type SealAnswer = typeof sealAnswers.Type;
 
 interface Scenario {
   /** Company B is enrolled but Search keeps no index for it. */
   readonly bWithoutIndex?: boolean;
+  /**
+   * The slices still point at the Content unit an earlier release built: its profile has no `requiresPageEntries`, so
+   * its pages carry no required Products, until the runner points them at the unit it builds by itself.
+   */
+  readonly earlierContentUnit?: boolean;
   /**
    * The storefront address lookup a page with hits makes in production: `answers` confirms a page (an installed
    * Registry answers or times out), `local` proves no request can be issued. Absent, the service is not installed and
@@ -437,6 +438,7 @@ interface Scenario {
   /** The relayed storefront client of the request; by default the one storefront every admission names. */
   readonly scope?: OperationalScope;
   readonly seal?: SealAnswer;
+  readonly secondSeal?: SealAnswer;
   /** This owner never answers: only the deadline the request's caller stated ends the wait. */
   readonly silentOwner?: 'companyCoverage' | 'signedIn';
 }
@@ -457,6 +459,15 @@ const coverageAnswer = (seal: SealAnswer, at: DateTime.Utc) => {
     validUntil: DateTime.formatIso(DateTime.add(at, { minutes: 1 })),
   };
   const decode = Schema.decodeUnknownSync(verifyCounterpartyDiscoveryCoverageOperation.response);
+  if (seal === 'RESTRICTED') {
+    return decode({
+      ...validity,
+      eligible: [publicProduct],
+      policyEpoch: 'changed',
+      published: [privateProduct, publicProduct],
+      status: seal,
+    });
+  }
   if (seal === 'CATCHING_UP') {
     return decode({ ...validity, rejectedProductRefs: [privateProduct], status: seal });
   }
@@ -488,14 +499,47 @@ const readsOf = (names: readonly string[]) => {
 
 const fixture = Effect.fnUntraced(function* fixture({
   aPrivate = true,
+  contentPages = [guide],
   guestOnly = false,
-}: { readonly aPrivate?: boolean; readonly guestOnly?: boolean } = {}) {
+  withThird = false,
+}: {
+  readonly aPrivate?: boolean;
+  /** What Content publishes for the storefront and language, built into the Content unit every lane is read beside. */
+  readonly contentPages?: readonly PublishedPage[];
+  readonly guestOnly?: boolean;
+  readonly withThird?: boolean;
+} = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
-  const { pinOf, profile, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate, guestOnly);
+  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate(
+    aPrivate,
+    guestOnly,
+    withThird,
+    contentPages,
+  );
+  // A Guest reads the storefront's B2C pages, a business buyer its B2B pages: each its own Content unit.
+  const pointers = yield* groupPointersOf(languageTag, undefined, pageChoiceOf(storefrontApplicationId));
+  const companyPointers = yield* groupPointersOf(languageTag, undefined, pageChoiceOf(storefrontApplicationId, 'B2B'));
+  const pointersOf = (audience: Audience) => (audience === 'guest' ? pointers : companyPointers);
   const validFrom = DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 }));
   const validUntil = DateTime.toDateUtc(DateTime.add(now, { minutes: 1 }));
-  const entryOf = (audience: Audience, movedSeal: boolean, configurationGeneration: number) => {
+  const earlierOf = (current: typeof pointers) => {
+    const { requiresPageEntries: _current, ...earlierProfile } = current.CONTENT.profile;
+    return {
+      ...current,
+      CONTENT: {
+        ...current.CONTENT,
+        profile: earlierProfile,
+        profileFingerprint: coreSearchStructuredProfileFingerprint(earlierProfile),
+      },
+    };
+  };
+  const entryOf = (
+    audience: Audience,
+    movedSeal: boolean,
+    configurationGeneration: number,
+    groupUnits: DiscoveryGroupPointers = pointersOf(audience),
+  ) => {
     const { digest, laneId } = audiences[audience];
     const pin = pinOf(laneId);
     const lane = {
@@ -526,7 +570,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     };
     return Option.some({
       configurationGeneration,
-      groupUnits: groupPointersOf(profile),
+      groupUnits,
       lane,
       marketId,
       sliceState: 'ACTIVE',
@@ -571,14 +615,18 @@ const fixture = Effect.fnUntraced(function* fixture({
         );
   return ({
     bWithoutIndex = false,
+    earlierContentUnit = false,
     links,
     movedSeal = false,
     noProductSuggestions: configured = false,
     revokedAfterAdmission = false,
     scope: relayed = scope,
     seal = 'CURRENT',
+    secondSeal,
     silentOwner,
   }: Scenario = {}) => {
+    const groupUnits = (audience: Audience) =>
+      earlierContentUnit ? earlierOf(pointersOf(audience)) : pointersOf(audience);
     const reached = Deferred.makeUnsafe<true>();
     const interrupted: string[] = [];
     const unanswered = (owner: NonNullable<Scenario['silentOwner']>) => unansweredOwner(reached, interrupted, owner);
@@ -613,7 +661,10 @@ const fixture = Effect.fnUntraced(function* fixture({
           repositoryRead('loadActive', () =>
             Effect.succeed(configured ? Option.some({ generation, revisionId: 'configured-1' }) : Option.none()),
           ),
-        loadHead: () => repositoryRead('loadHead', () => Effect.succeed({ activeGeneration: generation })),
+        loadHead: () =>
+          repositoryRead('loadHead', () =>
+            Effect.succeed({ activeGeneration: generation, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+          ),
         loadRetirements: () => repositoryRead('loadRetirements', () => Effect.die('Unexpected retirements')),
         loadRevision: () =>
           repositoryRead('loadRevision', () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION })),
@@ -624,11 +675,11 @@ const fixture = Effect.fnUntraced(function* fixture({
           Effect.sync(() => {
             lookups.push(key);
             if (key.counterpartyId === undefined) {
-              return entryOf('guest', false, generation);
+              return entryOf('guest', false, generation, groupUnits('guest'));
             }
             // A lane stored under a non-canonical spelling of A's id still never reaches Assortment.
             if (key.counterpartyId === companyA || key.counterpartyId === upperCompany) {
-              return entryOf('A', movedSeal, generation);
+              return entryOf('A', movedSeal, generation, groupUnits('A'));
             }
             return key.counterpartyId === companyB && !bWithoutIndex ? entryOf('B', false, generation) : Option.none();
           }),
@@ -636,9 +687,10 @@ const fixture = Effect.fnUntraced(function* fixture({
       groupHits: ownerGroupChecks(
         {
           categories: () => [publicCategoryHit],
-          content: () => [publicContentHit],
+          content: () => contentPages.map((page) => publishedContentHit(tenantId, languageTag, page)),
         },
-        groupPointersOf(profile),
+        pointers,
+        companyPointers,
       ),
       storefrontFence: {
         // Only the storefront fast path reads the owner generations; without them it takes the full path.
@@ -667,7 +719,8 @@ const fixture = Effect.fnUntraced(function* fixture({
           }
           // Assortment re-admits the buyer through Customer Context; a grant revoked since Search's own admission
           // makes the seal unverifiable for this buyer.
-          const answered = revokedAfterAdmission ? 'UNVERIFIABLE' : seal;
+          const observed = verified.length > 1 ? (secondSeal ?? seal) : seal;
+          const answered = revokedAfterAdmission ? 'UNVERIFIABLE' : observed;
           return { _tag: 'Ok', value: coverageAnswer(answered, yield* DateTime.now) } as const;
         }),
       coverage: () =>
@@ -784,10 +837,10 @@ type ReadResult =
   | typeof StorefrontSearchResponseSchema.Type
   | typeof StorefrontSearchSuggestionsResponseSchema.Type;
 
-/** Which of the two test Products an answer names anywhere: as a hit, a suggestion or inside a cursor-free payload. */
+/** Which of the test Products an answer names anywhere: as a hit, a suggestion or inside a cursor-free payload. */
 const productIds = (value: ReadResult): readonly string[] => {
   const text = JSON.stringify(value);
-  return [publicProduct, privateProduct]
+  return [publicProduct, privateProduct, thirdProduct]
     .map(({ resourceId }) => resourceId)
     .filter((resourceId) => text.includes(resourceId));
 };
@@ -827,6 +880,30 @@ it.effect("serves company A's buyer A's private Product on listing, full search 
       expect(verification).toMatchObject({ counterpartyId: companyA, digest: audiences.A.digest, proof: proofs.A });
     }
     expect(attempt.ownerCalls().filter((name) => name !== 'signedIn' && name !== 'companyCoverage')).toEqual([]);
+  }),
+);
+
+it.effect('recounts the same company index under a complete live restriction on all three routes', () =>
+  Effect.gen(function* restrictedCompany() {
+    const attempt = (yield* fixture())({ seal: 'RESTRICTED' });
+    const listing = yield* attempt.listing({ ...listingRequest, ...buyer('A'), pageSize: 2 });
+    expect(listing).toMatchObject({
+      facets: { groups: [{ values: [{ count: 1, value: category }] }], state: 'ready' },
+      products: { total: { kind: 'exact', value: 1 } },
+    });
+    const full = yield* attempt.search({ ...searchRequest, ...buyer('A') });
+    const suggestions = yield* attempt.suggest({ ...searchRequest, ...buyer('A') });
+    for (const result of [listing, full, suggestions]) {
+      expect(productIds(result)).toEqual([publicProduct.resourceId]);
+    }
+  }),
+);
+
+it.effect('refuses a company restriction that changes while Core recounts the publication', () =>
+  Effect.gen(function* movedRestriction() {
+    const attempt = (yield* fixture())({ seal: 'RESTRICTED', secondSeal: 'CURRENT' });
+    const failure = yield* Effect.flip(attempt.listing({ ...listingRequest, ...buyer('A'), pageSize: 2 }));
+    expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
   }),
 );
 
@@ -988,14 +1065,50 @@ it.effect('restarts a cursor after a company switch or a moved seal and leaks no
 
 it.effect('drops the named Products and hides exact totals and facets while the company seal catches up', () =>
   Effect.gen(function* catchingUp() {
-    const attempt = (yield* fixture())({ seal: 'CATCHING_UP' });
+    const attempt = (yield* fixture({ withThird: true }))({ seal: 'CATCHING_UP' });
     const listed = yield* attempt.listing({ ...listingRequest, ...buyer('A'), pageSize: 2 });
-    expect(productIds(listed)).toEqual([publicProduct.resourceId]);
+    expect(productIds(listed)).toEqual([publicProduct.resourceId, thirdProduct.resourceId]);
+    expect(listed).toHaveProperty(
+      'products.hits',
+      [publicProduct, thirdProduct].map((productRef) =>
+        expect.objectContaining({ identity: expect.objectContaining({ productRef }) }),
+      ),
+    );
     expect(listed).toMatchObject({ facets: { state: 'unavailable' }, state: 'results' });
     expect(listed).not.toHaveProperty('products.total');
-    expect(productIds(yield* attempt.search({ ...searchRequest, ...buyer('A') }))).toEqual([publicProduct.resourceId]);
-    expect(productIds(yield* attempt.suggest({ ...searchRequest, ...buyer('A') }))).toEqual([publicProduct.resourceId]);
+    expect(productIds(yield* attempt.search({ ...searchRequest, ...buyer('A') }))).toEqual([
+      publicProduct.resourceId,
+      thirdProduct.resourceId,
+    ]);
+    expect(productIds(yield* attempt.suggest({ ...searchRequest, ...buyer('A') }))).toEqual([
+      publicProduct.resourceId,
+      thirdProduct.resourceId,
+    ]);
   }),
+);
+
+it.effect(
+  'answers unavailable, never an empty Content group, while a slice points at a Content unit of an earlier release',
+  () =>
+    Effect.gen(function* earlierContentUnit() {
+      const attempts = yield* fixture();
+      const attempt = attempts({ earlierContentUnit: true });
+      for (const audience of [buyer('A'), {}]) {
+        expect(
+          Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(attempt.search({ ...searchRequest, ...audience }))),
+        ).toBe(true);
+        expect(
+          Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(attempt.suggest({ ...searchRequest, ...audience }))),
+        ).toBe(true);
+        // A listing asks no group: it keeps serving from the same lane.
+        expect(yield* attempt.listing({ ...listingRequest, ...audience })).toMatchObject({ state: 'results' });
+      }
+      // Once the runner points the slices at the unit of the current profile, the same reads answer the group again.
+      const served = attempts();
+      expect(yield* served.search({ ...searchRequest, ...buyer('A') })).toMatchObject({
+        content: { hits: [publicContentHit], state: 'ready' },
+      });
+    }),
 );
 
 it.effect('answers unavailable, never an empty result, for a stale or unverifiable seal, an outage or no index', () =>
@@ -1287,5 +1400,85 @@ it.effect("proves a business buyer's page once before and once after its address
       loadSections: 1,
     });
     return yield* Effect.void;
+  }),
+);
+
+/*
+ * Content hits never name a hidden Product (#1609, #1627). Content publishes one page whose title is about company A's
+ * private Product beside public pages; every lane is read beside the same real Content unit, and the release check
+ * verifies the Products a page names with the buyer's own seal. Each audience that may not see the Product is compared
+ * with the same audience over a Content unit in which the page does not exist.
+ */
+const aboutPrivate: PublishedPage = {
+  productIds: [privateProduct.resourceId],
+  title: 'Table',
+  useKey: 'private-table',
+};
+/** More public pages than Full Search's 24 Content hits, so a page that took a slot would push one out. */
+const publicPages: readonly PublishedPage[] = [
+  guide,
+  ...Array.from({ length: 24 }, (_, index) => {
+    const number = String(index + 1).padStart(2, '0');
+    return { title: `Table guide ${number}`, useKey: `guide-${number}` };
+  }),
+];
+
+/** The identity of the first Content hit an answer shows. */
+const firstContent = (answer: ReadResult) => {
+  if (answer.state === 'suggestions') {
+    return answer.groups.find(({ group }) => group === 'CONTENT')?.hits[0]?.identity;
+  }
+  return answer.state === 'results' && 'content' in answer && answer.content.state === 'ready'
+    ? answer.content.hits[0]?.identity
+    : undefined;
+};
+
+/** What a buyer is shown of the groups and Products, without the sealed continuation each fixture keys anew. */
+const shown = (answer: ReadResult) => {
+  if (answer.state === 'suggestions') {
+    return answer.groups;
+  }
+  return answer.state === 'results' && 'content' in answer
+    ? { categories: answer.categories, content: answer.content, products: answer.products.hits }
+    : answer;
+};
+
+it.effect("a Content page naming company A's private Product is A's alone and leaves B and a Guest no gap", () =>
+  Effect.gen(function* contentNamingPrivate() {
+    const withPage = (yield* fixture({ contentPages: [aboutPrivate, ...publicPages] }))();
+    const without = (yield* fixture({ contentPages: publicPages }))();
+    for (const audience of [buyer('B'), {}]) {
+      const request = { ...searchRequest, ...audience };
+      expect(shown(yield* withPage.search(request))).toStrictEqual(shown(yield* without.search(request)));
+      expect(shown(yield* withPage.suggest(request))).toStrictEqual(shown(yield* without.suggest(request)));
+    }
+    // B's and the Guest's reads never met a page naming a Product, so none paid for a second check.
+    expect(withPage.verified).toStrictEqual(without.verified);
+    // A's buyer finds the page first, by its exact title, in both answers; its Product is checked with A's seal.
+    const { identity } = publishedContentHit(tenantId, languageTag, aboutPrivate);
+    expect(firstContent(yield* withPage.search({ ...searchRequest, ...buyer('A') }))).toStrictEqual(identity);
+    expect(firstContent(yield* withPage.suggest({ ...searchRequest, ...buyer('A') }))).toStrictEqual(identity);
+    expect(withPage.verified.filter(({ counterpartyId }) => counterpartyId === companyA)).toContainEqual(
+      expect.objectContaining({ productCount: 1, proof: proofs.A }),
+    );
+  }),
+);
+
+it.effect("withholds A's page while A's seal catches up on its Product, and the next page takes its slot", () =>
+  Effect.gen(function* contentWhileCatchingUp() {
+    // Assortment withdrew A's private Product from A's assortment and answers CATCHING_UP: A's sealed lane still holds
+    // it, so Core's read keeps the page and the live check drops it after the read. Full Search reads 24 Content rows,
+    // more pages match, and the group is read again withholding the Product, so the next page takes the slot.
+    const withPage = (yield* fixture({ contentPages: [aboutPrivate, ...publicPages] }))({ seal: 'CATCHING_UP' });
+    const without = (yield* fixture({ contentPages: publicPages }))({ seal: 'CATCHING_UP' });
+    const request = { ...searchRequest, ...buyer('A') };
+    const searched = yield* withPage.search(request);
+    const complete = yield* without.search(request);
+    // The whole answer, not only its groups: hits, order, count and the absent total and next page of a catch-up.
+    expect(searched).toStrictEqual(complete);
+    expect(complete).toHaveProperty('content.hits.length', 24);
+    const suggested = yield* withPage.suggest(request);
+    expect(suggested).toStrictEqual(yield* without.suggest(request));
+    expect(JSON.stringify([searched, suggested])).not.toContain('private-table');
   }),
 );

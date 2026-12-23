@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
-import { Predicate, Schema } from 'effect';
+import { Schema } from 'effect';
 import { getActionOwnerFactsResolver } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { getReadOwnerFactsResolver } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { PurchaseLimitEvaluationRequestSchema } from '../../shared/apis/purchase-limit-evaluation.ts';
@@ -78,7 +78,7 @@ it('limit mutations require exact counterparty Purchase Limit management permiss
   ]);
 });
 
-it('uses submit authority only when Storefront identity comes from trusted scope', () => {
+it('binds policy and evaluation reads to the counterparty and evaluation to the requested Storefront', () => {
   const policyInput = Schema.decodeUnknownSync(PurchaseLimitPolicyReadRequestSchema)({
     counterpartyRef,
     principalRef,
@@ -101,28 +101,16 @@ it('uses submit authority only when Storefront identity comes from trusted scope
     },
     storefrontId: 'storefront:tenant-a-b2b',
   });
-  // The legacy permission-target resolvers are gone (O62.4): each Read carries a v2 declaration and
-  // the owner facts that name the counterparty (and its Storefront) whose own grant the overlay
-  // checks (O67-Q1, O70). The Storefront is the request's own; the trusted-scope check that it came
-  // from the caller's scope is the Read's, not a resolver's.
   expect(purchaseLimitPolicyReadRead.descriptor.accessDeclaration?.key).toBe(
     'commerce.customer-context.purchase-limit-policy.read',
   );
-  expect(purchaseLimitPolicyReadRead.descriptor.accessOwnerFacts).toBeDefined();
   expect(purchaseLimitEvaluationRead.descriptor.accessDeclaration?.key).toBe(
     'commerce.customer-context.purchase-limit.evaluate',
   );
-  expect(purchaseLimitEvaluationRead.descriptor.accessOwnerFacts).toBeDefined();
   const resolvePolicyFacts = getReadOwnerFactsResolver(purchaseLimitPolicyReadRead);
-  if (!Predicate.isFunction(resolvePolicyFacts)) {
-    throw new TypeError('Purchase Limit policy Read must declare owner facts');
-  }
-  expect(resolvePolicyFacts(policyInput, scope)).toEqual({ counterpartyId: counterpartyRef.resourceId });
+  expect(resolvePolicyFacts?.(policyInput, scope)).toEqual({ counterpartyId: counterpartyRef.resourceId });
   const resolveEvaluationFacts = getReadOwnerFactsResolver(purchaseLimitEvaluationRead);
-  if (!Predicate.isFunction(resolveEvaluationFacts)) {
-    throw new TypeError('Purchase Limit evaluation Read must declare owner facts');
-  }
-  expect(resolveEvaluationFacts(evaluationInput, scope)).toEqual({
+  expect(resolveEvaluationFacts?.(evaluationInput, scope)).toEqual({
     counterpartyId: counterpartyRef.resourceId,
     storefrontId: 'storefront:tenant-a-b2b',
   });

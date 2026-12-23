@@ -91,6 +91,8 @@ it.effect('requires one current Product and a unique selected Category count equ
     expect(admit({ ...complete, facets: ready(bucket(2)), total: 2 })).toBe(false);
     expect(admit({ ...complete, facets: ready(bucket(1, tenantId)) })).toBe(false);
     expect(admit({ ...complete, facets: ready(bucket(1), bucket(1)) })).toBe(false);
+    expect(admit({ ...complete, facets: ready(bucket(1), bucket(2, tenantId)) })).toBe(true);
+    expect(admit({ ...complete, facets: ready(bucket(2)), items: [product, product], total: 2 })).toBe(false);
     expect(admit({ ...complete, facets: ready(bucket(2)) })).toBe(false);
     expect(admit({ ...complete, facets: { state: 'unavailable' } })).toBe(false);
     expect(admit(complete, 202)).toBe(false);
@@ -130,6 +132,16 @@ for (const route of ['listing', 'full', 'suggestions'] as const) {
       expect(admit(encoded(page([other, stale]))).ok).toBe(false);
       expect(admit(encoded(page([item, item]))).ok).toBe(false);
       expect(admit(encoded(page([item, stale]))).ok).toBe(false);
+      expect(admit({ ...encoded(page([item])), status: 503 }).ok).toBe(false);
+      expect(admit(encoded({ state: 'empty_query' })).ok).toBe(false);
+      expect(admit(encoded({ ...page([item]), unexpected: [item] })).ok).toBe(false);
+      if (route === 'suggestions') {
+        const category = { categoryId: productId, link: unavailableLink, name: item.name };
+        expect(admit(encoded({ groups: [{ group: 'CATEGORIES', items: [category] }], state: 'suggestions' })).ok).toBe(
+          false,
+        );
+        expect(admit(encoded({ state: 'disabled' })).ok).toBe(false);
+      }
       if (route !== 'suggestions') {
         expect(admit(encoded(page([other, item], 1))).ok).toBe(false);
         expect(admit(encoded(page([other, item], 2))).ok).toBe(true);
@@ -488,6 +500,7 @@ const config = {
     warehouse: account,
   },
   demoTenant: tenant,
+  isolationClients: [],
   otherTenant: tenant,
   pin,
   shellOrigin: 'https://shell.invalid',
@@ -584,26 +597,29 @@ for (const scenario of ['wrong count', 'ready', 'unassigned'] as const) {
   );
 }
 
-it.effect('filtered readiness waits through a 503 with valid results and a 200 without an explicit total', () =>
+it.effect('filtered readiness reuses the pinned token through a 503, withheld total and unavailable facets', () =>
   Effect.gen(function* readiness() {
     yield* TestClock.adjust(Duration.seconds(claims.iat));
     const { calls, http } = offlineStorefront([
       Response.json(completePage, { status: 503 }),
       Response.json(filteredPage(1)),
+      Response.json({ ...completePage, facets: { state: 'unavailable' } }),
       Response.json(completePage),
     ]);
-    const fiber = yield* pollFilteredListing(config, assigned, categoryId, Duration.seconds(3)).pipe(
+    const fiber = yield* pollFilteredListing(config, assigned, categoryId, Duration.seconds(4)).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
       Effect.forkChild,
     );
-    yield* TestClock.adjust('2 seconds');
+    yield* TestClock.adjust('3 seconds');
     expect(yield* Fiber.join(fiber)).toMatchObject({
-      attempts: 3,
+      answer: { status: 200 },
+      attempts: 4,
+      elapsedMs: 3000,
       fields: { statuses: '200,503' },
       non200: 1,
       passes: true,
     });
-    expect(calls).toEqual(['token', 'filter', 'filter', 'filter']);
+    expect(calls).toEqual(['token', 'filter', 'filter', 'filter', 'filter']);
   }),
 );
 

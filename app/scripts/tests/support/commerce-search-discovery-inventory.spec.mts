@@ -12,6 +12,7 @@ import { startDiscoveryInventory } from '../../integration/support/commerce-sear
 import { rankingProductIds, groupFixture } from './commerce-search-discovery-groups.spec.mts';
 
 import { catalog, offlineLink } from './commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 
 export const inventoryFaults = [
   'same source epoch',
@@ -36,7 +37,7 @@ export const inventoryFaults = [
 const [knownProductId] = rankingProductIds;
 const { bearer, d24BaseUrl, limitProductIds } = groupFixture;
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
-const empty = { items: [], sort: 'RELEVANCE', state: 'results', total: 0 };
+const empty = { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 };
 const hit = (productId: string, variantId: string, name: string) => ({
   ...empty,
   items: [

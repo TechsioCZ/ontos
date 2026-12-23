@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { Effect } from 'effect';
 import { parse } from 'libpg-query';
 import { expect, it } from 'effect-rstest';
@@ -163,10 +165,10 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.read_current_commercial_fee_v1(uuid,uuid,jsonb)',
       'pricing.read_current_quantity_tier_v1(uuid,uuid,jsonb)',
       'pricing.read_current_supported_currencies(uuid,uuid,jsonb)',
-      'pricing.read_current_zero_floor_authorization_set_for_query_v1(uuid,uuid,jsonb)',
-      'pricing.read_current_zero_floor_authorization_set_v1(uuid,uuid,jsonb)',
       'pricing.read_current_price_definition_v1(uuid,uuid,uuid)',
       'pricing.read_price_group_source_prices_v1(uuid,uuid,jsonb)',
+      'pricing.current_price_revision_source_v1(uuid,uuid,uuid,uuid)',
+      'pricing.read_current_prices_by_identity_v1(uuid,uuid,jsonb)',
       'pricing.read_price_schedule_v1(uuid,uuid,jsonb)',
       'pricing.read_quantity_tier_schedule_v1(uuid,uuid,jsonb)',
       'pricing.read_tenant_currency_support_v1(uuid,jsonb)',
@@ -183,7 +185,7 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.end_external_price_source_policy_v1(uuid,uuid,jsonb)',
     ]),
   );
-  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(94);
+  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(96);
   const signatures = PRICING_RUNTIME_ROUTINE_SIGNATURES.map(normalizedRoutine);
   expect(new Set(signatures).size).toBe(signatures.length);
   for (const helper of [
@@ -191,7 +193,6 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
     'pricing.advance_fee_set_generation_v1(uuid,uuid,uuid,uuid,text)',
     'pricing.advance_price_candidate_set_generation_v1(uuid,uuid,uuid,uuid,text)',
     'pricing.advance_zero_floor_set_v1(uuid,uuid,text,text)',
-    'pricing.ensure_zero_floor_set_v1(uuid,uuid,text)',
     'pricing.execute_price_fee_action_with_result_v1(uuid,uuid,jsonb,text)',
   ]) {
     expect(signatures).not.toContain(helper);
@@ -213,6 +214,18 @@ it('keeps the receipted ZERO_FLOOR Current-set read runtime-callable while its i
   ]) {
     expect(signatures).not.toContain(protectedRoutine);
   }
+  // The migration lets only the receipted read's owner call the initializer; the runtime plan is bootstrap-owned.
+  const migration = readFileSync(
+    new URL(
+      '../../verticals/pricing/drizzle/20261024100000_pricing_zero_floor_uninitialized_scope_empty/migration.sql',
+      import.meta.url,
+    ),
+    'utf-8',
+  ).replaceAll(/\s+/gu, ' ');
+  expect(migration).not.toMatch(/\bontos_runtime\b/u);
+  expect(migration).toMatch(
+    /EXECUTE format\('GRANT EXECUTE ON FUNCTION pricing\.ensure_zero_floor_set_v1\(uuid, *uuid, *text\) TO %I', *current_user\)/u,
+  );
 });
 
 it.effect('withholds manifest-revoked schemas from the shared runtime role', () =>
@@ -269,6 +282,9 @@ it('follows the manifest when a schema is withheld from the shared runtime role'
   const withheld = { ...entry, revokedSchemas: ['catalog'] };
   expect(sharedRuntimeGrantedSchemas(withheld)).not.toContain('catalog');
   expect(sharedRuntimeGrantedSchemas(withheld)).toContain('core');
+  expect(sharedRuntimeSchemaRevokeStatements(withheld, 'catalog')).toContain(
+    'revoke all on schema "catalog" from "ontos_runtime"',
+  );
 });
 
 it('strips every explicit role from the trust schema and every schema the manifest assigns or withholds', () => {

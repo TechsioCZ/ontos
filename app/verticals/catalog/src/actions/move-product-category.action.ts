@@ -92,6 +92,10 @@ export const moveProductCategoryAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.move-product-category.access.v1',
     },
+    accessWorkload: {
+      reason: 'Keep a source Category under the parent the source states',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: CategoryAuditEvidenceSchema,
     auditProfile: 'standard',

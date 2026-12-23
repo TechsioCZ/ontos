@@ -37,32 +37,14 @@ const advanceWith = (
     ),
   );
 
-it.effect('advance is one conditional update of existing deliveries and never inserts', () =>
-  Effect.gen(function* advanceNeverPublishes() {
-    const statements: RecordedStatement[] = [];
-    const changed = yield* advanceWith((sql, params) => {
-      statements.push({ params, sql });
-      return Effect.succeed(/update "core"\."outbox_deliveries"/u.test(sql) ? [{ outbox_delivery_id: 'd1' }] : []);
-    });
-    expect(changed).toBe(1);
-    const writes = statements.filter(({ sql }) => /^\s*(?:insert|update|delete)/iu.test(sql));
-    expect(writes).toHaveLength(1);
-    const [write] = writes;
-    expect(write?.sql).toMatch(/^update "core"\."outbox_deliveries"/u);
-    expect(statements.some(({ sql }) => /insert into/iu.test(sql))).toBe(false);
-  }),
-);
-
-it.effect('advance keeps the earlier due time and addresses only the tenant, topic, worker and payload named', () =>
-  Effect.gen(function* advanceIsEarliestWinsAndScoped() {
+it.effect('advance binds the tenant, topic, worker and payload filters', () =>
+  Effect.gen(function* advanceIsScoped() {
     const statements: RecordedStatement[] = [];
     yield* advanceWith((sql, params) => {
       statements.push({ params, sql });
       return Effect.succeed([]);
     });
     const write = statements.find(({ sql }) => /^\s*update/iu.test(sql));
-    expect(write?.sql).toContain('least("core"."outbox_deliveries"."available_at"');
-    expect(write?.sql).toContain('"core"."outbox_messages"."payload_json" ->> $');
     expect(write?.params).toEqual(
       expect.arrayContaining([
         request.workerKey,

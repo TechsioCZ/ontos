@@ -20,6 +20,21 @@ export const PUBLISHED_ANSWER_MAX_BYTES = 4 * 1024 * 1024;
  */
 export const PUBLISHED_ANSWER_ENVELOPE_BYTES = 4096;
 
+/** What a public id adds to one media placement of the answer. */
+const PUBLIC_ID_MEMBER_BYTES = answeredBytes({ publicId: '00000000-0000-4000-8000-000000000000' });
+
+const placementsIn = ({ blocks }: ContentDocument) => blocks.filter(({ type }) => type === 'mediaPlacement').length;
+
+/** The media placements the answer states, those of a placed named block once per place. */
+const answeredPlacements = (document: ContentDocument, placed: ReadonlyMap<string, PlacedBlockVariant>) => {
+  let count = placementsIn(document);
+  for (const block of document.blocks) {
+    const variant = block.type === 'blockReference' ? placed.get(block.blockVariantRef.resourceId) : undefined;
+    count += variant?.state === 'PUBLISHED' ? placementsIn(variant.document) : 0;
+  }
+  return count;
+};
+
 /**
  * The bytes the text of a revision takes in the published answer at its widest: every link and every external host
  * counted as usable, because the read refuses a link only by taking its address away, and every placed named block
@@ -37,8 +52,11 @@ export const worstPublishedTextBytes = (
   const judgements: LinkJudgements = {
     unusableContentLink: () => Option.none(),
   };
-  return Option.map(publicDocument(document, { judgements, placed, tenantId }), (text) =>
-    answeredBytes({ ...text, dependencies: publishedDependencies(document, blockDocuments) }),
+  // Every asset counted as published, for a read that asks for public ids.
+  const publicIdBytes = answeredPlacements(document, placed) * PUBLIC_ID_MEMBER_BYTES;
+  return Option.map(
+    publicDocument(document, { judgements, placed, tenantId }),
+    (text) => answeredBytes({ ...text, dependencies: publishedDependencies(document, blockDocuments) }) + publicIdBytes,
   );
 };
 

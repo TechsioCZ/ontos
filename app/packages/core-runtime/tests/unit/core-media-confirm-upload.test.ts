@@ -1,11 +1,11 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Cause, Effect, Exit, Option, Predicate, Ref, Schema, Stream } from 'effect';
+import { Cause, DateTime, Effect, Exit, Option, Predicate, Ref, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
 import type { MediaByteSourceOffer } from '../../src/media/byte-source-contract.ts';
 import { confirmReservedUpload } from '../../src/media/confirm-upload.ts';
-import { MediaIngestUncertain, MediaIntegrityFailed } from '../../src/media/errors.ts';
+import { MediaForbidden, MediaIngestUncertain, MediaIntegrityFailed } from '../../src/media/errors.ts';
 import { TenantMediaAssetKeySchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { MediaByteSizeSchema, MediaContentSha256Schema } from '../../src/media/public-contract.ts';
 import { ObjectStorage } from '../../src/media/object-storage.ts';
@@ -29,9 +29,11 @@ const digestOf = (bytes: Uint8Array) => Hex.encode(sha256(bytes));
 const identity = Schema.decodeUnknownSync(TenantMediaAssetKeySchema)({ mediaAssetId: assetId, tenantId });
 const mediaAssetRef = mediaAssetRefFor(identity);
 const storageKey = deriveMediaStorageKey(identity);
+const sealedAt = DateTime.toDateUtc(DateTime.makeUnsafe(0));
 
 const reserved = (overrides: Partial<MediaByteSourceOffer> = {}): MediaByteSourceOffer => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   ingestedByPrincipalId: reserving,
   legalEntityId: null,
@@ -51,7 +53,11 @@ const sealedSha256 = Schema.decodeUnknownSync(MediaContentSha256Schema)(digestOf
 const confirmOutcome = (
   status: MediaByteSourceOffer['processingStatus'],
   verification: MediaStoredObjectVerification,
-): Effect.Effect<ConfirmResult, MediaIngestUncertain | MediaIntegrityFailed> => {
+  refusal?: MediaForbidden,
+): Effect.Effect<ConfirmResult, MediaForbidden | MediaIngestUncertain | MediaIntegrityFailed> => {
+  if (refusal !== undefined) {
+    return Effect.fail(refusal);
+  }
   if (status === 'failed') {
     return Effect.fail(new MediaIntegrityFailed({ code: 'media_integrity_failed', reason: 'the asset failed' }));
   }
@@ -77,6 +83,7 @@ const setup = Effect.fn('ConfirmUploadTest.setup')(function* setup() {
     options: {
       readonly asset?: MediaByteSourceOffer;
       readonly principalId?: string;
+      readonly refusal?: MediaForbidden;
       readonly selectedLegalEntityId?: string;
     } = {},
   ) => {
@@ -85,7 +92,7 @@ const setup = Effect.fn('ConfirmUploadTest.setup')(function* setup() {
       asset,
       confirm: (verification) =>
         Ref.update(confirms, (all) => [...all, verification.outcome]).pipe(
-          Effect.andThen(() => confirmOutcome(asset.processingStatus, verification)),
+          Effect.andThen(() => confirmOutcome(asset.processingStatus, verification, options.refusal)),
         ),
       mediaAssetRef,
       principalId: options.principalId ?? reserving,
@@ -120,7 +127,7 @@ it.effect('seals the asset from the stored object and answers the ready identity
       processingStatus: 'ready',
     });
     expect((yield* calls).slice(before)).toEqual(['get', 'stat']);
-    expect(yield* confirms).toEqual(['verified']);
+    expect(yield* confirms).toEqual(['unverifiable', 'verified']);
   }),
 );
 
@@ -128,7 +135,7 @@ it.effect('is uncertain, and keeps the asset recoverable, while no object is sto
   Effect.gen(function* notThereYet() {
     const { confirms, run } = yield* setup();
     expect(failureTag(yield* Effect.exit(run()))).toBe('MediaIngestUncertain');
-    expect(yield* confirms).toEqual(['unverifiable']);
+    expect(yield* confirms).toEqual(['unverifiable', 'unverifiable']);
   }),
 );
 
@@ -154,6 +161,29 @@ it.effect(
       expect(yield* confirms).toEqual(['unverifiable', 'unverifiable']);
       expect(yield* calls).toEqual([]);
     }),
+);
+
+it.effect('asks the provider nothing for a caller the Action refuses', () =>
+  Effect.gen(function* refused() {
+    const { calls, run, storage } = yield* setup();
+    yield* storeContent(storage, content);
+    const before = (yield* calls).length;
+    const refusal = new MediaForbidden({ code: 'media_forbidden', reason: 'revoked' });
+    expect(failureTag(yield* Effect.exit(run({ refusal })))).toBe('MediaForbidden');
+    expect((yield* calls).slice(before)).toEqual([]);
+  }),
+);
+
+it.effect('asks the Action for a disposed asset with evidence that proves nothing, and reads nothing back', () =>
+  Effect.gen(function* disposed() {
+    const { calls, confirms, run, storage } = yield* setup();
+    yield* storeContent(storage, content);
+    const before = (yield* calls).length;
+    // The Action refuses a disposed asset whatever it is handed; this step only must not read the content.
+    yield* Effect.exit(run({ asset: reserved({ contentDisposalRequestedAt: sealedAt }) }));
+    expect(yield* confirms).toEqual(['unverifiable']);
+    expect((yield* calls).slice(before)).toEqual([]);
+  }),
 );
 
 it.effect('does not reveal the asset to another principal or another company, and reads nothing for them', () =>

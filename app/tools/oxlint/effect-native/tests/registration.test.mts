@@ -20,7 +20,6 @@ const rules = listRuleNames();
 
 it('every rule is reporting-only and declares diagnostic metadata', () => {
   for (const [name, rule] of Object.entries(plugin.rules)) {
-    expect(rule.meta, `${name} needs metadata`).toBeDefined();
     if (rule.meta === undefined) {
       throw new Error(`${name} needs metadata`);
     }

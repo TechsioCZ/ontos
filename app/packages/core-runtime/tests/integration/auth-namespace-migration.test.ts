@@ -1,6 +1,7 @@
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Effect, Exit, FileSystem, Option, Layer } from 'effect';
+import { Effect, Exit, Option, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
@@ -9,8 +10,7 @@ import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { makeTestPgClient } from '../support/database.ts';
 
-const migrationPath = new URL('../../drizzle/20260916130129_auth-namespace-bindings/migration.sql', import.meta.url)
-  .pathname;
+const migrationName = '20260916130129_auth-namespace-bindings';
 
 const ids = {
   bindingCrossTenant: '71000000-0000-4000-8000-000000000010',
@@ -186,15 +186,9 @@ const insertBinding = (
   );
 };
 
-const migrationStatements = (fileSystem: FileSystem.FileSystem, schema: MigrationSchema) =>
-  fileSystem.readFileString(migrationPath).pipe(
-    Effect.map((source) =>
-      source
-        .replaceAll('"core"', schema.quotedName)
-        .split('--> statement-breakpoint')
-        .map((statement) => statement.trim())
-        .filter((statement) => statement.length > 0),
-    ),
+const migrationStatements = (schema: MigrationSchema) =>
+  readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName).map((statement) =>
+    statement.replaceAll('"core"', schema.quotedName).trim(),
   );
 
 const runMigration = (pool: PgClient.PgClient, statements: readonly string[]) =>
@@ -205,12 +199,11 @@ const runMigration = (pool: PgClient.PgClient, statements: readonly string[]) =>
 const migrationProgram = Effect.gen(function* migrationProgramEffect() {
   const configuration = yield* loadDatabaseConnectionPair();
   const crypto = yield* SecureRandom.SecureRandom;
-  const fileSystem = yield* FileSystem.FileSystem;
   const pool = yield* makeTestPgClient(configuration.admin.connectionString, { maxConnections: 4 });
 
   const schema = yield* makeMigrationSchema(pool, crypto);
   yield* Effect.gen(function* freshDatabaseFixture() {
-    const statements = yield* migrationStatements(fileSystem, schema);
+    const statements = migrationStatements(schema);
     yield* runMigration(pool, statements);
 
     const namespaceColumn = yield* query<{ column_default: string | null; is_nullable: string }>(
@@ -375,7 +368,7 @@ const migrationProgram = Effect.gen(function* migrationProgramEffect() {
 
   const lateFailure = yield* makeMigrationSchema(pool, crypto);
   yield* Effect.gen(function* lateFailureFixture() {
-    const statements = yield* migrationStatements(fileSystem, lateFailure);
+    const statements = migrationStatements(lateFailure);
     const failure = yield* Effect.flip(runMigration(pool, [...statements, 'select 1 / 0']));
     expect(Option.getOrUndefined(findPostgresFailure(failure))?.code).toBe('22012');
 

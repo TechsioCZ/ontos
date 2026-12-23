@@ -489,7 +489,8 @@ const grantSource = `${recipientId}:${legalEntityId}:commerce.customer-context.c
 const customerAccess = `commerce.customer-context.counterparty-customer:${grantSource}`;
 const pricingAccess = `commerce.pricing.customer:${grantSource}`;
 const alternativesAccess = `commerce.pricing.customer-alternatives:${grantSource}`;
-const ordinaryGrants = [`grant:${customerAccess}`, `grant:${pricingAccess}`];
+const orderAccess = `commerce.order.buyer:${grantSource}`;
+const ordinaryGrants = [`grant:${customerAccess}`, `grant:${pricingAccess}`, `grant:${orderAccess}`];
 const profileRead = 'counterparty.profile.read';
 
 it.effect('adds alternatives only for a newly applied profile read grant, never administration or replay', () =>
@@ -532,7 +533,7 @@ it.effect('keeps ordinary customer prices when alternatives are unreleased', () 
 
 it.effect('ends exactly the roles attributable to the revoked permission and grant source', () =>
   Effect.gen(function* revokePortalAccess() {
-    const ordinary = [`revoke:${pricingAccess}`, `revoke:${customerAccess}`];
+    const ordinary = [`revoke:${orderAccess}`, `revoke:${pricingAccess}`, `revoke:${customerAccess}`];
     for (const [permission, outcome, expected] of [
       [profileRead, 'REVOKED', [`revoke:${alternativesAccess}`, ...ordinary]],
       [profileRead, 'ALREADY_REVOKED', [`revoke:${alternativesAccess}`, ...ordinary]],

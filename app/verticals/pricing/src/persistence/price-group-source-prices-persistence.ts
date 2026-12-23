@@ -58,13 +58,16 @@ export const priceGroupSourcePricesPersistenceForScope = (
         if (row.price.outcome === 'PRICE_DEFINITION_CURRENT') {
           const key = row.price.definition.identityKey;
           const source = row.provenance?.evidence.sourceAssertion.sourceRecord.sourceSystem;
+          const foreignSource =
+            source !== undefined &&
+            (source.ownerModuleId !== input.sourceSystem.ownerModuleId ||
+              source.sourceSystemRef !== input.sourceSystem.sourceSystemRef);
           if (
             key.commercialScope.sellingLegalEntityId !== scope.legalEntityId ||
             key.priceGroupSelector.kind !== 'PRICE_GROUP' ||
             key.priceGroupSelector.priceGroupRef.resourceId !== input.priceGroupRef.resourceId ||
             key.priceGroupSelector.priceGroupRef.tenantId !== scope.tenantId ||
-            source?.ownerModuleId !== input.sourceSystem.ownerModuleId ||
-            source.sourceSystemRef !== input.sourceSystem.sourceSystemRef
+            foreignSource
           ) {
             return yield* unavailable();
           }

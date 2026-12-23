@@ -19,6 +19,13 @@
     "./counterparty-refs": "./src/counterparty-refs.ts",
     "./customer-change-commits": "./src/customer-change-commits.ts",
     "./customer-payment-terms": "./src/customer-payment-terms.ts",
+    "./customer-profile-source-facts": "./src/apis/customer-profile-source-facts.ts",
+    "./customer-profile-source-facts/client": "./src/api/customer-profile-source-facts-client.ts",
+    "./domain/customer-profile-note": "./src/domain/customer-profile-note.ts",
+    "./domain/customer-profile-ref": "./src/domain/customer-profile-ref.ts",
+    "./domain/customer-profile-source-authority": "./src/domain/customer-profile-source-authority.ts",
+    "./domain/price-group-reference": "./src/domain/price-group-reference.ts",
+    "./domain/saved-address-fields": "./src/domain/saved-address-fields.ts",
     "./guest-discovery-slice-basis": "./src/apis/guest-discovery-slice-basis.ts",
     "./guest-discovery-slice-basis/client": "./src/api/guest-discovery-slice-basis-client.ts",
     "./guest-projection-basis": "./src/domain/guest-projection-basis.ts",
@@ -48,14 +55,17 @@
     "./retail-customer/client": "./src/retail-customer-client.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
     "./retail-profile": "./src/retail-profile.ts",
+    "./saved-address-source-bindings": "./src/apis/saved-address-source-bindings.ts",
+    "./saved-address-source-bindings/client": "./src/api/saved-address-source-bindings-client.ts",
     "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
     "@app/core-runtime": "workspace:*",
+    "@app/party-registry-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@modern-js/bff-effect": "catalog:ultramodern",
     "effect": "4.1.4"
@@ -72,10 +82,12 @@
       "assortment-retail-profile-current",
       "b2b-discovery-counterparties",
       "b2b-discovery-slice-basis",
+      "customer-profile-source-facts",
       "guest-discovery-slice-basis",
       "guest-storefront-discovery-context",
       "issue-storefront-discovery-proof",
       "public-minimum-quantity",
+      "saved-address-source-bindings",
       "signed-in-storefront-discovery-context"
     ],
     "moduleId": "commerce.customer-context",

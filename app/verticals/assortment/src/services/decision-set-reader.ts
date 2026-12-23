@@ -5,7 +5,6 @@ import {
   AssortmentCatalogSelectorKindSchema,
   AssortmentCatalogSelectorSchema,
   AssortmentClosedBoundarySchema,
-  AssortmentFactCurrentnessEvidenceSchema,
   AssortmentOwnerResourceRefSchema,
   AssortmentSetCompletenessEvidenceSchema,
   AssortmentTenantIdSchema,
@@ -277,13 +276,13 @@ export const decisionSetProofRef = Effect.fn('AssortmentDecisionSetReader.decisi
   },
 );
 
+const encodeDecisionQuery = Schema.encodeUnknownEffect(Schema.toCodecJson(AssortmentDecisionSetQueryV1Schema));
+
 export const prepareProofRefFor = Effect.fn('AssortmentDecisionSetReader.prepareProofRefFor')(
   function* prepareProofRefFor(fenceToken: string, materialRows: readonly Schema.Json[]) {
     const prove = yield* prepareDecisionSetProof(fenceToken, materialRows).pipe(Effect.mapError(unavailable));
     return Effect.fnUntraced(function* proveQuery(query: AssortmentDecisionSetQueryV1) {
-      const encodedQuery = yield* Schema.encodeUnknownEffect(Schema.toCodecJson(AssortmentDecisionSetQueryV1Schema))(
-        query,
-      ).pipe(Effect.mapError(unavailable));
+      const encodedQuery = yield* encodeDecisionQuery(query).pipe(Effect.mapError(unavailable));
       const resourceId = yield* prove(encodedQuery).pipe(Effect.mapError(unavailable));
       return yield* decisionSetProofRefFromResourceId(resourceId, query.tenantId);
     });
@@ -653,6 +652,11 @@ const readBoundaries = Effect.fn('AssortmentDecisionSetReader.readBoundaries')(f
   return yield* boundaryDecisionSet(query, yield* proofRefFor(fenceToken, query, materialRows), boundaries);
 });
 
+// A v1 proof binds one fixed query, the fence token and all material rows. Both populations
+// have deterministic SQL order. Comparing the complete, freshly materialized inputs once
+// confirms every target's proof without rebuilding the same decision sets for each Product.
+const sameMaterial = Schema.toEquivalence(Schema.Array(Schema.Json));
+
 /**
  * One locked read of the Closed Boundaries of one identified subject and Commercial Scope. Every Product target then
  * gets exactly the set and proof a single-target `readAssortmentDecisionSetV1` would answer, without another read.
@@ -669,7 +673,10 @@ export const readApplicableBoundaryPopulation = Effect.fn('AssortmentDecisionSet
       yield* assertQueryScope(transaction, query);
       return yield* boundaryDecisionSet(query, yield* prove(query), boundaries);
     });
-    return { fenceToken, setFor };
+    const isCurrent = readBoundaryPopulation(transaction, scope).pipe(
+      Effect.map((fresh) => fresh.fenceToken === fenceToken && sameMaterial(materialRows, fresh.materialRows)),
+    );
+    return { fenceToken, isCurrent, setFor };
   },
 );
 
@@ -888,16 +895,13 @@ export const ordinaryDecisionSet = Effect.fn('AssortmentDecisionSetReader.ordina
       proof: { evidenceRef: proofRef, ownerModuleId: assortmentOwnerModule },
       state: 'COMPLETE',
     });
-    const factCurrentness = yield* Effect.forEach(
-      factCurrentnessRefs,
-      (factRef) =>
-        decode(AssortmentFactCurrentnessEvidenceSchema, {
-          factRef,
-          proof: { evidenceRef: proofRef, ownerModuleId: assortmentOwnerModule },
-          state: 'CURRENT',
-        }),
-      { concurrency: 1 },
-    );
+    // The completeness check above already verified the proof's owner. The complete set
+    // below validates every fact reference and requires CURRENT for this same proof.
+    const factCurrentness = factCurrentnessRefs.map((factRef) => ({
+      factRef,
+      proof: completeness.proof,
+      state: 'CURRENT' as const,
+    }));
     return yield* decode(Schema.toType(AssortmentCompleteOrdinaryCandidateSetV1Schema), {
       candidates,
       completeness: {
@@ -959,10 +963,8 @@ const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdina
 export const readOrdinaryCandidatePopulation = Effect.fn('AssortmentDecisionSetReader.readOrdinaryPopulationV1')(
   function* readOrdinaryCandidatePopulation(transaction: DecisionSetReadTransaction, scope: OrdinaryCandidateScope) {
     const { fenceToken, materialized } = yield* readOrdinaryPopulation(transaction, scope);
-    const prove = yield* prepareProofRefFor(
-      fenceToken,
-      materialized.map(({ materialRow }) => materialRow),
-    );
+    const rows = materialized.map(({ materialRow }) => materialRow);
+    const prove = yield* prepareProofRefFor(fenceToken, rows);
     const setFor = Effect.fnUntraced(function* setFor(productRef: CatalogProductRef) {
       const query = yield* decode(Schema.toType(AssortmentOrdinaryCandidateQueryV1Schema), {
         ...scope,
@@ -971,7 +973,17 @@ export const readOrdinaryCandidatePopulation = Effect.fn('AssortmentDecisionSetR
       yield* assertQueryScope(transaction, query);
       return yield* ordinaryDecisionSet(query, yield* prove(query), materialized);
     });
-    return { fenceToken, setFor };
+    const isCurrent = readOrdinaryPopulation(transaction, scope).pipe(
+      Effect.map(
+        (fresh) =>
+          fresh.fenceToken === fenceToken &&
+          sameMaterial(
+            rows,
+            fresh.materialized.map(({ materialRow }) => materialRow),
+          ),
+      ),
+    );
+    return { candidates: materialized.map(({ candidate }) => candidate), fenceToken, isCurrent, setFor };
   },
 );
 

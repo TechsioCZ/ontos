@@ -248,15 +248,14 @@ const uniqueOccurrence = <Kind extends 'code' | 'text'>(
       )
     : Option.none();
 
-/** The text fact Core decided for one role of a slot over every qualifying occurrence of that role; ambiguity is no witness. */
 const textObservation = (
   hit: CoreSearchStructuredHit,
   documentRevision: string,
   slot: number,
   role: string,
-  decision: CoreSearchStructuredOccurrenceDecision | undefined,
+  source: Option.Option<DiscoveryTextOccurrence>,
 ): Option.Option<StructuredMatchObservation> =>
-  uniqueOccurrence(hit, decision, 'text').pipe(
+  source.pipe(
     Option.filter((text) => text.role === role),
     Option.flatMap((text) =>
       Option.all({
@@ -282,7 +281,42 @@ const textObservation = (
     ),
   );
 
-/** One observation per role of a slot, from the decision Core made for that role; a slot without them is undisclosed. */
+/**
+ * The observations of one role of a slot, from the decision Core made for that role. An ambiguous
+ * role is decided again over the reasons the shopper may see: a reason on a Variant whose identity
+ * may not be shown is set aside first, so it changes nothing in the answer (no Variant, count, gap
+ * or order), and the rest are read as Core reads all of them. One reason left is that reason;
+ * several name one Variant each, only when each is on its own Variant. A Product-level reason among
+ * several, two reasons on one Variant, or an occurrence the projection does not write leaves the
+ * role undisclosed. None of this is a preselection.
+ */
+const roleObservations = (
+  hit: CoreSearchStructuredHit,
+  revision: string,
+  slot: number,
+  role: string,
+  decision: CoreSearchStructuredOccurrenceDecision | undefined,
+): readonly Option.Option<StructuredMatchObservation>[] => {
+  if (decision?.kind !== 'ambiguous') {
+    return [textObservation(hit, revision, slot, role, uniqueOccurrence(hit, decision, 'text'))];
+  }
+  const seen: DiscoveryTextOccurrence[] = [];
+  for (const occurrence of decision.occurrences) {
+    const decoded = decodeDiscoveryOccurrence(occurrence, hit.document.ref);
+    if (Option.isNone(decoded) || decoded.value.kind !== 'text' || decoded.value.role !== role) {
+      return [Option.none()];
+    }
+    if (decoded.value.member?.display !== false) {
+      seen.push(decoded.value);
+    }
+  }
+  const variants = seen.flatMap(({ member }) => (member === undefined ? [] : [discoveryRefKey(member.ref)]));
+  const distinct = seen.length === 1 || (variants.length === seen.length && new Set(variants).size === seen.length);
+  return seen.length > 0 && distinct
+    ? seen.map((text) => textObservation(hit, revision, slot, role, Option.some(text)))
+    : [Option.none()];
+};
+
 const slotObservations = (
   hit: CoreSearchStructuredHit,
   documentRevision: string,
@@ -290,7 +324,7 @@ const slotObservations = (
   { occurrences, roles }: NonNullable<CoreSearchStructuredHit['slots']>[number],
 ): readonly Option.Option<StructuredMatchObservation>[] =>
   occurrences?.length === roles.length
-    ? roles.map((role, index) => textObservation(hit, documentRevision, slot, role, occurrences[index]))
+    ? roles.flatMap((role, index) => roleObservations(hit, documentRevision, slot, role, occurrences[index]))
     : [Option.none()];
 
 /**
@@ -348,7 +382,7 @@ const codeObservation = (
 
 /**
  * The attested matches of one page row, read from the occurrence evidence Core returns for page
- * rows only: one entry per role of every lexical slot and one for the code matches. `none` is a
+ * rows only: one entry per resolved text reason and one for the code matches. `none` is a
  * match whose source is ambiguous, undeclared, not a reason or not one the Commerce projection
  * writes; it is never disclosed.
  */

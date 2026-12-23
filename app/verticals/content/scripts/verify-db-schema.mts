@@ -265,8 +265,11 @@ const verification = Effect.gen(function* verifyContentDatabase() {
         and p.proname in ('published_page_hits', 'published_search_changes', 'published_search_documents')`,
     sorted([
       'published_page_hits(p_language text, p_use_keys text[], p_variant_ids uuid[], p_revision_ids uuid[], p_covered_position bigint) invoker stable pinned runtime',
+      'published_page_hits(p_language text, p_publication_scopes text[], p_use_keys text[], p_variant_ids uuid[], p_revision_ids uuid[], p_covered_position bigint, p_storefront_app_id text, p_channel text, p_storefront_application_id uuid) invoker stable pinned runtime',
       'published_search_changes(p_tenant_id uuid, p_after_position bigint, p_limit integer) invoker stable pinned runtime',
+      'published_search_changes(p_tenant_id uuid, p_after_position bigint, p_limit integer, p_storefront_app_id text, p_channel text, p_storefront_application_id uuid) invoker stable pinned runtime',
       'published_search_documents(p_tenant_id uuid, p_language text, p_after_use_key text, p_use_keys text[], p_limit integer) invoker stable pinned runtime',
+      'published_search_documents(p_tenant_id uuid, p_language text, p_after_use_key text, p_use_keys text[], p_limit integer, p_storefront_app_id text, p_channel text, p_storefront_application_id uuid) invoker stable pinned runtime',
     ]),
   );
   yield* requireCatalogEntries(

@@ -31,6 +31,7 @@ import { ContentsChannelApi } from '@app/commerce-storefront-api-contracts/conte
 import { CounterpartyInvitationChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { CounterpartyInvitationDetailChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-invitation-detail';
 import { InvitationAcceptanceChannelApi } from '@app/commerce-storefront-api-contracts/invitation-acceptance';
+import { InvoicesChannelApi } from '@app/commerce-storefront-api-contracts/invoices';
 import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent-change';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
@@ -86,6 +87,7 @@ export const commerceStorefrontApiManifest: CommerceStorefrontApiManifest = defi
       'customer-enrollment-detail': CustomerEnrollmentDetailChannelApi,
       'customer-enrollments': CustomerEnrollmentsChannelApi,
       'invitation-acceptance': InvitationAcceptanceChannelApi,
+      invoices: InvoicesChannelApi,
       markets: MarketsChannelApi,
       me: MeChannelApi,
       'portal-account': PortalAccountChannelApi,

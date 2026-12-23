@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Contract test reads checked-in generated SQL; expires: 2027-03-31.
+import { readdirSync, readFileSync } from 'node:fs';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
 import { Array as EffectArray, Order, Schema } from 'effect';
@@ -31,6 +34,12 @@ import {
   ruleRevisions,
   stableRules,
 } from '../../src/database/schema.ts';
+
+const migrationRoot = new URL('../../drizzle/', import.meta.url);
+const migrations = () =>
+  EffectArray.sort(readdirSync(migrationRoot), Order.String)
+    .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8'))
+    .join('\n');
 
 // The admission consistency trigger reads the set, its entries and the referenced collection revision.
 const lifecycleTables = [
@@ -67,7 +76,9 @@ it('owns only the private, tenant/legal-entity-scoped Assortment policy catalog'
       config.name.startsWith('assortment_rule_') ||
       config.name === 'assortment_decision_set_fences';
     expect(config.columns.some(({ name, notNull }) => name === 'legal_entity_id' && notNull)).toBe(!isTenantOwned);
-    const regularPolicies = config.policies.filter((policy) => !policy.name.endsWith('_c14_fixture_insert'));
+    const regularPolicies = config.policies.filter(
+      (policy) => !policy.name.endsWith('_c14_fixture_insert') && !policy.name.endsWith('_source_visibility_insert'),
+    );
     const legacy = regularPolicies.filter((policy) => policy.to === 'ontos_runtime');
     const request = regularPolicies.filter((policy) => policy.to === 'assortment_runtime');
     const isFence = config.name === 'assortment_decision_set_fences';
@@ -96,6 +107,22 @@ it('permits only the scoped internal fixture routine to insert its policy record
     { command: 'insert', table: 'assortment_rule_revisions' },
     { command: 'insert', table: 'assortment_applicability_bindings' },
   ]);
+});
+
+it('lets a company-scoped request add only the reserved rules of a visibility source', () => {
+  const targets = ASSORTMENT_TABLES.flatMap((table) => {
+    const config = getTableConfig(table);
+    return config.policies
+      .filter((policy) => policy.name.endsWith('_source_visibility_insert'))
+      .map((policy) => ({ command: policy.for, role: policy.to, table: config.name }));
+  });
+  expect(targets).toEqual([
+    { command: 'insert', role: 'assortment_runtime', table: 'assortment_stable_rules' },
+    { command: 'insert', role: 'assortment_runtime', table: 'assortment_rule_revisions' },
+  ]);
+  const sql = migrations();
+  expect(sql).toContain(`starts_with("assortment"."assortment_stable_rules"."stable_code", 'source-visibility.')`);
+  expect(sql).toContain(`starts_with("assortment"."assortment_rule_revisions"."provenance_ref", 'source-visibility:')`);
 });
 
 it('records gateway replay identities separately from tenant policy data', () => {
@@ -182,8 +209,11 @@ it('scopes the decision fence to tenant data and restricts its policy roles', ()
 it('keeps the tenant-owned Rule lineage reusable across Selling Legal Entities', () => {
   for (const table of [getTableConfig(stableRules), getTableConfig(ruleRevisions)]) {
     expect(table.columns.some(({ name }) => name === 'legal_entity_id')).toBe(false);
+    // The last insert is the reserved source-visibility one.
     expect(table.policies.filter((policy) => policy.to === 'assortment_runtime').map((policy) => policy.for)).toEqual(
-      table.name === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'],
+      table.name === 'assortment_stable_rules'
+        ? ['select', 'insert', 'update', 'insert']
+        : ['select', 'insert', 'insert'],
     );
   }
   const selectorOwner = getTableConfig(ruleRevisions).columns.find(
@@ -199,6 +229,66 @@ const primaryKeyOf = (table: (typeof GUEST_COVERAGE_TABLES)[number]) => {
   const composite = config.primaryKeys.map((key) => key.columns.map(({ name }) => name));
   return composite.length > 0 ? composite : [config.columns.filter(({ primary }) => primary).map(({ name }) => name)];
 };
+/** The one migration folder with this suffix; none or several is a failure. */
+const onlyMigrationName = (suffix: string) => {
+  const folders = readdirSync(migrationRoot).filter((name) => name.endsWith(suffix));
+  expect(folders, suffix).toHaveLength(1);
+  const [name] = folders;
+  if (name === undefined) {
+    throw new Error(`Missing migration: ${suffix}`);
+  }
+  return name;
+};
+const onlyMigration = (suffix: string) =>
+  readFileSync(new URL(`${onlyMigrationName(suffix)}/migration.sql`, migrationRoot), 'utf-8');
+/** The statements of the schema and routine migrations that touch a Guest coverage table. */
+const coverageStatements = () =>
+  ['_guest-coverage-set', '_guest-coverage-routines']
+    .flatMap((suffix) => readMigrationStatements(migrationRoot, onlyMigrationName(suffix)))
+    .filter((statement) => statement.includes('"guest_coverage_'));
+const coverageMigration = () => coverageStatements().join('\n--> statement-breakpoint\n');
+
+it('leaves the scoped Assortment routines to the Assortment request identity alone', () => {
+  // The Assortment BFF is the only caller: after the delivery, the shared runtime role executes none of them.
+  const routines = onlyMigration('_guest-coverage-routines');
+  for (const signature of [
+    'lock_decision_set_fence"(uuid)',
+    'read_guest_visibility_candidates"(uuid, uuid, jsonb)',
+    'record_guest_browse_context"(uuid, uuid, jsonb)',
+    'record_guest_visibility_decision_evidence"(uuid, uuid, jsonb)',
+  ]) {
+    expect(routines).toContain(`REVOKE EXECUTE ON FUNCTION "assortment"."${signature} FROM ontos_runtime;`);
+  }
+  expect(routines).not.toMatch(/GRANT EXECUTE[^;]*TO "?ontos_runtime/u);
+  // Scheduled Bindings are read only when the caller asks for them; the storefront read never does.
+  expect(routines).toContain("coalesce(p_payload->'includeScheduled' = 'true'::jsonb, false)");
+  expect(routines).toContain('AND (binding.effective_from <= v_at OR v_include_scheduled)');
+});
+
+it('locks only the calling seller’s Binding and cannot rewrite the row', () => {
+  const routines = readMigrationStatements(migrationRoot, onlyMigrationName('_policy_lifecycle_routines'));
+  const lock = routines.find((statement) =>
+    statement.trimStart().startsWith('CREATE FUNCTION assortment.lock_binding('),
+  );
+  expect(lock).toContain(
+    "session_user <> 'assortment_runtime' OR p_tenant IS NULL OR p_tenant IS DISTINCT FROM trust.current_tenant_id()",
+  );
+  expect(lock).toContain('OR p_seller IS NULL OR p_seller IS DISTINCT FROM trust.current_legal_entity_id() THEN');
+  expect(lock).toContain("RAISE EXCEPTION 'Assortment policy scope mismatch' USING ERRCODE = '42501'");
+  expect(lock).toContain(
+    "pg_advisory_xact_lock(hashtextextended(concat_ws('|', 'binding', p_tenant, p_seller, p_binding), 0))",
+  );
+  expect(routines.map((statement) => statement.trim())).toContain(
+    'REVOKE ALL ON FUNCTION assortment.lock_binding(uuid,uuid,uuid) FROM PUBLIC;',
+  );
+  expect(ASSORTMENT_REQUEST_DATABASE_GRANTS.routines).toContain('assortment.lock_binding(uuid,uuid,uuid)');
+  const binding = ASSORTMENT_REQUEST_DATABASE_GRANTS.tables.find(
+    (grant) => grant.table === 'assortment.assortment_applicability_bindings',
+  );
+  expect(binding?.privileges).toEqual(['select', 'insert']);
+  expect(binding?.columns).toBeUndefined();
+  expect(migrations()).toContain('CREATE TRIGGER "assortment_bindings_append_only" BEFORE UPDATE OR DELETE');
+});
 const checkNames = (table: (typeof GUEST_COVERAGE_TABLES)[number]) =>
   getTableConfig(table).checks.map(({ name }) => name);
 
@@ -428,6 +518,11 @@ it('names the Storefront Application of a build by its Registry UUID next to the
   for (const table of [guestCoveragePages, guestCoverageMembers, guestCoverageSeals]) {
     expect(columnNames(table)).not.toContain('storefront_application_id');
   }
+  const sql = onlyMigration('_guest-coverage-set');
+  expect(sql).toContain('\t"storefront_app_id" text NOT NULL,\n\t"storefront_application_id" uuid NOT NULL,\n');
+  expect(coverageMigration()).not.toMatch(/storefront_application_id[^,\n]*DEFAULT/u);
+  // The build row is immutable: no grant, policy or routine updates it after BEGIN.
+  expect(coverageMigration()).not.toMatch(/UPDATE\s+"?assortment"?\."?guest_coverage_builds/u);
 });
 
 it('stores every version, ordinal and count the coverage contract admits', () => {

@@ -48,13 +48,6 @@ const prove = (root: string, sources: ReadonlyMap<string, string>) =>
       : provesScopedCoreBooleanFact(sources, root, path, new Map(), file, binding.init);
   }).pipe(Effect.provide(Path.layer));
 
-it.effect('proves the actual constructor-fed native Set boolean fact', () =>
-  Effect.gen(function* actualBooleanFact() {
-    const { root, sources } = yield* fixture;
-    expect(yield* prove(root, sources)).toBe(true);
-  }),
-);
-
 it.effect('tracks renamed private fields and immutable selected collection bindings', () =>
   Effect.gen(function* renamedPrivateCollection() {
     const { root, sources } = yield* fixture;

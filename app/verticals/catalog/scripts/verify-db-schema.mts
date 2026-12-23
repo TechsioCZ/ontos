@@ -99,7 +99,7 @@ const sameInventory = (actual: readonly number[] | undefined, expected: readonly
 const sourceEnter = 'enter_search_source_statement';
 const sourceRejectTruncate = 'reject_search_source_truncate';
 /** One change fence on each table a publication answer reads that no discovery trigger covers. */
-const publicationFenceTriggerCount = 21;
+const publicationFenceTriggerCount = 22;
 
 const sourceTriggers = [
   ...CATALOG_DISCOVERY_FENCE_DEPENDENCIES.flatMap(({ table }) => [
@@ -363,7 +363,8 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
   // guards (name and tax category), two commit-coupled inventory triggers and, for each of the three
   // discovery authority families: append-only and ordered decisions, immutable head identity and the
   // two commit-time head-names-latest-decision guards.
-  const expectedTriggerCount = 102 + sourceTriggers.length + publicationFenceTriggerCount;
+  // Supplementary facts add identity and append-only guards; Category source correlations add one more.
+  const expectedTriggerCount = 105 + sourceTriggers.length + publicationFenceTriggerCount;
   const tenantFreeTables = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => !tenantFreeTables.has(getTableConfig(table).name)).length,
@@ -880,10 +881,11 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
             and e.category_revision=c.current_revision
             and e.next_name=c.name and e.next_lifecycle_state=c.lifecycle_state
             and e.next_parent_category_id is not distinct from c.parent_category_id
-            and e.change_kind in ('CREATED','RENAMED','MOVED','RETIRED'))
+            and coalesce(e.next_position,0)=c.position and coalesce(e.next_hidden,false)=c.hidden
+            and e.change_kind in ('CREATED','RENAMED','REVISED','MOVED','RETIRED','REACTIVATED'))
           or c.current_revision <> (select max(e.category_revision) from catalog.product_category_events e
             where e.tenant_id=c.tenant_id and e.category_id=c.category_id
-              and e.change_kind in ('CREATED','RENAMED','MOVED','RETIRED'))) category_mismatch,
+              and e.change_kind in ('CREATED','RENAMED','REVISED','MOVED','RETIRED','REACTIVATED'))) category_mismatch,
       (select count(*)::integer from catalog.package_definitions d
         where not exists (select 1 from catalog.package_content_revisions r
           where r.tenant_id=d.tenant_id and r.package_definition_id=d.package_definition_id
@@ -987,7 +989,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       (select count(*)::integer from catalog.product_category_hierarchy_revisions h
         where h.hierarchy_revision <> coalesce((select max(e.hierarchy_revision)
           from catalog.product_category_events e where e.tenant_id=h.tenant_id
-          and e.change_kind in ('CREATED','RENAMED','MOVED','RETIRED')), 0)
+          and e.change_kind in ('CREATED','RENAMED','REVISED','MOVED','RETIRED','REACTIVATED')), 0)
         or h.assignment_revision <> coalesce((select max(e.assignment_revision)
           from catalog.product_category_events e where e.tenant_id=h.tenant_id
           and e.change_kind in ('ASSIGNED','UNASSIGNED')), 0)) counter_mismatch`,

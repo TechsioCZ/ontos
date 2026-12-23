@@ -7,11 +7,16 @@ import type { CreateProductCategoryResultSchema as CategoryMutationResultSchema 
 import type { AddProductCategoryAssignmentResultSchema as CategoryAssignmentResultSchema } from '../../shared/actions/add-product-category-assignment.ts';
 import type {
   CategoryAssignmentOutcome,
+  CategoryAssignmentSetOutcome,
   CategoryMutationOutcome,
   CategoryPersistence,
 } from '../persistence/category-persistence.ts';
 import { CategoryPersistenceUnavailable } from '../persistence/category-persistence.ts';
-import { OutboxPayloadSchema as CategoryChangedPayloadSchema } from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
+import {
+  outboxProducerModuleKey,
+  outboxTopic,
+  OutboxPayloadSchema as CategoryChangedPayloadSchema,
+} from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
 import type { OutboxPayload as CategoryChangedPayload } from '../../shared/outbox/commerce-catalog-product-category-changed-v1.ts';
 
 const CATEGORY_CHANGED_EVENT_TYPE = 'commerce.catalog.product-category-changed.v1';
@@ -38,6 +43,36 @@ export const CategoryActionErrorSchema = Schema.Union([
   CategoryRevisionConflict,
   CategoryPersistenceUnavailable,
 ]);
+
+/** Build a JSON value without leaking an absent parent as `undefined`. */
+export const categoryEventPayload = (
+  result: typeof CategoryMutationResultSchema.Type | typeof CategoryAssignmentResultSchema.Type,
+): Schema.Schema.Type<typeof Schema.Json> => {
+  if ('category' in result) {
+    const { category } = result;
+    const categoryJson = {
+      categoryRef: { ...category.categoryRef },
+      hidden: category.hidden,
+      lifecycle: category.lifecycle,
+      name: category.name,
+      position: category.position,
+      revision: category.revision,
+    };
+    const categoryWithParent =
+      category.parentRef === undefined ? categoryJson : { ...categoryJson, parentRef: { ...category.parentRef } };
+    return {
+      category: categoryWithParent,
+      changed: result.changed,
+      hierarchyRevision: result.hierarchyRevision,
+    };
+  }
+  return {
+    assignmentRevision: result.assignmentRevision,
+    categoryRef: { ...result.categoryRef },
+    changed: result.changed,
+    productRef: { ...result.productRef },
+  };
+};
 
 const notFound = () =>
   new CategoryActionRejected({
@@ -79,7 +114,9 @@ export const mutationFailure = (
   );
 
 export const assignmentFailure = (
-  outcome: Exclude<CategoryAssignmentOutcome, { readonly categoryRef: unknown }>,
+  outcome:
+    | Exclude<CategoryAssignmentOutcome, { readonly categoryRef: unknown }>
+    | Exclude<CategoryAssignmentSetOutcome, { readonly added: unknown }>,
 ): CategoryActionRejected =>
   Match.value(outcome).pipe(
     Match.tag('not_found', notFound),
@@ -147,6 +184,32 @@ export const recordCategoryChange = Effect.fn('CategoryAction.recordChange')(fun
     subjectResourceType: CATEGORY_RESOURCE_TYPE,
   });
   yield* context.addOutboxMessage(event, createMessage(notice));
+});
+
+export const recordCategoryEvent = Effect.fn('CategoryAction.recordEvent')(function* recordCategoryEvent<
+  Events extends DomainEventContractMap,
+>(
+  context: CategoryContext<Events>,
+  eventType: keyof Events & string,
+  resourceId: string,
+  payloadJson: Schema.Schema.Type<typeof Schema.Json>,
+  notice: CategoryChangedPayload | undefined,
+) {
+  const event = yield* context.addDomainEvent({
+    eventType,
+    payloadJson,
+    producerModuleKey: MODULE_KEY,
+    subjectModuleKey: MODULE_KEY,
+    subjectResourceId: resourceId,
+    subjectResourceType: CATEGORY_RESOURCE_TYPE,
+  });
+  if (notice !== undefined) {
+    yield* context.addOutboxMessage(event, {
+      payloadJson: notice,
+      producerModuleKey: outboxProducerModuleKey,
+      topic: outboxTopic,
+    });
+  }
 });
 
 export { categoryPersistenceForScope as categoryPersistenceServiceFactory } from '../persistence/category-persistence.ts';

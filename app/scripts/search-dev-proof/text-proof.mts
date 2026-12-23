@@ -1,14 +1,15 @@
-import { Effect, Option } from 'effect';
+import { Effect, Option, Scope } from 'effect';
 import type { Duration } from 'effect';
 
 import { recordMarker } from '../search-local/seed-data.mts';
 import type { StaffSession } from '../search-local/session.mts';
-
+import { isolationPeer } from './config.mts';
 import { languageSwitches, runFullDictionaryCheck, runLanguageChecks, wordFormProductName } from './language.mts';
 import type { LanguageSwitches } from './language.mts';
 import { liveLexiconOwner, runLexiconLifecycle } from './lexicon.mts';
 import type { LexiconOwner } from './lexicon.mts';
 import { runOrderChecks } from './order.mts';
+import { runRelevance, tierSpecs } from './relevance.mts';
 import { check, record } from './report.mts';
 import { PRODUCT_NAME } from './seed.mts';
 import type { PinnedConfig } from './storefront.mts';
@@ -17,7 +18,7 @@ import { createTextProducts, retireTextProducts, serveTextProducts } from './tex
 import type { TextProduct, TextProductSpec, TextProductsInput } from './text-products.mts';
 
 /*
- * Text and order on the DEV storefront (#1639, #1640, #1766): the run's own three Products are created, activated and
+ * Text and order on the DEV storefront (#1639, #1640, #1766): the run's own Products are created, activated and
  * published (`Dřevěný stůl <word>`; one titled exactly the order question; one whose SKU is that question). With the
  * measuring stages a Guest proves one typo and one Czech word form and the code-before-title order on every route;
  * later, with the settings stages, demo-owner saves, activates, observes and retires a Storefront synonym, leaving the
@@ -25,25 +26,43 @@ import type { TextProduct, TextProductSpec, TextProductsInput } from './text-pro
  */
 
 /** Record ordinals of the text Products: past the main run's (0 to 3 and the renamed Category, 12). */
-const ORDINAL = { code: 22, word: 20 } as const;
+const ORDINAL = { code: 22, tier: 24, word: 20 } as const;
 
 /** The order question: a word no run marker is within two edits of (`alfa`, `omega`, `nula`, `sopka` words). */
 export const orderQuery = (token: string) => `kod${token}`;
 
+export const rankWord = (token: string) => `poradi${token}`;
+export const priorityWord = (token: string) => `priorita${token}`;
 export const textProductSpecs = (token: string): readonly TextProductSpec[] => {
   const word = recordMarker(token, ORDINAL.word);
   const code = recordMarker(token, ORDINAL.code);
   const query = orderQuery(token);
   return [
-    { key: 'word', name: wordFormProductName(word), servedBy: word },
+    {
+      key: 'word',
+      name: `${wordFormProductName(word)} barracuda ${priorityWord(token)}`,
+      rankWord: rankWord(token),
+      servedBy: word,
+    },
+    ...tierSpecs(query, recordMarker(token, ORDINAL.tier)),
     { key: 'title', name: query, servedBy: query },
-    { key: 'code', name: `${PRODUCT_NAME} ${code}`, servedBy: code, sku: query.toUpperCase() },
+    {
+      key: 'code',
+      name: `${PRODUCT_NAME} ${code} ${rankWord(token)} prioxita${token}`,
+      servedBy: code,
+      sku: query.toUpperCase(),
+    },
   ];
 };
 
 export interface TextProofInput {
   readonly actor: Option.Option<StaffSession>;
   readonly config: PinnedConfig;
+  /**
+   * Where the Products' Assortment rules are removed: the proof scope, after the index drills, so the G6 recovery's
+   * retired text Product is absent only because Catalog retired it, never because its rule is already gone.
+   */
+  readonly publications: Scope.Scope;
   readonly runId: string;
   readonly timeout: Duration.Duration;
   readonly token: string;
@@ -97,10 +116,12 @@ export const openTextProducts = (input: TextProofInput) =>
       Effect.orElseSucceed(() => Option.none<LanguageSwitches>()),
     );
     const created = yield* Effect.acquireRelease(createTextProducts(products, textProductSpecs(input.token)), (made) =>
-      retireTextProducts(products, made.active),
+      retireTextProducts(products, made.owned),
     );
     const served =
-      created.usable.length === 0 ? new Map<string, TextProduct>() : yield* serveTextProducts(products, created.usable);
+      created.usable.length === 0
+        ? new Map<string, TextProduct>()
+        : yield* serveTextProducts(products, created.usable).pipe(Scope.provide(input.publications));
     return Option.some<TextRun>({ context: { input, owner, products, switches }, served });
   });
 
@@ -137,6 +158,13 @@ export const runTextChecks = (run: Option.Option<TextRun>) =>
           timeout: input.timeout,
         })
       : blocked('order checks', 'the storefront serving the exact-title and the code-matched run Products');
+    yield* runRelevance({
+      query: orderQuery(input.token),
+      read: products.read,
+      served,
+      switches,
+      timeout: input.timeout,
+    });
     const code = Option.fromUndefinedOr(served.get('code'));
     yield* Option.isSome(code)
       ? runFullDictionaryCheck({
@@ -159,8 +187,16 @@ export const runSynonymLifecycle = (run: Option.Option<TextRun>) =>
     const { input, owner, products } = context;
     const { client, read, session } = products;
     const word = Option.fromUndefinedOr(served.get('word'));
+    const code = served.get('code');
+    const peer = isolationPeer(input.config, client, 'storefront');
+    const other = Option.isSome(peer)
+      ? Option.getOrUndefined(yield* openGuestReader(input.config, peer.value))
+      : undefined;
     yield* Option.isSome(word)
       ? runLexiconLifecycle({
+          ladder: { query: orderQuery(input.token), served },
+          other,
+          overrideTarget: code ? { marker: code.servedBy, productId: code.productId } : undefined,
           owner,
           principalId: session.principalId,
           read,

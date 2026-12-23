@@ -25,6 +25,8 @@ export interface SecurityHeaderOptions {
    * storefront host is served over plain HTTP by something else, since `includeSubDomains` would make a browser refuse it.
    */
   readonly hstsIncludeSubDomains?: boolean;
+  /** The origins a page may load images from, beside its own and `data:`; none when none is stated. */
+  readonly imageSources?: readonly string[];
   /**
    * The hash sources (`'sha256-...'`) of the inline scripts that are the same in every response of a build: the route
    * manifest and the bundler's runtime, which the framework writes into its HTML templates when it builds. Nothing but
@@ -39,14 +41,18 @@ export interface SecurityHeaderOptions {
 }
 
 /** The content security policy of a storefront page: its own origin only, no embedding, no plugins, no base rewrite. */
-export const contentSecurityPolicy = ({ scriptHashes = [], scriptNonce }: SecurityHeaderOptions = {}): string =>
+export const contentSecurityPolicy = ({
+  imageSources = [],
+  scriptHashes = [],
+  scriptNonce,
+}: SecurityHeaderOptions = {}): string =>
   [
     "default-src 'self'",
     ['script-src', "'self'", ...(scriptNonce === undefined ? [] : [`'nonce-${scriptNonce}'`]), ...scriptHashes].join(
       ' ',
     ),
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    ['img-src', "'self'", 'data:', ...imageSources].join(' '),
     "connect-src 'self'",
     "base-uri 'none'",
     "object-src 'none'",

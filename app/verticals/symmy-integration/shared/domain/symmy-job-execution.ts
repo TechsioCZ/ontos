@@ -26,11 +26,13 @@ import {
 
 import { SymmyPolicyFixtureIntentSchema } from './symmy-policy-fixture-intents.ts';
 import { SymmyPriceSourceSchema } from './symmy-price-list-batch.ts';
+import { SymmyProductMediaIntentSchema } from './symmy-product-media.ts';
 import { SymmyInventorySourceSchema } from './symmy-stock-batch.ts';
 
 export const SymmyOwnerIntentSchema = Schema.Union([
   SymmyCatalogPricingInventoryIntentSchema,
   SymmyPartyCommerceIntentSchema,
+  SymmyProductMediaIntentSchema,
 ]);
 const fixtureOwnerIntent = Schema.Union([SymmyOwnerIntentSchema, SymmyPolicyFixtureIntentSchema]);
 export const SymmyOwnerReceiptSchema = Schema.Union([

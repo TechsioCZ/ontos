@@ -14,6 +14,7 @@ import type {
   SelectionStockMeaningRequest,
   SelectionStockMeaningResponse,
 } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import { loadVariantQuantityRows } from './catalog-selection-rows-load.ts';
 import { catalogQuantityPreparationForScope } from './catalog-quantity-preparation.ts';
 import type { CatalogQuantityPreparation } from './catalog-quantity-preparation.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
@@ -162,5 +163,11 @@ export const selectionStockMeaningSourceForScope = (
 ): SelectionStockMeaningSource => ({
   assess: catalogSelectionEvidenceForScope(transaction, scope).assess,
   prepareQuantity: (input) =>
-    catalogQuantityPreparationForScope(transaction, scope).prepare({ ...input, phase: 'PREPARE' }),
+    // stateCurrentSelection has already required a plain Variant. Observe its quantity
+    // in one fresh statement, independent of both selection assessments above.
+    loadVariantQuantityRows(transaction, scope.tenantId, input.selection).pipe(
+      Effect.flatMap((rows) =>
+        catalogQuantityPreparationForScope(transaction, scope, rows).prepare({ ...input, phase: 'PREPARE' }),
+      ),
+    ),
 });

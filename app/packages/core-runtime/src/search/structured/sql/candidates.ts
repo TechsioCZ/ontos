@@ -157,12 +157,22 @@ export interface StructuredSqlPlan {
   /** `structuredFacetUnitKey` to the id of the kind 3 key. */
   readonly numberKeyIds: ReadonlyMap<string, number>;
   readonly prefilter: TsQueryNode | undefined;
+  /**
+   * Present exactly for the group read of a unit whose profile `requiresPageEntries`: the page's scope as the page
+   * reads it, which must hold an entry of every resource id a candidate requires.
+   */
+  readonly requiredIn?: StructuredSqlScope;
   readonly scope: StructuredSqlScope;
   /** `structuredValueKey` to the id of the kind 2 key. */
   readonly termKeyIds: ReadonlyMap<string, number>;
   /** Present exactly for a staff corpus read. */
   readonly visibility?: StructuredSqlVisibility;
   readonly window: StructuredPageWindow;
+  /**
+   * Only beside `requiredIn`, when the group read withholds them: resource ids of the page's scope no candidate may
+   * require.
+   */
+  readonly withheld?: readonly string[];
 }
 
 const KIND_FALSE = 'false';
@@ -683,14 +693,44 @@ const populationIds = (scope: StructuredSqlScope, requested?: readonly string[])
 };
 
 /**
+ * A public entry `e` whose every required resource id has an entry of the page's scope `page`, one of its approved
+ * entries under a read constraint; an entry that requires none holds.
+ */
+const requirementsHeldSql = (page: StructuredSqlScope): SQL => {
+  const approved =
+    page.approvedEntryIds === undefined
+      ? sql.empty()
+      : sql` and pe.entry_id = any(${structuredUuidArray(page.approvedEntryIds)})`;
+  return sql` and not exists (select 1 from unnest(e.required_resource_ids) r(resource_id) where not exists (select 1 from ${searchStructuredEntries} pe where ${structuredScopePredicate(page, 'pe')} and pe.unit_id is null and pe.resource_id = r.resource_id${approved}))`;
+};
+
+/**
+ * A public entry `e` that requires none of the `withheld` resource ids; an entry that requires none (a null array)
+ * holds.
+ */
+const requirementsNotWithheldSql = (withheld: readonly string[]): SQL =>
+  sql` and (e.required_resource_ids is null or not (e.required_resource_ids && ${structuredTextArray(withheld)}))`;
+
+/** What a group read that requires page entries keeps: requirements `requiredIn` holds, none of them withheld. */
+const groupRequirementsSql = ({ requiredIn, withheld }: Pick<StructuredSqlPlan, 'requiredIn' | 'withheld'>): SQL => {
+  if (requiredIn === undefined) {
+    return sql.empty();
+  }
+  const held = requirementsHeldSql(requiredIn);
+  return withheld === undefined ? held : sql`${held}${requirementsNotWithheldSql(withheld)}`;
+};
+
+/**
  * The visible population of the scope, restricted by `restriction` (a condition on `e`). A staff
  * entry is visible when it is in the serving epoch of its unit and an authorized unit of the same
  * identity, taken under the unit's current registration, covers its legal entity (or its absence)
  * and admits its list-access columns; an entry of a unit no authorization names, of an
- * unregistered or re-registered unit or of another epoch is not.
+ * unregistered or re-registered unit or of another epoch is not. A group read that requires page
+ * entries (`requiredIn`) sees only the public entries whose requirements the page's scope holds and
+ * that require none of the resource ids it withholds (`withheld`).
  */
 export const structuredPopulationSql = (
-  plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
+  plan: Pick<StructuredSqlPlan, 'requiredIn' | 'scope' | 'visibility' | 'withheld'>,
   restriction: SQL,
   requested?: readonly string[],
 ): StructuredPopulationSql => {
@@ -705,7 +745,7 @@ export const structuredPopulationSql = (
     return {
       columns: sql`0 as hidden, null::text as unit_key, null::text as module_key, null::text as resource_type`,
       from: entries,
-      where: sql`${inScope} and e.unit_id is null and ${restriction}`,
+      where: sql`${inScope} and e.unit_id is null and ${restriction}${groupRequirementsSql(plan)}`,
     };
   }
   const { units } = visibility;

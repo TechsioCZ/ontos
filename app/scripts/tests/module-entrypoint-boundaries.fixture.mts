@@ -5,23 +5,11 @@ import { NodeServices } from '@effect/platform-node';
 import { ConfigProvider, Effect, Schema } from 'effect';
 import { afterAll, expect } from 'effect-rstest';
 import { checkModuleEntrypointBoundaries as checkModuleEntrypointBoundariesEffect } from '../check-module-entrypoint-boundaries.mts';
-import {
-  PublicContractOwnerAppIdSchema,
-  PublicContractOwnerModuleIdSchema,
-  hasGeneratedActionRegistrationBinding,
-} from '../generated-governed-http-boundary.mts';
+import { hasGeneratedActionRegistrationBinding } from '../generated-governed-http-boundary.mts';
 import { assertPublishedCrossMicroVerticalContractUsage } from '../published-outbox-contracts.mts';
 
 const SHELL_TSCONFIG_PATH = 'apps/shell-super-app/tsconfig.json';
-const SHARED_CONTRACTS_LINK_PATH = 'node_modules/@app/shared-contracts';
-const TAX_VERTICAL_PATH = 'verticals/tax';
-const TAX_CONTRACTS_PACKAGE_PATH = 'packages/tax-contracts';
-export const PRIVATE_COLOCATED_CALLABLE_CASE = 'private co-located callable';
 export const PARTY_VERTICAL_PATH = 'verticals/party-registry';
-
-export const PARTY_CONTRACTS_PACKAGE_PATH = 'packages/party-registry-contracts';
-/** Party Registry's published Counterparty currentness read, which its module API mounts. */
-export const PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH = 'packages/party-registry-currentness-contracts';
 
 export const MARKET_DEPLOYMENT_ID = 'commerce-market-catalog';
 export const PARTY_RESOURCE_SOURCE_PATH = './shared/resources/party.ts';
@@ -47,59 +35,6 @@ export const CATALOG_VERTICAL_PATH = 'verticals/catalog';
 export const CATALOG_SELECTION_CONTRACT_SUBPATH = 'catalog-selection-evidence';
 
 const CATALOG_SELECTION_PACKAGE_PATH = 'packages/catalog-selection-contracts';
-const CUSTOMER_CONTEXT_VALUE_PACKAGES = [CATALOG_SELECTION_PACKAGE_PATH] as const;
-
-/**
- * What a fixture copying Customer Context needs beside it: the contract packages the module reaches, and the owner
- * modules those packages name (their package reads are judged against modules the topology knows).
- */
-const CUSTOMER_CONTEXT_REACH = [
-  'packages/commerce-customer-context-contracts',
-  'packages/customer-market-retirement-contracts',
-  'packages/customer-payment-term-contracts',
-  'packages/payment-term-catalog-contracts',
-  // the Portal Auth issuance source Read is published through its own contracts package
-  'packages/portal-auth-contracts',
-  // the Counterparty invitation assessment and release Reads are published through their own contracts package
-  'packages/counterparty-invitation-contracts',
-  // customer-price-group-resolution calls the Catalog's operation reference from this package.
-  'packages/price-group-catalog-contracts',
-  'verticals/payment-term-catalog',
-  'verticals/price-group-catalog',
-  // Customer Context's contracts take Party Registry's contracts and resources, which the seam follows.
-  'packages/party-registry-contracts',
-  PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH,
-  'packages/commerce-market-catalog-contracts',
-  PARTY_VERTICAL_PATH,
-] as const;
-
-const PRIVACY_CONTRACTS_PACKAGE_PATH = 'packages/privacy-contracts';
-
-/** Party Registry's source reads take Privacy's published source processing eligibility, held by this manifest alone. */
-const PRIVACY_CONTRACTS_PACKAGE_JSON_PATH = `${PRIVACY_CONTRACTS_PACKAGE_PATH}/package.json`;
-
-const COMMUNICATIONS_CONTRACTS_PACKAGE_JSON_PATH = 'packages/communications-contracts/package.json';
-
-/**
- * Published reads Customer Context and Party Registry take, held by their packages' manifests alone: Pricing's
- * currencies (purchase currency resolution), Communications' outcome feed (the Portal Auth delivery reader) and
- * Privacy's source processing eligibility. Guest discovery also declares a call to Storefront Registry's current
- * application operation; the read declaration checks that its provider publishes the subpath.
- */
-const CUSTOMER_CONTEXT_PUBLISHED_PACKAGE_MANIFESTS = [
-  'packages/pricing-contracts/package.json',
-  COMMUNICATIONS_CONTRACTS_PACKAGE_JSON_PATH,
-  PRIVACY_CONTRACTS_PACKAGE_JSON_PATH,
-  'packages/storefront-registry-contracts/package.json',
-] as const;
-
-const CUSTOMER_CONTEXT_REACH_OWNERS = [
-  { id: 'catalog', path: CATALOG_VERTICAL_PATH },
-  { id: 'party-registry', path: PARTY_VERTICAL_PATH },
-  { id: 'payment-term-catalog', path: 'verticals/payment-term-catalog' },
-  { id: 'price-group-catalog', path: 'verticals/price-group-catalog' },
-] as const;
-
 export const PRICING_SHARED_API_PATH = 'verticals/pricing/shared/api.ts';
 export const PRICING_HANDLER_PATH = 'verticals/pricing/api/index.ts';
 
@@ -135,7 +70,7 @@ export const acceptsTypedGtinBinding = (source: string) =>
   hasGeneratedActionRegistrationBinding(source, 'confirmGtin', 'ConfirmGtin', 'commerce.catalog');
 
 /** The workspace's library packages a fixture may hold some files of, beside their manifests, by package name. */
-const CORE_RUNTIME_PATH = 'packages/core-runtime';
+export const CORE_RUNTIME_PATH = 'packages/core-runtime';
 const LIBRARY_PACKAGES = new Map([
   ['@app/core-runtime', CORE_RUNTIME_PATH],
   ['@app/shared-contracts', SHARED_CONTRACTS_WORKSPACE_PATH],
@@ -528,7 +463,6 @@ export const ACTION_FILE = 'verticals/inventory-stock/src/actions/reserve.action
 
 export const WORKER_FILE = 'verticals/inventory-stock/src/workers/project.worker.ts';
 
-const SHARED_CLIENT_RUNTIME_SOURCE_PATH = 'packages/shared-contracts/src/client-runtime.ts';
 export const PARTY_API_CLIENT_EXPORT = './api/client';
 
 export const PARTY_API_CLIENT_SPECIFIER = '@app/party-registry/api/client';
@@ -537,7 +471,8 @@ export const PARTY_CLIENT_SOURCE_PATH = './src/api/party-registry-client.ts';
 
 export const PARTY_DEPLOYMENT_ID = 'party-registry';
 
-const PARTY_MANIFEST_PATH = './vertical.manifest.ts';
+const SHARED_API_EXPORT = './shared/api.ts';
+const MODULE_MANIFEST_PATH = './vertical.manifest.ts';
 
 export const PARTY_MODULE_ID = 'party.registry';
 export const CANONICAL_MODULE_ROUTE = 'apps/shell-super-app/src/routes/[lang]/$/route.meta.ts';
@@ -750,25 +685,7 @@ export const readWorkspaceManifests = (root: string, folders: readonly string[])
     return manifests.filter(([, source]) => source !== '');
   });
 
-/**
- * The manifest of every module of the workspace but `copied`: an `@app/…` specifier of a copied module names them,
- * and resolves through their `exports`.
- */
-const writeNamedModuleManifests = Effect.fn(function* writeNamedModuleManifests(
-  root: string,
-  copied: readonly string[],
-) {
-  const held = new Set(copied.map((folder) => `${folder}/package.json`));
-  for (const [file, source] of yield* readWorkspaceManifests(path.resolve(import.meta.dirname, '../..'), [
-    'verticals',
-  ])) {
-    if (!held.has(file)) {
-      yield* write(root, file, source);
-    }
-  }
-});
-
-/** Each copied package linked as the workspace links it, under its folder's name, unless the fixture linked it already. */
+/** Each fixture package linked as the workspace links it, under its folder's name, unless the fixture linked it already. */
 const linkWorkspacePackages = Effect.fn(function* linkWorkspacePackages(root: string, folders: readonly string[]) {
   const links = path.join(root, APP_PACKAGE_LINK_DIRECTORY);
   yield* Effect.promise(async () => await mkdir(links, { recursive: true }));
@@ -1185,7 +1102,7 @@ export const partyResourceDescriptor = {
 export const partyPackage = {
   exports: {
     '.': './src/index.ts',
-    './api': './shared/api.ts',
+    './api': SHARED_API_EXPORT,
     './outbox/party-created': './shared/outbox/party-created.ts',
     './resources/party': PARTY_RESOURCE_SOURCE_PATH,
     [PARTY_API_CLIENT_EXPORT]: PARTY_CLIENT_SOURCE_PATH,
@@ -1193,7 +1110,7 @@ export const partyPackage = {
   modernjs: {
     apiRuntime: 'effect',
     appId: PARTY_DEPLOYMENT_ID,
-    ontosModule: { manifest: PARTY_MANIFEST_PATH, moduleId: PARTY_MODULE_ID },
+    ontosModule: { manifest: MODULE_MANIFEST_PATH, moduleId: PARTY_MODULE_ID },
   },
   name: PARTY_PACKAGE_NAME,
 };
@@ -1283,62 +1200,6 @@ export const readPricingSourceTree = (root: string, folder: string) => {
   };
   return Effect.promise(async () => await readSources(path.join(root, folder)));
 };
-
-const ValueContractManifestSchema = Schema.Struct({
-  exports: Schema.Record(Schema.String, Schema.String),
-  ontosContractOwner: Schema.Struct({
-    appId: PublicContractOwnerAppIdSchema,
-    moduleApis: Schema.Array(Schema.String),
-    moduleId: PublicContractOwnerModuleIdSchema,
-    packageName: Schema.String,
-  }),
-});
-
-/**
- * A value-publication fixture holds the package's non-API exports and their real relative-source closure.
- * Its manifest describes that same subset; package reads and their clients belong to owner-runtime fixtures.
- */
-export const readValueContractPackage = Effect.fn(function* valueContractPackage(root: string, folder: string) {
-  const sources = new Map(yield* readPricingSourceTree(root, folder));
-  const manifestPath = `${folder}/package.json`;
-  const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(
-    sources.get(manifestPath) ?? '',
-  );
-  const { exports, ontosContractOwner } = Schema.decodeUnknownSync(ValueContractManifestSchema)(manifest);
-  const apiExports = new Set(ontosContractOwner.moduleApis.flatMap((name) => [`./${name}`, `./${name}/client`]));
-  const valueExports = Object.fromEntries(Object.entries(exports).filter(([name]) => !apiExports.has(name)));
-  const held = new Map<string, string>([
-    [
-      manifestPath,
-      JSON.stringify({
-        ...manifest,
-        exports: valueExports,
-        ontosContractOwner: { ...ontosContractOwner, moduleApis: [] },
-      }),
-    ],
-  ]);
-  const pending = Object.values(valueExports).map((target) => path.posix.join(folder, target));
-  for (const file of pending) {
-    if (held.has(file)) {
-      continue;
-    }
-    const source = sources.get(file);
-    if (source === undefined) {
-      throw new Error(`Value contract fixture is missing ${file}`);
-    }
-    held.set(file, source);
-    for (const specifier of specifiersOf(source).filter((candidate) => candidate.startsWith('.'))) {
-      const target = bundlerCandidates(path.posix.join(path.posix.dirname(file), specifier)).find((candidate) =>
-        sources.has(candidate),
-      );
-      if (target === undefined) {
-        throw new Error(`Value contract fixture cannot resolve ${specifier} from ${file}`);
-      }
-      pending.push(target);
-    }
-  }
-  return [...held];
-});
 
 /**
  * The schema-only contracts packages Privacy reaches Communications' Owner Coverage and its own eligibility and
@@ -1431,6 +1292,23 @@ export const makeResolvedOwnerFixture = Effect.fn(function* resolvedOwnerFixture
   return root;
 });
 
+/** Keep real positive publication checks scoped to the selected contracts and their relative imports. */
+export const writePublishedSources = Effect.fn(function* writePublishedSources(
+  root: string,
+  entries: readonly string[],
+) {
+  const pending = new Set(entries);
+  for (const file of pending) {
+    const source = yield* Effect.promise(async () => await readFile(path.join(WORKSPACE_ROOT, file), 'utf-8'));
+    yield* write(root, file, source);
+    for (const specifier of specifiersOf(source)) {
+      if (specifier.startsWith('.')) {
+        pending.add(path.posix.join(path.posix.dirname(file), specifier));
+      }
+    }
+  }
+});
+
 export const INVENTORY_BACKEND_CONTRACT = 'verticals/inventory/shared/domain/inventory-backend-configuration.ts';
 export const INVENTORY_SCHEMA_CONSUMER = 'apps/shell-super-app/src/api/inventory-public-schema.ts';
 export const makeSelectedInventoryFixture = Effect.fn(function* selectedInventoryFixture() {
@@ -1457,24 +1335,7 @@ export const makeSelectedInventoryFixture = Effect.fn(function* selectedInventor
       await readFile(path.resolve(import.meta.dirname, '../../verticals/inventory/vertical.manifest.ts'), 'utf-8'),
   );
   yield* write(root, 'verticals/inventory/vertical.manifest.ts', `${manifest.split('\n').slice(0, 3).join('\n')}\n`);
-  const pending = [INVENTORY_BACKEND_CONTRACT, 'verticals/inventory/package.json'];
-  const copied = new Set<string>();
-  for (const file of pending) {
-    if (copied.has(file)) {
-      continue;
-    }
-    copied.add(file);
-    const source = yield* Effect.promise(
-      async () => await readFile(path.resolve(import.meta.dirname, '../..', file), 'utf-8'),
-    );
-    yield* write(root, file, source);
-    for (const match of source.matchAll(/\bfrom\s*['"](?<specifier>\.[^'"]+)['"]/gu)) {
-      const specifier = match.groups?.['specifier'];
-      if (specifier !== undefined) {
-        pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier)));
-      }
-    }
-  }
+  yield* writePublishedSources(root, [INVENTORY_BACKEND_CONTRACT, 'verticals/inventory/package.json']);
   yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
   yield* Effect.promise(
     async () =>
@@ -1543,8 +1404,11 @@ export const makePortalPublicRoleFixture = Effect.fn(function* portalPublicRoleF
 export const CATALOG_SELECTION_CONTRACT =
   'packages/catalog-selection-contracts/src/domain/catalog-selection-evidence.ts';
 
-export const makeActualCatalogSelectionFixture = Effect.fn(function* actualCatalogSelectionFixture(
-  extraSource?: string,
+export const CATALOG_QUANTITY_CONTRACT = 'packages/catalog-selection-contracts/src/domain/catalog-quantity-handoff.ts';
+
+export const publicationFixture = Effect.fn(function* publicationFixture(
+  owners: readonly string[],
+  packages: readonly string[] = [],
 ) {
   const root = yield* makeFixture();
   yield* write(root, WORKSPACE_MANIFEST_PATH, VERTICALS_WORKSPACE_DECLARATION);
@@ -1553,403 +1417,136 @@ export const makeActualCatalogSelectionFixture = Effect.fn(function* actualCatal
     BOUNDARY_FIXTURE_TOPOLOGY,
     JSON.stringify({
       shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
-      verticals: [
-        { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-        { id: 'catalog', path: CATALOG_VERTICAL_PATH },
-      ],
+      verticals: [INVENTORY_DEPLOYMENT_ID, ...owners].map((id) => ({ id, path: `verticals/${id}` })),
     }),
   );
+  const folders = [INVENTORY_VERTICAL_PATH, ...owners.map((id) => `verticals/${id}`), ...packages];
   yield* write(
     root,
     SHELL_PACKAGE_JSON_PATH,
     JSON.stringify({
-      dependencies: {
-        '@app/catalog': WORKSPACE_DEPENDENCY_VERSION,
-        '@app/catalog-selection-contracts': WORKSPACE_DEPENDENCY_VERSION,
+      dependencies: Object.fromEntries(
+        folders.map((folder) => [`@app/${path.basename(folder)}`, WORKSPACE_DEPENDENCY_VERSION]),
+      ),
+      name: SHELL_PACKAGE_SPECIFIER,
+    }),
+  );
+  yield* linkWorkspacePackages(root, folders);
+  return root;
+});
+
+export const makeCatalogPublication = Effect.fn(function* catalogPublication(otherOwners: readonly string[] = []) {
+  const root = yield* publicationFixture(['catalog', ...otherOwners], [CATALOG_SELECTION_PACKAGE_PATH]);
+  const moduleId = 'commerce.catalog';
+  const appId = 'catalog';
+  const packageName = '@app/catalog';
+  yield* write(
+    root,
+    `${CATALOG_VERTICAL_PATH}/package.json`,
+    JSON.stringify({
+      exports: { './domain/catalog-selection-purpose': './shared/domain/catalog-selection-purpose.ts' },
+      modernjs: { appId, ontosModule: { manifest: MODULE_MANIFEST_PATH, moduleId } },
+      name: packageName,
+    }),
+  );
+  yield* write(
+    root,
+    `${CATALOG_VERTICAL_PATH}/vertical.manifest.ts`,
+    `// @generated by OntOS Codesmith Module Contract v1\n// @ontos-deployment-app-id ${appId}\n// @ontos-module-id ${moduleId}\n`,
+  );
+  yield* write(
+    root,
+    `${CATALOG_SELECTION_PACKAGE_PATH}/package.json`,
+    JSON.stringify({
+      exports: {
+        './catalog-quantity-handoff': './src/domain/catalog-quantity-handoff.ts',
+        './catalog-resource-reference': './src/domain/catalog-resource-reference.ts',
+        './catalog-selection': './src/domain/catalog-selection.ts',
+        './catalog-selection-evidence': './src/domain/catalog-selection-evidence.ts',
+        './catalog-unit-conversion-evidence': './src/domain/catalog-unit-conversion-evidence.ts',
+        './resources/product-unit': './src/resources/product-unit.ts',
       },
-      name: SHELL_PACKAGE_SPECIFIER,
+      name: '@app/catalog-selection-contracts',
+      ontosContractOwner: { appId, moduleApis: [], moduleId, packageName },
     }),
   );
-  const workspace = path.resolve(import.meta.dirname, '../..');
-  const manifest = yield* Effect.promise(
-    async () => await readFile(path.join(workspace, 'verticals/catalog/vertical.manifest.ts'), 'utf-8'),
+  return root;
+});
+
+export const makeClientPublication = Effect.fn(function* clientPublication(
+  appId: string,
+  moduleId: string,
+  clientFile: string,
+  otherOwners: readonly string[] = [],
+) {
+  const root = yield* publicationFixture([appId, ...otherOwners]);
+  const owner = `verticals/${appId}`;
+  yield* write(
+    root,
+    `${owner}/package.json`,
+    JSON.stringify({
+      exports: { './api': SHARED_API_EXPORT, './api/client': `./src/api/${clientFile}` },
+      modernjs: { apiRuntime: 'effect', appId, ontosModule: { manifest: MODULE_MANIFEST_PATH, moduleId } },
+      name: `@app/${appId}`,
+    }),
   );
-  yield* write(root, 'verticals/catalog/vertical.manifest.ts', `${manifest.split('\n').slice(0, 3).join('\n')}\n`);
-  // The published value closure is copied below; its Quantity handoff imports @app/shared-contracts.
-  const pending = [
-    ...(extraSource === undefined ? [] : [extraSource]),
-    SHARED_CONTRACTS_PACKAGE_JSON_PATH,
-    'packages/shared-contracts/src/index.ts',
-    'verticals/catalog/package.json',
-  ];
-  const copied = new Set<string>();
-  for (const file of pending) {
-    if (copied.has(file)) {
-      continue;
-    }
-    copied.add(file);
-    const source = yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8'));
-    yield* write(root, file, source);
-    for (const match of source.matchAll(/\bfrom\s*['"](?<specifier>\.[^'"]+)['"]/gu)) {
-      const specifier = match.groups?.['specifier'];
-      if (specifier !== undefined) {
-        pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier)));
-      }
-    }
-  }
-  const kernel = yield* readValueContractPackage(workspace, CATALOG_SELECTION_PACKAGE_PATH);
-  for (const [file, source] of kernel) {
-    yield* write(root, file, source);
-  }
-  yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
-  for (const [name, target] of [
-    ['catalog', CATALOG_VERTICAL_PATH],
-    ['catalog-selection-contracts', 'packages/catalog-selection-contracts'],
-    [SHARED_CONTRACTS_WORKSPACE_NAME, SHARED_CONTRACTS_WORKSPACE_PATH],
-  ] as const) {
+  yield* write(
+    root,
+    `${owner}/shared/api.ts`,
+    `import { HttpApi } from 'effect/http-api';
+import { identity } from 'effect';
+export const ownerApi = HttpApi.make('OwnerApi')
+  // <generated-governed-http-api-additions>
+  // </generated-governed-http-api-additions>
+  .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' }).pipe(identity);`,
+  );
+  return root;
+});
+
+export const nativeClientSource = `import { makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
+import { ownerApi } from '../../shared/api.ts';
+export const publicOperation = () => makeEffectHttpApiClient(ownerApi);`;
+
+export const makeGovernedPublication = Effect.fn(function* governedPublication() {
+  const root = yield* publicationFixture([]);
+  yield* linkWorkspacePackages(root, [SHARED_CONTRACTS_WORKSPACE_PATH]);
+  yield* write(
+    root,
+    SHARED_PROBLEM_DETAILS_SOURCE_PATH,
     yield* Effect.promise(
-      async () => await symlink(path.join(root, target), path.join(root, APP_PACKAGE_LINK_DIRECTORY, name), 'dir'),
-    );
-  }
-  return root;
-});
-
-const CORE_SDK_SOURCE_PATH = 'packages/core-runtime/src/sdk/index.ts';
-
-/** Generated module-api contracts export operation references built by the Core SDK's `moduleOperation`. */
-const writeLinkedCoreSdk = Effect.fn(function* writeLinkedCoreSdk(root: string, workspace: string) {
-  for (const file of ['packages/core-runtime/package.json', CORE_SDK_SOURCE_PATH]) {
-    yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
-  }
-  yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
-  yield* Effect.promise(
-    async () =>
-      await symlink(
-        path.join(root, CORE_RUNTIME_PATH),
-        path.join(root, APP_PACKAGE_LINK_DIRECTORY, 'core-runtime'),
-        'dir',
-      ),
+      async () => await readFile(path.join(WORKSPACE_ROOT, SHARED_PROBLEM_DETAILS_SOURCE_PATH), 'utf-8'),
+    ),
   );
-});
-
-export const makeActualPartyClientFixture = Effect.fn(function* actualPartyClientFixture() {
-  const root = yield* makeFixture();
-  const workspace = path.resolve(import.meta.dirname, '../..');
-  yield* write(root, WORKSPACE_MANIFEST_PATH, VERTICALS_WORKSPACE_DECLARATION);
+  yield* writeGovernedModuleApi(root);
+  const leaf = `${INVENTORY_VERTICAL_PATH}/shared/apis/stock-list.ts`;
+  const source = yield* Effect.promise(async () => await readFile(path.join(root, leaf), 'utf-8'));
   yield* write(
     root,
-    BOUNDARY_FIXTURE_TOPOLOGY,
+    leaf,
+    source.replace(
+      'export const StockListApi =',
+      `import { Schema } from 'effect';
+export const StockListRequestSchema = Schema.Struct({});
+export const StockListResponseSchema = Schema.Struct({});
+export const StockListApi =`,
+    ),
+  );
+  yield* write(
+    root,
+    `${INVENTORY_VERTICAL_PATH}/package.json`,
     JSON.stringify({
-      shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
-      verticals: [
-        { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-        { id: PARTY_DEPLOYMENT_ID, path: PARTY_VERTICAL_PATH },
-      ],
+      exports: {
+        './api': SHARED_API_EXPORT,
+        './api/stock-list': './shared/apis/stock-list.ts',
+        './api/stock-list-client': './src/api/stock-list-client.ts',
+      },
+      modernjs: {
+        apiRuntime: 'effect',
+        appId: INVENTORY_DEPLOYMENT_ID,
+        ontosModule: { manifest: MODULE_MANIFEST_PATH, moduleId: INVENTORY_MODULE_ID },
+      },
+      name: INVENTORY_PACKAGE_SPECIFIER,
     }),
   );
-  // Party Registry's resources import their identifiers from its value kernel; its module API mounts its published read.
-  for (const folder of [PARTY_VERTICAL_PATH, PARTY_CONTRACTS_PACKAGE_PATH, PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH]) {
-    for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
-      yield* write(root, file, source);
-    }
-  }
-  // The other modules Party Registry names (Privacy's client aggregate), by their manifests alone.
-  yield* writeNamedModuleManifests(root, [INVENTORY_VERTICAL_PATH, PARTY_VERTICAL_PATH]);
-  for (const file of [
-    SHARED_CONTRACTS_PACKAGE_JSON_PATH,
-    SHARED_PROBLEM_DETAILS_SOURCE_PATH,
-    SHARED_CLIENT_RUNTIME_SOURCE_PATH,
-    PRIVACY_CONTRACTS_PACKAGE_JSON_PATH,
-  ]) {
-    yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
-  }
-  yield* write(
-    root,
-    SHELL_PACKAGE_JSON_PATH,
-    JSON.stringify({
-      dependencies: { [PARTY_PACKAGE_NAME]: WORKSPACE_DEPENDENCY_VERSION },
-      name: SHELL_PACKAGE_SPECIFIER,
-    }),
-  );
-  yield* write(root, SHELL_TSCONFIG_PATH, JSON.stringify({ references: [] }));
-  yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
-  yield* Effect.promise(
-    async () =>
-      await symlink(path.join(root, PARTY_VERTICAL_PATH), path.join(root, 'node_modules/@app/party-registry'), 'dir'),
-  );
-  yield* Effect.promise(
-    async () =>
-      await symlink(
-        path.join(root, PARTY_CONTRACTS_PACKAGE_PATH),
-        path.join(root, 'node_modules/@app/party-registry-contracts'),
-        'dir',
-      ),
-  );
-  yield* linkWorkspacePackages(root, [PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH]);
-  yield* Effect.promise(
-    async () =>
-      await symlink(
-        path.join(root, SHARED_CONTRACTS_WORKSPACE_PATH),
-        path.join(root, SHARED_CONTRACTS_LINK_PATH),
-        'dir',
-      ),
-  );
-  yield* writeLinkedCoreSdk(root, workspace);
-  return root;
-});
-
-export const makeActualMarketClientFixture = Effect.fn(function* actualMarketClientFixture() {
-  const root = yield* makeFixture();
-  const workspace = path.resolve(import.meta.dirname, '../..');
-  const owner = 'verticals/commerce-market-catalog';
-  yield* write(root, WORKSPACE_MANIFEST_PATH, VERTICALS_WORKSPACE_DECLARATION);
-  yield* write(
-    root,
-    BOUNDARY_FIXTURE_TOPOLOGY,
-    JSON.stringify({
-      shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
-      verticals: [
-        { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-        { id: MARKET_DEPLOYMENT_ID, path: owner },
-        { id: CUSTOMER_CONTEXT_DEPLOYMENT_ID, path: CUSTOMER_CONTEXT_VERTICAL_PATH },
-        ...CUSTOMER_CONTEXT_REACH_OWNERS,
-      ],
-    }),
-  );
-  // verify-market-eligibility-v1 calls Customer Context's operation reference from its contract package, whose package
-  // reads name Customer Context: the module and the contract packages and owners it reaches are copied with it.
-  for (const folder of [owner, CUSTOMER_CONTEXT_VERTICAL_PATH, ...CUSTOMER_CONTEXT_REACH]) {
-    for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
-      yield* write(root, file, source);
-    }
-  }
-  for (const folder of CUSTOMER_CONTEXT_VALUE_PACKAGES) {
-    for (const [file, source] of yield* readValueContractPackage(workspace, folder)) {
-      yield* write(root, file, source);
-    }
-  }
-  // The other modules the copied ones name (Party Registry names Privacy's client aggregate), by their manifests alone.
-  yield* writeNamedModuleManifests(root, [
-    INVENTORY_VERTICAL_PATH,
-    owner,
-    CUSTOMER_CONTEXT_VERTICAL_PATH,
-    ...CUSTOMER_CONTEXT_REACH,
-    ...CUSTOMER_CONTEXT_REACH_OWNERS.map(({ path: reached }) => reached),
-  ]);
-  for (const file of [
-    SHARED_CONTRACTS_PACKAGE_JSON_PATH,
-    SHARED_PROBLEM_DETAILS_SOURCE_PATH,
-    SHARED_CLIENT_RUNTIME_SOURCE_PATH,
-    ...CUSTOMER_CONTEXT_PUBLISHED_PACKAGE_MANIFESTS,
-  ]) {
-    yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
-  }
-  yield* write(
-    root,
-    SHELL_PACKAGE_JSON_PATH,
-    JSON.stringify({
-      dependencies: { '@app/commerce-market-catalog': WORKSPACE_DEPENDENCY_VERSION },
-      name: SHELL_PACKAGE_SPECIFIER,
-    }),
-  );
-  yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
-  for (const [name, directory] of [
-    [MARKET_DEPLOYMENT_ID, owner],
-    [SHARED_CONTRACTS_WORKSPACE_NAME, SHARED_CONTRACTS_WORKSPACE_PATH],
-  ] as const) {
-    yield* Effect.promise(
-      async () => await symlink(path.join(root, directory), path.join(root, APP_PACKAGE_LINK_DIRECTORY, name), 'dir'),
-    );
-  }
-  yield* linkWorkspacePackages(root, [
-    CUSTOMER_CONTEXT_VERTICAL_PATH,
-    ...CUSTOMER_CONTEXT_REACH,
-    ...CUSTOMER_CONTEXT_VALUE_PACKAGES,
-  ]);
-  yield* writeLinkedCoreSdk(root, workspace);
-  return root;
-});
-
-export const makeActualPrivacyClientFixture = Effect.fn(function* actualPrivacyClientFixture() {
-  const root = yield* makeFixture();
-  const workspace = path.resolve(import.meta.dirname, '../..');
-  yield* write(root, WORKSPACE_MANIFEST_PATH, VERTICALS_WORKSPACE_DECLARATION);
-  yield* write(
-    root,
-    BOUNDARY_FIXTURE_TOPOLOGY,
-    JSON.stringify({
-      shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
-      verticals: [
-        { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-        { id: 'privacy', path: PRIVACY_VERTICAL_PATH },
-        { id: PARTY_DEPLOYMENT_ID, path: PARTY_VERTICAL_PATH },
-      ],
-    }),
-  );
-  // Its read contracts take Party Registry's and its value kernel's, so they are copied with it, as is the contracts
-  // package publishing Privacy's own reads. Communications' published Owner Coverage is held by its manifest alone.
-  for (const folder of [
-    PRIVACY_VERTICAL_PATH,
-    PRIVACY_CONTRACTS_PACKAGE_PATH,
-    PARTY_VERTICAL_PATH,
-    PARTY_CONTRACTS_PACKAGE_PATH,
-    PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH,
-  ]) {
-    for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
-      yield* write(root, file, source);
-    }
-  }
-  // The other modules they name, by their manifests alone.
-  yield* writeNamedModuleManifests(root, [INVENTORY_VERTICAL_PATH, PRIVACY_VERTICAL_PATH, PARTY_VERTICAL_PATH]);
-  for (const file of [
-    SHARED_CONTRACTS_PACKAGE_JSON_PATH,
-    SHARED_PROBLEM_DETAILS_SOURCE_PATH,
-    SHARED_CLIENT_RUNTIME_SOURCE_PATH,
-    COMMUNICATIONS_CONTRACTS_PACKAGE_JSON_PATH,
-  ]) {
-    yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
-  }
-  yield* write(
-    root,
-    SHELL_PACKAGE_JSON_PATH,
-    JSON.stringify({ dependencies: { '@app/privacy': WORKSPACE_DEPENDENCY_VERSION }, name: SHELL_PACKAGE_SPECIFIER }),
-  );
-  yield* write(root, SHELL_TSCONFIG_PATH, JSON.stringify({ references: [] }));
-  yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
-  yield* Effect.promise(
-    async () =>
-      await symlink(path.join(root, PRIVACY_VERTICAL_PATH), path.join(root, 'node_modules/@app/privacy'), 'dir'),
-  );
-  yield* Effect.promise(
-    async () =>
-      await symlink(
-        path.join(root, SHARED_CONTRACTS_WORKSPACE_PATH),
-        path.join(root, SHARED_CONTRACTS_LINK_PATH),
-        'dir',
-      ),
-  );
-  yield* linkWorkspacePackages(root, [
-    PARTY_VERTICAL_PATH,
-    PARTY_CONTRACTS_PACKAGE_PATH,
-    PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH,
-    PRIVACY_CONTRACTS_PACKAGE_PATH,
-  ]);
-  yield* writeLinkedCoreSdk(root, workspace);
-  return root;
-});
-
-export const makeActualTaxClientFixture = Effect.fn(function* actualTaxClientFixture() {
-  const root = yield* makeFixture();
-  const workspace = path.resolve(import.meta.dirname, '../..');
-  yield* write(root, WORKSPACE_MANIFEST_PATH, VERTICALS_WORKSPACE_DECLARATION);
-  yield* write(
-    root,
-    BOUNDARY_FIXTURE_TOPOLOGY,
-    JSON.stringify({
-      shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
-      verticals: [
-        { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-        { id: 'tax', path: TAX_VERTICAL_PATH },
-      ],
-    }),
-  );
-  // Tax mounts its public gross price Read from its contracts package (D27), so the package is copied with it.
-  for (const folder of [TAX_VERTICAL_PATH, TAX_CONTRACTS_PACKAGE_PATH]) {
-    const sources = yield* readPricingSourceTree(workspace, folder);
-    for (const [file, source] of sources) {
-      yield* write(root, file, source);
-    }
-  }
-  for (const file of [
-    SHARED_CONTRACTS_PACKAGE_JSON_PATH,
-    SHARED_PROBLEM_DETAILS_SOURCE_PATH,
-    SHARED_CLIENT_RUNTIME_SOURCE_PATH,
-  ]) {
-    yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
-  }
-  yield* write(
-    root,
-    SHELL_PACKAGE_JSON_PATH,
-    JSON.stringify({ dependencies: { '@app/tax': WORKSPACE_DEPENDENCY_VERSION }, name: SHELL_PACKAGE_SPECIFIER }),
-  );
-  yield* write(root, SHELL_TSCONFIG_PATH, JSON.stringify({ references: [] }));
-  yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
-  yield* Effect.promise(
-    async () => await symlink(path.join(root, TAX_VERTICAL_PATH), path.join(root, 'node_modules/@app/tax'), 'dir'),
-  );
-  yield* linkWorkspacePackages(root, [TAX_CONTRACTS_PACKAGE_PATH]);
-  yield* Effect.promise(
-    async () =>
-      await symlink(
-        path.join(root, SHARED_CONTRACTS_WORKSPACE_PATH),
-        path.join(root, SHARED_CONTRACTS_LINK_PATH),
-        'dir',
-      ),
-  );
-  return root;
-});
-
-export const CATALOG_QUANTITY_CONTRACT = 'packages/catalog-selection-contracts/src/domain/catalog-quantity-handoff.ts';
-
-export const makeActualCustomerContextAggregateFixture = Effect.fn(function* actualCustomerContextAggregateFixture() {
-  const root = yield* makePortalPublicRoleFixture();
-  const workspace = path.resolve(import.meta.dirname, '../..');
-  const identityClient = 'packages/shared-contracts/src/external-identity-client.ts';
-  yield* write(
-    root,
-    identityClient,
-    yield* Effect.promise(async () => await readFile(path.join(workspace, identityClient), 'utf-8')),
-  );
-  // The copied Catalog selection kernel names Catalog as its owner, so the topology knows that deployment. The copied
-  // Payment Term and Price Group contract packages publish package reads, so their owner modules are copied too.
-  yield* write(
-    root,
-    BOUNDARY_FIXTURE_TOPOLOGY,
-    JSON.stringify({
-      shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
-      verticals: [
-        { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-        { id: CUSTOMER_CONTEXT_DEPLOYMENT_ID, path: CUSTOMER_CONTEXT_VERTICAL_PATH },
-        ...CUSTOMER_CONTEXT_REACH_OWNERS,
-      ],
-    }),
-  );
-  for (const folder of [CUSTOMER_CONTEXT_VERTICAL_PATH, ...CUSTOMER_CONTEXT_REACH]) {
-    const sources = yield* readPricingSourceTree(workspace, folder);
-    for (const [file, source] of sources) {
-      yield* write(root, file, source);
-    }
-  }
-  for (const folder of CUSTOMER_CONTEXT_VALUE_PACKAGES) {
-    for (const [file, source] of yield* readValueContractPackage(workspace, folder)) {
-      yield* write(root, file, source);
-    }
-  }
-  // Public contracts export operation references built by the Core SDK's `moduleOperation`.
-  yield* write(
-    root,
-    CORE_SDK_SOURCE_PATH,
-    yield* Effect.promise(async () => await readFile(path.join(workspace, CORE_SDK_SOURCE_PATH), 'utf-8')),
-  );
-  // The other modules Customer Context names (market-bootstrap-resolution calls the Market Catalog's published
-  // module-api contracts, its contracts take Party Registry's resources), by their manifests alone. A module the
-  // topology names is the check's to judge whole, so only the others are held by their manifests.
-  yield* writeNamedModuleManifests(root, [
-    CUSTOMER_CONTEXT_VERTICAL_PATH,
-    ...CUSTOMER_CONTEXT_REACH,
-    ...CUSTOMER_CONTEXT_REACH_OWNERS.map(({ path: owner }) => owner),
-  ]);
-  for (const file of CUSTOMER_CONTEXT_PUBLISHED_PACKAGE_MANIFESTS) {
-    yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
-  }
-  // Each copied package is linked as the workspace links it, so the check resolves what Customer Context takes.
-  for (const [file, source] of yield* readPricingSourceTree(workspace, SHARED_CONTRACTS_WORKSPACE_PATH)) {
-    yield* write(root, file, source);
-  }
-  yield* linkWorkspacePackages(root, [
-    CUSTOMER_CONTEXT_VERTICAL_PATH,
-    ...CUSTOMER_CONTEXT_REACH,
-    ...CUSTOMER_CONTEXT_VALUE_PACKAGES,
-  ]);
   return root;
 });

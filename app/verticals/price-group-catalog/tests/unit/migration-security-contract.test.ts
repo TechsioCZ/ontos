@@ -6,7 +6,9 @@ import { PRICE_GROUP_CATALOG_TABLE_INVENTORY } from '../../src/database/schema.t
 it('exact catalog comparison rejects missing and unexpected tables', () => {
   const exact = PRICE_GROUP_CATALOG_TABLE_INVENTORY.map((table) => `price_group_catalog.${table}`);
   expect(comparePriceGroupCatalog(exact)).toEqual({ missing: [], unexpected: [] });
-  expect(comparePriceGroupCatalog(exact.slice(1))).toEqual({
+  expect(
+    comparePriceGroupCatalog(exact.filter((table) => table !== 'price_group_catalog.gateway_assertion_redemptions')),
+  ).toEqual({
     missing: ['price_group_catalog.gateway_assertion_redemptions'],
     unexpected: [],
   });

@@ -19,6 +19,8 @@ import {
   InventorySourceAssertionSchema,
 } from '../../shared/domain/inventory-source-assertion.ts';
 import { InventoryBackendConfigurationSchema } from '../../shared/domain/inventory-backend-configuration.ts';
+import { StockPositionOnHandEvidenceSchema } from '../../shared/domain/stock-position.ts';
+import type { StockPositionOnHandEvidence } from '../../shared/domain/stock-position.ts';
 import {
   handleImportSourceAssertion,
   importSourceAssertionAction,
@@ -66,6 +68,18 @@ const configuration = Schema.decodeUnknownSync(InventoryBackendConfigurationSche
   tenantId,
 });
 
+const ownerConfigurationRef = {
+  moduleId: 'commerce.inventory' as const,
+  resourceId: configuration.configurationId,
+  resourceType: 'commerce.inventory.inventory-backend-configuration' as const,
+  tenantId,
+};
+const neverStated = Schema.decodeUnknownSync(StockPositionOnHandEvidenceSchema)({
+  _tag: 'UNKNOWN',
+  meaning: 'ON_HAND',
+  ownerConfigurationRef,
+  unitRef,
+});
 const uuidFor = (value: number) => `99999999-9999-4999-8999-${String(value).padStart(12, '0')}`;
 const decodeProposal = Schema.decodeUnknownSync(InventorySourceAssertionProposalSchema, { onExcessProperty: 'error' });
 const proposal = (revision: number, input?: Partial<typeof InventorySourceAssertionProposalSchema.Encoded>) =>
@@ -154,6 +168,10 @@ const makeLedger = (seed: readonly InventorySourceImportLedgerEntry[] = []) =>
         ),
       lockAndReadAcceptedHistory: () =>
         Ref.get(entries).pipe(Effect.map((current) => current.filter((entry) => entry.outcome.status === 'ACCEPTED'))),
+      readUnresolvedHistory: () =>
+        Ref.get(entries).pipe(
+          Effect.map((current) => current.filter((entry) => entry.outcome.status === 'INDETERMINATE')),
+        ),
     };
     return { entries, ledger };
   });
@@ -228,6 +246,8 @@ describe('Inventory source import service', () => {
           },
         },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
       const submit = (candidate: typeof first, invocation: number, expected?: typeof first.assertionId) => {
         const payload = { authorizationTargetRef: candidate.positionRef, items: [candidate] };
@@ -271,6 +291,8 @@ describe('Inventory source import service', () => {
               .lockAndReadAcceptedHistory(candidate)
               .pipe(Effect.tap(() => Effect.sync(() => operations.push('lock')))),
         },
+        overwriteOnHand: () => Effect.die('Conflicted edit must not overwrite stock'),
+        readOnHand: () => Effect.die('Conflicted edit must stop before quantity comparison'),
         readPositionOnHand: (ref) =>
           Effect.sync(() => {
             expect(ref).toEqual(positionRef);
@@ -473,6 +495,8 @@ describe('Inventory source import service', () => {
             }),
         },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
 
       const result = yield* service.importBatch({
@@ -507,6 +531,8 @@ describe('Inventory source import service', () => {
             }),
         },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
       const changed = proposal(2, { assertionId: uuidFor(202), quantity: { amount: '12', unitRef } });
 
@@ -517,6 +543,140 @@ describe('Inventory source import service', () => {
 
       expect(result.items).toMatchObject([{ reconciliationRequired: true, status: 'INDETERMINATE' }]);
       expect(evaluations).toBe(0);
+    }),
+  );
+
+  it.effect('writes nothing when a skippable row repeats the quantity the source observation holds', () =>
+    Effect.gen(function* unchangedQuantity() {
+      const { entries, ledger } = yield* makeLedger();
+      let evaluations = 0;
+      const service = makeInventorySourceImportService({
+        configurations: { findCurrent: () => Effect.succeed(Option.some(configuration)) },
+        evaluator: {
+          evaluate: (input) =>
+            Effect.sync(() => {
+              evaluations += 1;
+              return determinate(input.proposal);
+            }),
+        },
+        ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
+      });
+      const send = (invocation: number, revision: number, amount: string, skipUnchangedQuantity: boolean) =>
+        service.importBatch({
+          actionInvocationId: actionIdFor(invocation),
+          payload: {
+            authorizationTargetRef: positionRef,
+            items: [proposal(revision, { quantity: { amount, unitRef } })],
+            skipUnchangedQuantity,
+          },
+        });
+
+      expect((yield* send(600, 1, '5', true)).items).toMatchObject([{ status: 'ACCEPTED' }]);
+      expect((yield* send(601, 2, '5', true)).items).toMatchObject([
+        { duplicateOfAssertionId: uuidFor(1), reason: 'UNCHANGED_QUANTITY', status: 'DUPLICATE' },
+      ]);
+      expect(evaluations).toBe(1);
+      expect((yield* send(602, 3, '7', true)).items).toMatchObject([{ status: 'ACCEPTED' }]);
+      // The comparison is with the newest accepted observation, not with any earlier one.
+      expect((yield* send(603, 4, '5', true)).items).toMatchObject([{ status: 'ACCEPTED' }]);
+      // A row that states its own observation time is a new observation even at an unchanged quantity.
+      expect((yield* send(604, 5, '5', false)).items).toMatchObject([{ status: 'ACCEPTED' }]);
+      expect(evaluations).toBe(4);
+      expect((yield* Ref.get(entries)).filter(({ outcome }) => outcome.status === 'ACCEPTED')).toHaveLength(4);
+    }),
+  );
+
+  it.effect('writes an unchanged quantity when a newer observation of the source was left unresolved', () =>
+    Effect.gen(function* unresolvedSinceAccepted() {
+      const accepted = proposal(1, { quantity: { amount: '5', unitRef } });
+      const unresolved = proposal(2, { quantity: { amount: '7', unitRef } });
+      const { ledger } = yield* makeLedger([
+        {
+          actionInvocationId: actionId,
+          itemIndex: 0,
+          outcome: { assertionId: accepted.assertionId, postEffectOnHand: accepted.quantity, status: 'ACCEPTED' },
+          proposal: accepted,
+        },
+        {
+          actionInvocationId: actionIdFor(610),
+          itemIndex: 0,
+          outcome: {
+            assertionId: unresolved.assertionId,
+            reason: 'MATERIAL_EFFECT_COVERAGE_MISSING',
+            reconciliationRequired: true,
+            status: 'INDETERMINATE',
+          },
+          proposal: unresolved,
+        },
+      ]);
+      const service = makeInventorySourceImportService({
+        configurations: { findCurrent: () => Effect.succeed(Option.some(configuration)) },
+        evaluator: { evaluate: (input) => Effect.succeed(determinate(input.proposal)) },
+        ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
+      });
+
+      const result = yield* service.importBatch({
+        actionInvocationId: actionIdFor(611),
+        payload: {
+          authorizationTargetRef: positionRef,
+          items: [proposal(3, { quantity: { amount: '5', unitRef } })],
+          skipUnchangedQuantity: true,
+        },
+      });
+
+      expect(result.items).toMatchObject([{ status: 'ACCEPTED' }]);
+    }),
+  );
+
+  it.effect('writes a repeated quantity again when the Position holds other evidence on hand', () =>
+    Effect.gen(function* correctedSinceAccepted() {
+      const { ledger } = yield* makeLedger();
+      const onHand = yield* Ref.make<StockPositionOnHandEvidence>(neverStated);
+      const overwritten: string[] = [];
+      const service = makeInventorySourceImportService({
+        configurations: { findCurrent: () => Effect.succeed(Option.some(configuration)) },
+        evaluator: { evaluate: (input) => Effect.succeed(determinate(input.proposal)) },
+        ledger,
+        overwriteOnHand: ({ assertionId }) =>
+          Effect.sync(() => {
+            overwritten.push(assertionId);
+          }),
+        readOnHand: () => Ref.get(onHand).pipe(Effect.asSome),
+      });
+      const send = (invocation: number, revision: number) =>
+        service.importBatch({
+          actionInvocationId: actionIdFor(invocation),
+          payload: {
+            authorizationTargetRef: positionRef,
+            items: [proposal(revision, { quantity: { amount: '10', unitRef } })],
+            skipUnchangedQuantity: true,
+          },
+        });
+      const holds = (evidenceRef: string, amount: string) =>
+        Ref.set(
+          onHand,
+          Schema.decodeUnknownSync(StockPositionOnHandEvidenceSchema)({
+            _tag: 'CURRENT',
+            evidenceRef,
+            meaning: 'ON_HAND',
+            observedAt: '2026-09-24T12:00:00.000Z',
+            ownerConfigurationRef,
+            quantity: { amount, unitRef },
+          }),
+        );
+
+      expect((yield* send(620, 1)).items[0]?.status).toBe('ACCEPTED');
+      yield* holds(proposal(1).ownerEvidenceRef, '10');
+      expect((yield* send(621, 2)).items[0]?.status).toBe('DUPLICATE');
+      // A correction set another figure from other evidence.
+      yield* holds('correction-evidence', '7');
+      expect((yield* send(622, 3)).items[0]?.status).toBe('ACCEPTED');
+      // Every send that states the current figure asks for the Position to hold it, the corrected one included.
+      expect(overwritten).toEqual([proposal(1), proposal(2), proposal(3)].map(({ assertionId }) => assertionId));
     }),
   );
 
@@ -553,6 +713,8 @@ describe('Inventory source import service', () => {
           },
         },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
 
       const result = yield* service.importBatch({
@@ -589,6 +751,8 @@ describe('Inventory source import service', () => {
             }),
         },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
       const candidate = proposal(1);
 
@@ -626,6 +790,8 @@ describe('Inventory source import service', () => {
           evaluator: { evaluate: () => Effect.die(new Error('retry must not reevaluate uncertainty')) },
           finalizeOutcome: () => Effect.die(new Error('retry must not manufacture new conflict evidence')),
           ledger,
+          overwriteOnHand: () => Effect.void,
+          readOnHand: () => Effect.succeedSome(neverStated),
         });
         const result = yield* service.importBatch({
           actionInvocationId: actionIdFor(802),
@@ -657,6 +823,8 @@ describe('Inventory source import service', () => {
         configurations: { findCurrent: () => Effect.die(new Error('conflict must not reload authority')) },
         evaluator: { evaluate: () => Effect.die(new Error('conflict must not attempt duplicate INSERT')) },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
       const result = yield* service.importBatch({
         actionInvocationId: actionIdFor(804),
@@ -708,6 +876,8 @@ describe('Inventory source import service', () => {
                 ordering.push('locked');
               }).pipe(Effect.andThen(ledger.lockAndReadAcceptedHistory(candidate))),
           },
+          overwriteOnHand: () => Effect.void,
+          readOnHand: () => Effect.succeedSome(neverStated),
         });
         const result = yield* service.importBatch({
           actionInvocationId: actionIdFor(806),
@@ -744,6 +914,8 @@ describe('Inventory source import service', () => {
         configurations: { findCurrent: () => Effect.die(new Error('changed revision is not a new authority')) },
         evaluator: { evaluate: () => Effect.die(new Error('changed revision must not be inserted')) },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
       const result = yield* service.importBatch({
         actionInvocationId: actionIdFor(808),
@@ -783,6 +955,8 @@ describe('Inventory source import service', () => {
             }),
         },
         ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
       const result = yield* service.importBatch({
         actionInvocationId: actionIdFor(810),
@@ -805,6 +979,8 @@ describe('Inventory source import service', () => {
         configurations: { findCurrent: () => Effect.succeed(Option.some(configuration)) },
         evaluator: { evaluate: ({ proposal: candidate }) => Effect.succeed(determinate(candidate)) },
         ledger: { ...base, append: () => Effect.fail(failure) },
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
       });
 
       const observed = yield* service

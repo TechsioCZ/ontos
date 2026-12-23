@@ -8,6 +8,7 @@ import {
   executeChangeSelectionWithAuthorization,
   executeWithdrawPublicationWithAuthorization,
 } from '../../../verticals/content/shared/content-client.ts';
+import type { ContentScope } from '../../../packages/content-contracts/src/domain/scope.ts';
 import { ContentDocumentSchema } from '../../../packages/content-contracts/src/document/document.ts';
 import { Effect, Redacted, Schema } from 'effect';
 
@@ -65,7 +66,6 @@ const contentActions =
     });
 const saveAction = 'save-revision';
 const language = 'cs-CZ';
-const target = { kind: 'TENANT' } as const;
 
 const makeDocument = (title: string) =>
   Schema.decodeUnknownEffect(ContentDocumentSchema)({
@@ -73,7 +73,8 @@ const makeDocument = (title: string) =>
     title,
   });
 
-const publicationActions = (access: DiscoveryContentAccess) => {
+const tenantTarget = { kind: 'TENANT' } as const;
+const publicationActions = (access: DiscoveryContentAccess, target: ContentScope = tenantTarget) => {
   const act = contentActions(access);
   const publish = Effect.fnUntraced(function* publish(
     kind: 'PAGE' | 'ARTICLE',
@@ -245,4 +246,25 @@ export const seedDiscoveryContent = Effect.fn('Discovery.seedContent')(function*
     return yield* unexpected('duplicate content identity');
   }
   return { article, draftRevisionId, hidden, limits: Object.freeze(limits), page };
+});
+
+export const seedDiscoveryScopedPages = Effect.fn('Discovery.seedScopedPages')(function* seedScopedPages(
+  access: DiscoveryContentAccess,
+  storefrontAppId: Extract<ContentScope, { kind: 'STOREFRONT' }>['storefrontAppId'],
+) {
+  const useKey = 'discovery-regional-news';
+  const pages = [];
+  for (const [scope, suffix] of [
+    [{ kind: 'TENANT' }, 'centrala'],
+    [{ channel: 'B2C', kind: 'CHANNEL' }, 'obchod'],
+    [{ channel: 'B2C', kind: 'STOREFRONT', storefrontAppId }, 'vychod'],
+  ] as const) {
+    const title = `Keramika region ${suffix}`;
+    const { publish, select, withdraw } = publicationActions(access, scope);
+    const published = yield* publish('ARTICLE', title);
+    const position = yield* select(published, useKey);
+    const page = { ...published.unit, useKey };
+    pages.push({ page, path: `/clanky/zpravy-${suffix}`, scope, title, withdraw: withdraw(published.unit, position) });
+  }
+  return pages;
 });

@@ -6,6 +6,7 @@ import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-co
 import { verifyDiscoveryInventoryWire } from '../integration/support/commerce-search-discovery-loss-wire.mts';
 import { lossInput } from './support/commerce-search-discovery-loss-wire.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 
 const known = { ...lossInput, knownProductId: randomUUID(), knownVariantId: randomUUID() };
 const inventory = { ...known, inventoryProductId: randomUUID(), inventoryVariantId: randomUUID() };
@@ -24,6 +25,7 @@ const newItem = hit(inventory.inventoryProductId, inventory.inventoryVariantId, 
 const results = (...items: Schema.JsonObject[]) => ({
   items,
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: items.length,
 });
@@ -84,6 +86,9 @@ const reject = Effect.fnUntraced(function* reject(
   );
   expect(seen.size).toBe(at + 1);
   expect(failure).toBeInstanceOf(Error);
+  expect(failure.message).toMatch(/^D24 product-searches: HTTP (?:200|503)\b/u);
+  expect(failure.message).not.toContain('offline-storefront');
+  return failure;
 });
 
 describe('D24 inventory wire', () => {
@@ -102,6 +107,15 @@ describe('D24 inventory wire', () => {
   );
   it.effect('does not mistake an unconfigured address consumer for a confirmed missing route', () =>
     reject(recovered, [results(), results({ ...newItem, link: { reason: 'NO_ROUTE', state: 'unavailable' } })], 1),
+  );
+  it.effect('names what differs in an unexpected answer', () =>
+    Effect.gen(function* named() {
+      const failure = yield* reject(before, [results()], 0);
+      expect(failure.message).toBe(
+        'D24 product-searches: HTTP 200: unexpected answer: answer.items.0: expected an object, received missing; ' +
+          'answer.total: expected 1, received 0',
+      );
+    }),
   );
   it.effect('rejects stale inventory, historical matches and wrong targets', () =>
     Effect.gen(function* stale() {

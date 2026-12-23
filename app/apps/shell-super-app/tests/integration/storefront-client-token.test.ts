@@ -39,6 +39,7 @@ import {
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
+import { SessionSubjectInstallation } from '../../api/auth/external-identity-runtime.ts';
 import {
   ExternalIdentityHttpConfigurationSchema,
   ExternalIdentityHttpConfigurationService,
@@ -455,6 +456,7 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
     undefined,
     undefined,
     Layer.mergeAll(
+      Layer.succeed(SessionSubjectInstallation, { layer: Layer.empty }),
       Layer.succeed(
         ExternalIdentityHttpConfigurationService,
         yield* Schema.decodeUnknownEffect(ExternalIdentityHttpConfigurationSchema)({

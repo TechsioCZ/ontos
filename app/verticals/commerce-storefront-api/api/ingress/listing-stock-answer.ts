@@ -4,6 +4,7 @@ import type { StorefrontStockRoster } from '@app/commerce-search-contracts/domai
 import { storefrontProductStockState } from '@app/commerce-storefront-api-contracts/search';
 import type {
   StorefrontProductSearchResults,
+  StorefrontSearchFacets,
   StorefrontSearchProduct,
   StorefrontSearchResults,
   StorefrontSearchStock,
@@ -65,17 +66,19 @@ const atLeast = (amount: string, minimum: string) => {
   return Option.isSome(left) && Option.isSome(right) && BigDecimal.isGreaterThanOrEqualTo(left.value, right.value);
 };
 
-/** UNKNOWN never matches; a minimum compares the own amount of an IN_STOCK Variant exactly, never a sum. */
-export const matchesStockFilter = (
-  { state, variants }: StorefrontSearchStock,
-  { inStock, minimum }: StorefrontSearchStockFilter,
+/**
+ * Whether one Variant passes a stock filter: IN_STOCK, and with a minimum, its own proven amount at least that, compared
+ * exactly. UNKNOWN never passes.
+ */
+export const variantMatchesStockFilter = (
+  { available, state }: VariantStock,
+  { minimum }: StorefrontSearchStockFilter,
 ): boolean =>
-  (inStock === undefined || state === 'IN_STOCK') &&
-  (minimum === undefined ||
-    variants.some(
-      (variant) =>
-        variant.state === 'IN_STOCK' && variant.available !== undefined && atLeast(variant.available.amount, minimum),
-    ));
+  state === 'IN_STOCK' && (minimum === undefined || (available !== undefined && atLeast(available.amount, minimum)));
+
+/** A Product passes when one of its Variants does: amounts are never summed across Variants. */
+export const matchesStockFilter = ({ variants }: StorefrontSearchStock, filter: StorefrontSearchStockFilter): boolean =>
+  variants.some((variant) => variantMatchesStockFilter(variant, filter));
 
 interface StockPage<Item> {
   readonly items: readonly Item[];
@@ -87,7 +90,7 @@ export interface ListingStockInput {
   readonly filter: StorefrontSearchStockFilter | undefined;
   readonly roster: StorefrontStockRoster;
 }
-interface StockRefusal {
+export interface StockRefusal {
   readonly code: 'PRODUCT_DATA_UNAVAILABLE' | 'REQUEST_TOO_LARGE';
   readonly kind: 'refuse';
 }
@@ -112,17 +115,17 @@ export const stockQuestionTooLarge = (
   rosterVariants(roster) > CURRENT_AVAILABILITY_SET_MAXIMUM ||
   (filter !== undefined && !complete(page));
 
-const stockPage = <Item extends StorefrontSearchProduct>(
+/**
+ * Each item of a page with its stock, never filtered; refused before Availability is asked when the question is too
+ * large, and refused as unavailable under a stock filter when Availability did not answer.
+ */
+export const attachPageStock = <Item extends StorefrontSearchProduct>(
   page: StockPage<Item>,
   { answered, filter, roster }: ListingStockInput,
 ):
   | StockRefusal
   | { readonly kind: 'unavailable' }
-  | {
-      readonly filtered: boolean;
-      readonly items: readonly (Item & { readonly stock: StorefrontSearchStock })[];
-      readonly kind: 'stocked';
-    } => {
+  | { readonly items: readonly (Item & { readonly stock: StorefrontSearchStock })[]; readonly kind: 'stocked' } => {
   if (stockQuestionTooLarge(page, roster, filter)) {
     return { code: 'REQUEST_TOO_LARGE', kind: 'refuse' };
   }
@@ -133,19 +136,63 @@ const stockPage = <Item extends StorefrontSearchProduct>(
   if (stocked === undefined) {
     return filter === undefined ? { kind: 'unavailable' } : { code: 'PRODUCT_DATA_UNAVAILABLE', kind: 'refuse' };
   }
-  return filter === undefined
-    ? { filtered: false, items: stocked, kind: 'stocked' }
-    : { filtered: true, items: stocked.filter(({ stock }) => matchesStockFilter(stock, filter)), kind: 'stocked' };
+  return { items: stocked, kind: 'stocked' };
 };
+
+const stockPage = <Item extends StorefrontSearchProduct>(page: StockPage<Item>, input: ListingStockInput) => {
+  const stocked = attachPageStock(page, input);
+  const { filter } = input;
+  if (stocked.kind !== 'stocked') {
+    return stocked;
+  }
+  const { items } = stocked;
+  return filter === undefined
+    ? { all: items, filtered: false, items, kind: stocked.kind }
+    : {
+        all: items,
+        filtered: true,
+        items: items.filter(({ stock }) => matchesStockFilter(stock, filter)),
+        kind: stocked.kind,
+      };
+};
+
+/** How many Products of an answer without prices are IN_STOCK: the answer with `inStock` added, as one passes it. */
+const inStockOf = (items: StorefrontProductSearchResults['items']) =>
+  items.filter(({ stock }) => stock?.state === 'IN_STOCK').length;
+
+/**
+ * A complete answer that counted its facets, with one in_stock group: the number of Products it would have with
+ * `inStock` added, `count`. Any other answer, or an unknown count, is unchanged.
+ */
+export const withInStockCount = (
+  results: StorefrontProductSearchResults,
+  count: number | undefined,
+): StorefrontProductSearchResults => {
+  const { facets } = results;
+  if (count === undefined || facets?.state !== 'ready' || results.stock !== undefined || !complete(results)) {
+    return results;
+  }
+  return {
+    ...results,
+    facets: { ...facets, items: [...facets.items, { count, key: { kind: 'stock' }, kind: 'in_stock' }] },
+  };
+};
+
+/** Every item of a complete stocked answer before its stock filter, and how many passed it. */
+export type StockedCounting = (
+  all: readonly (StorefrontProductSearchResults['items'][number] & { readonly stock: StorefrontSearchStock })[],
+  total: number,
+) => StorefrontSearchFacets;
 
 /**
  * A stocked Product listing. Under a stock filter the complete answer keeps only matching Products, `total` counts
- * them, and facets are unavailable. Otherwise a complete answer that asked facets adds the in_stock count. An outage
- * states `stock: unavailable` and no item stock.
+ * them, and its facet groups are counted under the filter (`count`, from every item before the filter). A complete
+ * answer that asked facets adds the in_stock count. An outage states `stock: unavailable` and no item stock.
  */
 export const stockedListing = (
   results: StorefrontProductSearchResults,
   input: ListingStockInput,
+  count: StockedCounting,
 ): StockRefusal | { readonly kind: 'answer'; readonly results: StorefrontProductSearchResults } => {
   const page = stockPage(results, input);
   if (page.kind === 'refuse') {
@@ -158,30 +205,13 @@ export const stockedListing = (
     const filtered: StorefrontProductSearchResults = { ...results, items: page.items, total: page.items.length };
     return {
       kind: 'answer',
-      results: results.facets === undefined ? filtered : { ...filtered, facets: { state: 'unavailable' } },
+      results:
+        results.facets === undefined
+          ? filtered
+          : withInStockCount({ ...filtered, facets: count(page.all, page.items.length) }, inStockOf(page.items)),
     };
   }
-  const stocked: StorefrontProductSearchResults = { ...results, items: page.items };
-  if (results.facets?.state !== 'ready' || !complete(results)) {
-    return { kind: 'answer', results: stocked };
-  }
-  return {
-    kind: 'answer',
-    results: {
-      ...stocked,
-      facets: {
-        ...results.facets,
-        items: [
-          ...results.facets.items,
-          {
-            count: page.items.filter(({ stock }) => stock.state === 'IN_STOCK').length,
-            key: { kind: 'stock' as const },
-            kind: 'in_stock' as const,
-          },
-        ],
-      },
-    },
-  };
+  return { kind: 'answer', results: withInStockCount({ ...results, items: page.items }, inStockOf(page.items)) };
 };
 
 /** A stocked Full Search: only the Products group carries stock; Categories and Content stay as Search answered them. */

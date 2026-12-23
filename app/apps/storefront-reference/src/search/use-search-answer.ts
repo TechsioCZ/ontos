@@ -1,6 +1,7 @@
 import { Effect, Fiber, Option } from 'effect';
 import type { Duration } from 'effect';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { AccountLoss, AccountReady } from './account-lifecycle.ts';
+import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { askSearch } from './ask-search.ts';
 import { ask, idle, receive } from './search-panel.ts';
@@ -12,6 +13,7 @@ const searchAfter = Effect.fn('StorefrontSearch.searchAfter')(function* search(
   delay: Duration.Input,
   identity: SearchIdentity,
   request: number,
+  observe: (answer: SearchAnswer) => void,
   setPanel: (update: (current: SearchPanel) => SearchPanel) => void,
 ) {
   yield* Effect.sync(() => setPanel((current) => ask(current, identity, request)));
@@ -22,16 +24,19 @@ const searchAfter = Effect.fn('StorefrontSearch.searchAfter')(function* search(
     outcome: 'REFUSED',
     reason: 'SEARCH_UNAVAILABLE',
   }));
+  yield* Effect.sync(() => observe(answer));
   yield* Effect.sync(() => setPanel((current) => receive(current, request, answer)));
 });
 export const useSearchAnswer = (identity: SearchIdentity | undefined, delay: Duration.Input): SearchPanel => {
+  const observe = useContext(AccountLoss);
+  const ready = useContext(AccountReady);
   const [panel, setPanel] = useState<SearchPanel>(idle);
   const counter = useRef(0);
   const key = identity === undefined ? '' : identityKey(identity);
   const currentIdentity = useEffectEvent(() => identity);
   useEffect(() => {
     const asked = currentIdentity();
-    if (key === '' || asked === undefined) {
+    if (ready === false || key === '' || asked === undefined) {
       const reset = browserRuntime.runFork(Effect.sync(() => setPanel(idle)));
       return () => {
         browserRuntime.runFork(Fiber.interrupt(reset));
@@ -39,11 +44,11 @@ export const useSearchAnswer = (identity: SearchIdentity | undefined, delay: Dur
     }
     counter.current += 1;
     const request = counter.current;
-    const fiber = browserRuntime.runFork(searchAfter(delay, asked, request, setPanel));
+    const fiber = browserRuntime.runFork(searchAfter(delay, asked, request, observe, setPanel));
     return () => {
       browserRuntime.runFork(Fiber.interrupt(fiber));
     };
-  }, [key, delay]);
+  }, [key, delay, ready, observe]);
   if (identity === undefined) {
     return idle;
   }

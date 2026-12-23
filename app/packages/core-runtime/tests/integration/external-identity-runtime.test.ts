@@ -6,6 +6,13 @@ import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
 import { bindingSubjectRead, resolveExternalSubjectRead } from '../../src/auth/external-identity/read.ts';
+import { resolveSessionSubjectRead, SessionSubjectVerifier } from '../../src/auth/external-identity/session-subject.ts';
+import {
+  makeAccessDecisionService,
+  makeDrizzleAccessPrincipalKinds,
+  makeDrizzleAccessWorkloadBindings,
+} from '../../src/access/enforcement/index.ts';
+import { bindAccessGate } from '../../src/operations/access-gate.ts';
 import { ExternalIdentityAdmission } from '../../src/auth/external-identity/resolve.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
 import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-gateway.ts';
@@ -48,6 +55,7 @@ import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import {
+  accessWorkloadBindings,
   actionInvocations,
   auditEvents,
   coreRelations,
@@ -58,6 +66,7 @@ import {
   principals,
   tenants,
 } from '../../src/db/schema.ts';
+import { makeOperationalScopeRepository, makeOperationalScopeResolver } from '../../src/operations/context.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { writeTestTenantScopes } from '../../src/testing/tenant-access.ts';
 import { bindFixedAccessGate } from '../support/fixed-access-gate.ts';
@@ -210,6 +219,7 @@ const withOutboxInsertFailure = (database: ActionDatabase): ActionDatabase => {
 const makeSubjectAdmission = (
   subject: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>,
   tenantId: Schema.Schema.Type<typeof TenantIdSchema>,
+  sessionRef?: string,
 ): Effect.Effect<ExternalIdentityAdmissionContext, ExternalIdentityFailure, SecureRandom.SecureRandom> =>
   Effect.all([nextUuid, nextUuid]).pipe(
     Effect.flatMap(([nonce, operationId]) => {
@@ -218,9 +228,9 @@ const makeSubjectAdmission = (
       const request = {
         ...subject,
         audience: 'test.integration.reserve',
-        authContextRef: 'opaque-provider-context',
+        authContextRef: sessionRef ?? 'opaque-provider-context',
         nonce,
-        operationRef: `reactivate:${operationId}`,
+        operationRef: sessionRef === undefined ? `reactivate:${operationId}` : 'core.identity.resolve-session-subject',
         tenantId,
       };
       const observation = Schema.decodeSync(ExternalSubjectAdmissionObservationSchema)({
@@ -605,6 +615,7 @@ const runGeneratedReservationThroughActionRuntime = Effect.scoped(
         kind: 'system',
         principalId: actorPrincipalId,
         status: 'active',
+        systemWorkloadKey: 'core.identity.fixture-actor',
         tenantId,
       },
       {
@@ -687,10 +698,10 @@ const runGeneratedReservationThroughActionRuntime = Effect.scoped(
         .where(eq(domainEvents.actionInvocationId, successInvocation?.actionInvocationId ?? '')),
       database.executor.select().from(outboxMessages).where(eq(outboxMessages.tenantId, tenantId)),
     ]);
-    expect(successAudit.length).toBe(1);
-    expect(successAccess.length).toBe(1);
-    expect(successEvent.length).toBe(1);
-    expect(successOutbox.length).toBe(1);
+    expect(successAudit).toHaveLength(1);
+    expect(successAccess).toHaveLength(1);
+    expect(successEvent).toHaveLength(1);
+    expect(successOutbox).toHaveLength(1);
 
     // O59, O67-Q4: a person is refused by the workload carrier itself, before any owner rule runs.
     const humanDenied = yield* runReserve(
@@ -1040,6 +1051,7 @@ const runCoreIdentitySubjectReads = Effect.gen(function* governedCoreIdentitySub
     kind: 'system',
     principalId: scope.principalId,
     status: 'active',
+    systemWorkloadKey: 'core.identity.fixture-reader',
     tenantId,
   });
   yield* Effect.addFinalizer(() =>
@@ -1119,7 +1131,158 @@ const runCoreIdentitySubjectReads = Effect.gen(function* governedCoreIdentitySub
   expect(yield* admin.select().from(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId))).toHaveLength(2);
 });
 
+const runSessionSubjectRead = Effect.gen(function* governedSessionSubjectRead() {
+  const { admin, database, tenantId } = yield* makeTenantFixture('session-read');
+  const other = yield* makeTenantFixture('session-other');
+  const [principalId, authBindingId, userId, userBindingId, sessionRef, correlationId, resolverId, providerId] =
+    yield* Effect.all([nextUuid, nextUuid, nextUuid, nextUuid, nextUuid, nextUuid, nextUuid, nextUuid]);
+  const subject = yield* makeSubject();
+  const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+    authBindingId,
+    authContextRef: `better-auth-api-key:${authBindingId}`,
+    authenticationNamespaceId: namespaceId,
+    authMethod: 'api_key',
+    principalId,
+    tenantId,
+  });
+  const actorRegistry = makeAuthenticationNamespaceRegistry([
+    yield* Schema.decodeEffect(AuthenticationNamespaceRegistrationSchema)({
+      ...registration,
+      subjectTypes: ['user', 'api_key'],
+    }),
+  ]);
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* cleanupSessionRead() {
+      yield* admin.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId));
+      yield* admin.delete(accessWorkloadBindings).where(eq(accessWorkloadBindings.tenantId, tenantId));
+    }).pipe(Effect.orDie),
+  );
+  yield* admin.insert(principals).values([
+    { displayName: 'Session resolver', kind: 'integration', principalId, status: 'active', tenantId },
+    { displayName: 'Session user', kind: 'human', principalId: userId, status: 'active', tenantId },
+  ]);
+  yield* admin.insert(principalAuthBindings).values([
+    {
+      authenticationNamespaceId: namespaceId,
+      principalAuthBindingId: authBindingId,
+      principalId,
+      provider: registration.provider,
+      providerSubjectId: authBindingId,
+      status: 'active',
+      subjectType: 'api_key',
+      tenantId,
+    },
+    {
+      ...subject,
+      principalAuthBindingId: userBindingId,
+      principalId: userId,
+      provider: registration.provider,
+      status: 'active',
+      tenantId,
+    },
+  ]);
+  yield* admin.insert(accessWorkloadBindings).values({
+    bindingId: resolverId,
+    incarnation: yield* nextUuid,
+    principalId,
+    status: 'active',
+    tenantId,
+    workloadKey: 'core.identity-resolver',
+  });
+  const ports = {
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
+    check: makeCheck({ authority: { cells: [] } }).port,
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
+    intent: { authorityFor: () => makeAuthority({ cells: [] }).port },
+    principalKinds: makeDrizzleAccessPrincipalKinds({
+      enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+      executor: database,
+    }),
+    workloadBindings: makeDrizzleAccessWorkloadBindings({
+      enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+      executor: database,
+    }),
+  } satisfies Parameters<typeof bindAccessGate>[1];
+  const accessDecision = bindAccessGate(
+    makeAccessDecisionService({ ...ports, authorityFor: ports.intent.authorityFor, legalEntities: ports.candidates }),
+    ports,
+  );
+  const resolver = yield* makeOperationalScopeResolver(
+    makeOperationalScopeRepository({ executor: database }, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+    accessDecision,
+  );
+  const contextAccess = {
+    legalEntities: () => Effect.succeed([]),
+    modules: () => Effect.succeed([]),
+    resources: () => Effect.succeed([]),
+    tenants: () => Effect.succeed([]),
+  };
+  const run = Effect.fnUntraced(function* runSessionRead(
+    input: typeof subject & { readonly sessionRef: string },
+    admittedTenant = tenantId,
+    installation: 'receiver' | 'ambient-only' = 'receiver',
+  ) {
+    const admission = yield* makeSubjectAdmission(subject, admittedTenant, sessionRef);
+    const verifier = { registry, verify: () => Effect.succeed(admission) };
+    const runtime = makeReadRuntime({ executor: database }, openModuleEntrypointGateway, resolver, contextAccess, {
+      accessDecision,
+      databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+      sessionSubjectVerifier: installation === 'receiver' ? verifier : undefined,
+    });
+    return yield* runtime
+      .runRead({ audience, input, principal, registration: resolveSessionSubjectRead, transport: { correlationId } })
+      .pipe(
+        Effect.provideService(AuthenticationNamespaceRegistry, actorRegistry),
+        Effect.provideService(SessionSubjectVerifier, verifier),
+        Effect.provideService(ExternalIdentityAdmission, admission),
+      );
+  });
+  const input = { ...subject, sessionRef };
+  expect(yield* run(input)).toEqual({
+    authBindingId: userBindingId,
+    authenticationNamespaceId: namespaceId,
+    bindingRevision: 1,
+    bindingStatus: 'active',
+    outcome: 'RESOLVED',
+    principalId: userId,
+    tenantId,
+  });
+  expect(yield* Effect.flip(run({ ...input, sessionRef: yield* nextUuid }))).toMatchObject({
+    code: 'identity_invalid',
+  });
+  expect(yield* Effect.flip(run({ ...input, ...(yield* makeSubject()) }))).toMatchObject({ code: 'identity_invalid' });
+  expect(yield* Effect.flip(run(input, other.tenantId))).toMatchObject({ code: 'identity_invalid' });
+  expect(yield* Effect.flip(run(input, tenantId, 'ambient-only'))).toMatchObject({ code: 'identity_unavailable' });
+  yield* admin.insert(accessWorkloadBindings).values({
+    bindingId: providerId,
+    incarnation: yield* nextUuid,
+    principalId,
+    status: 'active',
+    tenantId,
+    workloadKey: 'core.identity-provider',
+  });
+  expect(yield* Effect.flip(run(input))).toMatchObject({ code: 'read_permission_denied' });
+  const revoke = (bindingId: string) =>
+    admin
+      .update(accessWorkloadBindings)
+      .set({ revokedAt: DateTime.toDateUtc(admissionNow), status: 'revoked' })
+      .where(eq(accessWorkloadBindings.bindingId, bindingId));
+  yield* revoke(providerId);
+  expect(yield* run(input)).toMatchObject({ principalId: userId });
+  yield* admin
+    .update(principalAuthBindings)
+    .set({ revokedAt: DateTime.toDateUtc(admissionNow), status: 'revoked' })
+    .where(eq(principalAuthBindings.principalAuthBindingId, userBindingId));
+  expect(yield* Effect.flip(run(input))).toMatchObject({ code: 'identity_unusable' });
+  yield* revoke(resolverId);
+  expect(yield* Effect.flip(run(input))).toMatchObject({ code: 'read_permission_denied' });
+});
+
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('external identity runtime', (suite) => {
+  suite.effect(
+    'resolves only the admitted session through a current, exclusive API key resolver workload',
+    () => runSessionSubjectRead,
+  );
   suite.effect(
     'runs both genuine Core identity subject Reads with trusted admission and durable evidence',
     () => runCoreIdentitySubjectReads,

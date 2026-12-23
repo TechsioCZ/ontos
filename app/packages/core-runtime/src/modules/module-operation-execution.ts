@@ -14,6 +14,7 @@ import { staffRoleTemplateBindingsRead } from '../auth/staff-role-template-bindi
 import { oauthConnectionRevocationNotesRead } from '../auth/oauth-connection-revocation-notes-read.ts';
 import { oauthConnectionAdministrationRead } from '../auth/oauth-connection-administration-read.ts';
 import { peopleSearchRead } from '../people/people-search.ts';
+import { resolveSessionSubjectRead } from '../auth/external-identity/session-subject.ts';
 import {
   bindingSubjectRead,
   readPrincipalBinding,
@@ -406,6 +407,7 @@ const coreReads = Object.freeze([
   readPrincipalBinding,
   bindingSubjectRead,
   resolveExternalSubjectRead,
+  resolveSessionSubjectRead,
 ]);
 /** Exact existing Core registration identities, independent of caller-chosen strings. */
 export const isGenuineCoreOperation = (registration: ModuleOperationRegistration): boolean =>

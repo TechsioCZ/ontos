@@ -2,6 +2,12 @@ import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import {
+  isTrustedSystemPrincipalContext,
+  readVerifiedGatewayCompositionRevision,
+  trustResolvedSystemPrincipalContext,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
 import type { CallRouteRequest, CoreRunRead, RouteAnswer } from '../../src/execution/contract.ts';
 import { coreCallRouteFor, readErrorProblem } from '../../src/execution/core-route.ts';
 import { RouteAnswerSchema } from '../../src/execution/module-call-route.ts';
@@ -320,6 +326,123 @@ it.effect(
       });
       expect(seen.at(-1)?.principal).toEqual(inCompany);
     }),
+);
+
+it.effect('asks for public use without the caller company, which that tenant-wide read does not accept', () =>
+  Effect.gen(function* publicUse() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    const request = requestOf(coreOperations.assetPublicUse, { mediaAssetRefs: [] });
+    const inStorefront = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      ...principal,
+      legalEntityId: legalEntityRef.resourceId,
+      trustedStorefrontId: 'storefront-a',
+    });
+    yield* coreCallRouteFor(runRead).send({
+      ...request,
+      execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: inStorefront } },
+    });
+    expect(seen.at(-1)?.principal).toEqual(principal);
+    expect(seen.at(-1)?.input).toEqual({ mediaAssetRefs: [] });
+  }),
+);
+
+it.effect('keeps the trust of a sealed principal on a read that forbids a company', () =>
+  Effect.gen(function* keepsTrust() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    const route = coreCallRouteFor(runRead);
+    const sendAs = (operation: AnyReadOperationRef, encodedInput: Schema.Json, caller: typeof principal) => {
+      const request = requestOf(operation, encodedInput);
+      return route.send({
+        ...request,
+        execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: caller } },
+      });
+    };
+    const workload = trustResolvedSystemPrincipalContext(
+      yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:channel-publication:run:run-1',
+        authMethod: 'system',
+        principalId,
+        tenantId,
+      }),
+    );
+    const deliveryState = { subjectResourceIds: ['result-1'], subjectResourceType: 'commerce.pricing.price-result' };
+    // a system context never names a company, so there is nothing to strip: it must arrive as it was sealed
+    for (const [operation, input] of [
+      [coreOperations.assetPublicUse, { mediaAssetRefs: [] }],
+      [coreOperations.outboxDeliveryState, deliveryState],
+    ] as const) {
+      expect(statusOf(yield* sendAs(operation, input, workload))).toBeUndefined();
+      expect(isTrustedSystemPrincipalContext(seen.at(-1)?.principal)).toBe(true);
+    }
+    const revision = 'b'.repeat(64);
+    const verified = trustVerifiedGatewayPrincipalContext(
+      yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+        ...principal,
+        legalEntityId: legalEntityRef.resourceId,
+        trustedStorefrontId: 'storefront-a',
+      }),
+      revision,
+    );
+    yield* sendAs(coreOperations.assetPublicUse, { mediaAssetRefs: [] }, verified);
+    expect(readVerifiedGatewayCompositionRevision(seen.at(-1)?.principal)).toBe(revision);
+    expect(seen.at(-1)?.principal).toEqual(principal);
+  }),
+);
+
+it.effect('runs a caller whose route scope is bound to its company on a read that forbids a company', () =>
+  Effect.gen(function* companyRouteScope() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    const route = coreCallRouteFor(runRead);
+    const revision = 'c'.repeat(64);
+    const company = legalEntityRef.resourceId;
+    const caller = trustVerifiedGatewayPrincipalContext(
+      yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+        authBindingId: '00000000-0000-4000-8000-000000000006',
+        authContextRef: 'api-key:route-scope',
+        authenticationNamespaceId: '00000000-0000-4000-8000-000000000007',
+        authMethod: 'api_key',
+        legalEntityId: company,
+        principalId,
+        tenantId,
+      }),
+      revision,
+      undefined,
+      undefined,
+      undefined,
+      {
+        legalEntityId: company,
+        operations: [coreOperations.assetPublicUse, coreOperations.outboxDeliveryState].map(({ provider }) => ({
+          entrypointKey: provider.entrypointKey,
+          schemaVersion: provider.schemaVersion,
+        })),
+        principalId,
+        routeId: '00000000-0000-4000-8000-000000000008',
+        routeKey: 'route-key',
+        routeRevision: 'route-revision',
+        sourceRouteId: '00000000-0000-4000-8000-000000000009',
+        sourceRouteRevision: 'source-revision',
+        tenantId,
+      },
+    );
+    const deliveryState = { subjectResourceIds: ['result-1'], subjectResourceType: 'commerce.pricing.price-result' };
+    for (const [operation, input] of [
+      [coreOperations.assetPublicUse, { mediaAssetRefs: [] }],
+      [coreOperations.outboxDeliveryState, deliveryState],
+    ] as const) {
+      const request = requestOf(operation, input);
+      // what the read's runtime answers is not the subject here: the route must reach it, not throw on the way
+      yield* route.send({
+        ...request,
+        execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: caller } },
+      });
+      // the read runs tenant-wide, without the company it forbids and the company-bound route scope that named it
+      expect(seen.at(-1)?.principal.legalEntityId).toBeUndefined();
+      expect(readVerifiedGatewayCompositionRevision(seen.at(-1)?.principal)).toBe(revision);
+    }
+  }),
 );
 
 it.effect('leaves every other Core operation input as the caller encoded it', () =>

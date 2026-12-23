@@ -1,9 +1,12 @@
 import { Config, ConfigProvider, Context, Effect, Layer, Option, Schema } from 'effect';
 
+import { PrincipalIdSchema } from '../auth/external-identity-contracts.ts';
 import { loadDotEnvProvider } from '../environment/dotenv-provider.ts';
 import { APP_ENV_PATH } from '../environment/workspace-environment.ts';
 import { mediaUnavailable } from './errors.ts';
 import type { MediaUnavailable } from './errors.ts';
+import { MediaAssetIdSchema } from './identity.ts';
+import { LinkedDocumentRefSchema } from './linked-owner.ts';
 
 /*
  * The restore hold of Core Media (#1792, #1557): a per-tenant switch, stated by the deployment, that withholds the
@@ -37,14 +40,25 @@ const TenantUuidSchema = Schema.String.check(Schema.isUUID());
 /** Printable, no whitespace, starts alphanumeric: safe to log and to quote in a runbook. */
 const ReconciliationRefSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/#-]{2,127}$/u));
 
+const RestrictionSchema = Schema.Struct({
+  mediaAssetId: MediaAssetIdSchema,
+  principalId: PrincipalIdSchema,
+  resourceId: LinkedDocumentRefSchema.fields.resourceId,
+  resourceType: Schema.String.check(Schema.isPattern(/^commerce\.catalog\.[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u)),
+});
+type Restriction = typeof RestrictionSchema.Type;
+
 const HoldEntrySchema = Schema.Struct({
   reconciliationRef: Schema.optionalKey(ReconciliationRefSchema),
+  restrictions: RestrictionSchema.pipe(Schema.Array, Schema.optionalKey),
   tenantId: Schema.Union([Schema.Literal(ALL_TENANTS), TenantUuidSchema]),
 });
-const HoldDocumentSchema = Schema.fromJsonString(Schema.Array(HoldEntrySchema));
+const HoldDocumentSchema = HoldEntrySchema.pipe(Schema.Array, Schema.fromJsonString);
 
 /** `held`, or the reference of the reconciliation that lifted the hold. */
-type HoldState = { readonly kind: 'held' } | { readonly kind: 'lifted'; readonly reconciliationRef: string };
+type HoldState =
+  | { readonly kind: 'held'; readonly restrictions: readonly Restriction[] }
+  | { readonly kind: 'lifted'; readonly reconciliationRef: string };
 
 interface HoldEntry {
   readonly state: HoldState;
@@ -63,7 +77,7 @@ const NO_HOLD: MediaRestoreHoldPolicy = { entries: [], kind: 'configured' };
 
 const stateOf = (entry: typeof HoldEntrySchema.Type): HoldState =>
   entry.reconciliationRef === undefined
-    ? { kind: 'held' }
+    ? { kind: 'held', restrictions: entry.restrictions ?? [] }
     : { kind: 'lifted', reconciliationRef: entry.reconciliationRef };
 
 const countOf = (text: string, pattern: RegExp): number => text.match(pattern)?.length ?? 0;
@@ -77,6 +91,11 @@ const countOf = (text: string, pattern: RegExp): number => text.match(pattern)?.
  */
 const hasAmbiguousKey = (text: string, entries: typeof HoldDocumentSchema.Type): boolean =>
   text.includes('\\') ||
+  countOf(text, /"restrictions"\s*:/gu) !== entries.filter((entry) => entry.restrictions !== undefined).length ||
+  ['mediaAssetId', 'principalId', 'resourceId', 'resourceType'].some(
+    (key) =>
+      countOf(text, new RegExp(`"${key}"\\s*:`, 'gu')) !== entries.flatMap((entry) => entry.restrictions ?? []).length,
+  ) ||
   countOf(text, /"tenantId"\s*:/gu) !== entries.length ||
   countOf(text, /"reconciliationRef"\s*:/gu) !==
     entries.filter(({ reconciliationRef }) => reconciliationRef !== undefined).length;
@@ -88,6 +107,13 @@ export const parseRestoreHold = (text: string | undefined): MediaRestoreHoldPoli
   }
   const decoded = Schema.decodeUnknownOption(HoldDocumentSchema, { onExcessProperty: 'error' })(text);
   if (Option.isNone(decoded) || hasAmbiguousKey(text, decoded.value)) {
+    return { kind: 'invalid' };
+  }
+  if (
+    decoded.value.some(
+      (entry) => entry.restrictions !== undefined && (entry.tenantId === '*' || entry.reconciliationRef !== undefined),
+    )
+  ) {
     return { kind: 'invalid' };
   }
   const entries = decoded.value.map((entry) => ({ state: stateOf(entry), tenantId: entry.tenantId.toLowerCase() }));
@@ -114,6 +140,7 @@ export interface MediaRestoreHoldService {
    * `MediaUnavailable`: retryable once the operator has lifted the hold, and never evidence about the bytes.
    */
   readonly assertReleased: (tenantId: string) => Effect.Effect<void, MediaUnavailable>;
+  readonly permitsRecovery: (tenantId: string, record: typeof RestrictionSchema.Encoded) => boolean;
 }
 
 /**
@@ -138,6 +165,12 @@ const combinedVerdict = (policies: readonly MediaRestoreHoldPolicy[], tenantId: 
   return verdicts.some((verdict) => verdict === 'held') ? 'held' : 'allowed';
 };
 
+const matchesRestriction = (record: typeof RestrictionSchema.Encoded) => (approved: Restriction) =>
+  approved.principalId === record.principalId &&
+  approved.mediaAssetId === record.mediaAssetId &&
+  approved.resourceType === record.resourceType &&
+  approved.resourceId === record.resourceId;
+
 /** The service over fixed policies. A refusal is logged with its cause (`held` or `config_invalid`), never silently. */
 export const makeMediaRestoreHold = (...policies: readonly MediaRestoreHoldPolicy[]): MediaRestoreHoldService => ({
   assertReleased: (tenantId) => {
@@ -148,6 +181,18 @@ export const makeMediaRestoreHold = (...policies: readonly MediaRestoreHoldPolic
           Effect.andThen(Effect.fail(mediaUnavailable(WITHHELD))),
         );
   },
+  permitsRecovery: (tenantId, record) =>
+    combinedVerdict(policies, tenantId) === 'held' &&
+    policies.some(
+      (policy) =>
+        policy.kind === 'configured' &&
+        policy.entries.some(
+          ({ state, tenantId: id }) =>
+            id === tenantId.toLowerCase() &&
+            state.kind === 'held' &&
+            state.restrictions.some(matchesRestriction(record)),
+        ),
+    ),
 });
 
 /** The key's text in one provider: an empty or blank value is unset, so an empty environment value never hides what the root file states. */
@@ -159,7 +204,7 @@ const textOf = (provider: ConfigProvider.ConfigProvider) =>
 /** One source judged on its own: an empty or blank value is no hold, anything unreadable holds every tenant. */
 const policyIn = (provider: ConfigProvider.ConfigProvider) =>
   textOf(provider).pipe(
-    Effect.map((text) => parseRestoreHold(Option.getOrUndefined(text))),
+    Effect.map((text) => text.pipe(Option.getOrUndefined, parseRestoreHold)),
     Effect.orElseSucceed((): MediaRestoreHoldPolicy => ({ kind: 'invalid' })),
   );
 

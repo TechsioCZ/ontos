@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { captureReadReceipt } from './read-receipt.mts';
+import { liveSettingsOwner } from './settings.mts';
+import { synonymAlias } from './lexicon.mts';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import {
   Cause,
@@ -29,7 +32,7 @@ import { loadLogTarget, openZcliLogRead } from './dev-logs.mts';
 import type { LogTarget } from './dev-logs.mts';
 import { runIndexDrills } from './index-drills.mts';
 import { readProjectionKey } from './projection.mts';
-import { runOutageProof } from './outage.mts';
+import { runMarketSuspension, runOutageProof } from './outage.mts';
 import type { DevProofConfig } from './config.mts';
 import { loadCustomers } from './customers.mts';
 import type { StorefrontCustomers } from './customers.mts';
@@ -38,6 +41,8 @@ import { httpStatusField } from './http.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { devOrigin, devEdge, observeRelease, withShellPin, withPinnedRelease } from './readiness.mts';
 import type { ProofPhase, ProofReport, ProofRunId } from './report.mts';
+import { runAxisStage } from './units.mts';
+import { previewSentinelAsk } from './preview-sentinel.mts';
 import { LOG_SOURCES, runQueryRetentionProof } from './query-retention.mts';
 import {
   ProofRecorder,
@@ -50,13 +55,18 @@ import {
   exitCodeOf,
   record,
 } from './report.mts';
-import { runSettingsProof } from './settings-proof.mts';
+import { runSettingsProof, runTenantTitleRecovery } from './settings-proof.mts';
 import { runStaffProof, signInAll, staffSearchRequest } from './staff.mts';
 import type { StaffProofInput, StaffProofResult, StaffSearchMode } from './staff.mts';
 import { runRetailProof } from './retail.mts';
+import type { PinnedConfig } from './storefront.mts';
 import { openGuestReader, questionOf, runStorefrontProof, withGuestReader } from './storefront.mts';
+import { accountForPreviews } from './preview.mts';
+import { operatorWindow, runOwners } from './owner-drill.mts';
 import { runStockChecks } from './stock.mts';
 import { runSuggestionGroupsProof } from './suggestion-groups.mts';
+import type { PrivateFieldFixture } from './suggestion-groups.mts';
+import { seedSkuOnly } from './text-products.mts';
 import { openTextProducts, runSynonymLifecycle, runTextChecks } from './text-proof.mts';
 import { runTimings } from './timing.mts';
 
@@ -74,11 +84,17 @@ interface ProofOptions {
   readonly customers: string;
   readonly devConfig: string;
   readonly drillTimeoutSeconds: number;
+  readonly drillWindow: Option.Option<string>;
   readonly dryRun: boolean;
+  readonly englishStorefront: boolean;
   readonly existingQueries: readonly string[];
   readonly freshnessTimeoutSeconds: number;
+  readonly isolationClients: readonly string[];
   readonly out: string;
+  readonly outageClient: Option.Option<string>;
+  readonly privateField: PrivateFieldFixture;
   readonly projectionKey: string;
+  readonly provisionBusiness: boolean;
   readonly samples: number;
   readonly sealAgeSeconds: number;
   readonly storefrontApi: Option.Option<string>;
@@ -102,13 +118,25 @@ const orHome = (flag: Option.Option<string>, relative: string) =>
 const staffAsk = (staff: Option.Option<StaffProofResult>, mode: StaffSearchMode) =>
   staff.pipe(
     Option.map(
-      (result) => (question: string) => staffSearchRequest(result.owner, result.ownerRevision, question, mode),
+      (result) => (question: string, invalid: boolean) =>
+        staffSearchRequest(result.owner, result.ownerRevision, question, mode, invalid),
     ),
   );
 
 /** The Storefront Client's Guest search, asking one question on one route. */
 const guestAsk = (guest: Option.Option<GuestRead>, route: GuestRoute) =>
-  guest.pipe(Option.map((read) => (question: string) => read(route, questionOf(route, question))));
+  guest.pipe(
+    Option.map(
+      (read) => (question: string, invalid: boolean) =>
+        read(route, invalid ? { ...questionOf(route, question), locale: '!' } : questionOf(route, question)),
+    ),
+  );
+
+/** One Guest preview question: demo-owner authorizes it, the Storefront Client relays it once. */
+const previewAsk = (staff: Option.Option<StaffProofResult>, config: PinnedConfig, runId: string) =>
+  Option.zipWith(staff, config.storefrontClient, ({ owner, ownerRevision }, client) =>
+    previewSentinelAsk(owner, ownerRevision, client, config, runId),
+  );
 
 interface ExtraProofInputs {
   readonly customers: Option.Option<StorefrontCustomers>;
@@ -140,12 +168,13 @@ const measuredProof = (
     enter('storefront');
     const storefront = yield* runStorefrontProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
-      config: { ...config, pin },
+      config,
       freshnessTimeout: Duration.seconds(options.freshnessTimeoutSeconds),
       product: staff.pipe(Option.flatMap(({ product }) => product)),
       renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
       runId,
       sealAge: Duration.seconds(options.sealAgeSeconds),
+      seedSkuOnly,
       token,
     });
     // The run Product's stock as the storefront serves it now (P6). Read-only, so it runs before the timings.
@@ -178,13 +207,14 @@ const measuredProof = (
     enter('storefront');
     yield* runGuestRecords({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
-      config: { ...config, pin },
+      config,
       storefront,
     });
     enter('configuration');
-    yield* runConfigurationProof({
+    yield* runTenantTitleRecovery({ actor: staff.pipe(Option.map(({ actor }) => actor)), config, runId });
+    const draft = yield* runConfigurationProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
-      config: { ...config, pin },
+      config,
       runId,
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
@@ -201,27 +231,59 @@ const measuredProof = (
     enter('storefront');
     yield* runFilterChecks({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
-      config: { ...config, pin },
+      config,
       runId,
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
     });
-    // Signed-in customers: their seeds and sessions never run under a timed read or a configuration change.
+    // Variant Axes, descriptive attributes and Units: one seed on the fixed fixture serves the axis and unit checks and
+    // the exact-code sibling checks, and its cleanup runs before the next stage.
+    yield* runAxisStage({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // Signed-in customers: their seeds and sessions never run under a timed read. The Retail policy matrix activates
+    // each Variant × price policy pair on the storefront layer while the shopper is signed in, restoring each in turn.
     enter('storefront');
-    yield* runRetailProof({ config, customers });
+    const client = config.storefrontClient;
+    const reader = Option.isSome(client) ? yield* openGuestReader(config, client.value) : Option.none<GuestRead>();
+    const policy =
+      Option.isSome(client) && Option.isSome(reader) && Option.isSome(staff)
+        ? {
+            owner: liveSettingsOwner(staff.value.actor, runId, client.value),
+            queries: options.existingQueries,
+            read: reader.value,
+            storefrontAppId: client.value.storefrontAppId,
+            tenantId: staff.value.actor.tenantId,
+            timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+            token,
+          }
+        : undefined;
+    if (policy !== undefined && Option.isSome(client)) {
+      yield* captureReadReceipt(policy.owner.capabilities, config, client.value, runId, token);
+    }
+    yield* runRetailProof({ config, customers, draft, policy, queries: options.existingQueries });
     yield* runBusinessProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
       customers,
+      groupQueries: options.existingQueries,
       projectionKey,
+      provisionBusiness: options.provisionBusiness,
       timeout: Duration.seconds(options.companyTimeoutSeconds),
       token,
     });
+    yield* accountForPreviews();
     // After the configuration lifecycle restored the storefront, so the groups are judged on its own configuration.
     enter('storefront');
     yield* runSuggestionGroupsProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
+      englishStorefront: options.englishStorefront,
+      privateField: options.privateField,
       runId,
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
@@ -229,10 +291,12 @@ const measuredProof = (
     });
     // Typo, word form and order on the run's own text Products, which live until the synonym lifecycle (#1639, #1640).
     enter('storefront');
-    const textProducts = yield* Scope.fork(yield* Effect.scope);
+    const proofScope = yield* Effect.scope;
+    const textProducts = yield* Scope.fork(proofScope);
     const text = yield* openTextProducts({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
+      publications: proofScope,
       runId,
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
@@ -250,6 +314,7 @@ const measuredProof = (
         'staff.suggestions': staffAsk(staff, 'suggestions'),
         'storefront.full': guestAsk(guest, 'full'),
         'storefront.listing': guestAsk(guest, 'listing'),
+        'storefront.preview': previewAsk(staff, config, runId),
         'storefront.suggestions': guestAsk(guest, 'suggestions'),
       },
       read: Option.isSome(logTarget)
@@ -278,19 +343,50 @@ const measuredProof = (
     // Each drill changes the index state of the Demo storefront and ends only once it serves again, so the drills
     // follow every check that compares live answers and finish before the outage stage brings about its own rebuild.
     enter('storefront');
+    const window = operatorWindow(options.drillWindow, Duration.seconds(options.drillTimeoutSeconds));
+    const recorder = yield* ProofRecorder;
+    const prior = yield* recorder.checks;
+    const word = Option.isSome(text) ? text.value.served.get('word') : undefined;
+    const retiredWord =
+      word !== undefined &&
+      prior.some(
+        (c) => c.verdict === 'PASS' && c.fields['productId'] === word.productId && c.fields['lifecycle'] === 'RETIRED',
+      );
+    const retiredAlias = prior.some(
+      (c) => c.step === 'lexicon: listing: the retired synonym finds nothing' && c.verdict === 'PASS',
+    );
     yield* runIndexDrills({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       articleQueries: options.articleQueries,
+      catalogWindowEnabled: Option.isSome(options.drillWindow),
       config,
+      customers,
       projectionKey,
       renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
+      retired: { alias: retiredAlias ? synonymAlias(token) : undefined, word: retiredWord ? word.servedBy : undefined },
       runId,
       storefront,
       timeout: Duration.seconds(options.drillTimeoutSeconds),
       token,
+      window,
     });
-    // Last, so the rebuild it brings about runs under no timed read, configuration change or other check.
+    // The operator's owner outages (H4), then the dedicated Market's suspension (H3): each disturbs only what its own
+    // window or `--outage-client` names, after every drill served the storefront again.
     enter('storefront');
+    yield* runOwners({
+      article: options.articleQueries[0],
+      config,
+      customers,
+      enabled: Option.isSome(options.drillWindow),
+      storefront,
+      window,
+    });
+    yield* runMarketSuspension(
+      config,
+      staff.pipe(Option.map(({ actor }) => actor)),
+      runId,
+      Duration.seconds(options.drillTimeoutSeconds),
+    );
     const outage = (read: Option.Option<GuestRead>) =>
       runOutageProof({
         product: storefront.pipe(Option.map(({ productId, query }) => ({ productId, query }))),
@@ -300,7 +396,7 @@ const measuredProof = (
         token,
       });
     const outageDone = Option.isSome(storefront)
-      ? yield* withGuestReader({ ...config, pin }, storefront.value.client, (read) => outage(Option.some(read)))
+      ? yield* withGuestReader(config, storefront.value.client, (read) => outage(Option.some(read)))
       : Option.none();
     if (Option.isNone(outageDone)) {
       yield* outage(Option.none());
@@ -352,6 +448,8 @@ const prove = (options: ProofOptions) =>
     const config = yield* loadConfig({
       accounts: options.accounts,
       devConfig: options.devConfig,
+      isolationClients: options.isolationClients,
+      outageClient: options.outageClient,
       outPath: options.out,
       storefrontApi: options.storefrontApi,
       storefrontClient: options.storefrontClient,
@@ -364,7 +462,7 @@ const prove = (options: ProofOptions) =>
       })),
     );
     const customers = Option.isSome(config)
-      ? yield* loadCustomers(options.customers)
+      ? yield* loadCustomers(options.customers, config.value.shellOrigin, options.devConfig)
       : Option.none<StorefrontCustomers>();
     const projectionKey = Option.isSome(config) ? yield* readProjectionKey(options.projectionKey) : Option.none();
     const logTarget = Option.isSome(config) ? yield* loadLogTarget(options.devConfig, options.zcli) : Option.none();
@@ -385,6 +483,7 @@ const prove = (options: ProofOptions) =>
         runProof(options, config.value, runId, token, { customers, logTarget, projectionKey }),
       );
     }
+
     const recorder = yield* ProofRecorder;
     const checks = yield* recorder.checks;
     const timings = yield* recorder.timings;
@@ -448,7 +547,7 @@ const cli = Command.make(
     ),
     customers: Flag.String('customers').pipe(
       Flag.withDescription(
-        'DEV storefront customers (default ~/.config/ontos-dev/storefront-customers.json); read, never printed',
+        'DEV Retail and isolated B2B buyer pair with company IDs and existing Assortment key (default ~/.config/ontos-dev/storefront-customers.json); read, never printed',
       ),
       Flag.optional,
     ),
@@ -460,8 +559,16 @@ const cli = Command.make(
       Flag.withDescription('How long each index drill may take to serve the storefront again'),
       Flag.withDefault(600),
     ),
+    drillWindow: Flag.String('drill-window').pipe(
+      Flag.withDescription('Operator signal file for bounded owner and worker outages'),
+      Flag.optional,
+    ),
     dryRun: Flag.Boolean('dry-run').pipe(
       Flag.withDescription('Read and validate the inputs only; send nothing to DEV'),
+      Flag.withDefault(false),
+    ),
+    englishStorefront: Flag.Boolean('english-storefront').pipe(
+      Flag.withDescription('The Demo storefront serves English Full Search'),
       Flag.withDefault(false),
     ),
     existingQueries: Flag.String('existing-query').pipe(
@@ -472,12 +579,35 @@ const cli = Command.make(
       Flag.withDescription('How long the storefront may take to serve the run Product and its rename'),
       Flag.withDefault(120),
     ),
+    isolationClients: Flag.String('isolation-client').pipe(
+      Flag.withDescription(
+        'A peer Storefront Client file (as --storefront-client) of another Demo storefront or of the other Tenant; the settings isolation and the synonym lifecycle each pick the peer they need; repeat for each',
+      ),
+      Flag.atLeast(0),
+    ),
     out: Flag.String('out').pipe(Flag.withDescription('A new file for the private JSON report (mode 0600)')),
+    outageClient: Flag.String('outage-client').pipe(
+      Flag.withDescription('Dedicated isolated B2C Storefront Client file for Market suspension'),
+      Flag.optional,
+    ),
+    privateAttribute: Flag.String('private-attribute').pipe(
+      Flag.withDescription('A Product-level TEXT attribute definition of --private-product-type without a MATCH grant'),
+      Flag.optional,
+    ),
+    privateProductType: Flag.String('private-product-type').pipe(
+      Flag.withDescription('A Demo Product Type the private field probe assigns to its own Product'),
+      Flag.optional,
+    ),
     projectionKey: Flag.String('projection-key').pipe(
       Flag.withDescription(
         'The DEV Search projection integration key (default ~/.config/ontos-dev/search-projection-key.json); never printed',
       ),
       Flag.optional,
+    ),
+    provisionBusiness: Flag.Boolean('provision-business').pipe(
+      Flag.withDescription(
+        'Create dedicated DEV companies and permanent administrator grants using --customers b2b.provision; revoke temporary buyer grants after the proof',
+      ),
     ),
     samples: Flag.Int('samples').pipe(Flag.withDescription('Sequential requests per timed kind'), Flag.withDefault(20)),
     sealAgeSeconds: Flag.Int('seal-age-seconds').pipe(
@@ -514,11 +644,20 @@ const cli = Command.make(
         customers: yield* orHome(flags.customers, '.config/ontos-dev/storefront-customers.json'),
         devConfig: yield* orHome(flags.devConfig, '.config/ontos-zerops/dev-config.json'),
         drillTimeoutSeconds: Math.max(1, flags.drillTimeoutSeconds),
+        drillWindow: flags.drillWindow,
         dryRun: flags.dryRun,
+        englishStorefront: flags.englishStorefront,
         existingQueries: flags.existingQueries,
         freshnessTimeoutSeconds: Math.max(1, flags.freshnessTimeoutSeconds),
+        isolationClients: flags.isolationClients,
         out: flags.out,
+        outageClient: flags.outageClient,
+        privateField: {
+          attribute: flags.privateAttribute,
+          productType: flags.privateProductType,
+        },
         projectionKey: yield* orHome(flags.projectionKey, '.config/ontos-dev/search-projection-key.json'),
+        provisionBusiness: flags.provisionBusiness,
         samples: Math.max(1, flags.samples),
         sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
         storefrontApi: flags.storefrontApi,

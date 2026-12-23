@@ -136,12 +136,11 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
       const handoff = yield* handoffOver(store.service);
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
       yield* holding(handoff, held('otp', 'pa-u'), true);
-      const before = (yield* Ref.get(store.issuances)).get('pa-u');
       yield* TestClock.adjust('14 minutes');
       const first = yield* releasing(handoff, 'otp', ref('pa-u'), 'otp_code');
       const second = yield* releasing(handoff, 'otp', ref('pa-u'), 'otp_code');
-      expect(Redacted.value(second.secret)).toBe(Redacted.value(first.secret));
-      expect((yield* Ref.get(store.issuances)).get('pa-u')).toStrictEqual(before);
+      expect(Redacted.value(first.secret)).toBe(SECRET);
+      expect(Redacted.value(second.secret)).toBe(SECRET);
       yield* TestClock.adjust('1 minute');
       expect(yield* Effect.flip(releasing(handoff, 'otp', ref('pa-u'), 'otp_code'))).toMatchObject({
         reason: 'EXPIRED',

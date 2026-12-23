@@ -4,11 +4,14 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceOrderManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { acceptedOrdersRead } from './src/api/accepted-orders.read.ts';
+import { buyerInvoicesRead } from './src/api/buyer-invoices.read.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
 import { commitOrderAction } from './src/actions/commit-order.action.ts';
 import { completeOrderApprovalConsumptionAction } from './src/actions/complete-order-approval-consumption.action.ts';
 import { completeOrderPreparationAction } from './src/actions/complete-order-preparation.action.ts';
 import { finalizeOrderWorkWorker } from './src/workers/finalize-order-work.worker.ts';
+import { importOrderInvoicesAction } from './src/actions/import-order-invoices.action.ts';
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
@@ -25,6 +28,7 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
     commitOrderAction,
     completeOrderApprovalConsumptionAction,
     completeOrderPreparationAction,
+    importOrderInvoicesAction,
     prepareOrderCommitmentAction,
     reconcileOrderApprovalAction,
     recordOrderProofSetAction,
@@ -35,6 +39,8 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'accepted-orders': () => import('./src/api/accepted-orders-client.ts'),
+      'buyer-invoices': () => import('@app/commerce-order-contracts/buyer-invoices/client'),
       'committed-order-approval-evidence': () =>
         import('@app/commerce-order-contracts/committed-order-approval-evidence/client'),
       'market-affected-use': () => import('@app/commerce-order-contracts/market-affected-use/client'),
@@ -75,6 +81,8 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    acceptedOrdersRead,
+    buyerInvoicesRead,
     marketAffectedUseRead,
     orderDetailRead,
     // </generated-module-registration-reads>

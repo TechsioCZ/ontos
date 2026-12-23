@@ -13,7 +13,7 @@ const FORBIDDEN_MODULE_IDS = new Set([
 ]);
 
 describe('Content owner dependency guard', () => {
-  it('declares exactly one Core Media call, the current-asset read', () => {
+  it('declares only the current-asset and public-use Core Media reads', () => {
     const { provider, route } = coreOperations.assetCurrent;
     expect(route).toMatchObject({ path: '/core/operations/asset-current' });
     expect(provider.entrypointKey).toBe('core.media.api.asset-current');
@@ -26,6 +26,10 @@ describe('Content owner dependency guard', () => {
         asked: { ...provider },
         callers: [{ kind: 'person', legalEntityScope: 'subject' }],
         key: 'commerce.content.requirement.core-media-current',
+      },
+      {
+        asked: { ...coreOperations.assetPublicUse.provider },
+        key: 'commerce.content.requirement.core-media-public-use',
       },
     ]);
     expect(contentManifest.publicSurface.shellContributions.mediaAttachments).toEqual([]);

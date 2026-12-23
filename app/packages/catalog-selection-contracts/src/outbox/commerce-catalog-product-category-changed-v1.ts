@@ -11,7 +11,15 @@ const isAssignmentChange = (changeKind: string) => changeKind.startsWith('ASSIGN
  */
 export const OutboxPayloadSchema = Schema.Struct({
   categoryRef: ProductCategoryRefSchema,
-  changeKind: Schema.Literals(['CREATED', 'MOVED', 'RENAMED', 'RETIRED', 'ASSIGNMENT_ADDED', 'ASSIGNMENT_REMOVED']),
+  changeKind: Schema.Literals([
+    'CREATED',
+    'MOVED',
+    'RENAMED',
+    'RETIRED',
+    'REACTIVATED',
+    'ASSIGNMENT_ADDED',
+    'ASSIGNMENT_REMOVED',
+  ]),
   productRef: Schema.optionalKey(ProductRefSchema),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   tenantId: ProductCategoryRefSchema.fields.tenantId,

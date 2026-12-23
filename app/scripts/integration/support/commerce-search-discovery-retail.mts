@@ -1,25 +1,30 @@
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Duration, Effect, Option, Redacted, Schema } from 'effect';
 import { Cookies, HttpBody, HttpClient } from 'effect/http';
 
 import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import {
   StorefrontAuthenticationProblemSchema,
   StorefrontForbiddenProblemSchema,
+  StorefrontTimeoutProblemSchema,
   StorefrontUnavailableProblemSchema,
 } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import type { StorefrontProductSearchRequest } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { StorefrontProductSearchResultsSchema } from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
 import {
   discoveryDualSku,
   discoveryEnglish,
   discoveryLimitCorpus,
   discoveryExpectedFacts,
+  discoveryOfferedSorts,
   discoveryUnavailableLink,
   discoveryPrivateFacts,
 } from './commerce-search-discovery-expected.mts';
+import type { DiscoveryMetricClient } from './commerce-search-discovery-guest.mts';
 import { servingRevision, verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
+import type { Phase } from './commerce-search-discovery-metric-expectations.mts';
 import { opaqueCursor } from './commerce-search-discovery-policy-exchange.mts';
 import {
   verifyDiscoveryRetailQuestions,
@@ -32,11 +37,14 @@ interface Storefront {
   readonly bearer: Redacted.Redacted;
   readonly correlations?: Set<string>;
   readonly d24BaseUrl: string;
+  readonly failureSummary?: ((correlation: string) => Effect.Effect<string>) | undefined;
 }
 
 interface GuardedStorefront extends Storefront {
   readonly privateHeaders: readonly string[];
+  readonly privateValues?: readonly string[];
   readonly reflectsCursor?: (normalized: string) => boolean;
+  readonly searchTranscript?: Effect.Effect<string>;
 }
 
 interface Retail {
@@ -51,7 +59,7 @@ interface Retail {
   readonly trustedOrigin: string;
 }
 
-interface RetailInput extends Storefront {
+interface RetailSessionInput extends Storefront {
   readonly catalog: Parameters<typeof verifyDiscoveryListing>[0];
   readonly cccBaseUrl: string;
   readonly deniedProductId: string;
@@ -61,6 +69,9 @@ interface RetailInput extends Storefront {
   readonly marketId: string;
   readonly projectionRevision: string;
   readonly retail: Retail;
+  readonly searchTranscript: Effect.Effect<string>;
+}
+interface RetailInput extends RetailSessionInput {
   readonly verifyDisclosure: Effect.Effect<void, Error>;
 }
 
@@ -109,7 +120,7 @@ export const isDiscoverySubjectProof = (
 
 interface Selection {
   readonly marketId: string;
-  readonly retail: Retail;
+  readonly retail: Omit<Retail, 'revokeAccess'>;
   readonly session?: Redacted.Redacted;
 }
 
@@ -122,6 +133,7 @@ const created = Schema.decodeUnknownOption(
 const refusal = Schema.Union([
   StorefrontAuthenticationProblemSchema,
   StorefrontForbiddenProblemSchema,
+  StorefrontTimeoutProblemSchema,
   StorefrontUnavailableProblemSchema,
 ]);
 const decodeProblem = Schema.decodeUnknownOption(Schema.fromJsonString(refusal), {
@@ -137,7 +149,7 @@ const post = (url: string, headers: Readonly<Record<string, string>>, payload: S
     Effect.mapError(transportFailure),
   );
 
-const signIn = Effect.fnUntraced(function* signIn({ cccBaseUrl, retail }: RetailInput) {
+const signIn = Effect.fnUntraced(function* signIn({ cccBaseUrl, retail }: RetailSessionInput) {
   const response = yield* post(
     `${cccBaseUrl}/api/portal-auth/sign-in/email`,
     { origin: retail.trustedOrigin },
@@ -160,18 +172,22 @@ const signIn = Effect.fnUntraced(function* signIn({ cccBaseUrl, retail }: Retail
 });
 
 const reflectsPrivateData = (
-  { privateHeaders, reflectsCursor }: GuardedStorefront,
+  { privateHeaders, privateValues = [], reflectsCursor }: GuardedStorefront,
   body: string,
   fields: readonly string[],
 ) =>
   (reflectsCursor !== undefined && (reflectsCursor(body) || fields.some(reflectsCursor))) ||
+  privateValues.map(normalize).some((value) => body.includes(value) || fields.some((field) => field.includes(value))) ||
   privateHeaders.some((value) => fields.some((field) => field.includes(value)));
+
+type MetricQuestion = Pick<StorefrontProductSearchRequest, 'facets' | 'filters' | 'limit' | 'sort' | 'stock'>;
 
 const ask = Effect.fnUntraced(function* ask(
   storefront: GuardedStorefront,
   question: Parameters<typeof verifyDiscoveryListing>[1] | 'subject',
   selection?: Selection,
-  page?: { readonly cursor?: string; readonly limit: number },
+  page?: MetricQuestion & { readonly cursor?: string },
+  metric?: MetricQuestion,
 ) {
   const correlation = randomUUID();
   storefront.correlations?.add(correlation);
@@ -185,12 +201,15 @@ const ask = Effect.fnUntraced(function* ask(
     question === 'subject'
       ? { locale: facts.intent.languageTag, query: discoveryLimitCorpus.query, sort: 'TITLE_ASC', ...page }
       : { locale: facts.intent.languageTag, query: facts[question].query };
+  const retail =
+    selection === undefined ? undefined : { marketId: selection.marketId, retailProfileId: selection.retail.profileId };
+  const payload = retail === undefined ? query : { ...query, retail };
   const response = yield* post(
     `${storefront.d24BaseUrl}/storefront/v1/product-searches`,
     session === undefined ? headers : { ...headers, 'ontos-customer-session': Redacted.value(session) },
-    selection === undefined
-      ? query
-      : { ...query, retail: { marketId: selection.marketId, retailProfileId: selection.retail.profileId } },
+    metric === undefined || retail === undefined
+      ? payload
+      : { ...query, ...metric, retail: { ...retail, pricing: 'one_unit' } },
   );
   const { headers: received, status } = response;
   const body = yield* response.text.pipe(Effect.mapError(transportFailure));
@@ -237,8 +256,12 @@ const ask = Effect.fnUntraced(function* ask(
 });
 
 type Answer = Effect.Success<ReturnType<typeof ask>>;
-const verifyRefusal = ({ body, correlationId, headers, status }: Answer, expected: 401 | 403 | 503) => {
-  const code = ({ 401: 'CUSTOMER_SESSION_REQUIRED', 403: 'PROFILE_ACCESS_DENIED', 503: 'SEARCH_UNAVAILABLE' } as const)[
+const verifyRefusal = (
+  { body, correlationId, headers, status }: Answer,
+  expected: 401 | 403 | 503,
+  unavailable: 'SEARCH_UNAVAILABLE' | 'PRODUCT_DATA_UNAVAILABLE' | 'CUSTOMER_DATA_UNAVAILABLE' = 'SEARCH_UNAVAILABLE',
+) => {
+  const code = ({ 401: 'CUSTOMER_SESSION_REQUIRED', 403: 'PROFILE_ACCESS_DENIED', 503: unavailable } as const)[
     expected
   ];
   const entry = storefrontProblemCatalogue[code];
@@ -289,14 +312,156 @@ export const verifyDiscoveryUnavailable = Effect.fnUntraced(function* verifyDisc
   return yield* Effect.void;
 });
 
+// Keep the first specific refusal as well as any later, more general failure. Never emit
+// the correlation, an unrecognized stage, or any other text from the owner process.
+const searchStages = (transcript: string, correlationId: string) => {
+  // Mirror the closed stage vocabulary in commerce-search/services/guest-admission, not owner messages.
+  const known = new Set([
+    'RetailInventoryUnavailable',
+    'RetailInventoryRecheckFailed',
+    'RetailDisclosureInputInvalid',
+    'RetailDisclosureScopeMismatch',
+    'RetailProofExpired',
+    'RetailDisclosureAnswerInvalid',
+    'RetailDisclosureEvidenceMismatch',
+    'RetailDisclosureIncomplete',
+    'RetailDisclosureNotCurrent',
+    'RetailPricingInputInvalid',
+    'RetailPricingPrerequisiteFailed',
+    'RetailPricingAnswerInvalid',
+    'RetailPricingOwnerUnavailable',
+    'RetailPricingMismatch',
+    'RetailPricingNotCurrent',
+    'RetailLanguageInvalid',
+    'RetailOwnerUnavailable',
+    'RetailContextInvalid',
+    'RetailScopeMismatch',
+    'RetailNotCurrent',
+    'GuestUnavailable',
+    'GuestScopeMismatch',
+    'GuestNotCurrent',
+    'GuestBoundaryExpired',
+    'InventoryChangedEpoch',
+    'InventoryInvalidChain',
+    'InventoryOwnerUnavailable',
+    'InventoryPageBudget',
+    'DisclosureInputInvalid',
+    'DisclosureContextMismatch',
+    'DisclosureInclusionInvalid',
+    'TitleIdentityMismatch',
+    'TitleLocalizationMismatch',
+    'InventoryFenceMismatch',
+    'QueryRuntimeAbsent',
+    'QueryInvalid',
+    'QueryProjectionUnavailable',
+    'QueryHitMismatch',
+    'SliceMissing',
+    'LaneNotServing',
+    'LaneExpired',
+    'CoverageStale',
+    'CatalogStale',
+    'CoreUnavailable',
+    'CorePageDatabase',
+    'CorePageDecode',
+    'CorePageUnavailable',
+    'CorePageLexical',
+    'ListingOutcomeUnavailable',
+    'PagePricingUnavailable',
+    'WithdrawalCompleteInput',
+    'WithdrawalProofChanged',
+    'CursorRestart',
+    'FastLaneMoved',
+    'FastAdmissionMoved',
+    'FastUndecided',
+    'TransactionUnavailable',
+    'ReleaseWindowClosed',
+  ]);
+  for (const call of [
+    'RetailAdmission',
+    'RetailDisclosure',
+    'RetailPricing',
+    'Guest',
+    'Inventory',
+    'Disclosure',
+    'Title',
+    'InventoryFence',
+  ]) {
+    for (const reason of [
+      'DelegationUnavailable',
+      'ProviderUnreachable',
+      'InvalidRequest',
+      'InvalidAnswer',
+      'MissingRequirement',
+      'CompositionMismatch',
+      'CallerNotAdmitted',
+      'CallBudget',
+      'Forbidden',
+      'NotFound',
+      'Rejected',
+      'Unavailable',
+    ]) {
+      known.add(`${call}${reason}`);
+    }
+  }
+  const marker = `storefront-read-failure ${correlationId} `;
+  const stages = new Set<string>();
+  for (const line of stripVTControlCharacters(transcript).split('\n')) {
+    const index = line.indexOf(marker);
+    if (index !== -1) {
+      const stage = line.slice(index + marker.length).trim();
+      // A logger envelope or interleaved stderr can follow the tag. Never copy the suffix.
+      const token = /^[A-Za-z]+(?=$|[\s",}])/u.exec(stage)?.[0];
+      if (token !== undefined && known.has(token)) {
+        stages.add(token === stage ? token : `${token} (trailing data)`);
+      } else {
+        stages.add('other');
+      }
+    }
+  }
+  return stages.size === 0 ? 'not observed' : [...stages].join(', ');
+};
+
+const listingFailure = Effect.fnUntraced(function* listingFailure(
+  storefront: Pick<GuardedStorefront, 'failureSummary' | 'searchTranscript'>,
+  label: string,
+  duration: Duration.Duration,
+  { body, correlationId, headers, status }: Answer,
+) {
+  const problem = Option.getOrUndefined(decodeProblem(body));
+  // Only the contract's literal codes may leave the fixture, never owner text or header values.
+  const cause =
+    headers['content-type']?.split(';')[0] === 'application/problem+json' &&
+    problem?.status === status &&
+    problem.correlationId === correlationId
+      ? problem.code
+      : 'UNRECOGNIZED_RESPONSE';
+  const elapsed = Math.round(Duration.toMillis(duration));
+  const diagnostic =
+    cause === 'SEARCH_UNAVAILABLE' && storefront.searchTranscript !== undefined
+      ? `, ${elapsed}ms, Search stages: ${searchStages(yield* storefront.searchTranscript, correlationId)}`
+      : '';
+  const stages =
+    storefront.failureSummary !== undefined && cause !== 'UNRECOGNIZED_RESPONSE'
+      ? `, ${yield* storefront.failureSummary(correlationId)}`
+      : '';
+  const delay = headers['retry-after'] === undefined ? 'absent' : 'present';
+  return yield* Effect.fail(
+    new Error(
+      `D24 ${label}: expected a JSON listing, HTTP ${status} (${cause}, Retry-After ${delay}${diagnostic}${stages})`,
+    ),
+  );
+});
+
 const listing = Effect.fnUntraced(function* listing(
   storefront: GuardedStorefront,
   question: Parameters<typeof verifyDiscoveryListing>[1],
   selection?: Selection,
 ) {
-  const { body, correlationId, headers, status } = yield* ask(storefront, question, selection);
+  const [duration, answer] = yield* Effect.timed(ask(storefront, question, selection));
+  const { body, correlationId, headers, status } = answer;
   if (status !== 200 || headers['content-type']?.split(';')[0] !== 'application/json') {
-    return yield* Effect.fail(new Error(`D24 ${question}: expected a JSON listing, HTTP ${status}`));
+    const audience = selection === undefined ? 'Guest' : 'Retail';
+    return yield* listingFailure(storefront, `${audience} ${question}`, duration, answer);
   }
   return { body, correlationId, status };
 });
@@ -333,7 +498,13 @@ const subjectListing = Effect.fnUntraced(function* subjectListing(
     productId: limitProductIds[index],
   }));
   const fields = Object.entries(headers).flat().map(normalize);
-  const listingResult = { items, sort: 'TITLE_ASC', state: 'results', total: items.length };
+  const listingResult = {
+    items,
+    sort: 'TITLE_ASC',
+    sorts: discoveryOfferedSorts,
+    state: 'results',
+    total: items.length,
+  };
   let expected: typeof listingResult & { nextCursor?: string | undefined } = listingResult;
   if (page !== undefined) {
     expected = first
@@ -356,8 +527,39 @@ const subjectListing = Effect.fnUntraced(function* subjectListing(
   return next;
 });
 
-/** Reuse the same Portal session after revocation: only the customer's access should have changed. */
-export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* runRetail(input: RetailInput) {
+export const metricReader = (
+  client: Omit<GuardedStorefront, 'bearer'> & DiscoveryMetricClient,
+  selection: Selection,
+) => {
+  const request = (metric?: MetricQuestion, page?: MetricQuestion) =>
+    client.bearer.pipe(Effect.flatMap((bearer) => ask({ ...client, bearer }, 'subject', selection, page, metric)));
+  return {
+    listing: Effect.fnUntraced(function* metricListing(query: MetricQuestion, phase: Phase) {
+      const [duration, answer] = yield* Effect.timed(request(query));
+      const { body, headers, status } = answer;
+      const result = Option.getOrUndefined(decodeSubject(body));
+      if (status !== 200 || headers['content-type']?.split(';')[0] !== 'application/json' || !result) {
+        const sort = query.sort === 'PRICE_ASC' || query.sort === 'PRICE_DESC' ? query.sort : 'TITLE_ASC';
+        const label = `metrics ${phase} ${sort} capped=${query.filters?.price?.max !== undefined} stock=${query.stock !== undefined}`;
+        return yield* listingFailure(client, label, duration, answer);
+      }
+      return result;
+    }),
+    refused: (query: MetricQuestion, code: 'PRODUCT_DATA_UNAVAILABLE' | 'CUSTOMER_DATA_UNAVAILABLE') =>
+      request(query).pipe(Effect.flatMap((answer) => verifyRefusal(answer, 503, code))),
+    stockOnly: Effect.fnUntraced(function* stockOnly() {
+      const [duration, answer] = yield* Effect.timed(request(undefined, { stock: { marketId: selection.marketId } }));
+      const result = Option.getOrUndefined(decodeSubject(answer.body));
+      if (answer.status !== 200 || answer.headers['content-type']?.split(';')[0] !== 'application/json' || !result) {
+        return yield* listingFailure(client, 'stock only', duration, answer);
+      }
+      return result;
+    }),
+  };
+};
+export type DiscoveryMetricReader = ReturnType<typeof metricReader>;
+
+const openRetail = Effect.fnUntraced(function* openRetail(input: RetailSessionInput) {
   const { catalog, marketId, projectionRevision, retail } = input;
   const limitProductIds = [...input.limitProductIds];
   if (!servingRevision(projectionRevision)) {
@@ -407,7 +609,9 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
     bearer: input.bearer,
     correlations: new Set<string>(),
     d24BaseUrl: input.d24BaseUrl,
+    failureSummary: input.failureSummary,
     privateHeaders,
+    searchTranscript: input.searchTranscript,
   };
   for (const question of questions) {
     yield* verifyRefusal(yield* ask(client, question, { marketId, retail }), 401);
@@ -415,6 +619,24 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
   const signed = { marketId, retail, session: yield* signIn(input) };
   const cookie = Redacted.value(signed.session);
   const guarded = { ...client, privateHeaders: [...privateHeaders, normalize(cookie.slice(cookie.indexOf('=') + 1))] };
+  return { guarded, limitProductIds, signed };
+});
+
+export const openDiscoveryMetrics = Effect.fnUntraced(function* openDiscoveryMetrics(
+  input: Omit<RetailSessionInput, 'bearer'> & DiscoveryMetricClient,
+) {
+  const { guarded, limitProductIds, signed } = yield* openRetail({ ...input, bearer: yield* input.bearer });
+  yield* subjectListing(guarded, limitProductIds, signed);
+  return metricReader({ ...guarded, bearer: input.bearer }, signed);
+});
+
+/** Reuse the same Portal session after revocation: only the customer's access should have changed. */
+export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* runRetail<A, E, R>(
+  input: RetailInput,
+  activate: Effect.Effect<A, E, R>,
+) {
+  const { catalog, marketId, projectionRevision, retail } = input;
+  const { guarded, limitProductIds, signed } = yield* openRetail(input);
   yield* subjectListing(guarded, limitProductIds);
   for (const question of questions) {
     const answer = yield* listing(guarded, question, signed);
@@ -423,6 +645,7 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
   yield* subjectListing(guarded, limitProductIds, signed);
   yield* verifyDiscoveryRetailQuestions(guarded, signed, limitProductIds);
   yield* input.verifyDisclosure;
+  const activation = yield* activate;
   yield* subjectListing(guarded, limitProductIds);
   const limit = 3;
   const cursor = yield* subjectListing(guarded, limitProductIds, signed, { limit });
@@ -451,5 +674,5 @@ export const runDiscoveryRetail = Effect.fn('Discovery.runRetail')(function* run
     profileId: retail.profileId,
     projectionRevision,
   });
-  return proof;
+  return { activation, proof };
 });

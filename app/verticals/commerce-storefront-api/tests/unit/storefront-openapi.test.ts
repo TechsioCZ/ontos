@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
 import {
   decodeOpenApiDocument,
   describeStorefrontContract,
@@ -22,6 +25,11 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { commerceStorefrontApiApi, commerceStorefrontApiApiContract } from '../../shared/api.ts';
+
+const documentFile = new URL(
+  '../../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json',
+  import.meta.url,
+);
 
 const generated = storefrontOpenApiDocument(commerceStorefrontApiApi, commerceStorefrontApiApiContract.apiPrefix);
 
@@ -159,5 +167,11 @@ describe('Storefront API documentation routes', () => {
       expect(Object.keys(document.paths)).toContain('/commerce-storefront-api/readiness');
       expect(Object.keys(document.paths)).toContain('/storefront/v1/context');
     }),
+  );
+});
+
+it('preserves the approved OpenAPI including additive item URLs, headers, errors and schema constraints', () => {
+  expect(createHash('sha256').update(readFileSync(documentFile)).digest('hex')).toBe(
+    '253eaab5d069b1d748d57242a5bf17c5ba7bed4c7adeb21ff56c9d44dd444d44',
   );
 });

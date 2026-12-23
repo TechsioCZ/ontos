@@ -4,6 +4,7 @@ import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 import { storefrontProblemCatalogue } from '../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts';
 import { StorefrontApplicationIdSchema } from '../../../packages/storefront-registry-contracts/src/apis/current-storefront-application.ts';
+import { discoveryAnswerDifference } from './commerce-search-discovery-answers.mts';
 import { isDiscoveryStorefrontActivation } from './commerce-search-discovery-configuration.mts';
 import {
   discoveryDefaultGroupOrder,
@@ -11,6 +12,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoverySecondCorpus,
   discoveryUnavailableLink,
@@ -102,6 +104,7 @@ const allowed = new Set([
   'x-correlation-id',
 ]);
 const failure = () => new Error('D24 tenants: invalid discovery exchange');
+const mismatch = (difference: string) => new Error(`D24 tenants: invalid discovery exchange: ${difference}`);
 export const observeDiscoverySecondRelevance = (proof: DiscoveryTenantsProof, input: Receipt) => {
   const saved = receipts.get(proof);
   return saved && isDiscoveryTenantsProof(proof, input) ? saved.relevance : Effect.fail(failure());
@@ -133,12 +136,14 @@ const sku = (name: string, productId: string | undefined, variantId: string | un
 const listing = (item?: ReturnType<typeof title> | ReturnType<typeof sku>) => ({
   items: item === undefined ? [] : [item],
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: item === undefined ? 0 : 1,
 });
 const page = (item: ReturnType<typeof title>, total: number) => ({
   items: [item],
   sort: 'TITLE_ASC',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total,
 });
@@ -224,8 +229,9 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
     const { answer, received } = yield* exchange('product-searches', side, request, restart ? 409 : 200);
     const next = answer['nextCursor'];
     const target = restart ? conflict(received) : expected;
-    if (!isDeepStrictEqual(answer, more === true ? { ...target, nextCursor: next } : target)) {
-      return yield* Effect.fail(failure());
+    const wanted = more === true ? { ...target, nextCursor: next } : target;
+    if (!isDeepStrictEqual(answer, wanted)) {
+      return yield* Effect.fail(mismatch(discoveryAnswerDifference(wanted, answer, [...secrets])));
     }
     if (more === true) {
       if (!validCursor(next)) {
@@ -240,7 +246,13 @@ const observeWith = (input: Input, protectedValues: readonly string[]) => {
   // Both direct title hits have equal field scores; the complete title breaks the tie.
   const items = discoverySecondCorpus.products.map((name, index) => title(name, second.productIds[index]));
   const relevance = Effect.asVoid(
-    ask('second', relevanceRequest, { items, sort: 'RELEVANCE', state: 'results', total: 2 }),
+    ask('second', relevanceRequest, {
+      items,
+      sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
+      state: 'results',
+      total: 2,
+    }),
   );
   const observe = Effect.fnUntraced(function* observe(active: boolean) {
     const code = { locale: intent.languageTag, query: intent.permittedSku };

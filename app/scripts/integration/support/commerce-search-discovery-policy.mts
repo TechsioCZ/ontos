@@ -74,6 +74,7 @@ interface DiscoveryPolicyInput extends LinkPolicyInput {
 }
 
 interface DiscoverySecondPolicyInput extends DiscoveryScopeInput {
+  readonly probe?: string;
   readonly productIds: readonly [string, string];
 }
 
@@ -291,9 +292,98 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     if (!claimIdentity(binding.applicabilityBindingRef.resourceId)) {
       return yield* Effect.fail(new Error('Discovery fixture Assortment returned duplicate policy receipts'));
     }
-    return { binding, rule };
+    return { binding, rule, scope: bindingPayload.commercialScope };
   });
 
+  const revocation = (permittedProductId: string, permitted: Effect.Success<ReturnType<typeof bindVisibility>>) =>
+    Effect.cached(
+      Effect.gen(function* revokeVisibility() {
+        const revisionPayload = yield* Schema.decodeEffect(CreateRuleRevisionPayloadSchema)({
+          effect: 'DENY',
+          expectedLatestRevision: 1,
+          provenanceRef,
+          purpose: 'VISIBILITY',
+          reason,
+          selector: productSelector(permittedProductId),
+          stableRuleRef: permitted.rule.stableRuleRef,
+        });
+        const revision = yield* runDiscoveryOwnerAction(
+          'create-rule-revision',
+          CreateRuleRevisionResultSchema,
+          executeCreateRuleRevisionWithAuthorization(revisionPayload, ...(yield* invocation(assortment, false))),
+        );
+        const { ruleRevisionRef } = revision;
+        if (
+          !revision.created ||
+          revision.revisionNumber !== 2 ||
+          ruleRevisionRef.revision !== '2' ||
+          ruleRevisionRef.sourceRef.tenantId !== tenantId ||
+          !claimIdentity(ruleRevisionRef.sourceRef.resourceId)
+        ) {
+          return yield* Effect.fail(
+            new Error('Discovery fixture create-rule-revision: unexpected DENY Revision receipt'),
+          );
+        }
+        const effectiveAt = DateTime.formatIso(yield* DateTime.now);
+        const existingBindingRef = permitted.binding.applicabilityBindingRef;
+        const replacementPayload = yield* Schema.decodeEffect(ReplaceApplicabilityBindingPayloadSchema)({
+          effectiveAt,
+          existingBindingRef,
+          expectedExistingBasisFingerprint: assortmentMeaningFingerprint({
+            bindingKind: 'SHARED',
+            channelResourceId: permitted.scope.channelRef.resourceId,
+            customerGroupResourceId: null,
+            effectiveFrom: DateTime.formatIso(startsAt),
+            marketResourceId: commercialScope.commerceMarketRef.resourceId,
+            ruleRevisionId: permitted.rule.initialRuleRevisionRef.sourceRef.resourceId,
+            storefrontResourceId: storefrontRegistrationId,
+            subjectKind: null,
+            subjectResourceId: null,
+          }),
+          proposedAudience: { kind: 'SHARED' },
+          proposedCommercialScope: permitted.scope,
+          proposedEffectiveFrom: effectiveAt,
+          proposedRuleRevisionRef: ruleRevisionRef,
+          provenanceRef,
+          reason,
+        });
+        const lateAllowPayload = {
+          ...replacementPayload,
+          proposedRuleRevisionRef: permitted.rule.initialRuleRevisionRef,
+        };
+        const replacement = yield* runDiscoveryOwnerAction(
+          'replace-applicability-binding',
+          ReplaceApplicabilityBindingResultSchema,
+          executeReplaceApplicabilityBindingWithAuthorization(
+            replacementPayload,
+            ...(yield* invocation(assortment, true)),
+          ),
+        );
+        const { createdBindingRef, endedBindingRef } = replacement;
+        if (
+          !replacement.replaced ||
+          endedBindingRef.tenantId !== tenantId ||
+          endedBindingRef.resourceId !== existingBindingRef.resourceId ||
+          createdBindingRef.tenantId !== tenantId ||
+          !claimIdentity(createdBindingRef.resourceId)
+        ) {
+          return yield* Effect.fail(
+            new Error('Discovery fixture replace-applicability-binding: unexpected replacement receipt'),
+          );
+        }
+        const rejectLateAllow = yield* Effect.cached(
+          Effect.gen(function* rejectLateAllow() {
+            yield* expectDiscoveryLateAllowDenial(
+              executeReplaceApplicabilityBindingWithAuthorization(
+                lateAllowPayload,
+                ...(yield* invocation(assortment, true)),
+              ),
+            );
+          }),
+        );
+        return { rejectLateAllow, replacement, revision };
+      }),
+    );
   return {
     association,
     bindVisibility,
@@ -304,6 +394,7 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
     marketId,
     productSelector,
     provenanceRef,
+    revocation,
     startsAt,
   };
 });
@@ -315,7 +406,7 @@ const preparePolicy = Effect.fnUntraced(function* preparePolicy(
 export const seedDiscoveryCompanyPolicy = Effect.fn('Discovery.seedCompanyPolicy')(function* seedCompanyPolicy(
   input: DiscoveryScopeInput,
 ) {
-  const { bindVisibility, marketId } = yield* preparePolicy(input, [], ['B2C', 'B2B']);
+  const { bindVisibility, marketId, revocation } = yield* preparePolicy(input, [], ['B2C', 'B2B']);
   const allow = (productId: string, channel: Channel, counterpartyId?: string) =>
     bindVisibility(
       productId,
@@ -324,24 +415,38 @@ export const seedDiscoveryCompanyPolicy = Effect.fn('Discovery.seedCompanyPolicy
       undefined,
       counterpartyId === undefined ? { channel } : { channel, counterpartyId },
     ).pipe(Effect.asVoid);
-  return { allow, marketId };
+  const shareUntilDenied = Effect.fnUntraced(function* shareUntilDenied(productId: string) {
+    const shared = yield* bindVisibility(productId, 'ALLOW', `d26-b2b-${randomUUID()}`, undefined, { channel: 'B2B' });
+    return Effect.asVoid(yield* revocation(productId, shared));
+  });
+  return { allow, marketId, shareUntilDenied };
 });
 
 export const seedDiscoverySecondPolicy = Effect.fn('Discovery.seedSecondPolicy')(function* seedSecondPolicy(
   input: DiscoverySecondPolicyInput,
 ) {
-  const { productIds, storefrontRegistrationId } = input;
+  const { probe, storefrontRegistrationId } = input;
+  const productIds = probe === undefined ? input.productIds : [...input.productIds, probe];
   if (
-    productIds.length !== 2 ||
-    new Set(productIds).size !== 2 ||
+    input.productIds.length !== 2 ||
+    new Set(productIds).size !== productIds.length ||
     ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
   ) {
-    return yield* Effect.fail(new Error('Discovery fixture needs 2 distinct Products and a Storefront registration'));
+    return yield* Effect.fail(
+      new Error(
+        'Discovery fixture needs 2 distinct Products, an optional distinct probe and a Storefront registration',
+      ),
+    );
   }
-  const { bindVisibility, commercialScope, invocation, market, marketId } = yield* preparePolicy(input, productIds);
-  for (const productId of productIds) {
-    yield* bindVisibility(productId, 'ALLOW');
-  }
+  const { bindVisibility, commercialScope, invocation, market, marketId, revocation } = yield* preparePolicy(
+    input,
+    productIds,
+  );
+  const [first, second] = input.productIds;
+  yield* bindVisibility(first, 'ALLOW');
+  yield* bindVisibility(second, 'ALLOW');
+  const withdraw =
+    probe === undefined ? undefined : Effect.asVoid(yield* revocation(probe, yield* bindVisibility(probe, 'ALLOW')));
   const suspendMarket: Effect.Effect<void, Error> = yield* Effect.cached(
     Effect.gen(function* suspendSecondMarket() {
       const receipt = yield* runDiscoveryOwnerAction(
@@ -371,7 +476,7 @@ export const seedDiscoverySecondPolicy = Effect.fn('Discovery.seedSecondPolicy')
       }
     }),
   );
-  return { commercialScope, marketId, suspendMarket };
+  return { commercialScope, marketId, suspendMarket, withdraw };
 });
 
 export const seedDiscoveryLinkPolicy = Effect.fn('Discovery.seedLinkPolicy')(function* seedLinkPolicy(
@@ -389,7 +494,12 @@ export const seedDiscoveryLinkPolicy = Effect.fn('Discovery.seedLinkPolicy')(fun
   return { marketId };
 });
 
-export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(input: DiscoveryPolicyInput) {
+const seedRetailPolicy = Effect.fn('Discovery.seedPolicy')(function* seedPolicy(
+  input: DiscoveryPolicyInput,
+  journey: 'discovery' | 'metrics',
+) {
+  const maximumCount = journey === 'discovery' ? discoveryMaximumCorpus.products.length : 0;
+  const rankingCount = journey === 'discovery' ? discoveryRankingCorpus.products.length : 0;
   const { deniedProductId, hiddenProductId, permittedProductId, storefrontRegistrationId, tenantId } = input;
   const productIds = [
     hiddenProductId,
@@ -401,14 +511,14 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   ];
   if (
     input.limitProductIds.length !== discoveryLimitCorpus.products.length ||
-    input.maximumProductIds.length !== discoveryMaximumCorpus.products.length ||
-    input.rankingProductIds.length !== discoveryRankingCorpus.products.length ||
+    input.maximumProductIds.length !== maximumCount ||
+    input.rankingProductIds.length !== rankingCount ||
     new Set(productIds).size !== productIds.length ||
     ![...productIds, storefrontRegistrationId].every(isCanonicalAssortmentOwnerId)
   ) {
     return yield* Effect.fail(
       new Error(
-        `Discovery fixture needs ${discoveryLimitCorpus.products.length + discoveryRankingCorpus.products.length + discoveryMaximumCorpus.products.length + 3} distinct Products and a Storefront registration`,
+        `Discovery fixture needs ${discoveryLimitCorpus.products.length + rankingCount + maximumCount + 3} distinct Products and a Storefront registration`,
       ),
     );
   }
@@ -421,120 +531,36 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
   ) {
     return yield* Effect.fail(new Error('Discovery fixture needs a distinct retail Profile'));
   }
-  const {
-    association,
-    bindVisibility,
-    claimIdentity,
-    commercialScope,
-    invocation,
-    market,
-    marketId,
-    productSelector,
-    provenanceRef,
-    startsAt,
-  } = yield* preparePolicy(input, [...productIds, input.retailProfileId]);
+  const { association, bindVisibility, claimIdentity, commercialScope, market, marketId, revocation } =
+    yield* preparePolicy(input, [...productIds, input.retailProfileId]);
   // An unconfigured Product is UNESTABLISHED, not a proven negative control.
   const hidden = yield* bindVisibility(hiddenProductId, 'DENY');
   const permitted = yield* bindVisibility(permittedProductId, 'ALLOW');
-  for (const productId of [...input.limitProductIds, ...input.rankingProductIds, ...input.maximumProductIds]) {
+  const probeIndex = 5;
+  const probe = input.limitProductIds[probeIndex];
+  if (probe === undefined) {
+    return yield* Effect.fail(new Error('Missing race probe'));
+  }
+  for (const productId of input.limitProductIds.slice(0, probeIndex)) {
+    yield* bindVisibility(productId, 'ALLOW');
+  }
+  const withdrawProbe = Effect.asVoid(yield* revocation(probe, yield* bindVisibility(probe, 'ALLOW')));
+  for (const productId of [
+    ...input.limitProductIds.slice(probeIndex + 1),
+    ...input.rankingProductIds,
+    ...input.maximumProductIds,
+  ]) {
     yield* bindVisibility(productId, 'ALLOW');
   }
   yield* bindVisibility(deniedProductId, 'DENY');
   yield* bindVisibility(retailProductId, 'DENY', `d26-retail-${marketId}-${retailProductId}`, input.retailProfileId);
-  const revokeVisibility = yield* Effect.cached(
-    Effect.gen(function* revokeVisibility() {
-      const revisionPayload = yield* Schema.decodeEffect(CreateRuleRevisionPayloadSchema)({
-        effect: 'DENY',
-        expectedLatestRevision: 1,
-        provenanceRef,
-        purpose: 'VISIBILITY',
-        reason,
-        selector: productSelector(permittedProductId),
-        stableRuleRef: permitted.rule.stableRuleRef,
-      });
-      const revision = yield* runDiscoveryOwnerAction(
-        'create-rule-revision',
-        CreateRuleRevisionResultSchema,
-        executeCreateRuleRevisionWithAuthorization(revisionPayload, ...(yield* invocation(assortment, false))),
-      );
-      const { ruleRevisionRef } = revision;
-      if (
-        !revision.created ||
-        revision.revisionNumber !== 2 ||
-        ruleRevisionRef.revision !== '2' ||
-        ruleRevisionRef.sourceRef.tenantId !== tenantId ||
-        !claimIdentity(ruleRevisionRef.sourceRef.resourceId)
-      ) {
-        return yield* Effect.fail(
-          new Error('Discovery fixture create-rule-revision: unexpected DENY Revision receipt'),
-        );
-      }
-      const effectiveAt = DateTime.formatIso(yield* DateTime.now);
-      const existingBindingRef = permitted.binding.applicabilityBindingRef;
-      const replacementPayload = yield* Schema.decodeEffect(ReplaceApplicabilityBindingPayloadSchema)({
-        effectiveAt,
-        existingBindingRef,
-        expectedExistingBasisFingerprint: assortmentMeaningFingerprint({
-          bindingKind: 'SHARED',
-          channelResourceId: commercialScope.channelRef.resourceId,
-          customerGroupResourceId: null,
-          effectiveFrom: DateTime.formatIso(startsAt),
-          marketResourceId: commercialScope.commerceMarketRef.resourceId,
-          ruleRevisionId: permitted.rule.initialRuleRevisionRef.sourceRef.resourceId,
-          storefrontResourceId: storefrontRegistrationId,
-          subjectKind: null,
-          subjectResourceId: null,
-        }),
-        proposedAudience: { kind: 'SHARED' },
-        proposedCommercialScope: commercialScope,
-        proposedEffectiveFrom: effectiveAt,
-        proposedRuleRevisionRef: ruleRevisionRef,
-        provenanceRef,
-        reason,
-      });
-      const lateAllowPayload = {
-        ...replacementPayload,
-        proposedRuleRevisionRef: permitted.rule.initialRuleRevisionRef,
-      };
-      const replacement = yield* runDiscoveryOwnerAction(
-        'replace-applicability-binding',
-        ReplaceApplicabilityBindingResultSchema,
-        executeReplaceApplicabilityBindingWithAuthorization(
-          replacementPayload,
-          ...(yield* invocation(assortment, true)),
-        ),
-      );
-      const { createdBindingRef, endedBindingRef } = replacement;
-      if (
-        !replacement.replaced ||
-        endedBindingRef.tenantId !== tenantId ||
-        endedBindingRef.resourceId !== existingBindingRef.resourceId ||
-        createdBindingRef.tenantId !== tenantId ||
-        !claimIdentity(createdBindingRef.resourceId)
-      ) {
-        return yield* Effect.fail(
-          new Error('Discovery fixture replace-applicability-binding: unexpected replacement receipt'),
-        );
-      }
-      const rejectLateAllow = yield* Effect.cached(
-        Effect.gen(function* rejectLateAllow() {
-          yield* expectDiscoveryLateAllowDenial(
-            executeReplaceApplicabilityBindingWithAuthorization(
-              lateAllowPayload,
-              ...(yield* invocation(assortment, true)),
-            ),
-          );
-        }),
-      );
-      return { rejectLateAllow, replacement, revision };
-    }),
-  );
+  const revokeVisibility = yield* revocation(permittedProductId, permitted);
   // Keep the original ALLOW active: a second stable rule at equal specificity conflicts with it.
   const conflict = (productId: string): Effect.Effect<void, Error> =>
     Effect.asVoid(bindVisibility(productId, 'DENY', `d26-conflict-${marketId}-${productId}`));
-  const [first, , second] = input.limitProductIds;
-  if (first === undefined || second === undefined) {
-    return yield* Effect.fail(new Error('Discovery fixture missing conflict Products'));
+  const [first, , second, , gtin] = input.limitProductIds;
+  if (first === undefined || second === undefined || gtin === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture missing conflict or stock Products'));
   }
   const conflictFirst = yield* Effect.cached(conflict(first));
   const conflictSecond = yield* Effect.cached(conflict(second));
@@ -556,7 +582,24 @@ export const seedDiscoveryPolicy = Effect.fn('Discovery.seedPolicy')(function* s
     hidden,
     market,
     marketId: market.marketRef.resourceId,
+    // U, Q and both Variants of P are the only stocked Products in the Retail journey.
+    metricPurchases: [first, gtin, probe].map((productId) => ({
+      channel: 'B2C',
+      effect: 'ALLOW' as const,
+      market: marketId,
+      purpose: 'PURCHASE' as const,
+      selector: { productId },
+      storefront: storefrontRegistrationId,
+    })),
     permitted,
+    probe,
     revokeVisibility,
+    withdrawProbe,
   };
 });
+
+// Only the ranking and maximum-page controls are exclusive to the recovery host.
+export const seedDiscoveryPolicy = (input: DiscoveryPolicyInput) => seedRetailPolicy(input, 'discovery');
+export const seedDiscoveryMetricPolicy = (
+  input: Omit<DiscoveryPolicyInput, 'maximumProductIds' | 'rankingProductIds'>,
+) => seedRetailPolicy({ ...input, maximumProductIds: [], rankingProductIds: [] }, 'metrics');

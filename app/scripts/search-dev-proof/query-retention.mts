@@ -16,10 +16,12 @@ import type { ProofFields, ProofVerdict } from './report.mts';
  *
  * A sink only PASSes when its read covers the sentinel questions: it reaches back past the first one (the read was not
  * cut at its line limit, or its oldest line is older) and forward past the last one (a line logged after it, or the
- * delivery settle time has passed since its answer). Otherwise it is BLOCKED with the reason. A sentinel that Search
- * did not answer with HTTP 200 proves nothing about its route, so it is BLOCKED too. The log read is injected: the run
- * reads DEV's logs through zcli (`dev-logs.mts`), the unit test through fixtures. Nothing is created, so nothing is
- * cleaned up.
+ * delivery settle time has passed since its answer). Otherwise it is BLOCKED with the reason. Each route is also asked
+ * two questions it must refuse with HTTP 400 (201 characters; an invalid language tag, or on staff search an unknown
+ * field), so a refused question must leave no trace either. A refused question answered 200 FAILs its route; any other
+ * answer that is not the expected status proves nothing about the route and is BLOCKED. The log read is injected: the
+ * run reads DEV's logs through zcli (`dev-logs.mts`), the unit test through fixtures. Nothing is created, so nothing
+ * is cleaned up.
  */
 
 const PHASE = 'query-retention';
@@ -31,13 +33,14 @@ export const CLOCK_TOLERANCE = Duration.seconds(5);
 /** The sentinels' shared prefix: `stopa` and the run token, letters only so every analyzer keeps it whole. */
 export const sentinelMarker = (token: string) => `stopa${token}`;
 
-/** Every Search route a question can reach: OntOS staff search and the three storefront routes. */
+/** Every Search route a question can reach: OntOS staff search, the three storefront routes and the Guest preview. */
 export const SentinelRouteSchema = Schema.Literals([
   'staff.full',
   'staff.suggestions',
   'storefront.listing',
   'storefront.full',
   'storefront.suggestions',
+  'storefront.preview',
 ]);
 export type SentinelRoute = typeof SentinelRouteSchema.Type;
 export const SENTINEL_ROUTES = SentinelRouteSchema.literals;
@@ -47,6 +50,7 @@ const ROUTE_SUFFIX = {
   'staff.suggestions': 'pb',
   'storefront.full': 'gb',
   'storefront.listing': 'ga',
+  'storefront.preview': 'gd',
   'storefront.suggestions': 'gc',
 } as const satisfies Readonly<Record<SentinelRoute, string>>;
 
@@ -54,8 +58,8 @@ const ROUTE_SUFFIX = {
 export const sentinelQuestion = (token: string, route: SentinelRoute) =>
   `${sentinelMarker(token)}${ROUTE_SUFFIX[route]}`;
 
-/** Asks one route one question, as the Shell's browser or the storefront would. */
-export type SentinelAsk<R> = (question: string) => Effect.Effect<Exchange, never, R>;
+/** Asks one route a question, as the Shell's browser or the storefront would. */
+export type SentinelAsk<R> = (question: string, invalidLanguage: boolean) => Effect.Effect<Exchange, never, R>;
 
 /** The log sinks of DEV: each service's application log, and the access (webserver) log of the HTTP services. */
 export const LogSourceSchema = Schema.Struct({
@@ -235,7 +239,7 @@ export const judgeLogReading = (input: JudgeInput): SinkJudgement => {
   return { expected: NO_SENTINEL, fields, final: true, verdict: 'PASS' };
 };
 
-/** Asks each route its sentinel question once, recording whether Search answered it. */
+/** Asks each route accepted and refused questions, recording whether Search answered it. */
 export const askSentinels = <R,>(token: string, asks: Readonly<Record<SentinelRoute, Option.Option<SentinelAsk<R>>>>) =>
   Effect.gen(function* ask() {
     const sent: SentSentinel[] = [];
@@ -245,24 +249,36 @@ export const askSentinels = <R,>(token: string, asks: Readonly<Record<SentinelRo
     for (const route of SENTINEL_ROUTES) {
       const routeAsk = asks[route];
       const question = sentinelQuestion(token, route);
-      const step = `${route} sentinel question reaches Search`;
-      if (Option.isNone(routeAsk)) {
-        yield* record(check(PHASE, step, 'BLOCKED', { expected: 'a signed-in reader of this route' }));
-        continue;
+      for (const probe of [
+        { invalid: false, status: 200, step: `${route} sentinel question reaches Search`, text: question },
+        { invalid: false, status: 400, step: `${route} refuses 201 characters`, text: `${question}x`.padEnd(201, 'x') },
+        { invalid: true, status: 400, step: `${route} refuses invalid language`, text: `${question}lang` },
+      ]) {
+        if (Option.isNone(routeAsk)) {
+          yield* record(check(PHASE, probe.step, 'BLOCKED', { expected: 'a signed-in reader of this route' }));
+          continue;
+        }
+        lastSentAt = yield* Clock.currentTimeMillis;
+        firstSentAt ??= lastSentAt;
+        const answer = yield* routeAsk.value(probe.text, probe.invalid);
+        lastAnsweredAt = yield* Clock.currentTimeMillis;
+        sent.push({ answered: probe.status === 200 && answer.status === 200, question: probe.text, route });
+        let verdict: ProofVerdict = 'BLOCKED';
+        if (answer.status === probe.status) {
+          verdict = 'PASS';
+        } else if (probe.status === 400 && answer.status === 200) {
+          verdict = 'FAIL';
+        }
+        yield* record(
+          check(PHASE, probe.step, verdict, {
+            expected:
+              probe.status === 200
+                ? 'HTTP 200: only an answered question proves its route keeps no search words'
+                : 'HTTP 400: the route refuses the question, never answers it',
+            ...httpStatusField(answer.status),
+          }),
+        );
       }
-      lastSentAt = yield* Clock.currentTimeMillis;
-      firstSentAt ??= lastSentAt;
-      const answer = yield* routeAsk.value(question);
-      lastAnsweredAt = yield* Clock.currentTimeMillis;
-      const answered = answer.status === 200;
-      sent.push({ answered, question, route });
-      yield* record(
-        check(PHASE, step, answered ? 'PASS' : 'BLOCKED', {
-          expected: 'HTTP 200: only an answered question proves its route keeps no search words',
-          fields: { question },
-          ...httpStatusField(answer.status),
-        }),
-      );
     }
     return firstSentAt === undefined
       ? Option.none<{ readonly sent: readonly SentSentinel[]; readonly window: SentinelWindow }>()

@@ -245,26 +245,23 @@ export interface CatalogQuantityHandoffBasisFacts {
   readonly variantRevision: number;
 }
 
-const xorBigInt = (left: bigint, right: bigint): bigint => {
-  let leftRemainder = left;
-  let place = 1n;
-  let result = 0n;
-  let rightRemainder = right;
-  while (leftRemainder > 0n || rightRemainder > 0n) {
-    if (leftRemainder % 2n !== rightRemainder % 2n) {
-      result += place;
+// Catalog fingerprints mix Unicode code points, not UTF-8 bytes. Only the low 21 bits can
+// change. Compute their signed delta in exact Number arithmetic, leaving the upper bits intact.
+const mixCodePoint = (hash: bigint, point: number): bigint => {
+  const low = Number(BigInt.asUintN(21, hash));
+  let delta = 0;
+  for (let bit = 1; bit <= point; bit *= 2) {
+    if (Math.floor(point / bit) % 2 === 1) {
+      delta += Math.floor(low / bit) % 2 === 0 ? bit : -bit;
     }
-    leftRemainder /= 2n;
-    rightRemainder /= 2n;
-    place *= 2n;
   }
-  return result;
+  return hash + BigInt(delta);
 };
 
 const fingerprint = (value: string): string => {
   let hash = 14_695_981_039_346_656_037n;
   for (const character of value) {
-    hash = xorBigInt(hash, BigInt(character.codePointAt(0) ?? 0));
+    hash = mixCodePoint(hash, character.codePointAt(0) ?? 0);
     hash = BigInt.asUintN(64, hash * 1_099_511_628_211n);
   }
   return hash.toString(16).padStart(16, '0');

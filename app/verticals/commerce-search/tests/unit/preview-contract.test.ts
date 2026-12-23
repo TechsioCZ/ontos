@@ -6,7 +6,7 @@ import {
   PREVIEW_PARSE_OPTIONS,
   StaffPreviewAuthorizeRequestSchema,
   StaffPreviewAuthorizeResultSchema,
-} from '../../shared/domain/preview.ts';
+} from '@app/commerce-search-contracts/domain/preview';
 
 const request = {
   executionNonce: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -54,7 +54,7 @@ describe('governed preview contracts', () => {
     const b2b = { counterpartyId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', discoveryProof, marketId: 'online-cz' };
     for (const selection of [{ retail }, { b2b }]) {
       const selected = { ...request, ...selection };
-      expect(Option.getOrThrow(staff(selected))).toEqual(selected);
+      expect(Option.isNone(staff(selected))).toBe(true);
       expect(Option.getOrThrow(guest({ proof, request: selected })).request).toEqual(selected);
     }
     expect(Option.isNone(staff({ ...request, b2b, retail }))).toBe(true);
@@ -62,10 +62,15 @@ describe('governed preview contracts', () => {
     // A raw customer selector is refused: only the owner's opaque proof may name the signed-in context.
     expect(
       Option.isNone(
-        staff({ ...request, retail: { ...retail, retailProfileId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } }),
+        guest({
+          proof,
+          request: { ...request, retail: { ...retail, retailProfileId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } },
+        }),
       ),
     ).toBe(true);
-    expect(Option.isNone(staff({ ...request, b2b: { ...b2b, discoveryProof: 'not-a-proof' } }))).toBe(true);
+    expect(
+      Option.isNone(guest({ proof, request: { ...request, b2b: { ...b2b, discoveryProof: 'not-a-proof' } } })),
+    ).toBe(true);
   });
 
   it('releases only an empty outcome or two complete comparison sides', () => {

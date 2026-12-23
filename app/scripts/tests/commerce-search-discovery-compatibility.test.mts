@@ -17,6 +17,7 @@ import {
 import { exerciseRefusal } from './support/commerce-search-discovery-configuration.spec.mts';
 import { groupFixture } from './support/commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 
 const correlationHeader = 'x-correlation-id';
 const token = 'offline-category-bearer';
@@ -135,7 +136,7 @@ describe('D24 variant compatibility across policy activation', () => {
         yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, items: [browse], total: 1 } }));
         yield* reject(input, at, (reply) => ({
           ...reply,
-          body: { items: [], sort: 'RELEVANCE', state: 'results', total: 0 },
+          body: { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 },
         }));
         for (const field of ['sort', 'state', 'variantId']) {
           yield* reject(input, at, (reply) => ({ ...reply, body: { ...reply.body, [field]: axis.blueVariantId } }));

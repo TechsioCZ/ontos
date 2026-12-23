@@ -17,6 +17,12 @@ export type AssetMetadataRequest = typeof AssetMetadataRequestSchema.Type;
 // or URL, and `byteSize` and `contentSha256` only for verified content.
 export const AssetMetadataResponseSchema = Schema.Struct({
   byteSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 }))),
+  contentDisposal: Schema.optionalKey(
+    Schema.Struct({
+      copies: Schema.Literal('not_covered'),
+      status: Schema.Literals(['requested', 'succeeded', 'partial', 'blocked', 'technical_failed', 'indeterminate']),
+    }),
+  ),
   contentSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))),
   contentVerified: Schema.Boolean,
   displayFilename: Schema.String,

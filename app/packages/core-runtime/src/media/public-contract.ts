@@ -1,6 +1,7 @@
 import { Effect, Schema } from 'effect';
 
 import { MediaAssetRefSchema } from '../resources/media-asset.ts';
+import { MediaDisposalOutcomeSchema } from './disposal-contract.ts';
 import { mediaUnavailable } from './errors.ts';
 import type { MediaUnavailable } from './errors.ts';
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, CORE_MEDIA_MODULE_ID } from './identity.ts';
@@ -50,9 +51,13 @@ export const mediaStatusesThatMayEnter = (to: MediaProcessingStatus): readonly M
  * the asset is `ready`, its bytes were read back and sealed. Before that, and after a failure, the row holds only
  * what the uploader declared, which is a claim and not a fact, so both values are withheld and
  * `contentVerified` says so explicitly instead of leaving a consumer to infer it from an absent key.
+ *
+ * `contentDisposal` appears only once a disposal of the content was accepted (ADR-0042). The content is then not
+ * presented whatever the processing status says: `contentVerified` is false and both values are withheld.
  */
 export const MediaAssetMetadataSchema = Schema.Struct({
   byteSize: Schema.optionalKey(MediaByteSizeSchema),
+  contentDisposal: Schema.optionalKey(MediaDisposalOutcomeSchema),
   contentSha256: Schema.optionalKey(MediaContentSha256Schema),
   contentVerified: Schema.Boolean,
   displayFilename: Schema.String,
@@ -67,6 +72,7 @@ export type MediaAssetMetadata = typeof MediaAssetMetadataSchema.Type;
 /** The persisted columns the public projection reads; the storage columns are deliberately not part of it. */
 export interface MediaAssetMetadataSource {
   readonly byteSize: bigint;
+  readonly contentDisposalRequestedAt: Date | null;
   readonly contentSha256: string | null;
   readonly displayFilename: string;
   readonly ingestionSource: string;
@@ -81,15 +87,22 @@ export interface MediaAssetMetadataSource {
 /**
  * Projects a persisted asset to its public metadata, failing closed on a value outside the public vocabulary.
  * Verified content is `ready` with a seal and a digest; a `ready` row without them contradicts itself and is
- * refused rather than shown as usable.
+ * refused rather than shown as usable. A disposed asset needs the status of its disposal, and one without it is
+ * refused the same way.
  */
 export const toMediaAssetMetadata = (
   source: MediaAssetMetadataSource,
+  disposalStatus?: string,
 ): Effect.Effect<MediaAssetMetadata, MediaUnavailable> => {
-  const verified = source.processingStatus === 'ready' && source.sealedAt !== null && source.contentSha256 !== null;
-  if (source.processingStatus === 'ready' && !verified) {
+  const sealed = source.processingStatus === 'ready' && source.sealedAt !== null && source.contentSha256 !== null;
+  if (source.processingStatus === 'ready' && !sealed) {
     return Effect.fail(mediaUnavailable('A ready media asset carries no sealed content identity'));
   }
+  const disposed = source.contentDisposalRequestedAt !== null;
+  if (disposed && disposalStatus === undefined) {
+    return Effect.fail(mediaUnavailable('A disposed media asset carries no disposal record'));
+  }
+  const verified = sealed && !disposed;
   const base = {
     contentVerified: verified,
     displayFilename: source.displayFilename,
@@ -105,8 +118,8 @@ export const toMediaAssetMetadata = (
     processingStatus: source.processingStatus,
   };
   const content = verified ? { ...base, byteSize: Number(source.byteSize), contentSha256: source.contentSha256 } : base;
-  const candidate =
-    source.originalFilename === null ? content : { ...content, originalFilename: source.originalFilename };
+  const named = source.originalFilename === null ? content : { ...content, originalFilename: source.originalFilename };
+  const candidate = disposed ? { ...named, contentDisposal: { copies: 'not_covered', status: disposalStatus } } : named;
   return Schema.decodeUnknownEffect(MediaAssetMetadataSchema)(candidate).pipe(
     Effect.mapError((cause) => mediaUnavailable('Media asset metadata is not publishable', cause)),
   );

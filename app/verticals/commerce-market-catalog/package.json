@@ -48,7 +48,7 @@
     "serve": "modern serve",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
     "@app/admin-ui": "workspace:*",

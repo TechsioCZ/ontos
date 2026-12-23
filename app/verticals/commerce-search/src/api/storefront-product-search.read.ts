@@ -130,9 +130,7 @@ export const runStorefrontProductSearch = Effect.fn('CommerceSearch.storefrontPr
     retail === undefined
       ? listingOf(context, intent).pipe(withGuestTiming(context.scope, 'listing'))
       : admitStorefrontRetail(intent.languageTag, retail, context).pipe(
-          Effect.map((admitted) =>
-            retail.pricing === 'one_unit' ? withRetailPricing(admitted, context.call) : admitted,
-          ),
+          Effect.map((admitted) => (retail.pricing === 'one_unit' ? withRetailPricing(admitted, context) : admitted)),
           Effect.flatMap((admission) => listingOf({ ...context, retail: admission }, intent, admission.context)),
         );
   return yield* answerStorefrontQuery(query, StorefrontProductSearchResponseSchema);

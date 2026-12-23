@@ -1,4 +1,5 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, typescript/no-unsafe-type-assertion -- Opaque declarations validate and freeze finite keys at their authoring boundary; expires: 2027-03-31. */
+import type { SessionSubjectReceiver } from '../auth/external-identity/session-subject.ts';
 import {
   isOwnerPermissionAccessTargetMetadataValid,
   isOwnerPermissionContract,
@@ -572,6 +573,7 @@ export type ReadServiceFactory<Services, Requirements = never> = (
   listAccess?: ListAccessPredicate,
   /** The transaction-bound access gate is supplied only to registered Shell system reads. */
   shellAccess?: ShellSystemReadAccess,
+  sessionSubjectReceiver?: SessionSubjectReceiver,
 ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>;
 
 /**
@@ -1055,7 +1057,7 @@ export interface AnyReadRegistration {
   readonly descriptor: Readonly<
     Pick<
       ReadDescriptor<Schema.ConstraintDecoder<unknown>, Schema.ConstraintDecoder<unknown>, string>,
-      'entrypoint' | 'owningModuleKey' | 'readKey' | 'schemaVersion'
+      'entrypoint' | 'legalEntityScope' | 'owningModuleKey' | 'readKey' | 'schemaVersion'
     >
   >;
   readonly [registrationMarker]: true;

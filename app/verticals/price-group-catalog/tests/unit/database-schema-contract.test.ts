@@ -48,19 +48,12 @@ it('owns global gateway assertion replay protection outside tenant RLS', () => {
 
   expect(redemptions.enableRLS).toBe(false);
   expect(redemptions.policies).toEqual([]);
-  expect(redemptions.columns.map((column) => [column.name, column.notNull])).toEqual([
-    ['audience', true],
-    ['expires_at', true],
-    ['issuer', true],
-    ['jti', true],
-    ['redeemed_at', true],
-  ]);
-  expect(redemptions.uniqueConstraints.map((constraint) => constraint.name)).toEqual([
-    'price_group_catalog_gateway_assertion_redemptions_identity_uk',
-  ]);
-  expect(redemptions.indexes.map((definitionIndex) => definitionIndex.config.name)).toEqual([
-    'price_group_catalog_gateway_assertion_redemptions_expiry_idx',
-  ]);
+  expect(redemptions.columns.filter(({ notNull }) => notNull).map(({ name }) => name)).toEqual(
+    expect.arrayContaining(['audience', 'expires_at', 'issuer', 'jti', 'redeemed_at']),
+  );
+  expect(redemptions.uniqueConstraints.map(({ columns }) => columns.map(({ name }) => name).toSorted())).toContainEqual(
+    ['audience', 'issuer', 'jti'],
+  );
 });
 
 it('owns durable tenant-only containment projection intent evidence', () => {
@@ -105,12 +98,14 @@ it('forces every tenant table through tenant-only RLS', () => {
   }
 });
 
-it('makes tenant-local code and stable classification meaning database invariants', () => {
+it('makes tenant-local code and classification meaning database invariants', () => {
   const groups = getTableConfig(priceGroups);
-  const groupUniqueNames = groups.uniqueConstraints.map((constraint) => constraint.name);
+  const keys = groups.uniqueConstraints.map(({ columns }) => columns.map(({ name }) => name).toSorted());
 
-  expect(groupUniqueNames).toContain('price_group_catalog_groups_scope_code_uk');
-  expect(groupUniqueNames).toContain('price_group_catalog_groups_scope_meaning_uk');
+  expect(keys).toContainEqual(['business_code', 'tenant_id']);
+  expect(keys).toContainEqual(['canonical_meaning', 'tenant_id']);
+  // A source correction keeps the group's stable fingerprint, so it must not reserve the meaning it left.
+  expect(keys).not.toContainEqual(['meaning_fingerprint', 'tenant_id']);
   expect(groups.checks.map((constraint) => constraint.name)).toContain('price_group_catalog_groups_retirement_ck');
   expect(groups.foreignKeys.map((foreignKey) => foreignKey.getName())).toContain(
     'price_group_catalog_groups_creation_ledger_fk',

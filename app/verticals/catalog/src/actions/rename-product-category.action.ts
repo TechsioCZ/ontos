@@ -41,7 +41,9 @@ export const handleRenameProductCategory = Effect.fn('RenameProductCategoryActio
       actionInvocationId: context.actionInvocationId,
       categoryId: payload.categoryRef.resourceId,
       expectedRevision: payload.expectedRevision,
+      hidden: payload.hidden,
       name: payload.name,
+      position: payload.position,
       principalId: context.scope.principalId,
       reason: payload.reason,
       tenantId: context.scope.tenantId,
@@ -85,6 +87,10 @@ export const renameProductCategoryAction = defineAction(
     accessEvidencePolicy: {
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.rename-product-category.access.v1',
+    },
+    accessWorkload: {
+      reason: 'Keep the name, order and visibility of a source Category as the source states them',
+      workloads: ['commerce.catalog.symmy-product-import'],
     },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: CategoryAuditEvidenceSchema,

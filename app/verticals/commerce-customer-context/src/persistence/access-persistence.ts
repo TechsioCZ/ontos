@@ -1,3 +1,4 @@
+import { ORDER_BUYER_PORTAL_ROLE } from '@app/commerce-order-contracts/portal-roles';
 import { defineScopedRoutine, PrincipalEligibility } from '@app/core-runtime';
 import type {
   OperationalScope,
@@ -841,7 +842,7 @@ const counterpartyGrantAccess = (
 });
 
 /**
- * The grantee holds the Counterparty portal role, and Pricing's customer roles where released (ADR-0036),
+ * The grantee holds the Counterparty portal role, and Pricing's customer roles and Order's buyer role where released (ADR-0036),
  * while this grant row is ACTIVE (one source per row).
  */
 const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(function* followActiveGrant(
@@ -852,6 +853,7 @@ const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(func
   const { portalAccess } = dependencies;
   yield* portalAccess.grant(access(COUNTERPARTY_CUSTOMER_PORTAL_ROLE));
   yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_PORTAL_ROLE));
+  yield* grantOwnerRole(portalAccess, access(ORDER_BUYER_PORTAL_ROLE));
   if (row.operation_outcome === 'APPLIED' && row.permission_code === 'counterparty.profile.read') {
     yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE));
   }
@@ -859,7 +861,11 @@ const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(func
 
 /** A REVOKED grant row ends exactly the portal assignments it stood for. */
 const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) => {
-  const roles: AccessPortalGrantInput['role'][] = [PRICING_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_CUSTOMER_PORTAL_ROLE];
+  const roles: AccessPortalGrantInput['role'][] = [
+    ORDER_BUYER_PORTAL_ROLE,
+    PRICING_CUSTOMER_PORTAL_ROLE,
+    COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
+  ];
   if (row.permission_code === 'counterparty.profile.read') {
     roles.unshift(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE);
   }

@@ -14,6 +14,7 @@ import { axis, red } from './commerce-search-discovery-compatibility.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import { attributionReader, catalog, exactSku, title, offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 
 export const sku = '  NaTiVe-MuG-Cs-001  ';
 export const formerSku = 'LEGACY-CUP-7149';
@@ -78,7 +79,7 @@ const ready = { items: [], state: 'ready' };
 export const productReply = (route: string, items: Schema.JsonObject[], total?: number): Schema.JsonObject => {
   const products = total === undefined ? { items } : { items, total };
   if (route === routes[0]) {
-    return { ...products, sort: 'RELEVANCE', state: 'results' };
+    return { ...products, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' };
   }
   if (route === 'searches') {
     return {
@@ -121,6 +122,7 @@ const answer = (route: string, query: string | undefined, child: string): Schema
       facets: browseFacets(child),
       items: [{ ...title, matches: [] }],
       sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: 1,
     };

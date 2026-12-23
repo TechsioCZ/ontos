@@ -56,6 +56,7 @@ const apiNames = [
   'retailCustomerProfile',
   'searchLabels',
   'sourceAdmissionSet',
+  'sourceContactPoints',
   'sourceCounterpartyAdmission',
   'sourcePartySearch',
   'sourcePersonAdmission',

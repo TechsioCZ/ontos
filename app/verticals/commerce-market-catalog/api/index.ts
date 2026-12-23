@@ -129,6 +129,7 @@ import { resolveCommerceMarketReadApiLive } from './resolve-commerce-market-read
 import { retireMarketActionApiLive } from './retire-market-action-server.ts';
 import { reviseMarketDefinitionActionApiLive } from './revise-market-definition-action-server.ts';
 import { reviseStorefrontAssociationActionApiLive } from './revise-storefront-association-action-server.ts';
+import { staffMarketEligibilityReadApiLive } from './staff-market-eligibility-read-server.ts';
 import { suspendMarketActionApiLive } from './suspend-market-action-server.ts';
 import { verifyMarketEligibilityV1ReadApiLive } from './verify-market-eligibility-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
@@ -688,6 +689,7 @@ export const makeCommerceMarketCatalogApiRuntime = (
     retireMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseMarketDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseStorefrontAssociationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    staffMarketEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     suspendMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     verifyMarketEligibilityV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>

@@ -1,0 +1,1 @@
+ALTER TABLE "core"."search_structured_entries" ADD COLUMN "required_resource_ids" text[];

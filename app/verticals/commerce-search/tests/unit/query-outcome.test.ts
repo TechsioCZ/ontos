@@ -371,7 +371,9 @@ describe('public outcome mapping', () => {
         appliedSort: 'TITLE_ASC',
         facets,
         kind: 'listing',
+        metricScope: 'MATCHING_SELECTIONS',
         products: fullZero.products,
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
       });
     }),
   );
@@ -391,7 +393,12 @@ describe('public outcome mapping', () => {
       const omit = yield* decodeListing(request);
       const hit = yield* Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS)(hitFixture);
       const products = { hits: [hit], next: cursor, total: { kind: 'exact', value: 2 } };
-      const page = { appliedSort: 'TITLE_ASC', products };
+      const page = {
+        appliedSort: 'TITLE_ASC',
+        metricScope: 'MATCHING_SELECTIONS',
+        products,
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+      };
       const outcome = { ...page, kind: 'listing' };
       const response = yield* mapDiscoveryOutcome(include, { ...outcome, facets });
       expect(response.state === 'results' && response.appliedSort).toBe(page.appliedSort);
@@ -406,7 +413,12 @@ describe('public outcome mapping', () => {
   it.effect('listing answers its Products with facets that cannot be counted as unavailable', () =>
     Effect.gen(function* scenario() {
       const include = yield* decodeListing({ ...request, facets: 'include' });
-      const page = { appliedSort: 'TITLE_ASC', products: fullZero.products };
+      const page = {
+        appliedSort: 'TITLE_ASC',
+        metricScope: 'MATCHING_SELECTIONS',
+        products: fullZero.products,
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+      };
       const unavailable = { state: 'unavailable' };
       const response = yield* mapDiscoveryOutcome(include, { ...page, facets: unavailable, kind: 'listing' });
       expect(response).toEqual({ ...page, facets: unavailable, state: 'results' });
@@ -433,7 +445,13 @@ describe('public outcome mapping', () => {
         mapDiscoveryOutcome(yield* decodeFullSearch({ ...request, cursor }), { kind: 'restart_required' }),
         mapDiscoveryOutcome(yield* decodeFullSearch({ ...request, query: ' ' }), { kind: 'empty_query' }),
       ]);
-      const listingOutcome = { appliedSort: 'TITLE_ASC', kind: 'listing', products };
+      const listingOutcome = {
+        appliedSort: 'TITLE_ASC',
+        kind: 'listing',
+        metricScope: 'MATCHING_SELECTIONS',
+        products,
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+      };
       const listingAnswers = yield* Effect.all([
         mapDiscoveryOutcome(yield* decodeListing({ ...request, facets: 'include' }), { ...listingOutcome, facets }),
         mapDiscoveryOutcome(yield* decodeListing(request), listingOutcome),
@@ -475,7 +493,13 @@ describe('public outcome mapping', () => {
     Effect.gen(function* scenario() {
       const listing = yield* decodeListing({ ...request, facets: 'include' });
       const full = yield* decodeFullSearch(request);
-      const listingResults = { appliedSort: 'TITLE_ASC', kind: 'listing', products: fullZero.products };
+      const listingResults = {
+        appliedSort: 'TITLE_ASC',
+        kind: 'listing',
+        metricScope: 'MATCHING_SELECTIONS',
+        products: fullZero.products,
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+      };
       // Neither operation answers the other's results, whatever state the answer carries.
       yield* expectUnavailable(listing, fullZero);
       yield* expectUnavailable(full, listingResults);

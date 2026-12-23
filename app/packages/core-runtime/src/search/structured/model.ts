@@ -58,6 +58,13 @@ export const STRUCTURED_MAX_CODES = 4000;
 export const STRUCTURED_MAX_FIELD_TEXT_LENGTH = 16_000;
 /** Facets of one level. */
 export const STRUCTURED_MAX_LEVEL_FACETS = 64;
+/** Entries of the page's scope one group document may require (`requiredResourceIds`). */
+export const STRUCTURED_MAX_REQUIRED_RESOURCES = 30;
+/** Why a unit whose profile `requiresPageEntries` is refused as the page: it has no page to require entries of. */
+export const STRUCTURED_GROUP_ONLY_REASON = 'Core Search reads a unit that requires page entries only as a group';
+/** Why a group read that withholds page entries is refused for a unit whose profile requires none: it has none to withhold. */
+export const STRUCTURED_WITHHELD_UNREQUIRED_REASON =
+  'Core Search withholds page entries only from a group unit that requires them';
 
 /*
  * Physical segment bounds. A logical value set or position axis that exceeds one physical row or
@@ -294,6 +301,11 @@ export interface StructuredIndexDocument {
   readonly productMetrics: readonly (string | null)[];
   /** `structuredValueKey` of the product-level term values, sorted. */
   readonly productValueKeys: readonly string[];
+  /**
+   * The resource ids of the page's scope the document requires, distinct and sorted (`requiredResourceIds` of its
+   * structured content); empty for a document that requires none.
+   */
+  readonly requiredResourceIds: readonly string[];
   readonly resourceId: string;
   /** Role spans of the document lexemes of `full`, in profile role order. */
   readonly roleSpans: readonly StructuredRoleSpan[];
@@ -314,7 +326,7 @@ export interface StructuredIndexDocument {
   readonly titleKey: string;
   /** Displayed title. */
   readonly titleSort: string;
-  /** Distinct typo-eligible terms of the document, sorted. */
+  /** Distinct typo-eligible terms of the document, sorted; none for a document that requires entries. */
   readonly typoTerms: readonly string[];
 }
 export interface StructuredScopeSnapshot {

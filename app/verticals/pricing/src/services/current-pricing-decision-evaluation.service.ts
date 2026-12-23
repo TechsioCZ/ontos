@@ -49,6 +49,7 @@ import { makePricingBoundedWholeAttemptEvaluationService } from './ordinary-curr
 import type { PricingOrdinaryCurrentPublicationRequest } from './ordinary-current-pricing-publication.service.ts';
 import {
   PricingOrdinaryCurrentPublicationIndeterminate,
+  projectFencedCurrentPricing,
   publishOrdinaryCurrentPricingForCustomer,
 } from './ordinary-current-pricing-publication.service.ts';
 import type { CurrentPricingDecisionSubjectAuthorityEvidence } from './current-pricing-decision-subject-authority.service.ts';
@@ -148,7 +149,7 @@ export interface CurrentPricingDecisionEvaluationFactoryService {
     requirements?: PricingWholeEvaluationRequirements,
   ) => CurrentPricingDecisionEvaluationService;
   /** Only a scoped factory can repeat the publication fence for a set of independent purchases. */
-  readonly makeScoped?: Effect.Success<typeof makeScopedCurrentPricingDecisionEvaluation> | undefined;
+  readonly makeScoped?: ScopedAlternativesFactory | undefined;
 }
 
 export class CurrentPricingDecisionEvaluationFactory extends Context.Service<
@@ -322,6 +323,13 @@ const publishReadyDecision = (
   );
 };
 
+const matchesTrustedScope = (
+  { decision }: CurrentPricingDecisionRequest,
+  trusted: CurrentPricingDecisionTrustedScope,
+) =>
+  decision.tenantId === trusted.tenantId &&
+  decision.commercialScope.sellingLegalEntityId === trusted.sellingLegalEntityId;
+
 export const makeCurrentPricingDecisionEvaluationService = (
   source: CurrentPricingDecisionWholeEvaluationPort,
   publishResolved: PublishResolvedDecision,
@@ -332,10 +340,7 @@ export const makeCurrentPricingDecisionEvaluationService = (
       request: CurrentPricingDecisionRequest,
       trustedScope: CurrentPricingDecisionTrustedScope,
     ) {
-      if (
-        request.decision.tenantId !== trustedScope.tenantId ||
-        request.decision.commercialScope.sellingLegalEntityId !== trustedScope.sellingLegalEntityId
-      ) {
+      if (!matchesTrustedScope(request, trustedScope)) {
         return yield* new CurrentPricingDecisionScopeViolation({ reason: 'TRUSTED_SCOPE_MISMATCH' });
       }
 
@@ -495,6 +500,47 @@ const publishResolvedWithOwners = (
   return publishResolved;
 };
 
+// Load every first attempt before starting the ordinary publication fences. A retry still
+// loads a wholly new attempt and can move the set's cut past another purchase's fence.
+const prepareAlternative = (
+  source: CurrentPricingDecisionWholeEvaluationPort,
+  scope: OperationalScope,
+  externalOwnerValidation: PricingExternalOwnerEvidenceValidationService,
+  ownerFinalFence: PricingMaterialEvidenceOwnerFencePort,
+) =>
+  Effect.fn('Pricing.prepareCurrentDecision')(function* prepare(
+    request: CurrentPricingDecisionRequest,
+    trusted: CurrentPricingDecisionTrustedScope,
+  ) {
+    if (!matchesTrustedScope(request, trusted)) {
+      return yield* new CurrentPricingDecisionScopeViolation({ reason: 'TRUSTED_SCOPE_MISMATCH' });
+    }
+    const first = yield* source.loadFresh(request, trusted, 1);
+    const publish = Effect.gen(function* publishPrepared() {
+      let confirmedThrough: string | undefined;
+      const evaluation = makeCurrentPricingDecisionEvaluationService(
+        {
+          loadFresh: (input, authority, ordinal) =>
+            ordinal === 1 ? Effect.succeed(first) : source.loadFresh(input, authority, ordinal),
+        },
+        Effect.fnUntraced(function* authorize(publication: PricingOrdinaryCurrentPublicationRequest) {
+          const { confirmedThrough: observedAt, projection } = yield* projectFencedCurrentPricing(
+            publication,
+            scope,
+          ).pipe(
+            Effect.provideService(PricingExternalOwnerEvidenceValidation, externalOwnerValidation),
+            Effect.provideService(PricingMaterialEvidenceOwnerFinalFence, ownerFinalFence),
+          );
+          confirmedThrough = observedAt;
+          return projection;
+        }),
+      );
+      const result = yield* evaluation.evaluate(request, trusted);
+      return { confirmedThrough: result.kind === 'PRICE_RESOLVED' ? confirmedThrough : undefined, result };
+    });
+    return { publish };
+  });
+
 /** Capture the owner's operation guards and local transaction gateway once for publication and replay. */
 const makeScopedCurrentPricingDecisionEvaluation = Effect.gen(function* scopedEvaluation() {
   const externalOwnerValidation = yield* PricingExternalOwnerEvidenceValidation;
@@ -531,17 +577,23 @@ const makeScopedCurrentPricingDecisionEvaluation = Effect.gen(function* scopedEv
       },
       compositionRevision,
     );
-    const publish = publishResolvedWithOwners(externalOwnerValidation, ownerFinalFence);
+    const publishSingle = publishResolvedWithOwners(externalOwnerValidation, ownerFinalFence);
     return {
       confirmThrough: (request: PricingMaterialEvidenceAssemblyRequest) =>
         finalizePricingMaterialEvidenceForPublication({ request, scope }).pipe(
           Effect.provideService(PricingMaterialEvidenceOwnerFinalFence, ownerFinalFence),
           Effect.map(({ finalFenceEvidence }) => finalFenceEvidence.observedAt),
         ),
-      evaluation: makeCurrentPricingDecisionEvaluationService(source, (request) => publish(request, scope)),
+      evaluation: makeCurrentPricingDecisionEvaluationService(source, (request) => publishSingle(request, scope)),
+      prepare: prepareAlternative(source, scope, externalOwnerValidation, ownerFinalFence),
     };
   };
 });
+
+type ScopedFactory = Effect.Success<typeof makeScopedCurrentPricingDecisionEvaluation>;
+type ScopedAlternativesFactory = (
+  ...args: Parameters<ScopedFactory>
+) => Pick<ReturnType<ScopedFactory>, 'prepare' | 'confirmThrough'>;
 
 export const makeCurrentPricingDecisionEvaluationFactory = (
   publishResolved: PublishResolvedForScope,

@@ -7,8 +7,10 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   seedDiscoveryContent,
   seedDiscoverySecondPage,
+  seedDiscoveryScopedPages,
   startDiscoveryPublication,
 } from '../integration/support/commerce-search-discovery-content.mts';
+import { StorefrontApplicationIdSchema } from '../../packages/storefront-registry-contracts/src/apis/current-storefront-application.ts';
 import { discoveryLimitCorpus } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 
@@ -103,12 +105,46 @@ const exercise = (
   return {
     calls,
     run,
+    scoped: run(seedDiscoveryScopedPages(access, StorefrontApplicationIdSchema.make('east'))),
     second: run(seedDiscoverySecondPage(access)),
     seed: run(seedDiscoveryContent(access, 'limits')),
     start: run(startDiscoveryPublication(access)),
   };
 };
 describe('Guest Czech mug Content setup', () => {
+  it.effect('writes three independent same-use determinations against the exact published variants', () =>
+    Effect.gen(function* regionalPages() {
+      const uses = ['centrala', 'obchod', 'vychod'].map((suffix, index) =>
+        unit('ARTICLE', `Keramika region ${suffix}`, 2 * index + 1, 'discovery-regional-news'),
+      );
+      const { calls, scoped } = exercise(
+        undefined,
+        uses.flatMap(({ steps: actions }) => actions),
+      );
+      const pages = yield* scoped;
+      expect(pages.map(({ page: published }) => published)).toStrictEqual(uses.map(({ expected }) => expected));
+      const scopes = [
+        target,
+        { channel: 'B2C', kind: 'CHANNEL' },
+        { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'east' },
+      ];
+      for (const [index, { expected }] of uses.entries()) {
+        expect(calls[index * 5 + 1]?.body).toStrictEqual({
+          contentId: expected.contentId,
+          language,
+          scope: scopes[index],
+        });
+        expect(calls[index * 5 + 4]?.body).toStrictEqual({
+          choice: 'VARIANT',
+          expectedVersion: 0,
+          language,
+          target: scopes[index],
+          use: { useKey: 'discovery-regional-news' },
+          variantId: expected.variantId,
+        });
+      }
+    }),
+  );
   const secondPage = unit('PAGE', 'Horní hrnek průvodce', 1, 'discovery-mug-guide');
   it.effect('publishes and selects only the second tenant guide without a successor draft', () =>
     Effect.gen(function* secondGuide() {

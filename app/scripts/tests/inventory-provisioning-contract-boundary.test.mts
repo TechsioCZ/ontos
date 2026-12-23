@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Cause, Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -6,8 +6,10 @@ import { parseSync } from 'oxc-parser';
 
 import {
   checkModuleEntrypointBoundaries,
-  makeActualCatalogSelectionFixture,
+  makeCatalogPublication,
+  publicationFixture,
   write,
+  writePublishedSources,
 } from './module-entrypoint-boundaries.fixture.mts';
 
 const selectedCodecImport = (source: string) => {
@@ -44,43 +46,19 @@ it('does not select an identically named codec from a private module', () => {
 });
 
 it.live('publishes the real Inventory request codec selected by Symmy across the owner boundary', () =>
-  Effect.gen(function* publicProvisioningContract() {
-    const root = yield* makeActualCatalogSelectionFixture(
-      'verticals/inventory/shared/apis/provision-source-stock-item-action.ts',
-    );
+  Effect.gen(function* selectedInventoryCodec() {
+    const root = yield* makeCatalogPublication(['inventory']);
     const workspace = path.resolve(import.meta.dirname, '../..');
-    yield* write(
-      root,
-      'topology/reference-topology.json',
-      JSON.stringify({
-        shell: { id: 'shell-super-app', path: 'apps/shell-super-app' },
-        verticals: [
-          { id: 'inventory-stock', path: 'verticals/inventory-stock' },
-          { id: 'catalog', path: 'verticals/catalog' },
-          { id: 'inventory', path: 'verticals/inventory' },
-        ],
-      }),
+    yield* writePublishedSources(root, [
+      'verticals/inventory/package.json',
+      'verticals/inventory/shared/domain/source-provisioning.ts',
+      'packages/catalog-selection-contracts/src/domain/catalog-selection.ts',
+      'packages/catalog-selection-contracts/src/resources/product-unit.ts',
+    ]);
+    const manifest = yield* Effect.promise(() =>
+      readFile(path.join(workspace, 'verticals/inventory/vertical.manifest.ts'), 'utf-8'),
     );
-    for (const file of ['verticals/inventory/package.json', 'verticals/inventory/vertical.manifest.ts']) {
-      const source = yield* Effect.promise(() => readFile(path.join(workspace, file), 'utf-8'));
-      yield* write(
-        root,
-        file,
-        file.endsWith('manifest.ts') ? `${source.split('\n').slice(0, 3).join('\n')}\n` : source,
-      );
-    }
-    yield* write(
-      root,
-      'apps/shell-super-app/package.json',
-      JSON.stringify({
-        dependencies: { '@app/inventory': 'workspace:*' },
-        name: '@app/shell-super-app',
-      }),
-    );
-    yield* Effect.promise(() => mkdir(path.join(root, 'node_modules/@app'), { recursive: true }));
-    yield* Effect.promise(() =>
-      symlink(path.join(root, 'verticals/inventory'), path.join(root, 'node_modules/@app/inventory'), 'dir'),
-    );
+    yield* write(root, 'verticals/inventory/vertical.manifest.ts', `${manifest.split('\n').slice(0, 3).join('\n')}\n`);
     const consumer = 'apps/shell-super-app/src/api/inventory-provisioning.ts';
     const intents = yield* Effect.promise(() =>
       readFile(
@@ -93,32 +71,62 @@ it.live('publishes the real Inventory request codec selected by Symmy across the
     yield* write(root, consumer, selectedImport ?? '');
     const accepted = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
     expect(Exit.isSuccess(accepted), Exit.isFailure(accepted) ? Cause.pretty(accepted.cause) : '').toBe(true);
-    const contract = 'verticals/inventory/shared/domain/source-provisioning.ts';
-    const source = yield* Effect.promise(() => readFile(path.join(workspace, contract), 'utf-8'));
-    const payloadStart = source.indexOf('export const ProvisionSourceStockItemPayloadSchema =');
-    const payloadEnd = source.indexOf('export type ProvisionSourceStockItemPayload', payloadStart);
-    const invalidPayload = `${source.slice(0, payloadStart)}
-export const ProvisionSourceStockItemPayloadSchema = ProvisionSourceStockItemInputSchema.mapFields(
-  (fields) => ({
-    ...fields,
-    expectedPolicy: fields.expectedPolicy.pipe(Schema.decode({ decode: canonicalTerms, encode: canonicalTerms })),
   }),
-  { unsafePreserveChecks: true },
 );
-${source.slice(payloadEnd)}`;
-    const policyStart = source.indexOf('export const SourceProvisioningExpectedPolicySchema =');
-    const policyEnd = source.indexOf('export type SourceProvisioningExpectedPolicy', policyStart);
-    const invalidInitialization = `${source.slice(0, policyStart)}
-export const SourceProvisioningExpectedPolicySchema = Schema.Struct(
-  Struct.pick(SourceProvisioningPolicySchema.fields, [
-    'customerConfigurationId', 'externalScope', 'issuer', 'namespace', 'unitRef', 'locations',
-  ]),
-);
-${source.slice(policyEnd)}`;
+
+it.live('rejects unsafe payload transforms and eager policy initialization across the Inventory boundary', () =>
+  Effect.gen(function* publicProvisioningContract() {
+    const root = yield* publicationFixture(['inventory']);
+    yield* write(
+      root,
+      'verticals/inventory/package.json',
+      JSON.stringify({
+        exports: { './source-provisioning': './shared/domain/source-provisioning.ts' },
+        modernjs: {
+          appId: 'inventory',
+          ontosModule: { manifest: './vertical.manifest.ts', moduleId: 'commerce.inventory' },
+        },
+        name: '@app/inventory',
+      }),
+    );
+    const consumer = 'apps/shell-super-app/src/api/inventory-provisioning.ts';
+    yield* write(
+      root,
+      consumer,
+      "import { ProvisionSourceStockItemPayloadSchema } from '@app/inventory/source-provisioning';",
+    );
+    const contract = 'verticals/inventory/shared/domain/source-provisioning.ts';
+    const policy = 'Schema.Struct({ issuer: SourceProvisioningPolicySchema.fields.issuer })';
+    const payload = `Schema.Struct({
+      ...ProvisionSourceStockItemInputSchema.fields,
+      expectedPolicy: ProvisionSourceStockItemInputSchema.fields.expectedPolicy.pipe(Schema.decode({ decode: canonicalTerms, encode: canonicalTerms })),
+    })`;
+    const source = `import { Schema, SchemaGetter, Struct } from 'effect';
+const SourceProvisioningPolicySchema = Schema.Struct({ issuer: Schema.String });
+const SourceProvisioningExpectedPolicySchema = ${policy};
+const ProvisionSourceStockItemInputSchema = Schema.Struct({ expectedPolicy: SourceProvisioningExpectedPolicySchema });
+const canonicalTerms = SchemaGetter.transform((value) => value);
+export const ProvisionSourceStockItemPayloadSchema = ${payload};`;
+    yield* write(root, contract, source);
+    yield* checkModuleEntrypointBoundaries(root);
+    const invalidPayload = source.replace(
+      payload,
+      `ProvisionSourceStockItemInputSchema.mapFields(
+      (fields) => ({ ...fields, expectedPolicy: fields.expectedPolicy.pipe(Schema.decode({ decode: canonicalTerms, encode: canonicalTerms })) }),
+      { unsafePreserveChecks: true },
+    )`,
+    );
+    const invalidInitialization = source.replace(
+      policy,
+      "Schema.Struct(Struct.pick(SourceProvisioningPolicySchema.fields, ['issuer']))",
+    );
     for (const invalid of [invalidPayload, invalidInitialization]) {
       yield* write(root, contract, invalid);
       const rejected = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
       expect(Exit.findErrorOption(rejected)).toMatchObject({ value: { _tag: 'ModuleEntrypointBoundaryError' } });
+      if (Exit.isFailure(rejected)) {
+        expect(Cause.pretty(rejected.cause)).toContain(`foreign private implementation ${contract}`);
+      }
     }
   }),
 );

@@ -139,10 +139,3 @@ export const requireLaunchCommitmentProtection = (
       reason: 'owner_enforceable_reservation_protection_required',
     }),
   );
-
-export const inventoryLaunchCapabilityKeys = [
-  'single_customer_configuration_backend',
-  'exact_selection_stock_item_binding',
-  'quantity_and_unit_preservation',
-  'owner_enforceable_reservation_protection',
-] as const;

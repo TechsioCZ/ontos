@@ -1,3 +1,11 @@
+import {
+  handleReactivateProductCategory,
+  reactivateProductCategoryAction,
+} from '../../src/actions/reactivate-product-category.action.ts';
+import {
+  handleSetProductCategoryAssignments,
+  setProductCategoryAssignmentsAction,
+} from '../../src/actions/set-product-category-assignments.action.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -63,7 +71,14 @@ const productRef = {
   resourceType: 'commerce.catalog.product',
   tenantId,
 } as const;
-const category = { categoryRef, lifecycle: 'ACTIVE', name: 'Wall shelves', revision: 1 } as const;
+const category = {
+  categoryRef,
+  hidden: false,
+  lifecycle: 'ACTIVE',
+  name: 'Wall shelves',
+  position: 0,
+  revision: 1,
+} as const;
 const scope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     authContextRef: 'job:category-actions:run:1',
@@ -79,9 +94,11 @@ const defaultServices: CategoryPersistence = {
   addAssignment: unexpected,
   createCategory: unexpected,
   moveCategory: unexpected,
+  reactivateCategory: unexpected,
   removeAssignment: unexpected,
   renameCategory: unexpected,
   retireCategory: unexpected,
+  setAssignments: unexpected,
 };
 
 const context = <Events extends DomainEventContractMap>(
@@ -234,7 +251,73 @@ describe('Catalog Product Category Actions', () => {
     ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it('keeps six exact tenant Actions idempotent and legal-entity independent', () => {
+  it.effect('notifies once for a hidden reactivation without exposing its contents, never for a no-op', () =>
+    withUnrecordedStaffWrites(
+      Effect.gen(function* reactivationNotice() {
+        for (const changed of [true, false]) {
+          const run = context(
+            'test',
+            {
+              reactivateCategory: () =>
+                Effect.succeed({
+                  _tag: 'reactivated',
+                  category: { ...category, hidden: true },
+                  changed,
+                  hierarchyRevision: 7,
+                }),
+            },
+            reactivateProductCategoryAction.descriptor.domainEvents,
+          );
+          yield* handleReactivateProductCategory({ categoryRef, expectedRevision: 1, reason: 'Restore' }, run.value);
+          expect(run.events).toEqual(changed ? ['commerce.catalog.product-category-reactivated.v1'] : []);
+          expect(
+            run.notices.map(({ message }) =>
+              Schema.decodeUnknownSync(CategoryChangedPayloadSchema)(message.payloadJson),
+            ),
+          ).toEqual(changed ? [{ categoryRef, changeKind: 'REACTIVATED', revision: 7, tenantId }] : []);
+        }
+      }),
+    ),
+  );
+
+  it.effect('keeps every assignment fact but wakes Search once per revision, including last removal', () =>
+    Effect.gen(function* assignmentNotices() {
+      const previous = { ...categoryRef, resourceId: otherTenantId };
+      for (const { added, removed } of [
+        { added: [categoryRef], removed: [previous] },
+        { added: [], removed: [previous] },
+        { added: [], removed: [] },
+      ]) {
+        const run = context(
+          'test',
+          { setAssignments: () => Effect.succeed({ _tag: 'set', added, assignmentRevision: 9, productRef, removed }) },
+          setProductCategoryAssignmentsAction.descriptor.domainEvents,
+        );
+        yield* handleSetProductCategoryAssignments({ categoryRefs: added, productRef, reason: 'Replace' }, run.value);
+        expect(run.events).toEqual([
+          ...added.map(() => 'commerce.catalog.product-category-assignment-added.v1'),
+          ...removed.map(() => 'commerce.catalog.product-category-assignment-removed.v1'),
+        ]);
+        expect(
+          run.notices.map(({ message }) => Schema.decodeUnknownSync(CategoryChangedPayloadSchema)(message.payloadJson)),
+        ).toEqual(
+          removed.length
+            ? [
+                {
+                  categoryRef: added.length ? categoryRef : previous,
+                  changeKind: added.length ? 'ASSIGNMENT_ADDED' : 'ASSIGNMENT_REMOVED',
+                  productRef,
+                  revision: 9,
+                  tenantId,
+                },
+              ]
+            : [],
+        );
+      }
+    }),
+  );
+
+  it('keeps eight exact tenant Actions idempotent and legal-entity independent', () => {
     for (const action of [
       createProductCategoryAction,
       renameProductCategoryAction,
@@ -242,6 +325,8 @@ describe('Catalog Product Category Actions', () => {
       retireProductCategoryAction,
       addProductCategoryAssignmentAction,
       removeProductCategoryAssignmentAction,
+      reactivateProductCategoryAction,
+      setProductCategoryAssignmentsAction,
     ]) {
       expect(action.descriptor.idempotency).toBe('required');
       expect(action.descriptor.legalEntityScope).not.toBe('required');

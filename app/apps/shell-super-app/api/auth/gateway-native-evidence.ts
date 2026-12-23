@@ -27,6 +27,7 @@ export type OriginalAction = InstalledContract['manifest']['publicSurface']['act
 export interface NativeWorkloadInput {
   readonly binding: GatewayModuleBinding;
   readonly destination: InstalledContract;
+  readonly executorJobKey?: string | null;
   readonly rule: GatewayRegisteredWorkloadRule;
   readonly source: InstalledContract;
   readonly subject: WorkloadSubject;
@@ -34,9 +35,11 @@ export interface NativeWorkloadInput {
 export interface NativeAssertionInput {
   readonly binding: GatewayModuleBinding;
   readonly destination: InstalledContract;
+  readonly executorJobKey?: string | null;
   readonly rule: GatewayRegisteredWorkloadRule;
   readonly source: InstalledContract;
   readonly sourceAccess: ModuleEntrypointAccess;
+  readonly sourceJobKey?: string | null;
   readonly sourcePrincipal: TrustedPrincipalContext;
   readonly subject: AssertionSubject;
   readonly workload: RegisteredGatewayWorkload;
@@ -49,6 +52,7 @@ export interface HistoricalAdmissionPolicy {
 export interface NativeRecoveryInput {
   readonly binding: GatewayModuleBinding;
   readonly destination: InstalledContract;
+  readonly executorJobKey?: string | null;
   readonly historical: HistoricalAdmissionPolicy;
   readonly originalAction: OriginalAction;
   readonly recoveryOf: NonNullable<GatewayRegisteredWorkloadRule['recoveryOf']>;

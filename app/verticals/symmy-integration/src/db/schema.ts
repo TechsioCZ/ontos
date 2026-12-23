@@ -47,6 +47,7 @@ export const SYMMY_INTEGRATION_TABLES = [
   'job_notifications',
   'job_retention_tombstones',
   'job_routes',
+  'media_assets',
   'membership_source_orders',
   'privacy_measure_executions',
   'route_enrollment_records',
@@ -88,10 +89,14 @@ export const gatewayAssertionRedemptions = symmyIntegrationSchema.table(
 const durableRoutes = [
   'adminCustomerExport',
   'adminCustomers',
+  'adminOrders',
   'adminProducts',
   'adminRegions',
+  'categoriesBatch',
   'customerGroupsBatch',
   'inventoryStockBatch',
+  'invoicesBatch',
+  'priceListCustomersBatch',
   'priceLists',
   'customerGroupCustomersBatch',
   'customersBatch',
@@ -153,7 +158,7 @@ export const symmyJobRoutes = symmyIntegrationSchema.table.withRLS(
         ${table.routeKey} = 'customerGroupCustomersBatch'
         and ${table.routeCode} is not null and char_length(${table.routeCode}) between 1 and 300
       ) or (
-        ${table.routeKey} in ('customersBatch', 'priceListsBatchUpsert', 'productsBatch', 'customerGroupsBatch', 'inventoryStockBatch', 'adminCustomers', 'adminProducts', 'adminRegions', 'priceLists', 'assortmentRulesFixtureBatch', 'sellerVatDeclarationsFixtureBatch') and ${table.routeCode} is null
+        ${table.routeKey} in ('categoriesBatch', 'customersBatch', 'priceListsBatchUpsert', 'productsBatch', 'customerGroupsBatch', 'inventoryStockBatch', 'priceListCustomersBatch', 'invoicesBatch', 'adminCustomers', 'adminOrders', 'adminProducts', 'adminRegions', 'priceLists', 'assortmentRulesFixtureBatch', 'sellerVatDeclarationsFixtureBatch') and ${table.routeCode} is null
       ) or (
         ${table.routeKey} = 'adminCustomerExport'
         and ${table.routeCode} is null and ${table.legalEntityId} is not null
@@ -434,7 +439,9 @@ export const symmySyncAdmissions = symmyIntegrationSchema.table.withRLS(
     principalId: uuid('principal_id').notNull(),
     retentionReceipt: jsonb('retention_receipt').$type<typeof SyncRetentionReceiptSchema.Encoded>(),
     routeId: uuid('route_id').notNull(),
-    routeKey: text('route_key', { enum: ['customerGroupsBatch', 'inventoryStockBatch'] }).notNull(),
+    routeKey: text('route_key', {
+      enum: ['customerGroupsBatch', 'inventoryStockBatch', 'invoicesBatch', 'priceListCustomersBatch'],
+    }).notNull(),
     routeRevision: text('route_revision').notNull(),
     tenantId: uuid('tenant_id').notNull(),
   },
@@ -442,7 +449,7 @@ export const symmySyncAdmissions = symmyIntegrationSchema.table.withRLS(
     unique('symmy_sync_admissions_request_uq').on(table.tenantId, table.routeId, table.idempotencyDigest),
     check(
       'symmy_sync_admissions_route_key_ck',
-      sql`${table.routeKey} in ('customerGroupsBatch', 'inventoryStockBatch')`,
+      sql`${table.routeKey} in ('customerGroupsBatch', 'inventoryStockBatch', 'invoicesBatch', 'priceListCustomersBatch')`,
     ),
     foreignKey({
       columns: [table.tenantId, table.routeId],
@@ -556,6 +563,29 @@ export const symmyMembershipSourceOrders = symmyIntegrationSchema.table.withRLS(
   ],
 );
 
+/**
+ * Which Media Asset an image URL of a route became, so an image already stored is not fetched again. The ERP signals a
+ * changed picture by a new URL, so a row is written once. Only the worker's routines read and write it.
+ */
+export const symmyMediaAssets = symmyIntegrationSchema.table.withRLS(
+  'media_assets',
+  {
+    assetId: uuid('asset_id').notNull(),
+    contentSha256: text('content_sha256').notNull(),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }).defaultNow().notNull(),
+    routeId: uuid('route_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    url: text('url').notNull(),
+    urlDigest: text('url_digest').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.routeId, table.urlDigest], name: 'symmy_media_assets_pk' }),
+    check('symmy_media_assets_url_digest_ck', sql`${table.urlDigest} ~ '^[0-9a-f]{64}$'`),
+    check('symmy_media_assets_content_ck', sql`${table.contentSha256} ~ '^[0-9a-f]{64}$'`),
+    ...tenantRlsPolicies('symmy_media_assets_tenant', table.tenantId),
+  ],
+);
+
 /** Minimal owner receipt link for a new Core attempt returning an already accepted business admission. */
 export const symmySyncAdmissionAttempts = symmyIntegrationSchema.table.withRLS(
   'sync_admission_attempts',
@@ -585,6 +615,7 @@ export const symmyIntegrationRelations = defineRelations({
   symmyJobPrivacyExecutions,
   symmyJobRetentionTombstones,
   symmyJobRoutes,
+  symmyMediaAssets,
   symmyMembershipSourceOrders,
   symmyRouteEnrollmentRecords,
   symmyRoutePriceReadSources,

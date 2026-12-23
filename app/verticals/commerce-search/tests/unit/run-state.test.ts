@@ -1,8 +1,9 @@
+import { contentPageChoice } from '../../src/projection/groups/page-choice.ts';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { ScopedRoutineInvocationError, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
@@ -115,7 +116,7 @@ describe('projection run state', () => {
         attributeRoleBindings: binding,
         expectedConfigurationGeneration: 7,
         expectedProfileFingerprint: 'profile',
-        groupUnits,
+        groupUnits: groupUnits.map((unit) => ({ ...unit, pageChoice: Option.none() })),
         laneId,
       };
       const plan = {
@@ -194,7 +195,15 @@ describe('projection run state', () => {
           seal.coreInvalidationRevision,
           deadlineIso,
         ],
-        [tenantId, legalEntityId, laneId, boundJson(binding), 7, 'profile', boundJson(groupUnits)],
+        [
+          tenantId,
+          legalEntityId,
+          laneId,
+          boundJson(binding),
+          7,
+          'profile',
+          boundJson(groupUnits.map((unit) => ({ ...unit, channel: null, storefrontApplicationId: null }))),
+        ],
         [
           tenantId,
           legalEntityId,
@@ -297,6 +306,24 @@ describe('projection run state', () => {
     }),
   );
 
+  it.effect('passes the Content choice through lane promotion', () =>
+    Effect.gen(function* promotionChoice() {
+      const { scoped, statements } = recording();
+      const unit = { group: 'CONTENT', languageTag: 'cs', profileFingerprint: 'profile', storefrontAppId: 'shop' };
+      const pageChoice = contentPageChoice('B2C', sliceA);
+      yield* makeRunState(scoped(legalEntityId)).promoteLane({
+        attributeRoleBindings: binding,
+        expectedConfigurationGeneration: 7,
+        expectedProfileFingerprint: 'profile',
+        groupUnits: [{ ...unit, pageChoice }],
+        laneId,
+      });
+      expect(statements.at(-1)?.params.at(-1)).toEqual(
+        boundJson([{ channel: 'B2C', ...unit, storefrontApplicationId: sliceA }]),
+      );
+    }),
+  );
+
   it.effect('passes the generation the wanted units were computed under to attach', () =>
     Effect.gen(function* attachGeneration() {
       const { scoped, statements } = recording();
@@ -305,13 +332,6 @@ describe('projection run state', () => {
     }),
   );
 
-  /*
-   * D26 design section 4: a lane promotes only while every group unit the active configuration names for its slice
-   * serves, and the slice then points at exactly those. The runner's attach fills or clears a pointer and, under the
-   * same generation, moves it to the serving unit of a changed wanted profile (point 5 of the C12 review): a release
-   * can change a group profile or analyzer without a new Product lane or an activation. Its retirement keeps a unit a
-   * pending configuration holds.
-   */
   it.effect('refuses enrollment when the bound metric is missing from the owner layout', () =>
     Effect.gen(function* invalidMetricLayout() {
       const { scoped, statements } = recording();

@@ -7,6 +7,7 @@ import type {
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import type { Labels } from '../storefront/labels.ts';
 import { amountOf } from '../storefront/amount.ts';
+import { searchUrlOf } from './search-url.ts';
 import type { SearchPanel } from './search-panel.ts';
 import type { SearchRefusal } from './search-wire.ts';
 
@@ -30,6 +31,47 @@ export const SearchLink = ({
 export const SearchRefusalView = ({ labels, reason }: Words & { readonly reason: SearchRefusal }) => (
   <StatusText status="error">{labels.search.refusal[reason]}</StatusText>
 );
+type Listing = Extract<StorefrontProductSearchResponse, { state: 'results' }>;
+type Item = Listing['items'][number];
+const ProductMetrics = ({
+  exactChoice,
+  labels,
+  language,
+  prices,
+  scope,
+  stock,
+}: Locale & {
+  readonly exactChoice: boolean;
+  readonly prices: Item['prices'];
+  readonly scope: Listing['metricScope'];
+  readonly stock: Item['stock'];
+}) => {
+  const { results, stock: words } = labels.search;
+  const product = scope === 'PRODUCT_LEVEL';
+  // The contract gives no ordering or minimum marker for multiple prices. Never pick a sibling by position.
+  const onlyPrice = product && !exactChoice && prices?.length === 1 ? prices[0] : undefined;
+  return (
+    <>
+      {stock !== undefined && (
+        <p>{product ? words.wholeProduct.replace('{state}', () => words[stock.state]) : words[stock.state]}</p>
+      )}
+      {prices?.length === 0 && <p>{results.noPrice}</p>}
+      {onlyPrice !== undefined && (
+        <p>
+          {results.fromPrice.replace('{price}', () => amountOf(language, onlyPrice.amount, onlyPrice.currencyCode))}
+        </p>
+      )}
+      {product && !exactChoice && prices !== undefined && prices.length > 1 && <p>{results.productPrices}</p>}
+      {prices?.map((price) => (
+        <p key={`${price.variantId}:${price.packageId ?? ''}`}>
+          {price.packageId === undefined ? results.variantPrice : results.packagePrice}{' '}
+          {scope !== undefined && `${price.variantId} ${price.packageId ?? ''} `}
+          {amountOf(language, price.amount, price.currencyCode)}
+        </p>
+      ))}
+    </>
+  );
+};
 export const ProductHits = ({
   answer,
   labels,
@@ -63,21 +105,21 @@ export const ProductHits = ({
                   </p>
                 ),
             )}
-            {stock !== undefined && <p>{labels.search.stock[stock.state]}</p>}
-            {prices?.length === 0 && <p>{results.noPrice}</p>}
-            {prices?.map((price) => (
-              <p key={`${price.variantId}:${price.packageId ?? ''}`}>
-                {price.packageId === undefined ? results.variantPrice : results.packagePrice}{' '}
-                {amountOf(language, price.amount, price.currencyCode)}
-              </p>
-            ))}
+            <ProductMetrics
+              exactChoice={exactTarget !== undefined}
+              labels={labels}
+              language={language}
+              prices={prices}
+              scope={answer.metricScope}
+              stock={stock}
+            />
           </li>
         ))}
       </ol>
     </section>
   );
 };
-export const CategoryHits = ({ group, labels }: Words & { readonly group: Results['categories'] }) =>
+export const CategoryHits = ({ group, labels, language }: Locale & { readonly group: Results['categories'] }) =>
   group.state === 'disabled' || group.items.length === 0 ? null : (
     <section>
       <h2>{labels.search.results.categories}</h2>
@@ -85,6 +127,11 @@ export const CategoryHits = ({ group, labels }: Words & { readonly group: Result
         {group.items.map((item) => (
           <li key={item.categoryId}>
             <SearchLink {...item} labels={labels} />
+            {item.link.state === 'available' && (
+              <Link href={searchUrlOf({ categoryId: item.categoryId, filters: {}, language, query: '' })}>
+                {labels.search.results.products}
+              </Link>
+            )}
           </li>
         ))}
       </ol>
@@ -156,7 +203,7 @@ export const SearchResultsView = ({
             {slot === 'CONTENT' ? (
               <ContentHits group={results.content} labels={labels} />
             ) : (
-              <CategoryHits group={results.categories} labels={labels} />
+              <CategoryHits group={results.categories} labels={labels} language={language} />
             )}
           </div>
         );

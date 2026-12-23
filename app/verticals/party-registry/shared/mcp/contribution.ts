@@ -2,6 +2,8 @@ import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime';
 
 export const partyRegistryMcpContribution = defineOntosMcpContribution({
   actions: {
+    // Introduced by main #2289; hidden until its agent tool text is designed.
+    'replace-party-official-identifier': OntosMcpHidden,
     // Commerce's enrollment workload accepts verified retail evidence; never an agent tool.
     'accept-retail-enrollment-evidence': 'hidden',
     'add-contact-point': { title: { cs: 'Přidat kontakt subjektu', en: 'Add a party contact' } },
@@ -117,6 +119,8 @@ export const partyRegistryMcpContribution = defineOntosMcpContribution({
   legalEntityWriteRelations: ['counterparty_manager'],
   page: '/contacts',
   reads: {
+    // Introduced by main #2289; hidden until its agent tool text is designed.
+    'source-contact-points': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'contact-point-counterparty-link': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.

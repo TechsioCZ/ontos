@@ -48,6 +48,8 @@ import { ContentRefSchema } from '../resources/content.ts';
 /** Content stores a Catalog reference without asking Catalog, and says so. */
 const unverified = Schema.Literal('NOT_VERIFIED_BY_CONTENT');
 const subjects = Schema.Array(ProductSubjectSchema);
+/** The id of a Core Media public-use grant; the file it names is read from Core Media, never from this API. */
+const publicMediaId = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 
 /**
  * A link as judged at this read. An unusable one carries, in its place in the text, neither the address nor the target
@@ -104,7 +106,9 @@ const generalBlocks = [
   block(comparisonTableFields(spans, column, row)),
   spans.pipe(questionAnswerFields, block),
   block(testResultFields(spans, source)),
-  block({ ...mediaPlacementFields(spans), image: articleImage }),
+  spans.pipe(mediaPlacementFields, (fields) =>
+    block({ ...fields, image: articleImage, publicId: Schema.optionalKey(publicMediaId) }),
+  ),
 ] as const;
 
 const publishedAttribution = Schema.Struct({ ...attributionFields(source), subjects });
@@ -159,6 +163,10 @@ export const PublishedDependenciesSchema = Schema.Struct({
  * none of them is a statement that the thing exists, is current, visible or offered.
  *
  * Linked article images carry their governed rendition path. An asset reference alone never grants delivery.
+ * A media placement names a Core Media asset and carries the words written for it. No member here says that the asset
+ * exists or is usable or grants a download. `publicId` is present only while Core Media answered a current public-use
+ * grant for this storefront; the text's `mediaPublicUse` (on `StorefrontContent`) says whether Core Media answered. The words stay readable whatever becomes
+ * of the file. A placement naming a data block is about that block's products too.
  */
 export const PublishedContentSchema = Schema.Struct({
   attribution: Schema.optionalKey(publishedAttribution),

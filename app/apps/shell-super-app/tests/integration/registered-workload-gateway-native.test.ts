@@ -546,12 +546,13 @@ const partyCalls = [
   { ...privacyRecoveryRule, allowRecoverySource: false },
   privacyRecoveryRule,
 ];
+const sourceFactsJobKey = 'privacy.core.organization-business-source-facts';
 const privacyCalls = [
   {
     audience: sourceApp,
     declarationKey: sourceFactsCapability,
     entrypointKey: sourceFactsKey,
-    jobKey: 'privacy.core.organization-business-source-facts',
+    jobKey: sourceFactsJobKey,
     legalEntityScope: 'required',
     schemaVersion: sourceFactsVersion,
     sourceWorkloadKey: organizationBusinessWorkload,
@@ -982,7 +983,7 @@ it.live(
           sql`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status) values(${legalEntityId}::uuid,${tenantId}::uuid,'Native company','CZ','1','active'),(${foreignLegalEntityId}::uuid,${otherTenantId}::uuid,'Foreign company','CZ','2','active')`,
         );
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${originalPrincipal}::uuid,${tenantId}::uuid,'integration','Original integration','active'),(${machinePrincipal}::uuid,${tenantId}::uuid,'system','Receiver system','active'),(${modulePrincipal}::uuid,${tenantId}::uuid,'service','Source deployment','active'),(${tenantOperator}::uuid,${tenantId}::uuid,'human','Tenant operator','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${originalPrincipal}::uuid,${tenantId}::uuid,'integration','Original integration','active',null),(${machinePrincipal}::uuid,${tenantId}::uuid,'system','Receiver system','active',${workerKey}),(${modulePrincipal}::uuid,${tenantId}::uuid,'service','Source deployment','active',null),(${tenantOperator}::uuid,${tenantId}::uuid,'human','Tenant operator','active',null)`,
         );
         yield* insert(
           sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${originalAuthBinding}::uuid,${tenantId}::uuid,${originalPrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key','retired-ingress-key','active'),(${moduleAuthBinding}::uuid,${tenantId}::uuid,${modulePrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${providerKey},'active')`,
@@ -1006,7 +1007,7 @@ it.live(
           sql`grant insert,select on public.registered_gateway_redemptions to party_registry_runtime,ontos_runtime`,
         );
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${privacyMachine}::uuid,${tenantId}::uuid,'system','Privacy system','active'),(${partyModulePrincipal}::uuid,${tenantId}::uuid,'service','Party module','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${privacyMachine}::uuid,${tenantId}::uuid,'system','Privacy system','active',${privacyNormalRule.jobKey}),(${partyModulePrincipal}::uuid,${tenantId}::uuid,'service','Party module','active',null)`,
         );
         yield* insert(
           sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${partyModulePrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${partyProviderKey},'active')`,
@@ -1020,7 +1021,7 @@ it.live(
         const sourceFactsMachine = yield* crypto.uuidV4();
         const privacyModulePrincipal = yield* crypto.uuidV4();
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${sourceFactsMachine}::uuid,${tenantId}::uuid,'system','Symmy processing source facts','active'),(${privacyModulePrincipal}::uuid,${tenantId}::uuid,'service','Privacy module','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${sourceFactsMachine}::uuid,${tenantId}::uuid,'system','Symmy processing source facts','active',${sourceFactsJobKey}),(${privacyModulePrincipal}::uuid,${tenantId}::uuid,'service','Privacy module','active',null)`,
         );
         yield* insert(
           sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenantId}::uuid,${privacyModulePrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${privacyProviderKey},'active')`,
@@ -1216,6 +1217,41 @@ it.live(
               },
             },
           }));
+        /** The same release in which a module declares the job as one of its system workloads, so it is enrolled for. */
+        const enrolling = (jobKey: string) =>
+          replacing(sourceApp, (contract) => ({ manifest: { ...contract.manifest, systemWorkloads: [jobKey] } }));
+        /** A system Principal enrolled for another job that holds the same owner workload. */
+        const holderOfAnotherJob = Effect.fn('NativeRegisteredGateway.holderOfAnotherJob')(function* holder(
+          workloadKey: string,
+        ) {
+          const principalId = yield* crypto.uuidV4();
+          const anotherJobKey = `another.job.${principalId}`;
+          yield* insert(
+            sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${principalId}::uuid,${tenantId}::uuid,'system','Another job','active',${anotherJobKey})`,
+          );
+          yield* insert(
+            sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${principalId}::uuid,${workloadKey},${yield* crypto.uuidV4()}::uuid,'active')`,
+          );
+          return {
+            end: insert(sql`update core.principals set status='archived' where principal_id=${principalId}::uuid`),
+            principalId,
+          };
+        });
+        /** A row the database refuses today: a system Principal that records no job. No lookup may take it. */
+        const withoutRecordedJob = <A, E, R>(principalId: string, jobKey: string, check: Effect.Effect<A, E, R>) =>
+          Effect.gen(function* unrecorded() {
+            yield* insert(
+              sql`alter table core.principals drop constraint if exists core_principals_system_workload_required_ck`,
+            );
+            yield* insert(
+              sql`update core.principals set system_workload_key=null where principal_id=${principalId}::uuid`,
+            );
+            const result = yield* check;
+            yield* insert(
+              sql`update core.principals set system_workload_key=${jobKey} where principal_id=${principalId}::uuid`,
+            );
+            return result;
+          });
         const admission = {
           _tag: 'RegisteredAdmission' as const,
           actionInvocationId: admissionId,
@@ -1346,6 +1382,20 @@ it.live(
           ([catalog, reason]) => nestedWith(catalog).pipe(Effect.map((refusal) => expect(refusal).toBe(reason))),
           { discard: true },
         );
+        // Two jobs may share one owner workload. A job an installed module declares takes the receiver enrolled for it;
+        // for any other job the holders record nothing that tells them apart.
+        const otherPrivacyJob = yield* holderOfAnotherJob(privacyWorkload);
+        const privacyJobDeclared = enrolling(privacyNormalRule.jobKey);
+        expect(yield* nestedWith(installed)).toBe('workload_binding_not_active');
+        expect(yield* nestedWith(privacyJobDeclared)).toBe('issued');
+        yield* otherPrivacyJob.end;
+        expect(yield* withoutRecordedJob(privacyMachine, privacyNormalRule.jobKey, nestedWith(installed))).toBe(
+          'workload_binding_not_active',
+        );
+        const otherSourceJob = yield* holderOfAnotherJob(targetWorkload);
+        expect(yield* nestedWith(installed)).toBe('workload_binding_not_active');
+        expect(yield* nestedWith(enrolling(workerKey))).toBe('issued');
+        yield* otherSourceJob.end;
         // A module cannot present a source assertion addressed to another module: Party's assertion in Privacy's hands
         // is not authenticated at all. With an assertion that is its own, a module whose contract does not declare
         // the call is refused by the call policy.
@@ -2234,51 +2284,74 @@ it.live(
         expect((yield* decide(workerScope)).outcome).toBe('DENIED');
         expect(readVerifiedGatewayWorkload(workerScope)?.claimId).toBe('native-claim');
         const enrolled = makeSystemPrincipalContextResolver(runtime);
+        yield* insert(
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.uuidV4()}::uuid,${tenantId}::uuid,${machinePrincipal}::uuid,${workerKey},${yield* crypto.uuidV4()}::uuid,'active')`,
+        );
         expect(
           (yield* enrolled.resolveEnrolled({
-            registration: registerSystemWorkload({ jobKey: targetWorkload }),
+            registration: registerSystemWorkload({ jobKey: workerKey }),
             runReference: admissionId,
             tenantId,
           })).principalId,
         ).toBe(machinePrincipal);
         const otherMachine = yield* crypto.uuidV4();
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${otherMachine}::uuid,${otherTenantId}::uuid,'system','Other tenant machine','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${otherMachine}::uuid,${otherTenantId}::uuid,'system','Other tenant machine','active',${workerKey})`,
         );
         yield* insert(
-          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.uuidV4()}::uuid,${otherTenantId}::uuid,${otherMachine}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
+          sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${yield* crypto.uuidV4()}::uuid,${otherTenantId}::uuid,${otherMachine}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active'),(${yield* crypto.uuidV4()}::uuid,${otherTenantId}::uuid,${otherMachine}::uuid,${workerKey},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
         expect(
           (yield* enrolled.resolveEnrolled({
-            registration: registerSystemWorkload({ jobKey: targetWorkload }),
+            registration: registerSystemWorkload({ jobKey: workerKey }),
             runReference: admissionId,
             tenantId: otherTenantId,
           })).principalId,
         ).toBe(otherMachine);
         const ambiguousMachine = yield* crypto.uuidV4();
         const ambiguousBinding = yield* crypto.uuidV4();
+        const otherWorkerKey = `${workerKey}.other`;
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${ambiguousMachine}::uuid,${tenantId}::uuid,'system','Ambiguous machine','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${ambiguousMachine}::uuid,${tenantId}::uuid,'system','Ambiguous machine','active',${otherWorkerKey})`,
         );
         yield* insert(
           sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${ambiguousBinding}::uuid,${tenantId}::uuid,${ambiguousMachine}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
+        // Holding the same owner workload for another job never makes a Principal this worker's identity.
         expect(
-          Exit.isFailure(
-            yield* Effect.exit(
-              enrolled.resolveEnrolled({
-                registration: registerSystemWorkload({ jobKey: targetWorkload }),
-                runReference: admissionId,
-                tenantId,
-              }),
-            ),
-          ),
-        ).toBe(true);
+          (yield* enrolled.resolveEnrolled({
+            registration: registerSystemWorkload({ jobKey: workerKey }),
+            runReference: admissionId,
+            tenantId,
+          })).principalId,
+        ).toBe(machinePrincipal);
         expect(Exit.isFailure(yield* Effect.exit(issue(admission)))).toBe(true);
+        const jobDeclared = enrolling(workerKey);
+        const admittedWith = (catalog: typeof installed, expectedPrincipalId = machinePrincipal) =>
+          refusalOf(issue({ ...admission, expectedPrincipalId }, 'party-registry', providerKey, 'subject', catalog));
+        expect(yield* admittedWith(jobDeclared)).toBe('issued');
         expect(yield* systemPrincipalDisableRefused(ambiguousMachine)).toBe(true);
         yield* insert(
           sql`update core.access_workload_bindings set status='revoked',revoked_at=now() where binding_id=${ambiguousBinding}::uuid`,
         );
+        expect(yield* withoutRecordedJob(machinePrincipal, workerKey, admittedWith(installed))).toBe(
+          'workload_binding_not_active',
+        );
+        expect(
+          Exit.isFailure(
+            yield* withoutRecordedJob(
+              machinePrincipal,
+              workerKey,
+              Effect.exit(
+                enrolled.resolveEnrolled({
+                  registration: registerSystemWorkload({ jobKey: workerKey }),
+                  runReference: admissionId,
+                  tenantId,
+                }),
+              ),
+            ),
+          ),
+        ).toBe(true);
         const beforeRevoke = yield* issue(admission);
         const beforePrincipal = yield* receive(beforeRevoke.token);
         const beforeScope = yield* receiverScopes.resolve({
@@ -2302,6 +2375,8 @@ it.live(
           sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${renewedAmbiguousBinding}::uuid,${tenantId}::uuid,${ambiguousMachine}::uuid,${targetWorkload},${yield* crypto.uuidV4()}::uuid,'active')`,
         );
         yield* registerCompany(renewedAmbiguousBinding);
+        // Alone, the other job's Principal is no executor of a declared job.
+        expect(yield* admittedWith(jobDeclared, ambiguousMachine)).toBe('workload_binding_not_active');
         expect(Exit.isFailure(yield* Effect.exit(issue(admission)))).toBe(true);
 
         const currentWriteAdmission = {
@@ -2335,7 +2410,7 @@ it.live(
         const recoveryBindingId = yield* crypto.uuidV4();
         const recoveryIncarnation = yield* crypto.uuidV4();
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${recoveryPrincipalId}::uuid,${tenantId}::uuid,'system','Independent receipt actor','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${recoveryPrincipalId}::uuid,${tenantId}::uuid,'system','Independent receipt actor','active',${recoveryRule.jobKey})`,
         );
         yield* insert(
           sql`insert into core.access_workload_bindings(binding_id,tenant_id,principal_id,workload_key,incarnation,status) values(${recoveryBindingId}::uuid,${tenantId}::uuid,${recoveryPrincipalId}::uuid,${recoveryWorkload},${recoveryIncarnation}::uuid,'active')`,
@@ -2379,6 +2454,16 @@ it.live(
           },
         };
         const recovered = yield* issue(admissionRecovery);
+        expect(recovered.machineContext?.principalId).toBe(recoveryPrincipalId);
+        const otherReceiptJob = yield* holderOfAnotherJob(recoveryWorkload);
+        const recoveredWith = (catalog: typeof installed) =>
+          refusalOf(issue(admissionRecovery, 'party-registry', providerKey, 'subject', catalog));
+        expect(yield* recoveredWith(installed)).toBe('workload_binding_not_active');
+        expect(yield* recoveredWith(enrolling(recoveryRule.jobKey))).toBe('issued');
+        yield* otherReceiptJob.end;
+        expect(yield* withoutRecordedJob(recoveryPrincipalId, recoveryRule.jobKey, recoveredWith(installed))).toBe(
+          'workload_binding_not_active',
+        );
         // A recovery call may not name the original write, nor a provider version the receiver does not publish.
         expect(
           yield* refusalOf(
@@ -2413,7 +2498,6 @@ it.live(
             ),
           ),
         ).toBe('registered_workload_unmatched');
-        expect(recovered.machineContext?.principalId).toBe(recoveryPrincipalId);
         const recoveredPrincipal = yield* receive(recovered.token);
         const recoveredScope = yield* receiverScopes.resolve({
           audience: 'party-registry',

@@ -1,10 +1,10 @@
-import { fileURLToPath } from 'node:url';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeCoreDatabase, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Effect, FileSystem, Layer, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -31,16 +31,10 @@ const MIGRATION = '20261208203228_typed-external-obligation-evidence';
 const OBLIGATIONS = sql`"privacy"."external_obligations"`;
 const at = '2026-11-01T10:05:00.000Z';
 
-const statementsOf = Effect.fn('TypedEvidenceMigrationTest.statementsOf')(function* statements(folder: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const text = yield* fs.readFileString(
-    fileURLToPath(new URL(`../../drizzle/${folder}/migration.sql`, import.meta.url)),
+const statementsOf = (folder: string) =>
+  Effect.sync(() =>
+    readMigrationStatements(new URL('../../drizzle/', import.meta.url), folder).map((statement) => statement.trim()),
   );
-  return text
-    .split('--> statement-breakpoint')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
-});
 
 /** One transaction as the database owner, which the migrations run as. */
 const asOwner = (statements: readonly ReturnType<typeof sql>[]) =>

@@ -24,8 +24,8 @@ import {
   makeCustomerPaymentTermEntitlementReadServices,
   makePaymentTermAffectedUseAssessmentServices,
   makePaymentTermsResolutionServices,
-  paymentTermsRoutineAllowlist,
   paymentTermsPersistenceForTransaction,
+  reconciliationPaymentTermRemovalForTransaction,
   verifyPaymentTermsReconciliationOwner,
 } from '../../src/persistence/payment-term-persistence.ts';
 
@@ -126,14 +126,43 @@ const row = (
   currentRevision: number | null,
 ) => ({ current_revision: currentRevision, outcome, payload });
 
+const routineKeys = {
+  assess_payment_term_entitlement_use: 'payment-terms.assess-entitlement-use',
+  persist_customer_payment_terms: 'payment-terms.persist-state',
+  persist_reconciliation_payment_terms: 'payment-terms.persist-reconciliation-state',
+  read_customer_payment_terms: 'payment-terms.read-state',
+  read_reconciliation_payment_terms: 'payment-terms.read-reconciliation-state',
+  reserve_payment_term_retirement: 'payment-terms.reserve-retirement',
+  resolve_legacy_payment_term_grant_intent_v1: 'payment-terms.resolve-legacy-grant-intent',
+  verify_payment_terms_reconciliation_owner: 'payment-terms.reconciliation-owner-verify',
+} as const;
+
+const expectRoutine = (
+  routine: Parameters<CustomerPaymentTermsScopedRoutineInvoker['invoke']>[0],
+  name: keyof typeof routineKeys,
+) => {
+  expect(routine.name).toBe(name);
+  expect(routine.routineKey).toBe(routineKeys[name]);
+  expect(routine.ownerModuleKey).toBe('commerce.customer-context');
+  expect(routine.parameters.slice(0, 2)).toEqual([
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+  ]);
+};
+
 const transactionReturning = (
-  ...responses: readonly (readonly object[])[]
+  ...responses: readonly (readonly [keyof typeof routineKeys, object])[]
 ): CustomerPaymentTermsScopedRoutineInvoker => {
   let index = 0;
   return {
     invoke: (routine) => {
-      const response = responses[index] ?? [];
+      const expected = responses[index];
       index += 1;
+      if (!expected) {
+        return Effect.die(`Unexpected routine: ${routine.name}`);
+      }
+      expectRoutine(routine, expected[0]);
+      const response = [expected[1]];
       return Effect.forEach(response, (item) => Schema.decodeUnknownEffect(Schema.toType(routine.resultSchema))(item), {
         concurrency: 1,
       }).pipe(Effect.orDie);
@@ -159,32 +188,12 @@ const persistenceContext = (invoker: CustomerPaymentTermsScopedRoutineInvoker) =
   scope,
 });
 
-it('declares only immutable scope-injected Customer Payment Terms routines', () => {
-  expect(paymentTermsRoutineAllowlist.map(({ name, routineKey }) => [name, routineKey])).toEqual([
-    ['read_customer_payment_terms', 'payment-terms.read-state'],
-    ['read_reconciliation_payment_terms', 'payment-terms.read-reconciliation-state'],
-    ['assess_payment_term_entitlement_use', 'payment-terms.assess-entitlement-use'],
-    ['persist_customer_payment_terms', 'payment-terms.persist-state'],
-    ['persist_reconciliation_payment_terms', 'payment-terms.persist-reconciliation-state'],
-    ['resolve_legacy_payment_term_grant_intent_v1', 'payment-terms.resolve-legacy-grant-intent'],
-    ['reserve_payment_term_retirement', 'payment-terms.reserve-retirement'],
-    ['verify_payment_terms_reconciliation_owner', 'payment-terms.reconciliation-owner-verify'],
-  ]);
-  for (const routine of paymentTermsRoutineAllowlist) {
-    expect(Object.isFrozen(routine)).toBe(true);
-    expect(routine.ownerModuleKey).toBe('commerce.customer-context');
-    expect(routine.parameters.slice(0, 2)).toEqual([
-      { source: 'tenantId', type: 'uuid' },
-      { source: 'legalEntityId', type: 'uuid' },
-    ]);
-  }
-});
-
 it.effect('derives a PAYMENT_TERMS receipt from the owner routine, never caller evidence', () =>
   Effect.gen(function* paymentTermsOwnerVerification() {
     let invokedValues: readonly unknown[] = [];
     const transaction: CustomerPaymentTermsScopedRoutineInvoker = {
       invoke: (routine, values) => {
+        expectRoutine(routine, 'verify_payment_terms_reconciliation_owner');
         invokedValues = values;
         return Effect.forEach(
           [
@@ -268,6 +277,7 @@ it.effect('counts canonical and alias Payment Terms atomically in one owner snap
     ];
     const invoker: CustomerPaymentTermsScopedRoutineInvoker = {
       invoke: (routine, values) => {
+        expectRoutine(routine, 'assess_payment_term_entitlement_use');
         invocations.push(values);
         return Effect.forEach(
           response,
@@ -310,7 +320,10 @@ it.effect('persists a catalog-validated entitlement with Action attribution and 
       profileRef,
       revision: 2,
     };
-    const transaction = transactionReturning([row('PRESENT', state(), 1)], [row('APPLIED', nextState, 2)]);
+    const transaction = transactionReturning(
+      ['read_customer_payment_terms', row('PRESENT', state(), 1)],
+      ['persist_customer_payment_terms', row('APPLIED', nextState, 2)],
+    );
     const services = makeChangeCustomerPaymentTermsServices(persistenceContext(transaction), {
       resolveDefinitions: () => Effect.succeed([currentDefinition()]),
     });
@@ -339,7 +352,7 @@ it.effect('persists a catalog-validated entitlement with Action attribution and 
 it.effect('rejects a catalog definition that is retired before the requested effective instant', () =>
   Effect.gen(function* retiredDefinition() {
     const services = makeChangeCustomerPaymentTermsServices(
-      persistenceContext(transactionReturning([row('PRESENT', state(), 1)])),
+      persistenceContext(transactionReturning(['read_customer_payment_terms', row('PRESENT', state(), 1)])),
       {
         resolveDefinitions: () =>
           Effect.succeed([
@@ -382,7 +395,7 @@ it.effect('rejects a catalog definition that is retired before the requested eff
 it.effect('fails closed when a new entitlement cannot be verified by the canonical catalog', () =>
   Effect.gen(function* unavailableCatalog() {
     const services = makeChangeCustomerPaymentTermsServices(
-      persistenceContext(transactionReturning([row('PRESENT', state(), 1)])),
+      persistenceContext(transactionReturning(['read_customer_payment_terms', row('PRESENT', state(), 1)])),
     );
     const failure = yield* Effect.flip(
       services.change(
@@ -414,7 +427,12 @@ it.effect('fails closed when a new entitlement cannot be verified by the canonic
 it.effect('maps the routine CAS result to the declared Action revision conflict', () =>
   Effect.gen(function* revisionConflict() {
     const services = makeChangeCustomerPaymentTermsServices(
-      persistenceContext(transactionReturning([row('PRESENT', state(3), 3)], [row('REVISION_CONFLICT', null, 4)])),
+      persistenceContext(
+        transactionReturning(
+          ['read_customer_payment_terms', row('PRESENT', state(3), 3)],
+          ['persist_customer_payment_terms', row('REVISION_CONFLICT', null, 4)],
+        ),
+      ),
       { resolveDefinitions: () => Effect.succeed([]) },
     );
     const failure = yield* Effect.flip(
@@ -445,7 +463,10 @@ it.effect('maps a retirement reservation barrier to the declared Action failure'
   Effect.gen(function* retirementReservationConflict() {
     const services = makeChangeCustomerPaymentTermsServices(
       persistenceContext(
-        transactionReturning([row('PRESENT', state(3), 3)], [row('PAYMENT_TERM_RETIREMENT_RESERVED', null, 3)]),
+        transactionReturning(
+          ['read_customer_payment_terms', row('PRESENT', state(3), 3)],
+          ['persist_customer_payment_terms', row('PAYMENT_TERM_RETIREMENT_RESERVED', null, 3)],
+        ),
       ),
       { resolveDefinitions: () => Effect.succeed([]) },
     );
@@ -491,7 +512,7 @@ it.effect('projects cancelled future entitlements out of historical governed rea
       revision: 2,
     };
     const services = makeCustomerPaymentTermEntitlementReadServices(
-      persistenceContext(transactionReturning([row('PRESENT', cancelled, 2)])),
+      persistenceContext(transactionReturning(['read_customer_payment_terms', row('PRESENT', cancelled, 2)])),
     );
     const result = yield* services.read({
       asOf: '2026-12-01T00:00:00.000Z',
@@ -512,7 +533,7 @@ it.effect('projects cancelled future entitlements out of historical governed rea
 it.effect('fails resolution closed when Customer Commerce Policy is absent', () =>
   Effect.gen(function* unavailablePolicy() {
     const services = makePaymentTermsResolutionServices(
-      persistenceContext(transactionReturning([row('PRESENT', state(), 1)])),
+      persistenceContext(transactionReturning(['read_customer_payment_terms', row('PRESENT', state(), 1)])),
       { catalog: { resolveDefinitions: () => Effect.succeed([]) } },
     );
     const failure = yield* Effect.flip(
@@ -554,7 +575,7 @@ it.effect('maps explicit owner revision rejection to a nonretryable Action incom
       }),
     );
     const services = makeChangeCustomerPaymentTermsServices(
-      persistenceContext(transactionReturning([row('PRESENT', state(), 1)])),
+      persistenceContext(transactionReturning(['read_customer_payment_terms', row('PRESENT', state(), 1)])),
       catalog,
     );
     const failure = yield* Effect.flip(
@@ -601,7 +622,9 @@ it.effect(
         ],
       };
       const services = makeCustomerPaymentTermEntitlementReadServices(
-        persistenceContext(transactionReturning([row('PRESENT', ended, ended.revision)])),
+        persistenceContext(
+          transactionReturning(['read_customer_payment_terms', row('PRESENT', ended, ended.revision)]),
+        ),
       );
       const result = yield* services.read({
         asOf: '2026-11-01T00:00:00.000Z',
@@ -629,7 +652,9 @@ it.effect('retains unknown legacy provenance during historical projection and kn
     };
     const legacy = { ...state(), entitlements: [old] };
     const services = makeCustomerPaymentTermEntitlementReadServices(
-      persistenceContext(transactionReturning([row('PRESENT', legacy, legacy.revision)])),
+      persistenceContext(
+        transactionReturning(['read_customer_payment_terms', row('PRESENT', legacy, legacy.revision)]),
+      ),
     );
     const result = yield* services.read({
       asOf: '2026-12-01T00:00:00.000Z',
@@ -696,6 +721,11 @@ it.effect('cancels only the selected legacy finite grant using a scope-bound own
     let index = 0;
     const invoker: CustomerPaymentTermsScopedRoutineInvoker = {
       invoke: (routine, values) => {
+        expectRoutine(
+          routine,
+          (['read_customer_payment_terms', 'resolve_legacy_payment_term_grant_intent_v1'] as const)[index] ??
+            'persist_customer_payment_terms',
+        );
         invoked.push({ name: routine.name, values });
         const response = responses[index] ?? [];
         index += 1;
@@ -725,8 +755,8 @@ it.effect('keeps absent or ambiguous retained intent fail closed without persist
     const services = paymentTermsPersistenceForTransaction(
       persistenceContext(
         transactionReturning(
-          [row('PRESENT', legacyFiniteState(), 2)],
-          [{ current_revision: 2, outcome: 'UNPROVED', payload: null }],
+          ['read_customer_payment_terms', row('PRESENT', legacyFiniteState(), 2)],
+          ['resolve_legacy_payment_term_grant_intent_v1', { current_revision: 2, outcome: 'UNPROVED', payload: null }],
         ),
       ),
     );
@@ -748,8 +778,8 @@ it.effect('rejects a mismatched historical grant projection instead of enriching
       const services = paymentTermsPersistenceForTransaction(
         persistenceContext(
           transactionReturning(
-            [row('PRESENT', legacyFiniteState(), 2)],
-            [{ current_revision: 2, outcome: 'PROVED', payload }],
+            ['read_customer_payment_terms', row('PRESENT', legacyFiniteState(), 2)],
+            ['resolve_legacy_payment_term_grant_intent_v1', { current_revision: 2, outcome: 'PROVED', payload }],
           ),
         ),
       );
@@ -776,12 +806,64 @@ it.effect('keeps known finite cancellation independent of historical availabilit
       revision: 3,
     };
     const services = paymentTermsPersistenceForTransaction(
-      persistenceContext(transactionReturning([row('PRESENT', known, 2)], [row('APPLIED', cancelled, 3)])),
+      persistenceContext(
+        transactionReturning(
+          ['read_customer_payment_terms', row('PRESENT', known, 2)],
+          ['persist_customer_payment_terms', row('APPLIED', cancelled, 3)],
+        ),
+      ),
     );
     expect(yield* services.remove.remove(legacyRemoval, { actionInvocationId, scope })).toMatchObject({
       changed: true,
       state: cancelled,
     });
+    const reconciliation = reconciliationPaymentTermRemovalForTransaction(
+      persistenceContext(
+        transactionReturning(
+          ['read_reconciliation_payment_terms', row('PRESENT', known, 2)],
+          ['persist_reconciliation_payment_terms', row('APPLIED', cancelled, 3)],
+        ),
+      ),
+    );
+    const result = yield* reconciliation.remove(
+      {
+        ...legacyRemoval,
+        caseRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          resourceType: 'commerce.customer-context.profile-reconciliation-case',
+          tenantId,
+        },
+        expectedCaseRevision: 2,
+        expectedEventVersion: 4n,
+        survivorProfileRef: { ...profileRef, kind: 'COUNTERPARTY', resourceId: principalId },
+      },
+      { actionInvocationId, scope },
+    );
+    expect(result).toMatchObject({ changed: true, state: cancelled });
+  }),
+);
+
+it.effect('reserves retirement through the scoped owner and surfaces a competing reservation', () =>
+  Effect.gen(function* retirementConflict() {
+    const transaction = transactionReturning([
+      'reserve_payment_term_retirement',
+      { outcome: 'CONFLICT', payload: null },
+    ]);
+    const { retirementReservation } = paymentTermsPersistenceForTransaction(persistenceContext(transaction));
+    const failure = yield* retirementReservation
+      .execute(
+        {
+          effectiveAt: legacyRemoval.effectiveAt,
+          equivalentPaymentTermRefs: [],
+          operation: 'RESERVE',
+          paymentTermRef,
+          reason: 'Retire obsolete terms',
+        },
+        { actionInvocationId, actorPrincipalId: principalId, tenantId },
+      )
+      .pipe(Effect.flip);
+    expect(Predicate.isTagged(failure, 'PaymentTermRetirementReservationConflict')).toBe(true);
   }),
 );
 
@@ -798,6 +880,10 @@ it.effect('retains lookup unavailability as retryable and native CAS changes as 
     let calls = 0;
     const invoker: CustomerPaymentTermsScopedRoutineInvoker = {
       invoke: (routine) => {
+        expectRoutine(
+          routine,
+          calls === 0 ? 'read_customer_payment_terms' : 'resolve_legacy_payment_term_grant_intent_v1',
+        );
         calls += 1;
         if (calls > 1) {
           return Effect.fail(failure);
@@ -814,8 +900,11 @@ it.effect('retains lookup unavailability as retryable and native CAS changes as 
     const conflict = yield* paymentTermsPersistenceForTransaction(
       persistenceContext(
         transactionReturning(
-          [row('PRESENT', legacyFiniteState(), 2)],
-          [{ current_revision: 3, outcome: 'REVISION_CONFLICT', payload: null }],
+          ['read_customer_payment_terms', row('PRESENT', legacyFiniteState(), 2)],
+          [
+            'resolve_legacy_payment_term_grant_intent_v1',
+            { current_revision: 3, outcome: 'REVISION_CONFLICT', payload: null },
+          ],
         ),
       ),
     )
@@ -852,7 +941,12 @@ it.effect('customer and retail unchanged preferences commit without a Catalog re
     const noCatalog = { resolveDefinitions: () => Effect.die('Unchanged preference must not call Catalog') };
     expect(customerChangeDefinitionRequests(existing, customerPayload)).toEqual([]);
     const customer = makeChangeCustomerPaymentTermsServices(
-      persistenceContext(transactionReturning([row('PRESENT', existing, 1)], [row('UNCHANGED', existing, 1)])),
+      persistenceContext(
+        transactionReturning(
+          ['read_customer_payment_terms', row('PRESENT', existing, 1)],
+          ['persist_customer_payment_terms', row('UNCHANGED', existing, 1)],
+        ),
+      ),
       noCatalog,
     );
     expect(yield* customer.change(customerPayload, actionContextFor(customer))).toEqual({
@@ -865,7 +959,12 @@ it.effect('customer and retail unchanged preferences commit without a Catalog re
     const retailPayload = { change, expectedRevision: 1, profileRef: retailRef };
     expect(retailChangeDefinitionRequests(retailState, retailPayload.expectedRevision, change)).toEqual([]);
     const retail = paymentTermsPersistenceForTransaction(
-      persistenceContext(transactionReturning([row('PRESENT', retailState, 1)], [row('UNCHANGED', retailState, 1)])),
+      persistenceContext(
+        transactionReturning(
+          ['read_customer_payment_terms', row('PRESENT', retailState, 1)],
+          ['persist_customer_payment_terms', row('UNCHANGED', retailState, 1)],
+        ),
+      ),
       { catalog: noCatalog },
     ).retailPreference;
     expect(

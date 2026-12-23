@@ -2,7 +2,7 @@
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 
 import {
   SourceStockPositionResolutionRequestSchema,
@@ -26,7 +26,13 @@ import { makeDrizzleStockItemRepository } from '../persistence/stock-item-reposi
 import { stockLocationPersistenceForScope } from '../persistence/stock-location-repository.ts';
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
 import { sourceProvisioningPolicyPersistenceForScope } from '../persistence/source-provisioning-repository.ts';
-import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
+import { hasEndedStockPosition, stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
+
+type UnresolvedReason = Extract<SourceStockPositionResolutionResponse, { readonly _tag: 'UNRESOLVED' }>['reason'];
+type PositionMiss = Extract<
+  UnresolvedReason,
+  'POSITION_NOT_FOUND' | 'POSITION_NOT_CURRENT' | 'POSITION_CONFIGURATION_MISMATCH'
+>;
 
 /** The owner lookups one resolution needs; each answers only inside the trusted Tenant. */
 export interface SourceStockPositionResolutionServices {
@@ -40,7 +46,10 @@ export interface SourceStockPositionResolutionServices {
   ) => Effect.Effect<Option.Option<SourceProvisioningPolicy>, ReadHandlerUnavailable>;
   readonly findPosition: (
     scope: StockPositionScope,
-  ) => Effect.Effect<Option.Option<StockPosition>, ReadHandlerUnavailable>;
+  ) => Effect.Effect<Result.Result<StockPosition, PositionMiss>, ReadHandlerUnavailable>;
+  readonly isItemRetired: (
+    stockItemRef: StockPositionScope['stockItemRef'],
+  ) => Effect.Effect<boolean, ReadHandlerUnavailable>;
   readonly isLocationAllowed: (
     policy: SourceProvisioningPolicy,
     locationKey: string,
@@ -104,10 +113,25 @@ const services: ReadServiceFactory<SourceStockPositionResolutionServices> = (tra
         item.value.lifecycle !== 'CURRENT' ||
         computeCanonicalValueHash(item.value.unitRef) !== computeCanonicalValueHash(positionScope.unitRef)
       ) {
-        return Option.none<StockPosition>();
+        return Result.fail<PositionMiss>('POSITION_CONFIGURATION_MISMATCH');
       }
-      return yield* stockPositionPersistenceForScope(transaction, scope).findCurrent(positionScope);
+      const current = yield* stockPositionPersistenceForScope(transaction, scope).findCurrent(positionScope);
+      if (Option.isSome(current)) {
+        return Result.succeed(current.value);
+      }
+      return Result.fail<PositionMiss>(
+        (yield* hasEndedStockPosition(transaction, scope, positionScope))
+          ? 'POSITION_NOT_CURRENT'
+          : 'POSITION_NOT_FOUND',
+      );
     }, Effect.mapError(unavailable)),
+    isItemRetired: (stockItemRef) =>
+      makeDrizzleStockItemRepository(transaction)
+        .findById(scope.tenantId, stockItemRef.resourceId)
+        .pipe(
+          Effect.map((item) => Option.isSome(item) && item.value.lifecycle === 'RETIRED'),
+          Effect.mapError(unavailable),
+        ),
     isLocationAllowed: Effect.fn('SourceStockPositionResolution.isLocationAllowed')(function* currentLocationAuthority(
       policy: SourceProvisioningPolicy,
       locationKey: string,
@@ -147,9 +171,10 @@ const services: ReadServiceFactory<SourceStockPositionResolutionServices> = (tra
     }, Effect.mapError(unavailable)),
   });
 
-const unresolved = (
-  reason: Extract<SourceStockPositionResolutionResponse, { readonly _tag: 'UNRESOLVED' }>['reason'],
-) => ({ resultCount: 0, value: { _tag: 'UNRESOLVED', reason } satisfies SourceStockPositionResolutionResponse });
+const unresolved = (reason: UnresolvedReason) => ({
+  resultCount: 0,
+  value: { _tag: 'UNRESOLVED', reason } satisfies SourceStockPositionResolutionResponse,
+});
 
 /**
  * Resolves one stock row's ERP keys to the exact Current Stock Position the provisioning made: the policy that
@@ -185,28 +210,39 @@ export const sourceStockPositionResolutionHandler = Effect.fn('SourceStockPositi
     if (!Schema.is(ExternalStockItemTargetSchema)(target)) {
       return unresolved('ITEM_NOT_PROVISIONED');
     }
+    if (yield* context.services.isItemRetired(target.ref)) {
+      return unresolved('STOCK_ITEM_RETIRED');
+    }
     const position = yield* context.services.findPosition({
       customerConfigurationId: policy.value.customerConfigurationId,
       stockItemRef: target.ref,
       stockLocationRef: location.stockLocationRef,
       unitRef: policy.value.unitRef,
     });
-    return Option.isNone(position) ||
-      position.value.lifecycle !== 'CURRENT' ||
-      computeCanonicalValueHash(position.value.onHand.ownerConfigurationRef) !==
+    if (Result.isFailure(position)) {
+      return unresolved(position.failure);
+    }
+    const { lifecycle, onHand, ref, scope } = position.success;
+    if (lifecycle !== 'CURRENT') {
+      return unresolved('POSITION_NOT_CURRENT');
+    }
+    if (
+      computeCanonicalValueHash(onHand.ownerConfigurationRef) !==
         computeCanonicalValueHash(policy.value.ownerConfigurationRef) ||
-      computeCanonicalValueHash(position.value.scope.unitRef) !== computeCanonicalValueHash(policy.value.unitRef)
-      ? unresolved('POSITION_NOT_FOUND')
-      : {
-          resultCount: 1,
-          value: {
-            _tag: 'RESOLVED',
-            policyRef: policy.value.policyRef,
-            positionRef: position.value.ref,
-            stockItemRef: target.ref,
-            stockLocationRef: location.stockLocationRef,
-          } satisfies SourceStockPositionResolutionResponse,
-        };
+      computeCanonicalValueHash(scope.unitRef) !== computeCanonicalValueHash(policy.value.unitRef)
+    ) {
+      return unresolved('POSITION_CONFIGURATION_MISMATCH');
+    }
+    return {
+      resultCount: 1,
+      value: {
+        _tag: 'RESOLVED',
+        policyRef: policy.value.policyRef,
+        positionRef: ref,
+        stockItemRef: target.ref,
+        stockLocationRef: location.stockLocationRef,
+      } satisfies SourceStockPositionResolutionResponse,
+    };
   });
   const { resultCount, value } = yield* resolve;
   return { evidence: { resultCount }, result: value };

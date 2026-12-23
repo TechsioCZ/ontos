@@ -803,12 +803,3 @@ export const counterpartyInvitationClaimRedemptionForTransaction = (
     };
   }),
 });
-
-export const invitationClaimProofRoutineAllowlist = Object.freeze([
-  registerProofRoutine,
-  stageDeliveryRoutine,
-  readProofReleaseRoutine,
-  redeemProofRoutine,
-  consumeProofRoutine,
-  verifyInvitationClaimAuthorityRoutine,
-]);

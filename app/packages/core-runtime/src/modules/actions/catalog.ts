@@ -18,11 +18,14 @@ import { manageAgentStatusAction } from './manage-agent-status.action.ts';
 import { manageDemoAccountAction } from './manage-demo-account.action.ts';
 import { mutateAgentProposalsAction } from './mutate-agent-proposals.action.ts';
 import { grantPublicUseAction } from './grant-public-use.action.ts';
+import { recordAssetDisposalOutcomeAction } from './record-asset-disposal-outcome.action.ts';
 import { recordAssetIntegrityFailureAction } from './record-asset-integrity-failure.action.ts';
 import { recordSupportImpersonationAction } from './record-support-impersonation.action.ts';
 import { registerIntegrationWorkloadsAction } from './register-integration-workloads.action.ts';
 import { renameDisplayFilenameAction } from './rename-display-filename.action.ts';
 import { replaceAgentOperatorsAction } from './replace-agent-operators.action.ts';
+import { changeDocumentLinkAction } from './change-document-link.action.ts';
+import { requestAssetDisposalAction } from './request-asset-disposal.action.ts';
 import { reservePrincipalBindingAction } from './reserve-principal-binding.action.ts';
 import { revokePublicUseAction } from './revoke-public-use.action.ts';
 import { saveTenantThemeAction } from './save-tenant-theme.action.ts';
@@ -51,11 +54,14 @@ export const coreActionCatalog: readonly CoreActionDescriptor[] = Object.freeze(
   manageDemoAccountAction.descriptor,
   mutateAgentProposalsAction.descriptor,
   grantPublicUseAction.descriptor,
+  recordAssetDisposalOutcomeAction.descriptor,
   recordAssetIntegrityFailureAction.descriptor,
   recordSupportImpersonationAction.descriptor,
   registerIntegrationWorkloadsAction.descriptor,
   renameDisplayFilenameAction.descriptor,
   replaceAgentOperatorsAction.descriptor,
+  changeDocumentLinkAction.descriptor,
+  requestAssetDisposalAction.descriptor,
   reservePrincipalBindingAction.descriptor,
   revokePublicUseAction.descriptor,
   saveTenantThemeAction.descriptor,

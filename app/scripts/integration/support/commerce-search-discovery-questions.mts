@@ -14,6 +14,7 @@ import {
   discoveryExpectedFacts,
   discoveryFormerSku,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryUnavailableLink,
   discoveryVariantGtin,
 } from './commerce-search-discovery-expected.mts';
@@ -275,6 +276,7 @@ const expected = (
       facets: { items: [{ key: { kind: 'category' }, kind: 'values', values }], state: 'ready' },
       items,
       sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: 1,
     };
@@ -286,7 +288,7 @@ const expected = (
   const ready = { items: [], state: 'ready' };
   return route === 'searches'
     ? { categories: ready, content: ready, groupOrder: discoveryDefaultGroupOrder, products, state: 'results' }
-    : { ...products, sort: 'RELEVANCE', state: 'results' };
+    : { ...products, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' };
 };
 
 const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID(4)));

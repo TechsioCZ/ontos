@@ -124,18 +124,6 @@ it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suit
     suite.effect(`refuses a foreign ${foreign} reference while the capability gate answers ALLOWED`, () =>
       Effect.gen(function* foreignReferenceRefused() {
         const ownerInputs: OwnerAuthorizationInput[] = [];
-        const harness = yield* makeReadTestHarness({
-          access: 'allowed',
-          compositionRevision,
-          executeOwnerQuery: () => Effect.succeed([{ outcome: 'PROFILE_NOT_FOUND', payload: null }]),
-          onOwnerAuthorization: (ownerInput) => {
-            ownerInputs.push(ownerInput);
-            return 'allowed' as const;
-          },
-          operationTime,
-          ownerRegistration: commerceCustomerContextRegistration,
-          scope,
-        });
         const requested: RequestedInput = {
           ...input,
           profileRef: {
@@ -144,6 +132,27 @@ it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suit
             tenantId: foreign === 'tenant' ? '88888888-8888-4888-8888-888888888888' : tenantId,
           },
         };
+        const harness = yield* makeReadTestHarness({
+          access: 'allowed',
+          compositionRevision,
+          executeOwnerQuery: (query) => {
+            expect(query.scope).toEqual({ legalEntityId, tenantId });
+            expect(query.params).toEqual([
+              tenantId,
+              legalEntityId,
+              requested.profileRef.resourceId,
+              principal.principalId,
+            ]);
+            return Effect.succeed([{ outcome: 'PROFILE_NOT_FOUND', payload: null }]);
+          },
+          onOwnerAuthorization: (ownerInput) => {
+            ownerInputs.push(ownerInput);
+            return 'allowed' as const;
+          },
+          operationTime,
+          ownerRegistration: commerceCustomerContextRegistration,
+          scope,
+        });
         const failure = yield* Effect.flip(runRead(harness, requested));
 
         // The owner rule is handed the request's own profile reference, never a caller-renamed one,

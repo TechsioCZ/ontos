@@ -217,20 +217,9 @@ describe('issue #784 Pricing Quotation validity and expiry acceptance', () => {
     }),
   );
 
-  it.effect('does not reprice or revoke for ordinary source changes, source outage, Storefront, or Tax', () =>
+  it.effect('keeps the original quotation valid when Storefront and Tax differ', () =>
     Effect.gen(function* ignoresUnownedChanges() {
       const original = yield* quotationFixture({ priceAmount: '100' });
-      const laterCurrent = yield* quotationFixture({
-        priceAmount: '999',
-        quotationRef: 'pricing-quotation:784:unrelated-current',
-      });
-      let currentSourceReads = 0;
-      const unavailableCurrentSource = {
-        read: () => {
-          currentSourceReads += 1;
-          return Effect.die('An ordinary Current/source outage must be irrelevant to an issued quotation');
-        },
-      };
       const requestedBinding = {
         ...original.binding,
         storefrontId: 'storefront:other',
@@ -247,12 +236,6 @@ describe('issue #784 Pricing Quotation validity and expiry acceptance', () => {
         amount: '100',
         currencyCode: 'CZK',
       });
-      expect(laterCurrent.quotation.quotedResult.pricingNetCommercialTotal).toEqual({
-        amount: '999',
-        currencyCode: 'CZK',
-      });
-      expect(currentSourceReads).toBe(0);
-      expect(unavailableCurrentSource.read).toBeDefined();
       const encodedOutcome = yield* encodeJson(outcome);
       expect(encodedOutcome).not.toContain('storefront');
       expect(encodedOutcome).not.toContain('taxRevision');

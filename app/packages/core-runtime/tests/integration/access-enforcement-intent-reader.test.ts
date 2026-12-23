@@ -1,6 +1,7 @@
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, FileSystem, Match, Option, Schema, Layer } from 'effect';
+import { DateTime, Effect, Match, Option, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -40,10 +41,7 @@ import { projectionTokenTableStatements } from '../support/projection-token-tabl
  * isolation is part of every assertion instead of an assumption, and the fixtures are seeded with the
  * administrative login the other Core integration suites use.
  */
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 
@@ -209,8 +207,7 @@ const seedFixtures = (admin: PgClient.PgClient): Effect.Effect<void> =>
  */
 const applyAccessMigration = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyAccessMigrationEffect() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const migration = yield* fileSystem.readFileString(migrationPath);
+    const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
     for (const statement of [
       'create schema core',
       'create schema trust',
@@ -236,7 +233,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
          end if;
        end
        $$`,
-      ...migration.split('--> statement-breakpoint'),
+      ...migration,
       ...(yield* projectionTokenTableStatements),
       ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',

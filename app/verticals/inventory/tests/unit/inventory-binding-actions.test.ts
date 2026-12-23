@@ -139,7 +139,6 @@ describe('Catalog-to-Stock Binding Actions', () => {
     ]) {
       expect(() => decode({ ...correctPayload, candidate: invalid })).toThrow();
     }
-    expect(getActionOwnerPermissionTargetResolver(correctCatalogToStockBindingAction)).toBeUndefined();
   });
 
   it('publishes three explicit, tenant-scoped, idempotent owner lifecycle operations', () => {

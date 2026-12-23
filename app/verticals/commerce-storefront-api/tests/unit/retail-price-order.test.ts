@@ -60,6 +60,33 @@ const idsOf = (...products: (typeof drill)[]) => products.map(({ resourceId }) =
 const named = (domains: readonly RetailPriceCohort[]) => ({ domains });
 const faceted = (domains: readonly RetailPriceCohort[]) => ({ domains, priceFacet: true }) as const;
 
+it('orders all 24 Products and ranges over the same complete set (#1696)', () => {
+  const choices = Array.from({ length: 24 }, (_, index) => {
+    const suffix = String(index).padStart(12, '0');
+    const productRef = { ...drill, resourceId: `${id('1').slice(0, 24)}${suffix}` };
+    return { productRef, variantRef: { ...drillBare.variantRef, resourceId: `${id('a').slice(0, 24)}${suffix}` } };
+  });
+  const domains = named(choices.map((choice) => cohort(choice.productRef, choice)));
+  const prices = choices.map((choice, index) => pair(choice, String(24 - index)));
+  const productIds = choices.map((choice) => choice.productRef.resourceId);
+  const [item] = results('RELEVANCE').items;
+  assert.isDefined(item);
+  const items = productIds.map((productId) => ({ ...item, productId }));
+  const sorts = ['PRICE_ASC', 'PRICE_DESC'] as const;
+  for (const sort of sorts) {
+    const answer = orderRetailPrices({ items, sort, sorts, state: 'results', total: 24 }, domains, prices, [], {
+      sort,
+    });
+    expect(ids(answer)).toEqual(sort === 'PRICE_ASC' ? productIds.toReversed() : productIds);
+    expect(answer?.sorts).toEqual(sorts);
+  }
+  const ranged = orderRetailPrices({ ...results('RELEVANCE'), items, total: 24 }, domains, prices, [], {
+    filters: { price: { max: '1' } },
+  });
+  expect(ids(ranged)).toEqual(productIds.slice(-1));
+  expect(ranged?.total).toBe(1);
+});
+
 it('orders a complete priced answer by the same Product minimum both ways, unpriced Products last', () => {
   const ascending = orderRetailPrices({ ...results('PRICE_ASC'), facets }, named(cohorts), pairs, lampAbsent, {
     sort: 'PRICE_ASC',
@@ -87,15 +114,16 @@ it('states the Price facet beside a price order only where Search says the store
   ).not.toHaveProperty('facets');
 });
 
-it('narrows by the minimum, counts only what remains and withholds facet counts it can no longer state', () => {
-  for (const question of [named(cohorts), faceted(cohorts)]) {
-    const ranged = orderRetailPrices({ ...results('RELEVANCE'), facets }, question, pairs, lampAbsent, {
-      filters: { price: { max: '500', min: '150' } },
-    });
-    expect(ids(ranged)).toEqual(idsOf(saw));
-    expect(ranged?.total).toBe(1);
-    expect(ranged?.facets).toEqual({ state: 'unavailable' });
-  }
+it('narrows by the minimum, counts what remains and bounds the Price facet by the minima before the range', () => {
+  const range = { filters: { price: { max: '500', min: '150' } } } as const;
+  const ranged = orderRetailPrices({ ...results('RELEVANCE'), facets }, named(cohorts), pairs, lampAbsent, range);
+  expect(ids(ranged)).toEqual(idsOf(saw));
+  expect(ranged?.total).toBe(1);
+  // The groups it is given are those the edge counted under the same range: it states them as given.
+  expect(ranged?.facets).toEqual(facets);
+  // A range control keeps its bounds beside the range: the minima of the answer before it, 100 to 150.
+  const offered = orderRetailPrices({ ...results('RELEVANCE'), facets }, faceted(cohorts), pairs, lampAbsent, range);
+  expect(offered?.facets).toEqual({ items: [priceRange('100', '150')], state: 'ready' });
   const none = orderRetailPrices(results('PRICE_ASC'), named(cohorts), pairs, lampAbsent, {
     filters: { price: { max: '99' } },
     sort: 'PRICE_ASC',
@@ -247,7 +275,7 @@ it('orders an answer without any price by identity only when Pricing answered ev
   const ranged = orderRetailPrices({ ...results('RELEVANCE'), facets }, named(cohorts), [], everything, {
     filters: { price: { max: '1000' } },
   });
-  expect(ranged).toMatchObject({ facets: { state: 'unavailable' }, items: [], total: 0 });
+  expect(ranged).toMatchObject({ facets, items: [], total: 0 });
   // Not backed: a relevant selection Pricing did not answer.
   const asked = { sort: 'PRICE_ASC' } as const;
   expect(

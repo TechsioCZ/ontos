@@ -13,6 +13,8 @@ import type {
 import {
   InventorySourceImportUnavailable,
   classifyInventorySourceImport,
+  classifyUnchangedInventorySourceQuantity,
+  positionHolds,
 } from '../../shared/domain/inventory-source-import-outcome.ts';
 import type {
   InventorySourceImportActionInvocationId,
@@ -35,8 +37,9 @@ import {
   inventorySourceAssertionsClaimSameIdentityOrRevision,
   inventorySourceAssertionsHaveSameMaterialContent,
 } from '../../shared/domain/inventory-source-ordering.ts';
-import { PhysicalStockEffectRecordSchema } from '../../shared/domain/physical-stock-effect.ts';
+import { recordOnHandEvidence } from '../../shared/domain/stock-position.ts';
 import type { StockPositionOnHandEvidence } from '../../shared/domain/stock-position.ts';
+import { PhysicalStockEffectRecordSchema } from '../../shared/domain/physical-stock-effect.ts';
 import type { StockPositionRef } from '../../shared/resources/stock-position.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- This generated owner-local service composes the transaction-scoped correlation port; expires: 2027-03-31.
 import { makeExternalStockCorrelationResolver } from '../../shared/domain/external-stock-correlation.ts';
@@ -84,10 +87,25 @@ export interface InventorySourceImportServiceDependencies {
     readonly proposal: InventorySourceAssertionProposal;
   }) => EffectType.Effect<InventorySourceImportOutcome, InventorySourceImportUnavailable>;
   readonly ledger: InventorySourceImportLedgerPersistence;
+  /**
+   * Puts the source's figure back on a Position that holds another one, such as a manual correction: the source
+   * system owns the stock it reports.
+   */
+  readonly overwriteOnHand: (
+    proposal: InventorySourceAssertionProposal,
+  ) => EffectType.Effect<void, InventorySourceImportUnavailable>;
+  /** What the Position holds on hand. Read after the Position lock. */
+  readonly readOnHand: (
+    positionRef: InventorySourceAssertionProposal['positionRef'],
+  ) => EffectType.Effect<OptionType.Option<StockPositionOnHandEvidence>, InventorySourceImportUnavailable>;
   readonly readPositionOnHand: (
     positionRef: StockPositionRef,
   ) => EffectType.Effect<StockPositionOnHandEvidence['_tag'], InventorySourceImportUnavailable>;
 }
+
+/** An accepted observation, or a repeat of one, is what the source says the Position holds now. */
+const statesCurrentFigure = ({ status }: InventorySourceImportOutcome): boolean =>
+  status === 'ACCEPTED' || status === 'DUPLICATE';
 
 const unavailable = (cause?: unknown) => {
   const failure = new InventorySourceImportUnavailable({
@@ -144,6 +162,7 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
     readonly expectedCurrentAssertionId: ImportSourceAssertionPayload['expectedCurrentAssertionId'];
     readonly itemIndex: number;
     readonly proposal: InventorySourceAssertionProposal;
+    readonly skipUnchangedQuantity: boolean;
   }): Effect.fn.Return<InventorySourceImportOutcome, InventorySourceImportUnavailable> {
     const replay = yield* dependencies.ledger.findByInvocationItem(input.actionInvocationId, input.itemIndex);
     if (Option.isSome(replay)) {
@@ -190,6 +209,9 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
         outcome: finalized,
         proposal: input.proposal,
       });
+      if (statesCurrentFigure(recorded.outcome)) {
+        yield* dependencies.overwriteOnHand(input.proposal);
+      }
       return recorded.outcome;
     }
     const persistedHistory = yield* dependencies.ledger.findPersistedSourceHistory(input.proposal);
@@ -203,14 +225,29 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
     const persistedOutcome: InventorySourceImportOutcome | undefined = conflicting
       ? { assertionId: input.proposal.assertionId, reason: 'ASSERTION_ID_CONFLICT', status: 'REJECTED' }
       : existing?.outcome;
-    if (persistedOutcome !== undefined) {
-      const outcome = persistedOutcome;
+    // The Position lock taken above holds the compared observation until this transaction ends.
+    const settled =
+      persistedOutcome === undefined && input.skipUnchangedQuantity
+        ? Option.getOrUndefined(
+            classifyUnchangedInventorySourceQuantity({
+              acceptedHistory,
+              onHand: yield* dependencies.readOnHand(input.proposal.positionRef),
+              proposal: input.proposal,
+              unresolvedHistory: yield* dependencies.ledger.readUnresolvedHistory(input.proposal),
+            }),
+          )
+        : persistedOutcome;
+    if (settled !== undefined) {
+      const outcome = settled;
       const recorded = yield* dependencies.ledger.append({
         actionInvocationId: input.actionInvocationId,
         itemIndex: input.itemIndex,
         outcome,
         proposal: input.proposal,
       });
+      if (statesCurrentFigure(recorded.outcome)) {
+        yield* dependencies.overwriteOnHand(input.proposal);
+      }
       return recorded.outcome;
     }
     const configuration = yield* dependencies.configurations
@@ -247,6 +284,9 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
       outcome: finalized,
       proposal: input.proposal,
     });
+    if (statesCurrentFigure(recorded.outcome)) {
+      yield* dependencies.overwriteOnHand(input.proposal);
+    }
     return recorded.outcome;
   });
 
@@ -261,6 +301,7 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
           expectedCurrentAssertionId: input.payload.expectedCurrentAssertionId,
           itemIndex,
           proposal,
+          skipUnchangedQuantity: input.payload.skipUnchangedQuantity === true,
         }),
       { concurrency: 1 },
     )(input.payload.items);
@@ -355,6 +396,27 @@ export const inventorySourceImportService = (
     evaluator,
     finalizeOutcome,
     ledger,
+    overwriteOnHand: Effect.fn('InventorySourceImportService.overwriteOnHand')(function* overwriteOnHand(proposal) {
+      const current = yield* positions.read(proposal.positionRef);
+      if (
+        Option.isNone(current) ||
+        current.value.lifecycle !== 'CURRENT' ||
+        positionHolds(current.value.onHand, proposal)
+      ) {
+        return;
+      }
+      const next = yield* recordOnHandEvidence(current.value, {
+        _tag: 'CURRENT',
+        evidenceRef: proposal.ownerEvidenceRef,
+        meaning: 'ON_HAND',
+        observedAt: proposal.businessObservedAt,
+        ownerConfigurationRef: current.value.onHand.ownerConfigurationRef,
+        quantity: proposal.quantity,
+      });
+      yield* positions.save({ expectedRevision: current.value.revision, next });
+    }, Effect.mapError(unavailable)),
+    readOnHand: (positionRef) =>
+      positions.read(positionRef).pipe(Effect.map(Option.map(({ onHand }) => onHand)), Effect.mapError(unavailable)),
     readPositionOnHand: (positionRef) =>
       positions.read(positionRef).pipe(
         Effect.flatMap(Effect.fromOption),

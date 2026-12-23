@@ -21,15 +21,21 @@ import {
   purchaseScopeOf,
   routeRequestOf,
   categoryPageUnavailable,
+  coreMediaDelivery,
+  MediaDelivery,
   mediaDeliveryBlocked,
 } from '@app/storefront-foundation/render';
 import { resolveRouteTarget } from '@app/storefront-foundation/routing';
 import { storefrontLinksDouble } from '@app/storefront-foundation/testing';
-import { CanonicalPublicUrlSchema, StorefrontPublicOutcomeSchema } from '@app/storefront-url-contracts';
+import {
+  CanonicalPublicUrlSchema,
+  PublicUrlSchema,
+  StorefrontPublicOutcomeSchema,
+} from '@app/storefront-url-contracts';
 import type { StorefrontRouteTarget } from '@app/storefront-url-contracts';
 import type { OwnerAnswer, OwnerFactsError } from '@app/storefront-foundation/resolution';
 import { RetailPriceReads } from '@app/storefront-foundation/d24';
-import { Effect, Layer, Redacted, Ref, Schema } from 'effect';
+import { Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
 import type { PagePresentation } from '@app/storefront-foundation/render';
 
@@ -861,4 +867,74 @@ it.effect(
       expect(written).not.toContain(profileId);
       expect(JSON.stringify(page.head.jsonLd)).not.toMatch(/Offer|offers|price/u);
     }),
+);
+
+const placed = (blockId: string, asset: number, publicId?: string): WireValue => {
+  const block = {
+    assetRef: {
+      moduleId: 'core.media',
+      resourceId: uuid(asset),
+      resourceType: 'core.media.asset',
+      tenantId: application.tenantId,
+    },
+    blockId,
+    purpose: 'Ilustrace',
+    subjects: [],
+    type: 'mediaPlacement',
+  };
+  return publicId === undefined ? block : { ...block, publicId };
+};
+
+const mediaTarget = contentTarget(30);
+
+const mediaPage = (blocks: readonly WireValue[], delivery: Layer.Layer<MediaDelivery>) =>
+  build(mediaTarget, 'https://shop.example.test/cs/obrazky').pipe(
+    Effect.provide(
+      // Merged after the world, so this delivery is the one the page asks.
+      Layer.merge(
+        world([[mediaTarget, 'cs', '/cs/obrazky']], {
+          content: Effect.succeed(servedFrom(contentWith(30, { blocks }), tenantScope)),
+        }),
+        delivery,
+      ),
+    ),
+  );
+
+const mediaStates = (built: Effect.Success<ReturnType<typeof mediaPage>>) =>
+  built.contents.flatMap(({ blocks }) =>
+    blocks.flatMap((block) => (block.kind === 'mediaPlacement' ? [block.media] : [])),
+  );
+
+// #2293: only the id of a public-use grant addresses bytes, below the base the deployment states
+it.effect('delivers a placed image under its public id, and blocks one that has none', () =>
+  Effect.gen(function* delivered() {
+    const blocks = [placed('a', 70, uuid(80)), placed('b', 71), placed('c', 70)];
+    const base = Schema.decodeSync(PublicUrlSchema)('https://api.example.test/shell-super-app-api/');
+    const shown = yield* mediaPage(blocks, coreMediaDelivery(Option.some(base)));
+    const src = `https://api.example.test/shell-super-app-api/core/media/public/${uuid(80)}`;
+    expect(mediaStates(shown)).toEqual([
+      { kind: 'DELIVERED', src },
+      { kind: 'BLOCKED_UPSTREAM' },
+      { kind: 'DELIVERED', src },
+    ]);
+    const unstated = yield* mediaPage(blocks, coreMediaDelivery(Option.none()));
+    expect(new Set(mediaStates(unstated).map(({ kind }) => kind))).toEqual(new Set(['BLOCKED_UPSTREAM']));
+  }),
+);
+
+it.effect('asks about each placed asset once, and about no more than a hundred', () =>
+  Effect.gen(function* bounded() {
+    const asked: string[] = [];
+    const recording = Layer.succeed(MediaDelivery, {
+      stateOf: ({ assetId }) =>
+        Effect.sync(() => {
+          asked.push(assetId);
+          return { kind: 'BLOCKED_UPSTREAM' as const };
+        }),
+    });
+    const blocks = Array.from({ length: 101 }, (_, index) => placed(`m${index}`, 1000 + index));
+    yield* mediaPage([...blocks, placed('again', 1000)], recording);
+    expect(asked).toHaveLength(100);
+    expect(new Set(asked).size).toBe(100);
+  }),
 );

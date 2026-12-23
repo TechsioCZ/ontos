@@ -207,6 +207,25 @@ describe('GTIN exact-target persistence', () => {
     }).pipe(withUnrecordedStaffWrites),
   );
 
+  it.effect('confirms a retired code for another Variant from its current revision', () =>
+    Effect.gen(function* takesRetiredCode() {
+      const writes: object[] = [];
+      const existing = {
+        currentRevision: 2,
+        packageDefinitionId: null,
+        productId,
+        state: 'RETIRED',
+        variantId: '99999999-9999-4999-8999-999999999999',
+      };
+      // @ts-expect-error Mock covers the exercised scoped Drizzle chain.
+      const service = gtinPersistenceForScope(fixture(writes, { existing }), scope);
+      expect(outcomeKind(yield* service.confirm({ ...input, expectedRevision: 1 }))).toBe('stale');
+      expect(writes).toEqual([]);
+      const outcome = yield* service.confirm({ ...input, expectedRevision: 2 });
+      expect('revision' in outcome && outcome.revision).toBe(3);
+    }).pipe(withUnrecordedStaffWrites),
+  );
+
   it.effect('keeps confirmation a first assignment, even when the retained target is identical', () =>
     Effect.gen(function* rejectsSecondConfirmation() {
       const writes: object[] = [];

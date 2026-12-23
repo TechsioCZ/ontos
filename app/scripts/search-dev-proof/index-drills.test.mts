@@ -1,3 +1,5 @@
+import { catalogChecks, runCatalogRebuild } from './catalog-rebuild.mts';
+import { traverse } from './traversal-changes.mts';
 import { Duration, Effect, Fiber, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
@@ -7,13 +9,15 @@ import { expect, it } from 'effect-rstest';
 import { ProjectionStatusSchema } from '../../verticals/commerce-search/shared/configuration-contracts.ts';
 import { ownerRefused } from '../search-local/outcomes.mts';
 import { COLD_FILL, runColdFill } from './cold-fill.mts';
+import { observeProbe } from './business.mts';
+import type { RaceBuyerAnswer } from './business.mts';
 import type { DrillProbe, DrillProduct } from './drill.mts';
 import type { Exchange, JsonValue } from './http.mts';
-import { runDrills } from './index-drills.mts';
+import { runDrills, wordFormProbe } from './index-drills.mts';
 import type { GuestRead } from './outcomes.mts';
 import type { ProjectionOperator, ProjectionTuple, ProjectionWorkKind } from './projection.mts';
-import { REBUILD_ACTIVATION, runRebuildActivation, switchesOf } from './rebuild-activation.mts';
-import { LOST_INDEX, OWNER_OUTAGE_NEED, RECOVERY, runRecoveryDrill } from './recovery.mts';
+import { REBUILD_ACTIVATION, raceChecks, runRebuildActivation, switchesOf } from './rebuild-activation.mts';
+import { LOST_INDEX, RECOVERY, runRecoveryDrill } from './recovery.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
 /*
@@ -43,6 +47,7 @@ const categoryProbe: DrillProbe = {
 };
 const articleProbe: DrillProbe = { label: 'article sroubovaky', query: 'sroubovaky' };
 const synonymProbe: DrillProbe = { label: 'synonym sroubovak', query: 'sroubovak' };
+const retired = { alias: 'sopkaold', word: 'omegaold' };
 const NO_RESULTS = 'nulazkabcdefghij';
 
 /** How the Guest is answered while the work runs. */
@@ -57,6 +62,10 @@ interface WorldOptions {
   readonly during?: During;
   /** The Category group answers `ready` and `disabled` in turn on every full search answer. */
   readonly flapping?: boolean;
+  /** The run Product is not found before the drill starts. */
+  readonly missingBaseline?: boolean;
+  readonly missingProduct?: boolean;
+  readonly outage?: 'catalog' | 'assortment' | 'missing';
   readonly refuseRequest?: boolean;
   readonly refuseStatus?: boolean;
   /** Status reads that report the new run RUNNING before it ends. */
@@ -107,7 +116,21 @@ const scriptedWorld = (options: WorldOptions = {}) => {
           lanes: [{ laneId: LANE_ID, profileFingerprint: 'profile-1', state: 'SERVING' }],
           runs: runs.map((run) => {
             const shown = { laneId: LANE_ID, runId: run.runId, startedAt: STARTED, status: run.status };
-            return run.status === 'RUNNING' ? shown : { ...shown, finishedAt: STARTED };
+            if (run.status !== 'RUNNING') {
+              return { ...shown, finishedAt: STARTED };
+            }
+            return options.outage === undefined || options.outage === 'missing'
+              ? shown
+              : {
+                  ...shown,
+                  failure: {
+                    code: 'UNAVAILABLE',
+                    failedAttempts: 1,
+                    lastAttemptAt: STARTED,
+                    owner: options.outage,
+                    pagesStaged: 1,
+                  },
+                };
           }),
           servingLaneId: LANE_ID,
           sliceId: SLICE_ID,
@@ -142,10 +165,16 @@ const scriptedWorld = (options: WorldOptions = {}) => {
     world.fullAnswers += 1;
     const lost = phase === 'after' && after === 'lost';
     const products: string[] = [];
-    if (query === product.query || query === synonymProbe.query) {
+    if (
+      (query === product.query &&
+        !(phase === 'after' && options.missingProduct === true) &&
+        !(phase === 'before' && options.missingBaseline === true)) ||
+      query === synonymProbe.query ||
+      (!lost && query === `šroubovákem ${product.query}`)
+    ) {
       products.push(PRODUCT_ID);
     }
-    if (phase === 'after' && after === 'revived' && query === synonymProbe.query) {
+    if (phase === 'after' && after === 'revived' && [synonymProbe.query, retired.alias, retired.word].includes(query)) {
       products.push(OTHER_PRODUCT_ID);
     }
     const group = categories();
@@ -403,8 +432,10 @@ const recover = (options: WorldOptions = {}, synonyms = [synonymProbe]) =>
         operator: world.operator,
         product,
         read: world.read,
+        retired,
         synonyms,
         timeout: TIMEOUT,
+        wordForm: wordFormProbe(product),
       }),
     );
     return { ...result, requests: world.requests };
@@ -413,13 +444,11 @@ const recover = (options: WorldOptions = {}, synonyms = [synonymProbe]) =>
 const recoveryVerdict = (steps: readonly (readonly [string, string])[], step: string) =>
   steps.find(([name]) => name === step)?.[1];
 
-const OUTAGE_STEP = 'H4 owner outage: Guest answers while a mandatory owner is out';
-
 it.effect('passes a recovery that serves again and answers every probe and synonym as before the loss', () =>
   Effect.gen(function* wellBehaved() {
     const { needs, requests, steps } = yield* recover({ during: 'unavailable' });
     expect(requests).toEqual(['RECOVER']);
-    expect(steps.filter(([step]) => step !== OUTAGE_STEP).every(([, verdict]) => verdict === 'PASS')).toBe(true);
+    expect(steps.every(([, verdict]) => verdict === 'PASS')).toBe(true);
     expect(
       recoveryVerdict(
         steps,
@@ -428,8 +457,8 @@ it.effect('passes a recovery that serves again and answers every probe and synon
     ).toBe('PASS');
     expect(recoveryVerdict(steps, `${RECOVERY}: "${synonymProbe.label}" answers as before`)).toBe('PASS');
     expect(recoveryVerdict(steps, `${RECOVERY}: the no-results word still finds nothing`)).toBe('PASS');
-    expect(recoveryVerdict(steps, OUTAGE_STEP)).toBe('BLOCKED');
-    expect(needs).toEqual([OWNER_OUTAGE_NEED]);
+    expect(steps.some(([step]) => step.includes('owner outage'))).toBe(false);
+    expect(needs).toEqual([]);
   }),
 );
 
@@ -437,7 +466,11 @@ it.effect('fails a Product a synonym revives and Categories or articles lost by 
   Effect.gen(function* revived() {
     const revival = yield* recover({ after: 'revived' });
     expect(recoveryVerdict(revival.steps, `${RECOVERY}: "${synonymProbe.label}" answers as before`)).toBe('FAIL');
+    for (const label of ['retired synonym', 'retired text Product']) {
+      expect(recoveryVerdict(revival.steps, `${RECOVERY}: ${label} stays absent`)).toBe('FAIL');
+    }
     const lost = yield* recover({ after: 'lost' });
+    expect(recoveryVerdict(lost.steps, `${RECOVERY}: "run Product word form" answers as before`)).toBe('FAIL');
     expect(recoveryVerdict(lost.steps, `${RECOVERY}: "${categoryProbe.label}" answers as before`)).toBe('FAIL');
     expect(recoveryVerdict(lost.steps, `${RECOVERY}: "${articleProbe.label}" answers as before`)).toBe('FAIL');
   }),
@@ -457,16 +490,19 @@ it.effect('fails an undeclared 5xx or a problem carrying results while the index
   }),
 );
 
-it.effect('blocks the synonym check without an active run synonym and still reports the owner outage as blocked', () =>
-  Effect.gen(function* noSynonyms() {
-    const { steps } = yield* recover({}, []);
-    expect(recoveryVerdict(steps, `${RECOVERY}: Lexicon synonyms answer as before`)).toBe('BLOCKED');
-    const refused = yield* recover({ refuseRequest: true });
-    expect(refused.steps).toEqual([
-      [`${LOST_INDEX}: Search queues RECOVER`, 'FAIL'],
-      [OUTAGE_STEP, 'BLOCKED'],
-    ]);
-  }),
+it.effect(
+  'blocks the synonym check without an active run synonym and blocks retirement checks when RECOVER is refused',
+  () =>
+    Effect.gen(function* noSynonyms() {
+      const { steps } = yield* recover({}, []);
+      expect(recoveryVerdict(steps, `${RECOVERY}: Lexicon synonyms answer as before`)).toBe('BLOCKED');
+      const refused = yield* recover({ refuseRequest: true });
+      expect(refused.steps).toEqual([
+        [`${LOST_INDEX}: Search queues RECOVER`, 'FAIL'],
+        [`${RECOVERY}: retired synonym stays absent`, 'BLOCKED'],
+        [`${RECOVERY}: retired text Product stays absent`, 'BLOCKED'],
+      ]);
+    }),
 );
 
 /*
@@ -487,6 +523,7 @@ it.effect('runs fill from empty, activation during a rebuild and recovery in ord
           operator: world.operator,
           product,
           read: world.read,
+          retired,
           timeout: TIMEOUT,
           tuple,
         },
@@ -506,5 +543,298 @@ it.effect('runs fill from empty, activation during a rebuild and recovery in ord
     ).toBe(true);
     expect(steps.filter(([step]) => step.startsWith(LOST_INDEX)).every(([, verdict]) => verdict === 'PASS')).toBe(true);
     expect(recoveryVerdict(steps, `${RECOVERY}: "${synonymProbe.label}" answers as before`)).toBe('PASS');
+  }),
+);
+
+const scriptedBuyer = (answers: readonly RaceBuyerAnswer[], resealed = true) => {
+  let next = 0;
+  return {
+    absent: Effect.succeed(true),
+    deny: Effect.succeed(true),
+    resealed: Effect.succeed(resealed),
+    sample: Effect.sync(() => {
+      const current = answers[Math.min(next, answers.length - 1)] ?? 'same';
+      next += 1;
+      return current;
+    }),
+  };
+};
+it.effect('G5 rejects a missing probe even with a healthy buyer and a revival confined to English Full Search', () =>
+  Effect.gen(function* probeTest() {
+    const missing = raceChecks({ absent: null, buyer: scriptedBuyer(['same']), deny: null, english: null });
+    const result = yield* runScripted(Effect.andThen(missing.sample, missing.finish(true)));
+    expect(result.steps[0]?.[1]).toBe('BLOCKED');
+    const { read } = scriptedWorld();
+    const probe = { productId: PRODUCT_ID, query: product.query };
+    const absent = (revive: boolean) =>
+      observeProbe(
+        probe,
+        (route, locale) =>
+          read(route, { locale, query: revive && route === 'full' && locale === 'en' ? probe.query : 'empty' }),
+        false,
+      ).pipe(Effect.provideService(HttpClient.HttpClient, noHttp));
+    expect(yield* absent(false)).toBe(true);
+    expect(yield* absent(true)).toBe(false);
+  }),
+);
+it.effect('G5 needs the exact probe on every route before DENY, including English suggestions', () =>
+  Effect.gen(function* positiveControl() {
+    const { read } = scriptedWorld();
+    const visible = (missing: boolean) =>
+      observeProbe(
+        { productId: PRODUCT_ID, query: product.query },
+        (route, locale) => {
+          if (route !== 'suggestions') {
+            return read(route, { locale, query: product.query });
+          }
+          const groups = missing && locale === 'en' ? [] : [{ group: 'PRODUCTS', items: [hit(PRODUCT_ID)] }];
+          return Effect.succeed(json(200, { groups, state: 'suggestions' }));
+        },
+        true,
+      ).pipe(Effect.provideService(HttpClient.HttpClient, noHttp));
+    expect(yield* visible(false)).toBe(true);
+    expect(yield* visible(true)).toBe(false);
+  }),
+);
+const raceRun = (buyer: ReturnType<typeof scriptedBuyer>, visibleAfterActivation = false, revived = false) =>
+  Effect.gen(function* scriptedRaceRun() {
+    let visible = false;
+    const race = raceChecks({
+      absent: Effect.sync(() => !visible),
+      buyer,
+      deny: Effect.succeed(true),
+      english: Effect.succeed(true),
+    });
+    const { steps } = yield* runScripted(
+      Effect.gen(function* scriptedRace() {
+        yield* race.sample;
+        yield* race.withdraw;
+        yield* race.sample;
+        visible = visibleAfterActivation;
+        yield* race.afterActivation;
+        visible = revived;
+        yield* race.afterRollback;
+        yield* race.sample;
+        yield* race.finish(true);
+      }),
+    );
+    return steps.map(([, verdict]) => verdict);
+  });
+it.effect('G5 blocks missing controls and fails only the named check of each wrong behaviour', () =>
+  Effect.gen(function* raceTest() {
+    const missing = raceChecks({ absent: null, buyer: null, deny: null, english: null });
+    const blocked = yield* runScripted(missing.finish(true));
+    expect(blocked.steps.map(([, v]) => v)).toEqual(Array.from({ length: 7 }, () => 'BLOCKED'));
+    const pass = 'PASS';
+    const buyer = scriptedBuyer(['same']);
+    expect((yield* raceRun({ ...buyer, absent: Effect.succeed(false) }))[0]).toBe('FAIL');
+    expect((yield* raceRun({ ...buyer, deny: Effect.succeed(false) }))[0]).toBe('BLOCKED');
+    // A correct product: buyer A's lane is unsealed by the run's Assortment writes, then resealed.
+    expect(yield* raceRun(scriptedBuyer(['same', 'unavailable', 'live']))).toEqual(
+      Array.from({ length: 7 }, () => pass),
+    );
+    // Buyer A is shown the withdrawn Product, or answers anything else, or never returns to its baseline.
+    expect(yield* raceRun(scriptedBuyer(['same', 'shown', 'unavailable']))).toEqual([
+      'FAIL',
+      pass,
+      pass,
+      pass,
+      pass,
+      pass,
+      pass,
+    ]);
+    expect(yield* raceRun(scriptedBuyer(['unavailable', 'drift', 'same']))).toEqual([
+      pass,
+      'FAIL',
+      pass,
+      pass,
+      pass,
+      pass,
+      pass,
+    ]);
+    expect(yield* raceRun(scriptedBuyer(['same', 'unavailable'], false))).toEqual([
+      pass,
+      pass,
+      'FAIL',
+      pass,
+      pass,
+      pass,
+      pass,
+    ]);
+    // The withdrawn probe returns after the activation (also failing the throughout check), or after the rollback.
+    expect(yield* raceRun(scriptedBuyer(['same']), true)).toEqual([pass, pass, pass, pass, 'FAIL', 'FAIL', pass]);
+    expect(yield* raceRun(scriptedBuyer(['same']), false, true)).toEqual([
+      pass,
+      pass,
+      pass,
+      pass,
+      'FAIL',
+      pass,
+      'FAIL',
+    ]);
+    // Without an observed overlap nothing is asked after the window: the reseal check stays BLOCKED.
+    const unobserved = raceChecks({ absent: null, buyer: scriptedBuyer(['same'], false), deny: null, english: null });
+    const late = yield* runScripted(Effect.andThen(unobserved.sample, unobserved.finish(false)));
+    expect(late.steps.map(([, v]) => v).slice(0, 3)).toEqual(['BLOCKED', 'BLOCKED', 'BLOCKED']);
+  }),
+);
+
+const Broken = Schema.Literals(['deny', 'insert', 'rename']);
+const traversal = (runningReads: number, broken: readonly (typeof Broken.Type)[] = []) => {
+  const { operator } = scriptedWorld({ runningReads });
+  const third = { productId: OTHER_PRODUCT_ID, query: 'third' };
+  const fresh = 'fresh';
+  const added = { productId: CATEGORY_ID, query: 'added' };
+  let denied = false;
+  let current = product.query;
+  const read: GuestRead = (_, body) =>
+    Effect.sync(() => {
+      const { query } = body;
+      const hits: string[] = [];
+      if (query === third.query && (!denied || broken.includes('deny'))) {
+        hits.push(third.productId);
+      }
+      if (query === added.query && !broken.includes('insert')) {
+        hits.push(added.productId);
+      }
+      if (query === current) {
+        hits.push(product.productId);
+      }
+      return json(200, {
+        categories: { items: [], state: 'ready' },
+        content: { items: [], state: 'ready' },
+        groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+        products: { items: hits.map(hit), total: hits.length },
+        state: 'results',
+      });
+    });
+  return runScripted(
+    traverse({
+      deny: Effect.sync(() => {
+        denied = true;
+        return true;
+      }),
+      fresh,
+      insert: Effect.succeed(Option.some(added)),
+      operator,
+      product,
+      read,
+      rename: (word) =>
+        Effect.sync(() => {
+          if (!broken.includes('rename')) {
+            current = word;
+          }
+          return true;
+        }),
+      third,
+      timeout: Duration.seconds(5),
+      tuple,
+    }),
+  );
+};
+it.effect(
+  'G4 requires each committed change inside the observed run, catches lost writes and disclosed DENY, restores',
+  () =>
+    Effect.gen(function* test() {
+      const verdicts = ({ steps }: Awaited<Effect.Success<ReturnType<typeof traversal>>>) => steps.map(([, v]) => v);
+      expect(verdicts(yield* traversal(5))).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
+      // Each lost change fails its own checks and no other: publication, rename (new and old word), denial.
+      expect(verdicts(yield* traversal(5, ['insert']))).toEqual(['FAIL', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
+      expect(verdicts(yield* traversal(5, ['rename']))).toEqual(['PASS', 'FAIL', 'FAIL', 'PASS', 'PASS', 'PASS']);
+      expect(verdicts(yield* traversal(5, ['deny']))).toEqual(['PASS', 'PASS', 'PASS', 'FAIL', 'FAIL', 'PASS']);
+      expect(verdicts(yield* traversal(0))).toEqual(['BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED']);
+      expect(verdicts(yield* traversal(3))).toEqual(['PASS', 'BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED', 'PASS']);
+    }),
+);
+
+const catalogScenario = (options: WorldOptions = {}, missing = '') =>
+  Effect.gen(function* scenario() {
+    const { operator, read, requests } = scriptedWorld({ outage: 'catalog', ...options });
+    const signal = (name: string) => Effect.succeed(name !== missing);
+    const { checks, steps } = yield* runScripted(
+      runCatalogRebuild({
+        operator,
+        product,
+        read,
+        timeout: TIMEOUT,
+        tuple,
+        window: missing === 'file' ? undefined : { confirmed: signal, wait: signal },
+      }),
+    );
+    return { checks, requests, steps };
+  });
+it.effect('observes a single Catalog rebuild through recovery without inferring an owner reason from RUNNING', () =>
+  Effect.gen(function* test() {
+    const { requests, steps } = yield* catalogScenario();
+    expect(requests).toEqual(['REBUILD']);
+    for (const step of [catalogChecks.serving, catalogChecks.pending, catalogChecks.complete, catalogChecks.products]) {
+      expect(steps).toContainEqual([step, 'PASS']);
+    }
+    expect(steps).toContainEqual([catalogChecks.reason, 'PASS']);
+  }),
+);
+for (const [step, options] of [
+  [catalogChecks.reason, { outage: 'missing', runningReads: 100 }],
+  [catalogChecks.reason, { outage: 'assortment' }],
+  [catalogChecks.serving, { during: 'dropped' }],
+  [catalogChecks.pending, { runningReads: 0 }],
+  [catalogChecks.complete, { settles: false }],
+  [catalogChecks.products, { missingProduct: true }],
+] as const) {
+  it.effect(`fails the named check: ${step} ${'outage' in options ? options.outage : ''}`, () =>
+    Effect.gen(function* test() {
+      const { steps } = yield* catalogScenario(options);
+      expect(steps).toContainEqual([step, 'FAIL']);
+    }),
+  );
+}
+const restoredSignal = 'Catalog restored';
+for (const [missing, expected] of [
+  ['file', '--drill-window'],
+  ['Catalog ready', 'one app service'],
+  ['Catalog down', 'Catalog down'],
+  [restoredSignal, restoredSignal],
+] as const) {
+  it.effect(`blocks without the Catalog window prerequisite: ${missing}`, () =>
+    Effect.gen(function* test() {
+      const { checks, requests } = yield* catalogScenario({}, missing);
+      const completion = checks.find(({ step }) => step === catalogChecks.complete);
+      expect(completion?.verdict).toBe('BLOCKED');
+      expect(completion?.expected).toContain(expected);
+      if (missing !== restoredSignal) {
+        expect(requests).toEqual([]);
+      }
+    }),
+  );
+}
+it.effect('fails a refused Catalog rebuild request', () =>
+  Effect.gen(function* test() {
+    const { steps } = yield* catalogScenario({ refuseRequest: true });
+    expect(steps).toContainEqual(['G1 Catalog: Search queues REBUILD during the outage', 'FAIL']);
+    // The earlier step already fails; the checks it prevents are blocked, never failed a second time.
+    for (const step of Object.values(catalogChecks)) {
+      expect(steps).toContainEqual([step, 'BLOCKED']);
+    }
+  }),
+);
+for (const [name, options] of [
+  ['an unreadable projection status', { refuseStatus: true }],
+  ['a missing Product baseline', { missingBaseline: true }],
+] as const) {
+  it.effect(`blocks every Catalog check behind ${name}`, () =>
+    Effect.gen(function* test() {
+      const { requests, steps } = yield* catalogScenario(options);
+      expect(steps.filter(([, verdict]) => verdict === 'FAIL')).toHaveLength(1);
+      for (const step of Object.values(catalogChecks)) {
+        expect(steps).toContainEqual([step, 'BLOCKED']);
+      }
+      expect(requests).toEqual([]);
+    }),
+  );
+}
+it.effect('does not count safe unavailability as a served or empty previous index', () =>
+  Effect.gen(function* test() {
+    const { steps } = yield* catalogScenario({ during: 'unavailable' });
+    expect(steps).toContainEqual([catalogChecks.serving, 'BLOCKED']);
   }),
 );

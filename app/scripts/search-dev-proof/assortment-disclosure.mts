@@ -52,7 +52,7 @@ export const judgeFullProducts = (answer: Exchange, productIds: readonly string[
   });
 
 export interface DisclosureInput<R = never> {
-  /** The run Category all three Products are classified under, and its child holding the first visible one. */
+  /** The run Category all three Products are classified under, and its child holding both visible ones. */
   readonly categoryId: string;
   readonly childCategoryId: string;
   /** The Product the rule hides. */
@@ -63,7 +63,7 @@ export interface DisclosureInput<R = never> {
   readonly read: GuestRead;
   readonly tally: AvailabilityTally;
   readonly timeout: Duration.Duration;
-  /** The run Products that stay visible; the first is the one in the child Category. */
+  /** The run Products that stay visible; both are in the child Category. */
   readonly visible: readonly [string, string];
 }
 
@@ -85,7 +85,7 @@ export const runDisclosureChecks = <R,>(input: DisclosureInput<R>) =>
     ) => settle(read, 'listing', body, (answer) => noLeak(answer, hiddenValues, judge(answer)), timeout, tally);
     const served = yield* ask(wordQuestion(STOREFRONT_LOCALE, query), (answer) =>
       judgeListing(answer, {
-        categoryCounts: { [categoryId]: 3, [childCategoryId]: 1 },
+        categoryCounts: { [categoryId]: 3, [childCategoryId]: 2 },
         productIds: [...visible, hidden],
       }),
     );
@@ -100,45 +100,46 @@ export const runDisclosureChecks = <R,>(input: DisclosureInput<R>) =>
           expected: 'the Product served first and the DENY rule committed',
         }),
       );
-    } else {
-      yield* recordSettled(
-        'disclosure: the run word lists, totals and counts only what stays visible',
-        'exactly the two visible run Products, total 2, run Category 2, child Category 1',
-        yield* ask(
-          wordQuestion(STOREFRONT_LOCALE, query),
-          (answer) =>
-            judgeListing(answer, {
-              categoryCounts: { [categoryId]: 2, [childCategoryId]: 1 },
-              productIds: visible,
-            }),
-          [hidden],
-        ),
-      );
-      yield* recordSettled(
-        'disclosure: the Category filter lists and counts only what stays visible',
-        'exactly the two visible run Products, the selected Category counting 2',
-        yield* ask(
-          browseQuestion(STOREFRONT_LOCALE, [categoryId]),
-          (answer) =>
-            judgeListing(answer, {
-              categoryCounts: { [categoryId]: 2 },
-              categoryFiltered: true,
-              productIds: visible,
-            }),
-          [hidden],
-        ),
-      );
-      yield* recordSettled(
-        'disclosure: Full Search totals only what stays visible',
-        'exactly the two visible run Products with total 2',
-        yield* settle(
-          read,
-          'full',
-          { limit: 24, locale: STOREFRONT_LOCALE, query },
-          (answer) => noLeak(answer, [hidden], judgeFullProducts(answer, visible)),
-          timeout,
-          tally,
-        ),
-      );
+      return false;
     }
+    yield* recordSettled(
+      'disclosure: the run word lists, totals and counts only what stays visible',
+      'exactly the two visible run Products, total 2, run Category 2, child Category 2',
+      yield* ask(
+        wordQuestion(STOREFRONT_LOCALE, query),
+        (answer) =>
+          judgeListing(answer, {
+            categoryCounts: { [categoryId]: 2, [childCategoryId]: 2 },
+            productIds: visible,
+          }),
+        [hidden],
+      ),
+    );
+    yield* recordSettled(
+      'disclosure: the Category filter lists and counts only what stays visible',
+      'exactly the two visible run Products, the selected Category counting 2',
+      yield* ask(
+        browseQuestion(STOREFRONT_LOCALE, [categoryId]),
+        (answer) =>
+          judgeListing(answer, {
+            categoryCounts: { [categoryId]: 2 },
+            categoryFiltered: true,
+            productIds: visible,
+          }),
+        [hidden],
+      ),
+    );
+    yield* recordSettled(
+      'disclosure: Full Search totals only what stays visible',
+      'exactly the two visible run Products with total 2',
+      yield* settle(
+        read,
+        'full',
+        { limit: 24, locale: STOREFRONT_LOCALE, query },
+        (answer) => noLeak(answer, [hidden], judgeFullProducts(answer, visible)),
+        timeout,
+        tally,
+      ),
+    );
+    return true;
   });

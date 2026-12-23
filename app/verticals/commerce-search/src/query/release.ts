@@ -67,13 +67,23 @@ export const StorefrontReleaseGuard = Context.Reference<
   (afterLookup: ReleaseGuard, local: ReleaseGuard) => Effect.Effect<void>
 >('@app/commerce-search/query/release/StorefrontReleaseGuard', { defaultValue: () => () => Effect.void });
 
-export const releaseCurrent = (proof: VerifiedDiscoveryRelease, at: DateTime.Utc, pricing?: RetailPublishedPricing) =>
-  proof.allowsReleaseAt(at) &&
-  (pricing === undefined ||
-    (DateTime.isLessThan(at, pricing.validUntil) && catalogRetailSearchPricingCurrent(pricing.catalog, at)));
+export const releaseRefusal = (proof: VerifiedDiscoveryRelease, at: DateTime.Utc, pricing?: RetailPublishedPricing) => {
+  if (!proof.allowsReleaseAt(at)) {
+    return 'ReleaseWindowClosed';
+  }
+  if (pricing !== undefined && !DateTime.isLessThan(at, pricing.validUntil)) {
+    return 'RetailPricingNotCurrent';
+  }
+  return pricing === undefined || catalogRetailSearchPricingCurrent(pricing.catalog, at) ? undefined : 'CatalogStale';
+};
 
 export interface VerifiedDiscoveryRelease {
   readonly allowsReleaseAt: (at: DateTime.Utc) => boolean;
+  readonly companyFilter?: {
+    readonly policyEpoch: string;
+    readonly publishedResourceIds: readonly string[];
+    readonly resourceIds: readonly string[];
+  };
   readonly ownerFence?: { readonly policyEpoch: string; readonly sourceEpoch: string };
   readonly rejectedProductRefs?: VerifyGuestDiscoveryCoverageRequest['productRefs'];
   readonly releasedAt: DateTime.Utc;
@@ -184,7 +194,7 @@ export const releaseProof = Effect.fnUntraced(function* releaseProof(
  * A company's page: Assortment re-admits the buyer through Customer Context for exactly the company the lane is sealed
  * for, checks the admission's B2B basis against the seal and fences Catalog, and answers CURRENT or CATCHING_UP (drop
  * the named Products) for this company alone. Anything else, a lane of another company or a page without the buyer's
- * admission is unavailable: a company is never served on the fast path or decided live.
+ * admission is unavailable: a company is never served on the fast path.
  */
 const verifyCompanyRelease = Effect.fnUntraced(function* verifyCompanyRelease<R>(
   evidence: DiscoveryReleaseEvidence,
@@ -217,13 +227,34 @@ const verifyCompanyRelease = Effect.fnUntraced(function* verifyCompanyRelease<R>
     seal,
   });
   const answer = Option.getOrUndefined(callAnswer(coverage));
-  const catchUp = answer?.status === 'CATCHING_UP';
-  if (answer?.status !== 'CURRENT' && !catchUp) {
+  if (
+    answer === undefined ||
+    answer.status === 'STALE' ||
+    answer.status === 'UNVERIFIABLE' ||
+    !sameIdentity(identity, yield* recheck())
+  ) {
     return yield* unavailable;
   }
-  if (!sameIdentity(identity, yield* recheck())) {
-    return yield* unavailable;
+  if (answer.status === 'RESTRICTED') {
+    const { eligible, policyEpoch, published } = answer;
+    const publishedResourceIds = published.map(({ resourceId }) => resourceId);
+    const resourceIds = eligible.map(({ resourceId }) => resourceId);
+    const approved = new Set<string>(resourceIds);
+    if (
+      policyEpoch === seal.policyEpoch ||
+      [...published, ...eligible].some((ref) => ref.tenantId !== scope.tenantId) ||
+      productRefs.some(({ resourceId }) => !publishedResourceIds.some((id) => id === resourceId))
+    ) {
+      return yield* unavailable;
+    }
+    const rejected = productRefs.filter(({ resourceId }) => !approved.has(resourceId));
+    const proof = yield* releaseProof(evidence, scope, answer.validUntil, rejected.length === 0 ? undefined : rejected);
+    if (DateTime.isLessThan(proof.releasedAt, answer.validFrom)) {
+      return yield* unavailable;
+    }
+    return { ...proof, companyFilter: { policyEpoch, publishedResourceIds, resourceIds } };
   }
+  const catchUp = answer.status === 'CATCHING_UP';
   return yield* releaseProof(evidence, scope, answer.validUntil, catchUp ? answer.rejectedProductRefs : undefined);
 });
 

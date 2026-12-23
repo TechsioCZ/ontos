@@ -4,7 +4,9 @@ import {
 } from '@app/catalog-selection-contracts/public-category-documents';
 import {
   PUBLISHED_SEARCH_DOCUMENT_PAGE,
-  PublishedSearchDocumentRowSchema,
+  PublishedSearchScopeSchema,
+  PublishedStorefrontDocumentRowSchema,
+  STOREFRONT_SEARCH_TARGETS,
 } from '@app/content-contracts/published-search-documents';
 import type {
   CoreSearchProjectionDocument,
@@ -17,9 +19,15 @@ import type {
 } from '@app/core-runtime';
 import { Clock, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 
-import { categoryGroupDocument, contentGroupDocument, skippedGroupDocument } from './documents.ts';
+import { categoryGroupDocument, contentDocumentKey, contentGroupDocument, skippedGroupDocument } from './documents.ts';
 import type { GroupDocumentOutcome } from './documents.ts';
-import { GroupGenerationKeySchema, groupUnavailable, groupUnitKey, isCategoryGroup } from './units.ts';
+import {
+  contentReadScopeOf,
+  GroupGenerationKeySchema,
+  groupUnavailable,
+  groupUnitKey,
+  isCategoryGroup,
+} from './units.ts';
 import type {
   DesiredGroupUnit,
   GroupBuild,
@@ -83,7 +91,7 @@ export const requestGroupUnits = Effect.fn('CommerceSearch.requestGroupUnits')(f
 /* One owner row ------------------------------------------------------------------------------- */
 
 const decodeCategoryRow = Schema.decodeUnknownOption(PublicCategoryDocumentRowSchema);
-const decodeContentRow = Schema.decodeUnknownOption(PublishedSearchDocumentRowSchema);
+const decodeContentRow = Schema.decodeUnknownOption(PublishedStorefrontDocumentRowSchema);
 
 /** The owner key a raw row names, whatever else it holds; the traversal continues after it. */
 /** One row as an owner read returns it, before it is decoded. */
@@ -94,6 +102,15 @@ const rowKey = (row: GroupOwnerRow, field: 'categoryId' | 'useKey'): Option.Opti
     ? Option.some(row[field])
     : Option.none();
 
+/** The document key a raw Content row names, whatever else it holds. */
+const isScope = Schema.is(PublishedSearchScopeSchema);
+export const contentRowKey = (raw: GroupOwnerRow): Option.Option<string> => {
+  const scope = Predicate.hasProperty(raw, 'publicationScope') ? raw.publicationScope : undefined;
+  return isScope(scope)
+    ? Option.map(rowKey(raw, 'useKey'), (useKey) => contentDocumentKey(scope, useKey))
+    : Option.none();
+};
+
 /** One owner row as a document of the unit, or the reason it is skipped. */
 export const groupRowOutcome = (
   row: GroupUnitRow,
@@ -102,7 +119,7 @@ export const groupRowOutcome = (
   raw: GroupOwnerRow,
 ): GroupDocumentOutcome => {
   const category = isCategoryGroup(row.groupKind);
-  const key = Option.getOrElse(rowKey(raw, category ? 'categoryId' : 'useKey'), () => '');
+  const key = Option.getOrElse(category ? rowKey(raw, 'categoryId') : contentRowKey(raw), () => '');
   const context = { binding, projectionVersion };
   return category
     ? Option.match(decodeCategoryRow(raw), {
@@ -130,6 +147,11 @@ export const logSkipped = (row: GroupUnitRow, outcomes: readonly GroupDocumentOu
 
 const pageSizeOf = (row: GroupUnitRow) =>
   isCategoryGroup(row.groupKind) ? PUBLIC_CATEGORY_DOCUMENT_PAGE : PUBLISHED_SEARCH_DOCUMENT_PAGE;
+/** Most rows one owner page answers: a Content page is whole uses, each with up to one row per storefront target. */
+const pageRowsOf = (row: GroupUnitRow) =>
+  isCategoryGroup(row.groupKind)
+    ? PUBLIC_CATEGORY_DOCUMENT_PAGE
+    : PUBLISHED_SEARCH_DOCUMENT_PAGE * STOREFRONT_SEARCH_TARGETS;
 
 /** The owner's position, the instant it was read at, its next edge and its incarnation, before the first page. */
 const readStart = (owners: GroupOwnerReads, row: GroupUnitRow) =>
@@ -142,9 +164,9 @@ const readStart = (owners: GroupOwnerReads, row: GroupUnitRow) =>
           positionAtMs: DateTime.toEpochMillis(changes.edgesAt),
         })),
       )
-    : Clock.currentTimeMillis.pipe(
-        Effect.flatMap((positionAtMs) =>
-          owners.contentChanges('0', 0).pipe(
+    : Effect.all([contentReadScopeOf(row), Clock.currentTimeMillis], { concurrency: 1 }).pipe(
+        Effect.flatMap(([scope, positionAtMs]) =>
+          owners.contentChanges(scope, '0', 0).pipe(
             Effect.map((changes) => ({
               incarnation: Option.none<string>(),
               nextEdgeMs: Option.none<number>(),
@@ -225,7 +247,7 @@ const readOwnerPage = Effect.fnUntraced(function* readOwnerPage(
   const page = { after, ids: Option.none<readonly string[]>() };
   const read: readonly GroupOwnerRow[] = category
     ? yield* owners.categoryDocuments(row.languageTag, page, pageSizeOf(row))
-    : yield* owners.contentDocuments(row.languageTag, page, pageSizeOf(row));
+    : yield* owners.contentDocuments(yield* contentReadScopeOf(row), row.languageTag, page, pageSizeOf(row));
   const last = read.at(-1);
   if (last === undefined) {
     return { after, done: true, read };
@@ -252,7 +274,7 @@ const readNextRows = Effect.fn('CommerceSearch.readGroupRows')(function* readNex
       position.after = after;
       position.done = done;
     },
-    while: () => !position.done && rows.length + pageSizeOf(row) <= GROUP_STAGE_ROWS,
+    while: () => !position.done && rows.length + pageRowsOf(row) <= GROUP_STAGE_ROWS,
   });
   return { after: position.after, done: position.done, rows };
 });

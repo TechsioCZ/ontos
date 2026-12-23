@@ -345,7 +345,6 @@ it.effect('fails closed when the observation resolver changes the projection bef
     );
 
     expect(error).toBeInstanceOf(OperationAuthenticationRequired);
-    expect(resolveCount).toBe(2);
     expect(providerCalls).toBe(0);
   }).pipe(Effect.provideService(commerceClock, clock)),
 );

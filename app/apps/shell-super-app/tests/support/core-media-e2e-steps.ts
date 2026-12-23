@@ -1,8 +1,14 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { assetCurrentRead, renameDisplayFilenameAction, uploadAssetAction } from '@app/core-runtime';
+import { PLATFORM_TENANT, modulePrincipalDisplayName } from '@app/core-runtime/auth/module-credentials';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { Cause, Effect, Exit, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
+import {
+  ModuleCredentialAttestationJson,
+  ModuleCredentialAttestationSchema,
+} from '../../api/auth/module-credential-attestation.ts';
 import { principalOf, skipScenario } from './core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld, ShellEdge } from './core-media-e2e-fixture.ts';
 
@@ -12,6 +18,7 @@ import type { E2eActor, MediaE2eWorld, ShellEdge } from './core-media-e2e-fixtur
  */
 
 const CORE_MEDIA_MODULE = 'core.media';
+const JSON_MEDIA_TYPE = 'application/json';
 const CORE_MEDIA_RESOURCE_TYPE = 'core.media.asset';
 
 export const digestOf = (bytes: Uint8Array): string => Hex.encode(sha256(bytes));
@@ -39,6 +46,12 @@ export interface ReservationOptions {
 const JsonText = Schema.fromJsonString(Schema.Json);
 export const parseJson = (bytes: Uint8Array): typeof Schema.Json.Type =>
   Schema.decodeUnknownSync(JsonText)(textOf(bytes));
+
+/** The answer with its body parsed, when it says the body is JSON. */
+const withJson = <Response extends { readonly bytes: Uint8Array; readonly headers: Headers }>(response: Response) => ({
+  ...response,
+  json: response.headers.get('content-type')?.includes('json') === true ? parseJson(response.bytes) : null,
+});
 
 /** The reservation Action, run as the actor through the governed runtime over the real gate. */
 export const reservationPayload = (bytes: Uint8Array, options: Omit<ReservationOptions, 'idempotencyKey'> = {}) => {
@@ -98,16 +111,11 @@ export const metadataOf = (edge: ShellEdge, actor: E2eActor, mediaAssetId: strin
           tenantId,
         },
       }),
-      headers: { 'content-type': 'application/json', 'x-correlation-id': `e2e-meta-${mediaAssetId}` },
+      headers: { 'content-type': JSON_MEDIA_TYPE, 'x-correlation-id': `e2e-meta-${mediaAssetId}` },
       method: 'POST',
       path: '/core/reads/asset-metadata',
     })
-    .pipe(
-      Effect.map((response) => ({
-        ...response,
-        json: response.headers.get('content-type')?.includes('json') === true ? parseJson(response.bytes) : null,
-      })),
-    );
+    .pipe(Effect.map(withJson));
 
 export interface AssetRow {
   readonly byte_size: string | null;
@@ -149,7 +157,7 @@ const observedFailure = (failure: Option.Option<unknown>) =>
   failure.pipe(Option.flatMap((value) => Schema.decodeUnknownOption(ObservedFailure)(value)));
 
 /** The tag of the typed failure an effect ended with, `none` when it succeeded, `defect` for anything untyped. */
-export const failureTagOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+export const failureTagOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
   Effect.exit(effect).pipe(
     Effect.map((exit) =>
       Exit.isSuccess(exit)
@@ -164,7 +172,7 @@ export const failureTagOf = <Value, Failure>(effect: Effect.Effect<Value, Failur
   );
 
 /** The stable code of the typed failure an effect ended with, `none` when it succeeded. */
-export const failureCodeOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+export const failureCodeOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
   Effect.exit(effect).pipe(
     Effect.map((exit) =>
       Exit.isSuccess(exit)
@@ -258,18 +266,13 @@ const coreActionOf = (
   idempotencyKey: string | null,
 ) => {
   const base = {
-    'content-type': 'application/json',
+    'content-type': JSON_MEDIA_TYPE,
     'x-correlation-id': `e2e-${action}-${idempotencyKey ?? 'keyless'}`,
   };
   const headers = idempotencyKey === null ? base : { ...base, 'idempotency-key': idempotencyKey };
   return edge
     .request({ actor, body: JSON.stringify(payload), headers, method: 'POST', path: `/core/actions/${action}` })
-    .pipe(
-      Effect.map((response) => ({
-        ...response,
-        json: response.headers.get('content-type')?.includes('json') === true ? parseJson(response.bytes) : null,
-      })),
-    );
+    .pipe(Effect.map(withJson));
 };
 
 /** The reservation over HTTP: the answer carries the media asset reference, whose id the bytes are then sent to. */
@@ -311,3 +314,113 @@ export const renameOverHttp = (
     { displayFilename, mediaAssetRef: refOf(actor.tenantId, mediaAssetId) },
     idempotencyKey,
   );
+
+/** The disposal decision a scenario states; `revision` tells another decision apart from the same one again. */
+export const disposalDecision = (
+  revision = 1,
+  blockers: readonly { readonly blockerRef: string; readonly kind: 'LEGAL_HOLD' | 'RETENTION_OBLIGATION' }[] = [],
+) => ({
+  blockerAssessment: { assessedByRef: 'assessment-e2e', blockers },
+  decisionRef: 'privacy-decision-e2e',
+  decisionRevision: revision,
+  disposition: 'DELETE' as const,
+});
+
+/** The disposal route of one asset. A null key sends none. */
+export const disposeOverHttp = (
+  edge: ShellEdge,
+  actor: E2eActor | undefined,
+  mediaAssetId: string,
+  idempotencyKey: string | null,
+  decision: ReturnType<typeof disposalDecision> = disposalDecision(),
+) => {
+  const base = {
+    'content-type': JSON_MEDIA_TYPE,
+    'x-correlation-id': `e2e-dispose-${idempotencyKey ?? 'keyless'}`,
+  };
+  const headers = idempotencyKey === null ? base : { ...base, 'idempotency-key': idempotencyKey };
+  return edge
+    .request({
+      actor,
+      body: JSON.stringify({ decision }),
+      headers,
+      method: 'POST',
+      path: `/core/media/assets/${mediaAssetId}/disposal`,
+    })
+    .pipe(Effect.map(withJson));
+};
+
+/** The release attested by the issuing host and the Core identity to which it binds the key. */
+export interface ModuleKeyIdentity {
+  readonly bindingStatus?: 'active' | 'disabled' | 'revoked';
+  readonly buildMarker?: string;
+  readonly compositionRevision?: string;
+  readonly kind?: 'human' | 'integration' | 'service' | 'system';
+  readonly principalStatus?: 'active' | 'archived' | 'disabled';
+}
+
+/** The issuing host stores the key digest and release attestation even when its Core binding is missing. */
+export const storeModuleKey = Effect.fn('MediaE2e.storeModuleKey')(function* storeModuleKey(
+  world: MediaE2eWorld,
+  appId: string,
+  keyId: string,
+  key: string,
+  options: Pick<ModuleKeyIdentity, 'buildMarker' | 'compositionRevision'> = {},
+) {
+  const userId = `user-${keyId}`;
+  const attestation = yield* Schema.decodeUnknownEffect(ModuleCredentialAttestationSchema)({
+    appId,
+    bootId: crypto.randomUUID(),
+    buildMarker: options.buildMarker ?? `${appId}-build`,
+    compositionRevision: options.compositionRevision ?? world.compositionRevision,
+    hostId: 'core-media-e2e',
+    ontosModuleCredential: 'attested_v2',
+  });
+  const metadata = yield* Schema.encodeEffect(ModuleCredentialAttestationJson)(attestation);
+  yield* world.admin.unsafe(
+    `insert into auth."user" (id, name, email, email_verified, created_at, updated_at)
+     values ($1, $1, $1 || '@example.invalid', true, now(), now())`,
+    [userId],
+  );
+  yield* world.admin.unsafe(
+    `insert into auth.apikey (id, config_id, reference_id, key, metadata, enabled, rate_limit_enabled, created_at, updated_at)
+     values ($1, 'default', $2, $3, $4, true, false, now(), now())`,
+    [keyId, userId, Buffer.from(sha256(bytesOf(key))).toString('base64url'), metadata],
+  );
+});
+
+/** A provider key plus the enrolment from which the production Shell derives its module binding. */
+export const issueModuleKey = Effect.fn('MediaE2e.issueModuleKey')(function* issueModuleKey(
+  world: MediaE2eWorld,
+  appId: string,
+  keyId: string,
+  key: string,
+  options: ModuleKeyIdentity = {},
+) {
+  yield* storeModuleKey(world, appId, keyId, key, options);
+  const { defaultLocale, name, slug, tenantId } = PLATFORM_TENANT;
+  const principalId = crypto.randomUUID();
+  yield* world.admin.unsafe(
+    `insert into core.tenants (tenant_id, slug, name, status, default_locale)
+       values ($1::uuid, $2, $3, 'active', $4) on conflict do nothing`,
+    [tenantId, slug, name, defaultLocale],
+  );
+  yield* world.admin.unsafe(
+    `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+       values ($1::uuid, $2::uuid, $3, $4, $5, case when $3 = 'system' then 'fixture.module-key-job' end)`,
+    [
+      principalId,
+      tenantId,
+      options.kind ?? 'service',
+      modulePrincipalDisplayName(appId),
+      options.principalStatus ?? 'active',
+    ],
+  );
+  yield* world.admin.unsafe(
+    `insert into core.principal_auth_bindings
+         (tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status, revoked_at)
+       values ($1::uuid, $2::uuid, $3, 'better_auth', 'api_key', $4, $5, case when $5 = 'revoked' then now() end)`,
+    [tenantId, principalId, STAFF_AUTHENTICATION_NAMESPACE_ID, keyId, options.bindingStatus ?? 'active'],
+  );
+  return { key, keyId, principalId, tenantId };
+});

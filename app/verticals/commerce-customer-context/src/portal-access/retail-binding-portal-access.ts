@@ -1,3 +1,4 @@
+import { ORDER_BUYER_PORTAL_ROLE } from '@app/commerce-order-contracts/portal-roles';
 import type { AccessPortalError, AccessPortalGrantInput, AccessPortalWrites } from '@app/core-runtime/access/portal';
 import {
   PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
@@ -11,7 +12,8 @@ import { retailPortalBindingActivationSource } from './portal-sources.ts';
 
 /*
  * The portal access one activation of a Retail Portal binding stands for: this module's Retail customer role,
- * Pricing's display prices and Privacy's own Consent. Alternatives additionally require a profile-read grant.
+ * Pricing's display prices, Privacy's own Consent and Order's own invoices.
+ * Alternatives additionally require a profile-read grant.
  */
 
 export interface RetailBindingActivation {
@@ -51,6 +53,10 @@ export const grantPricingCustomerRole = (portal: AccessPortalWrites, activation:
 export const grantPrivacyConsentSubjectRole = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
   grantOwnerRole(portal, accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation));
 
+/** Commerce Order's own-invoices role; Commerce Order still answers only for the Principal of the request. */
+export const grantOrderBuyerRole = (portal: AccessPortalWrites, activation: RetailBindingActivation) =>
+  grantOwnerRole(portal, accessOf(ORDER_BUYER_PORTAL_ROLE, activation));
+
 const alternativesAccess = (activation: RetailBindingActivation, grantRevision: number): AccessPortalGrantInput => {
   const access = accessOf(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE, activation);
   return { ...access, source: `${access.source}:retail.profile.read:${String(grantRevision)}` };
@@ -79,6 +85,7 @@ export const grantRetailBindingPortalAccess = Effect.fn('RetailBinding.grantPort
     yield* grantRetailAlternatives(portal, activation, profileGrantRevision.value);
   }
   yield* grantPrivacyConsentSubjectRole(portal, activation);
+  yield* grantOrderBuyerRole(portal, activation);
 });
 
 export const revokeRetailBindingPortalAccess = Effect.fn('RetailBinding.revokePortalAccess')(
@@ -87,6 +94,7 @@ export const revokeRetailBindingPortalAccess = Effect.fn('RetailBinding.revokePo
     activation: RetailBindingActivation,
     profileGrantRevision: Option.Option<number>,
   ) {
+    yield* portal.revoke(accessOf(ORDER_BUYER_PORTAL_ROLE, activation));
     yield* portal.revoke(accessOf(PRIVACY_CONSENT_SUBJECT_PORTAL_ROLE, activation));
     if (Option.isSome(profileGrantRevision)) {
       yield* revokeRetailAlternatives(portal, activation, profileGrantRevision.value);

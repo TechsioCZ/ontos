@@ -22,9 +22,11 @@ import { ContractualDiscountResultLookupApi } from './shared/apis/contractual-di
 import { contractualDiscountResultLookupRead } from './src/api/contractual-discount-result-lookup.read.ts';
 import { CurrencySupportResultLookupApi } from './shared/apis/currency-support-result-lookup.ts';
 import { currencySupportResultLookupRead } from './src/api/currency-support-result-lookup.read.ts';
+import { CurrentPricesByIdentityApi } from './shared/apis/current-prices-by-identity.ts';
+import { currentPricesByIdentityRead } from './src/api/current-prices-by-identity.read.ts';
 import { CurrentPricingAlternativesApi } from '@app/pricing-contracts/current-pricing-alternatives';
-import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricing-decision';
 import { currentPricingAlternativesRead } from './src/api/current-pricing-alternatives.read.ts';
+import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricing-decision';
 import { currentPricingDecisionRead } from './src/api/current-pricing-decision.read.ts';
 import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-supported-currencies';
 import { currentSupportedCurrenciesRead } from './src/api/current-supported-currencies.read.ts';
@@ -256,6 +258,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       'commitment-confirmation-verification': CommitmentConfirmationVerificationApi,
       'contractual-discount-result-lookup': ContractualDiscountResultLookupApi,
       'currency-support-result-lookup': CurrencySupportResultLookupApi,
+      'current-prices-by-identity': CurrentPricesByIdentityApi,
       'current-pricing-alternatives': CurrentPricingAlternativesApi,
       'current-pricing-decision': CurrentPricingDecisionApi,
       'current-supported-currencies': CurrentSupportedCurrenciesApi,
@@ -325,6 +328,11 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         apiKey: 'currency-support-result-lookup',
         operationKey: 'currencySupportResultLookup.execute',
         registration: currencySupportResultLookupRead,
+      },
+      {
+        apiKey: 'current-prices-by-identity',
+        operationKey: 'currentPricesByIdentity.execute',
+        registration: currentPricesByIdentityRead,
       },
       {
         apiKey: 'current-pricing-alternatives',

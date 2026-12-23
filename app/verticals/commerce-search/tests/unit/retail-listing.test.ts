@@ -8,7 +8,12 @@ import {
 } from '@app/catalog-selection-contracts/guest-search-fence';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { RetailListingPricingSchema } from '@app/commerce-search-contracts/storefront-product-search';
+import { StorefrontMetricFacetSchema } from '@app/commerce-search-contracts/domain/storefront-search';
+import type { StorefrontMetricFacet } from '@app/commerce-search-contracts/domain/storefront-search';
+import {
+  RetailListingPricingSchema,
+  StorefrontProductSearchResponseSchema,
+} from '@app/commerce-search-contracts/storefront-product-search';
 import {
   CoreSearchProjectionStore,
   ReadPermissionDenied,
@@ -26,15 +31,16 @@ import type { CoreSearchStructuredPage } from '@app/core-runtime/search/structur
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { storefrontListingQueryOptions } from '../../api/query-live.ts';
+import { answerStorefrontQuery, storefrontListingQueryOptions } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
 import { validateMerchandising } from '../../src/configuration/merchandising/rules.ts';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { MerchandisingSectionSchema } from '../../shared/configuration/merchandising.ts';
+import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import type { DiscoveryContext } from '../../src/query/context.ts';
@@ -62,6 +68,7 @@ import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/stor
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { RetailAdmission } from '../../src/services/retail-admission.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
+import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import type { CatalogStockRosterRead } from '../../src/services/stock-roster.ts';
 
@@ -126,6 +133,7 @@ const listing = {
 } as const;
 const assessedAt = DateTime.makeUnsafe(1_800_000_000_000);
 const deadline = DateTime.add(assessedAt, { seconds: 5 });
+const renewalTimes = { expires: DateTime.toEpochMillis(deadline), 'last-valid': DateTime.toEpochMillis(deadline) - 1 };
 const wire = makeCatalogSearchPricingWire({ amount: '1', assessedAt, tenantId, validUntil: deadline });
 const product = (resourceId: string): ProductRef => ({
   moduleId: 'commerce.catalog',
@@ -139,7 +147,7 @@ const indexedResourceIds = products.map(({ resourceId }) => resourceId);
 const hidden = product(wire.id(30));
 const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
 
-const activate = Effect.fnUntraced(function* activate() {
+const activate = Effect.fnUntraced(function* activate(population: readonly ProductRef[]) {
   const { options } = discoveryDefaultsV1;
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
@@ -174,7 +182,7 @@ const activate = Effect.fnUntraced(function* activate() {
   });
   const facet = facetKeyOf({ kind: category.kind });
   const term = facetTermOf(category);
-  const documents = products.map((ref, index) => {
+  const documents = population.map((ref, index) => {
     const title = index === 2 ? 'Lamp' : `Table ${index}`;
     return {
       archived: false,
@@ -216,7 +224,7 @@ const activate = Effect.fnUntraced(function* activate() {
   expect(generation.stage).toMatchObject({
     activeRevision,
     digest,
-    documentCount: products.length,
+    documentCount: population.length,
     generationKey: activeGenerationKey,
     nextPage: 1,
     status: 'active',
@@ -281,15 +289,17 @@ interface Scenario {
   readonly fence?: 'classification' | 'policy' | 'catch-up' | 'draft-only' | 'initial-draft';
   readonly filters?: { readonly categories?: readonly (typeof category.categoryRef)[] };
   readonly finalEntry?: 'missing' | 'lane' | 'seal' | 'digest' | 'configuration' | 'successor';
-  readonly handoff?: 'current' | 'expires';
+  readonly handoff?: 'current' | 'expires' | 'last-valid';
   readonly hiddenProduct?: 'excluded' | 'newly-included' | 'substituted' | 'changed-before-release';
   readonly identity?: 'new-binding' | 'other-principal' | 'other-profile' | 'new-evidence';
   readonly inventory?: 'missing' | 'withdrawn' | 'changed';
+  /** The edge narrows the page by a filter Search cannot evaluate, and asks the facet hypotheses. */
+  readonly metricFacets?: true;
   readonly pageSize?: number;
   readonly postRegistryBoundary?: DateTime.Utc;
   readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
-  readonly sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
+  readonly sort?: 'RELEVANCE' | 'TITLE_ASC' | 'TITLE_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
   readonly stock?: 'named' | 'too_many' | 'unavailable';
   /**
    * Catalog states the priced Products have more selections than one priced batch holds; `late` answers so only once
@@ -363,6 +373,10 @@ const stockRosterReader =
       return { kind };
     });
 
+/** The request member asking for facet hypotheses, when the scenario's edge asks them. */
+const hypothesesAsked = (metricFacets: Scenario['metricFacets']) =>
+  metricFacets === undefined ? {} : { metricFacets: 'evaluate' as const };
+
 const stockScenario = (stock: Scenario['stock'], asked: StockAsked[]) => {
   if (stock === undefined) {
     return { options: {}, request: {} };
@@ -373,7 +387,50 @@ const stockScenario = (stock: Scenario['stock'], asked: StockAsked[]) => {
   };
 };
 
-const fixture = Effect.fnUntraced(function* fixture() {
+/** An active configuration of the Tenant: a pinned and boosted Product, its own options, or both. */
+interface Configured {
+  readonly options?: SearchOptionsPatch | undefined;
+  readonly promoted?: ProductRef | undefined;
+}
+
+const activeConfiguration = ({ options, promoted }: Configured): DiscoveryQueryServices['configuration'] => {
+  const empty = { layers: [], schemaVersion: 1 } as const;
+  const selector = { kind: 'PRODUCT', ref: promoted };
+  const merchandising =
+    promoted === undefined
+      ? empty
+      : Schema.decodeUnknownSync(MerchandisingSectionSchema)({
+          layers: [
+            {
+              kind: 'TENANT',
+              rules: [
+                { id: 'promoted-pin', kind: 'PIN', position: 1, priority: 1, revision: '1', selector },
+                { amount: 100, id: 'promoted-boost', kind: 'BOOST', priority: 0, revision: '1', selector },
+              ],
+            },
+          ],
+          schemaVersion: 1,
+        });
+  const optionLayers =
+    options === undefined ? empty : ({ layers: [{ kind: 'TENANT', options }], schemaVersion: 1 } as const);
+  return {
+    loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: id(65) })),
+    loadHead: () => Effect.succeed({ activeGeneration: 1, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+    loadRetirements: () => Effect.succeed([]),
+    loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+    loadSections: () => Effect.succeed({ lexicon: empty, merchandising, options: optionLayers }),
+  };
+};
+
+const fixture = Effect.fnUntraced(function* fixture(
+  promoted?: ProductRef,
+  optionPatch?: SearchOptionsPatch,
+  population: readonly ProductRef[] = products,
+) {
+  const publishedIds = population.map(({ resourceId }) => resourceId);
+  const configured =
+    promoted === undefined && optionPatch === undefined ? undefined : { options: optionPatch, promoted };
+  const configurationGeneration = configured === undefined ? 0 : 1;
   yield* TestClock.setTime(DateTime.toEpochMillis(assessedAt));
   const now = yield* DateTime.now;
   const {
@@ -384,7 +441,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     projectionStore,
     publishDocuments,
     structuredStore,
-  } = yield* activate();
+  } = yield* activate(population);
   const baseSeal = {
     coverageDigest: `v1-${'a'.repeat(64)}`,
     coverageSetId: id(15),
@@ -458,7 +515,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
       sealRevision: String(sealRevision + 1n),
     };
     const directoryRow = {
-      configurationGeneration: 0,
+      configurationGeneration,
       lane: { ...lane, successor: sealed },
       marketId: slice.marketId,
       sliceState: 'ACTIVE',
@@ -487,7 +544,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
   const memo = Context.get(services, StorefrontFastPathMemo);
   const initialMemo = yield* Ref.get(memo);
   const attempt = ({
-    approved = indexedResourceIds,
+    approved = publishedIds,
     evaluatedAt = now,
     catalogAssessedAt = evaluatedAt,
     cursor,
@@ -500,6 +557,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     hiddenProduct,
     identity,
     inventory,
+    metricFacets,
     pageSize = listing.pageSize,
     postRegistryBoundary,
     pricing,
@@ -513,11 +571,11 @@ const fixture = Effect.fnUntraced(function* fixture() {
       activeGenerationKey: current.pin.activeGenerationKey,
       activeRevision: current.pin.activeRevision,
       invalidationRevision: current.pin.invalidationRevision,
-      publishedResourceIds: indexedResourceIds,
+      publishedResourceIds: publishedIds,
       resourceIds: approved,
     };
     const events: string[] = [];
-    const observed = hiddenProduct === undefined ? products : [...products, hidden];
+    const observed = hiddenProduct === undefined ? population : [...population, hidden];
     const afterPage = () => events.includes('page');
     const read: ReleasedPopulationReader['read'] = (input) =>
       Effect.sync(() => {
@@ -535,7 +593,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
         }
         const productRefs =
           afterPage() && inventory === 'changed' ? [...products.slice(0, 2), product(wire.id(99))] : observed;
-        return Option.some({ indexedResourceIds, pin: current.pin, productRefs });
+        return Option.some({ indexedResourceIds: publishedIds, pin: current.pin, productRefs });
       });
     const observedEntry =
       finalEntry === 'missing'
@@ -552,13 +610,17 @@ const fixture = Effect.fnUntraced(function* fixture() {
             },
           });
     const transactionServices: DiscoveryQueryServices = {
-      configuration: {
-        loadActive: () => Effect.succeed(Option.none()),
-        loadHead: () => Effect.succeed({ activeGeneration: 0 }),
-        loadRetirements: () => Effect.die('Unexpected retirements'),
-        loadRevision: () => Effect.die('Unexpected revision'),
-        loadSections: () => Effect.die('Unexpected sections'),
-      },
+      configuration:
+        configured === undefined
+          ? {
+              loadActive: () => Effect.succeed(Option.none()),
+              loadHead: () =>
+                Effect.succeed({ activeGeneration: 0, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+              loadRetirements: () => Effect.die('Unexpected retirements'),
+              loadRevision: () => Effect.die('Unexpected revision'),
+              loadSections: () => Effect.die('Unexpected sections'),
+            }
+          : activeConfiguration(configured),
       directory: {
         lookup: (key) =>
           Effect.sync(() => {
@@ -616,8 +678,8 @@ const fixture = Effect.fnUntraced(function* fixture() {
       if (disclosure === 'refused') {
         return yield* new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Retail disclosure denied' });
       }
-      if (afterPage() && handoff === 'expires') {
-        yield* TestClock.setTime(DateTime.toEpochMillis(deadline));
+      if (afterPage() && (handoff === 'expires' || handoff === 'last-valid')) {
+        yield* TestClock.setTime(renewalTimes[handoff]);
       }
       if (afterPage() && disclosure === 'revoked') {
         return yield* unavailableCoreQuery();
@@ -625,7 +687,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
       if (disclosure === 'expires') {
         if (!afterPage()) {
           return {
-            approvedResourceIds: indexedResourceIds,
+            approvedResourceIds: publishedIds,
             policyGeneration,
             validUntil: DateTime.add(now, { milliseconds: 1 }),
           };
@@ -687,7 +749,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
       });
     const stockAsked: StockAsked[] = [];
     const stockPlan = stockScenario(stock, stockAsked);
-    const query = { ...listing, filters, pageSize, sort, ...stockPlan.request };
+    const query = { ...listing, filters, pageSize, sort, ...stockPlan.request, ...hypothesesAsked(metricFacets) };
     const request = cursor === undefined ? query : { ...query, cursor };
     const options = {
       ...storefrontListingQueryOptions(request),
@@ -816,6 +878,31 @@ it.effect(
         expect(foreign.events).not.toContain('page');
       }
     }),
+);
+
+const hitsOf = (...refs: readonly ProductRef[]) => ({
+  products: { hits: refs.map((productRef) => ({ identity: { productRef } })) },
+});
+
+it.effect('a Pin and Boost for an indexed but unapproved Product change no visible hit, order, total or facet', () =>
+  Effect.gen(function* hiddenPromotion() {
+    const query = { hiddenProduct: 'excluded', pageSize: 24, sort: 'RELEVANCE' } as const;
+    const first = product(wire.id(1));
+    const second = product(wire.productRef.resourceId);
+    // The same rules on a visible Product move it first: the promotion is live in this fixture.
+    expect(yield* (yield* fixture())(query).result).toMatchObject(hitsOf(first, second));
+    expect(yield* (yield* fixture(second))(query).result).toMatchObject(hitsOf(second, first));
+    const narrowed = { ...query, approved: indexedResourceIds.slice(1) };
+    const baseline = yield* (yield* fixture())(narrowed).result;
+    expect(baseline).toMatchObject({
+      appliedSort: 'RELEVANCE',
+      facets: { groups: [{ values: [{ count: 1, value: category }] }], state: 'ready' },
+      products: { hits: [{ identity: { productRef: second } }], total: { kind: 'exact', value: 1 } },
+      state: 'results',
+    });
+    const promoted = yield* (yield* fixture(first))(narrowed).result;
+    expect(promoted).toStrictEqual(baseline);
+  }),
 );
 
 it.effect('filters before paging, totals and facets even when no indexed Product is approved', () =>
@@ -1187,10 +1274,17 @@ it.effect('caps pricing at the exclusive one-unit handoff deadline and rejects r
   Effect.gen(function* pricingLease() {
     const attempt = yield* fixture();
     const query = { approved: indexedResourceIds.slice(1), pageSize: 24, pricing: products.slice(1, 2) };
-    const current = attempt({ ...query, handoff: 'current' });
-    expect(yield* current.result).toMatchObject({ retailPricing: { catalog: current.catalog, validUntil: deadline } });
+    const warnings: unknown[] = [];
+    const loggers = new Set([Logger.make((entry) => warnings.push(Logger.formatStructured.log(entry).message))]);
+    const current = attempt({ ...query, handoff: 'last-valid' });
+    const page = yield* current.result.pipe(Effect.provideService(Logger.CurrentLoggers, loggers));
+    expect(page).toMatchObject({ retailPricing: { catalog: current.catalog, validUntil: deadline } });
+    expect(Schema.is(StorefrontProductSearchResponseSchema)(page)).toBe(true);
+    expect(warnings).toEqual([]);
+    yield* TestClock.setTime(DateTime.toEpochMillis(assessedAt));
     const expired = attempt({ ...query, handoff: 'expires' });
-    yield* expectUnavailable(expired);
+    yield* expectUnavailable(expired).pipe(Effect.provideService(Logger.CurrentLoggers, loggers));
+    expect(warnings).toEqual([`storefront-read-failure ${scope.correlationId} RetailPricingNotCurrent`]);
     expect(expired.events.filter((event) => ['disclose', 'catalog'].includes(event))).toEqual([
       'disclose',
       'catalog',
@@ -1393,5 +1487,168 @@ it.effect('names the page stock roster from Catalog only when stock is asked (#1
     const unasked = yield* plain.result;
     expect(plain.stockAsked).toEqual([]);
     expect(unasked).not.toHaveProperty('products.stock');
+  }),
+);
+
+it.effect('limits price orders to one page of visible matches, not indexed matches (#1696)', () =>
+  Effect.gen(function* pricedBoundary() {
+    const population = Array.from({ length: 26 }, (_, index) => product(wire.id(100 + index)));
+    // Table matches all but the Lamp at index 2. Disclosure hides the last Table for one customer.
+    const visible = population.slice(0, -1);
+    const pricing = visible.filter((_, index) => index !== 2);
+    const allowedSorts = ['RELEVANCE', 'PRICE_ASC', 'PRICE_DESC'] as const;
+    const attempt = yield* fixture(undefined, { allowedSorts }, population);
+    for (const sort of allowedSorts) {
+      const query = { pageSize: 24, pricing, sort };
+      const complete = attempt({ ...query, approved: visible.map(({ resourceId }) => resourceId) });
+      expect(yield* complete.result).toMatchObject({
+        appliedSort: sort,
+        products: { total: { value: 24 } },
+        sorts: allowedSorts,
+      });
+      expect(complete.events.filter((event) => event === 'catalog')).toHaveLength(1);
+      const over = attempt(query);
+      expect(yield* over.result).toMatchObject({ products: { total: { value: 25 } }, sorts: ['RELEVANCE'] });
+      expect(over.events).not.toContain('catalog');
+    }
+    const ordinary = attempt({ pageSize: 24, sort: 'RELEVANCE' });
+    expect(yield* ordinary.result).toMatchObject({
+      products: { next: expect.any(String), total: { value: 25 } },
+      sorts: ['RELEVANCE'],
+    });
+    expect(ordinary.events).not.toContain('catalog');
+  }),
+);
+
+it.effect('offers a price order only beside released prices, and states the price policy (#1687 E5-F16, #1767)', () =>
+  Effect.gen(function* checkOffer() {
+    const options = {
+      allowedSorts: ['RELEVANCE', 'PRICE_ASC', 'TITLE_ASC', 'PRICE_DESC'],
+      priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+    } as const;
+    const attempt = yield* fixture(undefined, options);
+    const query = { hiddenProduct: 'excluded', pageSize: 24 } as const;
+    // A signed-in question that asks no price cannot be ordered by one, so it is not offered one.
+    expect(yield* attempt(query).result).toMatchObject({
+      metricScope: 'PRODUCT_LEVEL',
+      sorts: ['RELEVANCE', 'TITLE_ASC'],
+    });
+    expect(yield* attempt({ ...query, pricing: products.slice(0, 2) }).result).toMatchObject({
+      metricScope: 'PRODUCT_LEVEL',
+      sorts: options.allowedSorts,
+    });
+  }),
+);
+
+it.effect('names the stock of a priced page from its priced roster, asking Catalog once (#1767)', () =>
+  Effect.gen(function* checkPricedStock() {
+    const attempt = yield* fixture();
+    const priced = attempt({ hiddenProduct: 'excluded', pageSize: 24, pricing: products.slice(0, 2), stock: 'named' });
+    const page = yield* priced.result;
+    // The Variants whose stock each Product shows are those of its price domain: no second roster is read.
+    expect(priced.stockAsked).toEqual([]);
+    expect(priced.events.filter((event) => event === 'catalog')).toHaveLength(1);
+    const roster = priced.catalog?.selections.products ?? [];
+    expect(page).toMatchObject({
+      products: { stock: { products: roster.map(({ productRef }) => ({ productRef, variants: [] })), state: 'named' } },
+      retailPricing: { catalog: priced.catalog },
+    });
+  }),
+);
+
+it.effect('names facet hypotheses only of Products this customer may see, each read under its access (#1599 B5)', () =>
+  Effect.gen(function* checkHypothesisAccess() {
+    const attempt = yield* fixture();
+    // The first table is indexed in the same Category but not approved for this customer.
+    const narrowed = attempt({
+      approved: indexedResourceIds.slice(1),
+      filters: {},
+      hiddenProduct: 'excluded',
+      metricFacets: true,
+      pageSize: 24,
+    });
+    const page = yield* narrowed.result;
+    expect(page).toMatchObject({
+      metricFacets: [
+        {
+          key: { kind: 'category' },
+          state: 'evaluated',
+          values: [{ products: [{ productRef: products[1] }], value: category }],
+        },
+      ],
+      products: { total: { value: 1 } },
+    });
+    expect(JSON.stringify(page)).not.toContain(`"resourceId":"${products[0]?.resourceId ?? ''}"`);
+    // The fixture checks every page read against this customer's constraint: the hypothesis was one of them.
+    expect(narrowed.events.filter((event) => event === 'page')).toHaveLength(2);
+  }),
+);
+
+/** Each evaluated value's Products and their selections, in identity order: what a count reads, whatever the order. */
+const hypothesisProducts = (metricFacets: readonly StorefrontMetricFacet[] = []) =>
+  metricFacets
+    .flatMap((group) => (group.state === 'evaluated' ? group.values : []))
+    .map(({ products: named = [] }) =>
+      named.toSorted((left, right) => left.productRef.resourceId.localeCompare(right.productRef.resourceId)),
+    );
+
+it.effect('a Pin and Boost reorder a priced page but change no facet hypothesis (#1763, I4 × I5 × I7)', () =>
+  Effect.gen(function* promotedHypotheses() {
+    const query = {
+      filters: {},
+      hiddenProduct: 'excluded',
+      metricFacets: true,
+      pageSize: 24,
+      pricing: products.slice(0, 2),
+      sort: 'RELEVANCE',
+    } as const;
+    const first = product(wire.id(1));
+    const second = product(wire.productRef.resourceId);
+    const plain = yield* (yield* fixture())(query).result;
+    const promoted = yield* (yield* fixture(second))(query).result;
+    expect(plain).toMatchObject(hitsOf(first, second));
+    expect(promoted).toMatchObject(hitsOf(second, first));
+    // Membership and every hypothetical cohort are the same: merchandising only orders them.
+    expect(plain).toMatchObject({
+      metricFacets: [
+        { key: { kind: 'category' }, state: 'evaluated', values: [{ products: [{}, {}], value: category }] },
+      ],
+    });
+    const decodeHypotheses = Schema.decodeUnknownSync(
+      Schema.Struct({ metricFacets: Schema.Array(StorefrontMetricFacetSchema) }),
+      { onExcessProperty: 'ignore' },
+    );
+    expect(hypothesisProducts(decodeHypotheses(promoted).metricFacets)).toStrictEqual(
+      hypothesisProducts(decodeHypotheses(plain).metricFacets),
+    );
+    expect(promoted).toMatchObject({ metricScope: 'MATCHING_SELECTIONS', products: { total: { value: 2 } } });
+  }),
+);
+
+it.effect('keeps stock in hit order when a price-sorted page differs from Catalog inventory order', () =>
+  Effect.gen(function* pricedStockOrder() {
+    const population = Array.from({ length: 7 }, (_, index) => product(wire.id(100 + index)));
+    const visible = population.slice(0, -1);
+    const pricing = visible.filter((_, index) => index !== 2);
+    const promoted = product(wire.id(105));
+    const allowedSorts = ['RELEVANCE', 'PRICE_ASC', 'PRICE_DESC'] as const;
+    const attempt = yield* fixture(promoted, { allowedSorts }, population);
+    for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
+      const page = yield* attempt({
+        approved: visible.map(({ resourceId }) => resourceId),
+        filters: {},
+        metricFacets: true,
+        pageSize: 24,
+        pricing,
+        sort,
+        stock: 'named',
+      }).result;
+      expect(page).toMatchObject({
+        appliedSort: sort,
+        products: { hits: [{ identity: { productRef: promoted } }, {}, {}, {}, {}], stock: { state: 'named' } },
+        retailPricing: { priceCohorts: pricing.map((productRef) => ({ productRef })) },
+      });
+      yield* answerStorefrontQuery(Effect.succeed(page), StorefrontProductSearchResponseSchema);
+    }
   }),
 );

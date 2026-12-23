@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import type { ActionProposalAccepted } from '@app/core-runtime/http/action-proposal';
-import { DateTime, Effect, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Predicate, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
@@ -31,7 +31,9 @@ import {
   seedDiscoveryCategories,
   seedDiscoveryDeniedProduct,
 } from './commerce-search-discovery-catalog.mts';
-import { seedDiscoveryContent } from './commerce-search-discovery-content.mts';
+import { LocalizedArticleResponseSchema } from '../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
+import { StorefrontForbiddenProblemSchema } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import { seedDiscoveryContent, seedDiscoveryScopedPages } from './commerce-search-discovery-content.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import {
@@ -48,6 +50,7 @@ import { warmDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 const REGISTRY = 'storefront-registry';
 const EDGE = 'commerce-storefront-api';
 const HOST = 'links.example.com';
+const WEST = 'west.example.com';
 const LANGUAGE = 'cs-CZ' as const;
 const ORIGIN = `https://${HOST}`;
 const REASON = 'D26 F5 Storefront link proof';
@@ -135,7 +138,7 @@ const seedLinkTargets = Effect.fn('Discovery.seedLinkTargets')(function* seedLin
   const { catalog } = catalogSetup;
   const { deniedProductId } = yield* seedDiscoveryDeniedProduct(access);
   // Category writes target Catalog. Assortment uses the already committed Product IDs.
-  const [categories, { marketId }] = yield* Effect.all(
+  const [categories, { marketId }, regional] = yield* Effect.all(
     [
       seedDiscoveryCategories(access, catalog, 'visibility'),
       seedDiscoveryLinkPolicy({
@@ -148,15 +151,31 @@ const seedLinkTargets = Effect.fn('Discovery.seedLinkTargets')(function* seedLin
         storefrontRegistrationId,
         tenantId,
       }),
+      seedDiscoveryScopedPages(access, storefrontAppId),
     ],
-    { concurrency: 2 },
+    { concurrency: 3 },
   );
-  return { addressReader, catalog, categories, content, marketId, storefrontAppId, storefrontRegistrationId, tenantId };
+  return {
+    addressReader,
+    catalog,
+    categories,
+    content,
+    deniedProductId,
+    marketId,
+    regional,
+    storefrontAppId,
+    storefrontRegistrationId,
+    tenantId,
+  };
 });
 type LinkTargets = Effect.Success<ReturnType<typeof seedLinkTargets>>;
 
-/** Claims one Current host, enables the language serving Categories and Tenant Content, and sets the Variant parameter. */
-const openRegistryRoute = Effect.fnUntraced(function* openRegistryRoute(host: Host, seeded: LinkTargets) {
+/** Claims one Current host, enables the language serving Categories and Tenant and scoped Content, and sets the Variant parameter. */
+const openRegistryRoute = Effect.fnUntraced(function* openRegistryRoute(
+  host: Host,
+  seeded: Pick<LinkTargets, 'storefrontAppId' | 'storefrontRegistrationId' | 'tenantId'>,
+  hostname: string,
+) {
   const { storefrontAppId, storefrontRegistrationId, tenantId } = seeded;
   const application = {
     storefrontAppId,
@@ -170,7 +189,7 @@ const openRegistryRoute = Effect.fnUntraced(function* openRegistryRoute(host: Ho
     tenantId,
   } as const;
   const claim = yield* Schema.decodeEffect(ClaimStorefrontHostPayloadSchema)({
-    host: HOST,
+    host: hostname,
     reason: REASON,
     storefrontAppId,
     storefrontApplicationId: storefrontRegistrationId,
@@ -178,7 +197,7 @@ const openRegistryRoute = Effect.fnUntraced(function* openRegistryRoute(host: Ho
   const claimed = yield* callRegistry(host, (authorization) =>
     executeClaimStorefrontHostWithAuthorization(claim, ...authorization),
   );
-  if (!claimed.changed || claimed.host !== HOST || claimed.revision !== 1) {
+  if (!claimed.changed || claimed.host !== hostname || claimed.revision !== 1) {
     return yield* fail('the Current host was not claimed');
   }
   const route = {
@@ -186,8 +205,9 @@ const openRegistryRoute = Effect.fnUntraced(function* openRegistryRoute(host: Ho
     enabled: false,
     language: LANGUAGE,
     namespaces: { content: 'clanky', product: 'produkt', productCategory: 'kategorie' },
-    preferredHost: HOST,
+    preferredHost: hostname,
     servesProductCategories: true,
+    servesScopedContent: true,
     servesTenantContent: true,
   };
   const create = yield* Schema.decodeEffect(ChangeStorefrontLanguagePayloadSchema)({
@@ -229,7 +249,7 @@ const openRegistryRoute = Effect.fnUntraced(function* openRegistryRoute(host: Ho
       defaultLanguage: LANGUAGE,
       indexable: true,
       languages: [enabledRoute],
-      siteScopes: [{ host: HOST, pathPrefix: '/' }],
+      siteScopes: [{ host: hostname, pathPrefix: '/' }],
       variantParameter: 'varianta',
     },
     storefrontApplicationRef,
@@ -272,13 +292,14 @@ const changeCanonicalAddress = (
   expectedRevision: number,
   path: string,
   target: StorefrontRouteTarget,
+  hostname: string = HOST,
 ) =>
   Effect.gen(function* changeCanonical() {
     const payload = yield* Schema.decodeEffect(ChangeStorefrontAddressPayloadSchema)({
       application,
       disposition: 'CANONICAL',
       expectedRevision,
-      host: HOST,
+      host: hostname,
       language: LANGUAGE,
       path,
       reason: REASON,
@@ -499,6 +520,175 @@ const assertOldAddressesNotServed = (proof: LinkProof): Effect.Effect<void, Erro
     return yield* Effect.void;
   });
 
+type RegionalPages = LinkTargets['regional'];
+const assignRegional = Effect.fnUntraced(function* assignRegional(
+  host: Host,
+  targets: LinkTargetsOf,
+  pages: RegionalPages,
+  hostname: string,
+  revision: number,
+) {
+  for (const [index, { page, path, scope }] of pages.entries()) {
+    const changed = yield* changeCanonicalAddress(
+      host,
+      targets.application,
+      revision + index,
+      path,
+      {
+        contentRef: { ...targets.contentRef, resourceId: page.contentId },
+        kind: 'CONTENT',
+        pageUse: { useKey: page.useKey },
+        scope,
+      },
+      hostname,
+    );
+    yield* expectRevision(changed, revision + index + 1, 'regional address was not assigned');
+  }
+});
+
+const prepareWest = Effect.fnUntraced(function* prepareWest(host: Host, seeded: LinkTargets) {
+  const storefront = yield* host.extraStorefront;
+  const registration = yield* registerStorefront({ ...host, storefront }, randomUUID());
+  const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
+  const { marketId } = yield* seedDiscoveryLinkPolicy({
+    ...registration,
+    compositionRevision,
+    deniedProductId: seeded.deniedProductId,
+    hiddenProductId: seeded.catalog.hidden,
+    legalEntityId,
+    ownerBaseUrl,
+    permittedProductId: seeded.catalog.permitted,
+    signBuyer,
+    tenantId,
+  });
+  const application = yield* openRegistryRoute(host, { ...registration, tenantId }, WEST);
+  const targets = { application, ...resourceRefs(seeded) };
+  yield* grantSearchReader(host, seeded, targets);
+  yield* assignRegional(
+    host,
+    targets,
+    seeded.regional.filter(({ scope }) => scope.kind !== 'STOREFRONT'),
+    WEST,
+    0,
+  );
+  yield* publishSlice(host, 'ENROLL', {
+    languageTag: LANGUAGE,
+    marketId,
+    storefrontAppId: registration.storefrontAppId,
+  });
+  return yield* mintDiscoveryGuestClient({
+    d24BaseUrl: ownerBaseUrl(EDGE),
+    shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
+    storefront,
+  });
+});
+
+const requestRegional = (guest: LinkGuest, link: string, channel: 'B2C' | 'B2B') => {
+  const url = new URL(link);
+  // Only the fixture edge receives the bearer. The public host is a routing selector, never the destination.
+  return HttpClient.get(
+    `${guest.d24BaseUrl}/storefront/v1/contents/${encodeURIComponent(url.pathname)}?host=${encodeURIComponent(url.host)}`,
+    {
+      headers: {
+        authorization: `Bearer ${Redacted.value(guest.bearer)}`,
+        'ontos-channel': channel,
+        'x-correlation-id': randomUUID(),
+      },
+    },
+  ).pipe(Effect.withTracerEnabled(false));
+};
+
+const expectForbidden = Effect.fnUntraced(function* expectForbidden(
+  guest: LinkGuest,
+  link: string,
+  channel: 'B2C' | 'B2B',
+) {
+  const answer = yield* requestRegional(guest, link, channel);
+  const problem = yield* answer.text.pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontForbiddenProblemSchema), {
+        onExcessProperty: 'error',
+      }),
+    ),
+  );
+  const expected = channel === 'B2C' ? 'STOREFRONT_NOT_CURRENT' : 'STOREFRONT_CHANNEL_FORBIDDEN';
+  if (answer.status !== 403 || problem.code !== expected) {
+    return yield* fail(`expected regional article refusal ${expected}`);
+  }
+  return yield* Effect.void;
+});
+
+const readRegional = Effect.fnUntraced(function* readRegional(guest: LinkGuest, link: string) {
+  const answer = yield* requestRegional(guest, link, 'B2C');
+  if (answer.status !== 200) {
+    return yield* fail(`regional article returned HTTP ${answer.status}`);
+  }
+  const { page: resolved } = yield* answer.text.pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(Schema.fromJsonString(LocalizedArticleResponseSchema), {
+        onExcessProperty: 'error',
+      }),
+    ),
+  );
+  return resolved;
+});
+
+const followRegional = Effect.fnUntraced(function* followRegional(
+  guest: LinkGuest,
+  link: string,
+  { page, scope, title }: RegionalPages[number],
+) {
+  const resolved = yield* readRegional(guest, link);
+  if (
+    !Predicate.isTagged(resolved, 'FOUND') ||
+    resolved.canonicalUrl !== link ||
+    resolved.target.contentScope !== scope.kind ||
+    resolved.language !== LANGUAGE ||
+    resolved.content.kind !== 'ARTICLE' ||
+    resolved.content.contentId !== page.contentId ||
+    resolved.content.useKey !== page.useKey ||
+    resolved.content.variantId !== page.variantId ||
+    resolved.content.revisionId !== page.revisionId ||
+    resolved.content.title !== title ||
+    resolved.content.language !== LANGUAGE
+  ) {
+    return yield* fail(`wrong Current article for ${scope.kind}`);
+  }
+  return yield* Effect.void;
+});
+
+const checkRegional = Effect.fnUntraced(function* checkRegional(
+  guest: LinkGuest,
+  expected: RegionalPages,
+  hostname: string,
+) {
+  const { content } = yield* readFullSearch(guest, 'Keramika region');
+  if (content.state !== 'ready' || content.items.length !== expected.length) {
+    return yield* fail('unexpected regional Content coverage');
+  }
+  const hits = new Map<string, (typeof content.items)[number]>(
+    content.items.map((item) => [item.contentId, item] as const),
+  );
+  const links = new Map<string, string>();
+  for (const entry of expected) {
+    const { page, path, scope, title } = entry;
+    const hit = hits.get(page.contentId);
+    if (
+      hit?.link.state !== 'available' ||
+      hit.name !== title ||
+      hit.language !== LANGUAGE ||
+      hit.useKey !== page.useKey ||
+      hit.link.url !== `https://${hostname}${path}`
+    ) {
+      return yield* fail(`wrong regional hit for ${scope.kind}`);
+    }
+    const { url } = hit.link;
+    yield* followRegional(guest, url, entry);
+    links.set(scope.kind, url);
+  }
+  return links;
+});
+
 /**
  * F5 (#1695): the real Search runtime asks the real Storefront Registry for the Current public address of every hit
  * class. A Product, Category and subjectless Tenant Content hit each carry the Registry's address; an exact Variant
@@ -508,13 +698,14 @@ const assertOldAddressesNotServed = (proof: LinkProof): Effect.Effect<void, Erro
 const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(host: Host) {
   const seeded = yield* seedLinkTargets(host);
   const worker = yield* warmDiscoveryWorker(host.worker);
-  const application = yield* openRegistryRoute(host, seeded);
+  const application = yield* openRegistryRoute(host, seeded, HOST);
   const targets = { application, ...resourceRefs(seeded) };
   yield* assignCanonicalAddresses(host, seeded, targets);
   yield* grantSearchReader(host, seeded, targets);
   // Published after every Registry application write: the slice's basis key carries the application revision,
   // and a slice sealed under an older revision is stale to Search.
-  yield* publishSlice({ ...host, worker }, 'ENROLL', {
+  const west = yield* prepareWest({ ...host, worker }, seeded);
+  yield* publishSlice(host, 'ENROLL', {
     languageTag: LANGUAGE,
     marketId: seeded.marketId,
     storefrontAppId: seeded.storefrontAppId,
@@ -533,6 +724,45 @@ const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(
   yield* moveCanonicals(host, targets);
   yield* assertLinks(proof, 'moved', MOVED_PRODUCT_PATH, MOVED_CATEGORY_PATH);
   yield* assertOldAddressesNotServed(proof);
+  // F4 (#1694): all three determinations are already published. Until East has its own address,
+  // neither shared URL may be substituted for it. West must still see only the two shared articles.
+  const shared = seeded.regional.filter(({ scope }) => scope.kind !== 'STOREFRONT');
+  yield* assignRegional(host, targets, shared, HOST, 5);
+  yield* checkRegional(guest, shared, HOST);
+  yield* assignRegional(
+    host,
+    targets,
+    seeded.regional.filter(({ scope }) => scope.kind === 'STOREFRONT'),
+    HOST,
+    5 + shared.length,
+  );
+  const eastLinks = yield* checkRegional(guest, seeded.regional, HOST);
+  const westLinks = yield* checkRegional(west, shared, WEST);
+  const eastOnly = seeded.regional.find(({ scope }) => scope.kind === 'STOREFRONT');
+  const eastArticle = eastLinks.get('STOREFRONT');
+  const westArticle = westLinks.get('CHANNEL');
+  if (eastOnly === undefined || eastArticle === undefined || westArticle === undefined) {
+    return yield* fail('missing scoped links for registration checks');
+  }
+  yield* expectForbidden(west, eastArticle, 'B2C');
+  yield* expectForbidden(guest, westArticle, 'B2C');
+  yield* expectForbidden(guest, eastArticle, 'B2B');
+  const westPath = yield* readRegional(west, `https://${WEST}${new URL(eastArticle).pathname}`);
+  if (!Predicate.isTagged(westPath, 'UNKNOWN')) {
+    return yield* fail('West resolved the East-only article path');
+  }
+  const channelArticle = shared.find(({ scope }) => scope.kind === 'CHANNEL');
+  const eastChannelUrl = eastLinks.get('CHANNEL');
+  if (channelArticle === undefined || eastChannelUrl === undefined) {
+    return yield* fail('missing shared East article for withdrawal check');
+  }
+  yield* eastOnly.withdraw;
+  const previous = yield* readRegional(guest, eastArticle);
+  if (!Predicate.isTagged(previous, 'UNKNOWN')) {
+    return yield* fail('withdrawn East article still disclosed by its prior link');
+  }
+  yield* followRegional(guest, eastChannelUrl, channelArticle);
+  yield* checkRegional(west, shared, WEST);
   return { storefrontAppId: seeded.storefrontAppId, storefrontRegistrationId: seeded.storefrontRegistrationId };
 });
 

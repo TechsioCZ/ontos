@@ -10,7 +10,7 @@ import type { GroupHitChecks, GroupHitObservation, GroupHitQuestion } from './gr
 /**
  * The owners' keyed check statement of the open Search transaction (the storefront fast path's fence transaction, or
  * the full path's recheck): ONE statement with keyed probes only (at most 24 + 1 per owner and 2 unit rows), where the
- * owners decide visibility now. Each owner's check fails the request if its unit is not serving, under another
+ * owners decide visibility now. Content confirms each page at its own target for the asking storefront's page choice. Each owner's check fails the request if its unit is not serving, under another
  * profile, or changed more than five minutes ago; a hit the owner does not confirm is dropped.
  */
 export const makeGroupHitChecks = (tx: Pick<ScopedTransactionExecutor, 'scope' | 'select'>): GroupHitChecks => {
@@ -28,7 +28,7 @@ export const makeGroupHitChecks = (tx: Pick<ScopedTransactionExecutor, 'scope' |
     content:
       question.content === undefined
         ? absent
-        : sql<unknown>`${sql.raw(CONTENT_PUBLISHED_PAGE_HITS_FUNCTION)}(${question.languageTag}, ${sql.param(question.content.useKeys)}::text[], ${sql.param(question.content.variantIds)}::uuid[], ${sql.param(question.content.revisionIds)}::uuid[], ${covered(question.content.unitId)})`,
+        : sql<unknown>`${sql.raw(CONTENT_PUBLISHED_PAGE_HITS_FUNCTION)}(${question.languageTag}, ${sql.param(question.content.publicationScopes)}::text[], ${sql.param(question.content.useKeys)}::text[], ${sql.param(question.content.variantIds)}::uuid[], ${sql.param(question.content.revisionIds)}::uuid[], ${covered(question.content.unitId)}, ${question.content.storefrontAppId}::text, ${question.content.pageChoice.channel}::text, ${question.content.pageChoice.storefrontApplicationId}::uuid)`,
     contentUnit: question.content === undefined ? absent : unitRow(question.content.unitId),
   });
   return {

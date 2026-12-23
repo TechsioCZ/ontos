@@ -1,6 +1,7 @@
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Cause, Effect, Exit, FileSystem, Option, Result, Schema, Layer } from 'effect';
+import { Cause, Effect, Exit, Option, Result, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -16,10 +17,7 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 const uid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const tenant = TenantIdSchema.make(uid(1));
 const foreignTenant = TenantIdSchema.make(uid(2));
@@ -82,7 +80,6 @@ const seed = (admin: PgClient.PgClient) =>
 const database = Effect.gen(function* databaseEffect() {
   const connections = yield* loadDatabaseConnectionPair();
   const crypto = yield* SecureRandom.SecureRandom;
-  const fileSystem = yield* FileSystem.FileSystem;
   const name = `c29_frozen_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const bootstrap = yield* makeTestPgClient(connections.admin.connectionString);
   yield* bootstrap.unsafe(`create database "${name}"`);
@@ -105,8 +102,8 @@ const database = Effect.gen(function* databaseEffect() {
   ]) {
     yield* admin.unsafe(statement);
   }
-  const migration = yield* fileSystem.readFileString(migrationPath);
-  for (const statement of migration.split('--> statement-breakpoint')) {
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
+  for (const statement of migration) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

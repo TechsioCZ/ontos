@@ -70,12 +70,16 @@ const CountryCodeSchema = Schema.Trim.check(
   Schema.isMaxLength(2),
   Schema.isPattern(/^[A-Za-z]{2}$/u),
 );
+/** What the number is used for, when the source says so. It never changes which number it is. */
+export const PhoneUsageSchema = Schema.Literals(['MOBILE', 'LANDLINE', 'FAX']);
+export type PhoneUsage = typeof PhoneUsageSchema.Type;
 const PhoneSharedFields = {
   extension: Schema.optionalKey(
     Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(12), Schema.isPattern(/^\d+$/u)),
   ),
   preferred: Schema.Boolean,
   type: Schema.Literal('PHONE'),
+  usage: Schema.optionalKey(PhoneUsageSchema),
 } as const;
 export const PhoneContactPointInputSchema = Schema.Union([
   Schema.Struct({
@@ -162,6 +166,7 @@ const PhoneContactPointValueSchema = Schema.Struct({
   lookupValue: Schema.String.check(Schema.isPattern(/^\+[1-9]\d{6,14}$/u)),
   preferred: Schema.Boolean,
   type: Schema.Literal('PHONE'),
+  usage: Schema.optionalKey(PhoneUsageSchema),
 });
 export const AddressContactPointValueSchema = Schema.Struct({
   address: Schema.Struct({
@@ -187,7 +192,7 @@ export const AddressContactPointValueSchema = Schema.Struct({
   ),
   type: Schema.Literal('ADDRESS'),
 });
-const ContactPointValueSchema = Schema.Union([
+export const ContactPointValueSchema = Schema.Union([
   EmailContactPointValueSchema,
   PhoneContactPointValueSchema,
   AddressContactPointValueSchema,
@@ -312,11 +317,14 @@ export const normalizeContactPointInput = (input: ContactPointInput): Normalized
         preferred: email.preferred,
         type: 'EMAIL' as const,
       }),
-      PHONE: (phone) => ({
-        ...normalizePhone(phone.value, phone.countryCode, phone.extension),
-        preferred: phone.preferred,
-        type: 'PHONE' as const,
-      }),
+      PHONE: (phone) => {
+        const normalized = {
+          ...normalizePhone(phone.value, phone.countryCode, phone.extension),
+          preferred: phone.preferred,
+          type: 'PHONE' as const,
+        };
+        return phone.usage === undefined ? normalized : { ...normalized, usage: phone.usage };
+      },
     }),
   );
 

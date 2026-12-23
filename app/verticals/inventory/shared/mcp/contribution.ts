@@ -100,6 +100,8 @@ export const inventoryMcpContribution = defineOntosMcpContribution({
     },
     // Enrolled source-workload integration Action; never a general agent tool.
     'provision-source-stock-item': OntosMcpHidden,
+    // Only the inventory owner can attest the physical count that establishes opening stock.
+    'record-opening-count': OntosMcpHidden,
     'recover-inventory-effect': 'hidden',
     'register-stock-item': {
       title: {

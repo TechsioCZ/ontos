@@ -14,9 +14,9 @@ import { openVerifiedMediaStream, statRecordedObject } from './verified-read.ts'
 /*
  * The anonymous delivery of a published Media Asset (D27, #1722, #1730). The only input is a public id; the Tenant and
  * the asset follow from a current grant of a ready image of an active Tenant, so a revoked grant, an unknown id, a
- * failed or unsealed asset and a suspended or archived Tenant are one answer: not found. A Tenant under a media restore
- * hold is temporarily unavailable. Every request reads the grant again and verifies the stored object; nothing is
- * cached that a revocation could not take back. An anonymous request records no integrity verdict.
+ * failed, unsealed or disposed asset and a suspended or archived Tenant are one answer: not found. A Tenant under a
+ * media restore hold is temporarily unavailable. Every request reads the grant again and verifies the stored object;
+ * nothing is cached that a revocation could not take back. An anonymous request records no integrity verdict.
  */
 
 const decodePublicId = Schema.decodeUnknownEffect(PublicMediaIdSchema);
@@ -43,6 +43,8 @@ const findPublished = Effect.fn('PublicMedia.find')(function* findPublished(publ
         and(
           eq(mediaPublicGrants.publicId, id),
           isNull(mediaPublicGrants.revokedAt),
+          // A disposal revokes the grants itself; a current grant that came back with old rows still answers nothing.
+          isNull(mediaAssets.contentDisposalRequestedAt),
           eq(mediaAssets.processingStatus, 'ready'),
         ),
       )

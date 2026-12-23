@@ -2,6 +2,13 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { PriceGroupSourceOccurrenceIdSchema } from '../domain/source-operation.ts';
+import {
+  CatalogRevisionSchema,
+  PriceGroupCodeSchema,
+  PriceGroupDefinitionRevisionSchema,
+  PriceGroupLifecycleSchema,
+  PriceGroupMeaningFingerprintSchema,
+} from '../domain/price-group.ts';
 import { PriceGroupRefSchema } from '../resources/price-group.ts';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
@@ -39,7 +46,22 @@ export const PriceGroupSourceAssociationsRequestSchema = Schema.Struct({
   routeId: PriceGroupSourceRouteIdSchema,
 });
 export type PriceGroupSourceAssociationsRequest = typeof PriceGroupSourceAssociationsRequestSchema.Type;
+/** The Price Group a source record is bound to, as it stands now: what a source compares its restatement with. */
+export const PriceGroupSourceAssociationGroupSchema = Schema.Struct({
+  businessCode: PriceGroupCodeSchema,
+  /** `catalogRevision` of the `expectedCurrent` a next definition revision of this Price Group must send. */
+  catalogRevision: CatalogRevisionSchema,
+  /** The Current definition; the first one while it has not started yet; the terminal one once retired. */
+  definition: PriceGroupDefinitionRevisionSchema,
+  lifecycle: PriceGroupLifecycleSchema,
+  meaningFingerprint: PriceGroupMeaningFingerprintSchema,
+  /** A later definition already scheduled to replace `definition`. */
+  upcoming: Schema.optionalKey(PriceGroupDefinitionRevisionSchema),
+});
+export type PriceGroupSourceAssociationGroup = typeof PriceGroupSourceAssociationGroupSchema.Type;
+
 export const PriceGroupSourceAssociationSchema = Schema.Struct({
+  group: Schema.optionalKey(PriceGroupSourceAssociationGroupSchema),
   priceGroupRef: PriceGroupRefSchema,
   sourceCorrelation: PriceGroupSourceCorrelationSchema,
 });

@@ -1,7 +1,7 @@
 import { jsonForScript } from '@app/storefront-foundation/render/view';
 import { renderToString } from 'react-dom/server';
 import { SearchResultsPage } from '../../src/search/search-results-page.tsx';
-import { searchStateOf } from '../../src/search/search-url.ts';
+import { listingStateOf } from '../../src/search/search-url.ts';
 import { encodeAudience } from '../../src/search/search-wire.ts';
 import type { SearchAudience } from '../../src/search/search-wire.ts';
 import { SiteHeader } from '../../src/storefront/site-header.tsx';
@@ -21,7 +21,7 @@ export const documentOf = (kind: 'home' | 'search', props: Props) => {
         </main>
       </>
     ) : (
-      <SearchResultsPage audience={audience} initial={searchStateOf(search)} />
+      <SearchResultsPage audience={audience} initial={listingStateOf(new URL(search))} />
     );
   return [
     '<!doctype html><html lang="cs-CZ"><head><meta charset="utf-8"/>',

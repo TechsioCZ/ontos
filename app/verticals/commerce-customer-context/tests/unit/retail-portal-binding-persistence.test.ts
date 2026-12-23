@@ -256,6 +256,7 @@ const retailRole = 'commerce.customer-context.retail-customer';
 const pricingRole = 'commerce.pricing.customer';
 const alternativesRole = 'commerce.pricing.customer-alternatives';
 const consentRole = 'privacy.core.consent-subject';
+const orderRole = 'commerce.order.buyer';
 const granted = (revision: number, profileGrantRevision?: number) => [
   `grant:${accessCall(retailRole, revision)}`,
   `grant:${accessCall(pricingRole, revision)}`,
@@ -263,8 +264,10 @@ const granted = (revision: number, profileGrantRevision?: number) => [
     ? []
     : [`grant:${accessCall(alternativesRole, revision)}:retail.profile.read:${String(profileGrantRevision)}`]),
   `grant:${accessCall(consentRole, revision)}`,
+  `grant:${accessCall(orderRole, revision)}`,
 ];
 const ended = (revision: number) => [
+  `revoke:${accessCall(orderRole, revision)}`,
   `revoke:${accessCall(consentRole, revision)}`,
   `revoke:${accessCall(alternativesRole, revision)}:retail.profile.read:3`,
   `revoke:${accessCall(pricingRole, revision)}`,
@@ -317,6 +320,7 @@ describe('Retail Portal binding persistence', () => {
         `grant:${accessCall(retailRole, 1)}`,
         `grant:${accessCall(pricingRole, 1)}`,
         `grant:${accessCall(consentRole, 1)}`,
+        `grant:${accessCall(orderRole, 1)}`,
       ]);
     }),
   );

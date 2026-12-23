@@ -1132,8 +1132,8 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
           Effect.scoped(
             Effect.gen(function* machineProvenance() {
               yield* accessCase.admin.unsafe(
-                `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-                 values ('${MACHINE}', '${accessCase.tenantId}', 'system', 'Enrollment job', 'active')`,
+                `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+                 values ('${MACHINE}', '${accessCase.tenantId}', 'system', 'Enrollment job', 'active', 'fixture.enrollment-job')`,
               );
               const member = accessCase.ids.get('member')?.principalId ?? '';
               const decisionsBefore = yield* decisionsRecorded(accessCase);

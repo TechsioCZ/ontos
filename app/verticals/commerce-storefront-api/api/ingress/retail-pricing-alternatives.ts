@@ -12,7 +12,7 @@ import type {
 import { CurrentPricingAlternativesRequestSchema } from '@app/pricing-contracts/current-pricing-alternatives';
 import { executeCurrentPricingAlternativesWithAuthorization } from '@app/pricing-contracts/current-pricing-alternatives/client';
 import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
-import { Clock, Duration, DateTime, Effect, HashMap, Option, Redacted, Schema } from 'effect';
+import { Clock, Duration, DateTime, Effect, HashMap, Option, Redacted, Result, Schema, Struct } from 'effect';
 
 import {
   callCustomerOwner,
@@ -50,6 +50,20 @@ export const retailHop = Effect.fnUntraced(function* retailHop<A, E, R>(
 });
 
 /**
+ * Pricing alone released no price of this listing: its grant was not issued, it refused or failed, it answered
+ * `incomplete` or `unavailable`, it did not answer within its share of the deadline, or its answer does not pair with
+ * what was asked within their windows. A refusal and an outage are the same here, to the byte: no delay or other trace of
+ * Pricing's answer is kept for the response. Every gate that decides which Products the customer sees already held
+ * before Pricing was asked. A purchase Pricing proved has no applicable price is an answer, not this failure. `reason`
+ * is for the operator's record only.
+ */
+export class RetailPricesUnavailable extends Schema.TaggedError<RetailPricesUnavailable>()('RetailPricesUnavailable', {
+  reason: StorefrontPartialReasonSchema,
+}) {}
+
+const pricesUnavailable = (reason: StorefrontPartialReason) => Effect.fail(new RetailPricesUnavailable({ reason }));
+
+/**
  * The customer's own context, from the storefront's Market and currency reference of the same request. The profile is
  * checked by Customer Context alone. A context that cannot be issued is a declared refusal: this read has no price to
  * state without it.
@@ -70,6 +84,11 @@ const customerPriceContext = Effect.fn('RetailPricingAlternatives.context')(func
     window,
     callStorefrontOwner(channel, storefrontContextCall(channel, marketId, workload)),
   );
+  // Search already verified the Retail page. Only Pricing's currency-support outage can
+  // leave that page unpriced here; a failed Customer Context call still refuses the request.
+  if (market.outcome === 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE') {
+    return yield* pricesUnavailable('pricing_unavailable');
+  }
   if (
     market.outcome !== 'ISSUED' ||
     market.channelId !== channel.channel ||
@@ -114,7 +133,7 @@ const customerPriceContext = Effect.fn('RetailPricingAlternatives.context')(func
   ) {
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
-  return { customerExpiry: customerExpiry.value, view };
+  return { customerExpiry: customerExpiry.value, market, view };
 });
 
 type Listing = typeof StorefrontProductSearchResponseSchema.Type;
@@ -246,24 +265,25 @@ const matchesDiscovery = (
   discovery.languageTag === languageTag;
 
 /**
- * Pricing alone released no price of this listing: its grant was not issued, it refused or failed, it answered
- * `incomplete` or `unavailable`, it did not answer within its share of the deadline, or its answer does not pair with
- * what was asked within their windows. A refusal and an outage are the same here, to the byte: no delay or other trace of
- * Pricing's answer is kept for the response. Every gate that decides which Products the customer sees already held
- * before Pricing was asked. A purchase Pricing proved has no applicable price is an answer, not this failure. `reason`
- * is for the operator's record only.
- */
-export class RetailPricesUnavailable extends Schema.TaggedError<RetailPricesUnavailable>()('RetailPricesUnavailable', {
-  reason: StorefrontPartialReasonSchema,
-}) {}
-
-const pricesUnavailable = (reason: StorefrontPartialReason) => Effect.fail(new RetailPricesUnavailable({ reason }));
-
-/**
  * The part of the listing deadline Pricing never gets: once Pricing has not answered by then, the verified page is still
  * answered without prices, as for an outage, instead of the whole request running out.
  */
 export const PRICING_ANSWER_RESERVE_MILLIS = 250;
+
+const PricingStepSchema = Schema.Literals(['delegation', 'execution']);
+type PricingStep = typeof PricingStepSchema.Type;
+const recordPricingFailure = (
+  channel: StorefrontCustomerChannelContext,
+  pricingBoundary:
+    | `${PricingStep}_${'cutoff' | 'failed'}`
+    | 'answer_withheld'
+    | 'answer_expired'
+    | 'answer_mismatch'
+    | 'window_expired',
+) =>
+  Effect.logWarning('Commerce storefront pricing failure').pipe(
+    Effect.annotateLogs({ ...Struct.pick(channel, ['correlationId']), pricingBoundary }),
+  );
 
 /**
  * One hop of the Pricing step, bounded by `until`, the Pricing share of the read window. Running out of that share is
@@ -273,18 +293,23 @@ const pricingHop = Effect.fnUntraced(function* pricingHop<A, E, R>(
   channel: StorefrontCustomerChannelContext,
   window: RetailReadWindow,
   until: number,
+  step: PricingStep,
   call: Effect.Effect<A, E, R>,
 ) {
   const now = yield* Clock.currentTimeMillis;
   if (!window.accepts(now)) {
+    yield* recordPricingFailure(channel, 'window_expired');
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
   if (now >= until) {
+    yield* recordPricingFailure(channel, `${step}_cutoff`);
     return yield* pricesUnavailable('pricing_unavailable');
   }
   window.dispatchedAt = Number.POSITIVE_INFINITY;
   window.receivedAt = Number.NEGATIVE_INFINITY;
-  const result = yield* call.pipe(
+  // The transport captures its context, so construct it under the same deadline that interrupts the hop.
+  const result = yield* discoveryTransport(listingRoute, undefined, window).pipe(
+    Effect.flatMap((transport) => call.pipe(Effect.provideContext(transport))),
     Effect.updateService(RequestDeadline, () => Option.some(until)),
     Effect.timeoutOrElse({
       duration: Duration.millis(until - now),
@@ -292,8 +317,13 @@ const pricingHop = Effect.fnUntraced(function* pricingHop<A, E, R>(
     }),
     Effect.result,
   );
-  if (!window.accepts(yield* Clock.currentTimeMillis)) {
+  const finishedAt = yield* Clock.currentTimeMillis;
+  if (!window.accepts(finishedAt)) {
+    yield* recordPricingFailure(channel, 'window_expired');
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  }
+  if (Result.isFailure(result)) {
+    yield* recordPricingFailure(channel, finishedAt >= until ? `${step}_cutoff` : `${step}_failed`);
   }
   return yield* Effect.fromResult(result);
 });
@@ -333,6 +363,7 @@ const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
     channel,
     window,
     until,
+    'delegation',
     Effect.suspend(() => channel.customer.delegate('pricing')).pipe(
       Effect.catchIf(
         ({ code }) => code === 'AUTHORIZATION_UNAVAILABLE',
@@ -344,6 +375,7 @@ const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
     channel,
     window,
     until,
+    'execution',
     executeCurrentPricingAlternativesWithAuthorization(
       request,
       Redacted.value(delegation.authorization),
@@ -351,10 +383,11 @@ const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
       { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
     ).pipe(Effect.provideContext(channelOutboundTransport), Effect.catch(pricingCallFailure(channel))),
   );
-  if (answer.kind === 'incomplete') {
-    return yield* pricesUnavailable('pricing_incomplete');
+  if (answer.kind !== 'verified') {
+    yield* recordPricingFailure(channel, 'answer_withheld');
+    return yield* pricesUnavailable(answer.kind === 'incomplete' ? 'pricing_incomplete' : 'pricing_unavailable');
   }
-  return answer.kind === 'verified' ? answer : yield* pricesUnavailable('pricing_unavailable');
+  return answer;
 });
 
 const askPricing = Effect.fnUntraced(function* askPricing(
@@ -364,7 +397,9 @@ const askPricing = Effect.fnUntraced(function* askPricing(
   window: RetailReadWindow,
 ) {
   const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
-  const context = yield* customerPriceContext(channel, retail.marketId, retail.retailProfileId, window);
+  const context = yield* customerPriceContext(channel, retail.marketId, retail.retailProfileId, window).pipe(
+    Effect.provideContext(yield* discoveryTransport(listingRoute, undefined, window)),
+  );
   const nowAtRequest = yield* DateTime.now;
   if (!window.accepts(DateTime.toEpochMillis(nowAtRequest))) {
     return yield* unavailable();
@@ -373,15 +408,20 @@ const askPricing = Effect.fnUntraced(function* askPricing(
   const answer = yield* dispatchPricing(channel, window, request);
   const released = pairReleasedPrices(request, answer, context, window);
   if (released.kind === 'unpaired') {
+    yield* recordPricingFailure(channel, released.reason === 'pricing_mismatch' ? 'answer_mismatch' : 'answer_expired');
     return yield* pricesUnavailable(released.reason);
   }
   const { expires, pairs, withoutPrice } = released;
   const checkedAt = yield* DateTime.now;
   if (!window.shorten(expires) || !window.accepts(DateTime.toEpochMillis(checkedAt))) {
+    yield* recordPricingFailure(channel, 'answer_expired');
     return yield* unavailable();
   }
   const dispatchedAt = DateTime.makeUnsafe(window.dispatchedAt);
-  return { answer, checkedAt, dispatchedAt, pairs, request, retailPricing, validUntil: expires, withoutPrice };
+  // The storefront's display purchasing context of the Market, issued for this request: a stocked listing asks
+  // Availability in it rather than asking Customer Context again.
+  const { market } = context;
+  return { answer, checkedAt, dispatchedAt, market, pairs, request, retailPricing, validUntil: expires, withoutPrice };
 });
 
 /** Three single-use grants from the listing budget: storefront Market, customer context, customer Pricing. */
@@ -433,7 +473,6 @@ export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternative
     return yield* unavailable();
   }
   const priced = yield* askPricing(channel, retailPricing, retail, window).pipe(
-    Effect.provideContext(yield* discoveryTransport(listingRoute, undefined, window)),
     Effect.timeoutOrElse({ duration: DateTime.distance(start, cutoff), orElse: unavailable }),
   );
   return { ...priced, listing };

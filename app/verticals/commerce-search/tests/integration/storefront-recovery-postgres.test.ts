@@ -61,10 +61,11 @@ import { LexiconChangesSchema } from '../../shared/configuration/lexicon.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
 import type { OptionsLayer } from '../../shared/configuration/policy.ts';
 import { CommerceSearchCapabilitiesLive, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { contentPageChoice } from '../../src/projection/groups/page-choice.ts';
 import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import type { ConfigurationAssessmentInputs } from '../../src/configuration/lifecycle/operations.ts';
 import { makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryDefaultsV2 as currentDefaults } from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
@@ -179,6 +180,9 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
   const tenantId = crypto.randomUUID();
   const seller = crypto.randomUUID();
   const principalId = crypto.randomUUID();
+  // The Storefront Registry registration the Shell verified the storefront's client for and Customer Context's basis
+  // names: the storefront's Content unit holds the pages of exactly it.
+  const storefrontApplicationId = crypto.randomUUID();
   const compositionRevision = yield* installCoreAuthority(admin);
   const slug = `recovery-test-${tenantId}`;
   yield* admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
@@ -193,7 +197,9 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
     }).pipe(Effect.orDie),
   );
 
-  const { options } = discoveryDefaultsV1;
+  // The test's Tenant is new: its first configuration save pins it to the current business defaults, so its lanes and
+  // the catalog grants are those of the current version (v2 also searches the published Content text).
+  const { options } = currentDefaults;
   const profile = yield* discoveryStructuredProfile({
     analyzer,
     group: 'PRODUCTS',
@@ -202,7 +208,8 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
     options,
   });
   const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
-  // The seller's runner serves the storefront's Category and Content units of the shipped defaults (D26).
+  // The seller's runner serves the storefront's Category unit and the Content unit of its Guest page choice of the
+  // shipped defaults (D26).
   const groupOwnerInstalled = { adapterRevision: 'v1', kind: 'installed' } as const;
   const groupUnits = yield* groupUnitsOfOptions({
     analyzer,
@@ -212,6 +219,7 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
       'content.publication': groupOwnerInstalled,
     },
     options,
+    pageChoice: contentPageChoice('B2C', storefrontApplicationId),
     scope: { languageTag, storefrontAppId },
   });
   const lexicalScope = yield* discoveryLexicalScope({ language: languageTag, storefrontAppId, tenantId });
@@ -428,25 +436,34 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
     ).toEqual([{ applied: true }]);
   });
 
-  /** The enrolled Guest slice of the storefront with its first requested lane. */
+  /**
+   * The enrolled Guest slice of the storefront with its first requested lane, planned from a basis naming the
+   * storefront's registration, and its serving group units, the Content unit with its page choice.
+   */
   const enrollSlice = Effect.fn('CommerceSearchTest.enrollSlice')(function* enrollSlice() {
     const sliceId = crypto.randomUUID();
     const laneId = crypto.randomUUID();
     yield* admin`insert into commerce_search.discovery_slices
       (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class, state, planned_from)
-      values (${tenantId}, ${seller}, ${sliceId}, ${storefrontAppId}, ${marketId}, ${languageTag}, 'B2C', 'GUEST', 'PLANNED', ${knownLayout}::jsonb)`;
+      values (${tenantId}, ${seller}, ${sliceId}, ${storefrontAppId}, ${marketId}, ${languageTag}, 'B2C', 'GUEST', 'PLANNED',
+       ${knownLayout}::jsonb || jsonb_build_object('storefrontApplicationId', ${storefrontApplicationId}::text))`;
     yield* admin`insert into commerce_search.slice_lanes
       (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
       values (${tenantId}, ${sliceId}, ${laneId}, ${profileFingerprint}, 'REQUESTED', '{}'::jsonb)`;
     yield* Effect.forEach(
       groupUnits,
-      (unit) => admin`insert into commerce_search.discovery_group_units
-        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
-         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
-        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefrontAppId}, ${languageTag}, ${unit.group},
-         ${unit.profileFingerprint}, ${encodeGroupProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING',
-         1, 0, 0, clock_timestamp())
-        on conflict do nothing`,
+      (unit) => {
+        const choice = Option.getOrNull(unit.pageChoice);
+        return admin`insert into commerce_search.discovery_group_units
+          (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+           profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at,
+           channel, storefront_application_id)
+          values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefrontAppId}, ${languageTag}, ${unit.group},
+           ${unit.profileFingerprint}, ${encodeGroupProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING',
+           1, 0, 0, clock_timestamp(), ${choice?.channel ?? null},
+           ${choice?.storefrontApplicationId ?? null}::uuid)
+          on conflict do nothing`;
+      },
       { concurrency: 1, discard: true },
     );
     return { laneId, sliceId };
@@ -464,6 +481,7 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
       principalId,
       tenantId,
       trustedStorefrontId: storefrontAppId,
+      trustedStorefrontResourceId: storefrontApplicationId,
     },
     'a'.repeat(64),
     undefined,
@@ -487,7 +505,7 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
   const searchDb = yield* makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, searchClient));
   const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
   const catalogUses = yield* resolveEffectivePolicy({
-    businessDefaults: discoveryDefaultsV1,
+    businessDefaults: currentDefaults,
     revisionId: 'recovery',
     scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag, storefrontAppId, tenantId }),
     section: { layers: [], schemaVersion: 1 },
@@ -676,7 +694,7 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
                   marketDefinitionRevisionId: seller,
                   registryOwnerRevision: '1',
                 },
-                storefrontApplicationId: principalId,
+                storefrontApplicationId,
                 tuple,
               },
               nextApplicabilityBoundary: until,
@@ -1089,7 +1107,11 @@ it.live(
       const { ids, lampId, storefrontReads } = storefront;
       const { search, suggest } = storefrontReads;
       expect(exposedIds(yield* search('alpine'), ids)).toEqual(ids);
-      expect(yield* search('alpine')).toMatchObject({ products: { total: { kind: 'exact', value: 3 } } });
+      // The Content group answers from the unit of the storefront's own page choice, the registration the Shell verified.
+      expect(yield* search('alpine')).toMatchObject({
+        content: { hits: [], state: 'ready' },
+        products: { total: { kind: 'exact', value: 3 } },
+      });
       expect(exposedIds(yield* suggest('alpine'), ids)).toEqual(ids);
 
       yield* storefront.toT2;

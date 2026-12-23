@@ -1,5 +1,6 @@
 import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
-import { DateTime, Effect, Layer, Schema, SchemaAST, Predicate, Struct } from 'effect';
+import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
+import { DateTime, Effect, Layer, Schema, SchemaAST, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 
@@ -119,7 +120,21 @@ it('shares each browser group with the server and mounts the ingress groups only
 
 it('wraps every assembled Symmy endpoint in its authentication inside the defect boundary', () => {
   const endpoints = Object.values(ShellServerApi.groups.symmy.endpoints);
-  expect(endpoints.length).toBeGreaterThan(0);
+  expect(endpoints.map(({ identifier }) => identifier).toSorted()).toEqual(
+    [
+      ...Object.keys(SYMMY_ROUTES),
+      ...Object.keys(SYMMY_FIXTURE_ROUTES),
+      'demoCatalogProducts',
+      'demoCatalogRevision',
+      'demoCategories',
+      'demoMedia',
+      'demoOrder',
+      'demoOrderErpDocument',
+      'demoOrderErpImport',
+      'demoOrderErpState',
+      'demoOrders',
+    ].toSorted(),
+  );
   for (const endpoint of endpoints) {
     // HttpApiBuilder applies an endpoint's middleware in insertion order, so the last one is the outermost.
     expect([...endpoint.middlewares]).toEqual([SymmySchemaError, SymmyAuthentication, SymmyDefectBoundary]);
@@ -220,12 +235,15 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     decideAccessApproval: '/shell/access/approvals/decide',
     decideAccessChanges: '/shell/access/changes/decide',
     demoAccountCapability: '/auth/identity/demo-accounts/capability',
+    disposeAsset: '/core/media/assets/:mediaAssetId/disposal',
     documentContext: '/shell/document-context',
     downloadAsset: '/core/media/assets/:mediaAssetId/content',
+    downloadDocumentAsset: '/core/media/document-downloads',
     endAccessMembership: '/shell/access/people/end-membership',
     executeAccessApproval: '/shell/access/approvals/execute',
     executeAssetMetadata: '/core/reads/asset-metadata',
     executeAttachTenantTheme: '/core/actions/attach-tenant-theme',
+    executeChangeDocumentLink: '/core/actions/change-document-link',
     executeConfirmAsset: '/core/actions/confirm-asset',
     executeGrantPublicUse: '/core/actions/grant-public-use',
     executeLegalEntityDetail: '/core/reads/legal-entity-detail',
@@ -236,6 +254,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     executeUploadAsset: '/core/actions/upload-asset',
     explainAccess: '/shell/access/explain',
     getAccessRole: '/shell/access/roles/detail',
+    ingestModuleAsset: '/core/media/module-assets',
     invitePerson: '/auth/identity/people/invite',
     issueApiKeyGatewayContext: '/auth/api-key/gateway-context',
     issueDelegatedGatewayContext: '/auth/delegated/gateway-context',
@@ -265,6 +284,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     previewAccessChanges: '/shell/access/changes/preview',
     previewAccessRoleEdit: '/shell/access/roles/preview',
     provider: '/email/provider',
+    publishModuleAsset: '/core/media/module-assets/:mediaAssetId/public-use',
     readPrincipalBinding: '/auth/identity/external/bindings/read',
     readWithApiKeyGatewayContext: '/auth/api-key/gateway-read',
     registerIntegrationWorkloads: '/auth/identity/integration-workloads',
@@ -377,9 +397,15 @@ it('publishes the Media Asset metadata answer without verified content values fo
   expect(Object.keys(AssetMetadataResponseSchema.fields)).not.toEqual(
     expect.arrayContaining(['storageKey', 'storageProvider', 'storageObjectVersionRef']),
   );
+  // The disposal of a tombstone reaches the client: the Shell schema does not strip it.
+  const contentDisposal = { copies: 'not_covered', status: 'requested' };
+  expect(Schema.decodeUnknownSync(AssetMetadataResponseSchema)({ ...unfinished, contentDisposal })).toHaveProperty(
+    'contentDisposal',
+    contentDisposal,
+  );
 });
 
-it('preserves migrated Shell Problem Details wire shapes and ordered membership', () => {
+it('preserves Shell Problem Details wire shapes and sign-in failures', () => {
   const unavailable = {
     _tag: 'AuthenticationUnavailableProblem',
     detail: 'Authentication is temporarily unavailable. Please retry.',
@@ -404,24 +430,41 @@ it('preserves migrated Shell Problem Details wire shapes and ordered membership'
     type: 'https://ontos.dev/problems/shell-rate-limited',
   } as const;
   const decodedUnavailable = Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema)(unavailable);
-  expect(Schema.is(AuthenticationUnavailableProblemSchema)(decodedUnavailable)).toBe(true);
-  expect(Struct.omit(decodedUnavailable, ['_tag'])).toEqual(Struct.omit(unavailable, ['_tag']));
+  expect(
+    Schema.toEquivalence(Schema.toEncoded(AuthenticationUnavailableProblemSchema))(
+      Schema.encodeSync(AuthenticationUnavailableProblemSchema)(decodedUnavailable),
+      unavailable,
+    ),
+  ).toBe(true);
   const decodedRetryable = Schema.decodeUnknownSync(TenantCapabilityUnavailableProblemSchema)(retryable);
-  expect(Schema.is(TenantCapabilityUnavailableProblemSchema)(decodedRetryable)).toBe(true);
-  expect(Struct.omit(decodedRetryable, ['_tag'])).toEqual(Struct.omit(retryable, ['_tag']));
+  expect(
+    Schema.toEquivalence(Schema.toEncoded(TenantCapabilityUnavailableProblemSchema))(
+      Schema.encodeSync(TenantCapabilityUnavailableProblemSchema)(decodedRetryable),
+      retryable,
+    ),
+  ).toBe(true);
   const decodedRateLimited = Schema.decodeUnknownSync(ShellRateLimitedProblemSchema)(rateLimited);
-  expect(Schema.is(ShellRateLimitedProblemSchema)(decodedRateLimited)).toBe(true);
-  expect(Struct.omit(decodedRateLimited, ['_tag'])).toEqual(Struct.omit(rateLimited, ['_tag']));
+  expect(
+    Schema.toEquivalence(Schema.toEncoded(ShellRateLimitedProblemSchema))(
+      Schema.encodeSync(ShellRateLimitedProblemSchema)(decodedRateLimited),
+      rateLimited,
+    ),
+  ).toBe(true);
   expect(() =>
     Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema, {
       onExcessProperty: 'error',
     })({ ...unavailable, retryable: true }),
   ).toThrow();
-  expect([...ShellAuthenticationApi.groups.authentication.endpoints.signIn.error].map(problemTag)).toEqual([
+  expect(
+    [...ShellAuthenticationApi.groups.authentication.endpoints.signIn.error]
+      .map(problemTag)
+      .toSorted((left, right) => String(left).localeCompare(String(right))),
+  ).toEqual([
+    'AuthenticationInternalProblem',
+    'AuthenticationUnavailableProblem',
     'InvalidCredentialsProblem',
     'OntosIdentityForbiddenProblem',
-    'AuthenticationUnavailableProblem',
-    'AuthenticationInternalProblem',
+    'ShellRateLimitedProblem',
   ]);
 });
 

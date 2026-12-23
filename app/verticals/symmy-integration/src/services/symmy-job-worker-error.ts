@@ -8,6 +8,7 @@ export class SymmyJobWorkerError extends Schema.TaggedError<SymmyJobWorkerError>
     'symmy_job_worker_unavailable',
     'symmy_job_worker_blocked',
     'symmy_job_worker_refused',
+    'symmy_job_worker_continued',
   ]),
   reason: Schema.String,
 }) {}
@@ -28,6 +29,13 @@ export const symmyJobWorkerBlocked = () =>
   new SymmyJobWorkerError({
     code: 'symmy_job_worker_blocked',
     reason: 'The original integration authority currently blocks new effects.',
+  });
+
+/** An effect that made progress and needs another delivery: deferred, and no retry budget is spent. */
+export const symmyJobWorkerContinued = () =>
+  new SymmyJobWorkerError({
+    code: 'symmy_job_worker_continued',
+    reason: 'The integration work continues in a later delivery.',
   });
 
 /**

@@ -106,7 +106,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
   const handoffRelay = readerPrincipal([ORIGIN_KEY], randomUUID(), randomUUID());
   const prepare = yield* Effect.gen(function* seedCaller() {
     yield* seedReaderPrincipals(realm.tenantId, [
-      { ...handoffSystem, kind: 'system', subjectType: '' },
+      { ...handoffSystem, kind: 'system', subjectType: '', systemWorkloadKey: 'communications.core.message-handoff' },
       { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     ]);
     yield* registerInvitationReader(realm.tenantId, realm.legalEntityId, handoffSystem);

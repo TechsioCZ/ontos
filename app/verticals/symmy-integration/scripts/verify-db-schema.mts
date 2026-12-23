@@ -11,6 +11,7 @@ import {
   symmyIntegrationRelations,
   symmyJobEffects,
   symmyJobRoutes,
+  symmyMediaAssets,
   symmyMembershipSourceOrders,
   symmyRouteEnrollmentRecords,
   symmySyncAdmissionAttempts,
@@ -63,6 +64,7 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
   name,
   read_allowed: ![
     'job_notifications',
+    'media_assets',
     'membership_source_orders',
     'privacy_measure_executions',
     'route_enrollment_records',
@@ -183,6 +185,7 @@ export interface SymmyExecutionRoutineFacts {
   readonly definer: boolean;
   readonly name: string;
   readonly public_execute: boolean;
+  readonly result_type: string;
   readonly runtime_execute: boolean;
   readonly safe_settings: boolean;
 }
@@ -194,8 +197,10 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'can_execute_symmy_job_effect',
     'claim_symmy_job_effect',
     'claim_symmy_job_notification',
+    'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
+    'find_symmy_media_asset',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
     'lock_membership_pin_authority',
@@ -209,6 +214,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'publish_route_execution_gate',
     'purge_symmy_job_intents',
     'purge_symmy_sync_intents',
+    'read_symmy_job_effect',
     'read_symmy_job_effect_state',
     'read_symmy_job_effect_states',
     'read_symmy_job_execution',
@@ -217,6 +223,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'read_symmy_job_staff_facts',
     'read_symmy_privacy_execution',
     'read_symmy_sync_lifecycle',
+    'record_symmy_media_asset',
     'record_symmy_membership_orders',
     'record_symmy_owner_executor',
     'record_symmy_owner_invocation',
@@ -224,13 +231,16 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'record_symmy_owner_request',
     'record_symmy_privacy_execution',
     'record_symmy_resolved_effect',
+    'replace_symmy_media_asset',
     'require_membership_order_binding',
     'require_membership_order_reservation',
     'reserve_symmy_membership_order',
+    'restore_symmy_job_plan',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
     'settle_symmy_job_effect',
     'settle_symmy_job_notification',
+    'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
     'symmy_original_route_active',
@@ -248,6 +258,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'publish_route_execution_gate',
     'require_membership_order_binding',
     'require_membership_order_reservation',
+    'restore_symmy_job_plan',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
     'symmy_membership_ledger_namespace',
@@ -255,11 +266,14 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'symmy_original_route_active',
   ]);
   const invokerRoutines = new Set([
+    'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
     'pin_symmy_fixture_plan',
+    'restore_symmy_job_plan',
     'settle_fenced_membership_orders',
+    'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
     'symmy_original_route_active',
@@ -273,6 +287,9 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
   return [
     ...inventory,
     ...routines.flatMap((routine) => [
+      ...(routine.name === 'read_symmy_job_staff_facts' && routine.result_type !== 'TABLE(facts jsonb, state text)'
+        ? [`routine ${routine.name}: expected TABLE(facts jsonb, state text), got ${routine.result_type}`]
+        : []),
       ...(routine.public_execute ? [`routine ${routine.name}: PUBLIC may execute it`] : []),
       ...(routine.safe_settings ? [] : [`routine ${routine.name}: search_path or row_security setting is missing`]),
       ...(routine.runtime_execute === !privateRoutines.has(routine.name)
@@ -337,6 +354,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
   yield* database.select().from(symmyJobPrivacyExecutions).limit(0);
   yield* database.select().from(symmyRouteEnrollmentRecords).limit(0);
   yield* database.select().from(symmyMembershipSourceOrders).limit(0);
+  yield* database.select().from(symmyMediaAssets).limit(0);
   // The catalog is used only by this operator-side verifier.
   const tables = yield* client<SymmyTableFacts>`
     select c.relname as name, c.relrowsecurity as enabled, c.relforcerowsecurity as forced,
@@ -439,19 +457,14 @@ const verification = Effect.gen(function* verifySymmySchema() {
     yield* new SymmySchemaVerificationError({ reason: 'Membership ledger triggers mismatch' });
   }
   yield* verifyRouteEnrollmentRecords(client);
-  const routines = yield* client<{
-    readonly definer: boolean;
-    readonly name: string;
-    readonly public_execute: boolean;
-    readonly runtime_execute: boolean;
-    readonly safe_settings: boolean;
-  }>`
-    select p.proname as name, p.prosecdef as definer,
+  const routines = yield* client<SymmyExecutionRoutineFacts>`
+    select p.proname as name, p.prosecdef as definer, pg_catalog.pg_get_function_result(p.oid) as result_type,
       exists(select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
         where a.grantee = 0 and a.privilege_type = 'EXECUTE') as public_execute,
       has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') as runtime_execute,
       p.proconfig @> array['search_path=pg_catalog, symmy_integration, pg_temp']
-        and (not p.prosecdef or p.proconfig @> array['row_security=on']) as safe_settings
+        and (not p.prosecdef or p.proconfig @> array['row_security=on'])
+        and (p.proname <> 'restore_symmy_job_plan' or p.provolatile = 's') as safe_settings
     from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'symmy_integration' order by p.proname
   `;

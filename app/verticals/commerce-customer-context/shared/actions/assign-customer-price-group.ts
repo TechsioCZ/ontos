@@ -10,7 +10,8 @@ import {
 } from '../domain/price-group-contracts.ts';
 
 export const AssignCustomerPriceGroupPayloadSchema = Schema.Struct({
-  effectiveFrom: PriceGroupInstantJsonSchema,
+  /** Omitted, the assignment starts at the owner's own recording time. */
+  effectiveFrom: Schema.optionalKey(PriceGroupInstantJsonSchema),
   effectiveTo: Schema.optionalKey(PriceGroupInstantJsonSchema),
   expectedProfileRevision: PriceGroupRevisionSchema,
   priceGroupRef: PriceGroupRefSchema,
@@ -20,7 +21,9 @@ export const AssignCustomerPriceGroupPayloadSchema = Schema.Struct({
   source: Schema.optionalKey(CustomerProfileSourceAssertionSchema),
 }).check(
   Schema.makeFilter((payload) =>
-    payload.effectiveTo === undefined || payload.effectiveTo > payload.effectiveFrom
+    payload.effectiveTo === undefined ||
+    payload.effectiveFrom === undefined ||
+    payload.effectiveTo > payload.effectiveFrom
       ? undefined
       : [{ issue: 'effectiveTo must be later than effectiveFrom', path: ['effectiveTo'] }],
   ),

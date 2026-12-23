@@ -213,6 +213,20 @@ other route, every write and staff search keep the decisions above unchanged.
 - **No read evidence rows.** The three reads declare evidence `none`: Commerce Search writes no `data_access_events`
   row for them, neither its own nor one per owner call. The edge's request record stays their record.
 
+## Amendment, 20 December 2026: one approved addition to the frozen interface
+
+Accepted by the product owner on 20 December 2026 for #1599. The REST interface stays frozen as the
+[9 December amendment](#amendment-9-december-2026-as-built-with-the-rest-interface-frozen) states, with one approved
+additive route: `POST /storefront/v1/search-previews` (`search.preview`), the Guest preview question of
+[ADR-0037's amendment of 20 December 2026](0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-20-december-2026-the-guest-preview-question).
+It is a public read, so a presented customer session is ignored (item 1 of the 9 December amendment). No existing
+path, method, field, status, header or problem code changes.
+
+Widened the same day by decision OD2 of the #1599 delivery
+([ADR-0037: signed-in preview audiences](0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-20-december-2026-signed-in-preview-audiences-od2)):
+with the optional `retail` or `b2b` selection the preview is a signed-in Full Search question, so its
+`Ontos-Customer-Session` is verified exactly as there; without either it stays the Guest question above.
+
 ## Owner capabilities added by the rework
 
 Amendment accepted by the product owner, 2026-12-09. The Storefront REST rework (branch `feat/storefront-rest-api`,

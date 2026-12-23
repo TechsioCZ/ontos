@@ -49,9 +49,13 @@ export const handleCreateProductCategory = Effect.fn('CreateProductCategoryActio
       reason: payload.reason,
       tenantId: context.scope.tenantId,
     };
-    const outcome = yield* context.services.createCategory(
-      payload.parentRef === undefined ? input : { ...input, parentCategoryId: payload.parentRef.resourceId },
-    );
+    const outcome = yield* context.services.createCategory({
+      ...input,
+      hidden: payload.hidden,
+      parentCategoryId: payload.parentRef?.resourceId,
+      position: payload.position,
+      source: payload.sourceCorrelation,
+    });
     if (!('category' in outcome)) {
       return yield* mutationFailure(outcome);
     }
@@ -88,6 +92,10 @@ export const createProductCategoryAction = defineAction(
     accessEvidencePolicy: {
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.create-product-category.access.v1',
+    },
+    accessWorkload: {
+      reason: 'Create the Categories the Product source states under its own record ids',
+      workloads: ['commerce.catalog.symmy-product-import'],
     },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: CategoryAuditEvidenceSchema,

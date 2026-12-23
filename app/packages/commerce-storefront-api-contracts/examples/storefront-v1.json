@@ -7269,6 +7269,154 @@
           }
         }
       ]
+    },
+    "search.preview": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/search-previews",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "executionNonce": "5d1f0c3e-2b7a-4c1e-9f3a-6b8d2e4a7c10",
+              "limit": 24,
+              "locale": "cs-CZ",
+              "query": "kolo",
+              "receipt": "current.QUJDREVGR0hJSktM.bW5vcHFyc3R1dnd4eXo",
+              "revisionId": "8c2e4f60-1a3b-4d5e-8f70-9a1b2c3d4e5f"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "live": {
+                "groupOrder": [
+                  "PRODUCTS",
+                  "CATEGORIES",
+                  "CONTENT"
+                ],
+                "productIds": [
+                  "77777777-7777-4777-8777-777777777777"
+                ],
+                "total": 1
+              },
+              "proposed": {
+                "groupOrder": [
+                  "CONTENT",
+                  "CATEGORIES",
+                  "PRODUCTS"
+                ],
+                "productIds": [
+                  "77777777-7777-4777-8777-777777777777"
+                ],
+                "total": 1
+              },
+              "state": "comparison"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/search-previews",
+            "headers": {
+              "ontos-channel": "B2C"
+            },
+            "body": {
+              "executionNonce": "5d1f0c3e-2b7a-4c1e-9f3a-6b8d2e4a7c10",
+              "limit": 24,
+              "locale": "cs-CZ",
+              "query": "kolo",
+              "receipt": "current.QUJDREVGR0hJSktM.bW5vcHFyc3R1dnd4eXo",
+              "revisionId": "8c2e4f60-1a3b-4d5e-8f70-9a1b2c3d4e5f"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "E-shop nemá k této operaci přístup.",
+              "status": 403,
+              "title": "storefront not permitted",
+              "type": "https://ontos.dev/problems/commerce-storefront/storefront-not-permitted",
+              "code": "STOREFRONT_NOT_PERMITTED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.notPermitted",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "invoices.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/me/invoices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "limit": "20",
+              "offset": "0"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "count": 2,
+              "invoices": [
+                {
+                  "amount": "-120.00",
+                  "currencyCode": "CZK",
+                  "invoiceNumber": "DOB-2026-0007",
+                  "issuedAt": "2026-11-30",
+                  "orderNumber": "0000000042"
+                },
+                {
+                  "amount": "1210.00",
+                  "currencyCode": "CZK",
+                  "invoiceNumber": "FV-2026-0131",
+                  "issuedAt": "2026-11-02",
+                  "orderNumber": "0000000042"
+                }
+              ],
+              "limit": 20,
+              "offset": 0
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/me/invoices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Pro zobrazení se prosím přihlaste.",
+              "status": 401,
+              "title": "customer session required",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-required",
+              "code": "CUSTOMER_SESSION_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.required",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

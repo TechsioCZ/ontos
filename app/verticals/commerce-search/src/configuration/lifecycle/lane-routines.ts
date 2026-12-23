@@ -1,3 +1,4 @@
+import { groupOfSlice, registrationPattern } from '../../projection/groups/page-choice.sql.ts';
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { CoreSearchStructuredProfile, ScopedRoutineInvoker, ScopedRoutineParameter } from '@app/core-runtime';
 import {
@@ -8,6 +9,8 @@ import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contract
 import { Effect, Option, Schema } from 'effect';
 
 import { SearchLanguageTagSchema } from '../../../shared/configuration/policy.ts';
+import { contentPageChoice, ContentPageChoiceSchema } from '../../projection/groups/page-choice.ts';
+import type { ContentPageChoice } from '../../projection/groups/page-choice.ts';
 import {
   ReadinessGroupUnitIdSchema,
   ReadinessLaneIdSchema,
@@ -77,12 +80,12 @@ const holdUntil = `greatest(coalesce(u.held_until, '-infinity'::timestamptz), cl
 // The live unit of the seller, storefront and language of slice s for group $4 and profile $5.
 const sliceGroupUnit = `u.tenant_id = s.tenant_id AND u.selling_legal_entity_id = s.selling_legal_entity_id
         AND u.storefront_app_id = s.storefront_app_id AND u.language_tag = s.language_tag
-        AND u.group_kind = $4 AND u.profile_fingerprint = $5 AND u.state <> 'RETIRED'`;
+        AND u.group_kind = $4 AND u.profile_fingerprint = $5 AND u.state <> 'RETIRED' AND ${groupOfSlice}`;
 // A unit $n may be pointed at from slice s: it serves the group of its column for the slice's seller, storefront and
 // language.
 const pointable = (parameter: string, group: string) => `u.tenant_id = s.tenant_id AND u.unit_id = ${parameter}
           AND u.selling_legal_entity_id = s.selling_legal_entity_id AND u.storefront_app_id = s.storefront_app_id
-          AND u.language_tag = s.language_tag AND u.group_kind = '${group}' AND u.state = 'SERVING'`;
+          AND u.language_tag = s.language_tag AND u.group_kind = '${group}' AND u.state = 'SERVING' AND ${groupOfSlice}`;
 
 const inventoryResult =
   'slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb, metric_layout jsonb';
@@ -97,18 +100,20 @@ const inventoryQuery = `
     ORDER BY s.slice_id, l.lane_id`;
 
 export const configurationLaneRoutines = {
-  // Every live slice with the live group units of its seller, storefront and language (none: one row of nulls).
-  // Called after the lane inventory, which already share-locked the slices.
+  // Every live slice, with its channel and the registration its owner basis names, and the live group units of its
+  // seller, storefront and language (none: one row of nulls). Called after the lane inventory, which already
+  // share-locked the slices.
   groupUnits: routine(
     'configuration_group_units',
     [],
-    'slice_id uuid, unit_id uuid, group_kind text, profile_fingerprint text, unit_state text',
+    'slice_id uuid, channel text, storefront_application_id text, unit_id uuid, group_kind text, profile_fingerprint text, unit_state text',
     `
-    SELECT s.slice_id, u.unit_id, u.group_kind, u.profile_fingerprint, u.state
+    SELECT s.slice_id, s.channel, s.planned_from->>'storefrontApplicationId', u.unit_id, u.group_kind,
+      u.profile_fingerprint, u.state
     FROM ${SCHEMA}.discovery_slices s
     LEFT JOIN ${groupUnits} u
       ON u.tenant_id = s.tenant_id AND u.selling_legal_entity_id = s.selling_legal_entity_id
-      AND u.storefront_app_id = s.storefront_app_id AND u.language_tag = s.language_tag AND u.state <> 'RETIRED'
+      AND u.storefront_app_id = s.storefront_app_id AND u.language_tag = s.language_tag AND u.state <> 'RETIRED' AND ${groupOfSlice}
     WHERE ${liveSlice}
     ORDER BY s.slice_id, u.unit_id`,
     '',
@@ -132,7 +137,7 @@ export const configurationLaneRoutines = {
     applied,
     `
     WITH slice AS (
-      SELECT s.tenant_id, s.slice_id, s.selling_legal_entity_id, s.storefront_app_id, s.language_tag
+      SELECT s.tenant_id, s.slice_id, s.selling_legal_entity_id, s.storefront_app_id, s.language_tag, s.channel, s.planned_from
       FROM ${SCHEMA}.discovery_slices s WHERE ${liveSlice} AND ${sliceById}
     ), held AS (
       UPDATE ${groupUnits} u SET held_until = ${holdUntil}
@@ -199,7 +204,9 @@ export const configurationLaneRoutines = {
       AND (${currentSeal}) IS NOT TRUE;`,
   ),
   // The unit a candidate configuration needs for the seller, storefront and language of slice $2: the live one of
-  // group $4 and profile $5 is held, or a new one ($3) is requested and held for the seller's runner to build.
+  // group $4 and shape $5 is held, or a new one ($3) is requested and held for the seller's runner to build. A Content
+  // unit is requested for the slice's page choice (its channel and the registration its basis names) and never for a
+  // slice whose registration is not recorded.
   requestGroupUnit: routine(
     'request_configuration_group_unit',
     [uuid, uuid, text, text, json, text],
@@ -218,12 +225,14 @@ export const configurationLaneRoutines = {
     IF NOT FOUND THEN
       INSERT INTO ${groupUnits} (
         tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
-        profile, analyzer_identity, state, build, held_until
+        profile, analyzer_identity, state, build, held_until, channel, storefront_application_id
       )
       SELECT s.tenant_id, s.selling_legal_entity_id, $3, s.storefront_app_id, s.language_tag, $4, $5, $6, $7,
-        'REQUESTED', '{}'::jsonb, clock_timestamp() + ${groupUnitHold}
+        'REQUESTED', '{}'::jsonb, clock_timestamp() + ${groupUnitHold},
+        CASE WHEN $4 = 'CONTENT' THEN s.channel END,
+        CASE WHEN $4 = 'CONTENT' THEN (s.planned_from->>'storefrontApplicationId')::uuid END
       FROM ${SCHEMA}.discovery_slices s
-      WHERE ${liveSlice} AND ${sliceById}
+      WHERE ${liveSlice} AND ${sliceById} AND ($4 <> 'CONTENT' OR s.planned_from->>'storefrontApplicationId' ~* '${registrationPattern}')
       ON CONFLICT DO NOTHING;
     END IF;`,
   ),
@@ -271,14 +280,13 @@ const {
 export const CONFIGURATION_LANE_ROUTINE_SQL = renderRoutines('create');
 /** The lane routines as the configuration lane freshness migration replaced them. */
 export const CONFIGURATION_LANE_REPLACEMENT_SQL = renderRoutines('replace', [inventory, promote, request]);
-/** The group unit readiness, request and pointer routines of the configuration (D26 section 4). */
-export const CONFIGURATION_GROUP_UNIT_ROUTINE_SQL = renderRoutines('create', [
+/** The unlocked inventory, created once after the group pointer generation migration. */
+export const CONFIGURATION_LANE_SNAPSHOT_SQL = renderRoutines('create', [snapshot]);
+export const CONFIGURATION_CHOICE_FENCES_SQL = renderRoutines('replace', [
   readGroupUnits,
   pointGroupUnits,
   requestGroupUnit,
 ]);
-/** The unlocked inventory, created once after the group pointer generation migration. */
-export const CONFIGURATION_LANE_SNAPSHOT_SQL = renderRoutines('create', [snapshot]);
 
 const define = <
   Row extends Schema.ConstraintDecoder<object>,
@@ -336,9 +344,11 @@ const AppliedSchema = Schema.Struct({ applied: Schema.Literal(true) });
 const GroupKindSchema = Schema.Literals(['CATEGORIES', 'CONTENT']);
 /** One live slice with one live group unit of its seller, storefront and language; the unit columns absent together. */
 const ConfigurationGroupUnitRowSchema = Schema.Struct({
+  channel: ContentPageChoiceSchema.fields.channel,
   group_kind: Schema.OptionFromNullOr(GroupKindSchema),
   profile_fingerprint: Schema.OptionFromNullOr(Schema.String),
   slice_id: ReadinessSliceIdSchema,
+  storefront_application_id: Schema.OptionFromNullOr(Schema.String),
   unit_id: Schema.OptionFromNullOr(ReadinessGroupUnitIdSchema),
   unit_state: Schema.OptionFromNullOr(Schema.Literals(['REQUESTED', 'SERVING'])),
 });
@@ -367,15 +377,28 @@ export interface ConfigurationGroupUnit {
   readonly unitId: typeof ReadinessGroupUnitIdSchema.Type;
 }
 
-/** The live group units of each live slice's seller, storefront and language, by slice. */
+/** What a candidate's group units are decided by for one slice: its Content page choice and the live units. */
+export interface SliceGroupUnitEvidence {
+  readonly pageChoice: Option.Option<ContentPageChoice>;
+  readonly units: readonly ConfigurationGroupUnit[];
+}
+
+/** The page choice and the live group units of each live slice's seller, storefront and language, by slice. */
 export const readConfigurationGroupUnits = (invoker: ScopedRoutineInvoker) =>
   invoker.invoke(definitions.groupUnits, []).pipe(
     Effect.flatMap(decodeGroupUnits),
     Effect.map((rows) => {
-      const bySlice = new Map<string, ConfigurationGroupUnit[]>();
+      const bySlice = new Map<
+        string,
+        { readonly pageChoice: Option.Option<ContentPageChoice>; readonly units: ConfigurationGroupUnit[] }
+      >();
       for (const row of rows) {
-        const units = bySlice.get(row.slice_id) ?? [];
-        bySlice.set(row.slice_id, units);
+        const entry = bySlice.get(row.slice_id) ?? {
+          pageChoice: contentPageChoice(row.channel, Option.getOrUndefined(row.storefront_application_id)),
+          units: [],
+        };
+        bySlice.set(row.slice_id, entry);
+        const { units } = entry;
         const unit = Option.all({
           group: row.group_kind,
           profileFingerprint: row.profile_fingerprint,
@@ -386,7 +409,8 @@ export const readConfigurationGroupUnits = (invoker: ScopedRoutineInvoker) =>
           units.push(unit.value);
         }
       }
-      return (sliceId: string): readonly ConfigurationGroupUnit[] => bySlice.get(sliceId) ?? [];
+      return (sliceId: string): SliceGroupUnitEvidence =>
+        bySlice.get(sliceId) ?? { pageChoice: Option.none(), units: [] };
     }),
   );
 

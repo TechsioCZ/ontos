@@ -36,6 +36,7 @@ export const prepareDiscoveryRetail = Effect.fn('Discovery.prepareRetail')(funct
   readonly connections: DatabaseConnectionPair;
   readonly executor: CoreDatabaseExecutor;
   readonly legalEntityId: string;
+  readonly metrics: boolean;
   readonly providerOrigin: string;
   readonly tenantId: string;
 }) {
@@ -67,6 +68,12 @@ export const prepareDiscoveryRetail = Effect.fn('Discovery.prepareRetail')(funct
   const bindingReaderId = PrincipalIdSchema.make(randomUUID());
   yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
     values (${bindingReaderId}, ${tenantId}, 'service', 'D26 Customer Context binding reader', 'active')`;
+  // Shell refuses session revalidation by a Principal that also reads identity bindings.
+  const revalidatorId = input.metrics ? PrincipalIdSchema.make(randomUUID()) : undefined;
+  if (revalidatorId !== undefined) {
+    yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+      values (${revalidatorId}, ${tenantId}, 'service', 'D26 customer session revalidator', 'active')`;
+  }
   const workloads = [{ principalId: clientId, tenantId }];
   const company = { legalEntityId, tenantId };
   const customer = yield* seedPortalIdentity({ admin }, company);
@@ -90,11 +97,32 @@ export const prepareDiscoveryRetail = Effect.fn('Discovery.prepareRetail')(funct
     bindingReaderId,
     clientId,
     commerceExternalIdentityDeployment: externalIdentityDeployment({
-      additionalGrants: [externalIdentityGrant('read', bindingReaderId, tenantId)],
+      additionalGrants: [
+        externalIdentityGrant('read', bindingReaderId, tenantId),
+        ...(revalidatorId === undefined
+          ? []
+          : [
+              externalIdentityGrant('gateway-context', clientId, tenantId, 'pricing'),
+              {
+                ...externalIdentityGrant('delegation-revalidate', revalidatorId, tenantId, 'price-group-catalog'),
+                sourceAudience: 'commerce-customer-context',
+              },
+              ...['commerce-customer-context', 'catalog', 'commerce-market-catalog', 'price-group-catalog'].map(
+                (destination) => ({
+                  ...externalIdentityGrant('delegation-revalidate', revalidatorId, tenantId, destination),
+                  sourceAudience: 'pricing',
+                }),
+              ),
+            ]),
+      ],
       workloads,
     }),
     portalEnvironment: {
-      ...portalRealmEnvironment({ databaseUrl, origin: providerOrigin, workloads }),
+      ...portalRealmEnvironment({
+        databaseUrl,
+        origin: providerOrigin,
+        workloads: revalidatorId === undefined ? workloads : [...workloads, { principalId: revalidatorId, tenantId }],
+      }),
       COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID: tenantId,
     },
     retail: {
@@ -104,6 +132,7 @@ export const prepareDiscoveryRetail = Effect.fn('Discovery.prepareRetail')(funct
       revokeAccess,
       trustedOrigin: PORTAL_TRUSTED_ORIGIN,
     },
+    revalidatorId,
   };
 });
 

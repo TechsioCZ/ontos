@@ -1,4 +1,4 @@
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Match, Option, Schema, Scope } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -6,6 +6,9 @@ import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/pro
 
 import { openShellClient } from '../search-local/session.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { createRunProduct, retireRunProduct } from './catalog-run.mts';
+import { createWithdrawalProbe } from './index-drills.mts';
+import { trackRemoval } from './storefront.mts';
 import { createTextProducts, retireTextProducts } from './text-products.mts';
 
 /*
@@ -67,7 +70,19 @@ const grantReceipt = {
   })),
 };
 
-const exercise = (sku: 'granted' | 'refused') =>
+const textLocalizationRefused = 'text-localization-refused';
+const localizationRefused = 'localization-refused';
+const probeDraft = 'probe-draft';
+const exercise = (
+  sku:
+    | 'probe'
+    | typeof probeDraft
+    | 'granted'
+    | 'refused'
+    | typeof localizationRefused
+    | typeof textLocalizationRefused,
+  retirement: 'confirmed' | 'refused' | 'mismatch' = 'confirmed',
+) =>
   Effect.gen(function* textProducts() {
     const retired: { readonly expectedRevision: unknown; readonly productId: string }[] = [];
     const send: typeof fetch = async (input, init) => {
@@ -82,7 +97,9 @@ const exercise = (sku: 'granted' | 'refused') =>
           return reply({ product: product(key, 'DRAFT', 1), variantId: ids[key].variant });
         }),
         Match.when('/catalog-api/catalog/actions/set-product-localized-facts', () =>
-          reply({ changed: true, revision: 1 }),
+          sku === probeDraft || sku === localizationRefused || sku === textLocalizationRefused
+            ? reply({}, 403)
+            : reply({ changed: true, revision: 1 }),
         ),
         Match.when('/catalog-api/catalog/actions/govern-variant-axes', () =>
           reply({
@@ -116,6 +133,9 @@ const exercise = (sku: 'granted' | 'refused') =>
         Match.when('/catalog-api/catalog/actions/retire-product', () => {
           const productId = productIdOf(body);
           retired.push({ expectedRevision: body['expectedRevision'], productId });
+          if (productId === ids.word.product && retirement !== 'confirmed') {
+            return retirement === 'refused' ? reply({}, 403) : reply({ product: product('code', 'RETIRED', 3) });
+          }
           return reply({ product: product(keyOfProduct(productId), 'RETIRED', 3) });
         }),
         Match.orElse((path) => {
@@ -135,15 +155,114 @@ const exercise = (sku: 'granted' | 'refused') =>
       tenantId,
     };
     const input = { runId, session };
+    if (sku === 'probe' || sku === probeDraft) {
+      const removed: string[] = [];
+      yield* http(
+        Effect.scoped(
+          Effect.gen(function* withdraw() {
+            const created = yield* createWithdrawalProbe(input, 'zz');
+            expect(Option.isSome(created)).toBe(sku === 'probe');
+            if (Option.isNone(created)) {
+              return;
+            }
+            const { productId, publications, retired: confirmed } = created.value;
+            for (const mode of ['ALLOW', 'DENY']) {
+              for (const channel of ['B2C', 'B2B']) {
+                for (const part of ['rule', 'binding']) {
+                  const step = `${channel} ${mode} ${part}`;
+                  yield* trackRemoval(
+                    true,
+                    step,
+                    Effect.sync(() => {
+                      expect(retired).toEqual([{ expectedRevision: 2, productId }]);
+                      removed.push(step);
+                      return true;
+                    }),
+                    { productId, retired: confirmed },
+                  ).pipe(Scope.provide(publications));
+                }
+              }
+              expect(removed).toEqual([]);
+              expect(retired).toEqual([]);
+            }
+          }),
+        ),
+      );
+      expect(retired).toEqual([{ expectedRevision: sku === 'probe' ? 2 : 1, productId: ids.word.product }]);
+      expect(removed).toEqual(
+        sku === 'probe' && retirement === 'confirmed'
+          ? [
+              'B2B DENY binding',
+              'B2B DENY rule',
+              'B2C DENY binding',
+              'B2C DENY rule',
+              'B2B ALLOW binding',
+              'B2B ALLOW rule',
+              'B2C ALLOW binding',
+              'B2C ALLOW rule',
+            ]
+          : [],
+      );
+      return;
+    }
+    if (sku === localizationRefused) {
+      const cleanups: ReturnType<typeof retireRunProduct>[] = [];
+      const result = yield* http(
+        createRunProduct(input, 'draft', names.word, (created) =>
+          Effect.sync(() => {
+            cleanups.push(retireRunProduct(input, 'draft', created.productId, created.revision));
+          }),
+        ).pipe(Effect.flip),
+      );
+      expect(result.outcome.step).toBe('draft facts');
+      for (const cleanup of cleanups) {
+        yield* http(cleanup);
+      }
+      expect(retired).toEqual([{ expectedRevision: 1, productId: ids.word.product }]);
+      return;
+    }
     const created = yield* http(
       createTextProducts(input, [
         { key: 'word', name: names.word, servedBy: 'zz' },
         { key: 'code', name: names.code, servedBy: 'kodzz', sku: 'KODZZ' },
       ]),
     );
-    yield* http(retireTextProducts(input, created.active));
+    if (sku === textLocalizationRefused) {
+      expect(created.usable).toEqual([]);
+      yield* http(retireTextProducts(input, created.owned));
+      expect(retired).toEqual([
+        { expectedRevision: 1, productId: ids.word.product },
+        { expectedRevision: 1, productId: ids.code.product },
+      ]);
+      return;
+    }
+    const confirmed = new Set<string>();
+    const removed: string[] = [];
+    const remove = (step: string) =>
+      Effect.sync(() => {
+        removed.push(step);
+        return true;
+      });
+    yield* Effect.scoped(
+      Effect.gen(function* publications() {
+        yield* trackRemoval(true, 'ALLOW', remove('ALLOW'));
+        for (const productId of [ids.word.product, ids.code.product]) {
+          const guard = { productId, retired: confirmed };
+          yield* trackRemoval(true, 'rule', remove(`rule ${productId}`), guard);
+          yield* trackRemoval(true, 'binding', remove(`binding ${productId}`), guard);
+        }
+        yield* http(retireTextProducts(input, created.owned, confirmed));
+        expect(removed).toEqual([]);
+      }),
+    );
+    expect(removed).toEqual([
+      `binding ${ids.code.product}`,
+      `rule ${ids.code.product}`,
+      ...(retirement === 'confirmed' ? [`binding ${ids.word.product}`, `rule ${ids.word.product}`] : []),
+      'ALLOW',
+    ]);
 
-    expect(created.active.map(({ productId }) => productId)).toEqual([ids.word.product, ids.code.product]);
+    expect(created.owned.map(({ productId }) => productId)).toEqual([ids.word.product, ids.code.product]);
     expect(created.usable.map(({ productId }) => productId)).toEqual(
       sku === 'granted' ? [ids.word.product, ids.code.product] : [ids.word.product],
     );
@@ -155,8 +274,32 @@ const exercise = (sku: 'granted' | 'refused') =>
     expect(checks.find(({ step }) => step === `give product "${names.code}" its SKU`)?.verdict).toBe(
       sku === 'granted' ? 'PASS' : 'FAIL',
     );
-    expect(checks.filter(({ phase }) => phase === 'cleanup').map(({ verdict }) => verdict)).toEqual(['PASS', 'PASS']);
+    expect(checks.filter(({ phase }) => phase === 'cleanup').map(({ verdict }) => verdict)).toEqual([
+      retirement === 'confirmed' ? 'PASS' : 'FAIL',
+      'PASS',
+      'PASS',
+      'PASS',
+      retirement === 'confirmed' ? 'PASS' : 'FAIL',
+      retirement === 'confirmed' ? 'PASS' : 'FAIL',
+      'PASS',
+    ]);
   }).pipe(Effect.provide(ProofRecorderLive));
 
 it.effect('uses and retires every Product the run made ACTIVE', () => exercise('granted'));
 it.effect('retires an ACTIVE Product whose SKU was refused without letting a check use it', () => exercise('refused'));
+
+it.effect('keeps both DENY controls while ALLOW remains active after retirement refusal', () =>
+  exercise('granted', 'refused'),
+);
+it.effect('another Product retirement cannot unlock the denied Product', () => exercise('granted', 'mismatch'));
+
+it.effect('retires the registered draft when localization immediately refuses', () => exercise(localizationRefused));
+
+it.effect('retires each text draft once when localization refuses both', () => exercise(textLocalizationRefused));
+
+it.effect('G5 retires a draft when localization prevents a probe', () => exercise(probeDraft));
+for (const outcome of ['confirmed', 'refused', 'mismatch'] as const) {
+  it.effect(`G5 keeps both channels through observations and gates cleanup on retirement: ${outcome}`, () =>
+    exercise('probe', outcome),
+  );
+}

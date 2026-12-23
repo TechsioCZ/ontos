@@ -185,22 +185,11 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
     const { legalEntityId, tenantId, trustedStorefrontId } = customer;
     // Only a Principal the operator granted this context to can be the client; Registry says which one serves this Storefront.
     const client = yield* admission
-      .clientOfStorefront({
+      .admitStorefrontClient({
         candidates: grantsOf(configuration, 'gateway-context', { targetAudience: sourceAppId, tenantId }).map(
           (grant) => grant.workloadPrincipalId,
         ),
-        storefrontAppId: trustedStorefrontId,
-        tenantId,
-      })
-      .pipe(Effect.mapError(delegationUnavailable('subject_authentication_unavailable')));
-    if (Option.isNone(client)) {
-      return yield* delegationForbidden('subject_not_delegable')();
-    }
-    const clientPrincipalId = client.value;
-    yield* admission
-      .requireCurrent({
         legalEntityId,
-        principalId: clientPrincipalId,
         storefrontAppId: trustedStorefrontId,
         tenantId,
       })
@@ -211,6 +200,10 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
             Effect.fail(delegationUnavailable('subject_authentication_unavailable')(cause)),
         }),
       );
+    if (Option.isNone(client)) {
+      return yield* delegationForbidden('subject_not_delegable')();
+    }
+    const clientPrincipalId = client.value;
     const resolver = yield* PrincipalResolver;
     yield* resolver
       .resolveServicePrincipalApiKeys({ principalId: clientPrincipalId, tenantId })
@@ -323,7 +316,16 @@ export const admitExternalSessionDelegation = (request: {
     if (Option.isNone(authority)) {
       return yield* delegationUnavailable('subject_authentication_unavailable')();
     }
-    yield* requireCurrentStorefront({ configuration, customer, sourceAppId: binding.sourceAppId });
+    // Check the verifier's local keys while Registry answers. Resolve failures in admission order,
+    // contacting the provider only after the storefront, binding and verifier checks all pass.
+    const [storefront, principal] = yield* Effect.all(
+      [
+        requireCurrentStorefront({ configuration, customer, sourceAppId: binding.sourceAppId }),
+        requireRevalidationPrincipal({ configuration, customer, grant, now }),
+      ],
+      { concurrency: 2, mode: 'result' },
+    );
+    yield* Effect.fromResult(storefront);
     const resolver = yield* PrincipalResolver;
     // The subject comes from the Current binding the assertion names, never from the request.
     const providerSubjectId = yield* resolver
@@ -334,7 +336,7 @@ export const admitExternalSessionDelegation = (request: {
         tenantId: customer.tenantId,
       })
       .pipe(Effect.mapError(delegationForbidden('subject_authentication_ended', 'subject_authentication_unavailable')));
-    const verifier = yield* requireRevalidationPrincipal({ configuration, customer, grant, now });
+    const verifier = yield* Effect.fromResult(principal);
     const registry = yield* authority.value
       .revalidate({
         compositionRevision: request.compositionRevision,

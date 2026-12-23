@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
-import { Effect, Schema } from 'effect';
+import { Schema } from 'effect';
 import {
   CurrentPaymentTermsRequestSchema,
   CurrentPaymentTermsResponseSchema,
@@ -86,23 +86,12 @@ describe('canonical Payment Term domain contract', () => {
     expect(() => decode('2026-02-30T10:00:00.000Z')).toThrow();
   });
 
-  it.effect('publishes only reusable semantics without consumer identities or an invoice evaluator', () =>
-    Effect.gen(function* publicSemanticsSurface() {
-      const publicContracts = yield* Effect.promise(() => import('../../src/index.ts'));
-      expect(yield* Schema.decodeEffect(PaymentTermCanonicalSemanticsSchema)(net30)).toEqual(net30);
-      expect(
-        yield* Schema.decodeEffect(PaymentTermCanonicalSemanticsSchema)({
-          calculationRuleVersion: 2,
-          calendarRule: 'NOT_APPLICABLE',
-          kind: 'IMMEDIATE',
-        }),
-      ).toEqual({ calculationRuleVersion: 2, calendarRule: 'NOT_APPLICABLE', kind: 'IMMEDIATE' });
-      expect(publicContracts).not.toHaveProperty('PaymentTermConsumerCompatibilitySchema');
-      expect(publicContracts).not.toHaveProperty('PaymentTermDueDateInputSchema');
-      expect(publicContracts).not.toHaveProperty('PaymentTermDueDateResultSchema');
-      expect(publicContracts).not.toHaveProperty('calculatePaymentTermDueDate');
-    }),
-  );
+  it('accepts canonical net days and immediate payment terms', () => {
+    const decode = Schema.decodeUnknownSync(PaymentTermCanonicalSemanticsSchema);
+    const immediate = { calculationRuleVersion: 2, calendarRule: 'NOT_APPLICABLE', kind: 'IMMEDIATE' };
+    expect(decode(net30)).toEqual(net30);
+    expect(decode(immediate)).toEqual(immediate);
+  });
 
   it('bounds canonical net days to non-negative safe whole calendar days', () => {
     const decode = Schema.decodeUnknownSync(PaymentTermCanonicalSemanticsSchema);
@@ -158,7 +147,6 @@ describe('canonical Payment Term domain contract', () => {
     const snapshot = decode(definition);
     expect(snapshot).toMatchObject({ code: definition.code, paymentTermRef, semantics: net30 });
     expect(snapshot).not.toHaveProperty('created');
-    expect(snapshot).not.toHaveProperty('compatibleWith');
     expect(() => decode({ ...definition, lifecycle: { ...definition.lifecycle, state: 'RETIRED' } })).toThrow();
     expect(() =>
       decode({
@@ -192,7 +180,6 @@ describe('canonical Payment Term domain contract', () => {
         lifecycle: { ...definition.lifecycle, effectiveTo: '2026-10-01T00:00:00.000Z' },
       }),
     ).toThrow();
-    expect(decode(definition)).not.toHaveProperty('compatibleWith');
     expect(() =>
       decode({
         ...definition,

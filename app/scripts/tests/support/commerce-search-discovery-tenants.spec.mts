@@ -3,7 +3,10 @@ import { Effect, Match, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
-import { discoveryExpectedFacts } from '../../integration/support/commerce-search-discovery-expected.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryOfferedSorts,
+} from '../../integration/support/commerce-search-discovery-expected.mts';
 import { startDiscoveryTenants } from '../../integration/support/commerce-search-discovery-tenants.mts';
 import { storefrontAppId } from './commerce-search-discovery-configuration.spec.mts';
 import { groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
@@ -36,7 +39,13 @@ const englishAmber = { ...amber, name: 'Stoneware set yellow amber mug' };
 const golden = { ...yellow, matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'SYNONYM' }] };
 const sku = { locale: 'cs-CZ', query: discoveryExpectedFacts['guest-czech-mug'][1].intent.permittedSku };
 const set = { limit: 1, locale: 'cs-CZ', query: 'Kameninová sada', sort: 'TITLE_ASC' };
-const result = (...items: Schema.JsonObject[]) => ({ items, sort: 'RELEVANCE', state: 'results', total: items.length });
+const result = (...items: Schema.JsonObject[]) => ({
+  items,
+  sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
+  state: 'results',
+  total: items.length,
+});
 const codes = [
   result(exactSku),
   result({
@@ -53,7 +62,13 @@ const pair = (payload: Schema.JsonObject, first: Schema.JsonObject, second: Sche
 ];
 const en = (query: string, first?: Schema.JsonObject, second?: Schema.JsonObject) =>
   pair({ locale: 'en-US', query }, first ? result(first) : result(), second ? result(second) : result());
-const page = (items: Schema.JsonObject[], total: number) => ({ items, sort: 'TITLE_ASC', state: 'results', total });
+const page = (items: Schema.JsonObject[], total: number) => ({
+  items,
+  sort: 'TITLE_ASC',
+  sorts: discoveryOfferedSorts,
+  state: 'results',
+  total,
+});
 const phase = (active: boolean) => {
   const a = cursor();
   const b = cursor();

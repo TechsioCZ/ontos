@@ -110,7 +110,7 @@ describe('Storefront Product listing selection', () => {
     const { endpoints } = readStorefrontEndpoints(SearchChannelApi);
     expect(
       endpoints.filter(({ annotations }) => annotations.audience.actors.includes('retail')).map(({ name }) => name),
-    ).toEqual(['full', 'list', 'suggestions']);
+    ).toEqual(['full', 'list', 'preview', 'suggestions']);
     expect(endpoints.find(({ name }) => name === 'list')?.annotations).toMatchObject({
       audience: { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] },
       errorCodes: expect.arrayContaining([
@@ -412,11 +412,15 @@ describe('stock in Product search (#1687, #1767)', () => {
     }
   });
 
+  it('answers stock beside Retail pricing, filtered by stock and price together (#1767 §G)', () => {
+    const asked = { ...header, filters: { price: { max: '200' }, stock: { inStock: true } }, retail: priced };
+    expect(Option.isSome(decodeStockListing({ ...asked, stock: { marketId } }))).toBe(true);
+  });
+
   it('refuses stock on every combination it does not serve', () => {
     for (const invalid of [
       { ...header, filters: { stock: { inStock: true } } },
       { ...header, cursor: 'next', filters: { stock: { inStock: true } }, stock: { marketId } },
-      { ...header, retail: priced, stock: { marketId } },
       { ...header, b2b, stock: { marketId } },
       { ...header, retail: { ...retail, marketId: 'market-de' }, stock: { marketId } },
     ]) {

@@ -5,10 +5,7 @@ import { getActionOwnerFactsResolver } from '../../../../packages/core-runtime/s
 import { mapTriggerPurchaseApprovalActionProblem } from '../../api/trigger-purchase-approval-action-problems.ts';
 import { TriggerPurchaseApprovalPayloadSchema } from '../../shared/actions/trigger-purchase-approval.ts';
 import { PurchaseApprovalSubmissionResultSchema } from '../../shared/domain/purchase-limit-approval-trigger.ts';
-import {
-  triggerPurchaseApprovalAction,
-  triggerPurchaseApprovalOwnerFacts,
-} from '../../src/actions/trigger-purchase-approval.action.ts';
+import { triggerPurchaseApprovalAction } from '../../src/actions/trigger-purchase-approval.action.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '20000000-0000-4000-8000-000000000001';
@@ -72,10 +69,6 @@ it('names the counterparty and Storefront for the owner rule that checks purchas
   // The v2 declaration gates the capability; the owner rule still compares the Storefront the payload
   // names with the trusted scope before it reads that counterparty's grant (O67-Q1, O70).
   expect(resolveOwnerFacts?.(payload, scope)).toEqual({
-    counterpartyId: payload.counterpartyRef.resourceId,
-    storefrontId,
-  });
-  expect(triggerPurchaseApprovalOwnerFacts(payload)).toEqual({
     counterpartyId: payload.counterpartyRef.resourceId,
     storefrontId,
   });

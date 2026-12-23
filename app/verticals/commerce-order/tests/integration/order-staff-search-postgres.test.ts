@@ -14,7 +14,7 @@ import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
-import { commitmentAttempts, consumptionObligations } from '../../src/db/schema.ts';
+import { commitmentAttempts, committedOrders, consumptionObligations } from '../../src/db/schema.ts';
 import { orderStaffIndexUnit } from '../../src/search/order.staff-index.ts';
 import { writeOrderStaffEntry } from '../../src/services/order-staff-index.service.ts';
 import { commerceOrderManifest } from '../../vertical.manifest.ts';
@@ -213,16 +213,19 @@ describe('Order staff search entries on native PostgreSQL', () => {
           }),
         );
       /** The Order commit's rows and its staff entry in one transaction; `fail` rolls the whole commit back. */
-      const commit = (attemptId: string, orderId: string, fail = false) =>
-        database.inScope(company, (transaction, raw) =>
+      const commit = (attemptId: string, orderId: string, orderNumber: string, fail = false) =>
+        database.inScope(company, (transaction) =>
           Effect.gen(function* commitOrder() {
-            const requestId = `request-${attemptId}`;
-            yield* raw.execute(
-              sql`insert into commerce_order.committed_orders
-                    (tenant_id, legal_entity_id, approval_request_id, attempt_id, order_id, snapshot)
-                  values (${tenantId}::uuid, ${legalEntityId}::uuid, ${requestId}, ${attemptId}, ${orderId},
-                          ${JSON.stringify({ committedAt: '2026-12-11T10:05:00.000Z' })}::jsonb)`,
-            );
+            const committedAt = '2026-12-11T10:05:00.000Z';
+            yield* transaction.insert(committedOrders).values({
+              ...ownerScope,
+              approvalRequestId: `request-${attemptId}`,
+              attemptId,
+              committedAt: new Date(committedAt),
+              orderId,
+              orderNumber,
+              snapshot: { acceptedAt: committedAt, committedAt },
+            });
             yield* transaction
               .insert(consumptionObligations)
               .values({ ...ownerScope, consumptionIntent: `consume:${attemptId}`, orderId });
@@ -240,7 +243,7 @@ describe('Order staff search entries on native PostgreSQL', () => {
       const codes = [number, orderId].toSorted().join(',');
       yield* prepare('attempt-1');
       expect(yield* database.served(orderId)).toEqual([]);
-      yield* commit('attempt-1', orderId);
+      yield* commit('attempt-1', orderId, '0000000001');
       // Served in the commit that stored the Order: in its company, keyed by the Order, found by its number.
       expect(yield* database.served(orderId)).toEqual([
         { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '1' },
@@ -250,7 +253,7 @@ describe('Order staff search entries on native PostgreSQL', () => {
       const lostNumber = yield* nextId;
       const lost = `order:${lostNumber}`;
       yield* prepare('attempt-2');
-      yield* Effect.flip(commit('attempt-2', lost, true));
+      yield* Effect.flip(commit('attempt-2', lost, '0000000002', true));
       expect(yield* database.served(lost)).toEqual([]);
 
       // Completing the approval consumption moves the entry to its next version in that commit.

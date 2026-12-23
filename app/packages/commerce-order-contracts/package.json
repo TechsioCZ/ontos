@@ -5,6 +5,13 @@
   "type": "module",
   "description": "Commerce Order-owned exact Bundle/Attempt and durable commit verification contracts.",
   "exports": {
+    "./order-invoice": "./src/domain/order-invoice.ts",
+    "./import-order-invoices": "./src/actions/import-order-invoices.ts",
+    "./import-order-invoices/api": "./src/apis/import-order-invoices-action.ts",
+    "./import-order-invoices/client": "./src/api/import-order-invoices-action-client.ts",
+    "./buyer-invoices": "./src/apis/buyer-invoices.ts",
+    "./buyer-invoices/client": "./src/api/buyer-invoices-client.ts",
+    "./portal-roles": "./src/portal-roles.ts",
     "./verify-order-commitment-binding": "./src/apis/verify-order-commitment-binding.ts",
     "./verify-order-commitment-binding/client": "./src/api/verify-order-commitment-binding-client.ts",
     "./committed-order-approval-evidence": "./src/apis/committed-order-approval-evidence.ts",
@@ -17,7 +24,7 @@
     "./market-affected-use/client": "./src/api/market-affected-use-client.ts"
   },
   "scripts": {
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
     "@app/core-runtime": "workspace:*",
@@ -32,7 +39,8 @@
       "committed-order-approval-evidence",
       "prepared-order-pricing-binding",
       "prepared-order-approval-binding",
-      "market-affected-use"
+      "market-affected-use",
+      "buyer-invoices"
     ],
     "moduleId": "commerce.order",
     "packageName": "@app/commerce-order"

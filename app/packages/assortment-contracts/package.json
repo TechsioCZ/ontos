@@ -35,7 +35,10 @@
     "./verify-counterparty-discovery-coverage": "./src/apis/verify-counterparty-discovery-coverage.ts",
     "./verify-counterparty-discovery-coverage/client": "./src/api/verify-counterparty-discovery-coverage-client.ts",
     "./verify-guest-discovery-coverage": "./src/apis/verify-guest-discovery-coverage.ts",
-    "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts"
+    "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts",
+    "./set-source-product-visibility": "./src/actions/set-source-product-visibility.ts",
+    "./set-source-product-visibility/api": "./src/apis/set-source-product-visibility-action.ts",
+    "./set-source-product-visibility/client": "./src/api/set-source-product-visibility-action-client.ts"
   },
   "dependencies": {
     "@app/catalog-selection-contracts": "workspace:*",

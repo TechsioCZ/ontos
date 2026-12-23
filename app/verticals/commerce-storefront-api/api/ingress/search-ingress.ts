@@ -1,6 +1,8 @@
 /**
  * The three public discovery questions of Commerce Search behind the edge (`search.list`, `search.full`,
- * `search.suggestions`; ADR-0037, decision 8, proposed). On the B2C Channel every question can select a Retail profile
+ * `search.suggestions`; ADR-0037, decision 8, proposed). A fourth question, `search.preview`, relays
+ * a staff member's single-use Guest preview receipt (#1772 I9) with the exact request it was issued for.
+ * On the B2C Channel every discovery question can select a Retail profile
  * of the signed-in customer, and only a Product listing can ask for its prices; on the B2B Channel every question
  * selects one company. The boundary verifies that customer's session, then Customer Context proves the selection under
  * the customer credential.
@@ -11,8 +13,12 @@
  * to the edge's own schemas: nothing of the owner's contract is passed through.
  */
 import { issueStorefrontDiscoveryProofOperation } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import type { StorefrontPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
 import type { IssueStorefrontDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { executeIssueStorefrontDiscoveryProofWithAuthorization } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client';
+import { GuestPreviewRequestSchema } from '@app/commerce-search-contracts/guest-preview';
+import type { GuestPreviewResponseSchema } from '@app/commerce-search-contracts/guest-preview';
+import { executeGuestPreviewWithAuthorization } from '@app/commerce-search-contracts/guest-preview/client';
 import type {
   StorefrontChannelRequestContext,
   StorefrontCustomerChannelContext,
@@ -21,6 +27,7 @@ import type {
 import {
   StorefrontProductSearchRequestSchema,
   StorefrontProductSearchResponseSchema,
+  StorefrontSearchPreviewResponseSchema,
   StorefrontSearchResponseSchema,
   StorefrontSearchSuggestionsResponseSchema,
 } from '@app/commerce-storefront-api-contracts/search';
@@ -40,6 +47,9 @@ import type {
   StorefrontSearchFacets,
   StorefrontSearchLink,
   StorefrontSearchMatch,
+  StorefrontSearchPreviewExplained,
+  StorefrontSearchPreviewRequest,
+  StorefrontSearchPreviewResponse,
   StorefrontSearchProduct,
   StorefrontSearchRequest,
   StorefrontSearchResponse,
@@ -60,6 +70,7 @@ import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
   StorefrontListingRequestSchema,
   asksForPrice,
+  isStorefrontPriceSort,
 } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { StorefrontSearchLink as StorefrontSearchLinkOfSearch } from '@app/commerce-search-contracts/domain/storefront-link';
 import type {
@@ -68,6 +79,8 @@ import type {
   StorefrontListingFacets,
   StorefrontListingRequest,
   StorefrontListingResponse,
+  StorefrontMetricFacet,
+  StorefrontMetricScope,
   StorefrontSortKey,
   StorefrontStockRoster,
   StorefrontSuggestionsRequest,
@@ -96,17 +109,25 @@ import {
   storefrontChannelBoundaryLive,
   timeGuestSearch,
 } from './channel-gateway.ts';
-import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from './channel-routes.ts';
+import { AdmittedRouteDeadline, channelRouteOwnerAttempts, listingQuestionOwnerAttempts } from './channel-routes.ts';
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
 import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
 import { readListingStock } from './listing-stock.ts';
-import { stockedFullSearch, stockedListing, stockQuestionTooLarge } from './listing-stock-answer.ts';
-import type { ListingStockInput } from './listing-stock-answer.ts';
+import { passingListing, stockedRetailListing } from './listing-live-filters.ts';
+import { inStockCount, liveFacets } from './listing-metric-facets.ts';
+import type { LiveCounting, LiveFacets } from './listing-metric-facets.ts';
+import type { StockedRetailListing } from './listing-live-filters.ts';
+import { stockedFullSearch, stockedListing, stockQuestionTooLarge, withInStockCount } from './listing-stock-answer.ts';
+import type { ListingStockInput, StockRefusal } from './listing-stock-answer.ts';
 import { purchaseContextFor } from './purchasing-context.ts';
-import { attachRetailPrices, orderRetailPrices, retailPriceDomains } from './retail-display-prices.ts';
+import { attachRetailPrices, orderRetailPrices, rangedProducts, retailPriceDomains } from './retail-display-prices.ts';
 import { sameRetailListing } from './retail-listing-identity.ts';
-import { readRetailPricingAlternatives, retailHop } from './retail-pricing-alternatives.ts';
+import {
+  PRICING_ANSWER_RESERVE_MILLIS,
+  readRetailPricingAlternatives,
+  retailHop,
+} from './retail-pricing-alternatives.ts';
 import { finishByOf, ownerCall } from './visible-product.ts';
 
 export const searchChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -181,6 +202,13 @@ const ownerAttributeFilter = (tenantId: string) => (filter: StorefrontSearchAttr
 /** Whether Search answers the facet groups of a Product search. */
 const facetsRequest = (facets: boolean) => (facets ? ('include' as const) : ('omit' as const));
 
+/**
+ * Whether the edge narrows the answer by a filter Search cannot evaluate: the customer's price range or a stock filter.
+ * Its facet counts are then those of each value's hypothetical answer under the same filters (`metricFacets`).
+ */
+const narrowsLive = (filters: StorefrontProductSearchRequest['filters']) =>
+  filters?.price !== undefined || filters?.stock !== undefined;
+
 /** The Product search as Search asks it: `locale` is its language tag, `limit` its page size. */
 export const productSearchQuestion = (
   { cursor, facets, filters, limit, locale, query, sort, stock }: StorefrontProductSearchRequest,
@@ -216,6 +244,7 @@ export const productSearchQuestion = (
         },
   ),
   languageTag: locale,
+  ...stated('metricFacets', facets === true && narrowsLive(filters) ? ('evaluate' as const) : undefined),
   ...stated('pageSize', limit),
   ...stated('query', query),
   ...stated('sort', sort === undefined ? undefined : ownerSorts[sort]),
@@ -413,21 +442,31 @@ const projectFacets: (facets: StorefrontListingFacets) => StorefrontSearchFacets
 const emptyQuery = { state: 'empty_query' } as const;
 const disabled = { state: 'disabled' } as const;
 
-/** Search's Product search answer, field by field; a stale continuation is the declared restart refusal. */
+/** Whether a question asks for metric facts, prices or stock, whose policy the answer then states. */
+const asksMetric = ({ retail, stock }: Pick<StorefrontProductSearchRequest, 'retail' | 'stock'>) =>
+  retail?.pricing !== undefined || stock !== undefined;
+
+/**
+ * Search's Product search answer, field by field; a stale continuation is the declared restart refusal. The policy of
+ * the prices and stock is stated only where the question asked for them.
+ */
 export const projectProductSearchAnswer = (
   answer: StorefrontListingResponse,
   channel: SearchProjectionContext,
+  question: Pick<StorefrontProductSearchRequest, 'retail' | 'stock'>,
 ): Effect.Effect<StorefrontProductSearchResponse, Effect.Error<ReturnType<typeof channel.refuse>>> =>
   Match.value(answer).pipe(
     Match.discriminatorsExhaustive('state')({
       empty_query: () => Effect.succeed(emptyQuery),
       restart_required: ({ state }) => channel.refuse(searchStateRefusals[state]),
-      results: ({ appliedSort, facets, products, state }) =>
+      results: ({ appliedSort, facets, metricScope, products, sorts, state }) =>
         projectProductPage(products, channel).pipe(
           Effect.map((page) => ({
             ...page,
             ...stated('facets', facets === undefined ? undefined : projectFacets(facets)),
+            ...stated('metricScope', asksMetric(question) ? metricScope : undefined),
             sort: publicSorts[appliedSort],
+            sorts: sorts.map((sort) => publicSorts[sort]),
             state,
           })),
         ),
@@ -499,6 +538,54 @@ export const projectSuggestionsAnswer = (
     }),
   );
 
+type GuestPreviewAnswer = typeof GuestPreviewResponseSchema.Type;
+type PreviewSide = Extract<GuestPreviewAnswer, { readonly kind: 'comparison' }>['live'];
+type PreviewExplained = Extract<GuestPreviewAnswer, { readonly kind: 'explanation' }>['live'];
+
+/** One side of a comparison, field by field: the group order, the public Product ids and the count. */
+const projectPreviewSide = ({ groupOrder, productRefs, total }: PreviewSide) => ({
+  groupOrder: [...groupOrder],
+  productIds: productRefs.map(({ resourceId }) => resourceId),
+  total,
+});
+
+/** One side's explanation of one Product, its matches as the public match states them. */
+const projectExplained = (side: PreviewExplained): StorefrontSearchPreviewExplained => {
+  if (side.kind === 'not_in_answer') {
+    return { kind: 'not_in_answer' };
+  }
+  const { matches, merchandising, pinned, position } = side;
+  return {
+    kind: 'in_answer',
+    matches: matches.map(({ queryTerms, reason }) => ({ match: projectMatch(reason)[1], queryTerms: [...queryTerms] })),
+    ...stated(
+      'merchandising',
+      merchandising === undefined
+        ? undefined
+        : { boosts: [...merchandising.boosts], buries: [...merchandising.buries], clamped: merchandising.clamped },
+    ),
+    pinned,
+    position,
+  };
+};
+
+const projectPreviewAnswer = (answer: GuestPreviewAnswer): StorefrontSearchPreviewResponse =>
+  Match.value(answer).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      comparison: ({ live, proposed }) => ({
+        live: projectPreviewSide(live),
+        proposed: projectPreviewSide(proposed),
+        state: 'comparison' as const,
+      }),
+      empty_query: () => emptyQuery,
+      explanation: ({ live, proposed }) => ({
+        live: projectExplained(live),
+        proposed: projectExplained(proposed),
+        state: 'explanation' as const,
+      }),
+    }),
+  );
+
 /** Commerce Search decides for the storefront and selling company of the token. */
 const searchCredential = (channel: StorefrontChannelRequestContext) =>
   timeGuestSearch('searchDelegationMillis', channel.delegate('commerce-search'));
@@ -562,6 +649,7 @@ const answerable =
 
 const fullSearchRoute = 'search.full';
 const suggestionsRoute = 'search.suggestions';
+const previewRoute = 'search.preview';
 
 /** The owner a customer's discovery proof is asked from. */
 const CUSTOMER_CONTEXT_AUDIENCE = 'commerce-customer-context';
@@ -809,10 +897,12 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       if (!window.shorten(proof.expiresAt)) {
         return yield* unavailable();
       }
+      // Only the first observation reads the facet hypotheses: the renewed one confirms the same page.
+      const { metricFacets: _hypotheses, ...confirmed } = intent;
       const question = yield* ownerQuestion(
         SearchListingRequestSchema,
         {
-          ...intent,
+          ...(renewal === undefined ? intent : confirmed),
           retail: { discoveryProof: proof.discoveryProof, marketId: retail.marketId, pricing: 'one_unit' as const },
         },
         channel,
@@ -887,47 +977,202 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
   },
 );
 
+/** Without released prices no price order can be honoured, so none is offered; an answer without Products needs none. */
+const unpricedAnswer = (results: StorefrontProductSearchResults): StorefrontProductSearchResults => {
+  const sorts = results.sorts?.filter((sort) => !isStorefrontPriceSort(sort));
+  const offered = { ...results, ...stated('sorts', sorts) };
+  return results.items.length === 0 ? offered : { ...offered, pricing: { state: 'unavailable' } };
+};
+
+/** What a priced answer releases: the answer, a declared refusal of its stock question, or nothing it can claim. */
+type RetailRelease =
+  | StockRefusal
+  | { readonly kind: 'answer'; readonly results: StorefrontProductSearchResults }
+  | undefined;
+
+/** What a priced answer's live filters are counted with: Search's facet hypotheses and its price policy. */
+interface LiveContext {
+  readonly metricFacets?: readonly StorefrontMetricFacet[];
+  readonly scope: StorefrontMetricScope;
+}
+
+const released = (results: StorefrontProductSearchResults | undefined): RetailRelease =>
+  results === undefined ? undefined : { kind: 'answer', results };
+
+const projectUncounted = ({ key, values }: LiveFacets['uncounted'][number]) => ({
+  key: projectFacetKey(key),
+  ...stated(
+    'values',
+    values?.map(({ value }) => ({ value: projectFacetValue(value) })),
+  ),
+});
+
 /**
- * The verified page with each Product's released prices of its one price domain, in their order and range, and
- * `prices: []` where it has none for this customer; or, when Pricing alone could not answer, the same page without any
- * price, stating that prices are unavailable. A verified answer without Products has nothing to price.
+ * The facet groups of an answer narrowed by its live filters (`liveFacets`): each counted group with the exact count of
+ * every value under the same filters, and the groups listed without counts. `unavailable` when Search named no
+ * hypotheses: Search's own counts are those of the unnarrowed answer and never stand in for them.
  */
-const retailAnswer = (
-  projected: StorefrontProductSearchResults,
-  {
-    kind,
-    pairs,
-    withoutPrice,
-  }: Pick<Effect.Success<ReturnType<typeof readVerifiedRetailListing>>, 'kind' | 'pairs' | 'withoutPrice'>,
-  pricing: Pick<RetailListingPricing, 'priceCohorts' | 'priceFacet'> | undefined,
-  payload: StorefrontProductSearchRequest,
-): StorefrontProductSearchResults | undefined => {
-  if (kind === 'unpriced') {
-    return { ...projected, pricing: { state: 'unavailable' } };
+const countedFacets = (
+  metricFacets: readonly StorefrontMetricFacet[] | undefined,
+  live: LiveCounting,
+): StorefrontSearchFacets => {
+  if (metricFacets === undefined) {
+    return { state: 'unavailable' };
   }
-  if (kind === 'empty') {
-    return projected;
+  const { groups, uncounted } = liveFacets(metricFacets, live);
+  return {
+    items: groups.map(projectFacet),
+    state: 'ready',
+    ...stated('uncounted', uncounted.length === 0 ? undefined : uncounted.map(projectUncounted)),
+  };
+};
+
+/** The live filters of a priced question and how its counts are taken. */
+interface LiveQuestion {
+  readonly context: LiveContext;
+  readonly range?: NonNullable<NonNullable<StorefrontProductSearchRequest['filters']>['price']>;
+  readonly stock?: ListingStockInput;
+}
+
+/** What the counts of an answer narrowed by its live filters are evaluated with: every Product before the filters. */
+const counting = (
+  all: StorefrontProductSearchResults['items'],
+  { context, range, stock }: LiveQuestion,
+  prices?: LiveCounting['prices'],
+): Omit<LiveCounting, 'total'> => ({
+  items: all,
+  ...stated('prices', prices),
+  ...stated('range', range),
+  scope: context.scope,
+  ...stated('stock', stock?.filter),
+});
+
+/** The facet groups of an answer narrowed by its live filters, counted from every Product before the filters. */
+const liveCounted = (
+  all: StorefrontProductSearchResults['items'],
+  total: number,
+  live: LiveQuestion,
+  prices?: LiveCounting['prices'],
+): StorefrontSearchFacets => countedFacets(live.context.metricFacets, { ...counting(all, live, prices), total });
+
+/**
+ * The answer narrowed by its live filters, with its facet groups counted under them: from every Product of the complete
+ * answer before the filters, each with its exact target and stock, and `total` the number of Products that passed.
+ * Without a live filter the counted groups are Search's own.
+ */
+const narrowedFacets = (
+  results: StorefrontProductSearchResults,
+  all: StorefrontProductSearchResults['items'],
+  total: number | undefined,
+  live: LiveQuestion,
+  prices?: LiveCounting['prices'],
+): StorefrontProductSearchResults => {
+  if (results.facets === undefined || (live.range === undefined && live.stock?.filter === undefined)) {
+    return results;
   }
-  const domains = retailPriceDomains(projected.items, pricing?.priceCohorts);
-  const attached = domains === undefined ? undefined : attachRetailPrices(projected, domains, pairs, withoutPrice);
-  return attached === undefined || domains === undefined
-    ? undefined
-    : orderRetailPrices(attached, { domains, priceFacet: pricing?.priceFacet }, pairs, withoutPrice, payload);
+  return {
+    ...results,
+    facets: total === undefined ? { state: 'unavailable' } : liveCounted(all, total, live, prices),
+  };
 };
 
 /**
- * Stock is asked only on the admitted route with the owner attempts it needs, and ends with the share of the deadline
- * optional work has.
+ * A stocked priced answer states its in_stock count beside its counted groups, counted like them from every Product
+ * before its live filters (`inStockCount`), never from the returned page.
+ */
+const withStockCount = (
+  results: StorefrontProductSearchResults,
+  stocked: Pick<StockedRetailListing, 'domains' | 'results'>,
+  live: LiveQuestion,
+  prices?: LiveCounting['prices'],
+) =>
+  live.stock === undefined
+    ? results
+    : withInStockCount(results, inStockCount(stocked.domains, counting(stocked.results.items, live, prices)));
+
+/**
+ * The priced tail of an answer whose stock was read: prices paired with the whole verified page, then the stock filter
+ * keeps what passes it, then its facet groups are counted under the live filters, then the price range and order.
+ */
+const pricedRelease = (
+  stocked: StockedRetailListing,
+  { pairs, withoutPrice }: Pick<Effect.Success<ReturnType<typeof readVerifiedRetailListing>>, 'pairs' | 'withoutPrice'>,
+  priceFacet: RetailListingPricing['priceFacet'],
+  payload: StorefrontProductSearchRequest,
+  live: LiveQuestion,
+): RetailRelease => {
+  const attached = attachRetailPrices(stocked.results, stocked.domains, pairs, withoutPrice);
+  if (attached === undefined) {
+    return undefined;
+  }
+  const narrowed = passingListing({ ...stocked, results: attached });
+  const total =
+    live.range === undefined
+      ? narrowed.results.items.length
+      : rangedProducts(narrowed.domains, pairs, withoutPrice, live.range)?.productIds?.length;
+  const faceted = narrowedFacets(narrowed.results, attached.items, total, live, { pairs, withoutPrice });
+  const question = { domains: narrowed.domains, priceFacet };
+  const ordered = orderRetailPrices(faceted, question, pairs, withoutPrice, payload);
+  return released(ordered === undefined ? undefined : withStockCount(ordered, stocked, live, { pairs, withoutPrice }));
+};
+
+/**
+ * The verified page with each Product's released prices of its one price domain, in their order and range, and
+ * `prices: []` where it has none for this customer; or, when Pricing alone could not answer, the same page without any
+ * price, stating that prices are unavailable. A verified answer without Products has nothing to price. A stocked
+ * question first states each item's stock and keeps, under a stock filter, what passes it (`stockedRetailListing`);
+ * only then are prices shown, ordered and ranged over what stayed, and facet groups counted under the same filters.
+ */
+const retailAnswer = (
+  projected: StorefrontProductSearchResults,
+  verified: Pick<Effect.Success<ReturnType<typeof readVerifiedRetailListing>>, 'kind' | 'pairs' | 'withoutPrice'>,
+  pricing: Pick<RetailListingPricing, 'priceCohorts' | 'priceFacet'> | undefined,
+  payload: StorefrontProductSearchRequest,
+  live: LiveQuestion,
+): RetailRelease => {
+  const { kind } = verified;
+  const { stock } = live;
+  if (kind === 'empty') {
+    return stock === undefined
+      ? released(projected)
+      : stockedListing(projected, stock, (all, total) => liveCounted(all, total, live));
+  }
+  if (kind === 'unpriced' && stock === undefined) {
+    return released(unpricedAnswer(projected));
+  }
+  const domains = retailPriceDomains(projected.items, pricing?.priceCohorts);
+  if (domains === undefined) {
+    return undefined;
+  }
+  const stocked: StockRefusal | StockedRetailListing | undefined =
+    stock === undefined
+      ? { domains, kind: 'answer', results: projected }
+      : stockedRetailListing(projected, domains, stock, live.context.scope);
+  if (stocked === undefined || stocked.kind === 'refuse') {
+    return stocked;
+  }
+  if (kind === 'unpriced') {
+    const passed = passingListing(stocked).results;
+    const faceted = narrowedFacets(passed, stocked.results.items, passed.items.length, live);
+    return released(withStockCount(unpricedAnswer(faceted), stocked, live));
+  }
+  return pricedRelease(stocked, verified, pricing?.priceFacet, payload, live);
+};
+
+/**
+ * Stock is asked only on the admitted route with the owner attempts its question needs (`attempts`), and ends with the
+ * share of the deadline optional work has.
  */
 const stockFinishBy = Effect.fnUntraced(function* stockFinishBy(
   routeKey: SearchRouteKey,
   channel: StorefrontChannelRequestContext,
+  attempts: number,
 ) {
   const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
   if (Option.isNone(admitted) || admitted.value.routeKey !== routeKey) {
     return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
   }
-  if (admitted.value.maxOwnerAttempts < channelRouteOwnerAttempts(routeKey)) {
+  if (admitted.value.maxOwnerAttempts < attempts) {
     return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
   }
   return yield* finishByOf(routeKey, channel.startedAtMillis).pipe(
@@ -947,6 +1192,7 @@ const readPageStock = Effect.fnUntraced(function* readPageStock(
   page: Parameters<typeof stockQuestionTooLarge>[0],
   filter: StorefrontSearchStockFilter | undefined,
   finishBy: number,
+  issued?: StorefrontPurchasingContextView,
 ) {
   if (roster === undefined) {
     return yield* refuseOwnerFailure(channel, searchUnavailable);
@@ -958,10 +1204,85 @@ const readPageStock = Effect.fnUntraced(function* readPageStock(
     const unasked: ListingStockInput = { answered: Option.none(), filter, roster };
     return unasked;
   }
-  const { purchasingContext } = yield* purchaseContextFor(channel, marketId, finishBy);
+  // A context this request already issued for the Market is asked in, never asked for again.
+  const purchasingContext =
+    issued === undefined
+      ? (yield* purchaseContextFor(channel, marketId, finishBy)).purchasingContext
+      : Effect.succeed(issued);
   const answered = yield* readListingStock(channel, marketId, roster.products, purchasingContext, finishBy);
   const input: ListingStockInput = { answered, filter, roster };
   return input;
+});
+
+/**
+ * A signed-in priced listing (#1687, #1767): the verified page, its prices and, when asked, its stock. Stock is read
+ * once for the Variants of the priced roster, after the renewed observation and within the priced answer's window, in
+ * the Market's purchasing context the pricing already issued. A priced listing that asks no stock needs one owner
+ * attempt fewer.
+ */
+const answerPricedList = Effect.fnUntraced(function* answerPricedList(
+  payload: StorefrontProductSearchRequest,
+  channel: StorefrontChannelRequestContext,
+) {
+  if (channel.customer === undefined) {
+    return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
+  }
+  const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
+  if (Option.isNone(admitted) || admitted.value.routeKey !== listingRoute) {
+    return yield* unavailable();
+  }
+  const attempts = listingQuestionOwnerAttempts({ priced: true, stocked: payload.stock !== undefined });
+  if (admitted.value.maxOwnerAttempts < attempts) {
+    return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
+  }
+  const verified = yield* readVerifiedRetailListing(
+    payload,
+    { ...channel, customer: channel.customer },
+    channel.startedAtMillis + admitted.value.deadlineMillis,
+  );
+  const { listing, window } = verified;
+  const projected = yield* projectProductSearchAnswer(listing, channel, payload);
+  if (listing.state !== 'results' || projected.state !== 'results') {
+    return yield* unavailable();
+  }
+  // Availability must wait for renewal. It shares Pricing's absolute cutoff, not the earlier
+  // optional-work cutoff of a standalone stock lookup. Renewal may have shortened the lease.
+  const stockFinish = window.until - PRICING_ANSWER_RESERVE_MILLIS;
+  const stockRequest = payload.stock;
+  const stock =
+    stockRequest === undefined
+      ? undefined
+      : yield* discoveryTransport(listingRoute).pipe(
+          Effect.flatMap((transport) =>
+            readPageStock(
+              channel,
+              stockRequest.marketId,
+              listing.products.stock,
+              projected,
+              payload.filters?.stock,
+              stockFinish,
+              verified.kind === 'priced' ? verified.market : undefined,
+            ).pipe(Effect.provideContext(transport)),
+          ),
+          Effect.updateService(RequestDeadline, () => Option.some(stockFinish)),
+        );
+  const answer = retailAnswer(projected, verified, listing.retailPricing, payload, {
+    context: { ...stated('metricFacets', listing.metricFacets), scope: listing.metricScope },
+    ...stated('range', payload.filters?.price),
+    ...stated('stock', stock),
+  });
+  if (answer === undefined) {
+    return yield* unavailable();
+  }
+  if (answer.kind === 'refuse') {
+    return yield* channel.refuse({ code: answer.code });
+  }
+  const response = yield* answerable(StorefrontProductSearchResponseSchema, channel)(answer.results);
+  if (!window.accepts(yield* Clock.currentTimeMillis)) {
+    return yield* unavailable();
+  }
+  return response;
 });
 
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
@@ -970,36 +1291,12 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
   channel: StorefrontChannelRequestContext,
 ) {
   if (payload.retail?.pricing === 'one_unit') {
-    if (channel.customer === undefined) {
-      return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
-    }
-    const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
-    const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
-    if (Option.isNone(admitted) || admitted.value.routeKey !== listingRoute) {
-      return yield* unavailable();
-    }
-    if (admitted.value.maxOwnerAttempts < channelRouteOwnerAttempts(listingRoute)) {
-      return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
-    }
-    const verified = yield* readVerifiedRetailListing(
-      payload,
-      { ...channel, customer: channel.customer },
-      channel.startedAtMillis + admitted.value.deadlineMillis,
-    );
-    const { listing, window } = verified;
-    const projected = yield* projectProductSearchAnswer(listing, channel);
-    const pricing = listing.state === 'results' ? listing.retailPricing : undefined;
-    const released = projected.state === 'results' ? retailAnswer(projected, verified, pricing, payload) : undefined;
-    if (released === undefined) {
-      return yield* unavailable();
-    }
-    const response = yield* answerable(StorefrontProductSearchResponseSchema, channel)(released);
-    if (!window.accepts(yield* Clock.currentTimeMillis)) {
-      return yield* unavailable();
-    }
-    return response;
+    return yield* answerPricedList(payload, channel);
   }
-  const finishBy = payload.stock === undefined ? undefined : yield* stockFinishBy(listingRoute, channel);
+  const finishBy =
+    payload.stock === undefined
+      ? undefined
+      : yield* stockFinishBy(listingRoute, channel, listingQuestionOwnerAttempts({ priced: false, stocked: true }));
   const intent = productSearchQuestion(payload, channel.tenantId);
   const selected = yield* audienceSelection(listingRoute, intent.languageTag, payload, channel);
   const question = yield* ownerQuestion(
@@ -1015,7 +1312,7 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     undefined,
     audienceOf(selected),
   );
-  const projected = yield* projectProductSearchAnswer(answer, channel);
+  const projected = yield* projectProductSearchAnswer(answer, channel, payload);
   if (
     payload.stock === undefined ||
     finishBy === undefined ||
@@ -1024,17 +1321,19 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
   ) {
     return yield* answerable(StorefrontProductSearchResponseSchema, channel)(projected);
   }
-  const stocked = stockedListing(
+  const stock = yield* readPageStock(
+    channel,
+    payload.stock.marketId,
+    answer.products.stock,
     projected,
-    yield* readPageStock(
-      channel,
-      payload.stock.marketId,
-      answer.products.stock,
-      projected,
-      payload.filters?.stock,
-      finishBy,
-    ),
+    payload.filters?.stock,
+    finishBy,
   );
+  const live: LiveQuestion = {
+    context: { ...stated('metricFacets', answer.metricFacets), scope: answer.metricScope },
+    stock,
+  };
+  const stocked = stockedListing(projected, stock, (all, total) => liveCounted(all, total, live));
   if (stocked.kind === 'refuse') {
     return yield* channel.refuse({ code: stocked.code });
   }
@@ -1046,7 +1345,10 @@ export const answerSearchFull = Effect.fn('StorefrontSearch.full')(function* ans
   { payload }: { readonly payload: StorefrontSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const finishBy = payload.stock === undefined ? undefined : yield* stockFinishBy(fullSearchRoute, channel);
+  const finishBy =
+    payload.stock === undefined
+      ? undefined
+      : yield* stockFinishBy(fullSearchRoute, channel, channelRouteOwnerAttempts(fullSearchRoute));
   const selected = yield* audienceSelection(fullSearchRoute, payload.locale, payload, channel);
   const mapped = searchQuestion(payload);
   const question = yield* ownerQuestion(
@@ -1113,6 +1415,61 @@ export const answerSearchSuggestions = Effect.fn('StorefrontSearch.suggestions')
   );
 });
 
+const previewAudience = ({ b2b, retail }: StorefrontSearchPreviewRequest) => {
+  if (retail !== undefined) {
+    return { channel: 'B2C', ...retail };
+  }
+  return b2b === undefined ? undefined : { channel: 'B2B', ...b2b };
+};
+
+/**
+ * The preview: the storefront backend's copy of the request a staff member authorized, with the receipt Search
+ * issued for it. The edge adds the storefront and any fresh session proof and asks Search on a fresh delegation, never the shared
+ * storefront search read; Search decides everything else and keeps the receipt to one use.
+ */
+export const answerSearchPreview = Effect.fn('StorefrontSearch.preview')(function* answerSearchPreview(
+  { payload }: { readonly payload: StorefrontSearchPreviewRequest },
+  channel: StorefrontChannelRequestContext,
+) {
+  const selected = yield* audienceSelection(previewRoute, payload.locale, payload, channel);
+  const question = yield* Schema.decodeUnknownEffect(GuestPreviewRequestSchema)(
+    {
+      proof: payload.receipt,
+      request: {
+        ...stated('audience', previewAudience(payload)),
+        ...stated('retail', selected !== undefined && 'retail' in selected ? selected.retail : undefined),
+        ...stated('b2b', selected !== undefined && 'b2b' in selected ? selected.b2b : undefined),
+        executionNonce: payload.executionNonce,
+        ...stated(
+          'explain',
+          payload.explain === undefined
+            ? undefined
+            : catalogRef('commerce.catalog.product', payload.explain.productId, channel.tenantId),
+        ),
+        intent: {
+          kind: 'full_search',
+          languageTag: payload.locale,
+          ...stated('pageSize', payload.limit),
+          purpose: payload.query.trim() === '' ? 'empty_query' : 'text',
+          query: payload.query,
+        },
+        revisionId: payload.revisionId,
+        storefrontAppId: channel.storefrontAppId,
+      },
+    },
+    STOREFRONT_SEARCH_PARSE_OPTIONS,
+  ).pipe(Effect.catchTag('SchemaError', () => channel.refuse({ code: 'REQUEST_INVALID' })));
+  const [credential, options] = ownerCall(yield* searchCredential(channel));
+  // Search's 403 here refuses the staff receipt for every audience, so it is the storefront's, never the buyer's. The
+  // buyer's own refusal is Customer Context's, above.
+  const answer = yield* callSearch(
+    channel,
+    previewRoute,
+    executeGuestPreviewWithAuthorization(question, credential, channel.correlationId, options),
+  );
+  return yield* answerable(StorefrontSearchPreviewResponseSchema, channel)(projectPreviewAnswer(answer));
+});
+
 export const searchChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'search', (handlers) =>
   handlers
     .handle('list', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, answerSearchList))
@@ -1120,5 +1477,6 @@ export const searchChannelIngressLive = HttpApiBuilder.group(commerceStorefrontA
     .handle(
       'suggestions',
       publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.suggestions' }, answerSearchSuggestions),
-    ),
+    )
+    .handle('preview', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.preview' }, answerSearchPreview)),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(searchChannelEntrypoint)));

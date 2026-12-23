@@ -203,10 +203,14 @@ const profilesForMutation = (payload: MutationPayload) =>
   Schema.is(AssignmentPayloadSchema)(payload)
     ? [{ expectedProfileRevision: payload.expectedProfileRevision, profile: payload.profile }]
     : payload.targets;
-const inspectMutationProfiles = (payload: MutationPayload, profiles: CustomerPriceGroupProfileValidationPort) =>
+const inspectMutationProfiles = (
+  payload: MutationPayload,
+  profiles: CustomerPriceGroupProfileValidationPort,
+  operationAt: string,
+) =>
   Effect.forEach(
     profilesForMutation(payload),
-    ({ profile }) => profiles.inspect(profile, payload.effectiveFrom, counterpartyForMutation(payload)),
+    ({ profile }) => profiles.inspect(profile, payload.effectiveFrom ?? operationAt, counterpartyForMutation(payload)),
     { concurrency: 1 },
   );
 export const priceGroupMutationCanReachCatalog = (
@@ -217,7 +221,7 @@ export const priceGroupMutationCanReachCatalog = (
   const targets = profilesForMutation(payload);
   const counterparty = counterpartyForMutation(payload);
   return (
-    instantMillis(payload.effectiveFrom) >= now &&
+    (payload.effectiveFrom === undefined || instantMillis(payload.effectiveFrom) >= now) &&
     (Schema.is(AssignmentPayloadSchema)(payload) ||
       !samePriceGroupRef(payload.sourcePriceGroupRef, payload.targetPriceGroupRef)) &&
     profiles.length === targets.length &&
@@ -292,7 +296,7 @@ export const preparedPriceGroupAssignmentMatches = (
   if (!Schema.is(AssignmentPayloadSchema)(payload)) {
     return false;
   }
-  const expected = assignmentWriteOfIntent(payload);
+  const expected = assignmentWriteOfIntent({ ...payload, effectiveFrom: payload.effectiveFrom ?? input.recordedAt });
   const actual = assignmentWriteOfInput(input);
   return (
     invocationMatches(invocation, scope, compatibility, input) &&
@@ -362,11 +366,11 @@ const assignPrepared = Effect.fn('PriceGroupAction.assignPrepared')(function* as
   services: Omit<PriceGroupActionServices, 'catalog'>,
   input: AssignCustomerPriceGroupStoreInput,
 ) {
-  const now = yield* DateTime.now;
+  const now = DateTime.toEpochMillis(yield* DateTime.now);
   const usable = usableOutcome(prepared.outcome);
   if (
     usable === undefined ||
-    !windowOpen(prepared, DateTime.toEpochMillis(now)) ||
+    !windowOpen(prepared, now) ||
     !preparedPriceGroupAssignmentMatches(
       prepared.intent,
       prepared.actionInvocationId,
@@ -377,15 +381,21 @@ const assignPrepared = Effect.fn('PriceGroupAction.assignPrepared')(function* as
   ) {
     return yield* persistenceUnavailable();
   }
-  if (instantMillis(input.effectiveFrom) < DateTime.toEpochMillis(now)) {
+  // The handler has already bound an immediate start to its recordedAt, including the receipt and audit.
+  const immediate = prepared.intent.effectiveFrom === undefined;
+  if (
+    immediate
+      ? input.effectiveTo !== null && instantMillis(input.effectiveTo) <= now
+      : instantMillis(input.effectiveFrom) < now
+  ) {
     return { _tag: 'retroactive_schedule' } as const;
   }
-  const result = yield* services.store.assign({ ...input, recordedAt: DateTime.formatIso(now) });
+  const result = yield* services.store.assign(input);
   const settledAt = DateTime.toEpochMillis(yield* DateTime.now);
   if (!windowOpen(prepared, settledAt)) {
     return yield* persistenceUnavailable();
   }
-  if (instantMillis(input.effectiveFrom) < settledAt) {
+  if (!immediate && instantMillis(input.effectiveFrom) < settledAt) {
     return { _tag: 'retroactive_schedule' } as const;
   }
   return result;
@@ -433,9 +443,11 @@ const preparedServicesForTransaction = Effect.fn('PriceGroupAction.finalOwnerSer
     return yield* contextUnavailable();
   }
   const services = yield* priceGroupActionServicesForTransaction(transaction, scope);
-  const current = yield* inspectMutationProfiles(prepared.intent, services.profileValidation).pipe(
-    Effect.mapError(profileContextUnavailable),
-  );
+  const current = yield* inspectMutationProfiles(
+    prepared.intent,
+    services.profileValidation,
+    prepared.trustedOperationAt,
+  ).pipe(Effect.mapError(profileContextUnavailable));
   if (
     current.length !== prepared.snapshot.length ||
     current.some((profile, index) => {
@@ -525,6 +537,7 @@ const preparePriceGroupMutation = (requirement: PriceGroupCatalogRequirement) =>
           inspectMutationProfiles(
             intent,
             customerPriceGroupProfileValidationForTransaction(transaction, { ...scope, legalEntityId }),
+            trustedOperationAt,
           ),
         ),
       },

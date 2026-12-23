@@ -95,8 +95,8 @@ const insertActor = Effect.fn('CoreMediaRecoveryHarness.insertActor')(function* 
   actor: Actor,
 ) {
   yield* admin.unsafe(
-    `insert into core.principals (principal_id, tenant_id, kind, display_name, status) values ($1, $2, $3, 'Media actor', 'active')`,
-    [actor.principalId, tenantId, actor.kind],
+    `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key) values ($1, $2, $3, 'Media actor', 'active', $4)`,
+    [actor.principalId, tenantId, actor.kind, actor.kind === 'system' ? 'core.media.integrity' : null],
   );
   yield* admin.unsafe(
     `insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
@@ -174,6 +174,7 @@ const principalOf = (world: World, actor: Actor, legalEntityId?: string) => {
 
 interface AssetRow {
   readonly byte_size: bigint;
+  readonly content_disposal_requested_at: Date | null;
   readonly content_sha256: string | null;
   readonly ingested_by_principal_id: string | null;
   readonly ingestion_source: string;
@@ -341,6 +342,7 @@ const hopAssetOf = Effect.fn('CoreMediaRecoveryHarness.hopAsset')(function* hopA
   }
   return {
     byteSize: asset.byte_size,
+    contentDisposalRequestedAt: null,
     contentSha256: asset.content_sha256,
     ingestedByPrincipalId: asset.ingested_by_principal_id,
     mimeType: asset.mime_type,
@@ -446,6 +448,7 @@ const verifiableRowOf = Effect.fn('CoreMediaRecoveryHarness.verifiableRow')(func
   }
   return {
     byteSize: row.byte_size,
+    contentDisposalRequestedAt: row.content_disposal_requested_at,
     contentSha256: row.content_sha256,
     processingStatus: row.processing_status,
     sealedAt: row.sealed_at,

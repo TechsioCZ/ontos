@@ -91,6 +91,7 @@ it.layer(nativeServices, { excludeTestServices: true })('Owned native writer enr
                 kind: 'system',
                 principalId: systemPrincipalId,
                 status: 'active',
+                systemWorkloadKey: 'core.fixture.system-writer',
                 tenantId,
               },
               {
@@ -98,6 +99,7 @@ it.layer(nativeServices, { excludeTestServices: true })('Owned native writer enr
                 kind: 'system',
                 principalId: otherSystemId,
                 status: 'active',
+                systemWorkloadKey: 'core.fixture.system-writer',
                 tenantId: otherTenantId,
               },
               {

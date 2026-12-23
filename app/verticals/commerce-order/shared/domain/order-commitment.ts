@@ -25,6 +25,7 @@ import {
   OrderLegalEntityIdSchema,
   OrderResourceRefSchema,
 } from '@app/commerce-order-contracts/verify-order-commitment-binding';
+import { OrderNumberSchema } from '@app/commerce-order-contracts/order-invoice';
 
 import {
   OrderFinalizationContextSchema,
@@ -120,6 +121,8 @@ export const CommittedOrderSchema = Schema.Struct({
   committedAt: OrderCommitmentInstantSchema,
   consumptionIntent: OrderCommitmentIdSchema,
   consumptionStatus: Schema.Literals(['PENDING', 'COMPLETE']),
+  /** The business number of the Order, unique in its selling Legal Entity. */
+  orderNumber: OrderNumberSchema,
   orderRef: OrderRefSchema,
   pricingProof: OrderPricingCommitProofSchema,
 });

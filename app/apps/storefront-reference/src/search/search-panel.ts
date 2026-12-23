@@ -36,11 +36,15 @@ const keepsShown = (shown: SearchIdentity, next: SearchIdentity): boolean =>
   shown.question.kind === 'list' &&
   next.question.kind === 'list' &&
   shown.question.language === next.question.language &&
-  shown.question.query === next.question.query;
+  shown.question.query === next.question.query &&
+  (shown.question.query !== '' ||
+    shown.question.filters.categoryIds?.join(',') === next.question.filters.categoryIds?.join(','));
 
 /** The visitor asked; anything shown for another identity is let go at once. */
 export const ask = (panel: SearchPanel, identity: SearchIdentity, request: number): SearchPanel => {
-  const stale = panel.phase === 'SHOWN' && keepsShown(panel.identity, identity) ? panel.answer : undefined;
+  const pending = panel.phase === 'PENDING' ? panel.stale : undefined;
+  const previous = panel.phase === 'SHOWN' ? panel.answer : pending;
+  const stale = previous !== undefined && keepsShown(previous.identity, identity) ? previous : undefined;
   return stale === undefined ? { identity, phase: 'PENDING', request } : { identity, phase: 'PENDING', request, stale };
 };
 

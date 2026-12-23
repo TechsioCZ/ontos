@@ -68,6 +68,7 @@ export const AddressRowSchema = Schema.Struct({
   country_code: Schema.OptionFromNullOr(Schema.String),
   label: Schema.OptionFromNullOr(Schema.String),
   lifecycle: Schema.OptionFromNullOr(Schema.Literals(['ACTIVE', 'REMOVED'])),
+  organization_name: Schema.OptionFromNullOr(Schema.String),
   outcome: Schema.Literals([
     'ADDED',
     'ALREADY_REMOVED',
@@ -87,8 +88,10 @@ export const AddressRowSchema = Schema.Struct({
   party_contact_point_resource_id: Schema.OptionFromNullOr(Schema.String),
   party_contact_point_revision: Schema.OptionFromNullOr(Schema.Int),
   party_resource_id: Schema.OptionFromNullOr(Schema.String),
+  phone_number: Schema.OptionFromNullOr(Schema.String),
   postal_code: Schema.OptionFromNullOr(Schema.String),
   purposes: Schema.Array(SavedAddressPurposeSchema),
+  recipient_name: Schema.OptionFromNullOr(Schema.String),
   revision: Schema.Int,
   saved_address_id: Schema.OptionFromNullOr(Schema.String),
   source_kind: Schema.OptionFromNullOr(Schema.Literals(['COMMERCE_ONLY', 'PARTY_BACKED'])),
@@ -195,6 +198,9 @@ const addSavedAddressRoutine = defineScopedRoutine({
     { source: 'input', type: 'text' },
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'uuid' },
+    { nullable: true, source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text' },
   ] as const,
   resultSchema: AddressRowSchema,
   routineKey: 'address-book.add',
@@ -224,6 +230,12 @@ const updateSavedAddressRoutine = defineScopedRoutine({
     { source: 'input', type: 'text' },
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'boolean' },
+    { nullable: true, source: 'input', type: 'text' },
+    { source: 'input', type: 'boolean' },
+    { nullable: true, source: 'input', type: 'text' },
+    { source: 'input', type: 'boolean' },
+    { nullable: true, source: 'input', type: 'text' },
   ] as const,
   resultSchema: AddressRowSchema,
   routineKey: 'address-book.update',
@@ -483,7 +495,16 @@ const addressFromRow = (
     savedAddressRef: resourceRef(profile.profileRef.tenantId, row.saved_address_id.value),
   };
   if (Option.isSome(row.label)) {
-    return Effect.succeed({ ...address, label: row.label.value });
+    Object.assign(address, { label: row.label.value });
+  }
+  if (Option.isSome(row.recipient_name)) {
+    Object.assign(address, { recipientName: row.recipient_name.value });
+  }
+  if (Option.isSome(row.organization_name)) {
+    Object.assign(address, { companyName: row.organization_name.value });
+  }
+  if (Option.isSome(row.phone_number)) {
+    Object.assign(address, { phone: row.phone_number.value });
   }
   return Effect.succeed(address);
 };
@@ -586,6 +607,9 @@ export const addSavedAddress = (
       payload.reason,
       attribution.principalId,
       attribution.actionInvocationId,
+      payload.recipientName ?? null,
+      payload.companyName ?? null,
+      payload.phone ?? null,
     ])
     .pipe(
       Effect.mapError(unavailable),
@@ -632,6 +656,12 @@ export const updateSavedAddress = (
       payload.reason,
       attribution.principalId,
       attribution.actionInvocationId,
+      payload.recipient !== undefined,
+      payload.recipient?.recipientName ?? null,
+      payload.recipient !== undefined,
+      payload.recipient?.companyName ?? null,
+      payload.recipient !== undefined,
+      payload.recipient?.phone ?? null,
     ])
     .pipe(
       Effect.mapError(unavailable),

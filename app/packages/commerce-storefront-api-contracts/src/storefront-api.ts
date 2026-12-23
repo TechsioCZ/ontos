@@ -26,6 +26,7 @@ import { ContentsChannelApi } from './contents.ts';
 import { CounterpartyInvitationDetailChannelApi } from './counterparty-invitation-detail.ts';
 import { CounterpartyInvitationChannelApi } from './counterparty-invitation.ts';
 import { InvitationAcceptanceChannelApi } from './invitation-acceptance.ts';
+import { InvoicesChannelApi } from './invoices.ts';
 import { RetailConsentChangeChannelApi } from './retail-consent-change.ts';
 import { RetailConsentsChannelApi } from './retail-consents.ts';
 import { RetailPaymentTermPreferenceChannelApi } from './retail-payment-term-preference.ts';
@@ -58,6 +59,7 @@ export type StorefrontGroups =
   | GroupsOf<typeof RetailPaymentTermPreferenceChannelApi>
   | GroupsOf<typeof RetailConsentsChannelApi>
   | GroupsOf<typeof RetailConsentChangeChannelApi>
+  | GroupsOf<typeof InvoicesChannelApi>
   | GroupsOf<typeof SearchChannelApi>
   | GroupsOf<typeof MarketsChannelApi>
   | GroupsOf<typeof StorefrontInquiriesChannelApi>
@@ -103,6 +105,7 @@ export const StorefrontApi: HttpApi.HttpApi<'StorefrontApi', StorefrontGroups> =
   .addHttpApi(StorefrontCatalogReadsChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi)
+  .addHttpApi(InvoicesChannelApi)
   // Demo divergence: the demo storefronts' Commerce Portal realm routes (`portal-realm.ts`).
   .addHttpApi(PortalAccountChannelApi)
   .addHttpApi(PortalAccountChangesChannelApi);

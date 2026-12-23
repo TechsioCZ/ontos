@@ -205,6 +205,7 @@ const product = (spec: ProductSpec): StructuredIndexDocument => {
     members: first === undefined ? [virtual] : [first, ...rest],
     productMetrics: [productPrice],
     productValueKeys,
+    requiredResourceIds: [],
     resourceId: spec.id,
     roleSpans: spans,
     short: shortOf(vector),

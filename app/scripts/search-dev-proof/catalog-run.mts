@@ -1,12 +1,6 @@
 import { Clock, DateTime, Effect } from 'effect';
 import type { Redacted } from 'effect';
 
-import {
-  CreateApplicabilityBindingPayloadSchema,
-  CreateRulePayloadSchema,
-} from '../../verticals/assortment/shared/actions/policy-administration.ts';
-import { executeCreateApplicabilityBindingWithAuthorization } from '../../verticals/assortment/src/api/create-applicability-binding-action-client.ts';
-import { executeCreateRuleWithAuthorization } from '../../verticals/assortment/src/api/create-rule-action-client.ts';
 import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { CreateProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-category.ts';
 import { CreateProductPayloadSchema } from '../../verticals/catalog/shared/actions/create-product.ts';
@@ -29,11 +23,11 @@ import { executeSetProductLocalizedFactsWithAuthorization } from '../../vertical
 import { stepFailed } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { longText } from '../search-local/seed-data.mts';
-import { ownerCallContext } from '../search-local/session.mts';
+
 import type { StaffSession } from '../search-local/session.mts';
 import type { StorefrontClient } from './config.mts';
 import { OWNER_ACTOR, STOREFRONT_LOCALE, idempotencyKey, reason } from './seed.mts';
-import { tenantContext, tenantRef } from './storefront.mts';
+import { publishOnStorefront, tenantRef } from './storefront.mts';
 
 /*
  * The Catalog and Assortment Actions of the filter checks (#1629, #1684–#1686, #1693), as demo-owner through the
@@ -44,7 +38,7 @@ import { tenantContext, tenantRef } from './storefront.mts';
 
 const PHASE = 'storefront';
 const CATALOG = 'catalog';
-const ASSORTMENT = 'assortment';
+
 const CATALOG_MODULE = 'commerce.catalog';
 const CATALOG_PRODUCT = 'commerce.catalog.product';
 
@@ -68,7 +62,12 @@ export interface RunProduct {
 }
 
 /** A new Product whose storefront name (`cs`) is `name`; its facts are at revision 1 after the first set. */
-export const createRunProduct = (run: FilterRun, step: string, name: string) =>
+export const createRunProduct = (
+  run: FilterRun,
+  step: string,
+  name: string,
+  track: (product: RunProduct) => Effect.Effect<void>,
+) =>
   Effect.gen(function* createProduct() {
     const created = yield* governedAction({
       audience: CATALOG,
@@ -89,6 +88,13 @@ export const createRunProduct = (run: FilterRun, step: string, name: string) =>
     if (productRef.tenantId !== run.session.tenantId || created.product.name !== name) {
       return yield* stepFailed(PHASE, step, 'the run Product', 'mismatched creation receipt');
     }
+    const product = {
+      name,
+      productId: productRef.resourceId,
+      revision: created.product.revision,
+      variantId: created.variantId,
+    } satisfies RunProduct;
+    yield* track(product);
     yield* governedAction({
       audience: CATALOG,
       candidate: {
@@ -106,12 +112,7 @@ export const createRunProduct = (run: FilterRun, step: string, name: string) =>
       session: run.session,
       step: `${step} facts`,
     });
-    return {
-      name,
-      productId: productRef.resourceId,
-      revision: created.product.revision,
-      variantId: created.variantId,
-    } satisfies RunProduct;
+    return product;
   });
 
 type CategoryRef = typeof AddProductCategoryAssignmentPayloadSchema.fields.categoryRef.Type;
@@ -245,66 +246,14 @@ export const publishRunRule = (
   apiKey: Redacted.Redacted,
   client: StorefrontClient,
   productId: string,
-  effect: 'ALLOW' | 'DENY',
+  publication:
+    | { readonly effect: 'ALLOW' }
+    | { readonly effect: 'ALLOW' | 'DENY'; readonly retired: ReadonlySet<string> },
 ) =>
-  Effect.gen(function* publish() {
-    const { session } = run;
-    const rule = yield* governedAction({
-      audience: ASSORTMENT,
-      candidate: {
-        effect,
-        provenanceRef: `${OWNER_ACTOR}:${run.runId}`,
-        purpose: 'VISIBILITY',
-        reason: reason(run),
-        selector: { kind: 'PRODUCT', productRef: productRefOf(run, productId) },
-        stableCode: `${OWNER_ACTOR}-${effect.toLowerCase()}-${productId}`,
-      },
-      context: tenantContext(session, apiKey, ASSORTMENT, `${step} rule`),
-      execute: executeCreateRuleWithAuthorization,
-      idempotencyKey: keyOf(run, `${step} rule`),
-      phase: PHASE,
-      schema: CreateRulePayloadSchema,
-      session,
-      step: `${step} rule`,
-    });
-    return yield* governedAction({
-      audience: ASSORTMENT,
-      candidate: {
-        audience: { kind: 'SHARED' },
-        commercialScope: {
-          channelRef: tenantRef(session, 'commerce.channel', 'commerce.channel.channel', 'B2C'),
-          commerceMarketRef: tenantRef(
-            session,
-            'commerce.market-catalog',
-            'commerce.market-catalog.market',
-            client.marketId,
-          ),
-          sellingLegalEntityRef: tenantRef(
-            session,
-            'core.identity',
-            'core.identity.legal-entity',
-            client.sellingLegalEntityId,
-          ),
-          storefrontRef: tenantRef(
-            session,
-            'commerce.storefront-registry',
-            'commerce.storefront-registry.storefront-application',
-            client.storefrontApplicationId,
-          ),
-        },
-        effectiveFrom: yield* isoNow,
-        provenanceRef: `${OWNER_ACTOR}:${run.runId}`,
-        reason: reason(run),
-        ruleRevisionRef: rule.initialRuleRevisionRef,
-      },
-      context: ownerCallContext(session, PHASE, `${step} binding`, ASSORTMENT),
-      execute: executeCreateApplicabilityBindingWithAuthorization,
-      idempotencyKey: keyOf(run, `${step} binding`),
-      phase: PHASE,
-      schema: CreateApplicabilityBindingPayloadSchema,
-      session,
-      step: `${step} binding`,
-    });
+  publishOnStorefront(run.runId, run.session, apiKey, client, productId, {
+    channel: 'B2C',
+    ...publication,
+    label: `filters ${step}`,
   });
 
 /** Cleanup: Catalog retires the run Product, so no storefront serves it again. */
@@ -320,7 +269,10 @@ export const retireRunProduct = (run: FilterRun, step: string, productId: string
     step,
   }).pipe(
     Effect.filterOrFail(
-      ({ product }) => product.lifecycle === 'RETIRED',
+      ({ product }) =>
+        product.lifecycle === 'RETIRED' &&
+        product.productRef.resourceId === productId &&
+        product.productRef.tenantId === run.session.tenantId,
       () => stepFailed(PHASE, step, 'the run Product RETIRED', 'mismatched retire receipt'),
     ),
   );

@@ -1,5 +1,8 @@
+import { fileURLToPath } from 'node:url';
+import { NodeFileSystem } from '@effect/platform-node';
+import { FileSystem, Effect } from 'effect';
 import { getTableName, isTable } from 'drizzle-orm';
-import { getTableConfig } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { assert, expect, it } from 'effect-rstest';
 
 import { PARTY_REGISTRY_WORKER_PARTY_TABLES } from '../../src/db/database-grants.ts';
@@ -552,6 +555,93 @@ it('prepares append-only correction and non-executable merge records with safe a
   expect(
     configOf(partyAliases).checks.some((candidate) => candidate.name === 'party_aliases_not_self_ck'),
   ).toBeTruthy();
+});
+
+const dialect = new PgDialect();
+
+it.layer(NodeFileSystem.layer)('schema-contract', (suite) => {
+  suite.effect('ships an independent Party migration with forced RLS and append-only correction evidence', () =>
+    Effect.gen(function* testScenario() {
+      const drizzleConfig = yield* FileSystem.FileSystem.use((fs) =>
+        fs.readFileString(fileURLToPath(new URL('../../drizzle.config.ts', import.meta.url))),
+      );
+      expect(drizzleConfig).toMatch(/__drizzle_migrations_party/u);
+      expect(drizzleConfig).toMatch(/\.\/src\/db\/schema\.ts/u);
+
+      const migrationDirectory = new URL('../../drizzle/', import.meta.url);
+      const fileSystem = yield* FileSystem.FileSystem;
+      const migrationDirectoryEntries = yield* fileSystem.readDirectory(fileURLToPath(migrationDirectory));
+      const migrationDirectories: string[] = [];
+      for (const entry of migrationDirectoryEntries) {
+        const info = yield* fileSystem.stat(fileURLToPath(new URL(entry, migrationDirectory)));
+        if (info.type === 'Directory') {
+          migrationDirectories.push(entry);
+        }
+      }
+      const migrationFolders = migrationDirectories.toSorted();
+      const remediationFolder = migrationFolders.find((name) => name.endsWith('_nebulous_cardiac'));
+      expect(remediationFolder).toBeTruthy();
+      if (remediationFolder === undefined) {
+        throw new Error('Expected value to be present');
+      }
+      const remediation = yield* FileSystem.FileSystem.use((fs) =>
+        fs.readFileString(fileURLToPath(new URL(`${remediationFolder}/migration.sql`, migrationDirectory))),
+      );
+      expect(remediation).toMatch(/party_match_decisions_create_result_ck/u);
+      expect(remediation).toMatch(/committed_create_outcome/u);
+      const migration = yield* FileSystem.FileSystem.use((fs) =>
+        fs.readFileString(fileURLToPath(new URL(`${migrationFolders[0] ?? ''}/migration.sql`, migrationDirectory))),
+      );
+      const tables = [...migration.matchAll(/CREATE TABLE (?<table>"party"\."[^"]+")/gu)].map(
+        (match) => match.groups?.['table'],
+      );
+      expect(tables.length).toBeGreaterThan(0);
+      for (const table of tables) {
+        expect(migration).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
+        expect(migration).toContain(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;`);
+      }
+      expect(migration).not.toMatch(/REFERENCES "(?:core|auth|contacts)"\./u);
+      expect(migration).toMatch(/party_reject_correction_mutation/u);
+      expect(migration).toMatch(/before update or delete on "party"\."party_corrections"/iu);
+      expect(migration).toMatch(/CREATE EXTENSION IF NOT EXISTS btree_gist/iu);
+      expect(migration).toMatch(
+        /party_relationships_no_overlap_excl[\s\S]*EXCLUDE USING gist[\s\S]*tstzrange[\s\S]*-infinity[\s\S]*assertion_state[\s\S]*ACTIVE/iu,
+      );
+      expect(migration).toMatch(
+        /party_counterparty_role_periods_no_overlap_excl[\s\S]*EXCLUDE USING gist[\s\S]*tstzrange/iu,
+      );
+    }),
+  );
+});
+
+it('narrows every Counterparty projection policy to the sealed entity without excluding tenant-wide grants', () => {
+  for (const table of [counterparties, counterpartyRolePeriods, counterpartyAdminReadModels]) {
+    for (const policy of configOf(table).policies.filter((candidate) => candidate.to === 'party_registry_runtime')) {
+      for (const expression of [policy.using, policy.withCheck]) {
+        if (expression === undefined) {
+          continue;
+        }
+        const predicate = dialect.sqlToQuery(expression).sql;
+        expect(predicate).toContain('trust.current_tenant_id()');
+        expect(predicate).toContain('(select trust.current_legal_entity_id()) is null or');
+        expect(predicate).toContain('"legal_entity_id" is null or');
+        expect(predicate).toContain('"legal_entity_id" = (select trust.current_legal_entity_id())');
+      }
+    }
+  }
+  for (const policy of configOf(counterpartyRoleAdminReadModels).policies) {
+    for (const expression of [policy.using, policy.withCheck]) {
+      if (expression === undefined) {
+        continue;
+      }
+      const predicate = dialect.sqlToQuery(expression).sql;
+      expect(predicate).toContain('exists (select 1 from party.counterparty_admin_read_models as parent');
+      expect(predicate).toContain('parent.tenant_id = "party"."counterparty_role_admin_read_models"."tenant_id"');
+      expect(predicate).toContain(
+        'parent.counterparty_id = "party"."counterparty_role_admin_read_models"."counterparty_id"',
+      );
+    }
+  }
 });
 
 it('bounds retained ICO source digits while leaving historical unknown evidence nullable', () => {

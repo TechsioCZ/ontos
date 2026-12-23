@@ -1,0 +1,3 @@
+ALTER TABLE "party"."party_contact_points" ADD COLUMN "phone_usage" text;--> statement-breakpoint
+ALTER TABLE "party"."party_contact_points" ADD CONSTRAINT "party_contact_points_phone_usage_ck" CHECK ("phone_usage" is null or ("contact_point_type" = 'PHONE' and "phone_usage" in ('MOBILE', 'LANDLINE', 'FAX')));--> statement-breakpoint
+ALTER TABLE "party"."party_source_effect_receipts" DROP CONSTRAINT "party_source_effect_receipts_operation_ck", ADD CONSTRAINT "party_source_effect_receipts_operation_ck" CHECK ("operation" in ('UPDATE', 'CORRECTION', 'ONBOARD_COUNTERPARTY_CUSTOMER', 'ADD_CONTACT_POINT', 'UPDATE_CONTACT_POINT', 'END_CONTACT_POINT', 'REPLACE_OFFICIAL_IDENTIFIER'));

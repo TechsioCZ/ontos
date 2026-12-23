@@ -5,7 +5,7 @@ import {
 import { CatalogSearchSelectionsResponseSchema } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { makeCatalogSearchPricingWire } from '@app/catalog-selection-contracts/testing/catalog-search-pricing';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Logger, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { readCatalogRetailSearchPricingWith as read } from '../../src/persistence/catalog-retail-search-pricing.ts';
@@ -114,5 +114,29 @@ it.effect('enforces exclusive cutoffs before each read and at release', () =>
         selections: () => Effect.succeed(selections(roster)),
       }),
     ).toEqual(unavailable);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('distinguishes failed owner stages without logging request or evidence data', () =>
+  Effect.gen(function* ownerFailures() {
+    const messages: unknown[] = [];
+    const logger = Logger.make(({ message }) => messages.push(message));
+    const capture = Effect.provideService(Logger.CurrentLoggers, new Set([logger]));
+    expect(
+      yield* read(request, {
+        pricing: unexpected,
+        selections: () => Effect.succeed(selections({ kind: 'incomplete' })),
+      }).pipe(capture),
+    ).toEqual(unavailable);
+    expect(
+      yield* read(request, {
+        pricing: () => Effect.succeed(pricing(unavailable)),
+        selections: () => Effect.succeed(selections(roster)),
+      }).pipe(capture),
+    ).toEqual(unavailable);
+    expect(messages).toStrictEqual([
+      ['Catalog retail search pricing withheld', { reason: 'incomplete', stage: 'selections' }],
+      ['Catalog retail search pricing withheld', { reason: 'unavailable', stage: 'pricing' }],
+    ]);
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );

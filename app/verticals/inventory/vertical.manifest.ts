@@ -72,6 +72,7 @@ import { inventorySourceImportReceiptRead } from './src/api/inventory-source-imp
 import { inventoryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { provisionSourceStockItemAction } from './src/actions/provision-source-stock-item.action.ts';
 import { ProvisionSourceStockItemActionApi } from './shared/apis/provision-source-stock-item-action.ts';
+import { recordOpeningCountAction } from './src/actions/record-opening-count.action.ts';
 import { recoverInventoryEffectAction } from './src/actions/recover-inventory-effect.action.ts';
 import { registerStockItemAction } from './src/actions/register-stock-item.action.ts';
 import { releaseInventoryReservationAction } from './src/actions/release-inventory-reservation.action.ts';
@@ -183,6 +184,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       grantStaffStockSourceAuthorityAction,
       importSourceAssertionAction,
       provisionSourceStockItemAction,
+      recordOpeningCountAction,
       recoverInventoryEffectAction,
       registerStockItemAction,
       releaseInventoryReservationAction,

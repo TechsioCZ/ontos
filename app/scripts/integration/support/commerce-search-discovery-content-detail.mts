@@ -48,6 +48,7 @@ export const isDiscoveryContentDetail = (
       dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
       kind,
       language,
+      mediaPublicUse: 'ANSWERED',
       title,
     })
   );

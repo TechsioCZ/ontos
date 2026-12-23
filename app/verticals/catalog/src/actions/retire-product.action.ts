@@ -113,6 +113,10 @@ export const retireProductAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.retire-product.access.v1',
     },
+    accessWorkload: {
+      reason: 'Retire a Product the Product source states as retired',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

@@ -8,6 +8,7 @@ import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.
 import type { GatewayDelegationRequestPayload } from './gateway-delegation-issuer.ts';
 import { delegationForbidden } from './gateway-delegation-errors.ts';
 import {
+  gatewayExecutorJobKey,
   gatewayPublishedOperationAccess,
   gatewayRegisteredOperationContractAllows,
 } from './gateway-delegation-policy.ts';
@@ -134,6 +135,7 @@ export const admitRegisteredGatewayRecovery = Effect.fn('GatewayDelegation.admit
     return yield* (yield* GatewayNativeEvidence).admitRecovery({
       binding,
       destination,
+      executorJobKey: gatewayExecutorJobKey(installed, rule.jobKey),
       historical: symmyHistoricalAdmission,
       originalAction,
       recoveryOf: rule.recoveryOf,

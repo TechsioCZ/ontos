@@ -1290,6 +1290,11 @@ export { coreActionCatalog, coreActionMcpCatalog } from './modules/actions/catal
 export type { CoreActionDescriptor } from './modules/actions/catalog.ts';
 export { ONTOS_SPICEDB_SCHEMA } from './permissions/schema.ts';
 
+export { resolveSessionSubjectRead, SessionSubjectVerifier } from './auth/external-identity/session-subject.ts';
+export type {
+  SessionSubjectVerification,
+  SessionSubjectVerifierService,
+} from './auth/external-identity/session-subject.ts';
 export { bindingSubjectRead, readPrincipalBinding, resolveExternalSubjectRead } from './auth/external-identity/read.ts';
 export { GrantedProvisioningNamespaces } from './auth/external-identity/namespace-authority.ts';
 export type { GrantedProvisioningNamespacesService } from './auth/external-identity/namespace-authority.ts';
@@ -1342,11 +1347,14 @@ export { configureDemoCompaniesAction } from './modules/actions/configure-demo-c
 export { confirmAssetAction } from './modules/actions/confirm-asset.action.ts';
 export { createNonHumanPrincipalAction } from './modules/actions/create-non-human-principal.action.ts';
 export { grantPublicUseAction } from './modules/actions/grant-public-use.action.ts';
+export { recordAssetDisposalOutcomeAction } from './modules/actions/record-asset-disposal-outcome.action.ts';
 export { recordAssetIntegrityFailureAction } from './modules/actions/record-asset-integrity-failure.action.ts';
 export { recordSupportImpersonationAction } from './modules/actions/record-support-impersonation.action.ts';
 export { registerIntegrationWorkloadsAction } from './modules/actions/register-integration-workloads.action.ts';
 export { renameDisplayFilenameAction } from './modules/actions/rename-display-filename.action.ts';
 export { replaceAgentOperatorsAction } from './modules/actions/replace-agent-operators.action.ts';
+export { changeDocumentLinkAction } from './modules/actions/change-document-link.action.ts';
+export { requestAssetDisposalAction } from './modules/actions/request-asset-disposal.action.ts';
 export { reservePrincipalBindingAction } from './modules/actions/reserve-principal-binding.action.ts';
 export { revokePublicUseAction } from './modules/actions/revoke-public-use.action.ts';
 export { saveTenantThemeAction } from './modules/actions/save-tenant-theme.action.ts';

@@ -18,7 +18,12 @@ export type SliceBasisTuple = Omit<GuestDiscoverySliceKey, 'subjectClass'>;
  */
 export type SliceBasisObservation =
   | {
-      readonly basis: { readonly basisKey: string; readonly tuple: SliceBasisTuple };
+      readonly basis: {
+        readonly basisKey: string;
+        /** The Storefront Registry registration the basis names; a Content unit is read for it. */
+        readonly storefrontApplicationId: string;
+        readonly tuple: SliceBasisTuple;
+      };
       readonly outcome: 'ELIGIBLE_PROJECTION_BASIS';
     }
   | { readonly outcome: 'NOT_APPLICABLE' }
@@ -54,6 +59,7 @@ export type SliceDecision =
       readonly key: DiscoverySliceKey;
       readonly kind: 'KEEP';
       readonly sliceId: string;
+      readonly storefrontApplicationId: string;
     }
   | {
       readonly basisKey: string;
@@ -61,6 +67,7 @@ export type SliceDecision =
       readonly kind: 'PLAN';
       /** The retired slice of the same natural key that this plan brings back, if any. */
       readonly retiredSliceId: string | null;
+      readonly storefrontApplicationId: string;
     }
   | { readonly key: DiscoverySliceKey; readonly kind: 'RETIRE'; readonly sliceId: string }
   | { readonly key: DiscoverySliceKey; readonly kind: 'UNCHANGED'; readonly reason: SliceUnchangedReason }
@@ -129,15 +136,22 @@ const decide = (
       ? { key, kind: 'UNCHANGED', reason: 'ALREADY_RETIRED' }
       : { key, kind: 'RETIRE', sliceId: stored.sliceId };
   }
-  const { basisKey, tuple } = observation.basis;
+  const { basisKey, storefrontApplicationId, tuple } = observation.basis;
   const reason = refusal(scope, enrollment, tuple);
   if (reason !== undefined) {
     return { enrollment, kind: 'REFUSED', reason };
   }
   if (stored === undefined || stored.retired) {
-    return { basisKey, key, kind: 'PLAN', retiredSliceId: stored?.sliceId ?? null };
+    return { basisKey, key, kind: 'PLAN', retiredSliceId: stored?.sliceId ?? null, storefrontApplicationId };
   }
-  return { basisChanged: stored.basisKey !== basisKey, basisKey, key, kind: 'KEEP', sliceId: stored.sliceId };
+  return {
+    basisChanged: stored.basisKey !== basisKey,
+    basisKey,
+    key,
+    kind: 'KEEP',
+    sliceId: stored.sliceId,
+    storefrontApplicationId,
+  };
 };
 
 /**
@@ -185,7 +199,11 @@ export type CounterpartyBasisTuple = Omit<SliceBasisTuple, 'channel'> & { readon
  */
 export type CounterpartyBasisObservation =
   | {
-      readonly basis: { readonly basisKey: string; readonly tuple: CounterpartyBasisTuple };
+      readonly basis: {
+        readonly basisKey: string;
+        readonly storefrontApplicationId: string;
+        readonly tuple: CounterpartyBasisTuple;
+      };
       readonly outcome: 'ELIGIBLE_PROJECTION_BASIS';
     }
   | { readonly outcome: 'NOT_APPLICABLE' }
@@ -295,16 +313,23 @@ export const planCounterpartySlices = ({
   if (enrolled === null || enrolled.outcome === 'UNAVAILABLE' || !enrolled.counterpartyIds.every(isCounterpartyId)) {
     return { kind: 'UNRESOLVED', reason: 'ENROLMENT_UNAVAILABLE' };
   }
-  const { basisKey } = basis.basis;
+  const { basisKey, storefrontApplicationId } = basis.basis;
   const companies = [...new Set(enrolled.counterpartyIds.filter(isCounterpartyId))];
   const stored = new Map(slices.map((slice) => [discoverySliceIdentity(slice.key), slice]));
   const kept = companies.map((counterpartyId): SliceDecision => {
     const key = companyKey(scope, enrollment, counterpartyId);
     const slice = stored.get(discoverySliceIdentity(key));
     if (slice === undefined || slice.retired) {
-      return { basisKey, key, kind: 'PLAN', retiredSliceId: slice?.sliceId ?? null };
+      return { basisKey, key, kind: 'PLAN', retiredSliceId: slice?.sliceId ?? null, storefrontApplicationId };
     }
-    return { basisChanged: slice.basisKey !== basisKey, basisKey, key, kind: 'KEEP', sliceId: slice.sliceId };
+    return {
+      basisChanged: slice.basisKey !== basisKey,
+      basisKey,
+      key,
+      kind: 'KEEP',
+      sliceId: slice.sliceId,
+      storefrontApplicationId,
+    };
   });
   const listed = new Set(companies);
   const left = live.flatMap(({ key, sliceId }): SliceDecision[] =>

@@ -16,6 +16,7 @@ import {
   InvocationConflict,
   StaleDraft,
 } from '../configuration/lifecycle/errors.ts';
+import { ConfigurationAuditEvidenceSchema } from '../configuration/lifecycle/audit-evidence.ts';
 import { makeConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 import type { ConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 
@@ -41,6 +42,9 @@ const handleSaveTenantSearchLexiconDraft = (
       target: payload.target,
     })
     .pipe(
+      Effect.tap(({ revisionId }) =>
+        context.services.draftAuditEvidence(revisionId).pipe(Effect.flatMap(context.recordAuditEvidence)),
+      ),
       Effect.catchTag('CONFIGURATION_NOT_FOUND', (cause) =>
         Effect.fail(new ConfigurationPersistenceUnavailable({ cause })),
       ),
@@ -63,6 +67,7 @@ export const saveTenantSearchLexiconDraftAction = defineAction(
       policyKey: 'commerce.search.save-tenant-search-lexicon-draft.access.v1',
     },
     actionKey: 'commerce.search.save-tenant-search-lexicon-draft',
+    auditEvidenceSchema: ConfigurationAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: Schema.Union([
       ConfigurationPersistenceUnavailable,

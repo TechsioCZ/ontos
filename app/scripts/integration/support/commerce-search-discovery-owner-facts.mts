@@ -222,7 +222,7 @@ export const discoveryOwnerActionLayer = Layer.mergeAll(
   ),
 );
 
-const captureOwnerAction = (action: Action, invocationEffect: Effect.Effect<unknown, unknown>) =>
+export const captureOwnerAction = (action: Action, invocationEffect: Effect.Effect<unknown, unknown>) =>
   Effect.gen(function* captureAction() {
     const replies: (Response | undefined)[] = [];
     const result = yield* invocationEffect.pipe(

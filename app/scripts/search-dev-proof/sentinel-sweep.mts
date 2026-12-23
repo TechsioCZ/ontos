@@ -9,6 +9,7 @@ import { runToken } from '../search-local/seed-data.mts';
 import { loadConfig, readJson, ZeropsProjectIdSchema } from './config.mts';
 import { argumentLogTarget, checkZcli, openZcliLogRead } from './dev-logs.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
+import { previewSentinelAsk } from './preview-sentinel.mts';
 import { LOG_SOURCES, runQueryRetentionProof } from './query-retention.mts';
 import type { LogReading } from './query-retention.mts';
 import { observeRelease } from './readiness.mts';
@@ -25,6 +26,7 @@ import {
 import { SinkEntrySchema, sinkInventory, trackReadings } from './sinks.mts';
 import { signInAll, staffSearchRequest } from './staff.mts';
 import type { StaffBrowser, StaffSearchMode } from './staff.mts';
+import type { PinnedConfig } from './storefront.mts';
 import { openGuestReader, questionOf } from './storefront.mts';
 
 /* H6 read-only sentinel sweep after deploy. Ask demo-owner's staff full search and suggestions and the Storefront
@@ -57,13 +59,31 @@ const orHome = (flag: Option.Option<string>, relative: string) =>
 
 /** The Storefront Client's Guest search, asking one question on one route. */
 const guestAsk = (guest: Option.Option<GuestRead>, route: GuestRoute) =>
-  guest.pipe(Option.map((read) => (question: string) => read(route, questionOf(route, question))));
+  guest.pipe(
+    Option.map(
+      (read) => (question: string, invalid: boolean) =>
+        read(route, invalid ? { ...questionOf(route, question), locale: '!' } : questionOf(route, question)),
+    ),
+  );
+
+/** One Guest preview question: demo-owner authorizes it on its Shell composition, the Storefront Client relays it. */
+const previewAsk = (owner: Option.Option<StaffBrowser>, config: PinnedConfig, runId: string) =>
+  owner.pipe(
+    Option.flatMap((browser) =>
+      Option.zipWith(browser.compositionRevision, config.storefrontClient, (revision, client) =>
+        previewSentinelAsk(browser, revision, client, config, runId),
+      ),
+    ),
+  );
 
 const staffAsk = (owner: Option.Option<StaffBrowser>, mode: StaffSearchMode) =>
   owner.pipe(
     Option.flatMap((browser) =>
       browser.compositionRevision.pipe(
-        Option.map((revision) => (question: string) => staffSearchRequest(browser, revision, question, mode)),
+        Option.map(
+          (revision) => (question: string, invalid: boolean) =>
+            staffSearchRequest(browser, revision, question, mode, invalid),
+        ),
       ),
     ),
   );
@@ -148,6 +168,7 @@ const cli = Command.make(
                 'staff.suggestions': staffAsk(owner, 'suggestions'),
                 'storefront.full': guestAsk(guest, 'full'),
                 'storefront.listing': guestAsk(guest, 'listing'),
+                'storefront.preview': previewAsk(owner, { ...config.value, pin }, runId),
                 'storefront.suggestions': guestAsk(guest, 'suggestions'),
               },
               read,

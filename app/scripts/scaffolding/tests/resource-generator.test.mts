@@ -45,6 +45,7 @@ const packageJsonSchema = Schema.StructWithRest(
 );
 const generatedResourceModuleSchema = Schema.Struct({
   RentalUnitRefSchema: Schema.declare<Schema.Top>(Schema.isSchema),
+  rentalUnitResourceDescriptor: Schema.Struct({ key: Schema.String }),
 });
 
 type JsonValue = boolean | number | string | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
@@ -301,29 +302,13 @@ it.live(
         expect(result.kind).toBe('generated');
 
         const resourcePath = path.join(root, 'verticals/property-registry/shared/resources/rental-unit.ts');
-        const [resource, manifest, packageSource] = yield* Effect.all(
+        const [manifest, packageSource] = yield* Effect.all(
           [
-            Effect.promise(() => readFile(resourcePath, 'utf-8')),
             Effect.promise(() => readFile(path.join(root, verticalManifestPath), 'utf-8')),
             Effect.promise(() => readFile(path.join(root, verticalPackagePath), 'utf-8')),
           ],
           { concurrency: 'unbounded' },
         );
-        expect(resource).toMatch(/import type \{ OntosResourceType \} from '@app\/core-runtime';/u);
-        expect(resource).toMatch(/import \{ Schema \} from 'effect';/u);
-        expect(resource).toMatch(/export const RentalUnitRefSchema = Schema\.Struct/u);
-        expect(resource).toMatch(/Schema\.isMaxLength\(300\)/u);
-        expect(resource).toMatch(/const TenantIdSchema = Schema\.String\.check\(Schema\.isUUID\(\)\)/u);
-        expect(resource).toMatch(/moduleId: Schema\.Literal\('property\.registry'\)/u);
-        expect(resource).toMatch(/resourceType: Schema\.Literal\('property\.registry\.rental-unit'\)/u);
-        expect(resource).toMatch(/resourceId: ResourceIdSchema/u);
-        expect(resource).toMatch(/tenantId: TenantIdSchema/u);
-        expect(resource).toMatch(/export type RentalUnitRef = typeof RentalUnitRefSchema\.Type;/u);
-        expect(resource).toMatch(
-          /export const rentalUnitResourceDescriptor = \{[\s\S]*key: 'property\.registry\.rental-unit'/u,
-        );
-        expect(resource).toMatch(/satisfies OntosResourceType/u);
-
         expect(manifest).toMatch(
           /import \{ rentalUnitResourceDescriptor \} from '\.\/shared\/resources\/rental-unit\.ts';/u,
         );
@@ -349,14 +334,29 @@ it.live(
           resourceType,
           tenantId,
         });
-        const invalidReference = yield* Schema.decodeUnknownEffect(rentalUnitRefSchema)({
-          moduleId,
-          resourceId: '',
-          resourceType,
-          tenantId,
-        }).pipe(Effect.flip);
-        expect(String(invalidReference)).toMatch(/length of at least 1/u);
+        expect(generatedModule.rentalUnitResourceDescriptor.key).toBe(resourceType);
+        const valid = { moduleId, resourceId: 'unit-42', resourceType, tenantId };
+        const decode = Schema.decodeUnknownEffect(rentalUnitRefSchema);
+        yield* decode({ ...valid, resourceId: 'a'.repeat(300) });
+        for (const invalid of [
+          { resourceId: '' },
+          { resourceId: 'a'.repeat(301) },
+          { tenantId: 'not-a-uuid' },
+          { moduleId: 'inventory.core' },
+          { resourceType: 'property.registry.building' },
+        ]) {
+          yield* decode({ ...valid, ...invalid }).pipe(Effect.flip);
+        }
 
+        yield* write(
+          root,
+          'resource-consumer.ts',
+          `import type { OntosResourceType } from '@app/core-runtime';
+import { rentalUnitResourceDescriptor, RentalUnitRefSchema, type RentalUnitRef } from './verticals/property-registry/shared/resources/rental-unit.ts';
+export const descriptor: OntosResourceType = rentalUnitResourceDescriptor;
+export const reference = (value: typeof RentalUnitRefSchema.Type): RentalUnitRef => value;
+`,
+        );
         const fixtureTsconfig = path.join(root, 'tsconfig.generated.json');
         yield* write(
           root,
@@ -374,7 +374,7 @@ it.live(
               strict: true,
               target: 'ESNext',
             },
-            include: ['verticals/property-registry/shared/resources/**/*.ts', verticalManifestPath],
+            include: ['resource-consumer.ts', verticalManifestPath],
           }),
         );
         const compilation = spawnSync(effectCompilerPath, ['tsrs@7.1.0-beta.tsrs3', '-p', fixtureTsconfig], {

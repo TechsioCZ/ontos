@@ -21,6 +21,11 @@ export const ImportSourceAssertionPayloadSchema = Schema.Struct({
   /** Required for staff edits; only an independently verified source workload can omit the accepted base. */
   expectedCurrentAssertionId: Schema.optionalKey(InventorySourceAssertionIdSchema),
   items: Schema.Array(InventorySourceAssertionProposalSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  /**
+   * For a source that states a figure without saying when it observed it: an item whose quantity its stream already
+   * holds is answered as an unchanged DUPLICATE and no observation is written.
+   */
+  skipUnchangedQuantity: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter(
     ({ expectedCurrentAssertionId, items }) =>

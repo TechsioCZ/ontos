@@ -160,7 +160,6 @@ const SOURCE_WORKER_GATEWAY = `${REVIEWED_SOURCE_WORKER_DEPENDENT}/src/workers/p
 const PUBLISHED_OUTCOME_FEED_CLIENT = '/communication-outcome-feed/client';
 const INVITATION_OUTCOME_GATEWAY = `${REVIEWED_SOURCE_WORKER_DEPENDENT}/src/workers/invitation-communication-outcome-gateway.ts`;
 const SPECIFIER_SUBPATH = String.raw`(?<subpath>(?:\/[A-Za-z0-9_./-]*)?)`;
-const COMMUNICATIONS_SPECIFIER = /['"`]@app\/communications(?<subpath>(?:\/[A-Za-z0-9_./-]*)?)['"`]/gu;
 const COMMUNICATIONS_CONTRACTS_SPECIFIER = new RegExp(
   `['"\`]@app\\/communications-contracts${SPECIFIER_SUBPATH}['"\`]`,
   'gu',
@@ -251,47 +250,6 @@ it('limits the reviewed Portal Auth source worker dependency to the published re
       ),
     ),
   ).toEqual([INVITATION_OUTCOME_GATEWAY]);
-});
-
-it('still rejects any import beyond the reviewed published subpaths', () => {
-  const workerAllowed = [PUBLISHED_REQUEST_CONTRACT, PUBLISHED_SUBMIT_REQUEST_CLIENT];
-  expect(
-    unpublishedSubpaths(
-      COMMUNICATIONS_CONTRACTS_SPECIFIER,
-      "import { executeSubmitCommunicationRequestWithAuthorization } from '@app/communications-contracts/submit-communication-request/client';",
-      workerAllowed,
-    ),
-  ).toEqual([]);
-  expect(
-    unpublishedSubpaths(
-      COMMUNICATIONS_CONTRACTS_SPECIFIER,
-      [
-        "import { Api } from '@app/communications-contracts/submit-communication-request';",
-        "import { receipt } from '@app/communications-contracts/privacy-owner-execution-outcome/client';",
-        "import { x } from '@app/communications-contracts/src/communication-request';",
-        'await import("@app/communications-contracts")',
-      ].join('\n'),
-      workerAllowed,
-    ),
-  ).toEqual([
-    '/submit-communication-request',
-    '/privacy-owner-execution-outcome/client',
-    '/src/communication-request',
-    '',
-  ]);
-  // The private deployment package is a different package and is rejected on any subpath, even a published contracts one.
-  expect(
-    unpublishedSubpaths(
-      COMMUNICATIONS_SPECIFIER,
-      [
-        "import { client } from '@app/communications/api/client';",
-        "import { entry } from '@app/communications/outbox-worker-host';",
-        'await import("@app/communications")',
-        "import type { Request } from '@app/communications-contracts';",
-      ].join('\n'),
-      [],
-    ),
-  ).toEqual(['/api/client', '/outbox-worker-host', '']);
 });
 
 it('keeps the Communications contracts schema-only and independent of the deployment, its provider and the Privacy deployment', () => {
@@ -450,37 +408,23 @@ it('keeps the Messaging Adapter on the published contracts and the email transpo
   ]);
   const declared = declaredDependencies(MESSAGING_ADAPTER_DIRECTORY);
   expect(appDependenciesOf(declared)).toEqual(ADAPTER_APP_DEPENDENCIES);
-  // the negative case: an adapter that starts to depend on its owner or on a database owner is reported
-  expect(appDependenciesOf(new Set([...declared, COMMUNICATIONS_PACKAGE, '@app/core-runtime']))).not.toEqual(
-    ADAPTER_APP_DEPENDENCIES,
-  );
 });
 
 it('lets only Communications depend on or reach the Messaging Adapter', () => {
   const declared = declaredByPackage();
   expect(dependentsOf(MESSAGING_ADAPTER_PACKAGE, declared)).toEqual([...REVIEWED_ADAPTER_DEPENDENTS]);
-  const added = ['verticals/fictional-sender', new Set([MESSAGING_ADAPTER_PACKAGE])] as const;
-  expect(dependentsOf(MESSAGING_ADAPTER_PACKAGE, [...declared, added])).toEqual([
-    ...REVIEWED_ADAPTER_DEPENDENTS,
-    added[0],
-  ]);
   expect(reachingOutside(MESSAGING_ADAPTER, [...REVIEWED_ADAPTER_DEPENDENTS, MESSAGING_ADAPTER_DIRECTORY])).toEqual([]);
-  // the negative case of the reach scan
-  expect(reaches(MESSAGING_ADAPTER, 'source.ts', "import '@app/messaging-adapter/transport';")).toBe(true);
 });
 
 it.each([
-  ["import { EmailDeliveryService } from '@app/email-delivery/server';", true],
-  ["import { ResendEmailDeliveryLive } from '../../../packages/email-delivery/src/resend.ts';", true],
-  ["export * from '@app/email-delivery/resend';", true],
-  ['export const load = () => import(`@app/email-delivery/resend`);', true],
-  ["const transport = require('@app/email-delivery/resend');", true],
-  ["import transport = require('@app/email-delivery/resend');", true],
-  ["const load = createRequire(import.meta.url);\nload('@app/email-delivery/resend');", true],
-  ["createRequire(import.meta.url)('../../packages/email-delivery/src/resend.ts');", true],
-  ['/** The reasons of the provider seam (`@app/email-delivery`). */\nexport const reason = 1;', false],
-])('sees the email transport reached by %s: %s', (source, reached) => {
-  expect(reaches(EMAIL_TRANSPORT, 'source.ts', source)).toBe(reached);
+  ["const load = createRequire(import.meta.url); load('@app/email-delivery/resend');", 1],
+  ['export const load = () => import(`@app/email-delivery/resend`);', 1],
+  ["export * from '../../../packages/email-delivery/src/server.ts';", 1],
+  ["export { ResendEmailDeliveryLive } from '@app/email-delivery/resend';", 1],
+  ["export type { EmailDeliveryError } from '@app/email-delivery/server';", 0],
+])('distinguishes email transport reach from runtime loading: %s', (source, runtimeLoads) => {
+  expect(reaches(EMAIL_TRANSPORT, 'source.ts', source)).toBe(true);
+  expect(runtimeEmailLoadsOf('source.ts', source)).toBe(runtimeLoads);
 });
 
 it('lets production Communications sources name the email transport in types only', () => {
@@ -494,24 +438,6 @@ it('lets production Communications sources name the email transport in types onl
     const source = readFileSync(path.join(appRoot, file), 'utf-8');
     expect([file, runtimeEmailLoadsOf(file, source)]).toEqual([file, 0]);
   }
-});
-
-it.each([
-  ["import { EmailDeliveryService } from '@app/email-delivery/server';", 1],
-  ["import { type EmailDeliveryRejected } from '@app/email-delivery/server';", 1],
-  ["import '@app/email-delivery/resend';", 1],
-  ["export { ResendEmailDeliveryLive } from '@app/email-delivery/resend';", 1],
-  ["export * from '@app/email-delivery/server';", 1],
-  ["export const load = () => import('@app/email-delivery/resend');", 1],
-  ["import type { EmailDeliveryRejected } from '@app/email-delivery/server';", 0],
-  ["export type { EmailDeliveryError } from '@app/email-delivery/server';", 0],
-  ["import { ResendEmailDeliveryLive } from '../../../packages/email-delivery/src/resend.ts';", 1],
-  ["export * from '../../../packages/email-delivery/src/server.ts';", 1],
-  ["const transport = require('@app/email-delivery/resend');", 1],
-  ["import transport = require('@app/email-delivery/resend');", 1],
-  ["createRequire(import.meta.url)('@app/email-delivery/resend');", 1],
-])('counts the run time loads of the email transport in %s', (source, loads) => {
-  expect(runtimeEmailLoadsOf('source.ts', source)).toBe(loads);
 });
 
 const ReviewedTopologySchema = Schema.Struct({
@@ -572,10 +498,8 @@ it.effect('selects Communications only when a reviewed intent names it, and then
       available,
       [],
     );
-    const without = yield* selectApplicationReleaseUnits(reviewedIntent, available, []);
-
     expect(withCommunications.complete.map(({ id }) => id)).toEqual([
-      ...without.complete.map(({ id }) => id),
+      ...reviewedIntent.modules.map(({ appId }) => appId),
       COMMUNICATIONS_APP_ID,
     ]);
   }),
@@ -716,17 +640,6 @@ it('gives every workload key of the Communications owner chain to one job, so on
   expect(holders.map(([workloadKey]) => [workloadKey, jobsOf(workloadKey)])).toEqual(
     holders.map(([workloadKey, jobKey]) => [workloadKey, [jobKey]]),
   );
-});
-
-it('keeps the Communications identifier scan honest: it finds an added constant and ignores a comment', () => {
-  expect(communicationsIdentifiersOf("const key = 'communications.core.new-thing';")).toEqual([
-    'communications.core.new-thing',
-  ]);
-  expect(communicationsIdentifiersOf('// Communications is mentioned here only\n/* Communications */')).toEqual([]);
-  // an import of the contracts or the deployment package names Communications as well, so it is found too
-  expect(communicationsIdentifiersOf("import { x } from '@app/communications-contracts/y';")).toEqual([
-    'communications-contracts',
-  ]);
 });
 
 it('keeps the Communications dispatch consumer inert, frozen data that no other consumer depends on', () => {

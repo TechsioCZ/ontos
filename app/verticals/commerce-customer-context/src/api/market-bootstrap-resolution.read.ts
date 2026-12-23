@@ -187,9 +187,20 @@ export const resolveMarketBootstrap = Effect.fn('MarketBootstrapResolutionRead.r
   input: MarketBootstrapResolutionRequest,
   context: Pick<MarketBootstrapResolutionRunContext, 'call'>,
   evaluatedAt: DateTime.Utc,
-  eligible: EligibleMarketTuplesResponse,
+  eligibility: Effect.Effect<EligibleMarketTuplesResponse>,
   loadPolicy: MarketBootstrapPolicyLoad,
 ) {
+  // An explicit choice needs no policy or data from eligibility. Ask both questions at the
+  // same instant, still requiring both answers. Defaults must wait for the eligible sellers.
+  const [eligible, explicit] = yield* Effect.all(
+    [
+      eligibility,
+      input.explicitSelection === undefined
+        ? Effect.undefined
+        : context.call('resolveMarket', marketRequest(input, evaluatedAt)),
+    ],
+    { concurrency: 2 },
+  );
   if (eligible.outcome === 'MARKET_ELIGIBILITY_UNAVAILABLE') {
     return readAnswer(
       completeOutcome(
@@ -202,8 +213,8 @@ export const resolveMarketBootstrap = Effect.fn('MarketBootstrapResolutionRead.r
     );
   }
 
-  if (input.explicitSelection !== undefined) {
-    const resolved = resolvedMarket(yield* context.call('resolveMarket', marketRequest(input, evaluatedAt)));
+  if (explicit !== undefined) {
+    const resolved = resolvedMarket(explicit);
     return readAnswer(
       completeOutcome(
         eligible,
@@ -263,7 +274,7 @@ export const runMarketBootstrapResolution = Effect.fn('MarketBootstrapResolution
 ) {
   yield* checkMarketBootstrapScope(input, context.scope);
   const evaluatedAt = operationAt ?? (yield* DateTime.now);
-  const eligible = yield* askEligibleMarketTuples(input, context, evaluatedAt);
+  const eligible = askEligibleMarketTuples(input, context, evaluatedAt);
   return yield* resolveMarketBootstrap(
     input,
     context,

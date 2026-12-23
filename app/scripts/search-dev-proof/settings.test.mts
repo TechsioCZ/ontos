@@ -1,4 +1,4 @@
-import { Duration, Effect, Option, Schema } from 'effect';
+import { Duration, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -19,13 +19,20 @@ import {
   BUSINESS_DEFAULTS_VERSION,
   discoveryDefaultsV1,
 } from '../../verticals/commerce-search/src/configuration/policy/defaults.ts';
+import {
+  StorefrontConflictProblemSchema,
+  makeStorefrontProblem,
+} from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import { StorefrontProductSearchResultsSchema } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { ownerRefused } from '../search-local/outcomes.mts';
 import { layerFingerprint } from './configuration.mts';
-import type { Exchange } from './http.mts';
+import type { Exchange, JsonBody } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 import { pinnedOrder, runPinCheck } from './pin.mts';
 import { runPreviewCheck } from './preview.mts';
+import { runPolicies } from './retail-policy.mts';
+import { readSettingsBaseline, runSettingsChange, saveLayer } from './settings.mts';
 import type { CapabilitiesFound, MerchandisingCandidate, SettingsInput, SettingsOwner } from './settings.mts';
 import { runSortAndFacetCheck } from './sort-facets.mts';
 
@@ -55,6 +62,7 @@ const decodeView = Schema.decodeUnknownSync(ConfigurationViewSchema);
 const decodePage = Schema.decodeUnknownSync(ConfigurationRevisionsPageSchema);
 const decodePatch = Schema.decodeUnknownSync(SearchOptionsPatchSchema);
 const decodeScope = Schema.decodeUnknownSync(ConfigurationScopeSchema);
+
 const sameOptions = Schema.toEquivalence(SearchOptionsSchema);
 const noHttp = HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`));
 const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
@@ -75,6 +83,10 @@ interface StoredRevision {
 const Scenario = {
   /** A host that states a synthetic customer preview scope besides the Guest one. */
   CustomerPreview: 'customer preview',
+  /** Validation refuses the over-limit draft for UNSUPPORTED_LIMIT but makes it active all the same. */
+  ActivatedAnyway: 'activated anyway',
+  /** The lifecycle as built: the over-limit draft is stored and validation refuses it for UNSUPPORTED_LIMIT alone. */
+  LimitBlocked: 'limit blocked',
   /** The active revision carries Merchandising: its storefront layer alone cannot reproduce it. */
   Merchandised: 'merchandised',
   /** The Demo listing offers no Brand facet. */
@@ -282,7 +294,7 @@ const scriptedSearch = (scenario: ScenarioName) =>
           }
           return { activationId: state.activationId, generation: state.generation, revisionId: activated.revisionId };
         }),
-      authorizePreview: () => Effect.succeed(true),
+      authorizePreview: () => Effect.succeed(Redacted.make('receipt')),
       capabilities: Effect.sync(() => {
         calls.push('capabilities');
         return capabilitiesOf(scenario);
@@ -327,11 +339,25 @@ const scriptedSearch = (scenario: ScenarioName) =>
           calls.push(`validate ${step}`);
           const validationId = nextId();
           validations.set(validationId, candidate.revisionId);
-          const blocked = scenario === Scenario.ValidationBlocked && !step.includes('restore');
+          const observedGeneration = state.generation;
+          const blocked =
+            (scenario === Scenario.ActivatedAnyway ||
+              scenario === Scenario.ValidationBlocked ||
+              scenario === Scenario.LimitBlocked) &&
+            !step.includes('restore');
+          const applied = storedById(revisions, candidate.revisionId);
+          if (scenario === Scenario.ActivatedAnyway && blocked && applied !== undefined) {
+            state.active = applied;
+            state.activationId = nextId();
+            state.generation += 1;
+            state.served = applied;
+          }
           return {
-            observedGeneration: state.generation,
+            observedGeneration,
             outcome: blocked ? ('BLOCKED' as const) : ('READY' as const),
-            problems: blocked ? ['UNSUPPORTED_SORT'] : [],
+            problems: blocked
+              ? [scenario === Scenario.ValidationBlocked ? 'UNSUPPORTED_SORT' : 'UNSUPPORTED_LIMIT']
+              : [],
             revisionId: candidate.revisionId,
             validationId,
           };
@@ -571,5 +597,134 @@ it.live('I9: fails when the host offers a synthetic customer preview scope this 
       [PREVIEW_READY, 'PASS'],
       [PREVIEW_CUSTOMER, 'FAIL'],
     ]);
+  }),
+);
+
+const invalidLimit = (input: SettingsInput) =>
+  Effect.gen(function* invalid() {
+    const label = 'above bound';
+    const baseline = yield* readSettingsBaseline(input, label);
+    if (Option.isNone(baseline)) {
+      return;
+    }
+    const { layer } = baseline.value;
+    yield* runSettingsChange(input, label, baseline.value, {
+      apply: saveLayer(input, { ...layer, autocompleteLimits: { products: 25 } }),
+      describe: label,
+      expectedProblem: 'UNSUPPORTED_LIMIT',
+      observe: () => Effect.succeed({ fields: {}, matches: true }),
+      revert: saveLayer(input, layer),
+    });
+  });
+it.live(
+  'expects a limit refusal alone, keeps the stored draft inactive, fails READY, another reason or activation, restores',
+  () =>
+    Effect.gen(function* refusal() {
+      const validate = 'above bound: validate the draft';
+      const inactive = 'above bound: the refused draft is never activated and the live answer stays';
+      for (const [scenario, validated, kept] of [
+        [Scenario.LimitBlocked, 'PASS', 'PASS'],
+        [Scenario.ActivatedAnyway, 'PASS', 'FAIL'],
+        [Scenario.ValidationBlocked, 'FAIL', 'PASS'],
+        [Scenario.WellBehaved, 'FAIL', 'PASS'],
+      ] as const) {
+        const result = yield* runAgainst(scenario, invalidLimit);
+        expect(result.steps).toContainEqual([validate, validated]);
+        expect(result.steps).toContainEqual([inactive, kept]);
+        expect(result.calls.some((call) => call.startsWith('ACTIVATE'))).toBe(false);
+        if (scenario === Scenario.ActivatedAnyway) {
+          expect(result.steps).toContainEqual(['above bound: rolled back and left exactly as found', 'FAIL']);
+          expect(result.calls.some((call) => call.includes('restore'))).toBe(false);
+          expect(leftAsFound(result)).toBe(false);
+          continue;
+        }
+        expect(result.steps).toContainEqual(['above bound: rolled back and left exactly as found', 'PASS']);
+        expect(leftAsFound(result)).toBe(true);
+      }
+    }),
+);
+
+/*
+ * The Retail policy matrix (#1767 I4) on the shared storefront: four activations of the storefront layer, each
+ * restored in its own frame. The signed-in listing answers the served price policy as `metricScope` and restarts a
+ * cursor of an earlier generation. A fault while the second pair is active (a broken live answer, a cursor that
+ * survives the change, or the run dying mid-check) must still leave every activation restored and the restore recorded.
+ */
+const pairs = [
+  'STRICT_COMPATIBILITY/MATCHING_SELECTIONS',
+  'STRICT_COMPATIBILITY/PRODUCT_LEVEL',
+  'BROAD_PRODUCT/MATCHING_SELECTIONS',
+  'BROAD_PRODUCT/PRODUCT_LEVEL',
+] as const;
+const reply = (status: number, body: string): Exchange => ({ body, elapsedMs: 1, status });
+const runMatrix = (fault: '' | 'broken' | 'stale' | 'dies') =>
+  Effect.gen(function* matrix() {
+    const search = yield* scriptedSearch(Scenario.WellBehaved);
+    const before = search.view();
+    const restart = Schema.encodeUnknownSync(Schema.fromJsonString(StorefrontConflictProblemSchema))(
+      yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'),
+    );
+    const encodePage = Schema.encodeUnknownSync(Schema.fromJsonString(StorefrontProductSearchResultsSchema));
+    const ask = (extra: JsonBody) =>
+      Effect.suspend(() => {
+        const { layer } = search.state.served;
+        const metricScope = layer.priceAvailabilityPolicy ?? 'MATCHING_SELECTIONS';
+        const second = layer.variantPolicy === 'STRICT_COMPATIBILITY' && metricScope === 'PRODUCT_LEVEL';
+        if (second && fault === 'dies' && extra['sort'] !== undefined) {
+          return Effect.die('the run dies while the second pair is active');
+        }
+        if (second && fault === 'broken') {
+          return Effect.succeed(reply(503, '{}'));
+        }
+        const issued = `generation-${String(search.state.generation)}`;
+        if (extra['cursor'] !== undefined && extra['cursor'] !== issued && !(second && fault === 'stale')) {
+          return Effect.succeed(reply(409, restart));
+        }
+        const one = extra['limit'] === 1;
+        const items = PRODUCTS.slice(0, one ? 1 : 2).map(listingItem(DEMO_QUERY));
+        const cursor = one ? { nextCursor: issued } : {};
+        const page = { ...cursor, items, metricScope, sort: 'RELEVANCE', state: 'results', total: 2 };
+        return Effect.succeed(reply(200, encodePage(page)));
+      });
+    const input = {
+      owner: search.owner,
+      queries: [DEMO_QUERY],
+      read: search.read,
+      storefrontAppId,
+      tenantId,
+      timeout: Duration.seconds(2),
+      token: 'zkabcdefghij',
+    };
+    const exit = yield* runPolicies({ ask, input, marketId: 'market', retail: {} }).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.exit,
+    );
+    const recorder = yield* ProofRecorder;
+    const steps = (yield* recorder.checks).map(({ step, verdict }) => [step, verdict]);
+    return { ...search, before, died: Exit.isFailure(exit), steps };
+  }).pipe(Effect.provide(ProofRecorderLive));
+it.live('activates all four policy pairs, restores each and records it, also when the second pair fails or dies', () =>
+  Effect.gen(function* policies() {
+    for (const fault of ['', 'broken', 'stale', 'dies'] as const) {
+      const result = yield* runMatrix(fault);
+      const activated = fault === 'dies' ? pairs.slice(0, 2) : pairs;
+      expect(result.died).toBe(fault === 'dies');
+      expect(result.steps).toContainEqual([
+        'retail: an unconfigured storefront uses strict compatibility and matching selections',
+        'PASS',
+      ]);
+      for (const [n, pair] of activated.entries()) {
+        const steps = stepsOf(pair);
+        expect(result.steps).toContainEqual([steps.left, 'PASS']);
+        expect(result.steps).toContainEqual([
+          steps.changed,
+          n === 1 && fault !== '' && fault !== 'dies' ? 'FAIL' : 'PASS',
+        ]);
+      }
+      expect(result.calls.filter((call) => call.startsWith('ACTIVATE'))).toHaveLength(activated.length);
+      expect(result.calls.filter((call) => call.startsWith('ROLLBACK'))).toHaveLength(activated.length);
+      expect(leftAsFound(result)).toBe(true);
+    }
   }),
 );

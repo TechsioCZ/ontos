@@ -59,15 +59,15 @@ const page = (ids: readonly string[], counts: Readonly<Record<string, number>>):
 const BEFORE = [
   page([inChild, inParent], { [tree.child]: 2, [tree.parent]: 2 }),
   // Prospective counts under a Category filter: adding the parent (OR) would answer both Products.
-  page([inChild], { [tree.child]: 1, [tree.parent]: 2 }),
+  page([inChild, inParent], { [tree.child]: 2, [tree.parent]: 2 }),
   page([], {}),
-  page([inChild, inParent], { [tree.child]: 1, [tree.parent]: 2 }),
+  page([inChild, inParent], { [tree.child]: 2, [tree.parent]: 2 }),
 ];
 const AFTER = [
-  page([inChild, inParent], { [tree.child]: 1, [tree.other]: 1, [tree.parent]: 1 }),
+  page([inChild, inParent], { [tree.child]: 2, [tree.other]: 2, [tree.parent]: 1 }),
   page([inParent], { [tree.other]: 2, [tree.parent]: 1 }),
-  page([inChild], { [tree.child]: 1, [tree.other]: 1 }),
-  page([inChild], { [tree.child]: 1 }),
+  page([inChild, inParent], { [tree.child]: 2, [tree.other]: 2 }),
+  page([inChild, inParent], { [tree.child]: 2 }),
 ];
 
 const noHttp = HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`));
@@ -103,7 +103,7 @@ const runScripted = (answers: Exchange[], committed = true) =>
     yield* TestClock.adjust(Duration.seconds(60));
     yield* Fiber.join(fiber);
     const checks = yield* (yield* ProofRecorder).checks;
-    return { asked, moved, verdicts: checks.map(({ verdict }) => verdict) };
+    return { asked, checks, moved, verdicts: checks.map(({ verdict }) => verdict) };
   });
 
 it.effect('passes the whole branch before the move and the new branches after it', () =>
@@ -118,7 +118,7 @@ it.effect('passes the whole branch before the move and the new branches after it
 
 it.effect('waits for the moved branch and fails an answer that keeps the old counts to the bound', () =>
   Effect.gen(function* stale() {
-    const old = page([inChild, inParent], { [tree.child]: 1, [tree.parent]: 2 });
+    const old = page([inChild, inParent], { [tree.child]: 2, [tree.parent]: 2 });
     const waited = yield* runScripted([...BEFORE, old, ...AFTER]);
     expect(waited.verdicts).toEqual(Array.from({ length: 8 }, () => 'PASS'));
     const { verdicts } = yield* runScripted([...BEFORE, ...Array.from({ length: 5 }, () => old), ...AFTER.slice(1)]);
@@ -143,7 +143,7 @@ it.effect('judges counts exactly: a missing bucket is zero and an over-count fai
     expect(word === undefined ? 'none' : judgeListing(BEFORE.at(3) ?? page([], {}), word.expected).verdict).toBe(
       'PASS',
     );
-    const overCounted = page([inChild, inParent], { [tree.child]: 1, [tree.parent]: 3 });
+    const overCounted = page([inChild, inParent], { [tree.child]: 2, [tree.parent]: 3 });
     expect(word === undefined ? 'none' : judgeListing(overCounted, word.expected).verdict).toBe('FAIL');
     // A page with more to come never proves membership.
     const partial: Exchange = {
@@ -160,3 +160,19 @@ it.effect('judges counts exactly: a missing bucket is zero and an over-count fai
     expect(judgeListing(partial, { productIds: [inChild] }).verdict).toBe('FAIL');
   }),
 );
+
+for (const duplicate of [true, false]) {
+  it.effect(`rejects two assignment paths as two ${duplicate ? 'hits' : 'counts'}`, () =>
+    Effect.gen(function* paths() {
+      const wrong = page(duplicate ? [inChild, inParent, inParent] : [inChild, inParent], {
+        [tree.parent]: duplicate ? 2 : 3,
+      });
+      const { checks, moved } = yield* runScripted([...Array.from({ length: 5 }, () => wrong), ...BEFORE.slice(1)]);
+      expect(moved).toBe(0);
+      expect(checks[0]).toMatchObject({
+        step: 'category branch: the parent lists and counts each Product once across assignment paths',
+        verdict: 'FAIL',
+      });
+    }).pipe(Effect.provide(ProofRecorderLive)),
+  );
+}

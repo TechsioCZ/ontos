@@ -12,10 +12,18 @@ import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api
 import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
 } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-code-evidence.mts';
-import { startDiscoveryGuest } from '../../integration/support/commerce-search-discovery-guest.mts';
-import { readDiscoveryGuest, runDiscoveryRetail } from '../../integration/support/commerce-search-discovery-retail.mts';
+import {
+  makeDiscoveryMetricClient,
+  startDiscoveryGuest,
+} from '../../integration/support/commerce-search-discovery-guest.mts';
+import {
+  openDiscoveryMetrics,
+  readDiscoveryGuest,
+  runDiscoveryRetail,
+} from '../../integration/support/commerce-search-discovery-retail.mts';
 
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 export const catalog = {
@@ -24,7 +32,8 @@ export const catalog = {
   permitted: randomUUID(),
   permittedVariant: randomUUID(),
 };
-const storefront = { bearer: Redacted.make('offline-storefront'), d24BaseUrl: 'https://edge.invalid/edge-api' };
+const storefrontToken = 'offline-storefront';
+const storefront = { bearer: Redacted.make(storefrontToken), d24BaseUrl: 'https://edge.invalid/edge-api' };
 export const initialToken = 'offline-before-enrollment';
 const machine = { principalId: randomUUID(), secret: Redacted.make('offline-machine-key') };
 const shellBaseUrl = 'https://shell.invalid/shell-super-app-api';
@@ -69,7 +78,12 @@ export const exactSku = {
   matches: [{ code: 'SKU', historical: false, kind: 'code' }],
 };
 const packageGtin = { ...title, matches: [{ code: 'GTIN', historical: false, kind: 'code' }] };
-export const page = (item: Schema.JsonObject) => ({ items: [item], sort: 'RELEVANCE', state: 'results' });
+export const page = (item: Schema.JsonObject) => ({
+  items: [item],
+  sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
+  state: 'results',
+});
 const subjectNames = [
   'Kameninová sada bílá',
   'Kameninová sada modrá',
@@ -83,6 +97,7 @@ export const subjectPage = (signed: boolean) => {
   return {
     items: order.map((index) => ({ ...title, name: subjectNames[index], productId: limitProductIds[index] })),
     sort: 'TITLE_ASC',
+    sorts: discoveryOfferedSorts,
     state: 'results',
     total: signed ? 5 : 6,
   };
@@ -94,7 +109,7 @@ export const signedPage = (first: boolean) => {
   return { ...full, items: first ? full.items.slice(0, 3) : full.items.slice(3) };
 };
 const limitQuery = 'Kameninová sada';
-const storefrontAuthorization = 'Bearer offline-storefront';
+const storefrontAuthorization = `Bearer ${storefrontToken}`;
 /** Categories and Content are public: the same for a Guest and a signed-in shopper. */
 const categories = discoveryLimitCorpus.categories.map((name) => ({
   categoryId: randomUUID(),
@@ -140,8 +155,13 @@ const requestText = (request: HttpClientRequest.HttpClientRequest) =>
     Match.orElse(() => ''),
   );
 
-const problem = Effect.fnUntraced(function* problem(
-  code: 'CUSTOMER_SESSION_REQUIRED' | 'PROFILE_ACCESS_DENIED' | 'SEARCH_UNAVAILABLE',
+export const problem = Effect.fnUntraced(function* problem(
+  code:
+    | 'CUSTOMER_SESSION_REQUIRED'
+    | 'OWNER_SERVICE_TIMEOUT'
+    | 'PROFILE_ACCESS_DENIED'
+    | 'SEARCH_UNAVAILABLE'
+    | 'PRODUCT_DATA_UNAVAILABLE',
 ) {
   const correlation = randomUUID();
   const body = yield* makeStorefrontProblem({ code }, correlation);
@@ -183,9 +203,12 @@ export const attributionReader = (matches: (params: readonly unknown[]) => boole
 export const journey = (
   change: (stage: string, reply: Reply, afterFirst: boolean) => Reply | 'offline' = (_stage, reply) => reply,
   failAt?: 'disclosure' | 'revoke',
+  searchTranscript = Effect.succeed(''),
+  metricFailure?: Reply,
+  stockOnly = false,
 ) => {
   const events: string[] = [];
-  let recovering = false;
+  let currentToken = storefrontToken;
   const step = (stage: 'disclosure' | 'revoke') =>
     Effect.suspend(() => {
       events.push(stage);
@@ -224,6 +247,31 @@ export const journey = (
     };
     return { answer, stage: `${signed ? 'retail' : 'guest'}:${route}` };
   });
+  const stock =
+    metricFailure?.body['code'] === 'PRODUCT_DATA_UNAVAILABLE'
+      ? ({ filters: { stock: { inStock: true } }, stock: { marketId: retailMarketId } } as const)
+      : undefined;
+  const pricedQuery = { ...(stock ?? { filters: { price: { max: '200' } } }), sort: 'PRICE_ASC' } as const;
+  const metricReply = (payload: Schema.JsonObject) => {
+    const selection = {
+      locale: 'cs-CZ',
+      query: limitQuery,
+      retail: { marketId: retailMarketId, retailProfileId: retail.profileId },
+    };
+    if (metricFailure !== undefined && payload['sort'] === 'PRICE_ASC') {
+      expect(payload).toStrictEqual({
+        ...selection,
+        ...pricedQuery,
+        retail: { ...selection.retail, pricing: 'one_unit' },
+      });
+      return { answer: Effect.succeed(metricFailure), stage: 'metric' };
+    }
+    if (stock && Object.hasOwn(payload, 'stock')) {
+      expect(payload).toStrictEqual({ ...selection, sort: 'TITLE_ASC', stock: stock.stock });
+      return { answer: problem('PRODUCT_DATA_UNAVAILABLE'), stage: 'stock-only' };
+    }
+    return null;
+  };
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
       const { headers } = request;
@@ -247,9 +295,10 @@ export const journey = (
         expect(headers['authorization']).toBe(`Basic ${credentials}`);
         expect(headers['ontos-customer-session']).toBeUndefined();
         expect(requestText(request)).toBe('grant_type=client_credentials');
+        currentToken = events.includes('oauth') ? storefrontToken : initialToken;
         return yield* send('oauth', {
           body: {
-            access_token: recovering ? 'offline-storefront' : initialToken,
+            access_token: currentToken,
             expires_in: 300,
             token_type: 'Bearer',
           },
@@ -274,8 +323,7 @@ export const journey = (
         return yield* send(stage, answer);
       }
       expect(url.href).toBe(`${storefront.d24BaseUrl}/storefront/v1/product-searches`);
-      const unavailable = events.includes('oauth') && !recovering;
-      expect(headers['authorization']).toBe(unavailable ? `Bearer ${initialToken}` : storefrontAuthorization);
+      expect(headers['authorization']).toBe(`Bearer ${currentToken}`);
       expect(headers['ontos-channel']).toBe('B2C');
       expect(headers['origin']).toBeUndefined();
       const question = Match.value(payload['query']).pipe(
@@ -292,7 +340,13 @@ export const journey = (
       const session = headers['ontos-customer-session'];
       if (signed) {
         const selection = { ...query, retail: { marketId: retailMarketId, retailProfileId: retail.profileId } };
-        if (question === 'subject' && Object.hasOwn(payload, 'limit')) {
+        const metric = metricReply(payload);
+        if (metric !== null) {
+          expect(session).toBe(cookie);
+          return yield* send(metric.stage, yield* metric.answer);
+        }
+        if (Object.hasOwn(payload, 'limit')) {
+          expect(question).toBe('subject');
           expect(session).toBe(cookie);
           const first = !Object.hasOwn(payload, 'cursor');
           const requestPage = { ...selection, limit: 3 };
@@ -320,7 +374,7 @@ export const journey = (
       } else {
         expect(session).toBeUndefined();
         expect(payload).toStrictEqual(query);
-        if (unavailable) {
+        if (currentToken === initialToken) {
           expect(question).toBe('title');
           return yield* send('unavailable:title', yield* problem('SEARCH_UNAVAILABLE'));
         }
@@ -340,6 +394,7 @@ export const journey = (
     limitProductIds,
     marketId: retailMarketId,
     retail: { ...retail, revokeAccess: step('revoke') },
+    searchTranscript,
     verifyDisclosure: step('disclosure'),
   };
   const packaging = (projectionRevision: string, refused?: 'before' | 'after') => {
@@ -376,15 +431,20 @@ export const journey = (
         shellBaseUrl,
         storefront: machine,
       }).pipe(
-        Effect.flatMap((finish) => {
-          recovering = true;
-          return finish(projectionRevision);
-        }),
+        Effect.flatMap((finish) => finish(projectionRevision)),
         Effect.map(({ guestProof }) => guestProof),
         Effect.provideService(HttpClient.HttpClient, client),
       ),
     packaging,
-    run: (projectionRevision: string) =>
-      runDiscoveryRetail({ ...input, projectionRevision }).pipe(Effect.provideService(HttpClient.HttpClient, client)),
+    run: (projectionRevision: string, beforeMetric = Effect.void) =>
+      (metricFailure === undefined
+        ? runDiscoveryRetail({ ...input, projectionRevision }, Effect.void).pipe(Effect.map(({ proof }) => proof))
+        : makeDiscoveryMetricClient({ d24BaseUrl: storefront.d24BaseUrl, shellBaseUrl, storefront: machine }).pipe(
+            Effect.flatMap((shop) => openDiscoveryMetrics({ ...input, ...shop, projectionRevision })),
+            Effect.tap(() => beforeMetric),
+            Effect.flatMap((read) => (stockOnly ? read.stockOnly() : read.listing(pricedQuery, 'matching'))),
+            Effect.andThen(() => Effect.die('Expected metric refusal')),
+          )
+      ).pipe(Effect.provideService(HttpClient.HttpClient, client)),
   };
 };

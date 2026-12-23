@@ -16,7 +16,7 @@ import type {
 import type { StorefrontCounterpartyInvitationCreateRequest } from '@app/commerce-storefront-api-contracts/counterparty-invitation';
 import { StorefrontContentSchema } from '@app/commerce-storefront-api-contracts/product-content';
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
-import { PublishedContentSchema } from '@app/content-contracts/published-projection';
+import { namedCatalog, PublishedContentSchema } from '@app/content-contracts/published-projection';
 import {
   ConfigProvider,
   Context,
@@ -45,7 +45,7 @@ import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel
 import { ContentCursorRefused, openContentCursor, sealContentCursor } from '../../api/ingress/content-cursor.ts';
 import type { ContentCursorBinding } from '../../api/ingress/content-cursor.ts';
 import { contentOutcomeRefusals, mapContentReadFailure } from '../../api/ingress/content-outcome-mapping.ts';
-import { namedCatalog, projectContent } from '../../api/ingress/content-withholding.ts';
+import { projectContent } from '../../api/ingress/content-withholding.ts';
 import type { ShownCatalog } from '../../api/ingress/content-withholding.ts';
 import { answerChanges, answerList, answerRead, answerVariantRead } from '../../api/application/read-content.ts';
 import {
@@ -518,9 +518,33 @@ describe('Content routes', () => {
         [publishedRead]: () => Response.json(publishedOf()),
       });
       expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([publishedRead, productListing]);
-      expect(calls[0]?.body).toStrictEqual({ context: {}, language: 'cs-CZ', use: { useKey: 'about-us' } });
+      expect(calls[0]?.body).toStrictEqual({
+        context: {},
+        language: 'cs-CZ',
+        use: { useKey: 'about-us' },
+      });
       expect(calls[1]?.body).toStrictEqual({ productIds: expect.arrayContaining([shownProduct, hiddenProduct]) });
       expect('answer' in result && JSON.stringify(result.answer)).not.toContain(hiddenProduct);
+    }),
+  );
+
+  it.effect('asks for public media ids only as the application the Registry confirmed, never unscoped', () =>
+    Effect.gen(function* asksAsApplication() {
+      const storefrontApplicationId = '6f1c2b1e-5d0a-4f43-9a52-2a3f2c8d9b10';
+      const owners = {
+        [productListing]: () =>
+          Response.json({
+            channel: 'B2C',
+            disclosableProductIds: [shownProduct],
+            marketId: tenantId,
+            outcome: 'EVALUATED',
+          }),
+        [publishedRead]: () => Response.json(publishedOf()),
+      };
+      const confirmed = yield* run((channel) => read({ ...channel, storefrontApplicationId }), owners);
+      expect(confirmed.calls[0]?.body).toMatchObject({ mediaPublicUse: { storefrontApplicationId } });
+      const unconfirmed = yield* run(read, owners);
+      expect(unconfirmed.calls[0]?.body).not.toHaveProperty('mediaPublicUse');
     }),
   );
 

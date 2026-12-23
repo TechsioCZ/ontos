@@ -12,7 +12,7 @@ import {
   GuestPreviewPolicyConflictProblemSchema,
   GuestPreviewPolicyProblemSchema,
   GuestPreviewUnavailableProblemSchema,
-} from '../shared/apis/guest-preview.ts';
+} from '@app/commerce-search-contracts/guest-preview';
 import { guestPreviewRead } from '../src/api/guest-preview.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

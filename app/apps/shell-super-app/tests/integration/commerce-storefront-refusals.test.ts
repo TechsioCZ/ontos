@@ -100,10 +100,18 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
   const acceptance = { claimProof: 'refused-claim-proof-0000', proofReference: 'refused-proof-reference' };
   // A Search question (ADR-0037, decision 8, proposed) is the whole question as its body.
   const question = { locale: 'cs-CZ', query: 'refused question' };
+  // The Guest preview question carries a receipt no staff member was issued; Search refuses it.
+  const preview = {
+    ...question,
+    executionNonce: id,
+    receipt: 'current.QUJDREVGR0hJSktM.bW5vcHFyc3R1dnd4eXo',
+    revisionId: id,
+  };
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
     ['search.full', question],
     ['search.list', question],
+    ['search.preview', preview],
     ['search.suggestions', question],
     ['counterparty-invitation.create', invitation],
     [
@@ -447,8 +455,11 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
       'contents.variant-read',
       'contents.list',
       'contents.changes',
+      // The signed-in buyer's own invoices: the route names no subject.
+      'invoices.list',
       'search.list',
       'search.full',
+      'search.preview',
       'search.suggestions',
       'markets.list',
       'customer-enrollments.start',

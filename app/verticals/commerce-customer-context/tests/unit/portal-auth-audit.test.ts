@@ -2,14 +2,12 @@ import { Array as EffectArray, Effect, Order, Redacted, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { COMMERCE_PORTAL_AUTH_AUDIT_SCHEMA_VERSION } from '../../src/portal-auth/audit/audit-contracts.ts';
-import type { CommercePortalAuthAuditOutcome } from '../../src/portal-auth/audit/audit-contracts.ts';
 import {
   COMMERCE_PORTAL_AUTH_SESSION_OUTCOMES,
   commercePortalAuthAuditRecord,
   commercePortalAuthAuditRow,
   commercePortalAuthSessionOutcomeClass,
   commercePortalAuthSignInAuditEvent,
-  commercePortalAuthSignInEventType,
 } from '../../src/portal-auth/audit/audit-mapping.ts';
 import type { CommercePortalAuthSessionOutcomeName } from '../../src/portal-auth/audit/audit-mapping.ts';
 import { commercePortalAuthSubjectDigest, recordCommercePortalAuthAudit } from '../../src/portal-auth/audit/audit.ts';
@@ -44,26 +42,13 @@ const SIGN_IN_OUTCOME_BY_CLASS = {
   verification_required: 'VERIFICATION_REQUIRED',
 } as const satisfies Readonly<Record<string, CommercePortalAuthSessionOutcomeName>>;
 
-const signInOutcomeClasses: readonly CommercePortalAuthAuditOutcome[] = Object.values(SIGN_IN_OUTCOME_BY_CLASS).map(
-  (outcomeName) => commercePortalAuthSessionOutcomeClass(outcomeName),
-);
-
-it('maps every lifecycle outcome name onto exactly one audit outcome class', () => {
-  const classes = COMMERCE_PORTAL_AUTH_SESSION_OUTCOMES.map((outcome) =>
-    commercePortalAuthSessionOutcomeClass(outcome),
-  );
-  expect(classes).toHaveLength(COMMERCE_PORTAL_AUTH_SESSION_OUTCOMES.length);
+it('classifies lifecycle outcomes outside ordinary sign-in for audit', () => {
   expect(new Set(COMMERCE_PORTAL_AUTH_SESSION_OUTCOMES).size).toBe(COMMERCE_PORTAL_AUTH_SESSION_OUTCOMES.length);
-  for (const outcomeClass of signInOutcomeClasses) {
-    expect(classes).toContain(outcomeClass);
-  }
-});
-
-it('publishes an admitted sign-in and a refused sign-in as distinct schema-versioned facts', () => {
-  expect(commercePortalAuthSignInEventType('success')).toBe('commerce.portal-auth.session-signed-in.v1');
-  for (const outcomeClass of signInOutcomeClasses.filter((value) => value !== 'success')) {
-    expect(commercePortalAuthSignInEventType(outcomeClass)).toBe('commerce.portal-auth.session-sign-in-failed.v1');
-  }
+  expect(commercePortalAuthSessionOutcomeClass('MFA_REQUIRED')).toBe('mfa_required');
+  expect(commercePortalAuthSessionOutcomeClass('SESSION_EXPIRED')).toBe('session_expired');
+  expect(commercePortalAuthSessionOutcomeClass('SESSION_IDENTIFIER_ROTATED')).toBe('success');
+  expect(commercePortalAuthSessionOutcomeClass('SESSION_REFRESHED')).toBe('success');
+  expect(commercePortalAuthSessionOutcomeClass('SESSION_REVOKED')).toBe('session_revoked');
 });
 
 it('produces exactly one record per sign-in outcome class, carrying only safe fields', () => {
@@ -75,6 +60,11 @@ it('produces exactly one record per sign-in outcome class, carrying only safe fi
       subjectDigest: digest,
     });
     expect(event.outcome).toBe(outcomeClass);
+    expect(event.eventType).toBe(
+      outcomeClass === 'success'
+        ? 'commerce.portal-auth.session-signed-in.v1'
+        : 'commerce.portal-auth.session-sign-in-failed.v1',
+    );
     expect(event.operation).toBe('sign-in');
     expect(event.occurredAt).toStrictEqual(occurredAt);
     const record = commercePortalAuthAuditRecord(event);

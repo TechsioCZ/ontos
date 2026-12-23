@@ -24,5 +24,13 @@
     "tests",
     "drizzle.config.ts",
     "*.config.ts"
+  ],
+  "references": [
+    {
+      "path": "../../scripts/tsconfig.migration-reader.json"
+    },
+    {
+      "path": "../../scripts/integration/support/tsconfig.core-media-observations.json"
+    }
   ]
 }

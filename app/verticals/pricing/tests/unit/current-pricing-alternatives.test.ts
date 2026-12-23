@@ -3,6 +3,7 @@ import {
   PricingPurchaseContextVerificationResponseSchema,
 } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import {
+  OperationContextUnavailable,
   buildInstalledModuleCatalog,
   defineTenantModuleEntrypoint,
   projectOntosModuleOperationContracts,
@@ -21,7 +22,7 @@ import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contrac
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -153,11 +154,19 @@ const decodeVerification = Schema.decodeUnknownSync(
   Schema.fromJsonString(PricingPurchaseContextVerificationRequestSchema),
 );
 const unexpected = () => Effect.die('No publication without the remaining owner proofs');
+const AuthorityChangeSchema = Schema.Literals(['revoked', 'substituted', 'stale', 'expired', 'missing']);
+type AuthorityChange = typeof AuthorityChangeSchema.Type;
 const customerContext = (
   denySecond = false,
   firstExpiry: string | null = null,
   secondExpiry: string | null = null,
   observation?: string,
+  issuing: Effect.Effect<void> = Effect.void,
+  confirmation?: (
+    call: number,
+  ) =>
+    | { change: AuthorityChange | undefined; observedAt: ReturnType<typeof instant>; validTo: string | null }
+    | undefined,
 ) => {
   const verifications: ReturnType<typeof decodeVerification>[] = [];
   let issued = 0;
@@ -169,10 +178,12 @@ const customerContext = (
       expect(input.compositionRevision).toBe(testCompositionRevision);
       expect(input.requestCorrelation).toBe(scope.correlationId);
       issued += 1;
-      return Effect.succeed({
-        baseUrl: new URL('https://owner.example.test'),
-        credential: Redacted.make(`Bearer grant-${issued}`),
-      });
+      return issuing.pipe(
+        Effect.as({
+          baseUrl: new URL('https://owner.example.test'),
+          credential: Redacted.make(`Bearer grant-${issued}`),
+        }),
+      );
     },
   });
   const answer: typeof globalThis.fetch = (input, init) => {
@@ -180,8 +191,13 @@ const customerContext = (
     const body = init?.body;
     const request = decodeVerification(ArrayBuffer.isView(body) ? new TextDecoder().decode(body) : body);
     verifications.push(request);
+    const fresh = confirmation?.(calls.length);
+    if (fresh?.change === 'missing') {
+      return Promise.resolve(Response.json({}, { status: 503 }));
+    }
+    const initialExpiry = calls.length === 1 ? firstExpiry : secondExpiry;
     const response = Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)(
-      denySecond && calls.length === 2
+      (denySecond && calls.length === 2) || fresh?.change === 'revoked'
         ? {
             outcome: 'PURCHASE_CONTEXT_MISMATCH',
             reason: 'GUEST_NOT_AUTHORIZED',
@@ -191,15 +207,16 @@ const customerContext = (
             evidence: {
               currentness: {
                 evaluatedAt: request.operationTime,
-                observedAt: observation ?? request.operationTime,
+                observedAt: fresh?.observedAt ?? observation ?? request.operationTime,
                 validFrom: request.operationTime,
-                validTo: calls.length === 1 ? firstExpiry : secondExpiry,
+                validTo: fresh === undefined ? initialExpiry : fresh.validTo,
               },
               ownerRef: request.purchasingContext.contextRef,
               ownerRevisionRef: request.purchasingContext.contextRevision,
               subjectAuthority: {
                 guestEvidenceAuthorityRef: 'guest-evidence:1696',
-                guestSessionAuthorityRef: 'guest-session:1696',
+                guestSessionAuthorityRef:
+                  fresh?.change === 'substituted' ? 'guest-session:other' : 'guest-session:1696',
                 kind: 'GUEST',
                 subject: request.subject,
                 subjectAuthorityRevisionRef: 'guest-revision:1696',
@@ -276,9 +293,10 @@ const compare = (
   principal: OperationalScope,
   revision: string | undefined,
   evaluate = evaluateCurrentPricingAlternatives,
+  read: ReadOwnerTransaction = transaction,
 ) =>
   prepareCurrentPricingAlternatives(purchases, principal, revision).pipe(
-    Effect.flatMap((prepared) => evaluate(prepared, transaction, principal)),
+    Effect.flatMap((prepared) => evaluate(prepared, read, principal)),
   );
 
 const choice = (occurrenceId: string) =>
@@ -409,9 +427,10 @@ const compareTiers = Effect.gen(function* independentTiers() {
   const customerOwner = customerContext(false, null, null, currencySupport.observedAt);
   const observations: string[] = [];
   const constructions: string[] = [];
+  const readers = new Set<ReadOwnerTransaction>();
   const evaluate = makeCurrentPricingAlternativesEvaluator(
     (tx, principal, revision, requirements) => {
-      expect(tx).toBe(transaction);
+      readers.add(tx);
       expect(principal).toBe(scope);
       expect(revision).toBe(testCompositionRevision);
       expect(requirements).toBe(currentPricingAlternativesRequirements);
@@ -427,7 +446,7 @@ const compareTiers = Effect.gen(function* independentTiers() {
       });
     },
     (tx, principal, revision) => {
-      expect(tx).toBe(transaction);
+      readers.add(tx);
       expect(principal).toBe(scope);
       expect(revision).toBe(testCompositionRevision);
       constructions.push('fence');
@@ -467,9 +486,15 @@ const compareTiers = Effect.gen(function* independentTiers() {
     expect(call.headers.get('x-correlation-id')).toBe(scope.correlationId);
     expect(call.headers.get('x-ontos-composition-revision')).toBe(testCompositionRevision);
   }
-  expect(observations).toEqual(['A:verification:1', 'A:verification:1', 'B:verification:2', 'B:verification:2']);
+  expect(readers.size).toBe(1);
+  expect(observations.toSorted()).toEqual([
+    'A:verification:1',
+    'A:verification:1',
+    'B:verification:2',
+    'B:verification:2',
+  ]);
   expect(constructions.toSorted()).toEqual(['fence', 'source']);
-  expect(unitPrices).toEqual(['A:100', 'A:100', 'B:100', 'B:100']);
+  expect(unitPrices.toSorted()).toEqual(['A:100', 'A:100', 'B:100', 'B:100']);
   expect([...tierPrices]).toEqual([]);
   const factory = yield* CurrentPricingDecisionEvaluationFactory;
   const fence = pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead(transaction, scope, testCompositionRevision);
@@ -501,7 +526,7 @@ const compareTiers = Effect.gen(function* independentTiers() {
   const other = purchaseFor([distinct]);
   exactLookups.length = 0;
   expect(yield* run([left, other])).toEqual({ kind: 'unavailable' });
-  expect(exactLookups).toEqual([variant, variant, otherVariant, otherVariant]);
+  expect(exactLookups.toSorted()).toEqual([variant, variant, otherVariant, otherVariant].toSorted());
 
   const { validUntil } = a.catalog.evidence;
   assert(validUntil !== undefined);
@@ -670,15 +695,22 @@ const absenceProof = ({
   return priceStartsAt === undefined ? proof : { ...proof, priceStartsAt: DateTime.makeUnsafe(start + priceStartsAt) };
 };
 const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* runPublicationBatch(
-  purchases: readonly [PublicationPurchase, PublicationPurchase],
+  purchases: readonly [PublicationPurchase, ...PublicationPurchase[]],
   {
     absentAt,
     again = 90,
+    authorityChange,
+    duringConfirmation,
+    duringEvaluation,
+    duringPreparation = Effect.void,
     firstDispatch = 50,
     firstReturn = 60,
+    instantOverride,
+    issuing,
     observation = 50,
     outcomes = {},
     priceStartsAt,
+    read = transaction,
     reconfirmed = 'absent',
     release = 99,
     retainedExpiry,
@@ -691,13 +723,20 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
     absentAt?: number;
     /** When a purchase evaluated a second time returns. */
     again?: number;
+    authorityChange?: AuthorityChange;
+    duringConfirmation?: Effect.Effect<void>;
+    duringEvaluation?: (id: string, readers: readonly ReadOwnerTransaction[]) => Effect.Effect<void>;
+    duringPreparation?: Effect.Effect<void>;
     firstDispatch?: number;
     firstReturn?: number;
+    instantOverride?: number;
+    issuing?: Effect.Effect<void>;
     observation?: number;
     /** What the ordinary evaluation proves instead of a price, per occurrence. */
-    outcomes?: Partial<Record<'A' | 'B', ProvenInstead>>;
+    outcomes?: Partial<Record<string, ProvenInstead>>;
     /** When a price of an absent purchase's exact key starts. */
     priceStartsAt?: number;
+    read?: ReadOwnerTransaction;
     /** What a second evaluation of an absent purchase proves: the same absence, a price, or another absence. */
     reconfirmed?: 'absent' | 'priced' | 'changed';
     release?: number;
@@ -708,46 +747,92 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
     secondValidation?: number;
   } = {},
 ) {
+  const readers: ReadOwnerTransaction[] = [];
   const requests = purchases.map(({ purchase }) => purchase);
+  const indices = new Map(requests.map((item, index) => [item.decision.lines[0]?.occurrenceId, index]));
   const evaluate = makeCurrentPricingAlternativesEvaluator(
-    () => TestClock.setTime(start + firstDispatch).pipe(Effect.as({ loadFresh: unexpected })),
-    pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead,
+    (reader) => {
+      readers.push(reader);
+      return TestClock.setTime(start + firstDispatch).pipe(Effect.as({ loadFresh: unexpected }));
+    },
+    (reader, principal, revision) => {
+      readers.push(reader);
+      return pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead(reader, principal, revision);
+    },
   );
-  const owner = customerContext(false, instant(100), secondExpiry, instant(observation));
+  let observedAt = '';
+  let absenceStarted = false;
+  const owner = customerContext(
+    false,
+    instant(100),
+    secondExpiry,
+    instant(observation),
+    Effect.gen(function* issue() {
+      if (issuing !== undefined) {
+        yield* issuing;
+      }
+      observedAt = DateTime.formatIso(yield* DateTime.now);
+      if (absenceStarted && authorityChange === 'expired') {
+        yield* TestClock.setTime(start + 100);
+      }
+    }),
+    (call) =>
+      call <= requests.length
+        ? undefined
+        : {
+            change: absenceStarted ? authorityChange : undefined,
+            observedAt: authorityChange === 'stale' ? instant(59) : observedAt,
+            validTo: outcomes['A'] === 'absent' && call === requests.length + 1 ? instant(100) : secondExpiry,
+          },
+  );
   yield* TestClock.setTime(start + 50);
   let confirmations = 0;
   let evaluations = 0;
   const evaluated = new Map<string, number>();
-  const result = yield* compare(requests, scope, testCompositionRevision, evaluate).pipe(
+  const result = yield* compare(requests, scope, testCompositionRevision, evaluate, read).pipe(
     Effect.provideService(CurrentPricingDecisionEvaluationFactory, {
       make: () => ({ evaluate: unexpected }),
       makeScoped: () => ({
         confirmThrough: () =>
           Effect.gen(function* replay() {
             confirmations += 1;
+            const ordinal = confirmations;
+            if (duringConfirmation !== undefined) {
+              yield* duringConfirmation;
+            }
             yield* TestClock.setTime(start + (confirmations === 1 ? Math.max(80, secondReturn) : release));
-            if (confirmations === 2 && secondProof !== undefined) {
+            if (ordinal === 2 && secondProof !== undefined) {
               return instant(secondProof);
             }
             return DateTime.formatIso(yield* DateTime.now);
           }),
-        evaluation: {
-          evaluate: ({ decision, subject }, { purchaseContextEvidence }) =>
-            Effect.gen(function* resolve() {
+        prepare: ({ decision, subject }, { purchaseContextEvidence }) =>
+          Effect.as(duringPreparation, {
+            publish: Effect.gen(function* resolve() {
               evaluations += 1;
               const occurrenceId = decision.lines[0]?.occurrenceId;
               assert(occurrenceId !== undefined);
               const first = occurrenceId === 'A';
-              const request = owner.verifications[first ? 0 : 1];
-              assert(request !== undefined);
+              const index = indices.get(occurrenceId);
+              assert(index !== undefined);
+              const item = purchases[index];
+              const request = owner.verifications[index];
+              assert(request !== undefined && item !== undefined);
+              expect(purchaseContextEvidence.verificationRef).toBe(`verification:${index + 1}`);
+              if (duringEvaluation !== undefined) {
+                yield* duringEvaluation(occurrenceId, readers);
+              }
+              if (outcomes[occurrenceId] === 'absent') {
+                absenceStarted = true;
+              }
               const validatedAt = instant(first ? 50 : secondValidation);
               const repeated = (evaluated.get(occurrenceId) ?? 0) > 0;
               evaluated.set(occurrenceId, (evaluated.get(occurrenceId) ?? 0) + 1);
               const firstTime = first ? firstReturn : secondReturn;
               yield* TestClock.setTime(start + (repeated ? again : firstTime));
-              const { commercialTotal, projection, verificationMaterial } = purchases[first ? 0 : 1];
+              const { commercialTotal, projection, verificationMaterial } = item;
               expect(decision).toEqual(commercialTotal.decision);
-              const proven = provenOutcome(outcomes[first ? 'A' : 'B'], repeated, reconfirmed);
+              const proven = provenOutcome(outcomes[occurrenceId], repeated, reconfirmed);
               if (proven === 'configuration') {
                 return {
                   kind: 'NON_RESOLVED' as const,
@@ -761,7 +846,8 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
               }
               if (proven !== undefined) {
                 // An absence proven for the other purchase's decision is not an answer for this one.
-                const absentFor = proven === 'absent' ? decision : purchases[first ? 1 : 0].commercialTotal.decision;
+                const absentFor =
+                  proven === 'absent' ? decision : (purchases[first ? 1 : 0] ?? purchases[0]).commercialTotal.decision;
                 const proof = absenceProof({
                   absentAt,
                   changed: repeated && reconfirmed === 'changed',
@@ -817,8 +903,13 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
                 },
                 projection,
               };
-            }),
-        },
+            }).pipe(
+              Effect.zipWith(DateTime.now, (answer, now) => ({
+                confirmedThrough: instantOverride === undefined ? DateTime.formatIso(now) : instant(instantOverride),
+                result: answer,
+              })),
+            ),
+          }),
       }),
     }),
     ...owner.services,
@@ -826,7 +917,152 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
   return { confirmations, evaluations, result };
 });
 
+// Probe the short transaction boundary without a database: each probe ends in the expected owner refusal.
+const refused = new OperationContextUnavailable({ code: 'operation_context_unavailable', reason: 'Probe only' });
+const probe = (read: ReadOwnerTransaction) =>
+  read(unexpected).pipe(
+    Effect.flip,
+    Effect.map((failure) => expect(failure).toBe(refused)),
+  );
+const sixAlternatives = Effect.fn('Pricing.testConcurrentAlternatives')(function* sixAlternatives() {
+  const purchases = [
+    yield* publicationPurchase('A'),
+    boundableByAbsence(yield* publicationPurchase('B')),
+    yield* publicationPurchase('C'),
+    yield* publicationPurchase('D'),
+    boundableByAbsence(yield* publicationPurchase('E')),
+    yield* publicationPurchase('F'),
+  ] as const;
+  let active = 0;
+  let peak = 0;
+  let sql = 0;
+  let peakSql = 0;
+  let statements = 0;
+  const read: ReadOwnerTransaction = () =>
+    Effect.gen(function* statement() {
+      sql += 1;
+      peakSql = Math.max(peakSql, sql);
+      yield* Effect.yieldNow;
+      statements += 1;
+      sql -= 1;
+      return yield* refused;
+    });
+  const gates = yield* Effect.all(purchases.map(() => Deferred.make<boolean>()));
+  const completed: string[] = [];
+  let issuing = 0;
+  let preparing = 0;
+  let peakPreparation = 0;
+  let prepared = 0;
+  let peakIssuance = 0;
+  let issued = 0;
+  const batch = yield* runPublicationBatch(purchases, {
+    duringEvaluation: (id, readers) =>
+      Effect.gen(function* overlap() {
+        active += 1;
+        peak = Math.max(peak, active);
+        expect({ prepared, preparing }).toEqual({ prepared: 6, preparing: 0 });
+        expect(readers).toHaveLength(2);
+        yield* Effect.forEach(readers, probe, { concurrency: 2, discard: true });
+        const index = 'ABCDEF'.indexOf(id);
+        const gate = gates[index];
+        const previous = gates[index - 1];
+        assert(gate !== undefined);
+        if (index % 3 !== 2) {
+          yield* Deferred.await(gate);
+        }
+        completed.push(id);
+        active -= 1;
+        if (index % 3 !== 0 && previous !== undefined) {
+          yield* Deferred.succeed(previous, true);
+        }
+      }),
+    duringPreparation: Effect.gen(function* loadOwners() {
+      expect({ issued, peakIssuance }).toEqual({ issued: 6, peakIssuance: 3 });
+      preparing += 1;
+      peakPreparation = Math.max(peakPreparation, preparing);
+      yield* Effect.yieldNow;
+      preparing -= 1;
+      prepared += 1;
+    }),
+    issuing: Effect.gen(function* issueGrant() {
+      issuing += 1;
+      peakIssuance = Math.max(peakIssuance, issuing);
+      yield* Effect.yieldNow;
+      issuing -= 1;
+      issued += 1;
+    }),
+    outcomes: { B: 'absent', E: 'absent' },
+    read,
+    release: 80,
+  });
+  expect(completed).toEqual(['C', 'B', 'A', 'F', 'E', 'D']);
+  expect(peakPreparation).toBe(6);
+  expect({ peak, peakSql, statements }).toEqual({ peak: 3, peakSql: 1, statements: 12 });
+  expect(batch).toMatchObject({
+    // The second wave starts at the cut. Only the two earlier prices need another fence.
+    confirmations: 2,
+    evaluations: 6,
+    result: {
+      kind: 'verified',
+      noApplicablePrice: [{ occurrenceId: 'B' }, { occurrenceId: 'E' }],
+      prices: ['A', 'C', 'D', 'F'].map((occurrenceId) => ({
+        observedAt: instant(occurrenceId === 'A' ? 50 : 60),
+        occurrenceId,
+      })),
+    },
+  });
+  const started = yield* Deferred.make<boolean>();
+  const siblingCancelled = yield* Deferred.make<boolean>();
+  const waiting = yield* Deferred.make<boolean>();
+  const events: string[] = [];
+  const failingRead: ReadOwnerTransaction = () =>
+    Effect.gen(function* slowStatement() {
+      events.push('started');
+      yield* Deferred.succeed(started, true);
+      yield* Deferred.await(siblingCancelled);
+      events.push('drained');
+      return yield* refused;
+    });
+  const failure = yield* runPublicationBatch(purchases, {
+    duringEvaluation: (id, [source, fence]) =>
+      Effect.gen(function* contend() {
+        assert(source !== undefined && fence !== undefined);
+        if (id === 'A') {
+          yield* probe(source);
+          return;
+        }
+        if (id === 'B') {
+          yield* Deferred.await(waiting);
+          yield* Effect.yieldNow;
+          events.push('failed');
+          return;
+        }
+        expect(id).toBe('C');
+        yield* Deferred.await(started);
+        events.push('waiting');
+        yield* Deferred.succeed(waiting, true);
+        yield* probe(fence).pipe(
+          Effect.onInterrupt(() => {
+            events.push('cancelled');
+            return Deferred.succeed(siblingCancelled, true).pipe(Effect.asVoid);
+          }),
+        );
+      }),
+    outcomes: { B: 'configuration' },
+    read: failingRead,
+  });
+  expect(failure.result).toEqual({ kind: 'unavailable' });
+  expect(failure.confirmations).toBe(0);
+  expect(failure.evaluations).toBe(3);
+  yield* Effect.yieldNow;
+  expect(events).toEqual(['started', 'waiting', 'failed', 'cancelled', 'drained']);
+});
+
 it.layer(services)('Current Pricing alternatives', (suite) => {
+  suite.effect('prepares six alternatives before publishing three at a time and drains one SQL lane on failure', () =>
+    withModuleOperationExecution(execution, sixAlternatives()),
+  );
+
   suite.effect('rejects a missing lease, another verified scope or different composition before asking CCC', () => {
     const owner = customerContext();
     return Effect.gen(function* wrongScope() {
@@ -924,6 +1160,17 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
             ],
           },
         });
+        // When all material is ready by dispatch, each ordinary owner fence already covers the set.
+        expect(yield* runPublicationBatch(purchases, { secondValidation: 50 })).toMatchObject({
+          confirmations: 0,
+          evaluations: 2,
+          result: { kind: 'verified' },
+        });
+        for (const instantOverride of [49, 61]) {
+          expect((yield* runPublicationBatch(purchases, { instantOverride, secondValidation: 50 })).result.kind).toBe(
+            'unavailable',
+          );
+        }
         for (const timing of [
           { release: 100 },
           { retainedExpiry: 99 },
@@ -932,11 +1179,11 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
           { release: 101, secondReturn: 100 },
           { secondProof: 59 },
           // Above the common cut (60), but before the second dispatch (80). Local time advances to 99.
-          { secondProof: 79 },
+          { secondProof: 79, secondReturn: 80 },
           { secondProof: 100 },
         ]) {
           expect(yield* runPublicationBatch(purchases, timing)).toStrictEqual({
-            confirmations: 2,
+            confirmations: timing.secondReturn === 100 ? 0 : 2,
             evaluations: 2,
             result: { kind: 'unavailable' },
           });
@@ -944,20 +1191,61 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         const { validUntil } = second.catalog.evidence;
         assert(validUntil !== undefined);
         const catalogExpiry = DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)) - start;
-        for (const timing of [{ secondExpiry: instant(60) }, { firstReturn: catalogExpiry }]) {
+        for (const timing of [
+          { secondExpiry: instant(60) },
+          { firstReturn: catalogExpiry, secondReturn: catalogExpiry },
+        ]) {
           expect(yield* runPublicationBatch(purchases, timing)).toStrictEqual({
             confirmations: 0,
-            evaluations: 1,
+            evaluations: 2,
             result: { kind: 'unavailable' },
           });
         }
-        for (const invalid of [59, 61]) {
+        for (const invalid of [49, 61]) {
           expect(yield* runPublicationBatch(purchases, { secondValidation: invalid })).toStrictEqual({
             confirmations: 0,
             evaluations: 2,
             result: { kind: 'unavailable' },
           });
         }
+      }),
+    ),
+  );
+
+  suite.effect('withholds single, all-absent and mixed answers when rights are revoked before the last absence', () =>
+    withModuleOperationExecution(
+      execution,
+      Effect.gen(function* revokedBeforeAbsence() {
+        const a = boundableByAbsence(yield* publicationPurchase('A'));
+        const b = boundableByAbsence(yield* publicationPurchase('B'));
+        const results = [];
+        for (const [purchases, outcomes] of [
+          [[a], { A: 'absent' }],
+          [[a, b], { A: 'absent', B: 'absent' }],
+          [[a, b], { B: 'absent' }],
+        ] as const) {
+          const batch = yield* runPublicationBatch(purchases, { authorityChange: 'revoked', outcomes });
+          results.push(batch.result.kind);
+        }
+        expect(results).toEqual(['unavailable', 'unavailable', 'unavailable']);
+        for (const authorityChange of ['substituted', 'stale', 'expired', 'missing'] as const) {
+          const batch = yield* runPublicationBatch([a], { authorityChange, outcomes: { A: 'absent' } });
+          expect(batch.result.kind).toBe('unavailable');
+        }
+        let grants = 0;
+        const issuing = Effect.sync(() => {
+          grants += 1;
+        });
+        const success = yield* runPublicationBatch([a, b], {
+          issuing,
+          outcomes: { A: 'absent', B: 'absent' },
+          secondExpiry: instant(100),
+        });
+        expect(success.result.kind).toBe('verified');
+        expect(grants).toBe(3);
+        grants = 0;
+        expect((yield* runPublicationBatch([a, b], { issuing })).result.kind).toBe('verified');
+        expect(grants).toBe(2);
       }),
     ),
   );
@@ -1004,7 +1292,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
             prices: [{ occurrenceId: 'B' }],
           },
         });
-        // Nothing to confirm when no purchase has a price: the answer is still a verified fact for each.
+        // No price fence when no purchase has a price: the answer is still a verified fact for each.
         expect(yield* runPublicationBatch(purchases, { outcomes: { A: 'absent', B: 'absent' } })).toMatchObject({
           confirmations: 0,
           evaluations: 2,
@@ -1028,7 +1316,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         }
         // The price beside an absence is still withheld once its own boundary has passed at release.
         expect(yield* runPublicationBatch(purchases, { outcomes: { B: 'absent' }, secondReturn: 100 })).toStrictEqual({
-          confirmations: 1,
+          confirmations: 0,
           evaluations: 2,
           result: { kind: 'unavailable' },
         });
@@ -1046,7 +1334,23 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         ] as const;
         // A is proven absent at 55, before B's price at 60: the answer's instant is 60, so A is proven again after it.
         const early = { firstReturn: 55, outcomes: { A: 'absent' } } as const;
-        expect(yield* runPublicationBatch(purchases, early)).toMatchObject({
+        // A's replay must be able to start while B's independent price fence is still open.
+        const replaying = yield* Deferred.make<boolean>();
+        let attempts = 0;
+        const mixed = yield* runPublicationBatch(purchases, {
+          ...early,
+          duringConfirmation: Deferred.await(replaying).pipe(Effect.asVoid),
+          duringEvaluation: (id) => {
+            if (id === 'A') {
+              attempts += 1;
+              if (attempts === 2) {
+                return Deferred.succeed(replaying, true).pipe(Effect.asVoid);
+              }
+            }
+            return Effect.void;
+          },
+        });
+        expect(mixed).toMatchObject({
           confirmations: 1,
           evaluations: 3,
           result: {
@@ -1110,7 +1414,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         const result = yield* compare(requests, scope, testCompositionRevision).pipe(
           Effect.provideService(CurrentPricingDecisionEvaluationFactory, {
             make: () => ({ evaluate: unexpected }),
-            makeScoped: () => ({ confirmThrough: unexpected, evaluation: { evaluate: unexpected } }),
+            makeScoped: () => ({ confirmThrough: unexpected, prepare: unexpected }),
           }),
         );
         expect(owner.calls.map(({ headers }) => headers.get('authorization'))).toEqual([

@@ -68,6 +68,17 @@ export interface S3ProviderDescriptor {
 const EMULATOR_LABEL = 'S3-compatible emulator (MinIO), NOT R2';
 const REMOTE_LABEL = 'REMOTE S3 endpoint, operator-run throwaway bucket (evidence for that endpoint only)';
 
+/** How an evidence label names the row, so a record of MinIO is never read as one of the R2-behaviour mock. */
+const EVIDENCE_NAMES = {
+  [EMULATOR]: 'MinIO emulator',
+  [MOCK_PATH]: 'R2 mock, path style',
+  [MOCK_VIRTUAL]: 'R2 mock, virtual hosted',
+  [MOCK_WRITE_LIMIT]: 'R2 mock, write limit',
+  [REMOTE]: 'remote endpoint',
+} as const satisfies Record<S3ProviderId, string>;
+
+export const s3EvidenceName = S3ProviderUnderTest.pipe(Effect.map(({ id }) => EVIDENCE_NAMES[id]));
+
 const recordNothing = () => Effect.void;
 
 const unconfigured = {

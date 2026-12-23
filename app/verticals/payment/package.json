@@ -36,7 +36,7 @@
     "test:integration": "rstest --project integration",
     "test:sandbox": "rstest --project sandbox",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json",
     "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
   },
   "dependencies": {

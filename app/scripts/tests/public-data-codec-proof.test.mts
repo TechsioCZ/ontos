@@ -698,20 +698,23 @@ it('limits rest projection to a freshly validated closed data record', () => {
   }
 });
 
+const catalogIdentityFile = 'verticals/catalog/shared/domain/native-action-request-identity.ts';
+const pricingIdentityFile = 'verticals/pricing/shared/source-request-identity.ts';
 const identityFiles = [
-  'verticals/catalog/shared/domain/native-action-request-identity.ts',
+  catalogIdentityFile,
   'verticals/inventory/shared/actions/import-source-assertion.ts',
-  'verticals/pricing/shared/source-request-identity.ts',
+  pricingIdentityFile,
   'verticals/price-group-catalog/shared/source-request-identity.ts',
   partyIdentityFile,
   commerceIdentityFile,
 ] as const;
+
 it('rejects IO substituted into the actual Catalog locale validator dependency', () => {
   const filename = 'packages/catalog-selection-contracts/src/domain/notice-event-fields.ts';
   const source = sources.get(filename) ?? '';
   const parser = 'Intl.getCanonicalLocales(locale)';
   const snapshot = new Map([...sources, [filename, source.replace(parser, 'fetch(locale)')]]);
-  expect(contextualProof(identityFiles[0], 'setVariantLocalizedFactsRequestIdentity', snapshot)).toBe(false);
+  expect(contextualProof(catalogIdentityFile, 'setVariantLocalizedFactsRequestIdentity', snapshot)).toBe(false);
 });
 it('proves every published native request metadata codec in the owner inventory', () => {
   let count = 0;
@@ -721,11 +724,11 @@ it('proves every published native request metadata codec in the owner inventory'
       expect(contextualProof(file, match.groups?.['name'] ?? ''), `${file}:${match.groups?.['name'] ?? ''}`).toBe(true);
     }
   }
-  expect(count).toBe(33);
+  expect(count).toBe(35);
 });
 
 it('keeps literal version specialization bounded to its genuine parameter constraint', () => {
-  const [file] = identityFiles;
+  const file = catalogIdentityFile;
   const source = sources.get(file) ?? '';
   for (const replacement of ["'3'", 'process.env.VERSION']) {
     const altered = source.replace(
@@ -737,7 +740,6 @@ it('keeps literal version specialization bounded to its genuine parameter constr
   }
 });
 
-const pricingIdentityFile = 'verticals/pricing/shared/source-request-identity.ts';
 for (const [name, before, after] of [
   ['forged envelope', 'owningModuleKey: input.owningModuleKey,', "owningModuleKey: 'forged',"],
   ['foreign hash body', nativeHashImport, `from '${foreignHashModule}'`],

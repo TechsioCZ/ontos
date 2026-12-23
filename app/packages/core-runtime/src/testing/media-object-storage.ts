@@ -13,12 +13,12 @@ import {
   ObjectStorageChecksumUnsupported,
   ObjectStorageObjectMissing,
 } from '../media/object-storage.ts';
-import type { ObjectStat, ObjectStorageFailure, ObjectStorageService } from '../media/object-storage.ts';
+import type { EraseResult, ObjectStat, ObjectStorageFailure, ObjectStorageService } from '../media/object-storage.ts';
 import type { MediaStorageKey } from '../media/storage-key.ts';
 
 const IN_MEMORY_PROVIDER_ID = 'in-memory-test-double';
 
-const ObjectStorageOperationSchema = Schema.Literals(['get', 'put', 'stat']);
+const ObjectStorageOperationSchema = Schema.Literals(['erase', 'get', 'holds', 'put', 'stat']);
 export type ObjectStorageOperation = typeof ObjectStorageOperationSchema.Type;
 
 export interface ObjectStorageCall {
@@ -113,11 +113,24 @@ export const makeInMemoryObjectStorage = Effect.fn('MediaObjectStorageDouble.mak
       return statOf(yield* store(request.key, request.contentType, bytes));
     });
 
+    const erase: ObjectStorageService['erase'] = (key) =>
+      record('erase', key).pipe(
+        Effect.andThen(Ref.update(objects, (all) => new Map([...all].filter(([storedKey]) => storedKey !== key)))),
+        Effect.as<EraseResult>({ kind: 'erased' }),
+      );
+
     const service: ObjectStorageService = {
+      erase,
       get: (key) =>
         record('get', key).pipe(
           Effect.andThen(find(key)),
           Effect.map((stored) => ({ body: Stream.make(stored.bytes), stat: statOf(stored) })),
+        ),
+      // No versions and no uploads exist here: what is under a key is its object.
+      holds: (key) =>
+        record('holds', key).pipe(
+          Effect.andThen(Ref.get(objects)),
+          Effect.map((all) => all.has(key)),
         ),
       providerId: options.providerId ?? IN_MEMORY_PROVIDER_ID,
       put,
@@ -193,7 +206,9 @@ export const withObjectStorageFaults = Effect.fn('MediaObjectStorageDouble.withF
       return Option.isSome(after) ? yield* after.value : result;
     });
     const faulty: ObjectStorageService = {
+      erase: (key) => inject('erase', inner.erase(key)),
       get: (key) => inject('get', inner.get(key)),
+      holds: (key) => inject('holds', inner.holds(key)),
       providerId: inner.providerId,
       put: (request) => inject('put', inner.put(request)),
       stat: (key) => inject('stat', inner.stat(key)),

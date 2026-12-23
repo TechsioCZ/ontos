@@ -2,6 +2,8 @@ import { Result } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  coreMediaIngestDecisions,
+  coreMediaOwnUploadMetadataDecisions,
   decidePublicationIntegrationRegistration,
   decidePublicationIntegrationRevocation,
   decideStorefrontClientRegistration,
@@ -11,6 +13,7 @@ import {
   PUBLICATION_INTEGRATION_WORKLOAD,
 } from '../../src/access/workloads/storefront-client-enrollment.ts';
 import type { OperatorEnrollmentFacts } from '../../src/access/workloads/operator-enrollment.ts';
+import { CORE_MEDIA_INGEST_WORKLOAD, CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD } from '../../src/media/identity.ts';
 
 /*
  * What an operator may do to one Storefront Client's workload bindings, decided from the Current facts alone: a
@@ -290,5 +293,100 @@ describe('publication integration workload', () => {
       Result.succeed(integrationWorkloads),
     );
     expect(codesOf(decidePublicationIntegrationRevocation(integration()))).toEqual(['not_a_publication_integration']);
+  });
+});
+
+const coreMedia = [
+  {
+    decisions: coreMediaIngestDecisions,
+    other: CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD,
+    workload: CORE_MEDIA_INGEST_WORKLOAD,
+  },
+  {
+    decisions: coreMediaOwnUploadMetadataDecisions,
+    other: CORE_MEDIA_INGEST_WORKLOAD,
+    workload: CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD,
+  },
+];
+
+describe.each(coreMedia)('$workload enrollment', ({ decisions, other, workload }) => {
+  const { register: decideRegistration, revoke: decideRevocation } = decisions;
+  const request = { rebindRevoked: false };
+
+  it.each(['integration', 'service'] as const)('binds only its own key to a %s Principal with an API key', (kind) => {
+    const machine = facts({ hasApiKey: true, principal: { kind, status: 'active' } });
+    expect(decideRegistration(request, machine)).toEqual(Result.succeed([workload]));
+    expect(decideRegistration(request, { ...machine, bindings: [held(other, 'active')] })).toEqual(
+      Result.succeed([workload]),
+    );
+    expect(decideRegistration(request, { ...machine, bindings: [held(workload, 'active')] })).toEqual(
+      Result.succeed([]),
+    );
+  });
+
+  it.each(['human', 'agent', 'system'] as const)('neither binds nor ends it for a %s Principal', (kind) => {
+    const person = facts({ bindings: [held(workload, 'active')], principal: { kind, status: 'active' } });
+    expect(codesOf(decideRegistration(request, person))).toEqual(['principal_not_integration_or_service']);
+    expect(codesOf(decideRevocation(person))).toEqual(['principal_not_integration_or_service']);
+  });
+
+  it('refuses an unknown or inactive Principal and an inactive Tenant', () => {
+    expect(codesOf(decideRegistration(request, facts({ principal: null })))).toEqual(['principal_unknown']);
+    expect(codesOf(decideRevocation(facts({ principal: null })))).toEqual(['principal_unknown']);
+    for (const status of ['disabled', 'archived'] as const) {
+      expect(codesOf(decideRegistration(request, facts({ principal: { kind: 'service', status } })))).toEqual([
+        'principal_not_active',
+      ]);
+    }
+    expect(codesOf(decideRegistration(request, facts({ tenantStatus: 'disabled' })))).toEqual(['tenant_not_active']);
+  });
+
+  it('refuses a Principal that runs any other workload, even beside the other Core Media key', () => {
+    expect(
+      codesOf(
+        decideRegistration(
+          request,
+          facts({ bindings: [held(other, 'active'), held('payment.source-ingress', 'active')] }),
+        ),
+      ),
+    ).toEqual(['conflicting_workload']);
+  });
+
+  it('refuses a Storefront Client, also after its client workload was revoked', () => {
+    expect(codesOf(decideRegistration(request, facts({ bindings: [held(CLIENT, 'active')] })))).toEqual([
+      'principal_is_storefront_client',
+      'conflicting_workload',
+    ]);
+    expect(codesOf(decideRegistration(request, facts({ bindings: [held(CLIENT, 'revoked')] })))).toEqual([
+      'principal_is_storefront_client',
+    ]);
+  });
+
+  it('ends only its own key, asking neither an active Principal nor an active Tenant', () => {
+    const own = held(workload, 'active');
+    expect(
+      decideRevocation(
+        facts({
+          bindings: [held(other, 'active'), own],
+          principal: { kind: 'integration', status: 'disabled' },
+          tenantStatus: 'disabled',
+        }),
+      ),
+    ).toEqual(Result.succeed([own]));
+    expect(decideRevocation(facts({ bindings: [held(workload, 'revoked'), held(other, 'active')] }))).toEqual(
+      Result.succeed([]),
+    );
+    expect(codesOf(decideRevocation(facts({ bindings: [held(other, 'active')] })))).toEqual([
+      'not_a_core_media_integration',
+    ]);
+  });
+
+  it('binds a revoked key again only when told to, whatever the other key holds', () => {
+    const revoked = facts({ bindings: [held(workload, 'revoked'), held(other, 'active')] });
+    expect(codesOf(decideRegistration(request, revoked))).toEqual(['revoked_binding_not_confirmed']);
+    expect(decideRegistration({ rebindRevoked: true }, revoked)).toEqual(Result.succeed([workload]));
+    expect(decideRegistration(request, facts({ bindings: [held(other, 'revoked')] }))).toEqual(
+      Result.succeed([workload]),
+    );
   });
 });

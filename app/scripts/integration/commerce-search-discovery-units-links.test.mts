@@ -4,7 +4,11 @@ import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { it } from 'effect-rstest';
 
-import { GuestDiscoveryRelease } from './support/commerce-search-discovery-host.spec.mts';
+import {
+  GuestDiscoveryRelease,
+  runDiscoveryLayeringHost,
+  runDiscoveryNoticeHost,
+} from './support/commerce-search-discovery-host.spec.mts';
 import { runLinksDiscovery } from './support/commerce-search-discovery-links.mts';
 import { discoveryOwnerActionLayer } from './support/commerce-search-discovery-owner-facts.mts';
 import { runUnitsDiscovery } from './support/commerce-search-discovery-units.mts';
@@ -29,9 +33,31 @@ it.layer(GuestDiscoveryRelease.layer, { excludeTestServices: true })((suite) => 
   );
 
   suite.effect(
-    'F5: Search links are the Registry Current Product, Category, Content and exact Variant addresses across moves',
+    'F4/F5: scoped articles open only on their storefront and Search links are the Registry Current Product, Category, Content and exact Variant addresses across moves',
     () =>
       Effect.scoped(runLinksDiscovery).pipe(
+        Effect.provide(discoveryOwnerActionLayer),
+        Effect.provide(services),
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
+      ),
+    600_000,
+  );
+
+  suite.effect(
+    'E2/G2–G4: Product and Category notices update Guest results once, and scheduled withdrawal needs no rebuild',
+    () =>
+      Effect.scoped(runDiscoveryNoticeHost).pipe(
+        Effect.provide(discoveryOwnerActionLayer),
+        Effect.provide(services),
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
+      ),
+    600_000,
+  );
+
+  suite.effect(
+    'I1/I8, G5 and E3: two storefronts keep their own configuration, withdrawals and Category counts across rebuild and rollback',
+    () =>
+      Effect.scoped(runDiscoveryLayeringHost).pipe(
         Effect.provide(discoveryOwnerActionLayer),
         Effect.provide(services),
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),

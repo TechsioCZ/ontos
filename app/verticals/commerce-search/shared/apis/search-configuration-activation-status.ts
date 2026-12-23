@@ -4,7 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { ConfigurationRecordIdSchema } from '../actions/save-search-configuration-draft.ts';
+import { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
 import { CONFIGURATION_READ_PARSE_OPTIONS, ActivationStatusSchema } from '../configuration-contracts.ts';
 
 export const SearchConfigurationActivationStatusRequestSchema = Schema.Struct({

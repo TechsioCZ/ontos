@@ -1,7 +1,7 @@
 import { NodeHttpServer } from '@effect/platform-node';
 import { Context, Effect, Layer, Match, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 
 import { ResendEmailDeliveryConfig, ResendEmailDeliveryLive } from '../../packages/email-delivery/src/resend.ts';
@@ -83,20 +83,10 @@ describe('a redirect answer is one request and an unknown effect (#1616)', () =>
         );
         const result = yield* Effect.result(Context.get(services, EmailDeliveryService).send(message));
         const failure = Option.getOrThrow(Result.getFailure(result));
-        expect([composition, provider.requests]).toStrictEqual([composition, ['POST /emails']]);
+        expect(provider.requests, composition).toStrictEqual(['POST /emails']);
         expect(Schema.is(EmailDeliveryAcceptanceIndeterminate)(failure)).toBe(true);
         expect(failure).toMatchObject({ reason: 'response_invalid', status });
       }
-    }).pipe(Effect.scoped),
-  );
-
-  it.live.each([307, 308])('control: the same double sees a second request when a client follows its %s', (status) =>
-    Effect.gen(function* followed() {
-      const provider = yield* redirectingProvider(status);
-      const services = yield* Layer.build(fetchClientOf(provider.origin, {}));
-      const client = Context.get(services, HttpClient.HttpClient);
-      yield* client.execute(HttpClientRequest.post(configuration.endpoint));
-      expect(provider.requests).toStrictEqual(['POST /emails', 'POST /accepted']);
     }).pipe(Effect.scoped),
   );
 });

@@ -81,30 +81,32 @@ describe('Retail Portal Permission catalog conformance (#332)', () => {
         code,
         owningCapability,
         evidenceSensitivity,
-      ]),
-    ).toEqual([
-      ['retail.profile.read', 'commerce.customer-context.profile', 'sensitive'],
+      ]).toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual(
       [
-        'retail.settings.payment_term_preference.manage',
-        'commerce.customer-context.customer-payment-terms',
-        'sensitive',
-      ],
-      ['retail.address_book.use', 'commerce.customer-context.address-book', 'standard'],
-      ['retail.address_book.manage', 'commerce.customer-context.address-book', 'sensitive'],
-      ['retail.history.read', 'commerce.customer-context.history', 'sensitive'],
-      ['retail.repeat_order', 'commerce.cart', 'standard'],
-      ['retail.aftercare.read', 'commerce.claims', 'sensitive'],
-      ['retail.claim.create', 'commerce.claims', 'sensitive'],
-      ['retail.consent.manage', 'privacy.core', 'critical'],
-      ['retail.notifications.manage', 'communications.core', 'standard'],
-    ]);
+        ['retail.profile.read', 'commerce.customer-context.profile', 'sensitive'],
+        [
+          'retail.settings.payment_term_preference.manage',
+          'commerce.customer-context.customer-payment-terms',
+          'sensitive',
+        ],
+        ['retail.address_book.use', 'commerce.customer-context.address-book', 'standard'],
+        ['retail.address_book.manage', 'commerce.customer-context.address-book', 'sensitive'],
+        ['retail.history.read', 'commerce.customer-context.history', 'sensitive'],
+        ['retail.repeat_order', 'commerce.cart', 'standard'],
+        ['retail.aftercare.read', 'commerce.claims', 'sensitive'],
+        ['retail.claim.create', 'commerce.claims', 'sensitive'],
+        ['retail.consent.manage', 'privacy.core', 'critical'],
+        ['retail.notifications.manage', 'communications.core', 'standard'],
+      ].toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+    );
   });
 
   it('leaves exactly the codes without an operation of this module unprotected', () => {
     expect(
       RETAIL_PORTAL_PERMISSION_CATALOG.flatMap(({ code, protectedEntrypoints }) =>
         protectedEntrypoints.length === 0 ? [code] : [],
-      ),
+      ).toSorted(),
     ).toEqual(['retail.aftercare.read', 'retail.claim.create', 'retail.notifications.manage']);
   });
 });

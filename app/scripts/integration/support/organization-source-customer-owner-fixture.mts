@@ -4,7 +4,7 @@ import { issueGatewayContext, shellGatewayContextContract } from '@app/shared-co
 import { issueDelegatedGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { executeOrganizationRecordFactsWithAuthorization } from '@app/party-registry/apis/organization-record-facts/client';
 import type { PartyRefSchema } from '@app/party-registry/resources/party';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { registerSystemWorkload, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { CreateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/create-customer-group-action';
 import { CreatePriceGroupPayloadSchema } from '@app/price-group-catalog/actions/create-price-group';
@@ -158,7 +158,7 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       'integration',
       shell.providerUserId,
     );
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name) values(${systemId},${tenantId},'system','active','Internal organization customer worker')`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key) values(${systemId},${tenantId},'system','active','Internal organization customer worker',${jobKey})`;
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
     }
@@ -489,6 +489,7 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       ownedDatabase: isolated,
       route,
       tenantId,
+      worker: registerSystemWorkload({ jobKey }),
     });
     // The public customers route no longer takes a plan and the organization revisions have no public route: this
     // fixture carries its internal plans on the still internal selected group route, under its own test-only

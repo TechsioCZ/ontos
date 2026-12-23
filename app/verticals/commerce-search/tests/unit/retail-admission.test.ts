@@ -22,7 +22,7 @@ import { trustStorefrontSearchReadPrincipalContext } from '@app/core-runtime/aut
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInAnswers } from '@app/core-runtime/testing/sdk';
 import { STOREFRONT_SEARCH_READ_TTL_SECONDS } from '@app/shared-contracts';
-import { DateTime, Effect, Result, Schema } from 'effect';
+import { DateTime, Effect, Logger, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
@@ -380,6 +380,66 @@ it.effect('uses the earliest exclusive boundary and rejects a window that closes
   }),
 );
 
+it.effect('distinguishes owner call failures, unavailable answers, mismatched scope and expired proof', () =>
+  Effect.gen(function* diagnostics() {
+    yield* TestClock.setTime(epoch);
+    const messages: string[] = [];
+    const capture = Logger.layer([
+      Logger.make(({ message }) => {
+        messages.push(String(message));
+      }),
+    ]);
+    const admission = yield* fixture().admit;
+    yield* TestClock.setTime(epoch + 500);
+    const cases: readonly (readonly [Effect.Effect<unknown, unknown>, string])[] = [
+      [
+        fixture({
+          signedIn: () =>
+            Effect.succeed({
+              _tag: 'Unavailable',
+              reason: 'The provider could not be reached',
+              retryable: true,
+            } as const),
+        }).admit,
+        'RetailAdmissionProviderUnreachable',
+      ],
+      [fixture({ signedIn: () => ok({ outcome: 'UNAVAILABLE', retryable: true }) }).admit, 'RetailOwnerUnavailable'],
+      [
+        fixture({ signedIn: () => ok({ context: { ...admitted, marketId: id(100) }, outcome: 'ADMITTED' }) }).admit,
+        'RetailScopeMismatch',
+      ],
+      [fixture().admit, 'RetailNotCurrent'],
+      [admission.disclose(products), 'RetailProofExpired'],
+    ];
+    for (const [effect, stage] of cases) {
+      const failure = yield* effect.pipe(Effect.flip, Effect.provide(capture));
+      expect(failure).toBeInstanceOf(QueryUnavailable);
+      expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
+      expect(messages.splice(0)).toEqual([`storefront-read-failure ${client.correlationId} ${stage}`]);
+    }
+  }),
+);
+
+it.effect('never admits a value carried by a forbidden or unknown owner outcome', () =>
+  Effect.gen(function* unexpectedValue() {
+    yield* TestClock.setTime(epoch);
+    for (const [tag, expected] of [
+      ['Forbidden', ReadPermissionDenied],
+      ['Unknown', QueryUnavailable],
+    ] as const) {
+      const answer = {
+        _tag: 'Forbidden',
+        reason: selection.discoveryProof,
+        value: { context: admitted, outcome: 'ADMITTED' },
+      } as const;
+      // Simulate a wire tag outside the SDK union.
+      Object.defineProperty(answer, '_tag', { value: tag });
+      const refused = yield* Effect.flip(fixture({ signedIn: () => Effect.succeed(answer) }).admit);
+      expect(refused).toBeInstanceOf(expected);
+    }
+  }),
+);
+
 it.effect('preserves explicit denials and discards all provider diagnostics at both calls', () =>
   Effect.gen(function* ownerFailures() {
     yield* TestClock.setTime(epoch);
@@ -419,10 +479,10 @@ const pricedAdmission = Effect.fnUntraced(function* pricedAdmission(
   catalogPricing: NonNullable<ExecutionStandInAnswers<typeof listingCalls>['catalogPricing']>,
 ) {
   const { call, steps } = fixture({ catalogPricing });
-  const { pricing } = withRetailPricing(
-    yield* admitStorefrontRetail('cs-CZ', selection, { call, scope: trusted }),
+  const { pricing } = withRetailPricing(yield* admitStorefrontRetail('cs-CZ', selection, { call, scope: trusted }), {
     call,
-  );
+    scope: trusted,
+  });
   if (!pricing) {
     throw new Error('Missing one-unit relay');
   }

@@ -46,6 +46,8 @@ import { reviseMarketDefinitionAction } from './src/actions/revise-market-defini
 import { ReviseMarketDefinitionActionApi } from './shared/apis/revise-market-definition-action.ts';
 import { reviseStorefrontAssociationAction } from './src/actions/revise-storefront-association.action.ts';
 import { ReviseStorefrontAssociationActionApi } from './shared/apis/revise-storefront-association-action.ts';
+import { StaffMarketEligibilityApi } from '@app/commerce-market-catalog-contracts/staff-market-eligibility';
+import { staffMarketEligibilityRead } from './src/api/staff-market-eligibility.read.ts';
 import { suspendMarketAction } from './src/actions/suspend-market.action.ts';
 import { SuspendMarketActionApi } from './shared/apis/suspend-market-action.ts';
 import { VerifyMarketEligibilityV1Api } from './shared/apis/verify-market-eligibility-v1.ts';
@@ -60,6 +62,9 @@ const navigationContribution = (value: NavigationContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellNavigationContributionSchema)(value));
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
+const storefrontEvidence = 'commerce.market-catalog.evidence.storefront.application-current';
+const storefrontEntrypoint = 'commerce.storefront-registry.api.current-storefront-application';
+const storefrontModule = 'commerce.storefront-registry';
 const moduleKey = 'commerce.market-catalog';
 const feedsPageKey = 'commerce.market-catalog.page.feeds';
 const eshopsPageKey = 'commerce.market-catalog.page.eshops';
@@ -112,6 +117,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
       'retire-market-action': RetireMarketActionApi,
       'revise-market-definition-action': ReviseMarketDefinitionActionApi,
       'revise-storefront-association-action': ReviseStorefrontAssociationActionApi,
+      'staff-market-eligibility': StaffMarketEligibilityApi,
       'suspend-market-action': SuspendMarketActionApi,
       'verify-market-eligibility-v1': VerifyMarketEligibilityV1Api,
       // </generated-module-manifest-apis>
@@ -180,6 +186,11 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         apiKey: 'revise-storefront-association-action',
         operationKey: 'reviseStorefrontAssociationAction.execute',
         registration: reviseStorefrontAssociationAction,
+      },
+      {
+        apiKey: 'staff-market-eligibility',
+        operationKey: 'staffMarketEligibility.execute',
+        registration: staffMarketEligibilityRead,
       },
       {
         apiKey: 'suspend-market-action',
@@ -345,30 +356,36 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
     intrinsic: [],
     operations: [
       {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'commerce.market-catalog.condition.staff-market-eligibility',
+        entrypointKey: staffMarketEligibilityRead.descriptor.entrypoint.entrypointKey,
+        evidence: [storefrontEvidence],
+        key: 'commerce.market-catalog.requirement.staff-market-eligibility-storefront',
+        provider: {
+          entrypointKey: storefrontEntrypoint,
+          moduleId: storefrontModule,
+          schemaVersion: '1',
+        },
+      },
+      {
         condition: 'commerce.market-catalog.condition.new-storefront-association-target',
         entrypointKey: associateStorefrontAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.market-catalog.evidence.storefront.application-current',
-          'commerce.market-catalog.evidence.storefront.exact-revision',
-        ],
+        evidence: [storefrontEvidence, 'commerce.market-catalog.evidence.storefront.exact-revision'],
         key: 'commerce.market-catalog.requirement.associate-storefront-current',
         provider: {
-          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
-          moduleId: 'commerce.storefront-registry',
+          entrypointKey: storefrontEntrypoint,
+          moduleId: storefrontModule,
           schemaVersion: '1',
         },
       },
       {
         condition: 'commerce.market-catalog.condition.new-storefront-association-target',
         entrypointKey: reviseStorefrontAssociationAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.market-catalog.evidence.storefront.application-current',
-          'commerce.market-catalog.evidence.storefront.exact-revision',
-        ],
+        evidence: [storefrontEvidence, 'commerce.market-catalog.evidence.storefront.exact-revision'],
         key: 'commerce.market-catalog.requirement.revise-storefront-association-current',
         provider: {
-          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
-          moduleId: 'commerce.storefront-registry',
+          entrypointKey: storefrontEntrypoint,
+          moduleId: storefrontModule,
           schemaVersion: '1',
         },
       },
@@ -477,6 +494,7 @@ export const commerceMarketCatalogRuntimeDeclaration: VerticalRuntimeRegistratio
     listMarketsRead,
     pricingCurrentMarketEvidenceRead,
     resolveCommerceMarketRead,
+    staffMarketEligibilityRead,
     verifyMarketEligibilityV1Read,
     // </generated-module-registration-reads>
   ],

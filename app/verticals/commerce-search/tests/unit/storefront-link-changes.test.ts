@@ -52,7 +52,7 @@ const answerOf = (registry: Registry, { query }: StorefrontAddressesRequest) => 
     return { _tag: 'INVALID_REQUEST' };
   }
   const meta = { application, language: query.language, profileRevision: 1, revision: 1 };
-  if (query.productIds !== undefined) {
+  if ('productIds' in query && query.productIds !== undefined) {
     return {
       ...meta,
       _tag: 'LINKS',
@@ -63,10 +63,13 @@ const answerOf = (registry: Registry, { query }: StorefrontAddressesRequest) => 
       variantParameter: 'varianta',
     };
   }
+  if (!('categoryIds' in query) || query.categoryIds === undefined) {
+    return { _tag: 'INVALID_REQUEST' };
+  }
   return {
     ...meta,
     _tag: 'CATEGORY_LINKS',
-    links: (query.categoryIds ?? []).flatMap((asked) => {
+    links: query.categoryIds.flatMap((asked) => {
       const url = registry.categories.get(asked);
       return url === undefined ? [] : [{ categoryId: asked, url }];
     }),
@@ -136,6 +139,7 @@ const fullSearch = (productTitle: string) =>
 /** A listing hit on the exact current SKU of one Variant of the Product. */
 const exactVariantListing = Schema.decodeUnknownSync(StorefrontListingResponseSchema)({
   appliedSort: 'RELEVANCE',
+  metricScope: 'MATCHING_SELECTIONS',
   products: {
     hits: [
       {
@@ -146,6 +150,7 @@ const exactVariantListing = Schema.decodeUnknownSync(StorefrontListingResponseSc
       },
     ],
   },
+  sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
   state: 'results',
 });
 
@@ -235,6 +240,12 @@ it.effect('serves the Registry address of a Category before and after it moves t
       products: [available('/cs/produkt/modry-hrnek')],
     });
 
+    // Without a page, the moved Category disappears instead of retaining its old address.
+    registry.categories.delete(categoryId);
+    const withdrawn = yield* confirm(fullSearch('Modrý hrnek'), lookup);
+    expect(withdrawn).toMatchObject({ categories: { hits: [], state: 'ready' }, state: 'results' });
+    expect(linksOf(withdrawn)).toStrictEqual({ categories: [], products: [available('/cs/produkt/modry-hrnek')] });
+
     // The Registry then gives the moved Category a new canonical: the next page links there, and only the Category
     // changes.
     registry.categories.set(categoryId, `${origin}/cs/kategorie/kuchynske-hrnky`);
@@ -242,10 +253,6 @@ it.effect('serves the Registry address of a Category before and after it moves t
       categories: [available('/cs/kategorie/kuchynske-hrnky')],
       products: [available('/cs/produkt/modry-hrnek')],
     });
-
-    // Withdrawn from the Registry, the Category has no route; its earlier addresses are not served.
-    registry.categories.delete(categoryId);
-    expect((yield* categoryLinks).categories).toStrictEqual([noRoute]);
 
     const categoryAsks = lookup.seen.filter(({ query }) => 'categoryIds' in query);
     expect(categoryAsks).toHaveLength(4);

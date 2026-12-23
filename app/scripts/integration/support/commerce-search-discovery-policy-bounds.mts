@@ -14,10 +14,12 @@ import {
   discoveryExpectedFacts,
   discoveryLimitCorpus,
   discoveryMaximumCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
+import { discoveryAnswerDifference } from './commerce-search-discovery-answers.mts';
 import { attributeFilter, validAxisIds } from './commerce-search-discovery-axis.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 import type { runDiscoveryGroups } from './commerce-search-discovery-groups.mts';
@@ -45,6 +47,7 @@ const limit = STOREFRONT_SEARCH_PAGE_MAXIMUM;
 const decodeListing = Schema.decodeUnknownOption(StorefrontProductSearchResponseSchema, { onExcessProperty: 'error' });
 const issued = new WeakMap<Input, Set<string>>();
 const listingRoute = 'product-searches';
+const relevance = { sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' } as const;
 const description = (name: string, productId: string) => ({
   link: discoveryUnavailableLink,
   matches: [{ field: 'PRODUCT_DESCRIPTION', kind: 'text', mechanism: 'DIRECT' }],
@@ -76,7 +79,13 @@ const questions = (input: Input, mode: Mode) => {
   const body = { locale, query };
   const total = products.length;
   const listing = (sort: 'TITLE_ASC' | 'TITLE_DESC') => ({
-    answer: { items: sort === 'TITLE_ASC' ? ascending : ascending.toReversed(), sort, state: 'results', total },
+    answer: {
+      items: sort === 'TITLE_ASC' ? ascending : ascending.toReversed(),
+      sort,
+      sorts: discoveryOfferedSorts,
+      state: 'results',
+      total,
+    },
     body: { ...body, sort },
     route: listingRoute,
   });
@@ -131,13 +140,13 @@ const questions = (input: Input, mode: Mode) => {
       route: 'search-suggestions',
     },
     {
-      answer: { items: eligible.slice(0, limit), sort: 'RELEVANCE', state: 'results', total: 25 },
+      answer: { ...relevance, items: eligible.slice(0, limit), total: 25 },
       body: { ...maximumBody, limit },
       page: 'first',
       route: listingRoute,
     },
     {
-      answer: { items: eligible.slice(limit), sort: 'RELEVANCE', state: 'results', total: 25 },
+      answer: { ...relevance, items: eligible.slice(limit), total: 25 },
       body: { ...maximumBody, limit },
       page: 'last',
       route: listingRoute,
@@ -155,7 +164,7 @@ const questions = (input: Input, mode: Mode) => {
       route: 'search-suggestions',
     },
     {
-      answer: { items: conflicting, sort: 'RELEVANCE', state: 'results', total: conflicting.length },
+      answer: { ...relevance, items: conflicting, total: conflicting.length },
       body: {
         filters: { attributes: [attributeFilter(input.axis.attributeId, [input.axis.blueId])] },
         locale,
@@ -259,7 +268,9 @@ export const observeDiscoveryPolicyBounds = Effect.fn('Discovery.observePolicyBo
     }
     const expected = page === 'first' ? { ...answer, nextCursor: cursor } : answer;
     if (!isDeepStrictEqual(actual, expected)) {
-      return yield* Effect.fail(failure('unexpected public answer'));
+      return yield* Effect.fail(
+        failure(`unexpected public answer: ${discoveryAnswerDifference(expected, actual, secrets)}`),
+      );
     }
   }
   return yield* Effect.void;

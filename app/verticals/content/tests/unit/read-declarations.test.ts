@@ -151,6 +151,11 @@ describe('Content media read declaration', () => {
   });
 });
 
+const storefrontCall = (read: string) => [
+  'storefrontCurrent',
+  `commerce.content.requirement.${read}-storefront-current`,
+];
+
 describe('Content public read declarations', () => {
   it('protects each public read, never anonymously, for the storefront client and the build of Channel Publication', () => {
     expect(
@@ -184,15 +189,15 @@ describe('Content public read declarations', () => {
     );
   });
 
-  it('declares, for each public read, the one Storefront call under its own requirement', () => {
+  it('declares, for each public read, the one Storefront call, and Core Media for the published text alone', () => {
     expect(
       [publishedContentCalls, publishedContentSetCalls, contentChangesCalls].map((calls) =>
         Object.entries(calls).map(([name, declared]) => [name, declared.requirementKey]),
       ),
-    ).toEqual(
-      ['published-content', 'published-content-set', 'content-changes'].map((read) => [
-        ['storefrontCurrent', `commerce.content.requirement.${read}-storefront-current`],
-      ]),
-    );
+    ).toEqual([
+      [['publicUse', 'commerce.content.requirement.core-media-public-use'], storefrontCall('published-content')],
+      [storefrontCall('published-content-set')],
+      [storefrontCall('content-changes')],
+    ]);
   });
 });

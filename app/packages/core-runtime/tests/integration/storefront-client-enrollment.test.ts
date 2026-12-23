@@ -8,6 +8,8 @@ import { PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
 import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bindings.ts';
 import {
   StorefrontClientEnrollmentError,
+  changeCoreMediaIngestEnrollment,
+  changeCoreMediaOwnUploadMetadataEnrollment,
   changeStorefrontClientEnrollment,
   changePublicationIntegrationEnrollment,
   previewStorefrontClientRegistration,
@@ -35,6 +37,8 @@ import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identi
 const CLIENT = 'commerce.storefront-client';
 const LOOKUP = 'commerce.storefront-registry.storefront-client';
 const IDENTITY = 'core.identity-provider';
+const INGEST = 'core.media.ingest';
+const OWN_METADATA = 'core.media.own-upload-metadata';
 const operator = 'ops@example.test';
 const reason = 'A new shop of the Tenant goes live';
 const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
@@ -69,9 +73,14 @@ const fixture = Effect.gen(function* storefrontClientFixture() {
     kind: PrincipalKind = 'service',
   ) {
     const principalId = yield* nextUuid;
-    yield* admin
-      .insert(principals)
-      .values({ displayName: 'Storefront client', kind, principalId, status: 'active', tenantId });
+    yield* admin.insert(principals).values({
+      displayName: 'Storefront client',
+      kind,
+      principalId,
+      status: 'active',
+      systemWorkloadKey: kind === 'system' ? `core.media.enrollment-test-${principalId}` : null,
+      tenantId,
+    });
     return principalId;
   });
   const reader = makeDrizzleAccessWorkloadBindings({
@@ -132,11 +141,31 @@ const fixture = Effect.gen(function* storefrontClientFixture() {
     command: { readonly action: 'register'; readonly rebindRevoked: boolean } | { readonly action: 'revoke' },
   ) => changePublicationIntegrationEnrollment(admin, { ...command, operator, principalId, reason, tenantId });
 
+  type MachineCommand =
+    | { readonly action: 'register'; readonly rebindRevoked: boolean; readonly tenantId?: string }
+    | { readonly action: 'revoke'; readonly tenantId?: string };
+  const coreMedia = (change: typeof changeCoreMediaIngestEnrollment) => ({
+    register: (principalId: string, options: Partial<{ rebindRevoked: boolean; tenantId: string }> = {}) =>
+      change(admin, {
+        action: 'register',
+        operator,
+        principalId,
+        reason,
+        rebindRevoked: false,
+        tenantId,
+        ...options,
+      }),
+    revoke: (principalId: string, options: Pick<MachineCommand, 'tenantId'> = {}) =>
+      change(admin, { action: 'revoke', operator, principalId, reason, tenantId, ...options }),
+  });
+
   return {
     admin,
     admitted,
     audited,
     foreignTenantId,
+    ingest: coreMedia(changeCoreMediaIngestEnrollment),
+    ownMetadata: coreMedia(changeCoreMediaOwnUploadMetadataEnrollment),
     preview,
     principal,
     publicationIntegration,
@@ -332,6 +361,133 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
         'core.identity.channel-publication-integration-workloads.registered',
         'core.identity.channel-publication-integration-workloads.revoked',
       ]);
+    }),
+  );
+
+  suite.effect('grants and ends each Core Media workload of a machine on its own, audited', () =>
+    Effect.gen(function* coreMediaLifecycle() {
+      const world = yield* fixture;
+      for (const kind of ['integration', 'service'] as const) {
+        const machine = yield* world.principal(kind);
+
+        expect(yield* world.ingest.register(machine)).toEqual({
+          activeWorkloads: [INGEST],
+          changedWorkloads: [INGEST],
+        });
+        expect(yield* world.admitted(machine)).toEqual([INGEST]);
+        expect(yield* world.ownMetadata.register(machine)).toEqual({
+          activeWorkloads: [INGEST, OWN_METADATA],
+          changedWorkloads: [OWN_METADATA],
+        });
+        expect((yield* world.ingest.register(machine)).changedWorkloads).toEqual([]);
+        expect(yield* world.admitted(machine)).toEqual([INGEST, OWN_METADATA]);
+
+        expect(yield* world.ingest.revoke(machine)).toEqual({
+          activeWorkloads: [OWN_METADATA],
+          changedWorkloads: [INGEST],
+        });
+        expect(yield* world.admitted(machine)).toEqual([OWN_METADATA]);
+        expect((yield* world.ingest.revoke(machine)).changedWorkloads).toEqual([]);
+        expect(yield* refusalCodes(world.ingest.register(machine))).toEqual(['revoked_binding_not_confirmed']);
+        expect(yield* world.ingest.register(machine, { rebindRevoked: true })).toEqual({
+          activeWorkloads: [INGEST, OWN_METADATA],
+          changedWorkloads: [INGEST],
+        });
+        expect(yield* world.ownMetadata.revoke(machine)).toEqual({
+          activeWorkloads: [INGEST],
+          changedWorkloads: [OWN_METADATA],
+        });
+        expect(yield* world.admitted(machine)).toEqual([INGEST]);
+
+        const events = yield* world.audited(machine);
+        expect(events.map(({ eventType }) => eventType)).toEqual(
+          ['registered', 'registered', 'revoked', 'registered', 'revoked'].map(
+            (verb) => `core.identity.core-media-integration-workloads.${verb}`,
+          ),
+        );
+        for (const { evidence } of events) {
+          expect(evidence).toMatchObject({ operator, reason });
+          expect(evidence).toHaveProperty('databaseSessionUser');
+        }
+      }
+    }),
+  );
+
+  suite.effect('binds both Core Media workloads when they are granted at the same time', () =>
+    Effect.gen(function* concurrentCoreMedia() {
+      const world = yield* fixture;
+      const machine = yield* world.principal('integration');
+
+      yield* Effect.all([world.ingest.register(machine), world.ownMetadata.register(machine)], {
+        concurrency: 'unbounded',
+      });
+
+      expect(yield* world.admitted(machine)).toEqual([INGEST, OWN_METADATA]);
+    }),
+  );
+
+  suite.effect('grants no Core Media workload to a Principal that may not hold one', () =>
+    Effect.gen(function* coreMediaRefusals() {
+      const world = yield* fixture;
+      const human = yield* world.principal('human');
+      const agent = yield* world.principal('agent');
+      const system = yield* world.principal('system');
+      const disabled = yield* world.principal('integration');
+      yield* world.admin.update(principals).set({ status: 'disabled' }).where(eq(principals.principalId, disabled));
+      const other = yield* world.principal('integration');
+      yield* world.admin.insert(accessWorkloadBindings).values({
+        bindingId: yield* nextUuid,
+        incarnation: yield* nextUuid,
+        principalId: other,
+        status: 'active',
+        tenantId: world.tenantId,
+        workloadKey: 'payment.source-ingress',
+      });
+      const client = yield* world.principal();
+      yield* world.register(client);
+      const formerClient = yield* world.principal();
+      yield* world.register(formerClient);
+      yield* world.revoke(formerClient);
+      const machine = yield* world.principal('integration');
+      const absent = yield* nextUuid;
+      // Both Storefront Clients have a history of their own; a refusal must add nothing to it.
+      const stateOf = (principalId: string) => Effect.all([world.rows(principalId), world.audited(principalId)]);
+      const clientsBefore = yield* Effect.all([stateOf(client), stateOf(formerClient)]);
+
+      for (const change of [world.ingest, world.ownMetadata]) {
+        for (const person of [human, agent, system]) {
+          expect(yield* refusalCodes(change.register(person))).toEqual(['principal_not_integration_or_service']);
+        }
+        expect(yield* refusalCodes(change.register(disabled))).toEqual(['principal_not_active']);
+        expect(yield* refusalCodes(change.register(other))).toEqual(['conflicting_workload']);
+        expect(yield* refusalCodes(change.register(client))).toEqual([
+          'principal_is_storefront_client',
+          'conflicting_workload',
+        ]);
+        expect(yield* refusalCodes(change.register(formerClient))).toEqual(['principal_is_storefront_client']);
+        expect(yield* refusalCodes(change.register(absent))).toEqual(['principal_unknown']);
+        // The Principal of one Tenant is unknown to another, to grant and to end.
+        expect(yield* refusalCodes(change.register(machine, { tenantId: world.foreignTenantId }))).toEqual([
+          'principal_unknown',
+        ]);
+        expect(yield* refusalCodes(change.revoke(machine))).toEqual(['not_a_core_media_integration']);
+      }
+      yield* world.ingest.register(machine);
+      expect(yield* refusalCodes(world.ingest.revoke(machine, { tenantId: world.foreignTenantId }))).toEqual([
+        'principal_unknown',
+      ]);
+      expect(yield* world.admitted(machine)).toEqual([INGEST]);
+      yield* world.admin.update(tenants).set({ status: 'suspended' }).where(eq(tenants.tenantId, world.tenantId));
+      expect(yield* refusalCodes(world.ownMetadata.register(machine))).toEqual(['tenant_not_active']);
+
+      expect(yield* Effect.all([stateOf(client), stateOf(formerClient)])).toEqual(clientsBefore);
+      for (const principalId of [human, agent, system, disabled]) {
+        expect(yield* world.rows(principalId)).toEqual([]);
+        expect(yield* world.audited(principalId)).toEqual([]);
+      }
+      expect(yield* world.rows(other)).toHaveLength(1);
+      expect(yield* world.rows(machine)).toHaveLength(1);
+      expect(yield* world.audited(machine)).toHaveLength(1);
     }),
   );
 

@@ -38,8 +38,11 @@ import type { HarnessPhase } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { gtin13, tokenSeed } from '../search-local/seed-data.mts';
 import type { StaffSession } from '../search-local/session.mts';
+import { leakedIn } from './disclosure.mts';
 import { httpStatusField, problemOf } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
+import { emptyCodeAnswer, equalCodeAnswers } from './leak.mts';
+import { judgeAddress, judgePage, openPage } from './links.mts';
 import type { LinkTarget } from './links.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { check, record } from './report.mts';
@@ -141,11 +144,12 @@ export const codeQuestions = (codes: ExactCodes): readonly CodeQuestion[] => [
   },
 ];
 
+const CURRENT_SKU = 'SKU:current';
 const CURRENT_GTIN = 'GTIN:current';
 /** The code matches a case must show, as `<code>:<current|historical>`, sorted. */
 const EXPECTED_CODES = {
   [EXACT_VARIANT]: [CURRENT_GTIN],
-  grouped: [CURRENT_GTIN, 'SKU:current'],
+  grouped: [CURRENT_GTIN, CURRENT_SKU],
   historical: ['SKU:historical'],
   package: [CURRENT_GTIN],
 } as const satisfies Readonly<Record<CodeCase, readonly string[]>>;
@@ -697,3 +701,239 @@ export const matchesExactCode = (
     current[0].code === kind
   );
 };
+const skuOnlyReading = (route: GuestRoute, answer: Exchange, target: CodeTarget): CodeReading => {
+  const products = productsOf(route, answer.body);
+  if (answer.status === null || answer.status >= 500) {
+    return { fields: { problem: problemOf(answer) }, outcome: 'wait' };
+  }
+  if (answer.status !== 200 || Option.isNone(products) || leakedIn(answer, [target.variantId]).length > 0) {
+    return { fields: { problem: 'refusal, malformed answer or disclosed identity' }, outcome: 'fail' };
+  }
+  const [hit] = products.value;
+  const passes =
+    products.value.length === 1 &&
+    hit?.productId === target.productId &&
+    hit.exactTarget === undefined &&
+    hit.matches.length === 1 &&
+    codeMatchesOf(hit).join(',') === CURRENT_SKU;
+  return { fields: { hits: products.value.length }, outcome: passes ? 'pass' : 'wait' };
+};
+
+export const probeSkuOnly = (
+  read: GuestRead,
+  sku: string,
+  target: CodeTarget | undefined,
+  timeout: Duration.Duration,
+) =>
+  Effect.gen(function* skuOnly() {
+    const visible = new Set<GuestRoute>();
+    for (const route of ['listing', 'full', 'suggestions'] as const) {
+      const step = `${route} current SKU without Variant display`;
+      if (target === undefined) {
+        yield* record(
+          check(PHASE, step, 'BLOCKED', { expected: 'published SKU-only Product without VARIANT_IDENTITY DISPLAY' }),
+        );
+        continue;
+      }
+      const asked = yield* askUntilSettled(read, route, sku, timeout, (answer) =>
+        skuOnlyReading(route, answer, target),
+      );
+      const passes = asked.reading.outcome === 'pass';
+      if (passes) {
+        visible.add(route);
+      }
+      yield* record(
+        check(PHASE, step, passes ? 'PASS' : 'FAIL', {
+          expected: 'one Product, current SKU only, no exact target or Variant identity',
+          fields: asked.reading.fields,
+          ...httpStatusField(asked.answer.status),
+        }),
+      );
+    }
+    return visible;
+  });
+
+export const runCodeSpelling = (read: GuestRead, target: CodeTarget, codes: ExactCodes) =>
+  Effect.gen(function* spelling() {
+    const near = gtin13(Number(codes.variantGtin.slice(0, -1)) + 3);
+    for (const route of ['listing', 'full', 'suggestions'] as const) {
+      const ask = (text: string) => read(route, questionOf(route, text));
+      const gtin = yield* ask(codes.variantGtin);
+      const historical = yield* ask(codes.historicalSku);
+      const positive = (answer: Exchange, kind: CodeCase) =>
+        judgeCodeAnswer(route, answer, target, kind).outcome === 'pass' &&
+        productsOf(route, answer.body).pipe(Option.exists((items) => items.length === 1));
+      for (const probe of [
+        { control: positive(gtin, EXACT_VARIANT), label: 'near GTIN', query: near },
+        {
+          control: positive(historical, 'historical'),
+          label: 'SKU missing hyphen',
+          query: codes.historicalSku.replace('-', ''),
+        },
+        {
+          control: positive(historical, 'historical'),
+          label: 'SKU with an added leading zero',
+          query: `0${codes.historicalSku}`,
+        },
+        {
+          control: positive(historical, 'historical'),
+          label: 'trimmed case-folded SKU',
+          query: `  ${codes.historicalSku.toLowerCase()}  `,
+        },
+      ]) {
+        const step = `${route} ${probe.label}`;
+        if (!probe.control) {
+          yield* record(
+            check(PHASE, step, 'BLOCKED', { expected: 'the exact spelling finding only its Product on this route' }),
+          );
+          continue;
+        }
+        const answer = yield* ask(probe.query);
+        const normalized = probe.query.startsWith(' ');
+        const passes = normalized ? equalCodeAnswers(answer, historical) : emptyCodeAnswer(route, answer);
+        yield* record(
+          check(PHASE, step, passes ? 'PASS' : 'FAIL', {
+            expected: normalized ? 'same answer as exact Historical SKU' : 'complete zero results',
+            ...httpStatusField(answer.status),
+          }),
+        );
+      }
+    }
+  });
+
+/**
+ * The split Product of the axis stage (`units.mts`): its initial Variant blue-M and the added red-L, whose own SKU the
+ * sibling checks have Catalog assign and grant for guest lookup (`prepare`), and whose retirement they ask for
+ * (`retireSecond`); both are recorded checks of the axis stage, whose cleanup revokes the grants.
+ */
+export interface SiblingFixture<R> extends CodeTarget {
+  /** The run word with a colour no Variant has: it must narrow the run word to nothing. */
+  readonly controlWords: string;
+  /** The run word with the colours of both Variants (blue of one, red of the other): a cross-sibling mix. */
+  readonly crossWords: string;
+  readonly firstVariantId: string;
+  readonly prepare: Effect.Effect<boolean, never, R>;
+  readonly retireSecond: Effect.Effect<boolean, never, R>;
+  readonly sku: string;
+}
+const axisStep = 'sibling axis words group once without a Variant hint';
+const currentStep = 'second Variant SKU opens its current exact link';
+const storedStep = 'stored link selects no Variant after retirement';
+const retiredStep = 'retired SKU no longer offers an exact target';
+
+/** The sibling checks BLOCKED, naming what is missing. */
+export const blockSiblingChecks = (expected: string, steps = [axisStep, currentStep, storedStep, retiredStep]) =>
+  Effect.forEach(steps, (step) => record(check(PHASE, step, 'BLOCKED', { expected })), { discard: true });
+
+/** The one run Product, once, without an exact target: no Variant carries both words. */
+const groupedOnce = (fixture: CodeTarget) => (answer: Exchange) => {
+  const page = listingAnswer(answer.body);
+  const passes =
+    answer.status === 200 &&
+    Option.isSome(page) &&
+    page.value.items.length === 1 &&
+    page.value.items[0]?.productId === fixture.productId &&
+    page.value.items[0]?.exactTarget === undefined &&
+    page.value.total === 1;
+  return { fields: {}, outcome: passes ? 'pass' : 'wait' } satisfies CodeReading;
+};
+
+/** The cross-sibling words, then the control that shows the words narrow the run word at all. */
+const siblingWords = <R,>(read: GuestRead, fixture: SiblingFixture<R>, timeout: Duration.Duration) =>
+  Effect.gen(function* words() {
+    const grouped = yield* askUntilSettled(read, 'listing', fixture.crossWords, timeout, groupedOnce(fixture));
+    if (grouped.reading.outcome !== 'pass') {
+      yield* record(check(PHASE, axisStep, 'FAIL', { expected: 'one run Product and no exact target' }));
+      return;
+    }
+    const control = yield* read('listing', questionOf('listing', fixture.controlWords));
+    const narrowed = Option.exists(listingAnswer(control.body), (page) => page.items.length === 0 && page.total === 0);
+    yield* record(
+      narrowed
+        ? check(PHASE, axisStep, 'PASS', { expected: 'one run Product and no exact target' })
+        : check(PHASE, axisStep, 'BLOCKED', {
+            expected: 'axis words that narrow the run word: a colour no Variant has still found the Product',
+            ...httpStatusField(control.status),
+          }),
+    );
+  });
+
+const siblingLink = <R,>(read: GuestRead, fixture: SiblingFixture<R>, timeout: Duration.Duration) =>
+  Effect.gen(function* link() {
+    yield* siblingWords(read, fixture, timeout);
+    const exact = yield* askUntilSettled(read, 'full', fixture.sku, timeout, (answer) => {
+      const items = productsOf('full', answer.body);
+      const hit = Option.isSome(items) && items.value.length === 1 ? items.value[0] : undefined;
+      if (
+        answer.status === 200 &&
+        hit?.productId === fixture.productId &&
+        hit.exactTarget?.kind === 'variant' &&
+        hit.exactTarget.variantId === fixture.variantId &&
+        codeMatchesOf(hit).join(',') === CURRENT_SKU
+      ) {
+        return { fields: {}, hit, outcome: 'pass' };
+      }
+      return { fields: {}, outcome: 'wait' };
+    });
+    const { hit } = exact.reading;
+    if (hit === undefined) {
+      yield* record(check(PHASE, currentStep, 'FAIL', { expected: 'current second Variant SKU hit' }));
+      return null;
+    }
+    const target: LinkTarget = {
+      id: fixture.productId,
+      kind: 'variant',
+      link: hit.link,
+      name: hit.name,
+      source: 'full',
+      variantId: fixture.variantId,
+    };
+    const address = judgeAddress(target);
+    const verdict =
+      address.url === undefined ? address.verdict : judgePage(target, yield* openPage(address.url)).verdict;
+    yield* record(
+      check(PHASE, currentStep, verdict, { expected: 'available exact link with the second Variant current' }),
+    );
+    return verdict === 'PASS' && address.url !== undefined ? { target, url: address.url } : null;
+  });
+
+/**
+ * On the axis stage's split Product: Catalog gives red-L its own SKU; a cross-sibling mix of axis words finds the
+ * Product once and preselects no Variant; the SKU opens red-L's exact link; Catalog retires red-L; the stored link then
+ * opens the Product with no Variant current, and the SKU no longer offers an exact target or the retired identity.
+ */
+export const runSiblingChecks = <R,>(read: GuestRead, fixture: SiblingFixture<R>, timeout: Duration.Duration) =>
+  Effect.gen(function* siblings() {
+    if (!(yield* fixture.prepare)) {
+      yield* blockSiblingChecks('the second axis Variant with its own SKU granted for guest lookup');
+      return;
+    }
+    const link = yield* siblingLink(read, fixture, timeout);
+    const retired = yield* fixture.retireSecond;
+    if (link === null || !retired) {
+      yield* blockSiblingChecks('working exact Variant link and verified retirement', [storedStep, retiredStep]);
+      return;
+    }
+    const page = yield* openPage(link.url);
+    const judgement = judgePage({ ...link.target, kind: 'product', variantId: fixture.firstVariantId }, page);
+    yield* record(
+      check(PHASE, storedStep, judgement.verdict, {
+        expected: 'same Product page with no Variant marked current',
+        fields: judgement.fields,
+      }),
+    );
+    const after = yield* askUntilSettled(read, 'full', fixture.sku, timeout, (answer) => {
+      const items = productsOf('full', answer.body);
+      const passes =
+        answer.status === 200 &&
+        Option.isSome(items) &&
+        items.value.every((hit) => hit.exactTarget === undefined) &&
+        leakedIn(answer, [fixture.variantId]).length === 0;
+      return { fields: {}, outcome: passes ? 'pass' : 'wait' };
+    });
+    yield* record(
+      check(PHASE, retiredStep, after.reading.outcome === 'pass' ? 'PASS' : 'FAIL', {
+        expected: 'no exact choice or retired identity',
+      }),
+    );
+  });

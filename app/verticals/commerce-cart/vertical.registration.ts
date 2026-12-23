@@ -10,6 +10,7 @@ import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candida
 import { initializePopulationAuthorityAction } from './src/actions/initialize-population-authority.action.ts';
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { openSelectionPopulationRead } from './src/api/open-selection-population.read.ts';
+import { openSelectionImpactBasisRead } from './src/api/open-selection-impact-basis.read.ts';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
 // </generated-module-registration-imports>
 
@@ -28,6 +29,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
       // <generated-module-registration-apis>
       'final-cart-candidate': () => import('@app/commerce-cart-finalization-contracts/final-cart-candidate/client'),
       'market-affected-use': () => import('@app/commerce-cart-finalization-contracts/market-affected-use/client'),
+      'open-selection-impact-basis': () => import('./src/api/open-selection-impact-basis-client.ts'),
       'open-selection-population': () => import('@app/commerce-cart-contracts/open-selection-population/client'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'preapproval-cart-observation': () => import('@app/commerce-cart-contracts/preapproval-cart-observation/client'),
@@ -59,6 +61,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
     // <generated-module-registration-reads>
     marketAffectedUseRead,
     openSelectionPopulationRead,
+    openSelectionImpactBasisRead,
     // </generated-module-registration-reads>
   ],
 });

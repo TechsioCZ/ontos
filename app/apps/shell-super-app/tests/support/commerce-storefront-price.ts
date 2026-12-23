@@ -4,6 +4,7 @@
  */
 import type { OperationalScope } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
+import { sql as statement } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Redacted } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
@@ -43,7 +44,10 @@ const jobScope = (tenantId: string, principalId: string) =>
   }) satisfies OperationalScope;
 
 /** The Unit Catalog states the Variant's quantity in. */
-export const unitOfVariant = Effect.fn(function* unitOfVariant(accessCase: AccessAdminCase, variantId: string) {
+export const unitOfVariant = Effect.fn(function* unitOfVariant(
+  accessCase: Pick<AccessAdminCase, 'admin'>,
+  variantId: string,
+) {
   const [row] = yield* accessCase.admin
     .unsafe<{ readonly unit_id: string }>(
       `select unit_id from catalog.variant_unit_divisibility where variant_id = '${variantId}'`,
@@ -54,7 +58,7 @@ export const unitOfVariant = Effect.fn(function* unitOfVariant(accessCase: Acces
 
 /** The company's default Purchase Currency, as its staff would publish it. */
 const seedDefaultCurrencyPolicy = Effect.fn(function* seedDefaultCurrencyPolicy(
-  accessCase: AccessAdminCase,
+  accessCase: Pick<AccessAdminCase, 'admin'>,
   input: { readonly currencyCode: string; readonly legalEntityId: string; readonly tenantId: string },
 ) {
   const sql = sqlOf(accessCase);
@@ -88,7 +92,9 @@ export interface PricedVariant {
 
 /** One default currency, its Pricing support and one Current price per stated Variant. */
 export const seedDisplayPrices = Effect.fn(function* seedDisplayPrices(
-  accessCase: AccessAdminCase,
+  accessCase:
+    | Pick<AccessAdminCase, 'admin' | 'databases'>
+    | { readonly admin: PgClient.PgClient; readonly runtime: TestDatabaseFromClient<typeof coreRelations> },
   input: {
     readonly currencyCode: string;
     readonly legalEntityId: string;
@@ -98,7 +104,8 @@ export const seedDisplayPrices = Effect.fn(function* seedDisplayPrices(
   },
 ) {
   yield* seedDefaultCurrencyPolicy(accessCase, input);
-  const runtime = yield* priceDatabase(accessCase.databases.runtime.connectionString);
+  const runtime =
+    'runtime' in accessCase ? accessCase.runtime : yield* priceDatabase(accessCase.databases.runtime.connectionString);
   const scope = jobScope(input.tenantId, globalThis.crypto.randomUUID());
   const { currencyCode, legalEntityId, marketId } = input;
   // In the past, so the database clock never sees a price that is not yet effective.
@@ -109,15 +116,34 @@ export const seedDisplayPrices = Effect.fn(function* seedDisplayPrices(
     ),
   );
   const companyScope = { ...scope, legalEntityId };
-  yield* runtime.transaction((transaction) =>
+  const witnesses = yield* runtime.transaction((transaction) =>
     installOperationalScope(transaction, companyScope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
       Effect.flatMap((scoped) =>
         Effect.forEach(
           input.variants,
           (variant) => seedStorefrontPrice(scoped, companyScope, { ...variant, currencyCode, effectiveFrom, marketId }),
-          { concurrency: 1, discard: true },
+          { concurrency: 1 },
         ),
       ),
     ),
   );
+  const revisePrice = (revise: (typeof witnesses)[number]['revise'], amount: string) =>
+    runtime.transaction((transaction) =>
+      Effect.gen(function* reviseCurrent() {
+        const scoped = yield* installOperationalScope(transaction, companyScope, SHELL_DATABASE_IDENTITY_ENROLLMENT);
+        const [clock] = yield* transaction.execute<{ readonly instant: Date }>(
+          statement`select clock_timestamp() as instant`,
+          'objects',
+        );
+        if (!clock) {
+          return yield* Effect.die('Missing database clock');
+        }
+        return yield* revise(scoped, amount, clock.instant);
+      }),
+    );
+  return witnesses.map(({ priceId, revise, sourceAssertionId }) => ({
+    priceId,
+    revise: (amount: string) => revisePrice(revise, amount),
+    sourceAssertionId,
+  }));
 });

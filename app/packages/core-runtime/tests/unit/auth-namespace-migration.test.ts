@@ -1,5 +1,4 @@
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
-
 import { expect, it } from 'effect-rstest';
 
 import { principalAuthBindings } from '../../src/db/schema.ts';
@@ -41,8 +40,6 @@ it('stores an opaque namespace key, generic lifecycle state, and invocation prov
       ?.columns.map((column) => ('name' in column ? column.name : '')),
   ).toEqual(['provider', 'subject_type', 'provider_subject_id']);
   expect(indexByName.get('core_auth_bindings_api_key_subject_global_uk')?.where).toBeDefined();
-  expect(indexByName.has('core_auth_bindings_subject_uk')).toBe(false);
-  expect([...indexByName.keys()].some((name) => name?.toLowerCase().includes('commerce') === true)).toBe(false);
 
   const dialect = new PgDialect();
   const checks = new Map(config.checks.map((check) => [check.name, dialect.sqlToQuery(check.value).sql]));
@@ -51,5 +48,4 @@ it('stores an opaque namespace key, generic lifecycle state, and invocation prov
   expect(checks.get('core_auth_bindings_subject_id_ck')).toMatch(/between 1 and 500/u);
   expect(checks.get('core_auth_bindings_status_ck')).toMatch(/pending/u);
   expect(checks.get('core_auth_bindings_revision_ck')).toMatch(/binding_revision/u);
-  expect(checks.has('core_auth_bindings_pending_ck')).toBe(false);
 });

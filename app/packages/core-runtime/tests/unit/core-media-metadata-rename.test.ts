@@ -60,8 +60,8 @@ it('registers the metadata read as one protected, record-scoped, routine detail 
   expect(descriptor.legalEntityScope).toBe('optional');
   expect(descriptor.evidencePolicy.captureMode).toBe('metadata_only');
   expect(descriptor.policies).toEqual([]);
-  // No second carrier, no field group: nothing but the one capability can open it.
-  expect(descriptor.accessWorkload).toBeUndefined();
+  // The machine permission is separate from both human rights and ingest.
+  expect(descriptor.accessWorkload?.workloads).toEqual(['core.media.own-upload-metadata']);
   expect(descriptor.accessFieldGroups).toBeUndefined();
 });
 
@@ -187,7 +187,11 @@ it('answers the rename with the ref and the new name only', () => {
   ]);
 });
 
-const harness = (options: { readonly capability?: string; readonly kind: AccessPrincipalKind }) => {
+const harness = (options: {
+  readonly capability?: string;
+  readonly kind: AccessPrincipalKind;
+  readonly workloads?: readonly string[];
+}) => {
   const authoritySpec = {
     cells: options.capability === undefined ? [] : [cell({ capability: options.capability })],
   };
@@ -242,7 +246,7 @@ it.effect('admits a human with the capability and never without it, and keeps th
   }),
 );
 
-it.effect('never admits a machine principal on its kind or origin: these two are human and agent capabilities', () =>
+it.effect('never admits a machine principal on its kind, origin or human capability alone', () =>
   Effect.gen(function* machines() {
     for (const registration of registrations) {
       for (const kind of ['integration', 'service', 'system'] as const) {
@@ -251,6 +255,18 @@ it.effect('never admits a machine principal on its kind or origin: these two are
         );
         expect(refused.outcome).toBe('DENIED');
       }
+    }
+  }),
+);
+
+it.effect('admits native machine kinds only through the separate metadata workload, never ingest or rename', () =>
+  Effect.gen(function* metadataWorkload() {
+    for (const kind of ['integration', 'service', 'system'] as const) {
+      const metadataOnly = harness({ kind, workloads: ['core.media.own-upload-metadata'] });
+      expect((yield* metadataOnly.decide(gateInputOf(assetMetadataRead, uid(80)))).outcome).toBe('ALLOWED');
+      expect((yield* metadataOnly.decide(gateInputOf(renameDisplayFilenameAction, uid(80)))).outcome).toBe('DENIED');
+      const ingestOnly = harness({ kind, workloads: ['core.media.ingest'] });
+      expect((yield* ingestOnly.decide(gateInputOf(assetMetadataRead, uid(80)))).outcome).toBe('DENIED');
     }
   }),
 );

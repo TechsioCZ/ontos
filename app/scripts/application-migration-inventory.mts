@@ -1,10 +1,10 @@
 /// <reference types="node" />
 
-import { createHash } from 'node:crypto';
+import { readMigrations } from './migration-reader.mts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Array as EffectArray, Effect, FileSystem, Order, Schema } from 'effect';
+import { Effect, FileSystem, Schema } from 'effect';
 import { parse } from 'libpg-query';
 import type { AlterDefaultPrivilegesStmt, Node } from 'libpg-query';
 
@@ -280,9 +280,9 @@ const isEmptyFragment = (fragment: string): boolean => {
 
 /** PostgreSQL 18 resolves quoting, comments and statement boundaries before we inspect role-bearing clauses. */
 export const migrationRuntimeIdentityIds = Effect.fn('ApplicationMigrationInventory.runtimeIdentities')(
-  function* migrationRuntimeIdentityIdsEffect(sql: string, source: string) {
+  function* migrationRuntimeIdentityIdsEffect(sql: readonly string[], source: string) {
     // Drizzle sends each breakpoint fragment separately, even when the preceding statement has no semicolon.
-    const names = yield* Effect.forEach(sql.split('--> statement-breakpoint'), (fragment, index) => {
+    const names = yield* Effect.forEach(sql.entries(), ([index, fragment]) => {
       if (isEmptyFragment(fragment)) {
         return Effect.succeed([]);
       }
@@ -317,23 +317,26 @@ const readStream = Effect.fn('ApplicationMigrationInventory.readStream')(functio
     }
   }
   const migrationDirectory = path.join(source.directory, output);
-  const names = EffectArray.sort(
-    (yield* fs.readDirectory(path.join(root, migrationDirectory))).filter((name) => migrationName.test(name)),
-    Order.String,
-  );
+  const directory = path.join(root, migrationDirectory);
+  const expected = new Set((yield* fs.readDirectory(directory)).filter((name) => migrationName.test(name)));
+  const files = yield* Effect.try({
+    catch: () => invalid(`Cannot read Drizzle migrations: ${directory}`),
+    try: () => readMigrations(directory),
+  });
+  for (const { name } of files) {
+    if (!expected.delete(name)) {
+      return yield* invalid(`Invalid migration name: ${name}`);
+    }
+  }
+  const [missing] = expected;
+  if (missing !== undefined) {
+    return yield* invalid(`Missing migration.sql: ${path.join(directory, missing)}`);
+  }
   const sourceMigrations = yield* Effect.forEach(
-    names,
-    (name) =>
-      fs.readFileString(path.join(root, migrationDirectory, name, 'migration.sql')).pipe(
-        Effect.flatMap((sql) =>
-          migrationRuntimeIdentityIds(sql, path.join(migrationDirectory, name)).pipe(
-            Effect.map((runtimeIdentityIds) => ({
-              hash: createHash('sha256').update(sql).digest('hex'),
-              name,
-              runtimeIdentityIds,
-            })),
-          ),
-        ),
+    files,
+    ({ hash, name, statements }) =>
+      migrationRuntimeIdentityIds(statements, path.join(migrationDirectory, name)).pipe(
+        Effect.map((runtimeIdentityIds) => ({ hash, name, runtimeIdentityIds })),
       ),
     { concurrency: 4 },
   );

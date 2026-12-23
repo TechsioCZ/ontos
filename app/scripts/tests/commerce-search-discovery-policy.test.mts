@@ -18,6 +18,8 @@ import {
 } from '../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../integration/support/commerce-search-discovery-owner-facts.mts';
 import {
+  seedDiscoveryCompanyPolicy,
+  seedDiscoveryMetricPolicy,
   seedDiscoveryPolicy,
   seedDiscoverySecondPolicy,
 } from '../integration/support/commerce-search-discovery-policy.mts';
@@ -202,6 +204,30 @@ describe('Guest Czech Mug owner policy', () => {
     storefrontRegistrationId: randomUUID(),
     tenantId: randomUUID(),
   };
+
+  it.effect('denies the shared bilingual B2B binding without replacing the Guest binding', () =>
+    Effect.gen(function* denyShared() {
+      const { permitted, provideOwner, requests } = exercise(undefined, secondInput.tenantId);
+      const policy = yield* provideOwner(seedDiscoveryCompanyPolicy(secondInput));
+      const [shared] = secondInput.productIds;
+      yield* provideOwner(policy.allow(shared, 'B2C'));
+      const deny = yield* provideOwner(policy.shareUntilDenied(shared));
+      expect(requests[0]?.body).toMatchObject({ channels: ['B2C', 'B2B'], supportedLocales: ['cs-CZ', 'en-US'] });
+      expect(requests.filter(({ path }) => path === createBinding).map(({ body }) => body)).toMatchObject(
+        ['B2C', 'B2B'].map((resourceId) => ({
+          audience: { kind: 'SHARED' },
+          commercialScope: { channelRef: { resourceId } },
+        })),
+      );
+      expect(requests.some(({ path }) => path === replaceBinding)).toBe(false);
+      yield* provideOwner(deny);
+      expect(requests.at(-2)?.body).toMatchObject({ effect: 'DENY', stableRuleRef: permitted.rule.stableRuleRef });
+      expect(requests.at(-1)?.body).toMatchObject({
+        existingBindingRef: permitted.binding.applicabilityBindingRef,
+        proposedCommercialScope: { channelRef: { resourceId: 'B2B' } },
+      });
+    }),
+  );
 
   const suspension = (
     change: {
@@ -467,6 +493,45 @@ describe('Guest Czech Mug owner policy', () => {
           ruleRevisionRef: rule.initialRuleRevisionRef,
         });
       }
+    }),
+  );
+
+  it.effect('keeps the complete Retail cohort and its profile denial without the unrelated ranking controls', () =>
+    Effect.gen(function* metricScope() {
+      const { provideOwner, requests } = exercise();
+      const { metricPurchases } = yield* provideOwner(
+        seedDiscoveryMetricPolicy({ ...fixture, signBuyer: secondInput.signBuyer }),
+      );
+      const rules = requests.filter(({ path }) => path === createRule);
+      expect(rules).toHaveLength(4 + fixture.limitProductIds.length);
+      expect(rules.slice(2, -2).map(({ body }) => body)).toMatchObject(
+        fixture.limitProductIds.map((resourceId) => ({ effect: 'ALLOW', selector: { productRef: { resourceId } } })),
+      );
+      expect(rules.at(-1)?.body).toMatchObject({
+        effect: 'DENY',
+        selector: { productRef: { resourceId: fixture.limitProductIds[1] } },
+      });
+      expect(metricPurchases.map(({ selector }) => selector.productId)).toEqual(
+        [0, 4, 5].map((index) => fixture.limitProductIds[index]),
+      );
+    }),
+  );
+
+  it.effect('scopes purchase setup to the three stocked Products without sending it to the visibility API', () =>
+    Effect.gen(function* checkPurchaseScope() {
+      const { requests, seed } = exercise();
+      const { marketId, metricPurchases } = yield* seed;
+      expect(requests).toHaveLength(seedRequestCount);
+      expect(metricPurchases).toEqual(
+        [0, 4, 5].map((index) => ({
+          channel: 'B2C',
+          effect: 'ALLOW',
+          market: marketId,
+          purpose: 'PURCHASE',
+          selector: { productId: fixture.limitProductIds[index] },
+          storefront: fixture.storefrontRegistrationId,
+        })),
+      );
     }),
   );
 

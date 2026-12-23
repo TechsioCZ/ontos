@@ -40,7 +40,7 @@ it('publishes exactly one download endpoint: a GET by asset id with no payload a
 
 it('keeps every failure a distinct, redacted Problem Details status: none of the 301, 302, 206, 304 transports', () => {
   const statuses = [...endpoint.error].map(statusOf).toSorted((left, right) => left - right);
-  expect(statuses).toEqual([400, 401, 403, 404, 409, 422, 428, 429, 500, 503]);
+  expect(statuses).toEqual([400, 401, 403, 404, 409, 410, 422, 428, 429, 500, 503]);
   for (const forbidden of [206, 301, 302, 303, 307, 308, 304]) {
     expect(statuses).not.toContain(forbidden);
   }

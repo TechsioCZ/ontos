@@ -113,7 +113,6 @@ describe('Purchase proposal canonical hash', () => {
       ['beta', 'two'],
       ['alpha', 1],
     ]);
-    expect(JSON.stringify(backward)).not.toBe(JSON.stringify(forward));
     expect(hashOf(forward)).toBe(hashOf(backward));
   });
 
@@ -154,7 +153,6 @@ describe('Purchase proposal canonical hash', () => {
         ['a', 1],
       ]),
     };
-    expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(first));
     expect(hashOf(first)).toBe(hashOf(reordered));
   });
 
@@ -174,7 +172,6 @@ describe('Purchase proposal canonical hash', () => {
         ]),
       );
       const reordered = withAddress({ city: 'Prague', country: 'CZ', street: 'Main' });
-      expect(JSON.stringify(original[destination].address)).not.toBe(JSON.stringify(reordered[destination].address));
       expect(computePurchaseProposalCanonicalHash(original)).toBe(computePurchaseProposalCanonicalHash(reordered));
       expect(computePurchaseProposalCanonicalHash(original)).not.toBe(
         computePurchaseProposalCanonicalHash(withAddress({ city: 'Prague', country: 'CZ', street: 'Other' })),

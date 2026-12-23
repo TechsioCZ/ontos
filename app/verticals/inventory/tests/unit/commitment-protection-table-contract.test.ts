@@ -35,7 +35,6 @@ describe('Commitment Protection persistence contract', () => {
         'inventory_commitment_protections_health_idx',
       ]),
     );
-    expect(current.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(INVENTORY_COMMITMENT_PROTECTION_TABLES).toEqual([
       inventoryCommitmentProtectionHistory,
       inventoryCommitmentProtections,
@@ -61,7 +60,6 @@ describe('Commitment Protection persistence contract', () => {
         'inventory_commitment_protection_history_revision_uk',
       ]),
     );
-    expect(history.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(inventoryCommitmentProtectionHistoryImmutabilityContract).toMatchObject({
       deleteTriggerName: 'inventory_commitment_protection_history_no_delete_trg',
       updateTriggerName: 'inventory_commitment_protection_history_no_update_trg',

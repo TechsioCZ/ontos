@@ -87,6 +87,12 @@ const content = ['Rady', 'Tipy'].map((name, index) => ({
 const answerOf = (question: SearchQuestion): SearchAnswer => {
   const identity = { audience: question.query === 'zmena' ? { ...audience, signedIn: true } : audience, question };
   const { kind, query } = question;
+  if (query === 'neplatne') {
+    return { identity, outcome: 'REFUSED', reason: 'REQUEST_INVALID' };
+  }
+  if (query === 'prihlasit') {
+    return { identity, outcome: 'REFUSED', reason: 'SIGN_IN_REQUIRED' };
+  }
   if (query === 'chyba') {
     return { identity, outcome: 'REFUSED', reason: 'SEARCH_UNAVAILABLE' };
   }
@@ -103,6 +109,46 @@ const answerOf = (question: SearchQuestion): SearchAnswer => {
       kind,
       outcome: 'ANSWER',
     };
+  }
+  if (kind === 'list' && query === 'ceny') {
+    return {
+      answer: {
+        facets: {
+          items: [],
+          state: 'ready',
+          uncounted: [{ key: { kind: 'brand' }, values: [{ value: { brandId: id(7), kind: 'brand' } }] }],
+        },
+        items: [
+          {
+            ...product('A', 0),
+            prices: [
+              {
+                amount: '12.34',
+                authority: 'DISPLAY_ONLY',
+                currencyCode: 'USD',
+                evaluatedAt: '2026-01-01T00:00:00Z',
+                outcome: 'PRICED',
+                quantity: '1',
+                taxBasis: 'PRE_TAX',
+                unitId: id(9),
+                variantId: id(8),
+              },
+            ],
+          },
+        ],
+        metricScope: 'PRODUCT_LEVEL',
+        sort: 'RELEVANCE',
+        state: 'results',
+        total: 1,
+      },
+      identity,
+      kind,
+      outcome: 'ANSWER',
+    };
+  }
+  const offered = ['TITLE_ASC', 'RELEVANCE'] as const;
+  if (kind === 'list' && question.sort !== undefined && !offered.some((sort) => sort === question.sort)) {
+    return { identity, outcome: 'REFUSED', reason: 'REQUEST_INVALID' };
   }
   if (kind === 'list') {
     return {
@@ -125,7 +171,8 @@ const answerOf = (question: SearchQuestion): SearchAnswer => {
               }
             : { state: 'unavailable' },
         items: [product('C', 2), product('A', 0), product('B', 1)],
-        sort: question.sort,
+        sort: question.sort ?? (query === 'razeni' ? 'TITLE_ASC' : 'RELEVANCE'),
+        sorts: offered,
         state: 'results',
         total: 57,
       },
@@ -189,7 +236,10 @@ const serve = async (page: Page) => {
       return;
     }
     await route.fulfill({
-      body: documentOf(url.pathname === '/search' ? 'search' : 'home', { audience, search: url.search }),
+      body: documentOf(url.pathname === '/search' || url.pathname === '/category' ? 'search' : 'home', {
+        audience,
+        search: url.href,
+      }),
       contentType: 'text/html; charset=utf-8',
     });
   });
@@ -298,6 +348,19 @@ test.describe('interactive search', () => {
     await expect(list.locator(`[data-value="product:${id(2)}"]`)).toHaveCount(0);
     await expect(list.locator('[data-value^="product:"]')).toHaveAttribute('href', '/cs/p/1');
   });
+  for (const [query, message] of [
+    ['chyba', 'Návrhy teď nejsou k dispozici'],
+    ['neplatne', 'Požadavek na vyhledávání není platný.'],
+    ['prihlasit', 'Pro vyhledávání se přihlaste.'],
+  ] as const) {
+    test(`suggestion refusal: ${query}`, async ({ page }) => {
+      const box = await open(page);
+      await box.fill(query);
+      await expect(page.getByText(message, { exact: true })).toBeVisible();
+      await expect(page.getByRole('option')).toHaveCount(0);
+      await expect(page.getByText('Žádné návrhy')).toHaveCount(0);
+    });
+  }
   test('unavailable options have no destination', async ({ page }) => {
     await open(page);
     const option = page.locator(`[role=option][data-value="product:${id(3)}"]`);
@@ -452,4 +515,93 @@ test.describe('interactive search', () => {
       expect(await page.evaluate(() => window.__disclosed)).toBe(false);
     });
   }
+  test('withholds products when the current answer echoes a different audience', async ({ page }) => {
+    await serve(page);
+    await page.goto(search.replace('drz', 'zmena'));
+    const main = page.getByRole('main');
+    await expect(main).toContainText('Změnilo se přihlášení nebo firma. Načtěte stránku znovu.');
+    await expect(main.getByRole('link')).toHaveCount(0);
+  });
+  test('uses the configured default and only the offered orders', async ({ page }) => {
+    await serve(page);
+    await page.goto(search.replace('drz', 'razeni'));
+    const menu = page.getByRole('main').getByRole('combobox');
+    await expect(menu).toContainText('Název A–Z');
+    await menu.click();
+    await expect(page.getByRole('option')).toHaveText(['Název A–Z', 'Relevance']);
+    await page.goto(`${search}&sort=TITLE_DESC`);
+    await expect(page.getByRole('main')).toContainText('Požadavek na vyhledávání není platný.');
+  });
+  test('shows product pricing and selectable values without counts', async ({ page }) => {
+    await serve(page);
+    await page.goto(search.replace('drz', 'ceny'));
+    const main = page.getByRole('main');
+    await expect(main).toContainText('Cena produktu od');
+    const brands = main.getByRole('group', { name: 'Značka Počty produktů nejsou k dispozici' });
+    await expect(brands.getByRole('checkbox', { exact: true, name: id(7) })).toBeVisible();
+  });
+  test('unavailable is not empty', async ({ page }) => {
+    await serve(page);
+    await page.goto(search.replace('drz', 'chyba'));
+    await expect(page.getByRole('main')).toContainText('Vyhledávání nyní není dostupné.');
+    await expect(page.getByRole('main')).not.toContainText('Nic nebylo nalezeno');
+  });
 });
+
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? 'touch category' : 'desktop category', () => {
+    test.use({ hasTouch });
+    test.describe('native category', () => {
+      test.skip(({ javaScriptEnabled }) => javaScriptEnabled);
+      test('renders selected stock and rejects conflicting category scope in the first HTML', async ({ page }) => {
+        const { asked } = await serve(page);
+        const url = new URL(`${ORIGIN}/category?category=${id(4)}&lang=cs-CZ`);
+        url.searchParams.set('filters', JSON.stringify({ stock: { inStock: true } }));
+        await page.goto(url.href);
+        const main = page.getByRole('main');
+        await expect(main.getByRole('heading', { level: 1, name: 'Produkty' })).toBeVisible();
+        await expect(main.getByRole('checkbox', { name: /Skladem/u })).toBeChecked();
+        url.searchParams.append('category', id(5));
+        await page.goto(url.href);
+        await expect(main).toContainText('Požadavek na vyhledávání není platný.');
+        await expect(main.getByRole('checkbox')).toHaveCount(0);
+        expect(asked).toEqual([]);
+      });
+    });
+    test.describe('interactive category', () => {
+      test.skip(({ javaScriptEnabled }) => !javaScriptEnabled);
+      test('auto-applies stock and sort in the same category', async ({ page }) => {
+        const { asked } = await serve(page);
+        await page.goto(`${ORIGIN}/category?category=${id(4)}&lang=cs-CZ`);
+        const stock = page.getByRole('checkbox', { name: /Skladem/u });
+        if (hasTouch) {
+          await stock.tap();
+        } else {
+          await stock.click();
+          await expect(stock).toBeFocused();
+        }
+        await expect(stock).toBeChecked();
+        await expect(page.getByRole('main')).toContainText('Počty u filtrů nyní nelze určit');
+        const sort = page.getByRole('main').getByRole('combobox');
+        const choice = page.getByRole('option', { name: 'Název A–Z' });
+        if (hasTouch) {
+          await sort.tap();
+          await choice.tap();
+        } else {
+          await sort.click();
+          await choice.click();
+        }
+        await expect
+          .poll(() => asked.at(-1))
+          .toEqual({
+            filters: { categoryIds: [id(4)], stock: { inStock: true } },
+            kind: 'list',
+            language: 'cs-CZ',
+            query: '',
+            sort: 'TITLE_ASC',
+          });
+        expect(asked.every((question) => question.kind === 'list')).toBe(true);
+      });
+    });
+  });
+}

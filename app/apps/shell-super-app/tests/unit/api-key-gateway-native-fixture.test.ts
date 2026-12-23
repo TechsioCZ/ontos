@@ -280,7 +280,7 @@ it('bounds fixture setup assertions to finite audiences and their declared scope
   expect(Result.isSuccess(decode({ audience: 'privacy', legalEntityId: '33333333-3333-4333-8333-333333333333' }))).toBe(
     true,
   );
-  for (const audience of ['party-registry', 'commerce-customer-context']) {
+  for (const audience of ['party-registry', 'commerce-customer-context', 'commerce-order']) {
     expect(Result.isSuccess(decode({ audience, legalEntityId: '33333333-3333-4333-8333-333333333333' }))).toBe(true);
     expect(Result.isFailure(decode({ audience }))).toBe(true);
     expect(Result.isFailure(decode({ audience, legalEntityId: 'invalid' }))).toBe(true);

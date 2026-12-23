@@ -1,5 +1,6 @@
 import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { makeCatalogSearchPricingWire } from '@app/catalog-selection-contracts/testing/catalog-search-pricing';
+import { GuestPreviewForbiddenProblemSchema } from '@app/commerce-search-contracts/guest-preview';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
@@ -55,7 +56,7 @@ import {
   Tracer,
 } from 'effect';
 import { TestClock } from 'effect/testing';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpRouter, HttpServer } from 'effect/http';
 import { HttpApi, HttpApiBuilder } from 'effect/http-api';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -71,6 +72,7 @@ import { channelRouteOwnerAttempts, channelRoutePath, channelRoutes } from '../.
 import {
   answerSearchFull,
   answerSearchList,
+  answerSearchPreview,
   answerSearchSuggestions,
   productSearchQuestion,
   searchChannelEntrypoint,
@@ -83,6 +85,11 @@ import { handOverEdgeModuleCredential, portalSession } from './storefront-wire-e
 
 /** The default group order: what every storefront without an explicit order answers. */
 const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'] as const;
+
+/** What Search states of every listing: the storefront's price policy and the orders it offers this question. */
+const searchOffer = { metricScope: 'MATCHING_SELECTIONS', sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'] };
+/** A priced Retail question is also offered both price orders. */
+const pricedOffer = { ...searchOffer, sorts: [...searchOffer.sorts, 'PRICE_ASC', 'PRICE_DESC'] };
 
 /*
  * The three Commerce Search questions behind the whole edge boundary over HTTP: a signed storefront token, the
@@ -140,12 +147,19 @@ const deadlineFor = (routeKey: keyof typeof channelRoutes) => {
 const searchCapabilityOf = (routeKey: SearchRouteKey) =>
   channelRoutes[routeKey].ownerCalls.find((operation) => operation.startsWith('commerce.search.api.')) ?? '';
 
-const routeLimits = (listingAttempts: number) =>
+const routeLimits = (listingAttempts: number, listingDeadline: number) =>
   JSON.stringify(
     Object.fromEntries(
       Struct.keys(channelRoutes).map((routeKey) => {
         const maxOwnerAttempts = routeKey === 'search.list' ? listingAttempts : channelRouteOwnerAttempts(routeKey);
-        return [routeKey, { deadlineMillis: deadlineFor(routeKey), maxBodyBytes, maxOwnerAttempts }];
+        return [
+          routeKey,
+          {
+            deadlineMillis: routeKey === 'search.list' ? listingDeadline : deadlineFor(routeKey),
+            maxBodyBytes,
+            maxOwnerAttempts,
+          },
+        ];
       }),
     ),
   );
@@ -162,6 +176,7 @@ interface Outbound {
   readonly body: string;
   readonly headers: readonly (readonly [name: string, value: string])[];
   readonly kind: 'exchange' | 'read' | 'proof' | 'registry' | 'search' | 'session';
+  readonly signal: AbortSignal;
   readonly url: string;
 }
 
@@ -182,10 +197,12 @@ interface OwnerAnswers {
   /** Customer Context's answer for the selection the proof request names, when it depends on it. */
   proofFor?: (body: string) => Schema.JsonObject;
   registry: 'CURRENT' | 'NOT_CURRENT';
+  renewalPause?: { readonly reached: Deferred.Deferred<boolean>; readonly resume: PromiseWithResolvers<boolean> };
   search: SearchAnswer;
   /** Search's answer for the question it was asked, when it depends on the audience the question names. */
   searchFor?: (body: string) => SearchAnswer;
   session: 'authenticated' | 'anonymous' | 'network failure';
+  stalledPricingGrant?: Deferred.Deferred<boolean>;
   wrongRelease?: string;
 }
 
@@ -242,12 +259,19 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
   };
   const proofAnswerOf = (body: string, scripted: Schema.JsonObject) => answers.proofFor?.(body) ?? scripted;
   const searchAnswerOf = (body: string) => answers.searchFor?.(body) ?? answers.search;
+  const stalledGrant = (audience: string) => (audience === 'pricing' ? answers.stalledPricingGrant : undefined);
+  const pauseFor = (pathname: string, body: string) =>
+    answers.renewalPause !== undefined &&
+    pathname.startsWith('/commerce-search-api/') &&
+    body.includes(continuationProof)
+      ? answers.renewalPause
+      : pauses.shift();
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const body = await request.text();
-    const sent = { body, headers: [...request.headers.entries()], url: request.url };
+    const sent = { body, headers: [...request.headers.entries()], signal: request.signal, url: request.url };
     const { pathname } = new URL(request.url);
-    const pause = pauses.shift();
+    const pause = pauseFor(pathname, body);
     if (pause !== undefined) {
       Deferred.doneUnsafe(pause.reached, Exit.succeed(true));
       await pause.resume.promise;
@@ -267,6 +291,10 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
     if (pathname.endsWith('/gateway-context')) {
       const { audience } = decodeExchange(body);
       calls.push({ ...sent, audience, kind: 'exchange' });
+      const stall = stalledGrant(audience);
+      if (stall !== undefined) {
+        return await listingAnswer(failedRead('no answer'), request, body, stall);
+      }
       if (answers.failedExchange === audience) {
         throw new TypeError(`gateway ${body}`);
       }
@@ -343,6 +371,7 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
 const makeEdge = Effect.fnUntraced(function* makeEdge(
   beforeModuleState: Effect.Effect<void> = Effect.void,
   listingAttempts = channelRouteOwnerAttempts('search.list'),
+  listingDeadline: number = deadlineFor('search.list'),
 ) {
   yield* handOverEdgeModuleCredential;
   yield* TestClock.setTime(frozenMillis);
@@ -429,7 +458,8 @@ const makeEdge = Effect.fnUntraced(function* makeEdge(
       .handle(
         'suggestions',
         publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.suggestions' }, answerSearchSuggestions),
-      ),
+      )
+      .handle('preview', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.preview' }, answerSearchPreview)),
   ).pipe(Layer.provide(storefrontChannelBoundaryLive(searchChannelEntrypoint)));
   const web = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -456,7 +486,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge(
         ConfigProvider.fromUnknown({
           ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${issuer}/commerce-customer-context-api`,
           ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
-          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits(listingAttempts),
+          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits(listingAttempts, listingDeadline),
         }),
       ),
       Context.add(
@@ -490,7 +520,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge(
     readonly token?: string | null;
   }
 
-  const send = Effect.fnUntraced(function* send(routeKey: SearchRouteKey, sent: Sent = {}) {
+  const send = Effect.fnUntraced(function* send(routeKey: SearchRouteKey | 'search.preview', sent: Sent = {}) {
     const bearer = sent.token === undefined ? yield* token(STOREFRONT_ACCESS_TOKEN_USE) : sent.token;
     const headers = new Headers({ 'content-type': 'application/json', 'ontos-channel': 'B2C', ...sent.headers });
     if (bearer !== null) {
@@ -1142,7 +1172,7 @@ const productAnswer = (route: SearchRouteKey, hit: Schema.JsonObject) => {
   }
   return searchAnswer(
     route === 'search.list'
-      ? { appliedSort: 'RELEVANCE', products: { hits }, state: 'results' }
+      ? { appliedSort: 'RELEVANCE', ...searchOffer, products: { hits }, state: 'results' }
       : {
           categories: { state: 'disabled' },
           content: { state: 'disabled' },
@@ -1168,7 +1198,7 @@ const contentHit = {
     language: locale,
     pageUse: 'buying-guide',
     publicationRevision: 'publication-revision-9',
-    publicationScope: 'TENANT',
+    publicationScope: { kind: 'TENANT' },
     representationId: 'representation-3',
   },
   title: 'Choosing a drill',
@@ -1331,6 +1361,7 @@ const pricedListingScript = (renewal: 'fresh' | 'replayed' | 'faceted' = 'fresh'
   };
   const page = (seed: number) => ({
     appliedSort: 'RELEVANCE',
+    ...pricedOffer,
     ...(faceted ? { facets: { groups: [], state: 'ready' } } : undefined),
     products: {
       hits: [{ ...productHit, identity: { kind: 'product', productRef: wire.productRef } }],
@@ -1425,12 +1456,14 @@ const pricedListingScript = (renewal: 'fresh' | 'replayed' | 'faceted' = 'fresh'
       }))
       .toReversed(),
   };
+  const market = { ...scope, marketContextRef: 'market' };
+  const customerContext = { ...scope, purchasingContext };
   /** Proof, Search, storefront and customer purchasing contexts, then Pricing; renewal follows only released prices. */
   const reads = (pricing: ListingRead, searched: Schema.JsonObject = original): ListingRead[] => [
     issued,
     searched,
-    { ...scope, marketContextRef: 'market' },
-    { ...scope, purchasingContext },
+    market,
+    customerContext,
     pricing,
     { ...issued, discoveryProof: continuationProof },
     renewed,
@@ -1444,7 +1477,9 @@ const pricedListingScript = (renewal: 'fresh' | 'replayed' | 'faceted' = 'fresh'
   return {
     body,
     buyerId,
+    customerContext,
     handoffs,
+    market,
     marketId,
     operationTime,
     original,
@@ -1453,6 +1488,7 @@ const pricedListingScript = (renewal: 'fresh' | 'replayed' | 'faceted' = 'fresh'
     purchases,
     reads,
     renewed,
+    sellingLegalEntityId,
     wire,
   };
 };
@@ -1547,7 +1583,7 @@ describe('Retail public Product listing', () => {
               : { legalEntityScope: 'subject', subject: { _tag: 'Assertion' } }),
           });
           expect(headerOf(read.headers, 'x-ontos-composition-revision')).toBe(compositionRevision);
-          expect(headerOf(read.headers, 'x-ontos-deadline-ms')).toBe('5000');
+          expect(headerOf(read.headers, 'x-ontos-deadline-ms')).toBe(audience === 'pricing' ? '4750' : '5000');
           for (const hop of [grant, read]) {
             expect(headerOf(hop.headers, 'cookie')).toBeUndefined();
           }
@@ -1600,7 +1636,10 @@ describe('Retail public Product listing', () => {
               productId: wire.productRef.resourceId,
             },
           ],
+          // A released priced answer states its price policy and offers both price orders.
+          metricScope: 'MATCHING_SELECTIONS',
           sort: 'RELEVANCE',
+          sorts: pricedOffer.sorts,
           state: 'results',
           total: 1,
         });
@@ -1642,7 +1681,13 @@ describe('Retail public Product listing', () => {
           answers.proof = { ...issued, discoveryProof: expectedProof };
           const answer = yield* edge.send('search.list', { body: { ...retailBody, ...page }, headers: signedHeaders });
           expect(answer.status).toBe(200);
-          expect(JSON.parse(answer.text)).toEqual({ items: [publicProduct], sort: 'RELEVANCE', state: 'results' });
+          // A question that asks neither prices nor stock states no price policy.
+          expect(JSON.parse(answer.text)).toStrictEqual({
+            items: [publicProduct],
+            sort: 'RELEVANCE',
+            sorts: searchOffer.sorts,
+            state: 'results',
+          });
           const correlation = headerOf(answer.headers, 'x-correlation-id');
           expect(correlation).toMatch(uuid);
           correlations.add(correlation);
@@ -1689,6 +1734,7 @@ describe('Retail public Product listing', () => {
       const brandRef = catalogRef('brand', brandId);
       edge.owners.answers.search = searchAnswer({
         appliedSort: 'RELEVANCE',
+        ...searchOffer,
         facets: {
           groups: [
             { key: { kind: 'brand' }, kind: 'values', values: [{ count: 1, value: { brandRef, kind: 'brand' } }] },
@@ -1711,6 +1757,7 @@ describe('Retail public Product listing', () => {
           },
           items: [publicProduct],
           sort: 'RELEVANCE',
+          sorts: searchOffer.sorts,
           state: 'results',
           total: 1,
         });
@@ -2029,9 +2076,87 @@ const comparable = ({
   return { body, headers: headers.filter(([name]) => name !== 'x-correlation-id'), status };
 };
 
+/** Customer Context's display purchasing context of the Market, as it issues it to the storefront for this request. */
+const displayContext = (contextRef: string) => {
+  const guest = {
+    guestEvidenceRef: 'ccc:display-only:no-owner-evidence:nonce',
+    guestSessionRef: 'ccc:display-only:no-guest-session:nonce',
+    kind: 'GUEST',
+  };
+  return {
+    accessDecision: { decisionRef: 'ccc:display-only:access:anonymous-not-owner-verified', decisionRevision: 'nonce' },
+    actor: guest,
+    commercialSettingsDecision: {
+      decisionRef: 'ccc:display-only:commercial-settings:not-an-owner-decision',
+      decisionRevision: 'nonce',
+    },
+    contextRef,
+    contextRevision: '1',
+    currencyResolution: {
+      currencyCode: 'CZK',
+      resolutionRef: 'ccc:display-only:currency:decided-when-issued',
+      resolutionRevision: '1',
+    },
+    subject: guest,
+  };
+};
+
+/**
+ * One priced listing of the bare Variant and its package that also asks stock (#1767 §D.3, §D.4): Search names the
+ * Variant's stock roster from the priced roster under its price policy, and Availability answers the Variant's stock
+ * last, in the Market context the pricing already issued.
+ */
+const stockedPricedScript = (
+  metricScope: 'MATCHING_SELECTIONS' | 'PRODUCT_LEVEL',
+  state: 'IN_STOCK' | 'OUT_OF_STOCK',
+  renewal?: Parameters<typeof pricedListingScript>[0],
+) => {
+  const priced = pricedListingScript(renewal);
+  const { market, marketId, operationTime, wire } = priced;
+  const stock = {
+    products: [{ productRef: wire.productRef, variants: [{ unitRef: wire.unitRef, variantRef: wire.variantRef }] }],
+    state: 'named',
+  };
+  const stocked = ({ products, ...page }: typeof priced.original) => ({
+    ...page,
+    metricScope,
+    products: { ...products, stock },
+  });
+  const availability = {
+    evaluatedAt: operationTime,
+    items: [
+      {
+        available: { amount: state === 'IN_STOCK' ? '3' : '0', unitRef: wire.unitRef },
+        selection: { productRef: wire.productRef, variantRef: wire.variantRef },
+        state,
+        unitRef: wire.unitRef,
+      },
+    ],
+    purchasingContext: {
+      contextRef: 'market',
+      contextRevision: '1',
+      dimensions: { ownerRef: 'market', ownerRevisionRef: '1', storefrontRef: 'shop-a' },
+      scope: { channelId: 'B2C', legalEntityId: priced.sellingLegalEntityId, marketId, tenantId },
+      verificationRef: 'ccc:display-only:verification:nonce',
+    },
+  };
+  const reads: ListingRead[] = [
+    issued,
+    stocked(priced.original),
+    { ...market, purchasingContext: displayContext('market') },
+    priced.customerContext,
+    priced.prices,
+    { ...issued, discoveryProof: continuationProof },
+    stocked(priced.renewed),
+    availability,
+  ];
+  const body = { ...priced.body, filters: { stock: { inStock: true } }, stock: { marketId } };
+  return { ...priced, availability, body, reads, stocked };
+};
+
 /** The whole edge for one customer's priced listings, each read of every owner scripted per question. */
-const pricedEdge = Effect.fnUntraced(function* pricedEdge() {
-  const edge = yield* makeEdge(Effect.void, 8);
+const pricedEdge = Effect.fnUntraced(function* pricedEdge(listingDeadline: number = deadlineFor('search.list')) {
+  const edge = yield* makeEdge(Effect.void, 8, listingDeadline);
   const listing = pricedListingScript();
   const ask = Effect.fnUntraced(function* ask(
     reads: readonly ListingRead[],
@@ -2058,6 +2183,354 @@ const pricedEdge = Effect.fnUntraced(function* pricedEdge() {
   return { ask, edge, listing };
 });
 
+it.effect('refuses 25 visible matches before Pricing, even if a range might leave one (#1696)', () =>
+  Effect.gen(function* oversizedPriceQuestion() {
+    const { ask, listing } = yield* pricedEdge();
+    const products = {
+      hits: Array.from({ length: 24 }, (_, index) => ({
+        ...productHit,
+        identity: { kind: 'product', productRef: catalogRef('product', listing.wire.id(100 + index)) },
+      })),
+      next: 'more',
+      total: { kind: 'exact', value: 25 },
+    };
+    for (const question of [
+      { sort: 'PRICE_ASC' },
+      { sort: 'PRICE_DESC' },
+      { filters: { price: { max: '1' } } },
+      {},
+    ] as const) {
+      const page = {
+        ...searchOffer,
+        appliedSort: 'sort' in question ? question.sort : 'RELEVANCE',
+        products,
+        state: 'results',
+      };
+      const { answer, called } = yield* ask([issued, page], { ...listing.body, ...question });
+      expect([answer.status, problemCode(answer.text)]).toEqual([413, 'REQUEST_TOO_LARGE']);
+      expect(JSON.parse(answer.text)).not.toHaveProperty('items');
+      expect(called.slice(-4)).toEqual([customerAudience, 'read', searchAudience, 'read']);
+      expect(called).not.toContain('pricing');
+    }
+  }),
+);
+
+/** One released display price of the stocked script's Variant. */
+const stockedDisplay = ({ operationTime, wire }: ReturnType<typeof stockedPricedScript>, amount: string) => ({
+  amount,
+  authority: 'DISPLAY_ONLY',
+  currencyCode: 'CZK',
+  evaluatedAt: operationTime,
+  outcome: 'PRICED',
+  quantity: '1',
+  taxBasis: 'PRE_TAX',
+  unitId: wire.unitRef.resourceId,
+  variantId: wire.variantRef.resourceId,
+});
+
+/** A Brand as Search names a facet value. */
+const brandValue = (resourceId: string) => ({ brandRef: catalogRef('brand', resourceId), kind: 'brand' });
+
+/**
+ * One priced question with a range up to 20 Kč, facets and the Price facet: the Drill shows its Variant at 12.50 and
+ * its package at 25.75. Search names, per Brand, the Drill's selections under that Brand added: Brand 1 matches the
+ * bare Variant, Brand 2 only the package, as a Brand of one Variant can.
+ */
+const rangedScript = (metricScope: 'MATCHING_SELECTIONS' | 'PRODUCT_LEVEL', named: boolean) => {
+  const priced = pricedListingScript('faceted');
+  const { original, wire } = priced;
+  const [bare, pack] = original.retailPricing.priceCohorts[0]?.selections ?? [];
+  assert(bare !== undefined && pack !== undefined);
+  const selections = (...chosen: readonly Schema.Json[]) => [{ productRef: wire.productRef, selections: chosen }];
+  const metricFacets = [
+    {
+      key: { kind: 'brand' },
+      state: 'evaluated',
+      values: [
+        { products: selections(bare), value: brandValue(brandId) },
+        {
+          products: metricScope === 'PRODUCT_LEVEL' ? selections(bare, pack) : selections(pack),
+          value: brandValue(secondProductId),
+        },
+      ],
+    },
+  ];
+  const first = { ...original, metricScope, ...(named ? { metricFacets } : undefined) };
+  const reads = priced.reads(priced.prices, first);
+  const renewedIndex = reads.length - 1;
+  reads[renewedIndex] = { ...priced.renewed, metricScope };
+  const body = { ...priced.body, filters: { price: { max: '20' } } };
+  return { ...priced, body, reads };
+};
+
+const bounds = (wire: ReturnType<typeof pricedListingScript>['wire']) => ({
+  currencyCode: 'CZK',
+  key: { kind: 'price' },
+  kind: 'range',
+  max: '12.50',
+  min: '12.50',
+  unitId: wire.unitRef.resourceId,
+});
+
+describe('Retail priced listing: facet counts under a price range (#1685 E3-F15, #1767 I4-F07, #1768 I5-F06)', () => {
+  const ask = Effect.fnUntraced(function* ask(script: ReturnType<typeof rangedScript>) {
+    const edge = yield* makeEdge(Effect.void, 8);
+    edge.owners.answers.listingReads = [...script.reads];
+    const answer = yield* edge.send('search.list', { body: script.body, headers: signedHeaders });
+    expect(answer.status).toBe(200);
+    const questions = edge.owners.calls
+      .filter(({ kind, url }) => kind === 'read' && url.includes('storefront-product-search'))
+      .map(({ body }) => JSON.parse(body));
+    return { answer: JSON.parse(answer.text), questions };
+  });
+  it.effect('counts each Brand by its own hypothetical answer under the same minimum and range, never the page', () =>
+    Effect.gen(function* rangedCounts() {
+      const script = rangedScript('MATCHING_SELECTIONS', true);
+      const { answer, questions } = yield* ask(script);
+      // Only the first observation asks the hypotheses; the renewal confirms the same page.
+      expect(questions).toMatchObject([{ facets: 'include', metricFacets: 'evaluate' }, { facets: 'include' }]);
+      expect(questions[1]).not.toHaveProperty('metricFacets');
+      // Brand 2 would hold the Drill by its package alone, at 25.75: outside the range, though the page's Drill is in it.
+      expect(answer).toMatchObject({
+        facets: {
+          items: [
+            { key: { kind: 'brand' }, kind: 'values', values: [{ count: 1, value: { brandId, kind: 'brand' } }] },
+            bounds(script.wire),
+          ],
+          state: 'ready',
+        },
+        items: [{ productId: script.wire.productRef.resourceId }],
+        total: 1,
+      });
+      expect(answer.facets).not.toHaveProperty('uncounted');
+    }),
+  );
+
+  it.effect('counts by the whole Product under PRODUCT_LEVEL, and states no count Search did not name', () =>
+    Effect.gen(function* policyCounts() {
+      const productLevel = yield* ask(rangedScript('PRODUCT_LEVEL', true));
+      expect(productLevel.answer.facets.items[0]).toStrictEqual({
+        key: { kind: 'brand' },
+        kind: 'values',
+        values: [
+          { count: 1, value: { brandId, kind: 'brand' } },
+          { count: 1, value: { brandId: secondProductId, kind: 'brand' } },
+        ],
+      });
+      expect(productLevel.answer.metricScope).toBe('PRODUCT_LEVEL');
+      // Without hypotheses the range keeps its Products but states no count: never Search's unranged ones.
+      const unnamed = yield* ask(rangedScript('MATCHING_SELECTIONS', false));
+      expect(unnamed.answer).toMatchObject({ facets: { state: 'unavailable' }, total: 1 });
+    }),
+  );
+});
+
+describe('Retail priced listing beside stock (#1687, #1767 §D.3, §D.4)', () => {
+  /** The public answer of one priced and stocked question, and the owners it asked after the boundary. */
+  const askStocked = Effect.fnUntraced(function* askStocked(
+    script: Pick<ReturnType<typeof stockedPricedScript>, 'reads'> & { readonly body: Schema.JsonObject },
+  ) {
+    const edge = yield* makeEdge(Effect.void, 9);
+    edge.owners.answers.listingReads = [...script.reads];
+    const answer = yield* edge.send('search.list', { body: script.body, headers: signedHeaders });
+    expectPrivate(edge, answer);
+    return { answer, called: kindsOf(edge.owners.calls) };
+  });
+  it.effect('refuses a priced question with stock below nine owner attempts, before any owner is asked', () =>
+    Effect.gen(function* stockBudget() {
+      const edge = yield* makeEdge(Effect.void, 8);
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      edge.owners.answers.listingReads = [...script.reads];
+      const refused = yield* edge.send('search.list', { body: script.body, headers: signedHeaders });
+      expect([refused.status, problemCode(refused.text)]).toEqual([503, 'STOREFRONT_CONFIGURATION_UNAVAILABLE']);
+      expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry', 'session']);
+    }),
+  );
+
+  it.effect('filters by stock before price: a matching package never passes, so only its Variant shows a price', () =>
+    Effect.gen(function* matchingStock() {
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      const { answer, called } = yield* askStocked(script);
+      expect(answer.status).toBe(200);
+      // Availability is asked once, last, in the Market context the pricing issued: never a second context.
+      expect(called).toEqual([
+        'storefront-registry',
+        'registry',
+        'session',
+        ...[
+          customerAudience,
+          searchAudience,
+          customerAudience,
+          customerAudience,
+          'pricing',
+          customerAudience,
+          searchAudience,
+          'availability',
+        ].flatMap((audience) => [audience, 'read']),
+      ]);
+      const { wire } = script;
+      expect(JSON.parse(answer.text)).toStrictEqual({
+        items: [
+          {
+            ...publicProduct,
+            prices: [stockedDisplay(script, '12.50')],
+            productId: wire.productRef.resourceId,
+            stock: {
+              state: 'IN_STOCK',
+              variants: [
+                {
+                  available: { amount: '3', unitId: wire.unitRef.resourceId },
+                  state: 'IN_STOCK',
+                  variantId: wire.variantRef.resourceId,
+                },
+              ],
+            },
+          },
+        ],
+        metricScope: 'MATCHING_SELECTIONS',
+        sort: 'RELEVANCE',
+        sorts: pricedOffer.sorts,
+        state: 'results',
+        total: 1,
+      });
+    }),
+  );
+
+  it.effect.each(['available', 'stalled', 'shorter lease'] as const)(
+    'gives stock the time left after a slow renewal, reserving the answer once (%s)',
+    (outcome) =>
+      Effect.gen(function* lateRenewal() {
+        const edge = yield* makeEdge(Effect.void, 9, 10_000);
+        const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+        const reached = yield* Deferred.make<boolean>();
+        const resume = Promise.withResolvers<boolean>();
+        edge.owners.answers.renewalPause = { reached, resume };
+        const availability = yield* Deferred.make<boolean>();
+        edge.owners.answers.noAnswer = availability;
+        const lease =
+          outcome === 'shorter lease'
+            ? new Date(frozenMillis + 9000).toISOString()
+            : script.renewed.retailPricing.validUntil;
+        edge.owners.answers.listingReads = [
+          ...script.reads.slice(0, -2),
+          script.stocked({ ...script.renewed, retailPricing: { ...script.renewed.retailPricing, validUntil: lease } }),
+          outcome === 'available'
+            ? { ...script.availability, evaluatedAt: new Date(frozenMillis + 8000).toISOString() }
+            : failedRead('no answer'),
+        ];
+        const request = yield* Effect.forkChild(
+          edge.send('search.list', { body: script.body, headers: signedHeaders }),
+        );
+        yield* Deferred.await(reached);
+        yield* TestClock.adjust(8000);
+        resume.resolve(true);
+        if (outcome !== 'available') {
+          const remaining = outcome === 'shorter lease' ? 750 : 1750;
+          yield* Deferred.await(availability);
+          const call = edge.owners.calls.at(-1);
+          expect(headerOf(call?.headers ?? [], 'x-ontos-deadline-ms')).toBe(String(remaining));
+          yield* TestClock.adjust(remaining - 1);
+          expect(call?.signal.aborted).toBe(false);
+          yield* TestClock.adjust(1);
+          expect(call?.signal.aborted).toBe(true);
+        }
+        const answer = yield* Fiber.join(request);
+        if (outcome === 'available') {
+          expect(answer.status).toBe(200);
+          expect(JSON.parse(answer.text)).toMatchObject({ items: [{ stock: { state: 'IN_STOCK' } }] });
+        } else {
+          expect([answer.status, problemCode(answer.text)]).toEqual([503, 'PRODUCT_DATA_UNAVAILABLE']);
+        }
+      }),
+  );
+
+  it.effect('keeps every price of a Product with a Variant in stock at Product level, and states that policy', () =>
+    Effect.gen(function* productLevelStock() {
+      const script = stockedPricedScript('PRODUCT_LEVEL', 'IN_STOCK');
+      const { answer } = yield* askStocked(script);
+      expect(answer.status).toBe(200);
+      expect(JSON.parse(answer.text)).toMatchObject({
+        items: [
+          {
+            prices: [
+              stockedDisplay(script, '12.50'),
+              { ...stockedDisplay(script, '25.75'), packageId: script.wire.optionRef.resourceId },
+            ],
+            stock: { state: 'IN_STOCK' },
+          },
+        ],
+        metricScope: 'PRODUCT_LEVEL',
+        total: 1,
+      });
+    }),
+  );
+
+  it.effect('refuses a renewed observation naming other stocked Variants than the one the prices bracket', () =>
+    Effect.gen(function* movedRoster() {
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      const renewed = script.stocked(script.renewed);
+      const moved = {
+        ...renewed,
+        products: {
+          ...renewed.products,
+          stock: { products: [{ productRef: script.wire.productRef, variants: [] }], state: 'named' },
+        },
+      };
+      const edge = yield* makeEdge(Effect.void, 9);
+      edge.owners.answers.listingReads = script.reads.map((read, index) => (index === 6 ? moved : read));
+      const refused = yield* edge.send('search.list', { body: script.body, headers: signedHeaders });
+      expect([refused.status, problemCode(refused.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
+      // Stock is never read for a page the renewal did not confirm.
+      expect(kindsOf(edge.owners.calls)).not.toContain('availability');
+    }),
+  );
+
+  it.effect('counts in_stock as the answer with inStock added under the range, never from the returned page', () =>
+    Effect.gen(function* inStockUnderRange() {
+      for (const [metricScope, count] of [
+        ['MATCHING_SELECTIONS', 0],
+        ['PRODUCT_LEVEL', 1],
+      ] as const) {
+        const script = stockedPricedScript(metricScope, 'IN_STOCK', 'faceted');
+        // Here the package is the cheaper choice, 12.50, and the bare Variant in stock costs 25.75.
+        const prices = {
+          ...script.prices,
+          prices: script.prices.prices.map((price) => ({
+            ...price,
+            amount: price.amount === '12.50' ? '25.75' : '12.50',
+          })),
+        };
+        const reads = script.reads.map((read, index): ListingRead => {
+          if (read === script.prices) {
+            return prices;
+          }
+          // Search names the hypotheses of the first observation; this storefront counts no other group.
+          return index === 1 ? { ...script.stocked(script.original), metricFacets: [] } : read;
+        });
+        const body = { ...script.body, facets: true, filters: { price: { max: '20' } } };
+        const { answer } = yield* askStocked({ ...script, body, reads });
+        expect(answer.status).toBe(200);
+        const listed = JSON.parse(answer.text);
+        // The Drill is in the range by its package and in stock by its bare Variant.
+        expect(listed).toMatchObject({ items: [{ stock: { state: 'IN_STOCK' } }], metricScope, total: 1 });
+        // With inStock added, a matching Drill keeps only its bare Variant, at 25.75: outside the range. At Product
+        // level it keeps every price and its minimum.
+        expect(listed.facets.items).toContainEqual({ count, key: { kind: 'stock' }, kind: 'in_stock' });
+      }
+    }),
+  );
+
+  it.effect('answers no Product whose Variants are all out of stock, under either policy', () =>
+    Effect.gen(function* outOfStock() {
+      for (const metricScope of ['MATCHING_SELECTIONS', 'PRODUCT_LEVEL'] as const) {
+        const { answer } = yield* askStocked(stockedPricedScript(metricScope, 'OUT_OF_STOCK'));
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.text)).toMatchObject({ items: [], metricScope, total: 0 });
+      }
+    }),
+  );
+});
+
 describe('Retail priced listing when Pricing alone releases no price', () => {
   it.effect('answers the verified page without prices, identically whether Pricing refused or failed', () =>
     Effect.gen(function* pricesUnavailable() {
@@ -2067,10 +2540,13 @@ describe('Retail priced listing when Pricing alone releases no price', () => {
       for (const [partialReason, pricing] of pricingFailures) {
         const { answer, called, level, record } = yield* ask(listing.reads(pricing));
         expect(answer.status).toBe(200);
+        // Search offered both price orders to the priced question; without released prices neither is offered.
         expect(JSON.parse(answer.text)).toStrictEqual({
           items: [{ ...publicProduct, productId: listing.wire.productRef.resourceId }],
+          metricScope: 'MATCHING_SELECTIONS',
           pricing: { state: 'unavailable' },
           sort: 'RELEVANCE',
+          sorts: searchOffer.sorts,
           state: 'results',
           total: 1,
         });
@@ -2194,6 +2670,93 @@ describe('Retail priced listing when Pricing alone releases no price', () => {
     }),
   );
 
+  it.effect.each(['delegation', 'execution'] as const)('cuts off stalled pricing %s at 9750ms', (step) =>
+    Effect.gen(function* stalledPricing() {
+      const { ask, edge, listing } = yield* pricedEdge(10_000);
+      const reached = yield* Deferred.make<boolean>();
+      if (step === 'delegation') {
+        edge.owners.answers.stalledPricingGrant = reached;
+      } else {
+        edge.owners.answers.noAnswer = reached;
+      }
+      const request = yield* Effect.forkChild(
+        ask(listing.reads(failedRead('no answer'), { ...listing.original, appliedSort: 'PRICE_ASC' }), {
+          ...listing.body,
+          sort: 'PRICE_ASC',
+        }),
+      );
+      yield* Deferred.await(reached);
+      const stalled = edge.owners.calls.at(-1);
+      expect(headerOf(stalled?.headers ?? [], 'x-ontos-deadline-ms')).toBe('9750');
+      yield* TestClock.adjust(9749);
+      expect(stalled?.signal.aborted).toBe(false);
+      expect(recordsOf(edge.logs)).toHaveLength(0);
+      yield* TestClock.adjust(1);
+      const { answer, called, record } = yield* Fiber.join(request);
+      expect(stalled?.signal.aborted).toBe(true);
+      expect(record?.['latencyMillis']).toBe(9750);
+      expect([answer.status, problemCode(answer.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
+      expect(called.slice(called.indexOf('pricing'))).toEqual(
+        step === 'delegation' ? ['pricing'] : ['pricing', 'read'],
+      );
+      expect(
+        edge.logs
+          .filter(({ message }) => message === 'Commerce storefront pricing failure')
+          .map(({ annotations }) => annotations),
+      ).toEqual([{ correlationId: record?.['correlationId'], pricingBoundary: `${step}_cutoff` }]);
+    }),
+  );
+
+  it.effect('reserves the answer once from the earlier discovery evidence expiry', () =>
+    Effect.gen(function* evidenceDeadline() {
+      const { edge, listing } = yield* pricedEdge(30_000);
+      edge.owners.answers.listingReads = listing.reads(listing.prices);
+      const answer = yield* edge.send('search.list', { body: listing.body, headers: signedHeaders });
+      const record = recordsOf(edge.logs).at(-1);
+      expect(answer.status).toBe(200);
+      expect(record?.['outcomeCode']).toBe('SUCCESS');
+      const owner = edge.owners.calls.find(({ url }) => new URL(url).pathname.startsWith('/pricing-api/'));
+      expect(headerOf(owner?.headers ?? [], 'x-ontos-deadline-ms')).toBe('24750');
+    }),
+  );
+
+  it.effect('distinguishes withheld and expired pricing from a timely verified answer', () =>
+    Effect.gen(function* pricingAnswers() {
+      const { edge, listing } = yield* pricedEdge(10_000);
+      const expired = {
+        ...listing.prices,
+        prices: listing.prices.prices.map((price) => ({
+          ...price,
+          nextApplicabilityBoundary: listing.operationTime,
+          observedAt: new Date(frozenMillis - 1).toISOString(),
+        })),
+      };
+      for (const [pricing, boundary] of [
+        [pricingDenied, 'execution_failed'],
+        [{ kind: 'unavailable' }, 'answer_withheld'],
+        [expired, 'answer_expired'],
+        [listing.prices, undefined],
+      ] as const) {
+        edge.logs.length = 0;
+        edge.owners.calls.length = 0;
+        edge.owners.answers.listingReads = listing.reads(pricing);
+        const answer = yield* edge.send('search.list', { body: listing.body, headers: signedHeaders });
+        const record = recordsOf(edge.logs).at(-1);
+        expect(answer.status).toBe(200);
+        const owner = edge.owners.calls.findLast(({ url }) => new URL(url).pathname.startsWith('/pricing-api/'));
+        expect(headerOf(owner?.headers ?? [], 'x-ontos-deadline-ms')).toBe('9750');
+        expect(record?.['outcomeCode']).toBe(boundary === undefined ? 'SUCCESS' : 'PARTIAL');
+        expect(
+          edge.logs
+            .filter(({ message }) => message === 'Commerce storefront pricing failure')
+            .map(({ annotations }) => annotations),
+        ).toEqual(
+          boundary === undefined ? [] : [{ correlationId: record?.['correlationId'], pricingBoundary: boundary }],
+        );
+      }
+    }),
+  );
+
   it.effect('answers without prices when Pricing does not answer within its share of the deadline', () =>
     Effect.gen(function* slowPricing() {
       const { edge, listing } = yield* pricedEdge();
@@ -2252,6 +2815,8 @@ describe('Retail priced listing when Pricing alone releases no price', () => {
       for (const [reads, status, code] of [
         [[{ outcome: 'DENIED' }], 403, 'PROFILE_ACCESS_DENIED'],
         [[{ outcome: 'UNAVAILABLE', retryable: true }], 503, 'CUSTOMER_DATA_UNAVAILABLE'],
+        [[...scripted.slice(0, 2), { outcome: 'CURRENCY_UNAVAILABLE' }], 503, 'CUSTOMER_DATA_UNAVAILABLE'],
+        [[...scripted.slice(0, 2), failedRead('network failure')], 503, 'AUTHORIZATION_UNAVAILABLE'],
         [[...scripted.slice(0, 2), { outcome: 'MARKET_UNAVAILABLE_FOR_SELECTION' }], 503, 'CUSTOMER_DATA_UNAVAILABLE'],
         [[...contexts, { outcome: 'PROFILE_NOT_AVAILABLE' }], 403, 'PROFILE_ACCESS_DENIED'],
         [[...contexts, { outcome: 'PROFILE_RECONCILIATION_REQUIRED' }], 409, 'PROFILE_RECONCILIATION_REQUIRED'],
@@ -2296,7 +2861,7 @@ describe('Commerce Search routes: the answer', () => {
             products: { items },
             state: 'results',
           },
-          'search.list': { items, sort: 'RELEVANCE', state: 'results' },
+          'search.list': { items, sort: 'RELEVANCE', sorts: searchOffer.sorts, state: 'results' },
           'search.suggestions': { groups: [{ group: 'PRODUCTS', items }], state: 'suggestions' },
         };
         expect(JSON.parse(answer.text)).toEqual(expected[route]);
@@ -2367,7 +2932,7 @@ describe('Commerce Search routes: the answer', () => {
           };
           return searchAnswer(
             routeKey === 'search.list'
-              ? { appliedSort: 'RELEVANCE', products, state: 'results' }
+              ? { appliedSort: 'RELEVANCE', ...searchOffer, products, state: 'results' }
               : {
                   categories: { state: 'disabled' },
                   content: { state: 'disabled' },
@@ -2466,6 +3031,7 @@ describe('Commerce Search routes: the answer', () => {
       for (const text of ['re\u0000d', 're\uD800d'] as const) {
         edge.owners.answers.search = searchAnswer({
           appliedSort: 'RELEVANCE',
+          ...searchOffer,
           facets: {
             groups: [
               {
@@ -2510,6 +3076,7 @@ describe('Commerce Search routes: the answer', () => {
       const edge = yield* makeEdge();
       edge.owners.answers.search = searchAnswer({
         appliedSort: 'TITLE_ASC',
+        ...searchOffer,
         facets: {
           groups: [
             {
@@ -2612,6 +3179,7 @@ describe('Commerce Search routes: the answer', () => {
         ],
         nextCursor: 'next-page',
         sort: 'TITLE_ASC',
+        sorts: searchOffer.sorts,
         state: 'results',
         total: 7,
       });
@@ -2625,14 +3193,26 @@ describe('Commerce Search routes: the answer', () => {
     Effect.gen(function* facetStates() {
       const edge = yield* makeEdge();
       const products = { hits: [], total: { kind: 'exact', value: 0 } };
-      edge.owners.answers.search = searchAnswer({ appliedSort: 'RELEVANCE', products, state: 'results' });
+      edge.owners.answers.search = searchAnswer({
+        appliedSort: 'RELEVANCE',
+        ...searchOffer,
+        products,
+        state: 'results',
+      });
       const leftOut = yield* edge.send('search.list', { body: { locale, query: 'drill' } });
       expect(leftOut.status).toBe(200);
-      expect(JSON.parse(leftOut.text)).toEqual({ items: [], sort: 'RELEVANCE', state: 'results', total: 0 });
+      expect(JSON.parse(leftOut.text)).toEqual({
+        items: [],
+        sort: 'RELEVANCE',
+        sorts: searchOffer.sorts,
+        state: 'results',
+        total: 0,
+      });
       const asked = edge.owners.calls.filter(({ kind }) => kind === 'search').map(({ body }) => JSON.parse(body));
       expect(asked).toEqual([{ languageTag: locale, query: 'drill' }]);
       edge.owners.answers.search = searchAnswer({
         appliedSort: 'RELEVANCE',
+        ...searchOffer,
         facets: { state: 'unavailable' },
         products,
         state: 'results',
@@ -2643,6 +3223,7 @@ describe('Commerce Search routes: the answer', () => {
         facets: { state: 'unavailable' },
         items: [],
         sort: 'RELEVANCE',
+        sorts: searchOffer.sorts,
         state: 'results',
         total: 0,
       });
@@ -2729,9 +3310,10 @@ describe('Commerce Search routes: the answer', () => {
     Effect.gen(function* linkedFullSearch() {
       const edge = yield* makeEdge();
       const address = 'https://shop.example.test/produkt/vrtacka?varianta=1';
+      const categoryLink = { state: 'available', url: 'https://shop.example.test/kategorie/vrtacky' } as const;
       edge.owners.answers.search = searchAnswer({
         categories: {
-          hits: [{ ...categoryHit, link: { reason: 'NO_ROUTE', state: 'unavailable' } }],
+          hits: [{ ...categoryHit, link: categoryLink }],
           state: 'ready',
         },
         content: {
@@ -2749,7 +3331,7 @@ describe('Commerce Search routes: the answer', () => {
       expect(answered.status).toBe(200);
       expect(JSON.parse(answered.text)).toEqual({
         categories: {
-          items: [{ ...publicCategory, link: { reason: 'NO_ROUTE', state: 'unavailable' } }],
+          items: [{ ...publicCategory, link: categoryLink }],
           state: 'ready',
         },
         content: {
@@ -3208,3 +3790,178 @@ it.effect.each(['search.full', 'search.suggestions'] as const)(
       expect(kindsOf([...edge.owners.calls, ...retiredEdge.owners.calls])).not.toContain('search');
     }),
 );
+
+describe('Commerce Search routes: the Guest preview', () => {
+  const receipt = 'current.QUJDREVGR0hJSktM.bW5vcHFyc3R1dnd4eXo';
+  const executionNonce = '20000000-0000-4000-8000-000000000001';
+  const revisionId = '20000000-0000-4000-8000-000000000002';
+  const previewBody = { executionNonce, limit: 12, locale, query: canary, receipt, revisionId };
+  const reversed = ['CONTENT', 'CATEGORIES', 'PRODUCTS'];
+  it.effect('binds signed-in previews to the session selection and never retries denied profiles as Guest', () =>
+    Effect.gen(function* signedPreview() {
+      const b2b = { counterpartyId: companyA, marketId: companyMarket };
+      for (const [body, headers, audience, selection] of [
+        [
+          { ...previewBody, retail },
+          signedHeaders,
+          { channel: 'B2C', ...retail },
+          { retail: { discoveryProof, marketId: retail.marketId } },
+        ],
+        [{ ...previewBody, b2b }, buyerHeaders, { channel: 'B2B', ...b2b }, { b2b: { ...b2b, discoveryProof } }],
+      ] as const) {
+        const edge = yield* makeEdge();
+        edge.owners.answers.search = searchAnswer({
+          kind: 'comparison',
+          live: { groupOrder, productRefs: [], total: 0 },
+          proposed: { groupOrder: reversed, productRefs: [], total: 0 },
+        });
+        const answer = yield* edge.send('search.preview', { body, headers });
+        expect(answer.status).toBe(200);
+        expect(searchBodies(edge.owners.calls)).toMatchObject([
+          { proof: receipt, request: { audience, ...selection } },
+        ]);
+        edge.owners.answers.proof = { outcome: 'DENIED' };
+        const denied = yield* edge.send('search.preview', { body, headers });
+        expect([denied.status, problemCode(denied.text)]).toStrictEqual([403, 'PROFILE_ACCESS_DENIED']);
+        expect(searchBodies(edge.owners.calls)).toHaveLength(1);
+      }
+    }),
+  );
+  it.effect(
+    'relays the receipt and the exact request on a fresh delegation under a generated correlation and answers the comparison field by field',
+    () =>
+      Effect.gen(function* compare() {
+        const edge = yield* makeEdge();
+        edge.owners.answers.search = searchAnswer({
+          kind: 'comparison',
+          live: { groupOrder: [...groupOrder], productRefs: [catalogRef('product', productId)], total: 1 },
+          proposed: { groupOrder: reversed, productRefs: [], total: 0 },
+        });
+        const answer = yield* edge.send('search.preview', {
+          body: previewBody,
+          headers: { 'x-correlation-id': 'caller-correlation-0001' },
+        });
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.text)).toStrictEqual({
+          live: { groupOrder: [...groupOrder], productIds: [productId], total: 1 },
+          proposed: { groupOrder: reversed, productIds: [], total: 0 },
+          state: 'comparison',
+        });
+        const { calls } = edge.owners;
+        expect(kindsOf(calls)).toStrictEqual(['storefront-registry', 'registry', searchAudience, 'search']);
+        const exchange = Option.getOrThrow(
+          Option.fromNullishOr(calls.find(({ audience }) => audience === searchAudience)),
+        );
+        expect(headerOf(exchange.headers, 'x-ontos-storefront-search-read')).toBeUndefined();
+        const search = Option.getOrThrow(Option.fromNullishOr(calls.find(({ kind }) => kind === 'search')));
+        expect(search.url).toBe(`${issuer}/${searchAudience}-api/reads/guest-preview`);
+        expect(JSON.parse(search.body)).toStrictEqual({
+          proof: receipt,
+          request: {
+            executionNonce,
+            intent: { kind: 'full_search', languageTag: locale, pageSize: 12, purpose: 'text', query: canary },
+            revisionId,
+            storefrontAppId: 'shop-a',
+          },
+        });
+        const correlation = headerOf(answer.headers, 'x-correlation-id');
+        expect(correlation).toMatch(uuid);
+        expect(correlation).not.toBe('caller-correlation-0001');
+        for (const { headers } of calls) {
+          expect(headerOf(headers, 'x-correlation-id')).toBe(correlation);
+        }
+        const observed = JSON.stringify([
+          calls.map(({ headers, url }) => [headers, url]),
+          edge.logs,
+          spanText(edge.spans),
+          answer.headers,
+        ]);
+        expect(observed).not.toContain(canary);
+        expect(observed).not.toContain(receipt);
+      }),
+  );
+  it.effect('answers a receipt Search refuses, used or expired or foreign, as STOREFRONT_NOT_PERMITTED', () =>
+    Effect.gen(function* refusedReceipt() {
+      // The receipt is the staff member's and the storefront's, never the buyer's: every audience answers alike.
+      const b2b = { counterpartyId: companyA, marketId: companyMarket };
+      for (const sent of [
+        { body: previewBody },
+        { body: { ...previewBody, retail }, headers: signedHeaders },
+        { body: { ...previewBody, b2b }, headers: buyerHeaders },
+      ]) {
+        const edge = yield* makeEdge();
+        edge.owners.answers.search = {
+          body: decodeJsonObject(
+            Schema.encodeUnknownSync(GuestPreviewForbiddenProblemSchema)({
+              _tag: 'GuestPreviewForbiddenProblem',
+              detail: 'Refused by Commerce Search',
+              status: 403,
+              title: 'Refused',
+              type: 'about:blank',
+            }),
+          ),
+          status: 403,
+        };
+        const { status, text } = yield* edge.send('search.preview', sent);
+        expect([status, problemCode(text)]).toStrictEqual([403, 'STOREFRONT_NOT_PERMITTED']);
+        expect(searchBodies(edge.owners.calls)).toHaveLength(1);
+        expect(text).not.toContain(receipt);
+      }
+    }),
+  );
+  it.effect('asks a blank question as empty_query and explains one Product field by field', () =>
+    Effect.gen(function* explain() {
+      const blank = yield* makeEdge();
+      blank.owners.answers.search = searchAnswer({ kind: 'empty_query' });
+      const empty = yield* blank.send('search.preview', { body: { ...previewBody, query: ' ' } });
+      expect([empty.status, JSON.parse(empty.text)]).toStrictEqual([200, { state: 'empty_query' }]);
+      expect(JSON.parse(blank.owners.calls.find(({ kind }) => kind === 'search')?.body ?? '{}')).toHaveProperty(
+        'request.intent',
+        { kind: 'full_search', languageTag: locale, pageSize: 12, purpose: 'empty_query', query: ' ' },
+      );
+      const edge = yield* makeEdge();
+      edge.owners.answers.search = searchAnswer({
+        kind: 'explanation',
+        live: {
+          kind: 'in_answer',
+          matches: [{ queryTerms: ['drill'], reason: { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'prefix' } }],
+          pinned: false,
+          position: 1,
+        },
+        proposed: { kind: 'not_in_answer' },
+      });
+      const answer = yield* edge.send('search.preview', { body: { ...previewBody, explain: { productId } } });
+      expect(JSON.parse(edge.owners.calls.find(({ kind }) => kind === 'search')?.body ?? '{}')).toHaveProperty(
+        'request.explain',
+        catalogRef('product', productId),
+      );
+      expect(answer.status).toBe(200);
+      expect(JSON.parse(answer.text)).toStrictEqual({
+        live: {
+          kind: 'in_answer',
+          matches: [{ match: { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'PREFIX' }, queryTerms: ['drill'] }],
+          pinned: false,
+          position: 1,
+        },
+        proposed: { kind: 'not_in_answer' },
+        state: 'explanation',
+      });
+    }),
+  );
+  it.effect('refuses the B2B Channel, an undeclared member and a malformed nonce before any Search credential', () =>
+    Effect.gen(function* invalidPreview() {
+      for (const [sent, expected] of [
+        [{ body: previewBody, headers: { 'ontos-channel': 'B2B' } }, [403, 'STOREFRONT_CHANNEL_FORBIDDEN']],
+        [{ body: { ...previewBody, storefrontAppId: 'shop-b' } }, [400, 'REQUEST_INVALID']],
+        [{ body: { ...previewBody, executionNonce: 'not-a-uuid' } }, [400, 'REQUEST_INVALID']],
+      ] as const) {
+        const edge = yield* makeEdge();
+        const { status, text } = yield* edge.send('search.preview', sent);
+        expect([status, problemCode(text)]).toStrictEqual(expected);
+        const kinds = kindsOf(edge.owners.calls);
+        expect(kinds).not.toContain('search');
+        expect(kinds).not.toContain(searchAudience);
+      }
+    }),
+  );
+});

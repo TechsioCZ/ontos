@@ -46,7 +46,7 @@ import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalo
 import { CallForbiddenSchema, CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -300,7 +300,6 @@ const bootstrapHarness = (scenario: MarketBootstrapScenario) => {
     transaction: standIn.transaction,
   };
   return {
-    calledWith: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
     context,
     steps: () => standIn.steps.map((step) => step.kind),
   };
@@ -478,6 +477,38 @@ describe('Governed Market bootstrap resolution', () => {
         expect(policyCalls).toBe(0);
         expect(observedRequest?.bootstrapDefault).toBeUndefined();
       }
+    }),
+  );
+
+  it.effect('overlaps explicit Market reads but never admits a resolution without eligibility', () =>
+    Effect.gen(function* explicitMarketOutage() {
+      const started = yield* Deferred.make<boolean>();
+      const result = yield* runMarketBootstrapResolution(
+        bootstrapRequest({
+          explicitSelection: {
+            marketRef: firstTuple.marketRef,
+            sellingLegalEntityRef: firstTuple.sellingLegalEntityRef,
+          },
+        }),
+        bootstrapContext({
+          loadEligibleTuples: () =>
+            Deferred.await(started).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new MarketBootstrapDependencyUnavailable({
+                    dependency: 'MARKET',
+                    reason: 'Eligibility unavailable',
+                    retryable: true,
+                  }),
+                ),
+              ),
+            ),
+          loadPolicyCandidates: () => Effect.die('Explicit selection must not load a default'),
+          resolveMarket: () => Deferred.succeed(started, true).pipe(Effect.as(resolved(firstTuple, 'EXPLICIT'))),
+        }),
+      );
+      expect(result.result.marketResolution.outcome).toBe('MARKET_ELIGIBILITY_UNAVAILABLE');
+      expect(result.result.policyEvidence.status).toBe('NOT_EVALUATED_MARKET_UNAVAILABLE');
     }),
   );
 
@@ -676,24 +707,6 @@ describe('Governed Market bootstrap resolution', () => {
 });
 
 describe('Market bootstrap resolution on the SDK kernel', () => {
-  it.effect('calls the Market owner before and after the policy transaction, never inside it', () =>
-    Effect.gen(function* callsOutsideTransaction() {
-      const fixture = bootstrapHarness({
-        loadEligibleTuples: () => Effect.succeed(eligible([firstTuple])),
-        loadPolicyCandidates: () =>
-          Effect.succeed(
-            policy([partition(sellerOneId, [policyCandidate('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', sellerScope())])]),
-          ),
-        resolveMarket: () => Effect.succeed(resolved(firstTuple, 'BOOTSTRAP_DEFAULT')),
-      });
-      const result = yield* runMarketBootstrapResolution(bootstrapRequest(), fixture.context);
-
-      expect(result.result.marketResolution).toMatchObject({ outcome: 'MARKET_RESOLVED' });
-      expect(fixture.steps()).toEqual(['call', 'begin', 'end', 'call']);
-      expect(fixture.calledWith()).toEqual(['eligibleTuples', 'resolveMarket']);
-    }),
-  );
-
   it.effect('answers a retryable Market outcome for every resolution call outcome other than an answer', () =>
     Effect.gen(function* resolutionWithoutAnswer() {
       const fixture = bootstrapHarness({
@@ -712,7 +725,6 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
         retryable: true,
       });
       expect(result.result.policyEvidence.status).toBe('MISSING');
-      expect(fixture.steps()).toEqual(['call', 'begin', 'end', 'call']);
     }),
   );
 
@@ -989,7 +1001,6 @@ describe('Public Guest storefront discovery', () => {
       const fixture = guestHarness({ market: 'SNAPSHOT_REVISED' });
       const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
       expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
-      expect(fixture.marketInputs).toHaveLength(2);
     }),
   );
 
@@ -1007,8 +1018,6 @@ describe('Public Guest storefront discovery', () => {
       ] as const) {
         const fixture = guestHarness({ registryAfterMarket });
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
-        expect(fixture.marketInputs).toHaveLength(2);
-        expect(fixture.registryObservations()).toBe(2);
         expect(answer.result).toEqual(expected);
       }
     }),

@@ -6,7 +6,6 @@ import {
   InventoryCommitmentInputSchema,
   InventoryLaunchCutlineRejected,
   InventoryStockDemandInputSchema,
-  inventoryLaunchCapabilityKeys,
   requireLaunchCommitmentProtection,
   resolveLaunchStockRequirement,
   validateLaunchInventoryBackend,
@@ -145,17 +144,4 @@ describe('Inventory Launch cutline', () => {
       });
     }),
   );
-
-  it('publishes only the Launch cutline and does not leak Later acceptance modes', () => {
-    expect(inventoryLaunchCapabilityKeys).toEqual([
-      'single_customer_configuration_backend',
-      'exact_selection_stock_item_binding',
-      'quantity_and_unit_preservation',
-      'owner_enforceable_reservation_protection',
-    ]);
-    expect(inventoryLaunchCapabilityKeys).not.toContain('stock_block');
-    expect(inventoryLaunchCapabilityKeys).not.toContain('backorder');
-    expect(inventoryLaunchCapabilityKeys).not.toContain('preorder');
-    expect(inventoryLaunchCapabilityKeys).not.toContain('unit_conversion');
-  });
 });

@@ -28,6 +28,8 @@ const expectedTriggers = [
   'order_finalization_no_delete',
   'order_finalization_transition',
   'order_history_immutable',
+  'order_invoices_no_delete',
+  'order_number_sequences_no_delete',
   'order_orders_immutable',
 ];
 const verify = Effect.gen(function* verifyOrderSchema() {
@@ -132,9 +134,9 @@ const verify = Effect.gen(function* verifyOrderSchema() {
     infrastructure.journal !== 1 ||
     !infrastructure.safe_role ||
     !infrastructure.safe_schema ||
-    infrastructure.policies !== 24 ||
+    infrastructure.policies !== 32 ||
     infrastructure.approval_unique !== 1 ||
-    infrastructure.foreign_keys !== 6
+    infrastructure.foreign_keys !== 7
   ) {
     yield* failure();
   }

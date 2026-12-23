@@ -125,6 +125,13 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
               }),
             );
           }
+          if (
+            reason === 'STOCK_ITEM_RETIRED' ||
+            reason === 'POSITION_NOT_CURRENT' ||
+            reason === 'POSITION_CONFIGURATION_MISMATCH'
+          ) {
+            return Effect.fail(sourceUnavailable('OWNER_RESOLUTION_MISMATCH', row));
+          }
           return Effect.fail(sourceUnavailable(reason, row));
         }),
         Match.tag('RESOLVED', (resolved) => {

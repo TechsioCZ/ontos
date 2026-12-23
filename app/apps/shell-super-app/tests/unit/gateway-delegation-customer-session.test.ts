@@ -140,7 +140,9 @@ const workloadGrant = (
   workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
   workloadPrincipalId,
 });
-type Grant = ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string };
+type Grant =
+  | (ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string })
+  | (Omit<ReturnType<typeof workloadGrant>, 'operation' | 'targetAudience'> & { readonly operation: 'read' });
 
 /** An operator's opt-in for one pair names its source; the opt-in of a destination alone never admits a relay. */
 const sourcedRevalidation = (destination: string, sourceAudience: string): Grant => ({
@@ -982,6 +984,21 @@ it.effect('signs verification only as a Principal dedicated to it, never as anot
         'it has no active key binding': { verifier: { noKey: true } },
         'its key is a module deployment credential': { verifier: { moduleCredential: true } },
         'its key is disabled': { verifier: { disabledKey: true } },
+        'Pricing reuses the Customer Context binding reader for session revalidation': {
+          audience: customerContext,
+          caller: 'pricing',
+          grants: [
+            ...pricingGrants,
+            {
+              operation: 'read',
+              receivingAudience: customerContext,
+              targetAuthenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+              tenantId,
+              workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+              workloadPrincipalId: verifierPrincipalId,
+            },
+          ],
+        },
         'the granted Principal also holds another external identity operation': {
           grants: [...operatorGrants, workloadGrant('gateway-context', verifierPrincipalId, 'pricing')],
         },
@@ -1076,6 +1093,10 @@ it.effect('refuses once any Current fact behind the session no longer holds', ()
       {
         'a company the storefront does not sell for': { principal: { legalEntityId: otherCompany } },
         'another customer claims the session': { principal: { principalId: otherCustomerPrincipalId } },
+        'a revoked storefront takes precedence over an unreadable verifier': {
+          storefront: { bindings: [] },
+          verifier: { unavailable: true },
+        },
         'a storefront the deployment does not bind': { principal: { trustedStorefrontId: 'shop-sk' } },
         'only another workload holds a gateway-context grant for the module': {
           grants: [...pricingGrants.slice(1), workloadGrant('gateway-context', modulePrincipalId, 'pricing')],
@@ -1113,6 +1134,10 @@ it.effect('answers 503, never an allow, while an authority cannot be read', () =
   Effect.gen(function* unreadableAuthorities() {
     yield* expectRefusals(
       {
+        'a Registry outage takes precedence over a revoked verifier': {
+          storefront: { bindings: 'unreadable' },
+          verifier: { noKey: true },
+        },
         'no Commerce verification is installed': { authorityAbsent: true },
         'the customer binding': { customerBinding: 'unavailable' },
         'the storefront bindings': { storefront: { bindings: 'unreadable' } },

@@ -11,7 +11,7 @@ import type { ListingExpectation } from './settle.mts';
  * Direct Category versus the whole Category branch, and a Category move without any Product edit (#1684, #1686): the
  * storefront Category filter means the selected Category and all its current descendants. The run's tree is
  * `parent` with `child` under it and an empty `other` branch; one run Product is assigned directly to `child`, another
- * directly to `parent`. Browsing `parent` must list both, `child` only its own, `other` nothing, and the run word must
+ * to both Categories. Browsing `parent` and `child` must list both once each, `other` nothing, and the run word must
  * count each Category's branch. Then Catalog moves `child` under `other`, touching no Product: the old counts and
  * memberships must go and the new ones appear, within the freshness bound.
  */
@@ -25,7 +25,7 @@ export interface CategoryTree {
 export interface CategoryMoveInput<R = never> {
   /** The run Product assigned directly to `child` only. */
   readonly inChild: string;
-  /** The run Product assigned directly to `parent` only. */
+  /** The run Product assigned directly to `parent` and to `child`: two paths under `parent`. */
   readonly inParent: string;
   /** Moves `child` under `other`; answers whether Catalog committed it (its own check is already recorded). */
   readonly move: Effect.Effect<boolean, never, R>;
@@ -55,6 +55,7 @@ const selected = (categoryId: string, productIds: readonly string[]): ListingExp
 /** What each question must answer while `child` hangs under `parent`, and after it moved under `other`. */
 export const branchQuestions = (input: Pick<CategoryMoveInput, 'inChild' | 'inParent' | 'query' | 'tree'>) => {
   const { inChild, inParent, query, tree } = input;
+  const children = [inChild, inParent];
   const ask = (step: string, body: Question['body'], expected: ListingExpectation, want: string): Question => ({
     body,
     expected,
@@ -63,16 +64,16 @@ export const branchQuestions = (input: Pick<CategoryMoveInput, 'inChild' | 'inPa
   });
   const before: readonly Question[] = [
     ask(
-      'the parent lists its child Category’s Product',
+      'the parent lists and counts each Product once across assignment paths',
       browse(tree.parent),
       selected(tree.parent, [inChild, inParent]),
       'both run Products, counted once each under the parent (whole branch)',
     ),
     ask(
-      'the child lists only its own Product',
+      'the child lists its direct assignments',
       browse(tree.child),
-      selected(tree.child, [inChild]),
-      'only the Product assigned to the child',
+      selected(tree.child, children),
+      'all Products assigned to the child once',
     ),
     ask(
       'the other branch is empty',
@@ -83,16 +84,22 @@ export const branchQuestions = (input: Pick<CategoryMoveInput, 'inChild' | 'inPa
     ask(
       'the run word counts each branch',
       wordQuestion(STOREFRONT_LOCALE, query),
-      { categoryCounts: { [tree.child]: 1, [tree.other]: 0, [tree.parent]: 2 }, productIds: [inChild, inParent] },
-      'parent 2, child 1, other 0',
+      {
+        categoryCounts: { [tree.child]: 2, [tree.other]: 0, [tree.parent]: 2 },
+        productIds: [inChild, inParent],
+      },
+      'parent 2, child 2, other 0',
     ),
   ];
   const after: readonly Question[] = [
     ask(
       'after the move the run word counts the new branches',
       wordQuestion(STOREFRONT_LOCALE, query),
-      { categoryCounts: { [tree.child]: 1, [tree.other]: 1, [tree.parent]: 1 }, productIds: [inChild, inParent] },
-      'parent 1, child 1, other 1: the old counts gone without any Product edit',
+      {
+        categoryCounts: { [tree.child]: 2, [tree.other]: 2, [tree.parent]: 1 },
+        productIds: [inChild, inParent],
+      },
+      'parent 1, child 2, other 2: the old counts gone without any Product edit',
     ),
     ask(
       'after the move the old parent keeps only its direct Product',
@@ -101,16 +108,16 @@ export const branchQuestions = (input: Pick<CategoryMoveInput, 'inChild' | 'inPa
       'only the Product assigned to the parent itself',
     ),
     ask(
-      'after the move the new parent lists the moved child’s Product',
+      'after the move the new parent lists the moved child’s Products',
       browse(tree.other),
-      selected(tree.other, [inChild]),
-      'the child’s Product, through its new parent',
+      selected(tree.other, children),
+      'all child Products, through its new parent',
     ),
     ask(
-      'after the move the child keeps its own Product',
+      'after the move the child keeps its direct assignments',
       browse(tree.child),
-      selected(tree.child, [inChild]),
-      'the Product assigned to the child',
+      selected(tree.child, children),
+      'all direct child assignments',
     ),
   ];
   return { after, before };

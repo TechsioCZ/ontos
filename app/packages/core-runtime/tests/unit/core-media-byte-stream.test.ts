@@ -36,6 +36,7 @@ const chunked = (bytes: Uint8Array) => Stream.fromIterable([bytes.slice(0, 4), b
 
 const reserved = (overrides: Partial<MediaByteHopAsset> = {}): MediaByteHopAsset => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   ingestedByPrincipalId: reservingPrincipal,
   mimeType: 'application/octet-stream',
@@ -214,6 +215,30 @@ it.effect('makes no provider call for a row that was reserved without a principa
       ),
     );
     expect(tagOf(failure)).toBe('MediaForbidden');
+    expect(yield* callsOf(storage)).toEqual([]);
+  }),
+);
+
+it.effect('takes no byte for an asset whose content was disposed of, and makes no provider call', () =>
+  Effect.gen(function* disposed() {
+    const { run, storage } = yield* setup();
+    const pulled = yield* Ref.make(0);
+    for (const processingStatus of ['uploaded', 'ready'] as const) {
+      const failure = yield* Effect.flip(
+        run(
+          streamMediaObject({
+            asset: reserved({
+              contentDisposalRequestedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+              processingStatus,
+            }),
+            body: chunked(content).pipe(Stream.tap(() => Ref.update(pulled, (count) => count + 1))),
+            principalId: reservingPrincipal,
+          }),
+        ),
+      );
+      expect(tagOf(failure)).toBe('MediaContentErased');
+    }
+    expect(yield* Ref.get(pulled)).toBe(0);
     expect(yield* callsOf(storage)).toEqual([]);
   }),
 );

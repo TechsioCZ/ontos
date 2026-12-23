@@ -220,9 +220,7 @@ describe('Pricing Purchase Context owner authority #790', () => {
         callingPrincipalId: storefrontWorkloadPrincipalId,
       });
       expect(result).toEqual({ evidence: guestEvidence, outcome: 'PURCHASE_CONTEXT_VERIFIED', request: guestRequest });
-      expect(JSON.stringify({ evidence: guestEvidence, request: guestRequest })).not.toContain(
-        storefrontWorkloadPrincipalId,
-      );
+      expect(JSON.stringify(result)).not.toContain(storefrontWorkloadPrincipalId);
     });
   });
 

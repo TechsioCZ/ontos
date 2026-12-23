@@ -1,6 +1,9 @@
 import { Effect, Option, Schema } from 'effect';
 
-import { channelRouteOwnerAttempts } from '../../packages/commerce-storefront-api-contracts/src/deployment.ts';
+import {
+  channelRouteOwnerAttempts,
+  listingQuestionOwnerAttempts,
+} from '../../packages/commerce-storefront-api-contracts/src/deployment.ts';
 import type { ChannelRouteKey } from '../../packages/commerce-storefront-api-contracts/src/deployment.ts';
 import {
   StorefrontProductSearchResultsSchema,
@@ -14,6 +17,7 @@ import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
 import { STOREFRONT_LOCALE } from './seed.mts';
+import { sameAmount } from './units.mts';
 
 /*
  * Stock in storefront search on DEV (P6; #1687, #1696, #1767), read for the run Product the storefront already serves,
@@ -35,22 +39,33 @@ const FULL: StockRoute = 'full';
 const CONFIGURATION_UNAVAILABLE = 'STOREFRONT_CONFIGURATION_UNAVAILABLE';
 const STATED = 'HTTP 200 naming the run Product with its stock state';
 const UNAVAILABLE = 'unavailable';
+const IN_STOCK: ProvenState = 'IN_STOCK';
+const OUT_OF_STOCK: ProvenState = 'OUT_OF_STOCK';
+/** No amount on hand: the operator's take-back, and the one amount the minimum filter is never asked for. */
+const NONE_ON_HAND = '0';
+const NAMED = 'a complete answer naming the run Product';
+const ABSENT = 'a complete answer without the run Product';
 
 const AVAILABILITY_NEED =
   'Availability answering for the OntOS Demo storefront on DEV: the availability unit in ' +
   'app/topology/application-release-intent.json, ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS naming the Demo ' +
   "tenant's Inventory Customer Configuration, commerce.availability active for ontos-demo, and Customer Context " +
   "issuing the Demo Market's display purchasing context; without them a stocked answer says stock unavailable.";
-/** The Storefront route each stocked question asks: a stocked question needs that route's full owner attempts. */
+/** The Storefront route each stocked question asks. */
 const ROUTE_KEYS = { full: 'search.full', listing: 'search.list' } satisfies Readonly<
   Record<StockRoute, ChannelRouteKey>
 >;
+/** The owner attempts each Guest stocked question needs: Full Search's whole budget, an unpriced listing's share. */
+const STOCKED_ATTEMPTS = {
+  full: channelRouteOwnerAttempts('search.full'),
+  listing: listingQuestionOwnerAttempts({ priced: false, stocked: true }),
+} satisfies Readonly<Record<StockRoute, number>>;
 
 /** What DEV lacks when a stocked question answers 503 STOREFRONT_CONFIGURATION_UNAVAILABLE on its route. */
 const routeLimitNeed = (route: StockRoute) => {
   const routeKey = ROUTE_KEYS[route];
   return (
-    `${routeKey} with ${channelRouteOwnerAttempts(routeKey)} owner attempts in DEV's ONTOS_STOREFRONT_ROUTE_LIMITS ` +
+    `${routeKey} with ${STOCKED_ATTEMPTS[route]} owner attempts in DEV's ONTOS_STOREFRONT_ROUTE_LIMITS ` +
     `(app/zerops.yaml): with fewer a stocked ${route} question answers 503 ${CONFIGURATION_UNAVAILABLE}.`
   );
 };
@@ -61,10 +76,18 @@ const ROSTER_NEED =
 const STOCK_DATA_NEED =
   'Stock Availability can prove for a served Demo Variant: a selected Inventory backend in the Customer ' +
   'Configuration, a Stock Item bound to the Variant in its Catalog Unit, an Assortment PURCHASE eligibility and a ' +
-  'current on-hand quantity. No governed Action on DEV sets an on-hand quantity (the Inventory worker host binds no ' +
-  'backend adapter for stock receipts), so every Variant answers UNKNOWN.';
+  'current on-hand quantity. The run Product is given none, so its Variants answer UNKNOWN.';
+
+/** The stock an operator put on hand for one Variant of the target Product; Search must state exactly it. */
+interface StockExpectation {
+  /** The absolute on-hand amount in the Variant's own Unit, a whole number; '0' is out of stock. */
+  readonly amount: string;
+  readonly variantId: string;
+}
 
 interface StockTarget {
+  /** Set only when the caller put a known amount on hand for the target's Variant. */
+  readonly expected?: StockExpectation;
   readonly marketId: string;
   readonly productId: string;
   /** The word that finds the run Product on the storefront now. */
@@ -126,6 +149,24 @@ const stockFields = ({ state, variants }: StorefrontSearchStock): ProofFields =>
   variants: variants.map((variant) => variantText(variant)).join(', ') || 'none',
 });
 
+/** The state an operator-set amount means: nothing on hand is out of stock, anything more is in stock. */
+const expectedState = ({ amount }: StockExpectation): ProvenState =>
+  sameAmount(amount, NONE_ON_HAND) ? OUT_OF_STOCK : IN_STOCK;
+
+const expectedText = (expected: StockExpectation) =>
+  `${expectedState(expected)} with ${expected.amount} on hand for Variant ${expected.variantId}`;
+
+/** The answer states exactly the operator-set stock: the Product's state, and the Variant's state and amount. */
+const statesExpected = ({ state, variants }: StorefrontSearchStock, expected: StockExpectation) =>
+  state === expectedState(expected) &&
+  variants.some(
+    ({ available, state: variantState, variantId }) =>
+      variantId === expected.variantId &&
+      variantState === expectedState(expected) &&
+      available !== undefined &&
+      sameAmount(available.amount, expected.amount),
+  );
+
 /** One stocked question on one route; the run Product's proven state, when the answer states one. */
 const recordStocked = (read: GuestRead, route: StockRoute, target: StockTarget) =>
   Effect.gen(function* stocked() {
@@ -177,7 +218,17 @@ const recordStocked = (read: GuestRead, route: StockRoute, target: StockTarget) 
       );
       return Option.none<ProvenState>();
     }
-    yield* record(check(PHASE, step, 'PASS', { fields: { ...stockFields(stated.value), route }, ...status }));
+    const { expected } = target;
+    const met = expected === undefined || statesExpected(stated.value, expected);
+    const detail = { fields: { ...stockFields(stated.value), route }, ...status };
+    yield* record(
+      check(
+        PHASE,
+        step,
+        met ? 'PASS' : 'FAIL',
+        expected === undefined ? detail : { ...detail, expected: expectedText(expected) },
+      ),
+    );
     return Option.some<ProvenState>(state);
   });
 
@@ -210,13 +261,37 @@ const recordInStockFilter = (read: GuestRead, target: StockTarget, proven: Optio
     }
     const found = Option.isSome(runProduct(page, target.productId));
     const complete = page.pipe(Option.exists(({ complete: whole }) => whole));
-    const kept = state === 'IN_STOCK';
+    const kept = state === IN_STOCK;
     yield* record(
       check(PHASE, step, complete && found === kept ? 'PASS' : 'FAIL', {
-        expected: kept ? 'a complete answer naming the run Product' : 'a complete answer without the run Product',
+        expected: kept ? NAMED : ABSENT,
         fields: { complete, found, outcome: classifyAnswer(LISTING, answer).outcome, state },
         ...httpStatusField(answer.status),
       }),
+    );
+  });
+
+/** One minimum stock filter on the stocked listing (#1767): it keeps the run Product exactly when `kept`. */
+const recordMinimum = (read: GuestRead, target: StockTarget, minimum: string, kept: boolean) =>
+  Effect.gen(function* minimumFilter() {
+    const answer = yield* read(
+      LISTING,
+      question(target, { filters: { stock: { minimum } }, stock: stockQuestion(target) }),
+    );
+    const page = pageOf(LISTING, answer);
+    const found = Option.isSome(runProduct(page, target.productId));
+    const complete = page.pipe(Option.exists(({ complete: whole, outage }) => whole && !outage));
+    yield* record(
+      check(
+        PHASE,
+        `stock minimum ${minimum} ${kept ? 'keeps' : 'drops'} the run Product`,
+        complete && found === kept ? 'PASS' : 'FAIL',
+        {
+          expected: kept ? NAMED : ABSENT,
+          fields: { complete, found, minimum, outcome: classifyAnswer(LISTING, answer).outcome },
+          ...httpStatusField(answer.status),
+        },
+      ),
     );
   });
 
@@ -255,5 +330,13 @@ export const runStockChecks = (read: Option.Option<GuestRead>, target: Option.Op
     const proven = yield* recordStocked(read.value, LISTING, target.value);
     yield* recordStocked(read.value, FULL, target.value);
     yield* recordInStockFilter(read.value, target.value, proven);
+    // A known amount on hand: the minimum filter keeps the Product at it (above zero) and drops it at one more.
+    const { expected } = target.value;
+    if (expected !== undefined && Option.isSome(proven)) {
+      if (!sameAmount(expected.amount, NONE_ON_HAND)) {
+        yield* recordMinimum(read.value, target.value, expected.amount, true);
+      }
+      yield* recordMinimum(read.value, target.value, String(Number(expected.amount) + 1), false);
+    }
     yield* recordUnstocked(read.value, target.value);
   });

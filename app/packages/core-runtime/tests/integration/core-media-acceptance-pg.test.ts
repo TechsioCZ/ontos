@@ -1,7 +1,9 @@
+import { MediaRestoreHold } from '../../src/media/restore-hold.ts';
+import { releasedMediaRestoreHold } from '../../src/testing/media-restore-hold.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Cause, DateTime, Effect, Exit, Option, Predicate, Schema, Stream } from 'effect';
+import { Cause, DateTime, Effect, Exit, Layer, Option, Predicate, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
@@ -116,8 +118,8 @@ const cleanTenant = (admin: PgClient.PgClient, tenantId: string) =>
 const insertActor = (admin: PgClient.PgClient, tenantId: string, actor: Actor) =>
   Effect.gen(function* insertActorRows() {
     yield* admin.unsafe(
-      `insert into core.principals (principal_id, tenant_id, kind, display_name, status) values ($1, $2, $3, 'Media actor', 'active')`,
-      [actor.principalId, tenantId, actor.kind],
+      `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key) values ($1, $2, $3, 'Media actor', 'active', $4)`,
+      [actor.principalId, tenantId, actor.kind, actor.kind === 'system' ? 'core.media.integrity' : null],
     );
     yield* admin.unsafe(
       `insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
@@ -386,6 +388,7 @@ const hopAssetOf = Effect.fn('CoreMediaAcceptance.hopAsset')(function* hopAssetO
   }
   return {
     byteSize: asset.byte_size,
+    contentDisposalRequestedAt: null,
     contentSha256: asset.content_sha256,
     ingestedByPrincipalId: asset.ingested_by_principal_id,
     mimeType: asset.mime_type,
@@ -509,7 +512,9 @@ const failureTagOf = <Failure>(exit: Exit.Exit<unknown, Failure>): string | unde
 /** The columns a presentation rename may change; everything else of the row must stay. */
 const withoutNameAndStamp = ({ display_filename: _name, updated_at: _stamp, ...rest }: AssetRow) => rest;
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media acceptance: ingest and references', (suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, Layer.succeed(MediaRestoreHold, releasedMediaRestoreHold)), {
+  excludeTestServices: true,
+})('core media acceptance: ingest and references', (suite) => {
   // L1433-F4, L1433-BDD-07, L1430-D6, L1430-F6, L1430-H6, L1430-BDD-10
   suite.effect(
     'takes any recorded type to ready: the type is a claim, never checked against the bytes and never shown as verified',
@@ -871,7 +876,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media acceptance
  * outage is its own answer and never another's, and that the provider's technical pin is never a revision.
  */
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media acceptance: Current V1', (suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, Layer.succeed(MediaRestoreHold, releasedMediaRestoreHold)), {
+  excludeTestServices: true,
+})('core media acceptance: Current V1', (suite) => {
   // L1446-BDD-09, L1446-BDD-31, L1433-BDD-10, L1433-BDD-11
   suite.effect(
     'answers a failed, scanning or uploaded asset as not confirmed and never reaches the provider for it',

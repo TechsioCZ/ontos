@@ -13,12 +13,14 @@ import type {
   StorefrontContentSubject,
 } from '@app/commerce-storefront-api-contracts/product-content';
 import type {
+  ContentValue,
   PublishedBlock,
   PublishedContent,
   PublishedDependencies,
 } from '@app/content-contracts/published-projection';
 import type { ProductSubject } from '@app/content-contracts/subject';
-import { Option, Predicate, Schema } from 'effect';
+import { namedCatalog } from '@app/content-contracts/published-projection';
+import { Option } from 'effect';
 
 const PRODUCT = 'commerce.catalog.product';
 const VARIANT = 'commerce.catalog.variant';
@@ -29,24 +31,6 @@ export interface ShownCatalog {
   readonly variant: (variantId: string) => boolean;
 }
 
-/** The Catalog Products and Variants a value names anywhere inside it. */
-export interface NamedCatalog {
-  readonly productIds: ReadonlySet<string>;
-  readonly variantIds: ReadonlySet<string>;
-}
-
-/** A Catalog Product or Variant reference, wherever in a text it stands: a subject, a link target or a column. */
-const isCatalogRecord = Schema.is(
-  Schema.Struct({
-    resourceId: Schema.toEncoded(Schema.String.pipe(Schema.brand('CatalogRecordId'))),
-    resourceType: Schema.Literals([PRODUCT, VARIANT]),
-  }),
-);
-/** A stored subject key, `resourceType|resourceId`, names a Catalog record too. */
-const isCatalogSubjectKey = Schema.is(
-  Schema.String.check(Schema.isPattern(/^commerce\.catalog\.(?:product|variant)\|[^|]+$/u)),
-);
-
 /**
  * The field when its value is present; an absent value states no field at all, which `exactOptionalPropertyTypes`
  * requires of an optional public member.
@@ -56,43 +40,6 @@ export const withField = <Base extends object, Key extends string, Value>(
   key: Key,
   value: Value | undefined,
 ): Base & Partial<Record<Key, Value>> => (value === undefined ? base : { ...base, [key]: value });
-
-/** A decoded published answer, or any part of one: what Content answers is JSON. */
-type ContentValue =
-  | boolean
-  | null
-  | number
-  | string
-  | undefined
-  | readonly ContentValue[]
-  | { readonly [member: string]: ContentValue };
-
-/** A Catalog record a text names, by its stored type and id. */
-interface CatalogName {
-  readonly resourceId: string;
-  readonly resourceType: string;
-}
-
-const catalogNames = (value: ContentValue): readonly CatalogName[] => {
-  if (isCatalogSubjectKey(value)) {
-    const [resourceType = '', resourceId = ''] = value.split('|');
-    return [{ resourceId, resourceType }];
-  }
-  const own = isCatalogRecord(value) ? [value] : [];
-  return Predicate.isObjectOrArray(value) ? [...own, ...Object.values(value).flatMap(catalogNames)] : own;
-};
-
-const idsOf = (names: readonly CatalogName[], type: string): ReadonlySet<string> =>
-  new Set(names.flatMap(({ resourceId, resourceType }) => (resourceType === type ? [resourceId] : [])));
-
-/**
- * Every Catalog Product and Variant a part of a text names, at any depth, so no member of any block kind, present or
- * added later, is passed over.
- */
-export const namedCatalog = (unit: ContentValue): NamedCatalog => {
-  const names = catalogNames(unit);
-  return { productIds: idsOf(names, PRODUCT), variantIds: idsOf(names, VARIANT) };
-};
 
 const namesOnlyShown = (unit: ContentValue, shown: ShownCatalog): boolean => {
   const { productIds, variantIds } = namedCatalog(unit);
@@ -257,8 +204,9 @@ export const projectContent = (content: PublishedContent, shown: ShownCatalog): 
   const withAttribution = withField(required, 'attribution', shownAttribution);
   const withLegal = withField(withAttribution, 'legal', content.legal);
   const withSeo = withField(withLegal, 'seo', content.seo && shownSeo(content.seo, shown));
+  const withMedia = withField(withSeo, 'mediaPublicUse', content.mediaPublicUse);
   const projected: StorefrontContent = withField(
-    withSeo,
+    withMedia,
     'subject',
     subject === undefined ? undefined : publicSubject(subject),
   );

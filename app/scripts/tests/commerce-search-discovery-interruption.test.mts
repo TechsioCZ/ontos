@@ -8,6 +8,7 @@ import {
   checkDiscoveryWaiter,
   discoveryWaiter,
   discoveryLaneLock,
+  discoveryLaneServing,
   discoveryCancel,
 } from '../integration/support/commerce-search-discovery-barrier.mts';
 import { runInterruption } from './support/commerce-search-discovery-interruption.spec.mts';
@@ -28,18 +29,19 @@ it.effect(
         storefrontAppId: randomUUID(),
         tenantId: randomUUID(),
       };
+      const lane = [
+        input.tenantId,
+        input.legalEntityId,
+        input.storefrontAppId,
+        input.marketId,
+        input.languageTag,
+        input.projectionRevision,
+      ];
+      expect(discoveryLaneLock(input).compile()[0]).toContain('for share of l');
+      expect(discoveryLaneServing(input).compile()[0]).not.toContain('for share');
       for (const [statement, expected] of [
-        [
-          discoveryLaneLock(input),
-          [
-            input.tenantId,
-            input.legalEntityId,
-            input.storefrontAppId,
-            input.marketId,
-            input.languageTag,
-            input.projectionRevision,
-          ],
-        ],
+        [discoveryLaneLock(input), lane],
+        [discoveryLaneServing(input), lane],
         [discoveryWaiter(admin, holder), [holder]],
         [discoveryCancel(admin, holder, waiter), [holder, waiter.pid, waiter.started]],
       ] as const) {

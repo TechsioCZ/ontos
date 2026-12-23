@@ -97,8 +97,7 @@ it('preserves the complete A-backed preference when cancelling open or finite fu
     const result = remove(state, '6', '03');
     expect(result).toMatchObject({ changed: true, preferenceCleared: false, removalKind: 'CANCELLED' });
     expect(result.state.preferences).toEqual(state.preferences);
-    expect(result.state.preferences[0]).toBe(state.preferences[0]);
-    expect(result.state.entitlements[0]).toBe(state.entitlements[0]);
+    expect(result.state.entitlements[0]).toEqual(state.entitlements[0]);
     expect(result.state.entitlements[1]).toMatchObject({
       cancelledAt: at('03'),
       effectiveFrom: at('07'),
@@ -123,7 +122,7 @@ it('preserves later C preference when removing exact future B of the same term',
   const result = remove(state, '6', '03');
   expect(result.preferenceCleared).toBe(false);
   expect(result.state.preferences).toEqual(state.preferences);
-  expect(result.state.entitlements[2]).toBe(state.entitlements[2]);
+  expect(result.state.entitlements[2]).toEqual(state.entitlements[2]);
 });
 
 it('ends only the preference that actually loses coverage and never chooses another term', () => {
@@ -136,7 +135,7 @@ it('ends only the preference that actually loses coverage and never chooses anot
     expect(projectCustomerPaymentTermsAt(result.state, at('02'), true).currentPreference).toEqual(
       result.state.preferences[0],
     );
-    expect(result.state.entitlements[1]).toBe(state.entitlements[1]);
+    expect(result.state.entitlements[1]).toEqual(state.entitlements[1]);
   }
 });
 
@@ -171,7 +170,7 @@ it('leaves already ended preferences and natural entitlement end equality unchan
   expect(truncated.state.preferences).toEqual(state.preferences);
   const expired = remove(state, '5', '06');
   expect(expired).toMatchObject({ changed: false, preferenceCleared: false });
-  expect(expired.state).toBe(state);
+  expect(expired.state).toEqual(state);
 });
 
 it('does not touch a supported preference of a different term', () => {
@@ -183,7 +182,10 @@ it('shares exact-period behavior with Change END_ENTITLEMENT', () => {
   const state = change(empty(), [grant('5', '01', '06'), grant('6', '07'), prefer('01', '06')]);
   const ended = change(state, [{ _tag: 'END_ENTITLEMENT', effectiveAt: at('03'), entitlementRef: ref('6') }]);
   expect(ended.preferences).toEqual(state.preferences);
-  expect(ended.entitlements).toEqual(remove(state, '6', '03').state.entitlements);
+  expect(ended.entitlements).toEqual([
+    state.entitlements[0],
+    { ...state.entitlements[1], cancelledAt: at('03'), status: 'CANCELLED' },
+  ]);
 });
 
 it('keeps explicit CLEAR and SET preference intent behavior unchanged', () => {
@@ -230,7 +232,7 @@ it('retains stale CAS, overlapping grant, exact replay and conflicting removal g
   const removed = remove(state, '6', '03');
   const replay = remove(removed.state, '6', '03');
   expect(replay).toMatchObject({ changed: false, preferenceCleared: false });
-  expect(replay.state).toBe(removed.state);
+  expect(replay.state).toEqual(removed.state);
   const conflict = removeCustomerPaymentTerm({
     effectiveAt: at('04'),
     entitlementRef: ref('6'),

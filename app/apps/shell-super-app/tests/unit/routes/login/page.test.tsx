@@ -20,6 +20,7 @@ import {
   ShellAuthenticationApi,
   shellAuthenticationApiContract,
   SignInResponseSchema,
+  ShellRateLimitedProblemSchema,
 } from '../../../../shared/browser-api.ts';
 import { OAUTH_PRELOGIN_PATH } from '../../../../src/routes/[lang]/login/oauth-handoff.ts';
 import LoginPage from '../../../../src/routes/[lang]/login/page';
@@ -569,6 +570,26 @@ it.effect('ignores a return target outside the application and goes home', () =>
 
     expect(navigations).toHaveBeenCalledWith({ to: '/en/' });
     expect(router.state.location.pathname).toBe('/en');
+  }).pipe(Effect.provide(bff.browser));
+});
+
+it.effect('explains a throttled sign-in without navigating or automatically retrying', () => {
+  const refusal = Schema.decodeUnknownSync(ShellRateLimitedProblemSchema)({
+    _tag: 'ShellRateLimitedProblem',
+    detail: 'Too many sign-in attempts.',
+    retryAfterSeconds: 60,
+    status: 429,
+    title: 'Sign-in rate limited',
+    type: 'https://ontos.dev/problems/sign-in-rate-limited',
+  });
+  const bff = makeShellBff({ signIn: () => Effect.fail(refusal) });
+  return Effect.gen(function* throttledSignIn() {
+    const router = loginRouter();
+    yield* submitLogin('staff@example.test', 'short', router);
+    yield* Effect.promise(() => screen.findByText('shell.login.error.throttled'));
+    expect(router.state.location.pathname).toBe('/en/login');
+    expect(bff.requests).toHaveLength(1);
+    expect(getSubmit().hasAttribute('disabled')).toBe(false);
   }).pipe(Effect.provide(bff.browser));
 });
 

@@ -9,7 +9,7 @@ import { expect, it } from 'effect-rstest';
 import { appRoot } from './oxlint.mts';
 import { withTemporaryWorkspace } from './temporary-workspace.mts';
 
-it('Oxlint launches through the effect-tsgo JavaScript entry point on Node without a platform shim', () => {
+it('Oxlint accepts spaces in config and input paths', () => {
   withTemporaryWorkspace((directory) => {
     const config = nodePath.join(directory, 'lint config.json');
     const input = 'source with spaces.ts';

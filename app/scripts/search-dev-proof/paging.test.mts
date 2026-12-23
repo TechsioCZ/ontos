@@ -8,7 +8,14 @@ import type { StorefrontProblem } from '../../packages/commerce-storefront-api-c
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import { newTally } from './outcomes.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
-import { judgeFirstPages, judgeRestart, judgeSecondPage, readPair, runPagingChecks } from './paging.mts';
+import {
+  judgeFirstPages,
+  judgeRestart,
+  judgeSecondPage,
+  readPair,
+  runInvalidation,
+  runPagingChecks,
+} from './paging.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
 /*
@@ -17,6 +24,8 @@ import { ProofRecorder, ProofRecorderLive } from './report.mts';
  * declared restart for a foreign cursor and a filter counting the same Products pass.
  */
 
+const filterStep = 'paging: changed Category filter restarts';
+const languageStep = 'paging: changed language restarts';
 const first = '2f6d0b64-4a4e-4e43-9a51-3c3f7a1d2b01';
 const second = '8c1e5f2a-9b3d-4c7e-8f60-1a2b3c4d5e6f';
 const stranger = '5d2c1b0a-7e6f-4a3b-9c8d-0e1f2a3b4c5d';
@@ -95,11 +104,24 @@ const runScripted = (answers: Exchange[]) =>
 it.effect('passes two consistent pages, a declared restart and the same Products under the Category filter', () =>
   Effect.gen(function* consistent() {
     const restart = conflict(yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'));
-    const { asked, verdicts } = yield* runScripted([fullFirst, listFirst, fullSecond, listSecond, restart, filtered]);
+    const { asked, verdicts } = yield* runScripted([
+      fullFirst,
+      listFirst,
+      fullSecond,
+      listSecond,
+      restart,
+      listSecond,
+      restart,
+      listFirst,
+      restart,
+      filtered,
+    ]);
     expect(verdicts).toEqual([
       ['paging: first pages agree on both routes', 'PASS'],
       ['paging: second pages complete the run Products', 'PASS'],
       ['paging: a Full Search cursor on the listing restarts', 'PASS'],
+      [filterStep, 'PASS'],
+      [languageStep, 'PASS'],
       ['paging: the run Category filter counts and lists the same Products', 'PASS'],
     ]);
     // The refused question changes only the cursor: the Full Search cursor on the listing route.
@@ -107,7 +129,10 @@ it.effect('passes two consistent pages, a declared restart and the same Products
       body: { cursor: 'full-1', facets: true, limit: 1, locale: 'cs', query },
       route: 'listing',
     });
-    expect(asked[5]?.body).toMatchObject({ filters: { categoryIds: [categoryId] }, query });
+    expect(asked[5]?.body).toEqual({ cursor: 'list-1', facets: true, limit: 1, locale: 'cs', query });
+    expect(asked[6]?.body).toMatchObject({ cursor: 'list-1', filters: { categoryIds: [categoryId] }, query });
+    expect(asked[7]?.body).toEqual({ facets: true, limit: 1, locale: 'en', query });
+    expect(asked[8]?.body).toEqual({ cursor: 'list-1', facets: true, limit: 1, locale: 'en', query });
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -126,9 +151,13 @@ it.effect('waits out a lane catching up and asks a pair again once when the rout
       fullSecond,
       listSecond,
       restart,
+      listSecond,
+      restart,
+      listFirst,
+      restart,
       filtered,
     ]);
-    expect(verdicts.map(([, verdict]) => verdict)).toEqual(['PASS', 'PASS', 'PASS', 'PASS']);
+    expect(verdicts.map(([, verdict]) => verdict)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -139,6 +168,8 @@ it.effect('fails routes that still disagree after asking again and blocks the pa
     expect(verdicts).toEqual([
       ['paging: first pages agree on both routes', 'FAIL'],
       ['paging: second pages', 'BLOCKED'],
+      [filterStep, 'BLOCKED'],
+      [languageStep, 'BLOCKED'],
     ]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
@@ -183,4 +214,110 @@ it.effect('judges each page, the second page and the restart without trusting a 
     const declared = yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof');
     expect(judgeRestart(json(409, declared)).verdict).toBe('PASS');
   }),
+);
+
+for (const served of [true, false]) {
+  it.effect(`rejects accepted changed cursors; en served: ${String(served)}`, () =>
+    Effect.gen(function* replay() {
+      const restart = conflict(yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'));
+      const { verdicts } = yield* runScripted([
+        fullFirst,
+        listFirst,
+        fullSecond,
+        listSecond,
+        restart,
+        listSecond,
+        listSecond,
+        ...(served ? [listFirst, listSecond] : [json(400, {})]),
+        filtered,
+      ]);
+      expect(verdicts.slice(3, 5)).toEqual([
+        [filterStep, 'FAIL'],
+        [languageStep, served ? 'FAIL' : 'BLOCKED'],
+      ]);
+    }).pipe(Effect.provide(ProofRecorderLive)),
+  );
+}
+const brokenControl = 'broken control';
+const denyRefused = 'deny refused';
+const verdictAfterDeny = (mode: string) => {
+  if (mode === 'restart' || mode === 'exhausted') {
+    return 'PASS';
+  }
+  return mode === brokenControl || mode === denyRefused ? 'BLOCKED' : 'FAIL';
+};
+for (const mode of ['restart', 'exhausted', 'leak', 'stale total', brokenControl, denyRefused] as const) {
+  it.effect(`old cursor after DENY: ${mode}`, () =>
+    Effect.gen(function* invalidated() {
+      const restart = conflict(yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'));
+      const answers = [
+        listFirst,
+        listSecond,
+        mode === brokenControl ? restart : listSecond,
+        listing([first], { total: 1 }),
+      ];
+      const replay = new Map([
+        ['restart', restart],
+        ['exhausted', listing([], { total: 1 })],
+        ['leak', listSecond],
+        ['stale total', listing([], { total: 2 })],
+      ]);
+      const { asked, read } = scriptedReader([...answers, replay.get(mode) ?? restart]);
+      const denied: string[] = [];
+      yield* runInvalidation({
+        hide: (id) =>
+          Effect.sync(() => {
+            denied.push(id);
+            return mode !== denyRefused;
+          }),
+        productIds: expected,
+        query,
+        read,
+        tally: newTally(),
+        timeout: Duration.seconds(1),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, noHttp));
+      expect(denied).toEqual(mode === brokenControl ? [] : [second]);
+      const checks = yield* (yield* ProofRecorder).checks;
+      expect(checks.at(-1)).toMatchObject({
+        step: 'paging: withdrawn Product cannot continue on the old cursor',
+        verdict: verdictAfterDeny(mode),
+      });
+      if (replay.has(mode)) {
+        expect(asked[4]).toEqual(asked[1]);
+        expect(asked[2]).toEqual(asked[1]);
+      }
+    }).pipe(Effect.provide(ProofRecorderLive)),
+  );
+}
+
+it.effect('does not credit a changed cursor refusal if the unchanged cursor already failed', () =>
+  Effect.gen(function* failed() {
+    const restart = conflict(yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'));
+    const { asked, verdicts } = yield* runScripted([fullFirst, listFirst, fullSecond, restart, restart, filtered]);
+    expect(asked).toHaveLength(6);
+    expect(verdicts.slice(3, 5)).toEqual([
+      [filterStep, 'BLOCKED'],
+      [languageStep, 'BLOCKED'],
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('blocks the changed-cursor judges when the unchanged cursor no longer pages', () =>
+  Effect.gen(function* singleUse() {
+    const restart = conflict(yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'));
+    const { asked, verdicts } = yield* runScripted([
+      fullFirst,
+      listFirst,
+      fullSecond,
+      listSecond,
+      restart,
+      restart,
+      filtered,
+    ]);
+    expect(asked).toHaveLength(7);
+    expect(verdicts.slice(3, 5)).toEqual([
+      [filterStep, 'BLOCKED'],
+      [languageStep, 'BLOCKED'],
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
 );

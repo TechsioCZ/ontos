@@ -331,7 +331,7 @@ it.effect('finds the client of a Storefront among the candidates by what Registr
       ports({ [otherPrincipalId]: 'storefront-b', [principalId]: 'storefront-a' }),
     );
     const find = (storefrontAppId: string, candidates: readonly string[]) =>
-      admission.clientOfStorefront({ candidates, storefrontAppId, tenantId });
+      admission.admitStorefrontClient({ candidates, legalEntityId, storefrontAppId, tenantId });
     expect(yield* find('storefront-a', [otherPrincipalId, principalId])).toEqual(Option.some(principalId));
     expect(yield* find('storefront-a', [otherPrincipalId])).toEqual(Option.none());
     expect(yield* find('storefront-c', [otherPrincipalId, principalId])).toEqual(Option.none());
@@ -353,11 +353,43 @@ it.effect('stops at the first match, and fails on an unreadable candidate only w
       },
     });
     const find = (candidates: readonly string[]) =>
-      admission.clientOfStorefront({ candidates, storefrontAppId: 'storefront-a', tenantId });
+      admission.admitStorefrontClient({ candidates, legalEntityId, storefrontAppId: 'storefront-a', tenantId });
     expect(yield* find(['unreadable', principalId, otherPrincipalId])).toEqual(Option.some(principalId));
     expect(asked).toEqual(['unreadable', principalId]);
     expect(yield* find([otherPrincipalId])).toEqual(Option.none());
     const outage = yield* find([otherPrincipalId, 'unreadable']).pipe(Effect.flip);
     expect(Schema.is(StorefrontClientUnavailable)(outage)).toBe(true);
+  }),
+);
+
+it.effect('uses one Registry answer per customer delegation and refuses a revoked company on the next one', () =>
+  Effect.gen(function* customerDelegation() {
+    const base = ports({ [otherPrincipalId]: 'storefront-a', [principalId]: 'storefront-a' });
+    const asked: string[] = [];
+    const admission = storefrontClientAdmissionOf({
+      ...base,
+      binding: (identity) => {
+        asked.push(identity.principalId);
+        return asked.length === 1
+          ? base.binding(identity)
+          : Effect.succeed(
+              Option.some({
+                sellingLegalEntityIds: ['30000000-0000-4000-8000-000000000002'],
+                storefrontAppId: 'storefront-a',
+                storefrontApplicationId: applicationId,
+              }),
+            );
+      },
+    });
+    const delegate = admission.admitStorefrontClient({
+      candidates: [principalId, otherPrincipalId],
+      legalEntityId,
+      storefrontAppId: 'storefront-a',
+      tenantId,
+    });
+    expect(yield* delegate).toEqual(Option.some(principalId));
+    expect(asked).toEqual([principalId]);
+    expect(yield* Effect.flip(delegate)).toMatchObject({ reason: 'company_not_allowed' });
+    expect(asked).toEqual([principalId, principalId]);
   }),
 );

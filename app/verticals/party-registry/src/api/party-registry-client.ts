@@ -398,6 +398,11 @@ export {
   executeSourcePersonAdmissionWithAuthorization,
 } from './source-person-admission-client.ts';
 export type { SourcePersonAdmissionClientOptions } from './source-person-admission-client.ts';
+export {
+  executeSourceContactPoints,
+  executeSourceContactPointsWithAuthorization,
+} from './source-contact-points-client.ts';
+export type { SourceContactPointsClientOptions } from './source-contact-points-client.ts';
 
 export {
   executeSourceProfileExport,

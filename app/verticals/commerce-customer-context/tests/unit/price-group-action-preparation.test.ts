@@ -171,7 +171,6 @@ const gatewayScope = trustVerifiedGatewayPrincipalContext(
   { assertion: Redacted.make('test-only-source-assertion'), audience: 'commerce-customer-context' },
 );
 const ownerPhasePayload = Schema.decodeUnknownSync(AssignCustomerPriceGroupPayloadSchema)({
-  effectiveFrom: '2026-12-01T00:00:00.000Z',
   expectedProfileRevision: 2,
   priceGroupRef,
   profile,
@@ -210,27 +209,37 @@ interface OwnerPhaseOptions {
   readonly decision?: 'MISSING' | 'USABLE';
   readonly profileRevisionAtCommit?: number;
   readonly providerInstalled?: boolean;
+  readonly start?: 'immediate' | 'explicit-now';
 }
 
 const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* ownerPhase(
   options: OwnerPhaseOptions = {},
 ) {
   yield* TestClock.setTime(DateTime.toEpochMillis(ownerPhaseNow));
+  const effectiveFrom =
+    options.start === 'explicit-now' ? DateTime.formatIso(ownerPhaseNow) : '2026-12-01T00:00:00.000Z';
+  const assignment = options.start === 'immediate' ? ownerPhasePayload : { ...ownerPhasePayload, effectiveFrom };
+  const writes: unknown[] = [];
   const events: string[] = [];
   const shellBodies: unknown[] = [];
   let inspections = 0;
-  const invoke: ScopedTransactionExecutor['invoke'] = (routine) =>
+  const invoke: ScopedTransactionExecutor['invoke'] = (routine, values) =>
     Effect.gen(function* answerRoutine() {
       const open = yield* OpenDatabaseTransaction;
       events.push(`${Option.isSome(open) ? 'sql' : 'sql-outside-transaction'}:${routine.name}`);
       if (routine.name === 'inspect_price_group_profile') {
         inspections += 1;
+        if (inspections === 3 && options.start !== undefined) {
+          // Time passes during the handler's profile check, after it chose recordedAt.
+          yield* TestClock.setTime(DateTime.toEpochMillis(ownerPhaseNow) + 1);
+        }
         const revision = inspections > 1 ? (options.profileRevisionAtCommit ?? 2) : 2;
         return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
           { counterparty_resource_id: null, outcome: 'CURRENT', profile_state: 'ACTIVE', revision },
         ]).pipe(Effect.orDie);
       }
       if (routine.name === 'assign_price_group') {
+        writes.push({ effectiveFrom: values.at(10), recordedAt: values.at(14) });
         return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
           {
             assignment_id: null,
@@ -329,7 +338,7 @@ const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* o
     preflight === undefined
       ? Exit.succeed(getActionServiceFactory(assignCustomerPriceGroupAction))
       : yield* lease(
-          preflight(ownerPhasePayload, {
+          preflight(assignment, {
             actionInvocationId: invocation,
             compositionRevision,
             evaluatePolicy: () => Effect.die('Price Group preparation evaluates no Policy'),
@@ -342,7 +351,7 @@ const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* o
           Effect.exit,
         );
   if (Exit.isFailure(prepared)) {
-    return { cause: causeOf(prepared), events, failure: failureOf(prepared), shellBodies };
+    return { cause: causeOf(prepared), events, failure: failureOf(prepared), shellBodies, writes };
   }
   const collector = createActionCollector(
     assignCustomerPriceGroupAction.descriptor.domainEvents,
@@ -359,7 +368,7 @@ const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* o
   const outcome = yield* lease(
     prepared.value(commit.transaction, gatewayScope, compositionRevision).pipe(
       Effect.flatMap((services) =>
-        getActionHandler(assignCustomerPriceGroupAction)(ownerPhasePayload, {
+        getActionHandler(assignCustomerPriceGroupAction)(assignment, {
           actionInvocationId: invocation,
           addDomainEvent: collector.addDomainEvent,
           addOutboxMessage: collector.addOutboxMessage,
@@ -378,7 +387,7 @@ const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* o
     Effect.ensuring(Effect.sync(commit.close)),
     Effect.exit,
   );
-  return { cause: causeOf(outcome), events, failure: failureOf(outcome), shellBodies };
+  return { cause: causeOf(outcome), events, failure: failureOf(outcome), shellBodies, writes };
 });
 
 it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()))('Price Group Action owner phase', (suite) => {
@@ -405,6 +414,18 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()))('Price Group Actio
           subject: { _tag: 'Assertion', sourceAssertion: 'test-only-source-assertion' },
         },
       ]);
+    }),
+  );
+
+  suite.effect('pins immediate writes to the handler clock but refuses explicit starts that elapsed before SQL', () =>
+    Effect.gen(function* immediateAssignment() {
+      const recordedAt = DateTime.formatIso(ownerPhaseNow);
+      const immediate = yield* ownerPhase({ start: 'immediate' });
+      expect(immediate.writes).toEqual([{ effectiveFrom: recordedAt, recordedAt }]);
+      expect(Schema.is(CustomerPriceGroupOverlapConflict)(immediate.failure)).toBe(true);
+      const explicit = yield* ownerPhase({ start: 'explicit-now' });
+      expect(explicit.writes).toEqual([]);
+      expect(Predicate.isTagged(explicit.failure, 'CustomerPriceGroupRetroactiveScheduleRejected')).toBe(true);
     }),
   );
 

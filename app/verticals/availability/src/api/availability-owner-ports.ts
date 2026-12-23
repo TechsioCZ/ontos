@@ -1,6 +1,7 @@
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Context, Effect } from 'effect';
+import { Context, Effect, Option } from 'effect';
 
+import type { AvailabilityInventoryReads } from '../services/availability-inventory-evidence.service.ts';
 import type { CurrentAvailabilityCalls } from './current-availability.read.ts';
 import { AvailabilityConsumerOwner } from '../../shared/domain/availability-consumer-owner-port.ts';
 import { AvailabilityCurrentnessEvaluator } from '../../shared/domain/availability-currentness-evaluator-port.ts';
@@ -9,7 +10,10 @@ import { AvailabilityOwnerValidityVerifier } from '../../shared/domain/availabil
 import { AvailabilityCurrentnessPolicy } from '../../shared/domain/availability-currentness-policy-port.ts';
 import { availabilityAssortmentOwnerService } from '../services/availability-assortment-owner.service.ts';
 import { availabilityCatalogOwnerService } from '../services/availability-catalog-owner.service.ts';
-import { availabilityConsumerOwnerService } from '../services/availability-consumer-owner.service.ts';
+import {
+  availabilityConsumerOwnerService,
+  openingBackendForSet,
+} from '../services/availability-consumer-owner.service.ts';
 import { availabilityCustomerConfigurationFor } from '../services/availability-customer-configuration.service.ts';
 import { availabilityEvaluationService } from '../services/availability-evaluation.service.ts';
 import { availabilityPromisePolicyService } from '../services/availability-promise-policy.service.ts';
@@ -43,19 +47,27 @@ export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionO
     (request) => context.call('purchasingContext', request),
     context.scope,
   );
-  const owner = availabilityConsumerOwnerService({
-    ...owners,
-    customerConfigurationId: yield* availabilityCustomerConfigurationFor(context.scope),
-    inventory: {
-      backendConfiguration: (request) => context.call('backendConfiguration', request),
-      binding: (request) => context.call('binding', request),
-      positionSet: (request) => context.call('positionSet', request),
-      sharing: (request) => context.call('sharing', request),
-      stockEvidence: (request) => context.call('stockEvidence', request),
+  const customerConfigurationId = yield* availabilityCustomerConfigurationFor(context.scope);
+  const inventory: AvailabilityInventoryReads = {
+    backendConfiguration: (request) => context.call('backendConfiguration', request),
+    binding: (request) => context.call('binding', request),
+    positionSet: (request) => context.call('positionSet', request),
+    sharing: (request) => context.call('sharing', request),
+    stockEvidence: (request) => context.call('stockEvidence', request),
+  };
+  const opening = Option.isSome(customerConfigurationId)
+    ? yield* openingBackendForSet(inventory.backendConfiguration, customerConfigurationId.value)
+    : inventory.backendConfiguration;
+  const owner = availabilityConsumerOwnerService(
+    {
+      ...owners,
+      customerConfigurationId,
+      inventory,
+      purchasingContext,
+      scope: context.scope,
     },
-    purchasingContext,
-    scope: context.scope,
-  });
+    opening,
+  );
   // The owner and its currentness ports exist per execution: they close over this request's scope and calls.
   const ports = Context.make(AvailabilityConsumerOwner, owner).pipe(
     Context.add(AvailabilityCurrentnessEvidence, { readCurrent: owner.readCurrent }),

@@ -10,6 +10,7 @@ import {
   CUSTOMER_PURCHASING_CONTEXT,
   customerReadCodes,
   edgeTest,
+  GUEST_PREVIEW,
   PRICING_ALTERNATIVES,
   publicRead,
   STOREFRONT_PRODUCT_SEARCH,
@@ -23,7 +24,8 @@ import { storefrontProblemSchemas } from './problems.ts';
 
 /*
  * The public questions and answers of Storefront Search: a Product search, a Full Search of Products, Categories and
- * Content, and suggestions for the text typed so far. Each is a question (ADR-0037, decision 8, proposed): the whole
+ * Content, suggestions for the text typed so far, and the preview of a staff member's configuration draft.
+ * Each is a question (ADR-0037, decision 8, proposed): the whole
  * question is the JSON body of one POST that answers 200 and creates nothing, so the text a customer typed never
  * travels in a URL, a header, a correlation id or a log. These schemas belong to this edge: the
  * edge maps every question to Commerce Search and projects every answer field by field, so a change of the owner's
@@ -50,6 +52,7 @@ const brandId = Schema.toEncoded(selector.pipe(Schema.brand('BrandId')));
 const categoryId = Schema.toEncoded(selector.pipe(Schema.brand('CategoryId')));
 const packageId = Schema.toEncoded(selector.pipe(Schema.brand('PackageId')));
 const productId = Schema.toEncoded(selector.pipe(Schema.brand('ProductId')));
+const revisionId = Schema.toEncoded(selector.pipe(Schema.brand('RevisionId')));
 const unitId = Schema.toEncoded(selector.pipe(Schema.brand('ProductUnitId')));
 const variantId = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));
 
@@ -235,7 +238,7 @@ const selectedMarketId = Schema.toEncoded(
 
 export const StorefrontSearchStockQuestionSchema = Schema.Struct({ marketId: selectedMarketId }).annotate({
   description:
-    "B2C only, never with `retail.pricing` or `b2b`: asks the informational stock of each listed Product's Variants now, read by Availability in this Market's display purchasing context. Reserves nothing. With `retail`, the same Market.",
+    "B2C only, never with `b2b`: asks the informational stock of each listed Product's Variants now, read by Availability in this Market's display purchasing context. Reserves nothing. With `retail`, the same Market; beside `retail.pricing` it is the stock of the Variants the prices are of.",
 });
 export type StorefrontSearchStockQuestion = typeof StorefrontSearchStockQuestionSchema.Type;
 
@@ -304,10 +307,6 @@ export const StorefrontProductSearchRequestSchema = Schema.Struct({
   Schema.makeFilter(
     ({ cursor, filters }) =>
       filters?.stock === undefined || cursor === undefined || 'A stock filter answers one complete page',
-  ),
-  Schema.makeFilter(
-    ({ retail, stock }) =>
-      stock === undefined || retail?.pricing === undefined || 'Stock is not asked beside Retail pricing',
   ),
   Schema.makeFilter(
     ({ b2b, stock }) => stock === undefined || b2b === undefined || 'Stock is answered for B2C storefronts only',
@@ -396,13 +395,13 @@ export const StorefrontSearchExactTargetSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('package'), packageId, variantId }),
 ]).annotate({
   description:
-    'Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant.',
+    'Exact code match within this Product, not a purchase grant. A Variant link selects that Variant. A package match retains both IDs but links to the Product canonical without preselection.',
 });
 export type StorefrontSearchExactTarget = typeof StorefrontSearchExactTargetSchema.Type;
 
 /**
- * Search passes on only addresses confirmed for this answer. An exact choice must be preserved by the address;
- * neither a Product link nor an optional navigation hint establishes a Variant or package selection.
+ * Search passes on only addresses confirmed for this answer. An exact Variant link selects that Variant.
+ * A package links to the Product canonical with navigationHint not_applied. Unroutable Categories and Content are omitted.
  */
 export const StorefrontSearchLinkSchema = Schema.Union([
   Schema.Struct({
@@ -416,7 +415,7 @@ export const StorefrontSearchLinkSchema = Schema.Union([
   }),
 ]).annotate({
   description:
-    'The public address confirmed by the owning storefront for this answer. An exactTarget requires an address selecting that exact choice; a navigationHint is never proof of selection. NO_ROUTE means the target has no public route. TEMPORARILY_UNAVAILABLE means no address was confirmed, including for Content hits.',
+    'The public address confirmed by the owning storefront for this answer. An exact Variant link selects that Variant. A package links to the Product canonical with navigationHint not_applied. NO_ROUTE means a Product has no public route; Categories and Content without routes are omitted. TEMPORARILY_UNAVAILABLE means no address was confirmed.',
 });
 export type StorefrontSearchLink = typeof StorefrontSearchLinkSchema.Type;
 
@@ -497,7 +496,7 @@ const listingProduct = Schema.Struct({
   prices: Schema.optionalKey(
     Schema.Array(StorefrontSearchDisplayPriceSchema).check(Schema.isMaxLength(listingPriceMaximum)).annotate({
       description:
-        'Only on a signed-in `retail.pricing: "one_unit"` answer whose prices were released: the customer\'s own price of each relevant Variant and package of the Product, or of an `exactTarget` that choice alone. The same prices order it and match it against a price range. `[]`: this customer has no price for any of them, because Pricing proved there is none, or Catalog hands over none of them to price. Never zero, and no availability.',
+        'Only on a signed-in `retail.pricing: "one_unit"` answer whose prices were released: the customer\'s own price of each relevant Variant and package of the Product, or of an `exactTarget` that choice alone; under `filters.stock` with `metricScope: MATCHING_SELECTIONS`, only of those that pass it. The same prices order it and match it against a price range. `[]`: this customer has no price for any of them, because Pricing proved there is none, or Catalog hands over none of them to price. Never zero, and no availability.',
     }),
   ),
   stock: Schema.optionalKey(StorefrontSearchStockSchema),
@@ -549,7 +548,7 @@ export const StorefrontSearchFacetValueSchema = Schema.Union([
 export type StorefrontSearchFacetValue = typeof StorefrontSearchFacetValueSchema.Type;
 
 const priceFacetDescription =
-  'Signed-in B2C listings with `retail.pricing: "one_unit"` and `facets: true` only, where the storefront offers the Price facet, and never beside `filters.price` (a price range answers facets `unavailable`). `min` and `max` are the lowest and highest Product price of the answer under every other filter, over the Products that have a price for this customer; Products without one are left out. A Product\'s price here is the one `filters.price` and both price sorts compare: the lowest comparable one-unit pre-tax price of its relevant Variants and packages, in one currency and Unit. Under broad Variant compatibility an exact code hit shows only its exact price in `items[].prices` while its relevant Variants are every matched one, so `min` can be a price no item shows. Choosing `min` to `max` as `filters.price` keeps every Product of the answer that has a price. Absent when no Product of the answer has a price or their prices share no currency and Unit.';
+  'Signed-in B2C listings with `retail.pricing: "one_unit"` and `facets: true` only, where the storefront offers the Price facet. `min` and `max` are the lowest and highest Product price of the answer under every other filter, `filters.stock` included and `filters.price` not, over the Products that have a price for this customer; Products without one are left out. A Product\'s price here is the one `filters.price` and both price sorts compare: the lowest comparable one-unit pre-tax price of its relevant Variants and packages, in one currency and Unit. Under broad Variant compatibility an exact code hit shows only its exact price in `items[].prices` while its relevant Variants are every matched one, so `min` can be a price no item shows. Choosing `min` to `max` as `filters.price` keeps every Product of the answer that has a price. Absent when no Product of the answer has a price or their prices share no currency and Unit.';
 
 /**
  * One facet group: the values with the number of Products the answer would have with each added, the range of one
@@ -568,7 +567,7 @@ export const StorefrontSearchFacetSchema = Schema.Union([
     kind: Schema.Literal('in_stock'),
   }).annotate({
     description:
-      'The number of Products of a complete answer that are IN_STOCK, never beside a stock filter (which answers facets `unavailable`).',
+      'The number of Products a complete answer would have with `filters.stock.inStock` added, evaluated like the answer under its other filters and its `metricScope`, never recounted from the returned page; under `filters.stock`, every Product of the answer.',
   }),
   Schema.Struct({
     currencyCode: StorefrontCurrencyCodeSchema,
@@ -583,12 +582,26 @@ export const StorefrontSearchFacetSchema = Schema.Union([
 ]);
 export type StorefrontSearchFacet = typeof StorefrontSearchFacetSchema.Type;
 
+const uncountedFacet = Schema.Struct({
+  key: facetKey,
+  values: Schema.Struct({ value: StorefrontSearchFacetValueSchema }).pipe(Schema.Array, Schema.optionalKey),
+}).annotate({
+  description:
+    'A facet group of an answer under `filters.price` or `filters.stock` whose counts cannot be stated exactly from that complete answer alone: choosing one of its values could bring in Products the answer does not hold, would need the stock of a Variant the answer did not read or another exact code target than an item shows, or counting the group would take more than 24 evaluations of the answer. A measured range group is always listed here under those filters, without values. Its values can still be chosen as filters; how many Products each would give is unknown, never zero.',
+});
+
 /**
  * The facet groups a Product search asked for. `unavailable` when Search cannot count them yet: the Products are still
- * answered, and an unknown count is never stated as zero.
+ * answered, and an unknown count is never stated as zero. Under `filters.price` or `filters.stock` each counted group
+ * states, per value, the number of Products the answer would have with that value added under the same filters;
+ * `uncounted` lists, in the order the groups are counted, those that cannot be counted exactly.
  */
 export const StorefrontSearchFacetsSchema = Schema.Union([
-  Schema.Struct({ items: Schema.Array(StorefrontSearchFacetSchema), state: Schema.Literal('ready') }),
+  Schema.Struct({
+    items: Schema.Array(StorefrontSearchFacetSchema),
+    state: Schema.Literal('ready'),
+    uncounted: uncountedFacet.pipe(Schema.Array, Schema.optionalKey),
+  }),
   Schema.Struct({ state: Schema.Literal('unavailable') }),
 ]);
 export type StorefrontSearchFacets = typeof StorefrontSearchFacetsSchema.Type;
@@ -613,12 +626,24 @@ const stockOutage = Schema.Struct({ state: Schema.Literal('unavailable') }).anno
     'Present only when stock was asked but Availability could not answer now: no item states stock, and a missing stock is unknown, never zero.',
 });
 
+const metricScope = Schema.Literals(['MATCHING_SELECTIONS', 'PRODUCT_LEVEL']).annotate({
+  description:
+    'Present exactly when the question asked `retail.pricing` or `stock`: the storefront policy that the prices and stock of each item, a price order, `filters.price` and `filters.stock` follow. `MATCHING_SELECTIONS`: only the Variants and packages that match every other condition of the question. `PRODUCT_LEVEL`: the whole Product, so the lowest price or an in-stock Variant may be another Variant than the one a filter names; every price and every stock line names its own Variant or package. An item with an `exactTarget` shows the price of that choice alone under either policy.',
+});
+
+const offeredSorts = Schema.Array(StorefrontSearchSortSchema).check(Schema.isUnique()).annotate({
+  description:
+    'The orders this storefront offers for this question, in its configured order: ask one as `sort`. `PRICE_ASC` and `PRICE_DESC` only on a signed-in `retail.pricing: "one_unit"` answer whose prices were released. Both orders and `filters.price` require all visible matches before the range to fit one page (at most 24 Products); otherwise the priced request answers REQUEST_TOO_LARGE.',
+});
+
 export const StorefrontProductSearchResultsSchema = Schema.Struct({
   items: Schema.Array(listingProduct).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
   ...productPageFields,
   facets: Schema.optionalKey(StorefrontSearchFacetsSchema),
+  metricScope: Schema.optionalKey(metricScope),
   pricing: Schema.optionalKey(StorefrontSearchPricingSchema),
   sort: StorefrontSearchSortSchema,
+  sorts: Schema.optionalKey(offeredSorts),
   state: Schema.Literal('results'),
   stock: Schema.optionalKey(stockOutage),
 }).check(
@@ -647,6 +672,11 @@ export const StorefrontProductSearchResultsSchema = Schema.Struct({
     return groups === 0 || (groups === 1 && items.length > 0 && items.every(({ prices }) => prices !== undefined));
   }),
   Schema.makeFilter(({ items, stock }) => stock === undefined || items.every((item) => item.stock === undefined)),
+  // An answer without released prices offers no order by them.
+  Schema.makeFilter(
+    ({ pricing, sorts = [] }) =>
+      pricing === undefined || sorts.every((offered) => offered !== 'PRICE_ASC' && offered !== 'PRICE_DESC'),
+  ),
 );
 export type StorefrontProductSearchResults = typeof StorefrontProductSearchResultsSchema.Type;
 
@@ -733,6 +763,67 @@ export const StorefrontSearchSuggestionsResponseSchema = Schema.Union([
 ]);
 export type StorefrontSearchSuggestionsResponse = typeof StorefrontSearchSuggestionsResponseSchema.Type;
 
+/*
+ * The preview (#1772 I9): a staff member's draft of the search configuration compared with the live one for one
+ * query, as a Guest or with the authorized `retail` or `b2b` selection and its own Ontos-Customer-Session. The staff member authorizes the exact request in
+ * Commerce Search and receives a single-use receipt; the storefront backend sends it here with that same request.
+ */
+export const StorefrontSearchPreviewRequestSchema = Schema.Struct({
+  b2b: Schema.optionalKey(StorefrontSearchCompanySchema),
+  executionNonce: selector,
+  explain: Schema.optionalKey(Schema.Struct({ productId })),
+  limit: Schema.optionalKey(pageLimit),
+  locale,
+  query,
+  receipt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  retail: Schema.optionalKey(StorefrontSearchRetailSchema),
+  revisionId,
+})
+  // Annotated before the check: an annotation after it describes the check, and the document loses it.
+  .annotate({
+    description:
+      'The exact request a staff member authorized in Commerce Search (staff-preview-authorize) and the receipt it answered. `executionNonce`, `revisionId`, `query`, `locale`, `limit`, `explain` and the `retail` or `b2b` selection must be those the receipt was issued for; the storefront is the one of the token.',
+  })
+  .check(oneAudience);
+export type StorefrontSearchPreviewRequest = typeof StorefrontSearchPreviewRequestSchema.Type;
+
+const previewSide = Schema.Struct({
+  groupOrder: StorefrontSearchGroupOrderSchema,
+  productIds: Schema.Array(productId).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+  total: count,
+});
+const merchandisingRuleId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
+const previewExplained = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('not_in_answer') }),
+  Schema.Struct({
+    kind: Schema.Literal('in_answer'),
+    matches: Schema.Array(
+      Schema.Struct({
+        match: StorefrontSearchMatchSchema,
+        queryTerms: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+      }),
+    ),
+    merchandising: Schema.optionalKey(
+      Schema.Struct({
+        boosts: Schema.Array(merchandisingRuleId),
+        buries: Schema.Array(merchandisingRuleId),
+        clamped: Schema.Boolean,
+      }),
+    ),
+    pinned: Schema.Boolean,
+    position: Schema.Int.check(Schema.isBetween({ maximum: STOREFRONT_SEARCH_PAGE_MAXIMUM, minimum: 1 })),
+  }),
+]);
+export type StorefrontSearchPreviewExplained = typeof previewExplained.Type;
+
+/** Live and draft first pages side by side, one Product explained on both, or the blank question. */
+export const StorefrontSearchPreviewResponseSchema = Schema.Union([
+  StorefrontSearchEmptyQuerySchema,
+  Schema.Struct({ live: previewSide, proposed: previewSide, state: Schema.Literal('comparison') }),
+  Schema.Struct({ live: previewExplained, proposed: previewExplained, state: Schema.Literal('explanation') }),
+]);
+export type StorefrontSearchPreviewResponse = typeof StorefrontSearchPreviewResponseSchema.Type;
+
 /** A restarted continuation is the one refusal a paged question adds. */
 const pagedSearchCodes = [...anonymousSearchCodes, 'SEARCH_RESTART_REQUIRED'] as const;
 
@@ -755,8 +846,8 @@ const stockPermission =
   'With `stock`, Customer Context (storefront purchasing context) and Availability (commerce.availability.current-availability-set.read) admit the commerce.storefront-client workload.';
 /** What a B2C question that asks `stock` answers, on the listing and on Full Search alike. */
 const stockPurpose =
-  'B2C `stock: { marketId }` asks the stock of each listed Product now: a Product state and, per relevant Variant, its state and, only when proven, its amount in the own Unit of that Variant, never summed across Variants. Availability reads it once per page in the display purchasing context of the Market; it reserves and promises nothing. `filters.stock` (`inStock`, `minimum`) keeps only matching Products of a complete answer, and `total` counts them; an answer that does not fit one page, or a page that names more Variants than one Availability read holds (30), answers REQUEST_TOO_LARGE. When Availability cannot answer, the answer states `stock: { state: unavailable }` without item stock, or PRODUCT_DATA_UNAVAILABLE under a stock filter. UNKNOWN is never out of stock. Never with `retail.pricing` or `b2b`.';
-const listingStockPurpose = `${stockPurpose} Under a stock filter facets are unavailable; otherwise a complete answer that asked facets adds one in_stock count.`;
+  'B2C `stock: { marketId }` asks the stock of each listed Product now: a Product state and, per relevant Variant, its state and, only when proven, its amount in the own Unit of that Variant, never summed across Variants. Availability reads it once per page in the display purchasing context of the Market; it reserves and promises nothing. `filters.stock` (`inStock`, `minimum`) keeps only matching Products of a complete answer, and `total` counts them; an answer that does not fit one page, or a page that names more Variants than one Availability read holds (30), answers REQUEST_TOO_LARGE. When Availability cannot answer, the answer states `stock: { state: unavailable }` without item stock, or PRODUCT_DATA_UNAVAILABLE under a stock filter. UNKNOWN is never out of stock. Never with `b2b`. Beside `retail.pricing: "one_unit"` the same complete answer is filtered first by stock, then by price, under the answer\'s `metricScope`: with `MATCHING_SELECTIONS` a Product keeps only the Variants it shows that pass `filters.stock` (a package never passes: Availability states no stock for one), fails when none is left, and shows, orders and ranges by the prices of what is left; with `PRODUCT_LEVEL` a Product passes when any Variant it lists passes and keeps every price it shows.';
+const listingStockPurpose = `${stockPurpose} A complete answer that asked facets adds one in_stock count. Under \`filters.stock\` every counted group states, per value, the number of Products the answer would have with that value added under the same filters, or is listed in \`facets.uncounted\` when no exact count can be stated from the answer.`;
 
 /** The edge's own test drives each question through the boundary, with Storefront Registry and Search scripted. */
 const searchTests = [edgeTest('search-routes', 'RD-01')];
@@ -776,6 +867,11 @@ const searchEndpoints = [
     error: storefrontProblemSchemas,
     payload: StorefrontSearchSuggestionsRequestSchema,
     success: StorefrontSearchSuggestionsResponseSchema,
+  }),
+  HttpApiEndpoint.post('preview', '/storefront/v1/search-previews', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontSearchPreviewRequestSchema,
+    success: StorefrontSearchPreviewResponseSchema,
   }),
 ] as const;
 
@@ -807,8 +903,17 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
           permission: `Registry and Search admit the commerce.storefront-client workload. ${retailPermission} Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission} ${stockPermission}`,
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: "unavailable" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results); a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest of those Product minima, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: "unavailable" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results). Under a price range each counted facet group states, per value, the number of Products the answer would have with that value added, by the same minimum and range, or is listed in `facets.uncounted` when no exact count can be stated from the answer; such counts are never taken from the returned page. With `facets: true`, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest of those Product minima before any price range, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
             `${companyPurpose} \`b2b\` never combines with \`retail\`. ${listingStockPurpose}`,
+        }),
+        preview: publicRead({
+          audience: everyAudience,
+          errorCodes: [...anonymousSearchCodes, ...customerReadCodes],
+          ownerOperations: [discoveryProof, GUEST_PREVIEW],
+          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${retailPermission} ${companyPermission} Commerce Search admits the receipt once, within 30 seconds, for this Tenant, selling company, storefront and release, and only for the exact request a staff member with commerce.search.preview.authorize authorized.`,
+          positive: searchTests,
+          purpose:
+            "A question (ADR-0037, decision 8, proposed): a staff member's draft of the search configuration compared with the live one for one query, as a Guest or with the authorized `retail` or `b2b` selection and its own Ontos-Customer-Session, sent as the JSON body of a POST that answers 200 and creates nothing. The staff member authorizes the exact request in Commerce Search and receives a single-use receipt that lives 30 seconds; the storefront backend sends it with the same `executionNonce`, `revisionId`, `query`, `locale`, `limit` and `explain`. Without `explain` both first pages are compared: each side's group order, Product ids and total. With `explain` naming one Product, each side states whether that page holds it, its position, whether a pin placed it, its matches with the query words that matched, and the merchandising rules that applied only when the receipt allows them. A receipt used again, expired, of another storefront or release, or for another request answers STOREFRONT_NOT_PERMITTED. Nothing is kept, no shopper sees a preview and the live configuration does not change.",
         }),
         suggestions: publicRead({
           audience: everyAudience,

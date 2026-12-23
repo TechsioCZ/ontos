@@ -6,6 +6,7 @@ import { HttpBody, HttpClient } from 'effect/http';
 
 import {
   attributeFilter,
+  axisListingDifference,
   axisQuestions,
   facetIds,
   matchesAxisListing,
@@ -18,6 +19,7 @@ import {
   discoveryAxisSku,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
@@ -81,7 +83,7 @@ const expected = (axis: DiscoveryAxis, policy: Policy, question: Question) => {
   const hit =
     question === red ? { ...product, exactTarget: { kind: 'variant', variantId: axis.redVariantId } } : product;
   const items = policy === 'strict' && question === blue ? [] : [hit];
-  return { items, sort: 'RELEVANCE', state: 'results', total: items.length };
+  return { items, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: items.length };
 };
 const normalize = (value: string) => value.normalize('NFC').toLowerCase();
 const invalidResponse = (headers: Readonly<Record<string, string>>, status: number, refused: boolean) =>
@@ -91,20 +93,22 @@ const invalidResponse = (headers: Readonly<Record<string, string>>, status: numb
   headers['authorization'] !== undefined ||
   headers['www-authenticate'] !== undefined ||
   headers['set-cookie'] !== undefined;
+const expectedResponse = (question: Question | AxisQuestion, axis: DiscoveryAxis, policy: Policy, received: string) => {
+  if (isListing(question)) {
+    return expected(axis, policy, question);
+  }
+  return question.expected ?? discoveryUnavailable(received);
+};
 const matchesResponse = (
   answer: typeof Schema.Unknown.Type,
   question: Question | AxisQuestion,
   axis: DiscoveryAxis,
   policy: Policy,
   received: string,
-) => {
-  if (isListing(question)) {
-    return isDeepStrictEqual(answer, expected(axis, policy, question));
-  }
-  return question.expected === null
-    ? isDeepStrictEqual(answer, discoveryUnavailable(received))
+) =>
+  isListing(question) || question.expected === null
+    ? isDeepStrictEqual(answer, expectedResponse(question, axis, policy, received))
     : matchesAxisListing(answer, question.expected);
-};
 const ask = Effect.fnUntraced(function* ask(
   input: Input,
   correlations: Set<string>,
@@ -147,9 +151,6 @@ const ask = Effect.fnUntraced(function* ask(
   correlations.add(received.toLowerCase());
   const body = yield* response.text.pipe(Effect.withTracerEnabled(false), Effect.mapError(transport));
   const answer = Option.getOrUndefined(decode(body));
-  if (!matchesResponse(answer, question, axis, policy, received)) {
-    return yield* Effect.fail(failure('unexpected Product listing'));
-  }
   const headerFields = [...Object.keys(headers), ...Object.values(headers)].map(normalize);
   const publicIds = new Set(isListing(question) ? [] : question.publicIds);
   const normalizedBody = normalize(body);
@@ -165,6 +166,10 @@ const ask = Effect.fnUntraced(function* ask(
     ...facetIds(axis).filter((id) => !publicIds.has(id)),
     ...(question === red ? [] : [axis.redVariantId]),
   ];
+  if (!matchesResponse(answer, question, axis, policy, received)) {
+    const wanted = expectedResponse(question, axis, policy, received);
+    return yield* Effect.fail(failure(`unexpected Product listing: ${axisListingDifference(answer, wanted, secrets)}`));
+  }
   if (
     secrets.some((secret) => normalizedBody.includes(normalize(secret))) ||
     [...secrets, ...publicIds].some((secret) => headerFields.some((field) => field.includes(normalize(secret))))

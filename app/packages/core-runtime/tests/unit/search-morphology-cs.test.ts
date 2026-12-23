@@ -373,6 +373,16 @@ it.layer(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]))('Czech morphology
     }),
   );
 
+  suite.effect('matches Czech adjectives across genders and inflected neuter nouns without dropping a slot', () =>
+    Effect.gen(function* genderForms() {
+      const chair = field('Dětská židle');
+      expect(tokenKinds(yield* search(request(['detska']), [field('Dětský stůl')]))).toEqual(['morphology']);
+      expect(tokenKinds(yield* search(request(['detske', 'zidle']), [chair]))).toEqual(['morphology', 'direct']);
+      expect(yield* search(request(['detskeho', 'stolu']), [chair])).toEqual(NO_MATCH);
+      expect(tokenKinds(yield* search(request(['drevem']), [field('Masivní dřevo')]))).toEqual(['morphology']);
+    }),
+  );
+
   suite.effect('requires every inflected slot: dětského stolu finds dětský stůl, not dětský polštář', () =>
     Effect.gen(function* requireEverySlot() {
       const table = yield* search(request(['detskeho', 'stolu']), [field('Dětský stůl')]);

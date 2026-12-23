@@ -10,11 +10,7 @@ import {
 import { VerificationReplayUnavailable } from '../../src/portal-auth/communications/verification-replay-unavailable.ts';
 import { communicationOutcomeTransportUnavailableLayer } from '../../src/portal-auth/communications/communication-outcome-transport-unavailable.ts';
 import { CommercePortalAuthCommunicationOutcomeTransport } from '../../src/portal-auth/communications/communication-outcome-transport.ts';
-import {
-  PORTAL_AUTH_EMAIL_FLOWS,
-  PortalAuthIssuanceRefSchema,
-  portalAuthCommunicationPurposeOf,
-} from '../../shared/portal-auth-communications.ts';
+import { PORTAL_AUTH_EMAIL_FLOWS, PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import type { PortalAuthEmailFlow } from '../../shared/portal-auth-communications.ts';
 
 /**
@@ -105,7 +101,10 @@ describe('The Auth reading of the Communications outcome feed (#1406, #1402)', (
           // Communications holds no request of this source for the occurrence: nothing was submitted
           expect(outcome).toBe('NOT_SUBMITTED');
           expect(asked).toStrictEqual([
-            { occurrence: { occurrenceId: ISSUANCE, revision: 1 }, purpose: portalAuthCommunicationPurposeOf(flow) },
+            {
+              occurrence: { occurrenceId: ISSUANCE, revision: 1 },
+              purpose: `commerce.customer-context.portal-auth.${flow}`,
+            },
           ]);
         }
       }),

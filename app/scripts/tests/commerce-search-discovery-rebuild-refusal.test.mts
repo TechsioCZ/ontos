@@ -25,6 +25,9 @@ it.effect('observes tenant-wide work independently of the refused invocation', (
     expect(parameters).toContain('correlation');
     expect(parameters).toContain('key');
     expect(parameters).toContain('staff');
+    expect(sql).toContain("a.event_type = 'action.rejected'");
+    expect(sql).toContain('left join core.audit_events');
+    expect(sql).toContain("i.status = 'succeeded' or a.outcome = 'succeeded'");
   }),
 );
 

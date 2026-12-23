@@ -67,6 +67,7 @@ import { finalCartCandidateReadApiLive } from './final-cart-candidate-read-serve
 import { finalizeCartCandidateActionApiLive } from './finalize-cart-candidate-action-server.ts';
 import { initializePopulationAuthorityActionApiLive } from './initialize-population-authority-action-server.ts';
 import { marketAffectedUseReadApiLive } from './market-affected-use-read-server.ts';
+import { openSelectionImpactBasisReadApiLive } from './open-selection-impact-basis-read-server.ts';
 import { openSelectionPopulationReadApiLive } from './open-selection-population-read-server.ts';
 import { preapprovalCartObservationReadApiLive } from './preapproval-cart-observation-read-server.ts';
 import { reviseCartDraftActionApiLive } from './revise-cart-draft-action-server.ts';
@@ -194,6 +195,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   initializePopulationAuthorityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   marketAffectedUseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  openSelectionImpactBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   openSelectionPopulationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   preapprovalCartObservationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   reviseCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

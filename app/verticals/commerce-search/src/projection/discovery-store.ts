@@ -26,7 +26,7 @@ import type { CounterpartyDiscoverySources } from './owner-sources/counterparty.
 import { RunStateLive } from './run/run-state.ts';
 import type { RunState } from './run/run-state.ts';
 import { RunStateService } from './run/run-state-service.ts';
-import { maintainCompanySlices, planSlicesStep } from './runner/plan-step.ts';
+import { maintainCompanySlices, maintainGuestSlices, planSlicesStep } from './runner/plan-step.ts';
 import type { CompanyObservation } from './runner/plan-step.ts';
 import type { RunnerSteps } from './runner/run.ts';
 import { RunnerStoreLive } from './runner/store.ts';
@@ -66,13 +66,19 @@ const applyDecision = Effect.fn('CommerceSearch.applyDiscoverySliceDecision')(fu
     const retired = yield* state.retireSlice({ sliceId: decision.sliceId });
     return retired.length === 1 ? undefined : yield* unavailable('Discovery slice could not be retired');
   }
-  const { basisKey, key } = decision;
+  const { basisKey, key, storefrontApplicationId } = decision;
   const sliceId = decision.kind === 'KEEP' ? decision.sliceId : (decision.retiredSliceId ?? (yield* crypto.uuidV4()));
   const planned = yield* state.upsertSlicePlan({
     counterpartyId: key.subjectClass === 'COUNTERPARTY' ? key.counterpartyId : null,
     languageTag: key.languageTag,
     marketId: key.marketId,
-    plannedFrom: { basis: 'eligible', basisKey, metricLayout: noMetrics },
+    // The registration the basis names: a slice's Content unit is read for exactly it.
+    plannedFrom: {
+      basis: 'eligible',
+      basisKey,
+      metricLayout: noMetrics,
+      storefrontApplicationId: storefrontApplicationId.toLowerCase(),
+    },
     sliceId,
     storefrontAppId: key.storefrontAppId,
   });
@@ -171,23 +177,28 @@ export const readCompanies =
       },
     );
 
-/** Re-decide every enrolled tuple's company slices; each tuple's decisions commit in their own leased transaction. */
-const maintainCompanies =
-  (runState: RunStateService['Service'], companies: CompanySources, seller: SellerIdentity) =>
-  ({ deadlineMs, withLease }: Pick<StepInput, 'deadlineMs' | 'withLease'>) =>
-    maintainCompanySlices({
-      apply: (decisions) => withLease((scope) => applyDecisions(runState, scope, decisions)),
+/**
+ * Keep every enrolled tuple's live Guest slice on the basis Customer Context names now and re-decide its company
+ * slices; each tuple's decisions commit in their own leased transaction.
+ */
+const maintainSlices =
+  (runState: RunStateService['Service'], owners: Owners, companies: CompanySources, seller: SellerIdentity) =>
+  ({ deadlineMs, withLease }: Pick<StepInput, 'deadlineMs' | 'withLease'>) => {
+    const shared = {
+      apply: (decisions: readonly Mutation[]) => withLease((scope) => applyDecisions(runState, scope, decisions)),
       deadlineMs,
-      readCompanies: readCompanies(companies),
       readSlices: readStoredSlices(runState, withLease),
       readTuples: readEnrolledTuples(runState, withLease),
       scope: { sellingLegalEntityId: seller.legalEntityId, tenantId: seller.tenantId },
-    }).pipe(
+    };
+    return maintainGuestSlices({ ...shared, readBasis: (request) => readObservation(owners.sliceBasis, request) }).pipe(
+      Effect.andThen(maintainCompanySlices({ ...shared, readCompanies: readCompanies(companies) })),
       Effect.matchEffect({
-        onFailure: (failure) => Effect.logWarning('Company discovery slices could not be maintained', failure),
+        onFailure: (failure) => Effect.logWarning('Discovery slices could not be maintained', failure),
         onSuccess: () => Effect.void,
       }),
     );
+  };
 
 /** An enrollment is a hint, Customer Context decides; the decisions commit with exactly the requests that named them. */
 const planStep =
@@ -257,7 +268,7 @@ export const discoveryRunnerSteps = Effect.fn('CommerceSearch.discoveryRunnerSte
         ),
       catchUp: (input) => catchUpStep(owners)(input).pipe(Effect.flatMap((lanes) => catchUpGroups(input, lanes))),
       plan: planStep(runState, owners, companies, seller),
-      reconcile: reconcileStep(delivery, maintainCompanies(runState, companies, seller)),
+      reconcile: reconcileStep(delivery, maintainSlices(runState, owners, companies, seller)),
       recover: (input) =>
         recoverStep(runState)(input).pipe(Effect.flatMap((product) => groupRecoverStep(input, product))),
       retire: retireStep(runState, owners, (input) => reclaimRetiredLanes({ context, runState, stores }, input)),

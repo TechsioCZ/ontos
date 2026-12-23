@@ -27,6 +27,7 @@ import { ResolveCommerceMarketApi } from '@app/commerce-market-catalog-contracts
 import { RetireMarketActionApi } from './apis/retire-market-action.ts';
 import { ReviseMarketDefinitionActionApi } from './apis/revise-market-definition-action.ts';
 import { ReviseStorefrontAssociationActionApi } from './apis/revise-storefront-association-action.ts';
+import { StaffMarketEligibilityApi } from '@app/commerce-market-catalog-contracts/staff-market-eligibility';
 import { SuspendMarketActionApi } from './apis/suspend-market-action.ts';
 import { VerifyMarketEligibilityV1Api } from './apis/verify-market-eligibility-v1.ts';
 // </generated-governed-http-api-imports>
@@ -76,6 +77,7 @@ export const commerceMarketCatalogApi = HttpApi.make('CommerceMarketCatalogApi')
   .addHttpApi(RetireMarketActionApi)
   .addHttpApi(ReviseMarketDefinitionActionApi)
   .addHttpApi(ReviseStorefrontAssociationActionApi)
+  .addHttpApi(StaffMarketEligibilityApi)
   .addHttpApi(SuspendMarketActionApi)
   .addHttpApi(VerifyMarketEligibilityV1Api)
   // </generated-governed-http-api-additions>

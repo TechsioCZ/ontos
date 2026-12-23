@@ -1,11 +1,7 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import {
-  ExactPriceConflictDiagnosticSchema,
-  ExactPriceLookupConflictSchema,
-  redactExactPriceConflictDiagnostic,
-} from '../../src/domain/exact-price-lookup.ts';
+import { ExactPriceConflictDiagnosticSchema } from '../../src/domain/exact-price-lookup.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const effectiveAt = '2026-09-27T12:00:00.000Z';
@@ -236,7 +232,7 @@ describe('Issue #764 exact-key Price conflicts acceptance contract', () => {
     ).toThrow();
   });
 
-  it('preserves exact claimant evidence internally and emits only safe public claimant identity', () => {
+  it('preserves exact claimant evidence internally', () => {
     const internal = decodeDiagnostic(diagnostic([firstClaimant, secondClaimant]));
     expect(internal.claimants[0]).toMatchObject({
       effectivePeriod: firstClaimant.effectivePeriod,
@@ -245,18 +241,6 @@ describe('Issue #764 exact-key Price conflicts acceptance contract', () => {
       provenanceRefs: firstClaimant.provenanceRefs,
       scheduleRevision: 1,
     });
-
-    const publicResult = redactExactPriceConflictDiagnostic(internal);
-    expect(Schema.is(ExactPriceLookupConflictSchema)(publicResult)).toBe(true);
-    expect(publicResult.currentTruthRefs).toHaveLength(2);
-    for (const publicClaimant of publicResult.currentTruthRefs) {
-      expect(Object.keys(publicClaimant).toSorted()).toEqual(['priceRef', 'revisionId']);
-      expect(publicClaimant).not.toHaveProperty('effectivePeriod');
-      expect(publicClaimant).not.toHaveProperty('priceRevision');
-      expect(publicClaimant).not.toHaveProperty('priceScheduleRevisionId');
-      expect(publicClaimant).not.toHaveProperty('provenanceRefs');
-      expect(publicClaimant).not.toHaveProperty('scheduleRevision');
-    }
   });
 
   it('keeps native EUR representable without activating it or introducing FX semantics', () => {

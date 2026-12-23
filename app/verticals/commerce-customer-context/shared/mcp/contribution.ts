@@ -2,6 +2,8 @@ import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime/mo
 
 export const commerceCustomerContextMcpContribution = defineOntosMcpContribution({
   actions: {
+    // Introduced by main #2289; hidden until its agent tool text is designed.
+    'set-customer-profile-note': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
     'assign-consent-portal-roles': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
@@ -437,7 +439,11 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     en: 'Commerce customer context',
   },
   reads: {
+    // Introduced by main #2289; hidden until its agent tool text is designed.
+    'customer-profile-source-facts': OntosMcpHidden,
+    // Introduced by main #2289; hidden until its agent tool text is designed.
     'public-minimum-quantity': OntosMcpHidden,
+    'saved-address-source-bindings': OntosMcpHidden,
     // Discovery proofs and profile checks are internal exchanges, never agent tools.
     'assortment-retail-profile-current': OntosMcpHidden,
     'guest-discovery-slice-basis': OntosMcpHidden,

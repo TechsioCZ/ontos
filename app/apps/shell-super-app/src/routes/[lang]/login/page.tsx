@@ -21,7 +21,7 @@ import { AsyncResult } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
 
 import { signIn } from '../../../api/auth-client.ts';
-import type { ShellAuthenticationClientError } from '../../../api/auth-client.ts';
+import type { SignInClientError } from '../../../api/auth-client.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../runtime/browser-effect-runtime.ts';
 import { useBrowserLocationHref } from '../../browser-location.ts';
 import { endBrowserSession } from '../../session-scope.ts';
@@ -76,14 +76,15 @@ const oauthBannerText = (
 
 /** Why the Shell refused the credentials; each reason names its `shell.login.error.*` message. */
 class SignInRefused extends Schema.TaggedError<SignInRefused>()('SignInRefused', {
-  reason: Schema.Literals(['invalid', 'forbidden', 'unavailable', 'internal']),
+  reason: Schema.Literals(['invalid', 'forbidden', 'throttled', 'unavailable', 'internal']),
 }) {}
 
-const refusal = (failure: ShellAuthenticationClientError) =>
+const refusal = (failure: SignInClientError) =>
   new SignInRefused({
     reason: Match.value(failure).pipe(
       Match.tag('InvalidCredentialsProblem', () => 'invalid' as const),
       Match.tag('OntosIdentityForbiddenProblem', () => 'forbidden' as const),
+      Match.tag('ShellRateLimitedProblem', () => 'throttled' as const),
       Match.tag('AuthenticationUnavailableProblem', () => 'unavailable' as const),
       Match.tag('AuthenticationInternalProblem', 'HttpClientError', 'SchemaError', () => 'internal' as const),
       Match.exhaustive,

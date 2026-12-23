@@ -228,17 +228,40 @@ const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan, entryMask: boo
 const hypotheticalMember = (compiled: CompiledStructuredQuery): SQL => {
   const joined = matchingFilters(compiled).map((filter, index) => {
     const real = structuredMetricColumn(AGG, filter.metricIndex);
-    const known = foldColumn('tv', 'k', index);
-    const minimum = foldColumn('tv', 'm', index);
+    const known = foldColumn(AGG, 'k', index);
+    const minimum = foldColumn(AGG, 'm', index);
     const joinedMinimum = sql`least(${minimum}, ${real})`;
-    return sql`(case when tv.own_bit <> 0 and a.matched_count > 0 then ${real} is not null and ${known} and ${structuredBoundsSql(joinedMinimum, filter)} else ${known} and ${structuredBoundsSql(minimum, filter)} end)`;
+    return sql`(case when a.own_bit <> 0 and a.matched_count > 0 then ${real} is not null and ${known} and ${structuredBoundsSql(joinedMinimum, filter)} else ${known} and ${structuredBoundsSql(minimum, filter)} end)`;
   });
   return structuredSqlAll([fixedMetricsHold(compiled), ...joined]);
 };
 
+/**
+ * Append the single real aggregate for each entry to its distinct carrying rows. Only that
+ * row supplies matched_count and metric values, so partition maxima broadcast them unchanged
+ * (including unknown metrics). Remove the seed after the window, never joining each incidence
+ * back to a potentially underestimated materialized agg.
+ */
+const termsWithMembershipSql = (compiled: CompiledStructuredQuery): SQL => {
+  const metrics = [...new Set(structuredMetricFilters(compiled).map(({ filter }) => filter.metricIndex))];
+  const real = [sql`matched_count`, ...metrics.map((index) => structuredSqlName('u', index))];
+  const carried = [sql`key_id`, sql`own_bit`, ...carriedFoldColumns(compiled, 'tv')];
+  const values = structuredSqlList([sql`entry_id`, ...carried, ...real.map((column) => sql`null as ${column}`)]);
+  const seeds = structuredSqlList([sql`entry_id`, ...carried.map(() => sql`null`), ...real]);
+  const columns = structuredSqlList([...carried, ...real.map((column) => sql`max(${column}) over w as ${column}`)]);
+  return sql`select ${columns} from (select ${values} from tv union all select ${seeds} from agg) tv window w as (partition by entry_id)`;
+};
+
 /** Columns: `key_id, hyp, carried`. */
-const termsTotalsSql = (compiled: CompiledStructuredQuery): SQL =>
-  sql`select tv.key_id, count(*) filter (where ${hypotheticalMember(compiled)}) as hyp, count(*) filter (where tv.own_bit <> 0 and ${structuredMemberPredicate(compiled, AGG, null)}) as carried from tv join agg a on a.entry_id = tv.entry_id group by tv.key_id`;
+const termsTotalsSql = (compiled: CompiledStructuredQuery): SQL => {
+  if (
+    structuredMetricFilters(compiled).length === 0 &&
+    termsCounts(compiled).every(({ request }) => request.filterIndex === null)
+  ) {
+    return sql`select key_id, count(*) as hyp, 0::bigint as carried from tv group by key_id`;
+  }
+  return sql`select a.key_id, count(*) filter (where ${hypotheticalMember(compiled)}) as hyp, count(*) filter (where a.own_bit <> 0 and ${structuredMemberPredicate(compiled, AGG, null)}) as carried from (${termsWithMembershipSql(compiled)}) a where a.key_id is not null group by a.key_id`;
+};
 
 /**
  * The relations the terms counts share, as `name, body` pairs in dependency order; empty when the

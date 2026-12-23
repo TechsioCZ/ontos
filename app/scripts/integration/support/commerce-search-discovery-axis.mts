@@ -2,7 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { Schema } from 'effect';
 
-import { discoveryLimitCorpus, discoveryUnavailableLink } from './commerce-search-discovery-expected.mts';
+import { discoveryAnswerDifference } from './commerce-search-discovery-answers.mts';
+import {
+  discoveryLimitCorpus,
+  discoveryOfferedSorts,
+  discoveryUnavailableLink,
+} from './commerce-search-discovery-expected.mts';
 import type { DiscoveryAxis } from './commerce-search-discovery-expected.mts';
 
 const canonical = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
@@ -99,6 +104,7 @@ export const axisQuestions = (axis: DiscoveryAxis) => {
           ? []
           : [{ link: discoveryUnavailableLink, matches: [], name: discoveryLimitCorpus.products[5], productId }],
       sort: 'RELEVANCE',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total,
     },
@@ -163,3 +169,11 @@ const ordered = (answer: typeof sortable.Type) => ({
 });
 export const matchesAxisListing = (answer: typeof Schema.Unknown.Type, expected: typeof Schema.Unknown.Type) =>
   Schema.is(sortable)(answer) && Schema.is(sortable)(expected) && isDeepStrictEqual(ordered(answer), ordered(expected));
+const inFacetOrder = (listing: typeof Schema.Unknown.Type) =>
+  Schema.is(sortable)(listing) ? ordered(listing) : listing;
+/** What differs once both facet lists are in one order, for a failure message; see `discoveryAnswerDifference`. */
+export const axisListingDifference = (
+  answer: typeof Schema.Unknown.Type,
+  expected: typeof Schema.Unknown.Type,
+  undisclosed: readonly string[],
+) => discoveryAnswerDifference(inFacetOrder(expected), inFacetOrder(answer), undisclosed);

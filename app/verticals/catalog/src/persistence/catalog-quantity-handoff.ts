@@ -16,6 +16,8 @@ import type { QuantityNormalization } from '../../shared/domain/purchase-quantit
 import type { CatalogQuantityPreparation } from './catalog-quantity-preparation.ts';
 import { catalogQuantityPreparationForScope } from './catalog-quantity-preparation.ts';
 import { catalogSelectionCurrentBasisForScope } from './catalog-selection-current-basis.ts';
+import { queriedCatalogRows } from './catalog-rows.ts';
+import { loadCatalogSelectionRows, loadVariantQuantityRows } from './catalog-selection-rows-load.ts';
 import type { PackagePricingSchedule } from './catalog-selection-package-unit-basis.ts';
 import { catalogSelectionPackageUnitBasisForScope } from './catalog-selection-package-unit-basis.ts';
 import type { CatalogPersistenceUnavailable } from './errors.ts';
@@ -141,12 +143,56 @@ export const catalogQuantityHandoffWith = (readers: CatalogQuantityHandoffReader
   }),
 });
 
-/** Core supplies one tenant-scoped transaction; this never resolves a commercial verdict. */
-export const catalogQuantityHandoffForScope = (transaction: ScopedTransaction, scope: OperationalScope) =>
-  catalogQuantityHandoffWith({
+// A plain Variant has one target and one current Unit rule. Both steps observe them independently,
+// so a revision change between the package check and normalization still makes the handoff stale.
+const handoffReader = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  readCurrent: CatalogQuantityHandoffReaders['readCurrent'],
+) => {
+  const observe = (selection: CatalogSelection) =>
+    selection.packageOption === undefined
+      ? loadVariantQuantityRows(transaction, scope.tenantId, selection)
+      : Effect.succeed(queriedCatalogRows);
+  return catalogQuantityHandoffWith({
     prepareQuantity: (input) =>
-      catalogQuantityPreparationForScope(transaction, scope).prepare({ ...input, phase: 'PREPARE' }),
-    readCurrent: (input) => catalogSelectionCurrentBasisForScope(transaction, scope).read(input),
+      observe(input.selection).pipe(
+        Effect.flatMap((rows) =>
+          catalogQuantityPreparationForScope(transaction, scope, rows).prepare({ ...input, phase: 'PREPARE' }),
+        ),
+      ),
+    readCurrent,
     readPackageUnitBasis: (selection, at) =>
-      catalogSelectionPackageUnitBasisForScope(transaction, scope).read(selection, at),
+      observe(selection).pipe(
+        Effect.flatMap((rows) =>
+          catalogSelectionPackageUnitBasisForScope(transaction, scope, rows).read(selection, at),
+        ),
+      ),
   });
+};
+
+/** Each replay, including the anchor and member of an equivalence check, gets a fresh load. */
+export const catalogQuantityHandoffForScope = (transaction: ScopedTransaction, scope: OperationalScope) =>
+  handoffReader(transaction, scope, (input) =>
+    input.purpose === 'PRICING'
+      ? loadCatalogSelectionRows(transaction, scope, [input]).pipe(
+          Effect.flatMap((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows).read(input)),
+        )
+      : catalogSelectionCurrentBasisForScope(transaction, scope).read(input),
+  );
+
+/** One Pricing pass over a verified search roster, independent of both purchase assessments. */
+export const loadSearchPricingHandoffs = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  selections: readonly CatalogSelection[],
+) =>
+  loadCatalogSelectionRows(
+    transaction,
+    scope,
+    selections.map((selection) => ({ purpose: 'PRICING', selection })),
+  ).pipe(
+    Effect.map((rows) =>
+      handoffReader(transaction, scope, catalogSelectionCurrentBasisForScope(transaction, scope, rows).read),
+    ),
+  );

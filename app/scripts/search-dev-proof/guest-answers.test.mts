@@ -13,7 +13,7 @@ import {
   judgeSuggestionsLeak,
   runLeakSuite,
 } from './leak.mts';
-import { judgeAddress, judgePage, runGroupLinkChecks, runLinkChecks } from './links.mts';
+import { judgeAddress, judgePage, linkTargets, runGroupLinkChecks, runLinkChecks } from './links.mts';
 import type { LinkTarget } from './links.mts';
 import { Outcome, classifyAnswer, isCatchingUp, newTally, readAnswered, runOutcomeChecks } from './outcomes.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
@@ -392,12 +392,13 @@ const productTarget = (url: string | null): LinkTarget => ({
   variantId,
 });
 const page = (status: number, html: string): Exchange => ({ body: html, elapsedMs: 1, status });
+const productUrl = 'https://shop.example.invalid/orchidej';
 const productPage = (current: boolean, name = productName, variant = variantId) =>
   `<main><h1>${name.replaceAll('&', '&amp;')}</h1><nav><ul><li><a class="b" ${current ? 'aria-current="true" ' : ''}href="?variant=${variant}">S</a></li></ul></nav></main>`;
 
 it.effect('accepts only an available https address that keeps the exact choice and a page of exactly that record', () =>
   Effect.sync(() => {
-    const at = 'https://shop.example.invalid/orchidej';
+    const at = productUrl;
     expect(addressVerdict(productTarget(at))).toBe('PASS');
     expect(addressVerdict(productTarget(null))).toBe('BLOCKED');
     expect(addressVerdict({ ...productTarget(at), link: { reason: 'NO_ROUTE', state: 'unavailable' } })).toBe(
@@ -409,7 +410,20 @@ it.effect('accepts only an available https address that keeps the exact choice a
     const exact = { ...productTarget(`${at}?variant=${variantId}`), kind: 'variant' as const };
     expect(addressVerdict(exact)).toBe('PASS');
     expect(addressVerdict({ ...exact, link: { state: 'available', url: at } })).toBe('FAIL');
-    expect(addressVerdict({ ...exact, packageId: otherId })).toBe('FAIL');
+    const packageHit = {
+      ...hit(productId),
+      exactTarget: { kind: 'package', packageId: otherId, variantId },
+      link: { navigationHint: 'not_applied', state: 'available', url: at },
+    };
+    const targets = linkTargets(full([packageHit]), suggestions([]), { marker, productId, productName, variantId });
+    expect(targets.map(addressVerdict)).toEqual(['PASS']);
+    const packageVerdicts = (link: LinkTarget['link']) => targets.map((target) => addressVerdict({ ...target, link }));
+    expect(
+      packageVerdicts({ navigationHint: 'not_applied', state: 'available', url: `${at}?package=${otherId}` }),
+    ).toEqual(['FAIL']);
+    expect(packageVerdicts({ state: 'available', url: at })).toEqual(['FAIL']);
+    expect(packageVerdicts({ navigationHint: 'applied', state: 'available', url: at })).toEqual(['FAIL']);
+    expect(packageVerdicts({ reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' })).toEqual(['BLOCKED']);
 
     const product = productTarget(at);
     expect(pageVerdict(product, page(200, productPage(false)))).toBe('PASS');
@@ -438,7 +452,7 @@ it.effect(
   'follows the run Product link of both routes anonymously and blocks an exact-Variant kind this run did not see',
   () =>
     Effect.gen(function* links() {
-      const url = 'https://shop.example.invalid/orchidej';
+      const url = productUrl;
       const linked = { ...hit(productId), link: { state: 'available', url } };
       const { read } = scriptedReader([
         full([linked], { total: 1 }),
@@ -521,5 +535,33 @@ it.effect('blocks the Category and article link when Full Search turned those gr
       ['category link', 'BLOCKED'],
       ['content link', 'BLOCKED'],
     ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('fails an exact Variant with a different canonical despite the correct selection', () =>
+  Effect.gen(function* canonical() {
+    const url = productUrl;
+    const { read } = scriptedReader([
+      full([{ ...hit(productId), link: { state: 'available', url } }]),
+      suggestions([]),
+    ]);
+    const exact = { ...productTarget(`${url}?variant=${variantId}`), kind: 'variant' as const };
+    const canonicals = [url, url, `${url}?variant=${variantId}`];
+    const http = HttpClient.make((request, address) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            `<link href="${canonicals.shift() ?? ''}" rel="canonical"/>${productPage(address.search !== '')}`,
+          ),
+        ),
+      ),
+    );
+    yield* runLinkChecks(read, { marker, productId, productName, variantId }, [
+      exact,
+      { ...exact, source: 'suggestions' },
+    ]).pipe(Effect.provideService(HttpClient.HttpClient, http));
+    const recorder = yield* ProofRecorder;
+    expect((yield* recorder.checks).map(({ verdict }) => verdict)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'FAIL']);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );

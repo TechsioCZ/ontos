@@ -1,6 +1,6 @@
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as EffectArray, DateTime, Duration, Effect, Option, Schema, Struct } from 'effect';
+import { Array as EffectArray, DateTime, Duration, Effect, Option, Result, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -24,6 +24,7 @@ import type {
   ExternalStockCorrelationPersistence,
   ExternalStockKey,
 } from '../../shared/domain/external-stock-correlation.ts';
+import { InventoryBackendConfigurationRefSchema } from '../../shared/resources/inventory-backend-configuration.ts';
 import { InventoryBackendConfigurationSchema } from '../../shared/domain/inventory-backend-configuration.ts';
 import type { InventoryBackendConfiguration } from '../../shared/domain/inventory-backend-configuration.ts';
 import { SourceProvisioningPolicyRejected } from '../../shared/domain/source-provisioning-policy-rejected.ts';
@@ -910,6 +911,7 @@ describe('Inventory source provisioning policy', () => {
   );
 });
 
+const unchanged = (position: StockPosition): StockPosition => position;
 const isResolved = Schema.is(SourceStockPositionResolutionResponseSchema.members[0]);
 const isUnresolved = Schema.is(SourceStockPositionResolutionResponseSchema.members[1]);
 const isRecorded = Schema.is(SourceStockItemProvisioningReceiptResponseSchema.members[0]);
@@ -931,7 +933,9 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
             return instant >= boundary ? [item] : [];
           }),
         findPolicy: () => Effect.succeedSome(policy),
-        findPosition: () => Effect.succeed(Option.fromNullishOr(state.positions.values().next().value)),
+        findPosition: () =>
+          Effect.succeed(Result.fromNullishOr(state.positions.values().next().value, () => 'POSITION_NOT_FOUND')),
+        isItemRetired: () => Effect.succeed(false),
         isLocationAllowed: (_policy, _key, asOf?: string) =>
           Effect.gen(function* locationAtInstant() {
             const instant = asOf ?? DateTime.formatIso(yield* DateTime.now);
@@ -959,20 +963,25 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
     Effect.gen(function* resolves() {
       const state = makeOwnerState();
       const provisioned = yield* state.provision('1');
+      let retired = false;
+      let positionMiss: 'POSITION_NOT_FOUND' | 'POSITION_NOT_CURRENT' | 'POSITION_CONFIGURATION_MISMATCH' | null = null;
+      let changedPosition = unchanged;
       const services: SourceStockPositionResolutionServices = {
         findItemCorrelations: (request) =>
           Effect.succeed(state.correlations.filter(({ externalKey }) => externalKey.externalValue === request.itemKey)),
         findPolicy: () => Effect.succeed(Option.fromNullishOr(state.policies.get(policyId))),
         findPosition: (scope) =>
-          Effect.succeed(
-            Option.fromNullishOr(
-              [...state.positions.values()].find(
-                (position) =>
-                  position.scope.stockItemRef.resourceId === scope.stockItemRef.resourceId &&
-                  position.scope.stockLocationRef.resourceId === scope.stockLocationRef.resourceId,
-              ),
-            ),
-          ),
+          Effect.sync(() => {
+            const found = [...state.positions.values()].find(
+              (position) =>
+                position.scope.stockItemRef.resourceId === scope.stockItemRef.resourceId &&
+                position.scope.stockLocationRef.resourceId === scope.stockLocationRef.resourceId,
+            );
+            return found === undefined || positionMiss !== null
+              ? Result.fail(positionMiss ?? 'POSITION_NOT_FOUND')
+              : Result.succeed(changedPosition(found));
+          }),
+        isItemRetired: () => Effect.succeed(retired),
         isLocationAllowed: (_policy, locationKey) =>
           Effect.succeed(
             state.correlations.some(
@@ -1007,6 +1016,40 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
       const otherItem = yield* resolve({ itemKey: 'AKROS-99999', locationKey: 'AKROS-SKLAD-1' });
       assert(isUnresolved(otherItem));
       expect(otherItem.reason).toBe('ITEM_NOT_PROVISIONED');
+      const missed = Effect.fnUntraced(function* missed() {
+        const answer = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
+        assert(isUnresolved(answer));
+        return answer.reason;
+      });
+      for (const reason of ['POSITION_NOT_FOUND', 'POSITION_NOT_CURRENT', 'POSITION_CONFIGURATION_MISMATCH'] as const) {
+        positionMiss = reason;
+        expect(yield* missed()).toBe(reason);
+      }
+      positionMiss = null;
+      changedPosition = (position) => ({ ...position, lifecycle: 'HISTORICAL' });
+      expect(yield* missed()).toBe('POSITION_NOT_CURRENT');
+      changedPosition = (position) => ({
+        ...position,
+        scope: { ...position.scope, unitRef: { ...position.scope.unitRef, resourceId: outletId } },
+      });
+      expect(yield* missed()).toBe('POSITION_CONFIGURATION_MISMATCH');
+      changedPosition = (position) => ({
+        ...position,
+        onHand: {
+          ...position.onHand,
+          ownerConfigurationRef: {
+            ...position.onHand.ownerConfigurationRef,
+            resourceId: InventoryBackendConfigurationRefSchema.fields.resourceId.make(outletId),
+          },
+        },
+      });
+      expect(yield* missed()).toBe('POSITION_CONFIGURATION_MISMATCH');
+      changedPosition = unchanged;
+      // A retired Item is named as such, although its correlation and Position still exist.
+      retired = true;
+      const retiredItem = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
+      assert(isUnresolved(retiredItem));
+      expect(retiredItem.reason).toBe('STOCK_ITEM_RETIRED');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

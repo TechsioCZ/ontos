@@ -79,6 +79,10 @@ export const renameProductCategoryRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of rename product category',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: renameProductCategoryRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

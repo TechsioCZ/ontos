@@ -22,6 +22,8 @@ import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candida
 import { initializePopulationAuthorityAction } from './src/actions/initialize-population-authority.action.ts';
 import { MarketAffectedUseApi } from '@app/commerce-cart-finalization-contracts/market-affected-use';
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
+import { OpenSelectionImpactBasisApi } from './shared/apis/open-selection-impact-basis.ts';
+import { openSelectionImpactBasisRead } from './src/api/open-selection-impact-basis.read.ts';
 import { OpenSelectionPopulationApi } from '@app/commerce-cart-contracts/open-selection-population';
 import { PreapprovalCartObservationApi } from '@app/commerce-cart-contracts/preapproval-cart-observation';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
@@ -73,6 +75,7 @@ export const commerceCartManifest = defineOntosModuleManifest({
       // <generated-module-manifest-apis>
       'final-cart-candidate': FinalCartCandidateApi,
       'market-affected-use': MarketAffectedUseApi,
+      'open-selection-impact-basis': OpenSelectionImpactBasisApi,
       'open-selection-population': OpenSelectionPopulationApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       'preapproval-cart-observation': PreapprovalCartObservationApi,
@@ -95,6 +98,11 @@ export const commerceCartManifest = defineOntosModuleManifest({
         apiKey: 'open-selection-population',
         operationKey: 'openSelectionPopulation.execute',
         registration: openSelectionPopulationRead,
+      },
+      {
+        apiKey: 'open-selection-impact-basis',
+        operationKey: 'openSelectionImpactBasis.execute',
+        registration: openSelectionImpactBasisRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],

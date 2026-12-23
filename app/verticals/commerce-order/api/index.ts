@@ -69,11 +69,14 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { acceptedOrdersReadApiLive } from './accepted-orders-read-server.ts';
+import { buyerInvoicesReadApiLive } from './buyer-invoices-read-server.ts';
 import { cancelOrderCommitmentActionApiLive } from './cancel-order-commitment-action-server.ts';
 import { commitOrderActionApiLive } from './commit-order-action-server.ts';
 import { committedOrderApprovalEvidenceReadApiLive } from './committed-order-approval-evidence-read-server.ts';
 import { completeOrderApprovalConsumptionActionApiLive } from './complete-order-approval-consumption-action-server.ts';
 import { completeOrderPreparationActionApiLive } from './complete-order-preparation-action-server.ts';
+import { importOrderInvoicesActionApiLive } from './import-order-invoices-action-server.ts';
 import { marketAffectedUseReadApiLive } from './market-affected-use-read-server.ts';
 import { orderCommitmentStateReadApiLive } from './order-commitment-state-read-server.ts';
 import { orderDetailReadApiLive } from './order-detail-read-server.ts';
@@ -224,11 +227,14 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     GovernedReadLayer.provide(governedActionRuntimeLive),
   ),
   // <generated-governed-http-handler-layers>
+  acceptedOrdersReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  buyerInvoicesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   cancelOrderCommitmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   commitOrderActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   committedOrderApprovalEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   completeOrderApprovalConsumptionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   completeOrderPreparationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  importOrderInvoicesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   marketAffectedUseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderCommitmentStateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

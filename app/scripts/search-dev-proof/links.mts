@@ -44,8 +44,7 @@ export interface LinkTarget {
   readonly kind: LinkKind;
   readonly link: StorefrontSearchLink | null;
   readonly name: string;
-  /** For an exact choice, the package it names. */
-  readonly packageId?: string;
+  readonly packageMatch?: boolean;
   /** Where the hit was answered: full search or suggestions. */
   readonly source: string;
   /** A Product's own Variant (only that Product has it); for an exact choice, the Variant the link must select. */
@@ -85,11 +84,14 @@ export const judgeAddress = (target: LinkTarget): Judgement & { readonly url?: U
   const fields = { host: url.host, navigationHint: link.navigationHint ?? 'none' };
   const selects = (id: string | undefined) => id !== undefined && selections.has(id);
   if (target.kind === 'variant') {
-    const exact = selects(target.variantId) && (target.packageId === undefined || selects(target.packageId));
+    const exact = selects(target.variantId);
     return exact ? { ...judged('PASS', fields), url } : judged('FAIL', { ...fields, link: 'drops the exact choice' });
   }
-  if (target.kind === 'product' && selects(target.variantId)) {
-    return judged('FAIL', { ...fields, link: 'a Product link preselects a Variant' });
+  if (target.packageMatch === true && link.navigationHint !== 'not_applied') {
+    return judged('FAIL', { ...fields, link: 'package hint must be not_applied' });
+  }
+  if (target.kind === 'product' && (selections.size > 0 || url.hash !== '')) {
+    return judged('FAIL', { ...fields, link: 'expected a bare Product address' });
   }
   return { ...judged('PASS', fields), url };
 };
@@ -147,6 +149,11 @@ const KIND_LABEL = {
   variant: 'exact Variant',
 } satisfies Readonly<Record<LinkKind, string>>;
 
+const canonicalOf = (html: string) => {
+  const tags = (html.match(/<link\b[^>]*>/giu) ?? []).filter((tag) => /\srel=["']canonical["']/iu.test(tag));
+  return tags.length === 1 ? (/\shref=["'](?<href>[^"']+)["']/iu.exec(tags[0] ?? '')?.groups?.['href'] ?? null) : null;
+};
+
 /** Checks one hit's address, then opens it and checks the page; records one check either way. */
 export const followLink = (target: LinkTarget) =>
   Effect.gen(function* follow() {
@@ -158,7 +165,7 @@ export const followLink = (target: LinkTarget) =>
         yield* needOnDev(SEARCH_LINKS_NEED);
       }
       yield* record(check(PHASE, step, address.verdict, { expected, fields: { ...address.fields, id: target.id } }));
-      return;
+      return Option.none<string | null>();
     }
     const answer = yield* openPage(address.url);
     const page = judgePage(target, answer);
@@ -172,6 +179,7 @@ export const followLink = (target: LinkTarget) =>
         ...httpStatusField(answer.status),
       }),
     );
+    return page.verdict === 'PASS' ? Option.some(canonicalOf(answer.body)) : Option.none<string | null>();
   });
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -190,16 +198,15 @@ const productTargets = (source: string, items: readonly StorefrontSearchProduct[
   items.flatMap((item): LinkTarget[] => {
     const exact = item.exactTarget;
     if (exact !== undefined) {
-      const packageId = exact.kind === 'package' ? { packageId: exact.packageId } : {};
       return [
         {
           id: item.productId,
-          kind: 'variant',
+          kind: exact.kind === 'package' ? 'product' : 'variant',
           link: item.link ?? null,
           name: item.name,
+          packageMatch: exact.kind === 'package',
           source,
           variantId: exact.variantId,
-          ...packageId,
         },
       ];
     }
@@ -279,8 +286,26 @@ export const runLinkChecks = (read: GuestRead, product: LinkedProduct, exactHits
         }),
       );
     }
+    const pages: { canonical: string | null; target: LinkTarget }[] = [];
     for (const target of targets) {
-      yield* followLink(target);
+      const canonical = yield* followLink(target);
+      if (Option.isSome(canonical)) {
+        pages.push({ canonical: canonical.value, target });
+      }
+    }
+    for (const { canonical, target } of pages) {
+      if (target.kind !== 'variant') {
+        continue;
+      }
+      const bare = pages.filter(({ target: other }) => other.kind === 'product' && other.id === target.id);
+      const same = canonical !== null && bare.every((page) => page.canonical === canonical);
+      const verdict = same ? 'PASS' : 'FAIL';
+      yield* record(
+        check(PHASE, 'exact Variant shares the Product canonical', bare.length === 0 ? 'BLOCKED' : verdict, {
+          expected: 'one identical canonical on the bare Product and exact Variant pages',
+          fields: { id: target.id },
+        }),
+      );
     }
     for (const [kind, needed] of Object.entries(UNSEEN)) {
       if (!targets.some((target) => target.kind === kind)) {

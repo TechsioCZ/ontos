@@ -84,7 +84,7 @@ const expectSqlFailure = <A, E, R>(operation: Effect.Effect<A, E, R>, code: stri
   });
 
 /**
- * The suite's one isolated database: created, migrated and pooled once. The actual nine-file history
+ * The suite's one isolated database: created, migrated and pooled once. The actual ten-file history
  * is the expensive part (a `pnpm db:migrate` child process), and no case changes the schema, so the
  * cases share it and own a private legal entity instead (`openIntentScope`).
  */
@@ -258,14 +258,14 @@ it.layer(databaseLayer, { excludeTestServices: true, timeout: 120_000 })((suite)
   ) => suite.effect(name, () => openIntentScope.pipe(Effect.flatMap(body), Effect.scoped));
 
   nativeTest(
-    'migrates the actual nine-file history twice without replaying migrations and installs scoped column authority',
+    'migrates the actual ten-file history twice without replaying migrations and installs scoped column authority',
     (test) =>
       Effect.gen(function* migrationAuthority() {
         yield* test.migrate;
         const [journal] = yield* test.admin.unsafe<{ readonly count: number }>(
           'select count(*)::integer as count from drizzle.__drizzle_migrations_commerce_order',
         );
-        expect(journal?.count).toBe(9);
+        expect(journal?.count).toBe(10);
         const [grants] = yield* test.admin.unsafe<{
           readonly can_delete: boolean;
           readonly can_truncate: boolean;

@@ -755,13 +755,13 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
   /** The active system holder of the receiving workload; a company service holder only when its enrollment admits one. */
   const workloadSystems = Effect.fn('GatewayDelegation.workloadSystems')(function* workloadSystems(
     transaction: EvidenceTransaction,
-    subject: NativeWorkloadInput['subject'],
-    rule: NativeWorkloadInput['rule'],
+    { executorJobKey, rule, subject }: NativeWorkloadInput,
     enrollmentMode: 'system' | 'system-or-canonical-company-service',
     actionInvocationId: string,
   ) {
     const executors = yield* selectWorkloadExecutors(transaction, {
       enrollmentMode,
+      executorJobKey,
       legalEntityId: subject.legalEntityId,
       tenantId: subject.tenantId,
       workloadKey: rule.workloadKey,
@@ -831,13 +831,7 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
             Match.exhaustive,
           );
           const enrollment = yield* requireReceiverEnrollment(destination, rule, 'admission');
-          const systems = yield* workloadSystems(
-            transaction,
-            subject,
-            rule,
-            enrollment.enrollmentMode,
-            actionInvocationId,
-          );
+          const systems = yield* workloadSystems(transaction, input, enrollment.enrollmentMode, actionInvocationId);
           const [row] = systems;
           if (
             systems.length !== 1 ||
@@ -1045,6 +1039,7 @@ const makeAdmitAssertion = (database: CoreDatabase['Service']) =>
         where receiver.tenant_id=${sourcePrincipal.tenantId}::uuid and receiver.workload_key=${rule.workloadKey} and receiver.status='active'
           and ${registeredAssertionPrincipalEligibility({
             enrollmentMode: receiverEnrollment.enrollmentMode,
+            executorJobKey: input.executorJobKey,
             side: 'receiver',
             tenantId: sourcePrincipal.tenantId,
             workloadKey: rule.workloadKey,
@@ -1053,6 +1048,7 @@ const makeAdmitAssertion = (database: CoreDatabase['Service']) =>
           })}
           and ${registeredAssertionPrincipalEligibility({
             enrollmentMode: sourceEnrollment.enrollmentMode,
+            executorJobKey: input.sourceJobKey,
             legalEntityId: workload.legalEntityId,
             side: 'source',
             tenantId: sourcePrincipal.tenantId,
@@ -1388,6 +1384,7 @@ const makeAdmitRecovery = (database: CoreDatabase['Service']) => {
             .execute(
               registeredRecoveryReceiverStatement({
                 enrollmentMode: enrollment.enrollmentMode,
+                executorJobKey: input.executorJobKey,
                 legalEntityId: proof.legalEntityId,
                 tenantId: proof.tenantId,
                 workloadKey: rule.workloadKey,

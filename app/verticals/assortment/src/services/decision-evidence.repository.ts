@@ -200,37 +200,83 @@ const persistencePortForTransaction = (
       ),
 });
 
+const decisionRecord = Effect.fnUntraced(function* decisionRecord(
+  input: PersistableDecision,
+  scope: OperationalScope,
+): Effect.fn.Return<AssortmentDecisionEvidenceInsert, AssortmentOwnerFailure> {
+  const request = requestOf(input);
+  const decision = evidenceOf(input);
+  const { legalEntityId } = scope;
+  if (
+    legalEntityId === undefined ||
+    !isScopedRequest(request, scope) ||
+    decision.outcome === 'INDETERMINATE' ||
+    decision.evidence === undefined ||
+    !Schema.is(AssortmentDecisionRequestSchema)(request) ||
+    !assortmentDecisionMatchesRequest(request, decision) ||
+    !inputHasExactConstituent(input)
+  ) {
+    return yield* unavailable();
+  }
+  const [decisionJson, requestJson] = yield* Effect.all([encodeDecision(decision), encodeRequest(request)], {
+    concurrency: 2,
+  });
+  return {
+    decisionJson,
+    legalEntityId,
+    outcome: decision.outcome,
+    requestFingerprint: assortmentDecisionRequestFingerprint(request),
+    requestJson,
+    tenantId: scope.tenantId,
+  };
+});
+
+/** One append for a unique Product roster. RETURNING order is not a correlation guarantee. */
+export const persistDisclosureDecisions = Effect.fn('Assortment.persistDisclosureDecisions')(function* persist(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  inputs: readonly AssortmentOwnedVisibilityDecision[],
+) {
+  if (inputs.length === 0) {
+    return [];
+  }
+  const records = yield* Effect.forEach(inputs, (input) => decisionRecord(input, scope), { concurrency: 1 });
+  const rows = yield* transaction
+    .insert(decisionEvidence)
+    .values(records)
+    .returning({
+      decisionEvidenceId: decisionEvidence.decisionEvidenceId,
+      requestFingerprint: decisionEvidence.requestFingerprint,
+    })
+    .pipe(Effect.mapError(unavailable));
+  const ids = new Map(rows.map((row) => [row.requestFingerprint, row.decisionEvidenceId]));
+  if (rows.length !== records.length || ids.size !== records.length || new Set(ids.values()).size !== records.length) {
+    return yield* unavailable();
+  }
+  return yield* Effect.forEach(
+    records,
+    ({ requestFingerprint }) => {
+      const id = ids.get(requestFingerprint);
+      if (id === undefined) {
+        return Effect.fail(unavailable());
+      }
+      ids.delete(requestFingerprint);
+      return Schema.decodeEffect(AssortmentConsumerDecisionEvidenceReferenceSchema)(
+        decisionEvidenceReference(scope.tenantId, id),
+      ).pipe(Effect.mapError(unavailable));
+    },
+    { concurrency: 1 },
+  );
+});
+
 /** The append side alone, for a writer whose database access cannot read evidence back. */
 export const assortmentDecisionEvidenceStoreFromInsert = (
   insert: AssortmentDecisionEvidencePersistencePort['insert'],
   scope: OperationalScope,
 ): AssortmentDecisionEvidenceStore => ({
   persist: Effect.fn('assortmentDecisionEvidenceRepositoryForScope.persist')(function* persistDecisionEvidence(input) {
-    const request = requestOf(input);
-    const decision = evidenceOf(input);
-    const { legalEntityId } = scope;
-    if (
-      legalEntityId === undefined ||
-      !isScopedRequest(request, scope) ||
-      decision.outcome === 'INDETERMINATE' ||
-      decision.evidence === undefined ||
-      !Schema.is(AssortmentDecisionRequestSchema)(request) ||
-      !assortmentDecisionMatchesRequest(request, decision) ||
-      !inputHasExactConstituent(input)
-    ) {
-      return yield* unavailable();
-    }
-    const [decisionJson, requestJson] = yield* Effect.all([encodeDecision(decision), encodeRequest(request)], {
-      concurrency: 2,
-    });
-    const insertedId = yield* insert({
-      decisionJson,
-      legalEntityId,
-      outcome: decision.outcome,
-      requestFingerprint: assortmentDecisionRequestFingerprint(request),
-      requestJson,
-      tenantId: scope.tenantId,
-    });
+    const record = yield* decisionRecord(input, scope);
+    const insertedId = yield* insert(record);
     if (Option.isNone(insertedId)) {
       return yield* unavailable();
     }

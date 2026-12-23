@@ -7,9 +7,13 @@
  * MicroVertical: only the composing host (the Shell) imports this.
  */
 export { assetByteSourceRead } from '../generated-reads/asset-byte-source.ts';
-export { MediaByteSource } from './byte-source-contract.ts';
+export { isCallersReservation, MediaByteSource } from './byte-source-contract.ts';
 export type { MediaByteSourceOffer } from './byte-source-contract.ts';
 export { confirmReservedUpload } from './confirm-upload.ts';
+export { disposalAttemptKey, disposeMediaContent } from './disposal-executor.ts';
+export { ProvenMediaDisposalFinding } from './disposal-proof.ts';
+export { recordAssetDisposalOutcomeAction } from '../modules/actions/record-asset-disposal-outcome.action.ts';
+export { requestAssetDisposalAction } from '../modules/actions/request-asset-disposal.action.ts';
 export { confirmAssetRequest, ingestMediaBytes, parseContentLength, uploadResponseHeaders } from './ingest.ts';
 export { StoredMediaObjectVerification } from './verification.ts';
 export { confirmAssetAction } from '../modules/actions/confirm-asset.action.ts';
@@ -25,8 +29,8 @@ export { logMediaRecovery, mediaRecoveryRef } from './recovery-log.ts';
 export { ObjectStorage, unconfiguredObjectStorage } from './object-storage.ts';
 export { loadS3ObjectStorageConfig, mediaDigestStepTimeoutLayer } from './s3-config.ts';
 export { DigestStepTimeout } from './content-digest.ts';
+export { MediaRestoreHold, mediaRestoreHoldLayer } from './restore-hold.ts';
 export { makeS3ObjectStorage } from './s3-object-storage.ts';
 export { recordAssetIntegrityFailureAction } from '../modules/actions/record-asset-integrity-failure.action.ts';
 export type { MediaVerifiableAsset as MediaVerifiableAssetOffer } from './verified-read.ts';
 export { checkPublicMedia, openPublicMedia } from './public-serving.ts';
-export { MediaRestoreHold, mediaRestoreHoldLayer } from './restore-hold.ts';

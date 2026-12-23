@@ -213,9 +213,6 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         const double = makeCommunicationStoreDouble();
         const { handoff, request } = yield* heldAndRelayed(double.service, 'pa-pinned-1');
-        expect(Option.getOrUndefined(yield* double.service.decisionOf(ref('pa-pinned-1')))).toBe(
-          '{"outcome":"RELAYED"}',
-        );
         const communications = communicationsDouble();
         const privacy = privacyDouble();
         const worker = Layer.mergeAll(
@@ -248,7 +245,7 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
       Effect.gen(function* identical() {
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         const double = makeCommunicationStoreDouble();
-        const { request } = yield* heldAndRelayed(double.service, 'pa-pinned-2');
+        const { handoff, request } = yield* heldAndRelayed(double.service, 'pa-pinned-2');
         const communications = communicationsDouble();
         const privacy = privacyDouble();
         const lines: unknown[] = [];
@@ -272,16 +269,14 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
         expect(communications.bodies[0]).toContain('fictional-r1');
         expect(privacy.binds).toHaveLength(1);
         const pinned = (yield* Ref.get(double.outbox)).get('pa-pinned-2')?.submittedRequest;
-        expect(Option.getOrUndefined(pinned ?? Option.none())).toBe(
-          JSON.stringify(JSON.parse(communications.bodies[0] ?? 'null')),
-        );
+        expect(Option.getOrUndefined(pinned ?? Option.none())).toBe(communications.bodies[0]);
         // the pin is the request Auth already sends plus Privacy's two references: no address, value or resolved scope
         for (const text of [Option.getOrElse(pinned ?? Option.none(), () => ''), ...lines.map(String)]) {
           expect(text).not.toContain(ADDRESS);
           expect(text).not.toContain(MARKER_TOKEN);
           expect(text).not.toContain('fictional-controller');
         }
-        expect(Option.getOrUndefined(yield* double.service.decisionOf(ref('pa-pinned-2')))).toContain('"DECIDED"');
+        expect(yield* releaseOf(handoff, 'pa-pinned-2')).toMatchObject({ binding: BINDING, kind: 'RELEASED' });
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -303,9 +298,6 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
         );
         yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf(1)).pipe(Effect.provide(worker));
         // acknowledged as already submitted (#1752): nothing is reported, the row stays RELAYED until the issuance expires
-        expect(Option.getOrUndefined(yield* double.service.decisionOf(ref('pa-pinned-3')))).toBe(
-          '{"outcome":"RELAYED"}',
-        );
         expect(
           Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(yield* Effect.flip(releaseOf(handoff, 'pa-pinned-3'))),
         ).toBe(true);

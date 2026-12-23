@@ -140,7 +140,11 @@ describe('governed GTIN Action contracts', () => {
     expect(() =>
       Schema.decodeUnknownSync(ConfirmGtinPayloadSchema)({ ...base, attributionEvidenceRef: '', expectedRevision: 0 }),
     ).toThrow();
-    expect(() => Schema.decodeUnknownSync(ConfirmGtinPayloadSchema)({ ...base, expectedRevision: 1 })).toThrow();
+    // A current revision is admitted so a RETIRED code can be confirmed again for its own target.
+    expect(Schema.decodeUnknownSync(ConfirmGtinPayloadSchema)({ ...base, expectedRevision: 2 }).expectedRevision).toBe(
+      2,
+    );
+    expect(() => Schema.decodeUnknownSync(ConfirmGtinPayloadSchema)({ ...base, expectedRevision: -1 })).toThrow();
     expect(() =>
       Schema.decodeUnknownSync(ConfirmGtinPayloadSchema)({
         ...base,

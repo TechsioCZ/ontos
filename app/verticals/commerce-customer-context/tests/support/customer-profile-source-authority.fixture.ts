@@ -1,5 +1,9 @@
-import { makeSystemPrincipalContextResolver, registerSystemWorkload } from '@app/core-runtime';
+import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { makeSystemPrincipalContextResolver } from '@app/core-runtime';
+import type { SystemWorkloadRegistration } from '@app/core-runtime';
+import { makeDrizzleAccessWorkloadBindings } from '@app/core-runtime/access/enforcement';
 import { PrincipalIdSchema, TenantIdSchema, LegalEntityIdSchema } from '@app/core-runtime/access/ids';
+import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 import { CustomerProfileSourceAuthoritySchema } from '../../shared/domain/customer-profile-source.ts';
@@ -10,6 +14,7 @@ import {
 } from './customer-context-owned-fixture.ts';
 import type { CustomerContextOwnedFixtureInput } from './customer-context-owned-fixture.ts';
 
+const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 export const CustomerProfileSourceAuthorityFixtureRouteSchema = Schema.Struct({
   ...CustomerProfileSourceAuthoritySchema.fields,
   active: Schema.Boolean,
@@ -19,8 +24,8 @@ export const CustomerProfileSourceAuthorityFixtureRouteSchema = Schema.Struct({
 });
 export interface CustomerProfileSourceAuthorityFixtureInput extends CustomerContextOwnedFixtureInput {
   readonly route: typeof CustomerProfileSourceAuthorityFixtureRouteSchema.Type;
+  readonly worker: SystemWorkloadRegistration;
 }
-const sourceWriter = registerSystemWorkload({ jobKey: 'commerce.customer-context.source-write' });
 const unavailable = () =>
   new CustomerContextOwnedFixtureUnavailable({
     reason: 'The explicit source route and actual enrolled source writer must match this owned fixture',
@@ -39,11 +44,31 @@ export const seedCustomerProfileSourceAuthorityNativeFixture = Effect.fn('Custom
       Effect.fn('CustomerProfileSourceAuthorityFixture.configure')(
         function* configureSourceRoute(transaction, database) {
           const actual = yield* makeSystemPrincipalContextResolver({ executor: database }).resolveEnrolled({
-            registration: sourceWriter,
+            registration: input.worker,
             runReference: 'customer-profile-source-authority-fixture',
             tenantId: route.tenantId,
           });
           if (actual.principalId !== route.principalId || actual.tenantId !== route.tenantId) {
+            return yield* unavailable();
+          }
+          const target = yield* stageScopeOf({
+            legalEntityId: route.legalEntityId,
+            principalId: route.principalId,
+            tenantId: route.tenantId,
+          });
+          // The enrolled worker identity and the owner-write grant are separate facts.
+          const workloads = yield* makeDrizzleAccessWorkloadBindings({
+            enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+            executor: database,
+          }).readWorkloadAuthority(
+            {
+              principalId: yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(route.principalId),
+              scope: target,
+              tenantId: yield* Schema.decodeUnknownEffect(TenantIdSchema)(route.tenantId),
+            },
+            transaction,
+          );
+          if (!workloads.workloadKeys.has('commerce.customer-context.source-write')) {
             return yield* unavailable();
           }
           const row = {

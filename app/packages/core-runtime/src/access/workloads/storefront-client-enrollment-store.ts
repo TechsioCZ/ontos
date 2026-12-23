@@ -8,10 +8,13 @@ import {
   recordOperatorEnrollment,
   revokeOperatorWorkloads,
 } from './operator-enrollment-persistence.ts';
+import type { OperatorEnrollmentAudit } from './operator-enrollment-persistence.ts';
 import { operatorEnrollmentReceipt } from './operator-enrollment.ts';
 import type { OperatorEnrollmentReceipt } from './operator-enrollment.ts';
 import {
   StorefrontClientRefusalCodeSchema,
+  coreMediaIngestDecisions,
+  coreMediaOwnUploadMetadataDecisions,
   decidePublicationIntegrationRegistration,
   decidePublicationIntegrationRevocation,
   decideStorefrontClientRegistration,
@@ -68,7 +71,7 @@ type EnrollmentSubject = Pick<StorefrontClientEnrollmentCommand, 'operator' | 'p
 const recordChange = Effect.fn('StorefrontClientEnrollment.record')(function* record(
   transaction: CoreTransaction,
   command: EnrollmentSubject & { readonly action: 'register' | 'revoke' },
-  subject: 'channel-publication-integration' | 'storefront-client',
+  subject: OperatorEnrollmentAudit['subject'],
   facts: Effect.Success<ReturnType<typeof readOperatorEnrollmentFacts>>,
   written: readonly { readonly bindingId: string; readonly workloadKey: string }[],
 ) {
@@ -146,7 +149,7 @@ export type DedicatedEnrollmentCommand = EnrollmentSubject &
  * one transaction, the Principal row locked, an audit event for every change and nothing written otherwise.
  */
 const dedicatedEnrollment = (
-  subject: 'channel-publication-integration',
+  subject: Exclude<OperatorEnrollmentAudit['subject'], 'storefront-client'>,
   decide: {
     readonly register: typeof decidePublicationIntegrationRegistration;
     readonly revoke: typeof decidePublicationIntegrationRevocation;
@@ -187,3 +190,12 @@ export const changePublicationIntegrationEnrollment = dedicatedEnrollment('chann
   register: decidePublicationIntegrationRegistration,
   revoke: decidePublicationIntegrationRevocation,
 });
+
+/** The upload workload of a machine Principal of one Tenant (#1443). */
+export const changeCoreMediaIngestEnrollment = dedicatedEnrollment('core-media-integration', coreMediaIngestDecisions);
+
+/** The workload with which such a machine reads the safe metadata of its own uploads. */
+export const changeCoreMediaOwnUploadMetadataEnrollment = dedicatedEnrollment(
+  'core-media-integration',
+  coreMediaOwnUploadMetadataDecisions,
+);

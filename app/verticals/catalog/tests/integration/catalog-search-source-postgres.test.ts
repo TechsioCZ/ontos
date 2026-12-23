@@ -1121,7 +1121,17 @@ type CategoryWriteOutcome = CategoryAssignmentOutcome | CategoryMutationOutcome;
 /** What a Catalog owner Category write did, read exhaustively from its tagged vocabulary. */
 const categoryWriteOf = (outcome: CategoryWriteOutcome) =>
   Match.value(outcome).pipe(
-    Match.tag('added', 'created', 'moved', 'removed', 'renamed', 'retired', 'unchanged', ({ _tag }) => _tag),
+    Match.tag(
+      'added',
+      'created',
+      'moved',
+      'reactivated',
+      'removed',
+      'renamed',
+      'retired',
+      'unchanged',
+      ({ _tag }) => _tag,
+    ),
     Match.tag(
       'hierarchy_conflict',
       'lifecycle_conflict',
@@ -1505,8 +1515,15 @@ it.live(
         ['Stoly', 'APPROVED'],
       ]);
       yield* seed('Židle', 'none', [['Židle', 'RETIRED']]);
+      // Hidden from customers, itself and through its parent, although each would rank first.
+      const hiddenParent = yield* seed('Židle', 'none');
+      yield* admin.unsafe(`update catalog.product_categories set hidden = true where category_id = $1`, [hiddenParent]);
+      yield* admin.unsafe(`update catalog.product_categories set parent_category_id = $1 where category_id = $2`, [
+        hiddenParent,
+        yield* seed('Židle', 'none'),
+      ]);
       const shown = yield* seed('Židle dřevěné', 'none');
-      yield* seed('Dřevěné židle', 'none');
+      const trailing = yield* seed('Dřevěné židle', 'none');
       // Fully granted with the same label, but retired: a retired Category is never answered.
       const retired = yield* seed('Židle dřevěné', 'none');
       yield* admin.unsafe(
@@ -1522,7 +1539,10 @@ it.live(
         );
       expect(yield* search('zidl', true, 1)).toEqual([{ categoryId: shown, title: 'Židle dřevěné' }]);
       // Leading match first, then every token anywhere; ties by label.
-      expect((yield* search('zidle', false, 24)).map(({ title }) => title)).toEqual(['Židle dřevěné', 'Dřevěné židle']);
+      expect(yield* search('zidle', false, 24)).toEqual([
+        { categoryId: shown, title: 'Židle dřevěné' },
+        { categoryId: trailing, title: 'Dřevěné židle' },
+      ]);
       expect(yield* search('zidl', false, 24)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
@@ -1580,6 +1600,17 @@ it.live(
         (omission) => seedPublicCategory(admin, tenant, 'Skryté', omission),
         oneByOne,
       );
+      // Both labels and all grants are public; only the parent's visibility excludes this subtree.
+      const parent = yield* seedPublicCategory(admin, tenant, 'Nábytek', 'none');
+      const child = yield* seedPublicCategory(admin, tenant, 'Křesla', 'none');
+      yield* admin.unsafe(
+        `update catalog.product_categories set hidden = true where tenant_id = $1 and category_id = $2`,
+        [tenant, parent],
+      );
+      yield* admin.unsafe(
+        `update catalog.product_categories set parent_category_id = $1 where tenant_id = $2 and category_id = $3`,
+        [parent, tenant, child],
+      );
       const retiredLabel = yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [['Židle', 'RETIRED']]);
       const relabelled = yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [
         ['Stoly', 'APPROVED'],
@@ -1602,12 +1633,12 @@ it.live(
       expect(yield* documents(null, null, 1)).toEqual([first]);
       expect(yield* documents(first?.categoryId ?? null, null, 1)).toEqual([second]);
       expect(yield* documents(second?.categoryId ?? null, null, 1)).toEqual([]);
-      expect(yield* documents(null, [shown, retiredLabel, ...hidden], 500)).toEqual([
+      expect(yield* documents(null, [shown, parent, child, retiredLabel, ...hidden], 500)).toEqual([
         { categoryId: shown, label: 'Mikiny/svetry', labelRevision: 1 },
       ]);
 
       // Every keyed Category change since the start epoch, with the epoch the answer covers.
-      const seeded = [...hidden, retiredLabel, relabelled, shown].toSorted();
+      const seeded = [...hidden, parent, child, retiredLabel, relabelled, shown].toSorted();
       const changed = yield* changesSince(start, null);
       expect(changed).toMatchObject({ categoryIds: seeded, more: false, restart: false });
       // The next edge is answered whether or not this read covers edges: a rebuild starts from such a read and wakes at

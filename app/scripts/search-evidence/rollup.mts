@@ -1,3 +1,4 @@
+import { matchesWithdrawal } from './withdrawal.mts';
 import { Effect, Schema } from 'effect';
 
 import {
@@ -183,6 +184,13 @@ const observationsAreSafe = (
     return true;
   }
   const { fixtureRecordRefs = [], outcomeCode } = row.observedSafeFields;
+  if (
+    entry.fixtureId === 'company-baskets' &&
+    row.status === passStatus &&
+    (row.caseCount !== 1 || !matchesWithdrawal(entry.variant, row.observedSafeFields))
+  ) {
+    return false;
+  }
   if (!matchesSqlProof(entry, row)) {
     return false;
   }

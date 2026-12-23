@@ -148,7 +148,12 @@ If the result includes an `exactTarget`, use that precise Variant or Package Opt
 select either.
 
 For one-unit display prices, add `"pricing": "one_unit"` inside `retail` on this route only. Omit `cursor`;
-all results must fit one page of 1–24 Products with at most 30 owner selections. Display only authorized entries
+all results must fit one page of 1–24 Products with at most 30 owner selections. At launch this includes price orders and
+ranges: count all visible matches before `filters.price`. On HTTP 413 `REQUEST_TOO_LARGE` there are more than 24
+matches: tell the shopper to narrow the search with other filters to see prices or sort or filter by price. Do not
+silently drop the range or change the order; to list all matches, ask again without `retail.pricing`, a price order
+or `filters.price` and show that list as unpriced. Offer only orders in `sorts` for this answer; unpriced pages offer
+neither price order. Display only authorized entries
 returned in each item's `prices[]`: the prices of the Product's relevant Variants and packages, and of an `exactTarget`
 that choice alone. Each entry identifies `variantId`, optional
 `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode` and `evaluatedAt` (`DISPLAY_ONLY`, `PRE_TAX`,
@@ -156,15 +161,30 @@ that choice alone. Each entry identifies `variantId`, optional
 request may add `filters.price` (`{ "min": "150", "max": "500" }`, either bound optional) and `sort: "PRICE_ASC"` or
 `"PRICE_DESC"` where the storefront offers them: each Product is compared by the lowest of exactly the prices it
 shows, those showing none come last (ties and those by Product id) and never match a range, so an answer where no
-Product shows a price is ordered by Product id and a range then matches nothing; a range answers facets
-`unavailable`. A Product that has no price for this customer answers `prices: []` beside the priced ones (Pricing
+Product shows a price is ordered by Product id and a range then matches nothing. Under a range or a stock filter
+each facet count is the number of Products the answer would have with that value added under the same filters; a
+group listed in `facets.uncounted` has no exact count from this answer: show its values as filters without a number,
+never as zero. A Product that has no price for this customer answers `prices: []` beside the priced ones (Pricing
 proved none, or none of its relevant choices can be priced): show it without a price, never as zero. No match
 answers empty results; more matches, or more Variants and packages you may see, than one priced page holds answers
-`REQUEST_TOO_LARGE`, so narrow the question rather than retry. There is no stock filter. When Pricing alone refuses,
+`REQUEST_TOO_LARGE`, so narrow the question rather than retry. The same priced question may also ask
+`stock: { marketId }` in the selected Market, with `filters.stock`: the stock filter applies first and the price range
+and order after it, under the answer's `metricScope` (under `MATCHING_SELECTIONS` an item then shows only the prices of
+its Variants that pass the stock filter, never of a package). When Pricing alone refuses,
 is out or does not answer in time, the answer is the same verified Products without any `prices[]` and with
 `pricing: { "state": "unavailable" }`, whatever the cause: show them without a price and ask again later for prices.
 A price range, a price order or facets with the Price facet cannot be answered then and are refused
 (`CUSTOMER_DATA_UNAVAILABLE`); a refused profile, customer context or discovery proof is never answered this way.
+
+Build the sort menu from the answer's `sorts`: the orders this storefront offers for this very question, in its
+configured order. Offer exactly those and ask the chosen one as `sort`; `sort` names the order the answer has. A price
+order is listed only on a signed-in `retail.pricing: "one_unit"` answer whose prices were released, so a Guest, an
+unpriced question, an answer without Products or `pricing: { "state": "unavailable" }` never lists one. A question that asks `retail.pricing` or
+`stock` also answers `metricScope`, the storefront's price and stock policy: under `MATCHING_SELECTIONS` the prices
+and stock belong to the Variants and packages that match the question, so a Variant name can label them; under
+`PRODUCT_LEVEL` they belong to the whole Product, so show the lowest price as "from" and never present a price or a
+stock state as that of the Variant a filter names. Each price and each stock line names its own Variant or package,
+and an `exactTarget` shows that choice's price alone under either policy.
 
 ### Search as a business buyer
 
@@ -177,6 +197,16 @@ storefront and Market, and a company it does not hold, or a grant revoked meanwh
 see; Categories and Content stay the public ones. There are no prices, so `b2b` never combines with `retail`, a price
 range or a price order. A cursor issued for another company, or for a result no longer served, answers
 `SEARCH_RESTART_REQUIRED`; an unavailable verification answers `SEARCH_UNAVAILABLE`, never an empty result.
+
+### Preview of a search configuration draft
+
+A staff member authorizes one exact request through `staff-preview-authorize` in Commerce Search.
+On `B2C`, the storefront backend sends the receipt and the same request to `POST /storefront/v1/search-previews`
+without a customer session for Guest. For signed-in tests, authorize `audience` with `channel: "B2C"` and the
+`retail` fields (`marketId`, `retailProfileId`), or `channel: "B2B"` and the `b2b` fields (`marketId`, `counterpartyId`).
+Send the matching `retail` or `b2b` object and `Ontos-Customer-Session` of the test account. The session must hold
+that profile or company now; staff permission never substitutes for it. No prices or stock are requested. The receipt works once within 30 seconds. A second use returns `403 STOREFRONT_NOT_PERMITTED`.
+The answer compares live and draft results, explains one Product on both sides, or reports `empty_query`.
 
 ### Browser origins
 
@@ -264,12 +294,11 @@ mounted routes under both labels. They do not grant approval to release an owner
 
 ## What the OpenAPI document does not tell you
 
-The document states the request headers (`Ontos-Channel` and the correlation headers on all 54 operations,
-`Ontos-Customer-Session` on 39 routes, `Idempotency-Key` on the 24 changes, `If-Match` on 17 of them),
+The document states the request headers (`Ontos-Channel` and the correlation headers on all 93 operations,
+`Ontos-Customer-Session` on 65 routes, `Idempotency-Key` on the 40 changes, `If-Match` on 17 of them),
 one Bearer scheme, and the `x-ontos-*` facts of each route. Eight changes read an `If-Match` they never use, and a
 malformed one is `400`, without declaring it
-([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). These counts, and those below, are the main line's 54
-operations; the demo trunk's document also holds the 26 operations the AKROS and N1 shops call (80 in all), listed in
+([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). These counts include the demo operations the AKROS and N1 shops call, listed in
 [the ADR-0041 audit](./COMMERCE_STOREFRONT_ADR0041_AUDIT.md#demo-trunk-operations). This is what the document still
 leaves out.
 Product details, articles and homepages each resolve their own public address. This release removes standalone host and address reads and public Guest session
@@ -413,6 +442,7 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `customer-enrollment-detail.read`                   | GET `/commerce-storefront-api-api/storefront/v1/customer-enrollments/:attemptId`                                                  | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (RD-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                           |
 | `customer-enrollments.start`                        | POST `/commerce-storefront-api-api/storefront/v1/customer-enrollments`                                                            | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (ACT-01, ACT-05); `verticals/commerce-customer-context/tests/integration/enrollment-journeys-http.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)               |
 | `invitation-acceptance.accept`                      | PUT `/commerce-storefront-api-api/storefront/v1/invitations/:invitationId/acceptance`                                             | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitation-acceptance.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                                                   |
+| `invoices.list`                                     | GET `/commerce-storefront-api-api/storefront/v1/me/invoices`                                                                      | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/account-invoices.test.ts` (RD-08); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                                |
 | `markets.list`                                      | GET `/commerce-storefront-api-api/storefront/v1/markets`                                                                          | B2C, B2B | Available        | none                      | `commerce-storefront-price.test.ts` (ID-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                                                           |
 | `me.read`                                           | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                               | B2C, B2B | Blocked on owner | #325, #328                | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                         |
 | `portal-account-changes.address-book`               | POST `/commerce-storefront-api-api/storefront/v1/portal-account/address-book/commands`                                            | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts` (ACT-91); `verticals/commerce-storefront-api/tests/unit/portal-routes.test.ts` (ID-03, RD-08)                                                                                                           |
@@ -459,6 +489,7 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `retail-profile.read`                               | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId`                                                       | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                 |
 | `search.full`                                       | POST `/commerce-storefront-api-api/storefront/v1/searches`                                                                        | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
 | `search.list`                                       | POST `/commerce-storefront-api-api/storefront/v1/product-searches`                                                                | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
+| `search.preview`                                    | POST `/commerce-storefront-api-api/storefront/v1/search-previews`                                                                 | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
 | `search.suggestions`                                | POST `/commerce-storefront-api-api/storefront/v1/search-suggestions`                                                              | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/search-routes.test.ts` (RD-01); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                          |
 | `storefront-catalog-reads.inventory-on-hand`        | POST `/commerce-storefront-api-api/storefront/v1/catalog-reads/inventory-on-hand`                                                 | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-catalog-reads.test.ts` (RD-03); `verticals/commerce-storefront-api/tests/unit/storefront-catalog-reads.test.ts` (ID-03, RD-08)                                                                                      |
 | `storefront-catalog-reads.market-catalog`           | POST `/commerce-storefront-api-api/storefront/v1/catalog-reads/market-catalog`                                                    | B2C, B2B | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-catalog-reads.test.ts` (RD-01); `verticals/commerce-storefront-api/tests/unit/storefront-catalog-reads.test.ts` (ID-03, RD-08)                                                                                      |

@@ -52,6 +52,7 @@ import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts'
 import { RetailCustomerProfileApi } from './apis/retail-customer-profile.ts';
 import { SearchLabelsApi } from './apis/search-labels.ts';
 import { SourceAdmissionSetApi } from './apis/source-admission-set.ts';
+import { SourceContactPointsApi } from './apis/source-contact-points.ts';
 import { SourceCounterpartyAdmissionApi } from './apis/source-counterparty-admission.ts';
 import { SourcePartySearchApi } from './apis/source-party-search.ts';
 import { SourcePersonAdmissionApi } from './apis/source-person-admission.ts';
@@ -678,6 +679,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(RetailCustomerProfileApi)
   .addHttpApi(SearchLabelsApi)
   .addHttpApi(SourceAdmissionSetApi)
+  .addHttpApi(SourceContactPointsApi)
   .addHttpApi(SourceCounterpartyAdmissionApi)
   .addHttpApi(SourcePartySearchApi)
   .addHttpApi(SourcePersonAdmissionApi)
@@ -892,6 +894,31 @@ export {
   SourcePersonAdmissionUnavailableProblemSchema,
 } from './apis/source-person-admission.ts';
 export type { SourcePersonAdmissionRequest, SourcePersonAdmissionResponse } from './apis/source-person-admission.ts';
+export {
+  SourceContactPointSchema,
+  SourceContactPointsApi,
+  SourceContactPointsAuthenticationProblemSchema,
+  SourceContactPointsForbiddenProblemSchema,
+  SourceContactPointsInternalProblemSchema,
+  SourceContactPointsInvalidProblemSchema,
+  SourceContactPointsNotFoundProblemSchema,
+  SourceContactPointsPolicyConflictProblemSchema,
+  SourceContactPointsPolicyProblemSchema,
+  SourceContactPointsRequestSchema,
+  SourceContactPointsResponseSchema,
+  SourceContactPointsUnavailableProblemSchema,
+  sourceContactPointsOperation,
+} from './apis/source-contact-points.ts';
+export type {
+  SourceContactPointItem,
+  SourceContactPointsRequest,
+  SourceContactPointsResponse,
+} from './apis/source-contact-points.ts';
+export {
+  SourcePersonContactPointRequestSchema,
+  SourcePersonOccurrenceRequestSchema,
+} from './apis/source-person-admission.ts';
+export type { SourcePersonOccurrenceRequest } from './apis/source-person-admission.ts';
 
 export {
   SourceProfileExportApi,

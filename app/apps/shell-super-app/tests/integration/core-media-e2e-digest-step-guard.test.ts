@@ -2,6 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { Duration, Effect, Exit, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
@@ -59,6 +60,12 @@ const person = (world: MediaE2eWorld, name: string): E2eActor => {
 };
 
 const ReservationAnswerSchema = Schema.Struct({ mediaAssetRef: MediaAssetRefSchema });
+const SealedAnswerSchema = Schema.Struct({ byteSize: Schema.Int, contentSha256: Schema.String });
+/** The sealed content an answer states, as observed. */
+const sealedIn = (answer: typeof Schema.Json.Type) => {
+  const { byteSize, contentSha256 } = Schema.decodeUnknownSync(SealedAnswerSchema)(answer);
+  return { byteSize, sha256: contentSha256 };
+};
 const idOf = (answer: { readonly json: typeof Schema.Json.Type }): string =>
   Schema.decodeUnknownSync(ReservationAnswerSchema)(answer.json).mediaAssetRef.resourceId;
 
@@ -114,17 +121,19 @@ const withPlatformDigest =
 const stuckPlatform = withPlatformDigest(true);
 const prompt = withPlatformDigest(false);
 
-/** The request that is stuck on the platform, with how long it took to be answered. */
-const stuck = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  stuckPlatform(effect).pipe(
-    Effect.timed,
-    Effect.map(([elapsed, value]) => {
-      // A stuck step must end at the CONFIGURED guard (the gate uses 50 ms), not at the built-in 5 s: a request that
-      // was still unanswered after this ceiling means the Shell never read the configured value.
-      expect(Duration.toMillis(elapsed)).toBeLessThan(2500);
-      return value;
-    }),
-  );
+/** The request that is stuck on the platform, with whether it was answered in time kept on the case. */
+const stuck =
+  (ctx: Parameters<typeof observeOutcome>[0]) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    stuckPlatform(effect).pipe(
+      Effect.timed,
+      Effect.map(([elapsed, value]) => {
+        // A stuck step must end at the CONFIGURED guard (the gate uses 50 ms), not at the built-in 5 s: a request that
+        // was still unanswered after this ceiling means the Shell never read the configured value.
+        observeOutcome(ctx, 'stuck step ended within 2500 ms', true, Duration.toMillis(elapsed) < 2500);
+        return value;
+      }),
+    );
 
 /** Whether the body of an answer is read to its end: a stream that dies mid-way rejects. */
 const bodyCompletes = (response: Response) =>
@@ -136,6 +145,9 @@ const bodyCompletes = (response: Response) =>
       return false;
     }
   });
+
+const rowStateOf = (world: MediaE2eWorld, mediaAssetId: string) =>
+  rowOf(world, mediaAssetId).pipe(Effect.map((row) => row?.processing_status ?? 'MISSING'));
 
 const storeOutOfBand = (world: MediaE2eWorld, mediaAssetId: string, bytes: Uint8Array) =>
   world.storage
@@ -165,11 +177,11 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 const edge = yield* world.shell;
                 const bytes = patternBytes(70_001);
                 const id = idOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'guard-download' }));
-                expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(200);
+                observeOutcome(ctx, 'byte upload', 200, (yield* putBytes(edge, uploader, id, bytes)).status);
 
                 // The first chunk is withheld until its digest step answers, so the connection may close before
                 // any header: either the request or the body then fails, and a complete body never arrives.
-                const completed = yield* stuck(
+                const completed = yield* stuck(ctx)(
                   Effect.gen(function* open() {
                     const answered = yield* Effect.exit(
                       edge.open({
@@ -182,15 +194,14 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                     return Exit.isSuccess(answered) ? yield* bodyCompletes(answered.value) : false;
                   }),
                 );
-                expect(completed).toBe(false);
+                observeOutcome(ctx, 'download with a stuck digest step completes', false, completed);
                 // A stuck platform proves nothing about the object: it is still sealed, never failed.
-                expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
+                observeOutcome(ctx, 'row after the stuck download', 'ready', yield* rowStateOf(world, id));
 
                 // The control: a platform that answers at once downloads the very same asset, bytes and digest intact.
                 const served = yield* prompt(downloadOf(edge, reader, id));
-                expect(served.status).toBe(200);
-                expect(served.bytes).toEqual(bytes);
-                expect(digestOf(served.bytes)).toBe(digestOf(bytes));
+                observeOutcome(ctx, 'download once the platform answers', 200, served.status);
+                observeContent(ctx, 'download once the platform answers', bytes, served.bytes);
               }),
             ),
           options,
@@ -210,11 +221,21 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
               const bytes = patternBytes(70_001);
               const id = idOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'guard-put' }));
 
-              expect((yield* stuck(putBytes(edge, uploader, id, bytes))).status).toBe(503);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
+              observeOutcome(
+                ctx,
+                'byte upload with a stuck digest step',
+                503,
+                (yield* stuck(ctx)(putBytes(edge, uploader, id, bytes))).status,
+              );
+              observeOutcome(ctx, 'row after the stuck upload', 'uploaded', yield* rowStateOf(world, id));
 
-              expect((yield* prompt(putBytes(edge, uploader, id, bytes))).status).toBe(200);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
+              observeOutcome(
+                ctx,
+                'byte upload once the platform answers',
+                200,
+                (yield* prompt(putBytes(edge, uploader, id, bytes))).status,
+              );
+              observeOutcome(ctx, 'row after the completed upload', 'ready', yield* rowStateOf(world, id));
             }),
           ),
         options,
@@ -235,11 +256,17 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
               const id = idOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'guard-confirm' }));
               yield* storeOutOfBand(world, id, bytes);
 
-              expect((yield* stuck(confirmOverHttp(edge, uploader, id, 'guard-confirm-1'))).status).toBe(503);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
+              observeOutcome(
+                ctx,
+                'confirm with a stuck digest step',
+                503,
+                (yield* stuck(ctx)(confirmOverHttp(edge, uploader, id, 'guard-confirm-1'))).status,
+              );
+              observeOutcome(ctx, 'row after the stuck confirm', 'uploaded', yield* rowStateOf(world, id));
 
               const confirmed = yield* prompt(confirmOverHttp(edge, uploader, id, 'guard-confirm-2'));
-              expect(confirmed.status).toBe(200);
+              observeOutcome(ctx, 'confirm once the platform answers', 200, confirmed.status);
+              observeContent(ctx, 'identity confirmed once the platform answers', bytes, sealedIn(confirmed.json));
               expect(confirmed.json).toMatchObject({ contentSha256: digestOf(bytes), processingStatus: 'ready' });
             }),
           ),

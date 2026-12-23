@@ -73,12 +73,14 @@ const confirm = (
   responses: readonly unknown[] | ((request: StorefrontAddressesRequest) => Schema.Json),
   seen: StorefrontAddressesRequest[],
   targets = [target(3), target(4)],
+  market?: { marketId: string; sellingLegalEntityId: string },
 ) =>
   Effect.gen(function* confirmPage() {
     const service = yield* StorefrontAddressesLookupService;
     return yield* service.confirm({
       deadline: Duration.seconds(1),
       language: 'cs',
+      market,
       storefrontAppId: application.storefrontAppId,
       storefrontApplicationId: application.storefrontApplicationId,
       targets,
@@ -210,6 +212,20 @@ it.effect('confirms only the verified products of this page and keeps absence di
     expect(links.get(target(3).reference)).toEqual({ state: 'available', url });
     expect(links.get(target(4).reference)).toEqual(NO_ROUTE);
     expect((yield* confirm([{ _tag: 'UNAVAILABLE' }], [])).get(target(3).reference)).toEqual(TEMPORARILY_UNAVAILABLE);
+  }),
+);
+it.effect('answers a Product asked with a package hint by its canonical, the hint not applied', () =>
+  Effect.gen(function* hinted() {
+    const links = yield* confirm(
+      [answer],
+      [],
+      [
+        { ...target(3), hint: id(88) },
+        { ...target(4), hint: id(89) },
+      ],
+    );
+    expect(links.get(target(3).reference)).toEqual({ navigationHint: 'not_applied', state: 'available', url });
+    expect(links.get(target(4).reference)).toEqual(NO_ROUTE);
   }),
 );
 it.effect(
@@ -362,5 +378,95 @@ it.effect('selects only the requested Variant using the owner parameter, never a
     expect(
       (yield* confirm([{ ...answer, links: [], variantParameter: 'vyber' }], [], [variant])).get(variant.reference),
     ).toEqual(TEMPORARILY_UNAVAILABLE);
+  }),
+);
+
+it.effect('keeps same-use Tenant, Channel and current storefront links distinct and excludes West', () =>
+  Effect.gen(function* scopedLinks() {
+    const seen: StorefrontAddressesRequest[] = [];
+    const tenant = contentTarget(mainUse.useKey);
+    const channel = contentTarget(mainUse.useKey, 'channel:B2C');
+    const east = contentTarget(mainUse.useKey, `storefront:B2C:${application.storefrontAppId}`);
+    const west = contentTarget(mainUse.useKey, 'storefront:B2C:west');
+    const market = { marketId: id(7), sellingLegalEntityId: id(8) };
+    const uses = [tenant, channel, east].map(({ target: page }) => ({
+      ...mainUse,
+      publicationScope: page.kind === 'CONTENT' ? page.scope : undefined,
+    }));
+    const groups = [uses.slice(0, 1), uses.slice(1)];
+    const links = yield* confirm(
+      groups.map((group) => ({
+        ...contentAnswer,
+        links: group.map((use) => ({ ...use, url: `${url}/${uses.indexOf(use)}` })),
+      })),
+      seen,
+      [tenant, channel, east, west],
+      market,
+    );
+    expect(seen).toEqual(
+      groups.map((scopedContentUses) => ({
+        application,
+        query: {
+          _tag: 'LINKS',
+          language: 'cs',
+          scopedContentUses,
+          sellingLegalEntityId: market.sellingLegalEntityId,
+        },
+      })),
+    );
+    for (const [index, item] of [tenant, channel, east].entries()) {
+      expect(links.get(item.reference)).toMatchObject({ state: 'available', url: `${url}/${index}` });
+    }
+    expect(links.get(west.reference)).toEqual(TEMPORARILY_UNAVAILABLE);
+  }),
+);
+
+it.effect('isolates Registry capability refusals from other links and preserves page order', () =>
+  Effect.gen(function* mixedCapabilities() {
+    const tenant = contentTarget(mainUse.useKey);
+    const channel = contentTarget(mainUse.useKey, 'channel:B2C');
+    const missing = contentTarget(otherUse.useKey);
+    const product = target(3);
+    const targets = [channel, product, missing, tenant];
+    for (const [tenantEnabled, scopedEnabled] of [
+      [true, false],
+      [false, true],
+      [true, true],
+      [false, false],
+    ] as const) {
+      const seen: StorefrontAddressesRequest[] = [];
+      const links = yield* confirm(
+        ({ query }) => {
+          if ('productIds' in query && query.productIds !== undefined) {
+            return answer;
+          }
+          if (!('scopedContentUses' in query) || query.scopedContentUses === undefined) {
+            throw new Error('Expected exact content');
+          }
+          const uses = query.scopedContentUses;
+          if (
+            uses.some(({ publicationScope }) => !(publicationScope.kind === 'TENANT' ? tenantEnabled : scopedEnabled))
+          ) {
+            return { _tag: 'UNAVAILABLE' };
+          }
+          return {
+            ...contentAnswer,
+            links: uses
+              .filter((use) => use.useKey === mainUse.useKey)
+              .map((use) => ({ ...use, url: `${url}/${use.publicationScope.kind.toLowerCase()}` })),
+          };
+        },
+        seen,
+        targets,
+        { marketId: id(7), sellingLegalEntityId: id(8) },
+      );
+      expect([...links]).toEqual([
+        [channel.reference, scopedEnabled ? { state: 'available', url: `${url}/channel` } : TEMPORARILY_UNAVAILABLE],
+        [product.reference, { state: 'available', url }],
+        [missing.reference, tenantEnabled ? NO_ROUTE : TEMPORARILY_UNAVAILABLE],
+        [tenant.reference, tenantEnabled ? { state: 'available', url: `${url}/tenant` } : TEMPORARILY_UNAVAILABLE],
+      ]);
+      expect(seen).toHaveLength(3);
+    }
   }),
 );

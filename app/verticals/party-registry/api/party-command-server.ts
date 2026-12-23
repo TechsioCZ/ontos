@@ -194,6 +194,9 @@ export const partyRegistryCommandsLive = HttpApiBuilder.group(partyRegistryApi, 
     .handle('matchParty', ({ payload, request }) =>
       runPartyCommand(partyCommandRegistrations.matchParty, payload, request),
     )
+    .handle('replacePartyOfficialIdentifier', ({ payload, request }) =>
+      runPartyCommand(partyCommandRegistrations.replacePartyOfficialIdentifier, payload, request),
+    )
     .handle('requestSearchRebuild', ({ payload, request }) =>
       runPartyCommand(partyCommandRegistrations.requestSearchRebuild, payload, request),
     )

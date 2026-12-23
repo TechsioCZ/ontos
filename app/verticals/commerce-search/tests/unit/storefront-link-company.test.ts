@@ -61,7 +61,13 @@ import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
-import { categoryIndexHit, groupPointersOf, ownerGroupChecks, withGroupPages } from '../support/group-page-fakes.ts';
+import {
+  categoryIndexHit,
+  groupPointersOf,
+  ownerGroupChecks,
+  pageChoiceOf,
+  withGroupPages,
+} from '../support/group-page-fakes.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -321,7 +327,8 @@ const registryLinks = () => {
 const fixture = Effect.fnUntraced(function* fixture() {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
-  const { pinOf, profile, profileFingerprint, projectionStore, stores } = yield* activate();
+  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate();
+  const pointers = yield* groupPointersOf(languageTag, undefined, pageChoiceOf(storefrontApplicationId, 'B2B'));
   const validFrom = DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 }));
   const validUntil = DateTime.toDateUtc(DateTime.add(now, { minutes: 1 }));
   const entryOf = (audience: keyof typeof audiences) => {
@@ -355,7 +362,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     };
     return Option.some({
       configurationGeneration: 0,
-      groupUnits: groupPointersOf(profile),
+      groupUnits: pointers,
       lane,
       marketId,
       sliceState: 'ACTIVE',
@@ -390,7 +397,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
   const transactionServices: DiscoveryQueryServices = {
     configuration: {
       loadActive: () => Effect.succeed(Option.none()),
-      loadHead: () => Effect.succeed({ activeGeneration: 0 }),
+      loadHead: () => Effect.succeed({ activeGeneration: 0, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
       loadRetirements: () => Effect.die('Unexpected retirements'),
       loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
       loadSections: () => Effect.die('Unexpected configuration sections'),
@@ -409,7 +416,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
         categories: () => [publicCategoryHit],
         content: () => [],
       },
-      groupPointersOf(profile),
+      pointers,
     ),
     storefrontFence: {
       generations: () => Effect.succeed(Option.none()),

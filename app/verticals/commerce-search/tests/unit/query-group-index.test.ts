@@ -17,7 +17,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { LexiconRuleSchema } from '../../src/configuration/lexicon/rules.ts';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryDefaultsV1, discoveryDefaultsV2 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import {
   ConfigurationScopeSchema,
@@ -31,10 +31,12 @@ import {
   categoryGroupDocument,
   CONTENT_GROUP_MODULE,
   CONTENT_GROUP_RESOURCE_TYPE,
+  contentDocumentKey,
   contentGroupDocument,
 } from '../../src/projection/groups/documents.ts';
 import { GroupUnitIdSchema } from '../../src/projection/groups/units.ts';
 import {
+  admitContentReferences,
   groupHitQuestion,
   groupRelease,
   planGroupPages,
@@ -47,6 +49,7 @@ import type {
   GroupHitObservation,
   PresentedGroups,
 } from '../../src/query/group-readers.ts';
+import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
 import type { DiscoveryGroupPointer, DiscoveryGroupPointers } from '../../src/query/slice-directory.ts';
 
@@ -64,6 +67,8 @@ const options = Schema.decodeUnknownSync(SearchOptionsSchema)({
   morphologyEnabled: false,
 });
 const binding = 'configuration-1';
+const shopChoice = pageChoiceOf(TEST_STOREFRONT_REGISTRATION);
+const shop = { languageTag, storefrontAppId };
 
 const pointerOf = (group: 'CATEGORIES' | 'CONTENT', unitId: string) =>
   discoveryStructuredProfile({
@@ -74,6 +79,7 @@ const pointerOf = (group: 'CATEGORIES' | 'CONTENT', unitId: string) =>
     options,
   }).pipe(
     Effect.map((profile): DiscoveryGroupPointer => ({
+      pageChoice: group === 'CONTENT' ? Option.some(shopChoice) : Option.none(),
       profile,
       profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
       unitId: Schema.decodeUnknownSync(GroupUnitIdSchema)(unitId),
@@ -135,10 +141,11 @@ const contentHit = () =>
       { key: 'content-id', kind: 'string', value: contentId },
       { key: 'variant-id', kind: 'string', value: variantId },
       { key: 'revision-id', kind: 'string', value: revisionId },
+      { key: 'named-products', kind: 'strings', value: [] },
     ],
     ref: {
       moduleId: CONTENT_GROUP_MODULE,
-      resourceId: useKey,
+      resourceId: contentDocumentKey('TENANT', useKey),
       resourceType: CONTENT_GROUP_RESOURCE_TYPE,
       tenantId,
     },
@@ -163,7 +170,7 @@ const captureWarnings = () => {
 };
 
 describe('group pages from the pointed units', () => {
-  it.effect('asks the Category and Content units the slice points at, each capped at its limit', () =>
+  it.effect('asks the Category and Content units the slice points at, with room for owner rejections', () =>
     Effect.gen(function* askUnits() {
       const { all } = yield* pointers;
       const plan = yield* planFor({ CATEGORIES: 5, CONTENT: 2 }, all);
@@ -172,7 +179,7 @@ describe('group pages from the pointed units', () => {
         { group: 'CONTENT', limit: 2, pointer: all.CONTENT },
       ]);
       expect(plan.registrations).toHaveLength(2);
-      expect(plan.requests.map(({ pageSize }) => pageSize)).toEqual([5, 2]);
+      expect(plan.requests.map(({ pageSize }) => pageSize)).toEqual([10, 4]);
       expect(plan.requests[0]).toMatchObject({
         order: {
           adjustments: [],
@@ -217,8 +224,8 @@ describe('group pages from the pointed units', () => {
       expect(plan.requests).toEqual([]);
       expect(plan.asked.map(({ group }) => group)).toEqual(['CATEGORIES', 'CONTENT']);
       expect(yield* presentGroupHits(plan, undefined, tenantId)).toEqual({
-        categories: { hits: [], pointer: all.CATEGORIES },
-        content: { hits: [], pointer: all.CONTENT },
+        categories: { hits: [], limit: 3, pointer: all.CATEGORIES },
+        content: { hits: [], limit: 2, pointer: all.CONTENT },
       });
     }),
   );
@@ -243,10 +250,22 @@ describe('group pages from the pointed units', () => {
       expect(presented).toEqual({
         categories: {
           hits: [{ categoryId, labelRevision: 3, title: 'Židle' }],
+          limit: 5,
           pointer: all.CATEGORIES,
         },
         content: {
-          hits: [{ contentId, revisionId, title: 'Židle zahradní', useKey, variantId }],
+          hits: [
+            {
+              contentId,
+              productIds: [],
+              publicationScope: 'TENANT',
+              revisionId,
+              title: 'Židle zahradní',
+              useKey,
+              variantId,
+            },
+          ],
+          limit: 2,
           pointer: all.CONTENT,
         },
       });
@@ -272,6 +291,124 @@ describe('group pages from the pointed units', () => {
   );
 });
 
+/** A Content index hit of the page use `key` whose title unit names `productIds`. */
+const namingHit = (key: string, productIds: readonly string[] = []) =>
+  Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
+    archived: false,
+    facets: [],
+    metadata: [
+      { key: 'content-id', kind: 'string', value: contentId },
+      { key: 'variant-id', kind: 'string', value: variantId },
+      { key: 'revision-id', kind: 'string', value: revisionId },
+      { key: 'named-products', kind: 'strings', value: productIds },
+    ],
+    ref: {
+      moduleId: CONTENT_GROUP_MODULE,
+      resourceId: contentDocumentKey('TENANT', key),
+      resourceType: CONTENT_GROUP_RESOURCE_TYPE,
+      tenantId,
+    },
+    sourceRevision: revisionId,
+    title: key,
+  });
+
+/**
+ * The Content group a limit of 2 (a read of 4 rows) admits from Core's `reads`, the first read and each refill in
+ * turn, when the live release check of each read rejects the Products of its entry in `rejected` (the last one for
+ * every later read): the page uses it keeps, what each refill withheld and whether the answer catches up.
+ */
+const admitted = Effect.fnUntraced(function* admitted(
+  reads: readonly CoreSearchStructuredGroupPage['hits'][],
+  ...rejected: readonly ReadonlySet<string>[]
+) {
+  const { all } = yield* pointers;
+  const plan = yield* planFor({ CONTENT: 2 }, all);
+  const [first = [], ...refills] = reads;
+  const pages = [page(first)];
+  const withheld: (readonly string[] | undefined)[] = [];
+  const { catchingUp, groups } = yield* admitContentReferences(
+    { pages, plan, presented: yield* presentGroupHits(plan, pages, tenantId), tenantId },
+    (ids) =>
+      Effect.sync(() => {
+        const now = rejected[Math.min(withheld.length, rejected.length - 1)];
+        return { guard: ids, rejected: ids.filter((productId) => now?.has(productId) === true) };
+      }),
+    (requests) =>
+      Effect.sync(() => {
+        withheld.push(requests[0]?.withheld);
+        const group = page(refills[withheld.length - 1] ?? []);
+        return { basis: group.basis, counts: [], groups: [group], hits: [] };
+      }),
+  );
+  return { catchingUp, kept: groups.content?.hits.map((hit) => hit.useKey), withheld };
+});
+
+describe('refilling a Content group the live release check left short', () => {
+  it.effect('reads nothing more without a drop or when the read left no later page', () =>
+    Effect.gen(function* noRefill() {
+      const full = [namingHit('a', ['p1']), namingHit('b'), namingHit('c'), namingHit('d')];
+      expect(yield* admitted([full], new Set())).toEqual({
+        catchingUp: false,
+        kept: ['a', 'b', 'c', 'd'],
+        withheld: [],
+      });
+      // Three rows of four: every candidate was read, so nothing can take the dropped page's slot.
+      expect(yield* admitted([full.slice(0, 3)], new Set(['p1']))).toEqual({
+        catchingUp: false,
+        kept: ['b', 'c'],
+        withheld: [],
+      });
+    }),
+  );
+
+  it.effect('reads the group again withholding every rejected Product, at most twice', () =>
+    Effect.gen(function* refills() {
+      const first = [namingHit('a', ['p1']), namingHit('b'), namingHit('c'), namingHit('d')];
+      const refilled = [namingHit('b'), namingHit('c'), namingHit('d'), namingHit('e')];
+      expect(yield* admitted([first, refilled], new Set(['p1']))).toEqual({
+        catchingUp: false,
+        kept: ['b', 'c', 'd', 'e'],
+        withheld: [['p1']],
+      });
+      // Each refill meets a page naming another withdrawn Product; after two the group stays short and catches up.
+      const second = [namingHit('b'), namingHit('c'), namingHit('d'), namingHit('x', ['p2'])];
+      const third = [namingHit('b'), namingHit('c'), namingHit('d'), namingHit('y', ['p3'])];
+      expect(yield* admitted([first, second, third], new Set(['p1', 'p2', 'p3']))).toEqual({
+        catchingUp: true,
+        kept: ['b', 'c', 'd'],
+        withheld: [['p1'], ['p1', 'p2']],
+      });
+    }),
+  );
+
+  it.effect('checks a kept page again with its refill, so a Product withdrawn between the reads is not served', () =>
+    Effect.gen(function* withdrawnBetween() {
+      const first = [namingHit('a', ['p1']), namingHit('b', ['p2']), namingHit('c'), namingHit('d')];
+      const second = [namingHit('b', ['p2']), namingHit('c'), namingHit('d'), namingHit('e')];
+      const third = [namingHit('c'), namingHit('d'), namingHit('e'), namingHit('f')];
+      // `p2` passes the first read's check and is withdrawn before the refill's: `b` goes, and its slot is refilled.
+      expect(yield* admitted([first, second, third], new Set(['p1']), new Set(['p1', 'p2']))).toEqual({
+        catchingUp: false,
+        kept: ['c', 'd', 'e', 'f'],
+        withheld: [['p1'], ['p1', 'p2']],
+      });
+    }),
+  );
+
+  it.effect('catches up without a read when more Products are rejected than Core withholds in one read', () =>
+    Effect.gen(function* overBound() {
+      const named = Array.from({ length: 31 }, (_, index) => `p${String(index + 1)}`);
+      const first = [
+        namingHit('a', named.slice(0, 30)),
+        namingHit('b', named.slice(30)),
+        namingHit('c'),
+        namingHit('d'),
+      ];
+      expect(yield* admitted([first], new Set(named))).toEqual({ catchingUp: true, kept: ['c', 'd'], withheld: [] });
+    }),
+  );
+});
+
 const otherCategoryId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
 const incarnationId = '11111111-1111-4111-8111-111111111111';
 const nowMs = 1_800_000_000_000;
@@ -287,9 +424,9 @@ const categoryAnswer = (input: {
 });
 
 const contentAnswer = (oldestChangeAt: number | null, useKeys: readonly string[]) => ({
+  hits: useKeys.map((key) => ({ publicationScope: 'TENANT', useKey: key })),
   oldestChangeAt,
   position: '0',
-  useKeys,
 });
 
 describe('releasing group hits through the owners keyed checks', () => {
@@ -302,10 +439,11 @@ describe('releasing group hits through the owners keyed checks', () => {
             { categoryId, labelRevision: 1, title: 'Židle' },
             { categoryId: otherCategoryId, labelRevision: 2, title: 'Stoly' },
           ],
+          limit: 2,
           pointer: categories,
         },
       };
-      expect(groupHitQuestion(presented, languageTag)).toEqual({
+      expect(groupHitQuestion(presented, shop)).toEqual({
         categories: { ids: [categoryId, otherCategoryId], labelRevisions: [1, 2], unitId: categories.unitId },
         languageTag,
       });
@@ -320,7 +458,7 @@ describe('releasing group hits through the owners keyed checks', () => {
           content: null,
           contentUnit: null,
         },
-        { languageTag, now: DateTime.makeUnsafe(nowMs), tenantId },
+        { languageTag, now: DateTime.makeUnsafe(nowMs), storefrontAppId, tenantId },
       );
       expect(Option.isSome(released)).toBe(true);
       const value = Option.getOrThrow(released);
@@ -351,13 +489,27 @@ describe('releasing group hits through the owners keyed checks', () => {
       const content = yield* pointerOf('CONTENT', '7c000000-0000-4000-8000-000000000002');
       const presented: PresentedGroups = {
         content: {
-          hits: [{ contentId, revisionId, title: 'Židle zahradní', useKey, variantId }],
+          hits: [
+            {
+              contentId,
+              productIds: [],
+              publicationScope: 'TENANT',
+              revisionId,
+              title: 'Židle zahradní',
+              useKey,
+              variantId,
+            },
+          ],
+          limit: 2,
           pointer: content,
         },
       };
-      expect(groupHitQuestion(presented, languageTag)).toEqual({
+      expect(groupHitQuestion(presented, shop)).toEqual({
         content: {
+          pageChoice: shopChoice,
+          publicationScopes: ['TENANT'],
           revisionIds: [revisionId],
+          storefrontAppId,
           unitId: content.unitId,
           useKeys: [useKey],
           variantIds: [variantId],
@@ -372,7 +524,7 @@ describe('releasing group hits through the owners keyed checks', () => {
           content: contentAnswer(null, [useKey]),
           contentUnit: { nextEdgeMs: null, profileFingerprint: content.profileFingerprint },
         },
-        { languageTag, now: DateTime.makeUnsafe(nowMs), tenantId },
+        { languageTag, now: DateTime.makeUnsafe(nowMs), storefrontAppId, tenantId },
       );
       expect(Option.isSome(released)).toBe(true);
       expect(Option.getOrThrow(released)).toEqual({
@@ -389,7 +541,7 @@ describe('releasing group hits through the owners keyed checks', () => {
               language: languageTag,
               pageUse: useKey,
               publicationRevision: revisionId,
-              publicationScope: 'TENANT',
+              publicationScope: { kind: 'TENANT' },
               representationId: variantId,
             },
             title: 'Židle zahradní',
@@ -404,8 +556,22 @@ describe('releasing group hits through the owners keyed checks', () => {
       const categories = yield* pointerOf('CATEGORIES', '7c000000-0000-4000-8000-000000000001');
       const content = yield* pointerOf('CONTENT', '7c000000-0000-4000-8000-000000000002');
       const presented: PresentedGroups = {
-        categories: { hits: [{ categoryId, labelRevision: 1, title: 'Židle' }], pointer: categories },
-        content: { hits: [{ contentId, revisionId, title: 'Židle zahradní', useKey, variantId }], pointer: content },
+        categories: { hits: [{ categoryId, labelRevision: 1, title: 'Židle' }], limit: 2, pointer: categories },
+        content: {
+          hits: [
+            {
+              contentId,
+              productIds: [],
+              publicationScope: 'TENANT',
+              revisionId,
+              title: 'Židle zahradní',
+              useKey,
+              variantId,
+            },
+          ],
+          limit: 2,
+          pointer: content,
+        },
       };
       const observed = (overrides: Partial<GroupHitObservation>): GroupHitObservation => ({
         categories: categoryAnswer({ hits: [{ categoryId, label: 'Židle' }], oldestImpactAt: null }),
@@ -415,7 +581,12 @@ describe('releasing group hits through the owners keyed checks', () => {
         ...overrides,
       });
       const release = (observation: GroupHitObservation) =>
-        releaseGroupHits(presented, observation, { languageTag, now: DateTime.makeUnsafe(nowMs), tenantId });
+        releaseGroupHits(presented, observation, {
+          languageTag,
+          now: DateTime.makeUnsafe(nowMs),
+          storefrontAppId,
+          tenantId,
+        });
       expect(Option.isSome(release(observed({})))).toBe(true);
       expect(
         Option.isSome(
@@ -473,6 +644,7 @@ describe('releasing group hits through the owners keyed checks', () => {
             { categoryId, labelRevision: 1, title: 'Židle' },
             { categoryId: otherCategoryId, labelRevision: 2, title: 'Stoly' },
           ],
+          limit: 2,
           pointer: categories,
         },
       };
@@ -501,7 +673,7 @@ describe('releasing group hits through the owners keyed checks', () => {
           return Effect.succeed(answer);
         },
       };
-      const release = groupRelease(presented, { languageTag, tenantId });
+      const release = groupRelease(presented, { languageTag, storefrontAppId, tenantId });
       expect(Option.isNone(release.released())).toBe(true);
       yield* release.read({ groupHits: checks });
       expect(Option.isSome(release.released())).toBe(true);
@@ -509,7 +681,7 @@ describe('releasing group hits through the owners keyed checks', () => {
       yield* release.read({ groupHits: checks });
       expect(reads).toBe(2);
       expect(Option.isNone(release.released())).toBe(true);
-      const withoutChecks = groupRelease(presented, { languageTag, tenantId });
+      const withoutChecks = groupRelease(presented, { languageTag, storefrontAppId, tenantId });
       yield* withoutChecks.read({});
       expect(Option.isNone(withoutChecks.released())).toBe(true);
     }),
@@ -572,6 +744,7 @@ const groupPointer = (group: GroupName, groupOptions: SearchOptions) =>
     options: groupOptions,
   }).pipe(
     Effect.map((profile): DiscoveryGroupPointer => ({
+      pageChoice: group === 'CONTENT' ? Option.some(shopChoice) : Option.none(),
       profile,
       profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
       unitId: Schema.decodeUnknownSync(GroupUnitIdSchema)(groupUnitIds[group]),
@@ -598,6 +771,8 @@ const groupDocument = (group: GroupName, title: string, index: number, texts: re
         : contentGroupDocument(
             {
               contentId: contentIdOf(index),
+              namedCatalog: { productIds: [], variantIds: [] },
+              publicationScope: 'TENANT',
               revisionId: revisionIdOf(index),
               texts,
               title: Option.some(title),
@@ -677,7 +852,7 @@ const searchGroup = Effect.fnUntraced(function* searchGroup(
     Result.getOrThrow(
       buildStructuredIndexDocument({
         binding: bindingOf,
-        document: groupDocument(group, title, titles.length - position, texts)(bindingOf),
+        document: groupDocument(group, title, titles.length - position, texts.slice(position, position + 1))(bindingOf),
         keyIds: new Map(),
         lexicon: relevanceLexicon,
       }),
@@ -767,11 +942,11 @@ describe('Category and Content groups from the index', () => {
       }),
     );
 
-    it.effect(`${group} stops at the effective limit`, () =>
+    it.effect(`${group} keeps a second ranked window for owner rejection`, () =>
       Effect.gen(function* limitOrder() {
         const { tiers, titles } = yield* searchGroup(group, 'zidle', ranked, 2);
-        expect(titles).toEqual(ranked.slice(0, 2));
-        expect(tiers).toEqual(['exact_title', 'direct']);
+        expect(titles).toEqual(ranked.slice(0, 4));
+        expect(tiers).toEqual(['exact_title', 'direct', 'morphology', 'synonym']);
       }),
     );
 
@@ -789,9 +964,7 @@ describe('Category and Content groups from the index', () => {
     );
   }
 
-  const textOn = relevanceOptions.fields.map((field) =>
-    field.key.kind === 'CONTENT_TEXT' ? { ...field, enabled: true } : field,
-  );
+  const textOn = discoveryDefaultsV2.options.fields;
 
   it.effect('finds an article by its summary only while Content text is on', () =>
     Effect.gen(function* contentTextOnly() {
@@ -799,8 +972,56 @@ describe('Category and Content groups from the index', () => {
         'Návod k údržbě dřevěného stolu',
       ]);
       expect(titles).toEqual(['Péče']);
-      const withoutText = yield* searchGroup('CONTENT', 'udrzbe', ['Péče'], 24, {}, ['Návod k údržbě dřevěného stolu']);
+      const textOff = discoveryDefaultsV1.options.fields;
+      const enabledUnit = yield* groupPointer('CONTENT', { ...relevanceOptions, fields: textOn });
+      const disabledUnit = yield* groupPointer('CONTENT', { ...relevanceOptions, fields: textOff });
+      expect(enabledUnit.profileFingerprint).not.toBe(disabledUnit.profileFingerprint);
+      const withoutText = yield* searchGroup('CONTENT', 'udrzbe', ['Péče'], 24, { fields: textOff }, [
+        'Návod k údržbě dřevěného stolu',
+      ]);
       expect(withoutText.titles).toEqual([]);
+    }),
+  );
+
+  it.effect('ranks a direct Content title match before a direct summary match in either input order', () =>
+    Effect.gen(function* contentTitleFirst() {
+      const title = 'Vše o údržbě stolu';
+      const summary = 'Návod k údržbě dřevěného stolu';
+      const textOptions = { fields: textOn };
+      const first = yield* searchGroup('CONTENT', 'udrzbe', [title, 'Péče'], 24, textOptions, ['', summary]);
+      const last = yield* searchGroup('CONTENT', 'udrzbe', ['Péče', title], 24, textOptions, [summary, '']);
+      expect(first.titles).toEqual([title, 'Péče']);
+      expect(last.titles).toEqual([title, 'Péče']);
+      // Both are direct matches: the title's field weight orders them, not the input order.
+      expect([first.tiers, last.tiers]).toEqual([
+        ['direct', 'direct'],
+        ['direct', 'direct'],
+      ]);
+    }),
+  );
+
+  it.effect('ranks a direct Content summary ahead of a title found only by a word form or a typo in v2', () =>
+    Effect.gen(function* directSummary() {
+      const { fields } = discoveryDefaultsV2.options;
+      const cases = [
+        // `židlemi` is a word form of `židle` in the fixture lexicon.
+        { query: 'zidle', summary: 'Návod k výběru židle', tier: 'morphology', title: 'Sklad se židlemi' },
+        // `údržba` is no fixture lexeme; it is one edit away from `udrzbe`.
+        { query: 'udrzbe', summary: 'Návod k údržbě dřevěného stolu', tier: 'typo', title: 'Údržba stolu' },
+      ] as const;
+      for (const { query, summary, tier, title } of cases) {
+        const first = yield* searchGroup('CONTENT', query, [title, 'Péče'], 24, { fields }, ['', summary]);
+        const last = yield* searchGroup('CONTENT', query, ['Péče', title], 24, { fields }, [summary, '']);
+        // The tier decides before the field (#1640): a direct text match outranks the title's weaker reason.
+        expect([first.titles, last.titles]).toEqual([
+          ['Péče', title],
+          ['Péče', title],
+        ]);
+        expect([first.tiers, last.tiers]).toEqual([
+          ['direct', tier],
+          ['direct', tier],
+        ]);
+      }
     }),
   );
 

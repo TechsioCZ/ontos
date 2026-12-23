@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
@@ -67,6 +67,7 @@ const inputFor = Effect.fn('test.inheritanceInput')(function* inputFor(tenantOpt
           groupUnits: [],
           metricBindings: {},
           metrics: [],
+          pageChoice: Option.none(),
           servingLaneId: null,
           sliceId: ReadinessSliceIdSchema.make(`slice-${storefrontAppId}`),
           state: 'ACTIVE',

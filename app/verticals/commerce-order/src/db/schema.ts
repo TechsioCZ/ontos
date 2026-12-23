@@ -1,8 +1,24 @@
 import { tenantLegalEntityRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
-import { check, foreignKey, index, integer, jsonb, pgSchema, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  check,
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgSchema,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from 'drizzle-orm/pg-core';
 import type { Schema } from 'effect';
 import type { AnyPgColumn, PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
+
+import type { CommittedOrderSchema } from '../../shared/domain/order-commitment.ts';
 
 export const COMMERCE_ORDER_SCHEMA_NAME = 'commerce_order';
 export const commerceOrderSchema = pgSchema(COMMERCE_ORDER_SCHEMA_NAME);
@@ -100,13 +116,30 @@ const commitmentTables = {
       ...scopeColumns(),
       approvalRequestId: text('approval_request_id').notNull(),
       attemptId: text('attempt_id').notNull(),
+      /** The snapshot's `committedAt`, as a column so that exports can filter and order on an index. */
+      committedAt: timestamp('committed_at', { withTimezone: true }).notNull(),
       orderId: text('order_id').notNull(),
-      snapshot: jsonb('snapshot').$type<Readonly<Record<string, Schema.Json>>>().notNull(),
+      orderNumber: text('order_number').notNull(),
+      snapshot: jsonb('snapshot')
+        .$type<
+          Readonly<Record<string, Schema.Json>> & {
+            readonly acceptedAt: typeof CommittedOrderSchema.fields.acceptedAt.Encoded;
+          }
+        >()
+        .notNull(),
     },
     (table): PgTableExtraConfigValue[] => [
       unique('order_orders_scope_id_uk').on(table.tenantId, table.legalEntityId, table.orderId),
       unique('order_orders_attempt_uk').on(table.tenantId, table.legalEntityId, table.attemptId),
       unique('order_orders_approval_request_uk').on(table.tenantId, table.legalEntityId, table.approvalRequestId),
+      unique('order_orders_number_uk').on(table.tenantId, table.legalEntityId, table.orderNumber),
+      index('order_orders_commit_time_idx').on(
+        table.tenantId,
+        table.legalEntityId,
+        table.committedAt,
+        table.orderNumber,
+      ),
+      check('order_orders_number_ck', sql`${table.orderNumber} ~ '^[0-9]{10}$'`),
       foreignKey({
         columns: [table.tenantId, table.legalEntityId, table.attemptId],
         foreignColumns: [
@@ -126,6 +159,57 @@ const commitmentTables = {
   ],
 };
 export const { commitmentAttempts, committedOrders } = commitmentTables;
+
+/** The last order number each selling Legal Entity gave out. Gaps are allowed; numbers never repeat. */
+export const orderNumberSequences = commerceOrderSchema.table.withRLS(
+  'order_number_sequences',
+  {
+    ...scopeColumns(),
+    lastValue: bigint('last_value', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    unique('order_number_sequences_scope_uk').on(table.tenantId, table.legalEntityId),
+    check('order_number_sequences_value_ck', sql`${table.lastValue} > 0`),
+    ...tenantLegalEntityRlsPolicies('order_number_sequences', table.tenantId, table.legalEntityId),
+  ],
+);
+
+/**
+ * Invoices the ERP issued for a committed Order, stored as the ERP states them. The ERP stays the issuer: these are
+ * not Billing Documents and have no lifecycle, so a later import of the same key overwrites the row.
+ */
+export const orderInvoices = commerceOrderSchema.table.withRLS(
+  'order_invoices',
+  {
+    ...scopeColumns(),
+    amount: numeric('amount').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    currencyCode: text('currency_code').notNull(),
+    invoiceNumber: text('invoice_number').notNull(),
+    issuedAt: date('issued_at', { mode: 'string' }).notNull(),
+    orderNumber: text('order_number').notNull(),
+    sourceIssuerId: text('source_issuer_id').notNull(),
+    sourceRecordId: text('source_record_id').notNull(),
+    sourceRecordNamespace: text('source_record_namespace').notNull(),
+    sourceRouteScope: text('source_route_scope').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    unique('order_invoices_identity_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.orderNumber,
+      table.invoiceNumber,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.orderNumber],
+      foreignColumns: [committedOrders.tenantId, committedOrders.legalEntityId, committedOrders.orderNumber],
+      name: 'order_invoices_order_fk',
+    }).onDelete('restrict'),
+    check('order_invoices_currency_ck', sql`${table.currencyCode} ~ '^[A-Z]{3}$'`),
+    ...tenantLegalEntityRlsPolicies('order_invoices', table.tenantId, table.legalEntityId),
+  ],
+);
 
 /** Created atomically with the Order. Recovery retries this exact CCC consumption intent. */
 export const consumptionObligations = commerceOrderSchema.table.withRLS(
@@ -230,6 +314,8 @@ export const COMMERCE_ORDER_TABLES = [
   committedOrders,
   consumptionObligations,
   commitmentHistory,
+  orderNumberSequences,
+  orderInvoices,
 ] as const;
 export const COMMERCE_ORDER_TABLE_INVENTORY = [
   'gateway_assertion_redemptions',
@@ -239,6 +325,8 @@ export const COMMERCE_ORDER_TABLE_INVENTORY = [
   'committed_orders',
   'consumption_obligations',
   'commitment_history',
+  'order_number_sequences',
+  'order_invoices',
 ] as const;
 export const commerceOrderRelations = defineRelations({
   acceptanceBundles,
@@ -248,4 +336,6 @@ export const commerceOrderRelations = defineRelations({
   consumptionObligations,
   finalizationIntents,
   gatewayAssertionRedemptions,
+  orderInvoices,
+  orderNumberSequences,
 });

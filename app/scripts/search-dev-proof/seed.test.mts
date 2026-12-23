@@ -60,8 +60,10 @@ const exercise = (
           reply({
             category: {
               categoryRef,
+              hidden: false,
               lifecycle: 'ACTIVE',
               name: Schema.decodeUnknownSync(Schema.String)(body['name']),
+              position: 0,
               revision: 1,
             },
             changed: true,

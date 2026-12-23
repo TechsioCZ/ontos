@@ -21,6 +21,8 @@ import {
   products,
   variantUnitDivisibility,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { effectiveQuantityContent } from './package-persistence.ts';
 
@@ -116,22 +118,27 @@ const changedCandidateSources = (
 ): boolean => expected !== undefined && changedSources(expected, actual);
 
 const readSelectionBasis = Effect.fn('CatalogQuantityPreparation.readSelectionBasis')(
-  function* readSelectionBasisOperation(transaction: ScopedTransaction, tenantId: string, selection: CatalogSelection) {
-    const [product] = yield* transaction
-      .select()
-      .from(products)
-      .where(and(eq(products.tenantId, tenantId), eq(products.productId, selection.productRef.resourceId)))
-      .limit(1);
+  function* readSelectionBasisOperation(
+    transaction: ScopedTransaction,
+    tenantId: string,
+    selection: CatalogSelection,
+    rows: CatalogRows,
+  ) {
+    const [product] = yield* rows.read(
+      'products',
+      { productId: selection.productRef.resourceId, tenantId },
+      (condition) => transaction.select().from(products).where(condition).limit(1),
+      wholeRow,
+    );
     if (product === undefined) {
       return failure('INDETERMINATE', 'Product basis is missing');
     }
-    const [variant] = yield* transaction
-      .select()
-      .from(productVariants)
-      .where(
-        and(eq(productVariants.tenantId, tenantId), eq(productVariants.variantId, selection.variantRef.resourceId)),
-      )
-      .limit(1);
+    const [variant] = yield* rows.read(
+      'productVariants',
+      { tenantId, variantId: selection.variantRef.resourceId },
+      (condition) => transaction.select().from(productVariants).where(condition).limit(1),
+      wholeRow,
+    );
     if (variant === undefined) {
       return failure('INDETERMINATE', 'Variant basis is missing');
     }
@@ -192,6 +199,7 @@ const readUnitBasis = Effect.fn('CatalogQuantityPreparation.readUnitBasis')(func
   tenantId: string,
   targetId: string,
   isPackage: boolean,
+  rows: CatalogRows,
 ) {
   const [target] = isPackage
     ? yield* transaction
@@ -204,36 +212,33 @@ const readUnitBasis = Effect.fn('CatalogQuantityPreparation.readUnitBasis')(func
           ),
         )
         .limit(1)
-    : yield* transaction
-        .select()
-        .from(variantUnitDivisibility)
-        .where(and(eq(variantUnitDivisibility.tenantId, tenantId), eq(variantUnitDivisibility.variantId, targetId)))
-        .limit(1);
+    : yield* rows.read(
+        'variantUnitDivisibility',
+        { tenantId, variantId: targetId },
+        (condition) => transaction.select().from(variantUnitDivisibility).where(condition).limit(1),
+        wholeRow,
+      );
   if (target === undefined || !validRevision(target.currentRevision)) {
     return failure('INDETERMINATE', 'Target Unit or divisibility revision is missing');
   }
-  const [unit] = yield* transaction
-    .select()
-    .from(productUnits)
-    .where(and(eq(productUnits.tenantId, tenantId), eq(productUnits.unitId, target.unitId)))
-    .limit(1);
+  const [unit] = yield* rows.read(
+    'productUnits',
+    { tenantId, unitId: target.unitId },
+    (condition) => transaction.select().from(productUnits).where(condition).limit(1),
+    wholeRow,
+  );
   if (unit === undefined || !validRevision(unit.currentRuleRevision)) {
     return failure('INDETERMINATE', 'Product Unit basis is missing');
   }
   if (unit.lifecycleState !== 'ACTIVE') {
     return failure('INVALID', 'Product Unit is retired');
   }
-  const [rule] = yield* transaction
-    .select()
-    .from(productUnitRuleRevisions)
-    .where(
-      and(
-        eq(productUnitRuleRevisions.tenantId, tenantId),
-        eq(productUnitRuleRevisions.unitId, unit.unitId),
-        eq(productUnitRuleRevisions.revision, unit.currentRuleRevision),
-      ),
-    )
-    .limit(1);
+  const [rule] = yield* rows.read(
+    'productUnitRuleRevisions',
+    { revision: unit.currentRuleRevision, tenantId, unitId: unit.unitId },
+    (condition) => transaction.select().from(productUnitRuleRevisions).where(condition).limit(1),
+    wholeRow,
+  );
   if (rule === undefined || (rule.rounding !== 'UP' && rule.rounding !== 'DOWN' && rule.rounding !== 'HALF_UP')) {
     return failure('INDETERMINATE', 'Current Unit rule is missing or unusable');
   }
@@ -242,7 +247,11 @@ const readUnitBasis = Effect.fn('CatalogQuantityPreparation.readUnitBasis')(func
 }, Effect.mapError(unavailable));
 
 /** Owner-local candidate preparation. The caller supplies Core's one scoped transaction. */
-export const catalogQuantityPreparationForScope = (transaction: ScopedTransaction, scope: OperationalScope) => ({
+export const catalogQuantityPreparationForScope = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  rows: CatalogRows = queriedCatalogRows,
+) => ({
   prepare: Effect.fn('CatalogQuantityPreparation.prepare')(function* prepare(
     input: CatalogQuantityPreparationRequest,
   ): Effect.fn.Return<CatalogQuantityPreparation, CatalogPersistenceUnavailable> {
@@ -257,14 +266,14 @@ export const catalogQuantityPreparationForScope = (transaction: ScopedTransactio
     if (input.expected !== undefined && changedCandidateSelection(input, input.expected)) {
       return failure('STALE', 'Candidate Catalog selection changed');
     }
-    const selectionBasis = yield* readSelectionBasis(transaction, tenantId, selection);
+    const selectionBasis = yield* readSelectionBasis(transaction, tenantId, selection, rows);
     if ('status' in selectionBasis) {
       return selectionBasis;
     }
     const { packageRevision, product, variant } = selectionBasis;
     const packageId = selection.packageOption?.optionRef.resourceId;
     const targetId = packageId ?? variant.variantId;
-    const unitBasis = yield* readUnitBasis(transaction, tenantId, targetId, packageId !== undefined);
+    const unitBasis = yield* readUnitBasis(transaction, tenantId, targetId, packageId !== undefined, rows);
     if ('status' in unitBasis) {
       return unitBasis;
     }

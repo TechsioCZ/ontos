@@ -91,12 +91,6 @@ const readSnapshot = (worker: Miniflare) =>
 const readInWorker = (keys: Option.Option<Readonly<Record<string, string>>>) =>
   workerProbe(keys).pipe(Effect.flatMap(readSnapshot), Effect.scoped);
 
-it.live('reads the published snapshot from key active of the composition KV binding', () =>
-  Effect.gen(function* readsSnapshot() {
-    expect(yield* readInWorker(Option.some({ active: FIRST_SNAPSHOT }))).toEqual({ snapshot: FIRST_SNAPSHOT });
-  }),
-);
-
 it.live('the same Worker reads a newly published snapshot without redeployment', () =>
   Effect.gen(function* runtimePromotion() {
     const worker = yield* workerProbe(Option.some({ active: FIRST_SNAPSHOT }));

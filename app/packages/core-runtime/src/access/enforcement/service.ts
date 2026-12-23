@@ -198,7 +198,17 @@ const workloadQueryOf = (scope: OperationalScope, actor: GateActor) => ({
 const admitsWorkload = (
   declared: NonNullable<GateInput['carrier']['accessWorkload']>,
   bound: ReadonlySet<string>,
-): boolean => declared.workloads.some((key) => bound.has(key));
+): boolean =>
+  declared.workloads.some((key) => {
+    // Resolution is intentionally disjoint from provider administration, even on a mis-enrolled key.
+    if (
+      (key === 'core.identity-resolver' && bound.has('core.identity-provider')) ||
+      (key === 'core.identity-provider' && bound.has('core.identity-resolver'))
+    ) {
+      return false;
+    }
+    return bound.has(key);
+  });
 
 /**
  * Whether a workload subject may stand for a module call (D6 step 3, workload subject): the carrier's

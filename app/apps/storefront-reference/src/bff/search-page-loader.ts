@@ -1,7 +1,7 @@
 import { useHonoContext } from '@modern-js/server-runtime';
 import { Effect, flow } from 'effect';
 import { serverRuntime } from '../runtime/server-effect-runtime.ts';
-import { searchStateOf } from '../search/search-url.ts';
+import { listingStateOf } from '../search/search-url.ts';
 import type { SearchUrlRead } from '../search/search-url.ts';
 import { encodeAudience } from '../search/search-wire.ts';
 import type { SearchAudienceSchema } from '../search/search-wire.ts';
@@ -17,7 +17,7 @@ export const loadSearchPage = flow(
       const request = useHonoContext().req.raw;
       return {
         audience: encodeAudience(audienceOf(request.headers)),
-        initial: searchStateOf(new URL(request.url).search),
+        initial: listingStateOf(new URL(request.url)),
       };
     }),
   serverRuntime.runPromise,

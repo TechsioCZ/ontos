@@ -11,6 +11,7 @@ import {
   ConsumerProductIdSchema,
   ConsumerVariantIdSchema,
 } from '../consumer/target.ts';
+import { StorefrontSellingLegalEntityIdSchema } from '../context.ts';
 import { NormalizedHostSchema } from '../host.ts';
 import { CanonicalPublicUrlSchema, NormalizedPathSchema } from '../path.ts';
 import { StorefrontApplicationIdentitySchema } from '../identity.ts';
@@ -27,6 +28,15 @@ const exact = <const Fields extends Schema.Struct.Fields>(fields: Fields) => {
 };
 const application = exact(StorefrontApplicationIdentitySchema.fields);
 const contentUse = { contentId: ConsumerContentIdSchema, useKey: UseKeySchema };
+const publicationScope = Schema.Union([
+  exact({ kind: Schema.Literal('TENANT') }),
+  exact({ channel: Schema.Literal('B2C'), kind: Schema.Literal('CHANNEL') }),
+  exact({
+    channel: Schema.Literal('B2C'),
+    kind: Schema.Literal('STOREFRONT'),
+    storefrontAppId: StorefrontApplicationIdentitySchema.fields.storefrontAppId,
+  }),
+]);
 const revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const address = Schema.Struct({
   disposition: Schema.Literals(['CANONICAL', 'PERMANENT', 'TEMPORARY', 'RESERVED', 'GONE']),
@@ -53,12 +63,14 @@ export const StorefrontAddressesRequestSchema = exact({
       contentUses: Schema.optionalKey(Schema.Never),
       language: StorefrontLanguageSchema,
       productIds: Schema.Array(ConsumerProductIdSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+      scopedContentUses: Schema.optionalKey(Schema.Never),
     }),
     Schema.TaggedStruct('LINKS', {
       categoryIds: Schema.Array(ConsumerCategoryIdSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
       contentUses: Schema.optionalKey(Schema.Never),
       language: StorefrontLanguageSchema,
       productIds: Schema.optionalKey(Schema.Never),
+      scopedContentUses: Schema.optionalKey(Schema.Never),
     }),
     exact({
       _tag: Schema.Literal('LINKS'),
@@ -66,6 +78,15 @@ export const StorefrontAddressesRequestSchema = exact({
       contentUses: Schema.Array(exact(contentUse)).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
       language: StorefrontLanguageSchema,
       productIds: Schema.optionalKey(Schema.Never),
+    }),
+    exact({
+      _tag: Schema.Literal('LINKS'),
+      language: StorefrontLanguageSchema,
+      scopedContentUses: Schema.Array(exact({ ...contentUse, publicationScope })).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(100),
+      ),
+      sellingLegalEntityId: StorefrontSellingLegalEntityIdSchema,
     }),
     Schema.TaggedStruct('ADDRESS', { host: NormalizedHostSchema, path: NormalizedPathSchema }),
     Schema.TaggedStruct('TARGET', { language: StorefrontLanguageSchema, target: StorefrontRouteTargetSchema }),
@@ -124,7 +145,9 @@ export const StorefrontAddressesResponseSchema = Schema.Union([
     _tag: Schema.Literal('CONTENT_LINKS'),
     application,
     language: StorefrontLanguageSchema,
-    links: Schema.Array(exact({ ...contentUse, url: CanonicalPublicUrlSchema })).check(Schema.isMaxLength(100)),
+    links: Schema.Array(
+      exact({ ...contentUse, publicationScope: Schema.optionalKey(publicationScope), url: CanonicalPublicUrlSchema }),
+    ).check(Schema.isMaxLength(100)),
     profileRevision: revision,
     revision,
   }),

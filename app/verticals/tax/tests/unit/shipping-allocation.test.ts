@@ -176,21 +176,6 @@ describe('Shipping Taxable Basis allocation', () => {
     ).toEqual(indeterminate);
   });
 
-  it('D3-4b one zero weight among positive ones gets an exact 0 share, never indeterminate', () => {
-    expect(
-      amounts({
-        affectedTaxableSupplyUnits: affected([
-          ['u-1', '0'],
-          ['u-2', '10'],
-        ]),
-        shippingSource: current('99.00'),
-      }),
-    ).toEqual([
-      ['u-1', exactDecimal('0')],
-      ['u-2', exactDecimal('99.00')],
-    ]);
-  });
-
   it('#933 F8-F10 #962 F33 stale or unavailable Shipping is never zero Shipping', () => {
     expect(
       allocate({

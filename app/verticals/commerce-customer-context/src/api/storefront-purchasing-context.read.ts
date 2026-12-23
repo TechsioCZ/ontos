@@ -6,7 +6,7 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { callAnswer, declaredCall } from '@app/core-runtime/sdk';
+import { CallUnavailableSchema, callAnswer, declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { eligibleMarketTuplesOperation } from '@app/commerce-market-catalog/api/eligible-market-tuples';
@@ -163,7 +163,12 @@ const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency
     effectiveAt: observedAt,
     tenantId,
   }).pipe(Effect.mapError(unavailable));
-  const support = callAnswer(yield* context.call('currencySupport', request));
+  const answer = yield* context.call('currencySupport', request);
+  // Distinguish a Pricing outage from a refused call, a broken policy or an unreadable Market.
+  if (Schema.is(CallUnavailableSchema)(answer) && answer.retryable) {
+    return 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE' as const;
+  }
+  const support = callAnswer(answer);
   if (Option.isNone(support) || support.value.outcome !== 'SUPPORTED_CURRENCIES_CURRENT') {
     return yield* unavailable();
   }
@@ -246,12 +251,16 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
     return yield* unavailable();
   }
   const issuedAt = yield* DateTime.now;
-  const { selection: currency, supportedCurrencies } = yield* decideCurrency(
+  const decision = yield* decideCurrency(
     input,
     context,
     { legalEntityId, marketId: marketRef.resourceId, storefrontId: trustedStorefrontId },
     DateTime.formatIso(issuedAt),
   );
+  if (decision === 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE') {
+    return refused(decision);
+  }
+  const { selection: currency, supportedCurrencies } = decision;
   if (!Schema.is(PurchaseCurrencySelectedSchema)(currency)) {
     return refused('CURRENCY_UNAVAILABLE');
   }

@@ -343,6 +343,7 @@ const network = browserNetwork(
         .handle('acceptRetailEnrollmentEvidence', () => Effect.die('Unexpected acceptRetailEnrollmentEvidence'))
         .handle('addContactPoint', () => Effect.die('Unexpected addContactPoint'))
         .handle('addPartyOfficialIdentifier', () => Effect.die('Unexpected addPartyOfficialIdentifier'))
+        .handle('replacePartyOfficialIdentifier', () => Effect.die('Unexpected replacePartyOfficialIdentifier'))
         .handle('archiveParty', () => Effect.die('Unexpected archiveParty'))
         .handle('confirmDuplicateParties', () => Effect.die('Unexpected confirmDuplicateParties'))
         .handle('correctPartyFact', () => Effect.die('Unexpected correctPartyFact'))

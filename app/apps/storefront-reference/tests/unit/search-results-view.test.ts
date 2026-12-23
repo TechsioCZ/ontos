@@ -152,3 +152,50 @@ it('shows stock state without unlabeled quantities or inferred availability', ()
   expect(outage).toContain(labels.search.stock.unavailable);
   expect(outage).not.toContain(labels.search.stock.OUT_OF_STOCK);
 });
+
+const siblingPrice = {
+  amount: '12.34',
+  authority: 'DISPLAY_ONLY',
+  currencyCode: 'USD',
+  evaluatedAt: '2026-01-01T00:00:00Z',
+  outcome: 'PRICED',
+  quantity: '1',
+  taxBasis: 'PRE_TAX',
+  unitId: 'u',
+  variantId: 'red',
+} as const;
+it('identifies a sibling price and whole-product stock without attributing them to the filtered variant', () => {
+  const priced = { ...item, prices: [siblingPrice], stock: { state: 'UNKNOWN', variants: [] } } as const;
+  const answer = { ...page, items: [priced], total: 1 };
+  const product = render({ ...answer, metricScope: 'PRODUCT_LEVEL' });
+  expect(product).toContain('Product from $12.34');
+  expect(product).toContain('Whole product: Stock unknown');
+  expect(product).toContain('red');
+  const matching = render({ ...answer, metricScope: 'MATCHING_SELECTIONS' });
+  expect(matching).toContain('red');
+  expect(matching).not.toContain('Product from');
+  expect(matching).not.toContain('Whole product');
+  const legacy = render(answer);
+  expect(legacy).not.toContain('Product from');
+  expect(legacy).not.toContain('Whole product');
+  expect(legacy).not.toContain('red');
+  expect(legacy).toContain('$12.34');
+  expect(
+    render({
+      ...answer,
+      items: [{ ...priced, exactTarget: { kind: 'variant', variantId: 'red' } }],
+      metricScope: 'PRODUCT_LEVEL',
+    }),
+  ).not.toContain('Product from');
+});
+it('names each product selection without assuming the first price is the lowest', () => {
+  const html = render({
+    ...page,
+    items: [{ ...item, prices: [{ ...siblingPrice, amount: '24.00', variantId: 'blue' }, siblingPrice] }],
+    metricScope: 'PRODUCT_LEVEL',
+    total: 1,
+  });
+  expect(html).toContain(results.productPrices);
+  expect(html).toMatch(/blue.*\$24.*red.*\$12.34/u);
+  expect(html).not.toContain('Product from $24');
+});

@@ -1,3 +1,4 @@
+import { catalogDocumentDisclosureReadApiLive } from './catalog-document-disclosure-read-server.ts';
 import {
   OwnerActionApprovalSchemaErrorLive,
   makeOwnerActionApproveHandler,
@@ -92,6 +93,7 @@ import { bindInitialVariantSourceActionApiLive } from './bind-initial-variant-so
 import { bindInitialVariantSourceRecoveryReadApiLive } from './bind-initial-variant-source-recovery-read-server.ts';
 import { brandCurrentReadApiLive } from './brand-current-read-server.ts';
 import { brandHistoryReadApiLive } from './brand-history-read-server.ts';
+import { catalogCategorySourceReadApiLive } from './catalog-category-source-read-server.ts';
 import { catalogDocumentCurrentReadApiLive } from './catalog-document-current-read-server.ts';
 import { catalogMediaContentReadApiLive } from './catalog-media-content-read-server.ts';
 import { catalogMediaCurrentReadApiLive } from './catalog-media-current-read-server.ts';
@@ -192,11 +194,13 @@ import { productCategoryHistoryReadApiLive } from './product-category-history-re
 import { productDetailReadApiLive } from './product-detail-read-server.ts';
 import { productHistoryReadApiLive } from './product-history-read-server.ts';
 import { productPageReadApiLive } from './product-page-read-server.ts';
+import { productImportStateReadApiLive } from './product-import-state-read-server.ts';
 import { productRelationshipCurrentReadApiLive } from './product-relationship-current-read-server.ts';
 import { productRelationshipHistoryReadApiLive } from './product-relationship-history-read-server.ts';
 import { productSizeCurrentReadApiLive } from './product-size-current-read-server.ts';
 import { productTypeDetailReadApiLive } from './product-type-detail-read-server.ts';
 import { productUnitDetailReadApiLive } from './product-unit-detail-read-server.ts';
+import { productUnitsByCodeReadApiLive } from './product-units-by-code-read-server.ts';
 import { productVariantSnapshotReadApiLive } from './product-variant-snapshot-read-server.ts';
 import { promotePackageDefinitionActionApiLive } from './promote-package-definition-action-server.ts';
 import { promotePackageDefinitionRecoveryReadApiLive } from './promote-package-definition-recovery-read-server.ts';
@@ -209,6 +213,8 @@ import { reactivateBrandRecoveryReadApiLive } from './reactivate-brand-recovery-
 import { reactivateControlledAttributeValueActionApiLive } from './reactivate-controlled-attribute-value-action-server.ts';
 import { reactivateControlledAttributeValueRecoveryReadApiLive } from './reactivate-controlled-attribute-value-recovery-read-server.ts';
 import { reactivateProductActionApiLive } from './reactivate-product-action-server.ts';
+import { reactivateProductCategoryActionApiLive } from './reactivate-product-category-action-server.ts';
+import { reactivateProductCategoryRecoveryReadApiLive } from './reactivate-product-category-recovery-read-server.ts';
 import { reactivateProductRecoveryReadApiLive } from './reactivate-product-recovery-read-server.ts';
 import { reactivateVariantActionApiLive } from './reactivate-variant-action-server.ts';
 import { reactivateVariantRecoveryReadApiLive } from './reactivate-variant-recovery-read-server.ts';
@@ -280,18 +286,22 @@ import { selectionEvidenceReadApiLive } from './selection-evidence-read-server.t
 import { selectionStockMeaningReadApiLive } from './selection-stock-meaning-read-server.ts';
 import { setCompositionCurrentReadApiLive } from './set-composition-current-read-server.ts';
 import { setCompositionHistoryReadApiLive } from './set-composition-history-read-server.ts';
-import { setPackageOptionTaxCategoryActionApiLive } from './set-package-option-tax-category-action-server.ts';
-import { setPackageOptionTaxCategoryRecoveryReadApiLive } from './set-package-option-tax-category-recovery-read-server.ts';
 import { setPackageOptionNameActionApiLive } from './set-package-option-name-action-server.ts';
 import { setPackageOptionNameRecoveryReadApiLive } from './set-package-option-name-recovery-read-server.ts';
+import { setPackageOptionTaxCategoryActionApiLive } from './set-package-option-tax-category-action-server.ts';
+import { setPackageOptionTaxCategoryRecoveryReadApiLive } from './set-package-option-tax-category-recovery-read-server.ts';
 import { setProductAttributeValuesActionApiLive } from './set-product-attribute-values-action-server.ts';
 import { setProductAttributeValuesRecoveryReadApiLive } from './set-product-attribute-values-recovery-read-server.ts';
 import { setProductBrandActionApiLive } from './set-product-brand-action-server.ts';
 import { setProductBrandRecoveryReadApiLive } from './set-product-brand-recovery-read-server.ts';
+import { setProductCategoryAssignmentsActionApiLive } from './set-product-category-assignments-action-server.ts';
+import { setProductCategoryAssignmentsRecoveryReadApiLive } from './set-product-category-assignments-recovery-read-server.ts';
 import { setProductLocalizedFactsActionApiLive } from './set-product-localized-facts-action-server.ts';
 import { setProductLocalizedFactsRecoveryReadApiLive } from './set-product-localized-facts-recovery-read-server.ts';
 import { setProductManufacturerActionApiLive } from './set-product-manufacturer-action-server.ts';
 import { setProductManufacturerRecoveryReadApiLive } from './set-product-manufacturer-recovery-read-server.ts';
+import { setProductSupplementaryFactsActionApiLive } from './set-product-supplementary-facts-action-server.ts';
+import { setProductSupplementaryFactsRecoveryReadApiLive } from './set-product-supplementary-facts-recovery-read-server.ts';
 import { setProductTypeActionApiLive } from './set-product-type-action-server.ts';
 import { setProductTypeRecoveryReadApiLive } from './set-product-type-recovery-read-server.ts';
 import { setProductUnitTargetDivisibilityActionApiLive } from './set-product-unit-target-divisibility-action-server.ts';
@@ -304,6 +314,8 @@ import { skuLookupReadApiLive } from './sku-lookup-read-server.ts';
 import { updateProductActionApiLive } from './update-product-action-server.ts';
 import { updateProductRecoveryReadApiLive } from './update-product-recovery-read-server.ts';
 import { variantDetailReadApiLive } from './variant-detail-read-server.ts';
+import { variantCodesReadApiLive } from './variant-codes-read-server.ts';
+import { variantGtinAssignmentsReadApiLive } from './variant-gtin-assignments-read-server.ts';
 import { variantHistoryReadApiLive } from './variant-history-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -560,8 +572,14 @@ export const makeCatalogApiRuntime = (
     ),
     brandCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     brandHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogCategorySourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogDocumentCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogMediaContentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogDocumentDisclosureReadApiLive.pipe(
+      GovernedReadLayer.provide(governedReadRuntimeLive),
+      // the one outbound call of that decision: Core Media's answer about the asset, asked of the Shell (#1791)
+      Layer.provide(nativeHttpClientLive),
+    ),
     catalogMediaCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogProductInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogPublicationSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -747,11 +765,13 @@ export const makeCatalogApiRuntime = (
     productDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    productImportStateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productRelationshipCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productRelationshipHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productSizeCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productTypeDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productUnitDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    productUnitsByCodeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productVariantSnapshotReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     promotePackageDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     promotePackageDefinitionRecoveryReadApiLive.pipe(
@@ -780,6 +800,8 @@ export const makeCatalogApiRuntime = (
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(governedActionRuntimeLive),
     ),
+    reactivateProductCategoryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    reactivateProductCategoryRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     reactivateVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reactivateVariantRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
@@ -969,6 +991,8 @@ export const makeCatalogApiRuntime = (
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(governedActionRuntimeLive),
     ),
+    setProductCategoryAssignmentsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    setProductCategoryAssignmentsRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductLocalizedFactsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setProductLocalizedFactsRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
@@ -979,6 +1003,8 @@ export const makeCatalogApiRuntime = (
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(governedActionRuntimeLive),
     ),
+    setProductSupplementaryFactsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    setProductSupplementaryFactsRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductTypeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setProductTypeRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
@@ -1006,6 +1032,8 @@ export const makeCatalogApiRuntime = (
       Layer.provide(governedActionRuntimeLive),
     ),
     variantDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    variantCodesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    variantGtinAssignmentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     variantHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(

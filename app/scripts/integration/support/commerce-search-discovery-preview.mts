@@ -15,9 +15,9 @@ import { issueDelegatedGatewayContext } from '../../../packages/shared-contracts
 import {
   GuestPreviewForbiddenProblemSchema,
   GuestPreviewResponseSchema,
-} from '../../../verticals/commerce-search/shared/apis/guest-preview.ts';
+} from '../../../packages/commerce-search-contracts/src/apis/guest-preview.ts';
 import { StaffPreviewAuthorizeRequestSchema } from '../../../verticals/commerce-search/shared/apis/staff-preview-authorize.ts';
-import { executeGuestPreviewWithAuthorization } from '../../../verticals/commerce-search/src/api/guest-preview-client.ts';
+import { executeGuestPreviewWithAuthorization } from '../../../packages/commerce-search-contracts/src/api/guest-preview-client.ts';
 import { executeStaffPreviewAuthorizeWithAuthorization } from '../../../verticals/commerce-search/src/api/staff-preview-authorize-client.ts';
 import { discoveryDefaultGroupOrder, discoveryRankingCorpus } from './commerce-search-discovery-expected.mts';
 

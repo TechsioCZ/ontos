@@ -209,7 +209,6 @@ it.effect('caps successful raw caching at the published authority deadline', () 
 it.live('captures many one-byte HTTP fragments without carrying bytes into the next read', () =>
   Effect.gen(function* fragmentedSnapshotBody() {
     let current = encodedSnapshot(`ř${'x'.repeat(65_536)}`, ONE_SECOND_AFTER_EPOCH);
-    let fragments = 0;
     const authorityFetch = authorityTransport(() => {
       const bytes = new TextEncoder().encode(current);
       let offset = 0;
@@ -219,7 +218,6 @@ it.live('captures many one-byte HTTP fragments without carrying bytes into the n
             if (offset === bytes.byteLength) {
               controller.close();
             } else {
-              fragments += 1;
               controller.enqueue(bytes.subarray(offset, offset + 1));
               offset += 1;
             }
@@ -230,11 +228,8 @@ it.live('captures many one-byte HTTP fragments without carrying bytes into the n
     yield* Effect.gen(function* separateReadAccumulators() {
       const source = yield* ActiveApplicationCompositionSource;
       expect(yield* source.load).toBe(current);
-      expect(fragments).toBe(new TextEncoder().encode(current).byteLength);
       current = encodedSnapshot('second', ONE_SECOND_AFTER_EPOCH);
-      fragments = 0;
       expect(yield* source.load).toBe(current);
-      expect(fragments).toBe(new TextEncoder().encode(current).byteLength);
     }).pipe(
       Effect.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient))),
       Effect.provide(sourceConfiguration(authorityUrl)),

@@ -1,3 +1,6 @@
+import { basketRef } from '../../search-evidence/withdrawal.mts';
+import type { WithdrawalObservation } from '../../search-evidence/withdrawal.mts';
+import { discoveryListing } from './commerce-search-discovery-answers.mts';
 import { createHash } from 'node:crypto';
 import { buildApplicationCompositionCatalog } from '@app/core-runtime';
 import type { ApplicationComposition } from '@app/core-runtime';
@@ -14,6 +17,7 @@ import {
   SearchEvidenceDecodeError,
   searchEvidenceRowKey,
 } from '../../search-evidence/schema.mts';
+import type { SearchEvidenceObservedSafeFieldsSchema } from '../../search-evidence/schema.mts';
 import { discoveryMaximumPolicyRevision, maximumPolicyCaseCount } from './commerce-search-discovery-maximum.mts';
 import type { DiscoveryMaximumPolicyProof } from './commerce-search-discovery-maximum.mts';
 import { discoveryFieldsetRevision } from './commerce-search-discovery-fieldset.mts';
@@ -48,7 +52,11 @@ import { isDiscoveryGtinProof } from './commerce-search-discovery-code-evidence.
 import type { DiscoveryGtinProof } from './commerce-search-discovery-code-evidence.mts';
 import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
-import { isDiscoveryHiddenProof } from './commerce-search-discovery-hidden.mts';
+import {
+  discoveryAfterHiddenRevision,
+  discoveryHiddenRevision,
+  isDiscoveryHiddenProof,
+} from './commerce-search-discovery-hidden.mts';
 import type { DiscoveryHiddenProof } from './commerce-search-discovery-hidden.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
@@ -235,7 +243,7 @@ const scenarios = {
   tenantB: { ...isolation, key: tenantBScenarioKey },
   unavailable: { ...outcomes, key: unavailableScenarioKey },
 } as const;
-const owners = new Map([
+const commonOwners = new Map([
   ['assortment', 'commerce.assortment'],
   ['catalog', 'commerce.catalog'],
   ['commerce-cart', 'commerce.cart'],
@@ -245,6 +253,13 @@ const owners = new Map([
   ['commerce-storefront-api', 'commerce.storefront-api'],
   ['content', 'commerce.content'],
   ['storefront-registry', 'commerce.storefront-registry'],
+]);
+const metricOwners = new Map([
+  ...commonOwners,
+  ['availability', 'commerce.availability'],
+  ['inventory', 'commerce.inventory'],
+  ['pricing', 'commerce.pricing'],
+  ['price-group-catalog', 'pricing.price-group-catalog'],
 ]);
 const oracle = { id: 'guest-czech-mug', revision: 1 } as const;
 const facts = discoveryExpectedFacts[oracle.id][oracle.revision];
@@ -361,7 +376,7 @@ type DiscoveryJourney = TenantObservation &
 type RestoredObservation = RankingObservation &
   TenantObservation &
   ProductsOnlyObservation &
-  Pick<DiscoveryJourney, 'englishProjectionRevision' | 'limitProductIds'>;
+  Pick<DiscoveryJourney, 'englishProjectionRevision' | 'hiddenProof' | 'limitProductIds'>;
 type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
     | (Pick<
@@ -765,6 +780,9 @@ const usesProductsOnlyPolicy = (input: DiscoveryAnswers) =>
   input.scenario === 'localeChanged';
 
 const verifiedConfiguration = (input: ConfigurationInput) => {
+  if (input.scenario === 'hidden') {
+    return discoveryHiddenRevision(input.hiddenProof, input);
+  }
   if (input.scenario === 'preview') {
     return discoveryPreviewRevision(input.configurationProof, input.groupsProof, {
       compositionRevision: input.composition.revision,
@@ -784,9 +802,10 @@ const verifiedConfiguration = (input: ConfigurationInput) => {
     input.scenario === 'allOmitted'
   ) {
     const restored = discoveryRankingRestoredConfiguration(input.rankingProof, input);
-    return restored === null
+    return restored === null ||
+      discoveryConfigurationRevision(restored, input.groupsProof, input.composition.revision) === null
       ? null
-      : discoveryConfigurationRevision(restored, input.groupsProof, input.composition.revision);
+      : discoveryAfterHiddenRevision(input.hiddenProof, restored);
   }
   if (input.scenario === 'maximum') {
     return discoveryMaximumPolicyRevision(input.maximumPolicyProof, input);
@@ -888,8 +907,8 @@ const discoveryManifest = Effect.fnUntraced(function* discoveryManifest(input: D
     entry.fixtureId !== fixtureId ||
     entry.scopedFixtureRefs.locale !== scenarioLocale(input) ||
     entry.scopedFixtureRefs.subjectClass !== subject ||
-    composition.modules.length !== owners.size ||
-    composition.modules.some(({ deployment, moduleId }) => owners.get(deployment.appId) !== moduleId)
+    composition.modules.length !== metricOwners.size ||
+    composition.modules.some(({ deployment, moduleId }) => metricOwners.get(deployment.appId) !== moduleId)
   ) {
     return yield* rejected();
   }
@@ -1414,16 +1433,17 @@ const verifyAnswers = Effect.fnUntraced(function* verifyAnswers(input: Discovery
 });
 
 /** Nothing from a D24 payload, including the actual Catalog IDs, leaves this assertion boundary. */
-export const produceDiscoveryEvidence = Effect.fn('Discovery.produceEvidence')(function* produceEvidence(
-  input: DiscoveryEvidenceInput,
+const checkedRow = Effect.fnUntraced(function* checkedRow(
+  { entry, fixture, manifest, pins }: Effect.Success<ReturnType<typeof discoveryManifest>>,
+  artifactRef: string,
+  caseCount: number,
+  observations: typeof SearchEvidenceObservedSafeFieldsSchema.Type,
 ) {
-  const { entry, fixture, manifest, pins } = yield* discoveryManifest(input);
-  const { caseCount, observations } = yield* verifyAnswers(input);
   const { outcomeCodes: _outcomeCodes, reasonCodes: _reasonCodes, ...identity } = entry;
   const row = yield* decodeSearchEvidenceRow({
     ...identity,
     ...manifest.basis,
-    artifactRef: input.artifactRef,
+    artifactRef,
     caseCount,
     observedSafeFields: {
       fixtureRecordRefs: fixture.recordRefs,
@@ -1444,6 +1464,13 @@ export const produceDiscoveryEvidence = Effect.fn('Discovery.produceEvidence')(f
   return { manifest, row };
 });
 
+export const produceDiscoveryEvidence = Effect.fn('Discovery.produceEvidence')(function* produceEvidence(
+  input: DiscoveryEvidenceInput,
+) {
+  const { entry, fixture, manifest, pins } = yield* discoveryManifest(input);
+  const { caseCount, observations } = yield* verifyAnswers(input);
+  return yield* checkedRow({ entry, fixture, manifest, pins }, input.artifactRef, caseCount, observations);
+});
 const decodeBuild = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({ deliveryUnit: Schema.Struct({ buildMarker: Schema.String, sourceRevision: Schema.String }) }),
@@ -1451,6 +1478,34 @@ const decodeBuild = Schema.decodeUnknownEffect(
 );
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const ciNumber = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
+
+const writeNativeEvidence = Effect.fnUntraced(function* writeNativeEvidence(
+  composition: ApplicationComposition,
+  buildSha: string,
+  directory: string,
+  results: readonly (Effect.Success<ReturnType<typeof checkedRow>> & { readonly file: string })[],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* path.fromFileUrl(new URL('../../..', import.meta.url));
+  const { modules, shell } = composition;
+  for (const { deployment } of [shell, ...modules]) {
+    const group = deployment.appId === 'shell-super-app' ? 'apps' : 'verticals';
+    const file = path.join(root, group, deployment.appId, '.output', 'ultramodern-build.json');
+    const { deliveryUnit } = yield* fs
+      .readFileString(file)
+      .pipe(Effect.flatMap(decodeBuild), Effect.mapError(rejected));
+    if (deliveryUnit.sourceRevision !== buildSha || deliveryUnit.buildMarker !== deployment.buildMarker) {
+      return yield* Effect.fail(new Error(`Discovery fixture: stale build for ${deployment.appId}`));
+    }
+  }
+  yield* fs.makeDirectory(directory, { recursive: true });
+  for (const { file, manifest, row } of results) {
+    yield* fs.writeFileString(path.join(directory, file), `${yield* encode(manifest)}\n`, { flag: 'wx' });
+    yield* fs.writeFileString(path.join(directory, row.artifactRef), `${yield* encode(row)}\n`, { flag: 'wx' });
+  }
+  return yield* Effect.void;
+});
 
 /** Every native run checks the complete journey. Only a pinned CI run can publish an acceptance artifact. */
 export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(function* verifyJourney(
@@ -1539,24 +1594,142 @@ export const verifyDiscoveryJourney = Effect.fn('Discovery.verifyJourney')(funct
       ),
     { concurrency: 1 },
   );
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const root = yield* path.fromFileUrl(new URL('../../..', import.meta.url));
-  const { modules, shell } = journey.composition;
-  for (const { deployment } of [shell, ...modules]) {
-    const group = deployment.appId === 'shell-super-app' ? 'apps' : 'verticals';
-    const file = path.join(root, group, deployment.appId, '.output', 'ultramodern-build.json');
-    const { deliveryUnit } = yield* fs
-      .readFileString(file)
-      .pipe(Effect.flatMap(decodeBuild), Effect.mapError(rejected));
-    if (deliveryUnit.sourceRevision !== buildSha || deliveryUnit.buildMarker !== deployment.buildMarker) {
-      return yield* Effect.fail(new Error(`Discovery fixture: stale build for ${deployment.appId}`));
+  return yield* writeNativeEvidence(journey.composition, buildSha, directory.value, results);
+});
+interface BusinessAnswer {
+  readonly status: number;
+  readonly text: string;
+}
+const businessRows = [
+  ['commerce/#1705/H2-05/d24-subject-changed/NATIVE_COMPOSITION', 'subject-changed', 'h2-05-subject-changed'],
+  ['commerce/#1704/H1-02/d24-b2b/NATIVE_COMPOSITION', 'b2b', 'h1-02-b2b'],
+  ['commerce/#1705/H2-02/d24-b2b-a/NATIVE_COMPOSITION', 'b2b-a', 'h2-02-b2b-a'],
+  ['commerce/#1705/H2-02/d24-b2b-b/NATIVE_COMPOSITION', 'b2b-b', 'h2-02-b2b-b'],
+] as const;
+
+/** The company host includes Party Registry, unlike the Guest/Retail composition. */
+export const verifyBusinessJourney = Effect.fnUntraced(function* verifyBusinessJourney(
+  composition: ApplicationComposition,
+  first: string,
+  second: string,
+  answers: {
+    readonly a: readonly BusinessAnswer[];
+    readonly b: readonly BusinessAnswer[];
+    readonly replay: BusinessAnswer;
+    readonly withdrawal: {
+      readonly observations: readonly WithdrawalObservation[];
+      readonly revisions: readonly string[];
+    };
+  },
+) {
+  const required = new Map([...commonOwners, ['party-registry', 'party.registry'] as const]);
+  yield* buildApplicationCompositionCatalog(composition).pipe(Effect.mapError(rejected));
+  if (
+    first === second ||
+    !first ||
+    !second ||
+    composition.modules.length !== required.size ||
+    composition.modules.some(({ deployment, moduleId }) => required.get(deployment.appId) !== moduleId)
+  ) {
+    return yield* rejected();
+  }
+  const directory = yield* Config.option(Config.schema(Schema.NonEmptyString, 'D26_DISCOVERY_EVIDENCE_DIR'));
+  if (Option.isNone(directory)) {
+    return yield* Effect.void;
+  }
+  const buildSha = yield* Config.String('GITHUB_SHA');
+  const run = yield* Config.schema(ciNumber, 'GITHUB_RUN_ID');
+  const attempt = yield* Config.schema(ciNumber, 'GITHUB_RUN_ATTEMPT');
+  const projectionRevision = createHash('sha256')
+    .update(`a:${first}:b:${second}:withdrawal:${answers.withdrawal.revisions.join(':')}`)
+    .digest('hex');
+  const basis = { buildSha, configRevision: composition.revision, projectionRevision, runId: `${run}:${attempt}` };
+  const ownerContractVersions = Object.fromEntries(
+    composition.modules.map(({ moduleId, publicContract }) => [
+      moduleId,
+      `${publicContract.version}:${publicContract.sha256}`,
+    ]),
+  );
+  const withdrawalRows = Effect.fnUntraced(function* withdrawalRows(observations: readonly WithdrawalObservation[]) {
+    const rows = [];
+    for (const { fields, variant } of observations) {
+      const key = `commerce/#1704/H1-02/${variant}/NATIVE_COMPOSITION`;
+      const [scenario, duplicate] = commerceAcceptanceScenariosH.filter(
+        (candidate) => searchEvidenceRowKey(candidate.entry) === key,
+      );
+      if (!scenario || duplicate || scenario.blocker) {
+        return yield* rejected();
+      }
+      const entry = yield* decodeSearchEvidenceInventoryEntry(scenario.entry);
+      const fixture = yield* decodeSearchEvidenceFixtureManifest({
+        fixtureId: entry.fixtureId,
+        fixtureRevision: entry.fixtureRevision,
+        recordRefs: ['buyer-b', 'buyer-c', 'private-b', 'private-c', 'shared', 'guest-only'].map(basketRef),
+      });
+      const name = variant.slice('d24-'.length);
+      const artifactRef = `h1-02-${name}.jsonl`;
+      const pins = { artifactRefs: [artifactRef], disabledFeatures: [], ownerContractVersions };
+      const manifest = {
+        basis,
+        fixtures: [fixture],
+        inventoryRevision: searchAcceptanceInventoryRevision,
+        scenarios: { [key]: pins },
+      };
+      const checked = yield* checkedRow({ entry, fixture, manifest, pins }, artifactRef, 1, fields);
+      rows.push({ ...checked, file: `${name}-manifest.json` });
     }
+    return rows;
+  });
+  const results = [];
+  const samples = {
+    b2b: [...answers.a, ...answers.b],
+    'b2b-a': answers.a,
+    'b2b-b': answers.b,
+    'subject-changed': [answers.replay],
+  };
+  for (const [key, name, artifact] of businessRows) {
+    const [scenario, duplicate] = commerceAcceptanceScenariosH.filter(
+      (candidate) => searchEvidenceRowKey(candidate.entry) === key,
+    );
+    if (!scenario || duplicate || scenario.blocker) {
+      return yield* rejected();
+    }
+    const entry = yield* decodeSearchEvidenceInventoryEntry(scenario.entry);
+    if (entry.scopedFixtureRefs.subjectClass !== 'b2b' || entry.scopedFixtureRefs.locale !== 'cs-CZ') {
+      return yield* rejected();
+    }
+    const fixture = yield* decodeSearchEvidenceFixtureManifest({
+      fixtureId: entry.fixtureId,
+      fixtureRevision: entry.fixtureRevision,
+      recordRefs: ['shared', 'private-a', 'private-b', 'guest-only'].map(
+        (label) => `fixture:company-baskets:1:${label}`,
+      ),
+    });
+    const artifactRef = `${artifact}.jsonl`;
+    const pins = { artifactRefs: [artifactRef], disabledFeatures: [], ownerContractVersions };
+    const manifest = {
+      basis,
+      fixtures: [fixture],
+      inventoryRevision: searchAcceptanceInventoryRevision,
+      scenarios: { [key]: pins },
+    };
+    const observed = samples[name];
+    const [head] = observed;
+    if (!head || observed.some((answer) => answer.status !== head.status)) {
+      return yield* rejected();
+    }
+    const total = discoveryListing(head.text)?.total;
+    if (name !== 'subject-changed' && total === undefined) {
+      return yield* rejected();
+    }
+    const checked = yield* checkedRow(
+      { entry, fixture, manifest, pins },
+      artifactRef,
+      observed.length,
+      total === undefined ? { httpStatus: head.status } : { httpStatus: head.status, total },
+    );
+    results.push({ ...checked, file: `${name}-manifest.json` });
   }
-  yield* fs.makeDirectory(directory.value);
-  for (const { file, manifest, row } of results) {
-    yield* fs.writeFileString(path.join(directory.value, file), `${yield* encode(manifest)}\n`, { flag: 'wx' });
-    yield* fs.writeFileString(path.join(directory.value, row.artifactRef), `${yield* encode(row)}\n`, { flag: 'wx' });
-  }
-  return yield* Effect.void;
+  results.push(...(yield* withdrawalRows(answers.withdrawal.observations)));
+  return yield* writeNativeEvidence(composition, buildSha, directory.value, results);
 });

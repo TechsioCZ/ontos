@@ -5,8 +5,11 @@ import type {
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
-import { releaseCurrent } from './release.ts';
-import type { CatalogStockRosterRead, StockRosterProducts } from '../services/stock-roster.ts';
+import type {
+  CatalogStockRosterAnswer,
+  CatalogStockRosterRead,
+  StockRosterProducts,
+} from '../services/stock-roster.ts';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
   RetrievalMergedHitSchema,
@@ -19,7 +22,7 @@ import {
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structured/contracts';
 import { STRUCTURED_MAX_ADJUSTMENT } from '@app/core-runtime/search/structured/model';
-import { DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import assert from 'node:assert/strict';
 
 import {
@@ -55,15 +58,21 @@ import { commerceDiscoveryOperation } from './j-consumer/plan.ts';
 import { traverseCommerceClassification } from './j-consumer/relations.ts';
 import type { SealedClassificationIndex } from './j-consumer/relations.ts';
 import { RELEVANCE, unavailableCoreQuery } from './order.ts';
+import { logProductSearchFailure } from '../services/guest-admission.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { QUERY_PARSE_OPTIONS, decodeListing } from './request.ts';
 import { memberPolicy } from './variant-policy.ts';
 import { discoveryMemberKey } from '../projection/document/evidence.ts';
 import type { DiscoveryIntent } from './request.ts';
+import { isStorefrontPriceSort, isStorefrontSortKey } from '@app/commerce-search-contracts/domain/storefront-search';
 import type {
   StorefrontListingRequestSchema,
+  StorefrontMetricFacet,
+  StorefrontMetricFacetProduct,
+  StorefrontSortKey,
   StorefrontStockRoster,
 } from '@app/commerce-search-contracts/domain/storefront-search';
+import type { FacetHypothesis } from './metric-facet-hypotheses.ts';
 
 export const productGroup = 'PRODUCTS';
 const DIRECT = 'direct';
@@ -267,6 +276,23 @@ export const explainProduct = Effect.fnUntraced(function* explainProduct(
   return Option.isSome(merchandising) ? { ...explained, merchandising: merchandising.value } : explained;
 });
 
+/**
+ * The exact target a page row releases: the one its disclosed reasons name, unless some evidence stays undisclosed or a
+ * sibling competes. Broad code matching admits code-only siblings, and a sibling with its own text can compete even
+ * when a Product field won the displayed lexical path on the exact-code member.
+ */
+const releasedExactTarget = (
+  hit: CoreSearchStructuredHit,
+  { reasons, undisclosed }: ReturnType<typeof publicReasons>,
+  hasAttributeFilters: boolean,
+) => {
+  const competingMember =
+    hasAttributeFilters && hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
+  return undisclosed || competingMember || hit.hasCompetingMemberText === true
+    ? undefined
+    : discoveryExactTarget(reasons);
+};
+
 export const assembleProducts: (
   observation: Observation,
 ) => Effect.Effect<readonly (typeof DiscoveryProductHitSchema.Type)[], Unavailable> = Effect.fnUntraced(
@@ -277,16 +303,9 @@ export const assembleProducts: (
     const products = yield* Effect.forEach(
       observation.page.hits,
       (hit) => {
-        const { reasons, undisclosed } = publicReasons(hit, slots);
-        // Broad code matching admits code-only siblings. A sibling with its own text can compete
-        // even when a Product field won the displayed lexical path on the exact-code member.
-        const competingMember =
-          observation.hasAttributeFilters &&
-          hit.codeMatches.some(({ member }) => hit.matchedMembers.some((key) => key !== member));
-        const exactTarget =
-          undisclosed || competingMember || hit.hasCompetingMemberText === true
-            ? undefined
-            : discoveryExactTarget(reasons);
+        const disclosed = publicReasons(hit, slots);
+        const { reasons } = disclosed;
+        const exactTarget = releasedExactTarget(hit, disclosed, observation.hasAttributeFilters);
         const product = {
           identity: { kind: 'product', productRef: hit.document.ref },
           matchReasons: reasons,
@@ -304,15 +323,8 @@ export const assembleProducts: (
   },
 );
 
-export const ensureGroupRelease: (observation: Observation) => Effect.Effect<void, Unavailable> = Effect.fnUntraced(
-  function* checkRelease(observation: Observation) {
-    const at = yield* DateTime.now;
-    if (!releaseCurrent(observation.proof, at, observation.retailPricing)) {
-      return yield* unavailableCoreQuery();
-    }
-    return yield* Effect.void;
-  },
-);
+export const ensureGroupRelease = (observation: Observation): Effect.Effect<void, Unavailable> =>
+  observation.localRelease;
 
 type VerifiedPage = Parameters<typeof readVerifiedDiscoveryPage>[0];
 
@@ -459,13 +471,15 @@ export const productQueryInput = <E, R>(
   pageSize: number,
   total: boolean,
 ): DiscoveryQueryInput<E, R> => {
-  const input: DiscoveryQueryInput<E, R> = {
+  const base: DiscoveryQueryInput<E, R> = {
     group: productGroup,
     include: { matchedMembers: 50, total },
     intent,
     pageSize,
     resolveTerms: options.resolveTerms,
   };
+  const input =
+    intent.kind === 'listing' && intent.metricFacets === 'evaluate' ? { ...base, metricFacets: true as const } : base;
   const { requestedMarketId } = options;
   return requestedMarketId === undefined ? input : { ...input, requestedMarketId };
 };
@@ -571,6 +585,7 @@ export const runCompleteListingPage: <E, R>(
 );
 
 type ProductListingResponse = GroupResponse & {
+  readonly metricFacets?: readonly StorefrontMetricFacet[];
   readonly retailPricing?: RetailListingPricing;
   readonly retailPricingDeclined?: typeof RETAIL_PRICING_TOO_MANY;
 };
@@ -614,7 +629,7 @@ export const retailPriceCohorts = <Product extends Ref, Selection extends Priced
   }[],
   hits: readonly {
     readonly exactTarget?: ExactSelection;
-    readonly identity: { readonly productRef: { readonly resourceId: string } };
+    readonly identity: { readonly productRef: Ref };
   }[],
   roster: readonly {
     readonly productRef: Product;
@@ -653,44 +668,71 @@ export const listingStockRoster = (
   pageHits: Parameters<typeof retailPriceCohorts>[1],
   hits: Parameters<typeof retailPriceCohorts>[2],
   roster: StockRosterProducts,
-) =>
-  retailPriceCohorts(
+) => {
+  // Catalog prices in inventory order. Stock belongs to the public page, in Core hit order.
+  const positions = new Map(hits.map(({ identity }, index) => [catalogSearchRefKey(identity.productRef), index]));
+  const position = ({ productRef }: StockRosterProducts[number]) =>
+    positions.get(catalogSearchRefKey(productRef)) ?? hits.length;
+  return retailPriceCohorts(
     options,
     pageHits,
     hits,
-    roster.map(({ productRef, selections }) => ({
-      productRef,
-      selections: selections.flatMap(({ quantityBasis: { unitRef }, selection: { packageOption, variantRef } }) =>
-        packageOption === undefined && isProductUnitRef(unitRef) ? [{ selection: { unitRef, variantRef } }] : [],
-      ),
-    })),
+    roster
+      .toSorted((left, right) => position(left) - position(right))
+      .map(({ productRef, selections }) => ({
+        productRef,
+        selections: selections.flatMap(({ quantityBasis: { unitRef }, selection: { packageOption, variantRef } }) =>
+          packageOption === undefined && isProductUnitRef(unitRef) ? [{ selection: { unitRef, variantRef } }] : [],
+        ),
+      })),
   ).map(({ productRef, selections }) => ({ productRef, variants: selections }));
+};
+
+type AssembledHits = Effect.Success<ReturnType<typeof assembleProducts>>;
+
+/**
+ * Catalog's roster of a released page's Products, read now and in hit order. A page without hits names an empty roster
+ * without asking Catalog; a read that supplies no Catalog roster reader cannot name one.
+ */
+const catalogStockAnswer = (
+  read: CatalogStockRosterRead | undefined,
+  hits: AssembledHits,
+  catalogBasis: CatalogSearchBasis,
+): Effect.Effect<CatalogStockRosterAnswer> => {
+  if (read === undefined) {
+    return Effect.succeed({ kind: 'unavailable' });
+  }
+  if (hits.length === 0) {
+    return Effect.succeed({ kind: 'named', products: [] });
+  }
+  return read(
+    hits.map(({ identity }) => identity.productRef),
+    catalogBasis,
+  );
+};
+
+const stockRosterOf = (
+  answer: CatalogStockRosterAnswer,
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+  pageHits: Parameters<typeof listingStockRoster>[1],
+  hits: AssembledHits,
+): StorefrontStockRoster =>
+  answer.kind === 'named'
+    ? { products: listingStockRoster(options, pageHits, hits, answer.products), state: 'named' }
+    : { state: answer.kind };
 
 /**
  * The stock roster of a released page (#1767): Catalog's Variants and Units of each hit, read now and in hit order.
- * Search reads and keeps no stock. A page without hits names an empty roster without asking Catalog; a read that
- * supplies no Catalog roster reader cannot name one.
+ * Search reads and keeps no stock.
  */
 export const pageStockRoster = Effect.fnUntraced(function* pageStockRoster(
   read: CatalogStockRosterRead | undefined,
   options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
   pageHits: Parameters<typeof listingStockRoster>[1],
-  hits: Effect.Success<ReturnType<typeof assembleProducts>>,
+  hits: AssembledHits,
   catalogBasis: CatalogSearchBasis,
 ): Effect.fn.Return<StorefrontStockRoster> {
-  if (read === undefined) {
-    return { state: 'unavailable' };
-  }
-  if (hits.length === 0) {
-    return { products: [], state: 'named' };
-  }
-  const answer = yield* read(
-    hits.map(({ identity }) => identity.productRef),
-    catalogBasis,
-  );
-  return answer.kind === 'named'
-    ? { products: listingStockRoster(options, pageHits, hits, answer.products), state: 'named' }
-    : { state: answer.kind };
+  return stockRosterOf(yield* catalogStockAnswer(read, hits, catalogBasis), options, pageHits, hits);
 });
 
 /**
@@ -701,6 +743,185 @@ export const offersPriceFacet = (
   intent: { readonly facets?: 'include' | 'omit' | undefined },
   { facetSelections }: Pick<SearchOptions, 'facetSelections'>,
 ) => intent.facets === 'include' && facetSelection(facetSelections, { kind: 'PRICE' })?.enabled === true;
+
+/** A stocked page's roster, and the Catalog roster of every selection it was named from. */
+interface ListingStock {
+  readonly catalog?: StockRosterProducts;
+  readonly roster: StorefrontStockRoster;
+}
+
+/**
+ * The stock roster of a stocked page (#1767): beside Retail pricing, the Variants of the same Catalog roster the prices
+ * are of, named by the same policy, so Catalog is asked once; otherwise Catalog's roster, read now.
+ */
+const listingStock = Effect.fnUntraced(function* listingStock(
+  read: CatalogStockRosterRead | undefined,
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+  { identity, page, retailPricing }: Observation,
+  hits: AssembledHits,
+): Effect.fn.Return<ListingStock> {
+  const answer: CatalogStockRosterAnswer =
+    retailPricing === undefined
+      ? yield* catalogStockAnswer(read, hits, identity.catalogBasis)
+      : { kind: 'named', products: retailPricing.catalog.selections.products };
+  const roster = stockRosterOf(answer, options, page.hits, hits);
+  return answer.kind === 'named' ? { catalog: answer.products, roster } : { roster };
+});
+
+type PricedRoster = NonNullable<Observation['retailPricing']>['catalog']['selections']['products'];
+
+/** The roster entry of one Product. */
+const ownEntries = <Entry extends { readonly productRef: Ref }>(roster: readonly Entry[], productRef: Ref) =>
+  roster.filter((entry) => catalogSearchRefKey(entry.productRef) === catalogSearchRefKey(productRef));
+
+/** What names the Products of a facet hypothesis: the answer's own hits, rosters and policies. */
+interface HypothesisContext {
+  readonly hasAttributeFilters: boolean;
+  readonly hits: AssembledHits;
+  readonly options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>;
+  /** The priced Catalog roster of a priced answer. */
+  readonly priced?: PricedRoster;
+  readonly slots: readonly string[];
+  /** The Catalog roster of a stocked answer, and the Variants whose stock the edge reads. */
+  readonly stocked?: { readonly catalog: StockRosterProducts; readonly named: StorefrontStockRoster };
+}
+
+const sameVariant = (
+  left: { readonly unitRef: Ref; readonly variantRef: Ref },
+  right: { readonly unitRef: Ref; readonly variantRef: Ref },
+) =>
+  catalogSearchRefKey(left.variantRef) === catalogSearchRefKey(right.variantRef) &&
+  catalogSearchRefKey(left.unitRef) === catalogSearchRefKey(right.unitRef);
+
+/**
+ * One Product of a hypothetical answer with its relevant selections, named by the same functions as the answer's own
+ * (`retailPriceCohorts`, `listingStockRoster`) from its hypothetical matched members. None when it would release another
+ * exact target than the answer does, or name a stocked Variant whose stock the answer does not read: the answer alone
+ * cannot state it then.
+ */
+const hypotheticalProduct = (
+  hit: CoreSearchStructuredHit,
+  attribute: boolean,
+  { hasAttributeFilters, hits, options, priced, slots, stocked }: HypothesisContext,
+): StorefrontMetricFacetProduct | undefined => {
+  const answered = hits.find(
+    ({ identity }) => discoveryRefKey(identity.productRef) === discoveryRefKey(hit.document.ref),
+  );
+  const exactTarget = releasedExactTarget(hit, publicReasons(hit, slots), hasAttributeFilters || attribute);
+  if (
+    answered === undefined ||
+    coreSearchStableJson(exactTarget ?? null) !== coreSearchStableJson(answered.exactTarget ?? null)
+  ) {
+    return undefined;
+  }
+  const { productRef } = answered.identity;
+  const product: StorefrontMetricFacetProduct =
+    priced === undefined
+      ? { productRef }
+      : {
+          productRef,
+          selections: retailPriceCohorts(options, [hit], [answered], ownEntries(priced, productRef)).flatMap(
+            ({ selections }) => selections,
+          ),
+        };
+  if (stocked === undefined) {
+    return product;
+  }
+  const variants = listingStockRoster(options, [hit], [answered], ownEntries(stocked.catalog, productRef)).flatMap(
+    ({ variants: named }) => named,
+  );
+  const read =
+    stocked.named.state === 'named'
+      ? ownEntries(stocked.named.products, productRef).flatMap(({ variants: own }) => own)
+      : [];
+  return variants.every((variant) => read.some((known) => sameVariant(known, variant)))
+    ? { ...product, variants }
+    : undefined;
+};
+
+/** One counted group as the edge counts it, or uncounted when one of its hypothetical Products cannot be named. */
+const metricFacetOf = (group: FacetHypothesis, context: HypothesisContext): StorefrontMetricFacet => {
+  const { key } = group;
+  const listed = group.values?.map(({ value }) => ({ value }));
+  const asUncounted: StorefrontMetricFacet =
+    listed === undefined ? { key, state: 'uncounted' } : { key, state: 'uncounted', values: listed };
+  if (group.kind === 'uncounted') {
+    return asUncounted;
+  }
+  const values = [];
+  for (const { hits: named, value } of group.values) {
+    const products = named?.map((hit) => hypotheticalProduct(hit, key.kind === 'attribute', context));
+    if (products?.includes(undefined) === true) {
+      return asUncounted;
+    }
+    values.push(
+      products === undefined
+        ? ({ selected: true, value } as const)
+        : { products: products.filter((product) => product !== undefined), value },
+    );
+  }
+  return { key, state: 'evaluated', values };
+};
+
+/** The answer with the facet hypotheses its read named, each Product with its relevant selections. */
+const withMetricFacets = <Page extends object>(
+  page: Page,
+  { hasAttributeFilters, metricFacets, retailPricing, slots }: Observation,
+  hits: AssembledHits,
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+  stock: ListingStock | undefined,
+) => {
+  if (metricFacets === undefined) {
+    return page;
+  }
+  const context: HypothesisContext = {
+    hasAttributeFilters,
+    hits,
+    options,
+    ...(retailPricing === undefined ? undefined : { priced: retailPricing.catalog.selections.products }),
+    slots: slots.map(({ id }) => id),
+    ...(stock?.catalog === undefined ? undefined : { stocked: { catalog: stock.catalog, named: stock.roster } }),
+  };
+  return { ...page, metricFacets: metricFacets.map((group) => metricFacetOf(group, context)) };
+};
+
+/**
+ * A released page with what Search's Retail publication released for its prices: Catalog's statement that it has too
+ * many selections to price, or the priced roster with each Product's price domain, the relevant selections that it
+ * shows and that order, range and bound it, and whether the Price facet is offered.
+ */
+const pricedListing = <Page extends object>(
+  page: Page,
+  { page: { hits: pageHits }, retailPricing, retailPricingDeclined }: Observation,
+  hits: Effect.Success<ReturnType<typeof assembleProducts>>,
+  priceFacet: boolean,
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+) => {
+  if (retailPricingDeclined !== undefined) {
+    return { ...page, retailPricingDeclined };
+  }
+  if (retailPricing === undefined) {
+    return page;
+  }
+  const priceCohorts = retailPriceCohorts(options, pageHits, hits, retailPricing.catalog.selections.products);
+  return {
+    ...page,
+    retailPricing: { ...retailPricing, priceCohorts, ...(priceFacet ? ({ priceFacet: true } as const) : undefined) },
+  };
+};
+
+/**
+ * The orders a storefront may ask this question for (#1687 E5-F16, #1768 I5-F09): every allowed order the public listing
+ * knows, in configured order. A price order needs the customer's own released prices, so only a priced Retail question
+ * is offered one; an order without an installed owner never reaches the allowed orders of an active configuration.
+ */
+const offeredSorts = (
+  { allowedSorts }: Pick<SearchOptions, 'allowedSorts'>,
+  priced: boolean,
+): readonly StorefrontSortKey[] =>
+  allowedSorts.filter(
+    (sort): sort is StorefrontSortKey => isStorefrontSortKey(sort) && (priced || !isStorefrontPriceSort(sort)),
+  );
 
 export const runProductListing: <E, R>(
   request: typeof StorefrontListingRequestSchema.Encoded,
@@ -726,50 +947,33 @@ export const runProductListing: <E, R>(
         return yield* mapDiscoveryOutcome(intent, result);
       }
       const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-      const hits = yield* assembleProducts(observation);
+      const hits = yield* assembleProducts(observation).pipe(
+        Effect.tapError(() => logProductSearchFailure(runContext.scope, 'QueryHitMismatch')),
+      );
+      const searchOptions = binding.configuration.options;
       const outcome = {
-        appliedSort: intent.sort ?? binding.configuration.options.defaultSort ?? RELEVANCE,
+        appliedSort: intent.sort ?? searchOptions.defaultSort ?? RELEVANCE,
         kind: intent.kind,
+        metricScope: searchOptions.priceAvailabilityPolicy,
         products: publicProductPage(result.page, hits),
+        sorts: offeredSorts(searchOptions, observation.retailPricing !== undefined),
       };
       const response = yield* mapDiscoveryOutcome(
         intent,
         intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
-      );
+      ).pipe(Effect.tapError(() => logProductSearchFailure(runContext.scope, 'ListingOutcomeUnavailable')));
       yield* ensureGroupRelease(observation);
-      if (intent.stock === 'current' && response.state === 'results') {
-        // The request contract never asks stock beside Retail pricing, so this page carries no prices.
-        const stock = yield* pageStockRoster(
-          options.stockRoster,
-          binding.configuration.options,
-          observation.page.hits,
-          hits,
-          observation.identity.catalogBasis,
-        );
-        return { ...response, products: { ...response.products, stock } };
-      }
-      const { retailPricing, retailPricingDeclined } = observation;
-      if (retailPricingDeclined !== undefined && response.state === 'results') {
-        return { ...response, retailPricingDeclined };
-      }
-      if (retailPricing === undefined || response.state !== 'results') {
+      if (response.state !== 'results') {
         return response;
       }
-      // The relevant selections are the price domain of each Product: what it shows, and what orders, ranges and
-      // bounds it.
-      return {
-        ...response,
-        retailPricing: {
-          ...retailPricing,
-          priceCohorts: retailPriceCohorts(
-            binding.configuration.options,
-            observation.page.hits,
-            hits,
-            retailPricing.catalog.selections.products,
-          ),
-          ...(offersPriceFacet(intent, binding.configuration.options) ? ({ priceFacet: true } as const) : undefined),
-        },
-      };
+      const stock =
+        intent.stock === 'current'
+          ? yield* listingStock(options.stockRoster, searchOptions, observation, hits)
+          : undefined;
+      const stocked =
+        stock === undefined ? response : { ...response, products: { ...response.products, stock: stock.roster } };
+      const priced = pricedListing(stocked, observation, hits, offersPriceFacet(intent, searchOptions), searchOptions);
+      return withMetricFacets(priced, observation, hits, searchOptions, stock);
     });
     if (context.retail !== undefined) {
       // Neither anonymous memoization nor speculative Guest admission may run for an identified question.

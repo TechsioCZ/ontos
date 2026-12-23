@@ -4,7 +4,8 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { ConfigurationCounterSchema, ConfigurationRecordIdSchema } from '../actions/save-search-configuration-draft.ts';
+import { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
+import { ConfigurationCounterSchema } from '../actions/save-search-configuration-draft.ts';
 import { CONFIGURATION_READ_PARSE_OPTIONS } from '../configuration-contracts.ts';
 import { ConfigurationTargetSchema } from '../configuration/policy.ts';
 import { ValidationProblemCodeSchema, ValidationWarningCodeSchema } from '../configuration/validation-codes.ts';

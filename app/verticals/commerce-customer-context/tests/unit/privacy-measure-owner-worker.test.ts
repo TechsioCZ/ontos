@@ -132,9 +132,7 @@ it.effect('fails closed when the Commerce delivery context is not exact', () =>
 it.effect('fails closed without calling the owner when the delivery names no originating invocation', () =>
   Effect.gen(function* missingOriginator() {
     let executeCalls = 0;
-    // The delivery carried an originator; the worker must refuse it once that identity is absent.
-    const { originatorInvocationId, ...withoutOriginator } = context;
-    expect(originatorInvocationId).toBe(context.originatorInvocationId);
+    const { originatorInvocationId: _originatorInvocationId, ...withoutOriginator } = context;
     const failure = yield* Effect.flip(
       run(
         {

@@ -4,7 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import {
   StaffPreviewAuthorizeRequestSchema as RequestSchema,
   StaffPreviewAuthorizeResultSchema,
-} from '../domain/preview.ts';
+} from '@app/commerce-search-contracts/domain/preview';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 export const StaffPreviewAuthorizeRequestSchema = RequestSchema;

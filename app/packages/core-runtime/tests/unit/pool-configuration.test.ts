@@ -89,17 +89,17 @@ it('the declared topologies require every pool maximum on every container, auxil
     name: 'single',
     reservedConnections: 3,
   };
-  expect(requiredDatabaseConnections(single)).toBe(40 + 4 + 3 * (8 + 8) + 30 + 3);
+  expect(requiredDatabaseConnections(single)).toBe(125);
   expect(
     requiredDatabaseConnections({
       ...single,
       hosts: single.hosts.map((host) => ({ ...host, containers: host.containers * 2 })),
     }),
-  ).toBe(2 * (40 + 4 + 3 * (8 + 8)) + 30 + 3);
+  ).toBe(217);
   // Stage: Shell 48, Commerce Search 50, 22 request hosts of 18, portal 4, 10 workers of 8, the
   // migrator 2, SpiceDB 30 and 3 reserved sessions. Production doubles every runtime container.
   expect(requiredDatabaseConnections(DATABASE_CONNECTION_TOPOLOGIES.stage)).toBe(613);
-  expect(requiredDatabaseConnections(DATABASE_CONNECTION_TOPOLOGIES.production)).toBe(2 * 578 + 2 + 30 + 3);
+  expect(requiredDatabaseConnections(DATABASE_CONNECTION_TOPOLOGIES.production)).toBe(1191);
 });
 
 it.effect('the capacity check refuses a short node and reports the configured capacity of a sufficient one', () =>

@@ -320,6 +320,9 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   // @ontos-core-action attach-tenant-theme
   .add(ShellBrowserApi.groups.coreActionAttachTenantTheme)
 
+  // @ontos-core-action change-document-link
+  .add(ShellBrowserApi.groups.coreActionChangeDocumentLink)
+
   // @ontos-core-action grant-public-use
   .add(ShellBrowserApi.groups.coreActionGrantPublicUse)
 
@@ -327,11 +330,14 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(ShellBrowserApi.groups.coreActionRevokePublicUse)
   // @ontos-codesmith-core-action-server-api-groups:end
   .add(ShellBrowserApi.groups.coreMediaDownload)
+  .add(ShellBrowserApi.groups.coreMediaDocumentDownload)
+  .add(ShellBrowserApi.groups.coreMediaModuleIngest)
   .add(ShellBrowserApi.groups.coreHostedOperations)
   .add(ShellBrowserApi.groups.agentPlatform)
   .add(ShellBrowserApi.groups.peopleAdministration)
   .add(ShellBrowserApi.groups.oauthConnectionsAdmin)
   .add(ShellBrowserApi.groups.coreMediaUpload)
+  .add(ShellBrowserApi.groups.coreMediaDisposal)
   // Published images (D27): the one anonymous Core Media route, checked by the public media boundary.
   .add(PublicMediaGroup)
   .add(GatewayContextApiGroup)

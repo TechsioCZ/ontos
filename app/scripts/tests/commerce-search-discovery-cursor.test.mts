@@ -17,6 +17,7 @@ import {
   startDiscoveryCursor,
   verifyDiscoveryRevocation,
 } from '../integration/support/commerce-search-discovery-cursor.mts';
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 import { exercise } from './support/commerce-search-discovery-configuration.spec.mts';
 import { detailJourney } from './support/commerce-search-discovery-detail.spec.mts';
 import { groupFixture, limitHits } from './support/commerce-search-discovery-groups.spec.mts';
@@ -57,6 +58,7 @@ const page = (index: number) => ({
   items: limitHits.products.slice(index === 1 ? 2 : 0, index === 1 ? 4 : 2),
   nextCursor: index === 0 ? cursor : `${cursor.slice(0, -1)}${index}`,
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: 6,
 });
@@ -71,8 +73,8 @@ const localizedRequests = [
 const localeResponses: readonly (Schema.JsonObject | undefined)[] = [
   { ...page(6), items: page(1).items },
   undefined,
-  { items: [], sort: 'RELEVANCE', state: 'results', total: 0 },
-  { items: [englishItem], sort: 'RELEVANCE', state: 'results', total: 1 },
+  { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 },
+  { items: [englishItem], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 1 },
 ];
 const orderedQuestion = { ...question, facets: true, sort: 'TITLE_ASC' };
 const firstToken = 'v1.fixture.0123456789abcdef.orderOne';
@@ -93,6 +95,7 @@ const orderedHits = limitHits.products.toSorted((left, right) => left.name.local
 const orderedPage = (offset: number) => ({
   items: orderedHits.slice(offset, offset + 2),
   sort: 'TITLE_ASC',
+  sorts: discoveryOfferedSorts,
   state: 'results',
 });
 const bucket = (valueId: string) => ({ count: 1, value: { kind: 'controlled', valueId } });
@@ -137,8 +140,9 @@ const orderedResponses = new Map<number, Schema.JsonObject>([
   ],
   [8, { ...orderedPage(4), ...ready, facets: facets([blue, red]) }],
   [14, orderedPage(0)],
-  [15, { ...orderedPage(0), items: orderedHits.slice(1, 2) }],
-  [16, { ...orderedPage(0), items: [] }],
+  // An omitted Product never uses up a slot: the page is refilled from the following Products.
+  [15, orderedPage(1)],
+  [16, orderedPage(2)],
   [13, { ...orderedPage(0), facets: { state: 'unavailable' } }],
 ]);
 const journey = (
@@ -178,7 +182,7 @@ const journey = (
       const success =
         (ordered ? orderedResponses.get(index) : undefined) ??
         (localized === true ? localeResponses[index - 6] : undefined) ??
-        (index > 6 ? { items: [], sort: 'RELEVANCE', state: 'results' } : page(index));
+        (index > 6 ? { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' } : page(index));
       const body = refusal ? yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, id) : success;
       const status = refusal ? 409 : 200;
       return HttpClientResponse.fromWeb(
@@ -252,6 +256,7 @@ describe('Guest discovery omissions', () => {
     { patch: { items: orderedPage(0).items.toReversed() }, step: 14 },
     { patch: { facets: ready.facets }, step: 14 },
     { patch: { items: orderedPage(0).items }, step: 15 },
+    { patch: { items: orderedHits.slice(1, 2) }, step: 15 },
     { patch: { nextCursor: firstToken }, step: 15 },
     { patch: { total: 0 }, step: 16 },
     { patch: { items: orderedHits.slice(2, 3) }, step: 16 },

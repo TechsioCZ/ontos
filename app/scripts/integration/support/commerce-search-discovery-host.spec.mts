@@ -11,7 +11,11 @@ import { Config, Context, DateTime, Effect, Layer, Option, Redacted, Schema } fr
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 
+import { customerConfigurationId } from '../../../apps/shell-super-app/tests/support/commerce-storefront-availability.ts';
+import { duringDiscoveryOutage } from './commerce-search-discovery-outage.mts';
+import { discoveryFailureOwners, discoveryFailureSummary } from './commerce-search-discovery-failure.mts';
 import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { guestVisibilityFixture } from '../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import {
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
@@ -37,6 +41,7 @@ import {
   discoveryPackageGtin,
   renameDiscoveryProduct,
   seedDiscoveryCatalog,
+  classifyDiscoveryRetail,
   seedDiscoveryCategories,
   seedDiscoveryDeniedProduct,
   seedDiscoveryInventoryProduct,
@@ -51,6 +56,8 @@ import {
   activateDiscoveryContentField,
   activateDiscoveryLexicon,
   activateDiscoveryProductsOnly,
+  discoveryMetricPolicies,
+  discoveryRelevanceOrder,
   discoveryLexiconAddChanges,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
@@ -79,7 +86,11 @@ import { observeDiscoveryGroupLexical } from './commerce-search-discovery-group-
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryDiagnostics } from './commerce-search-discovery-diagnostics.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
-import { mintDiscoveryGuestClient, startDiscoveryGuest } from './commerce-search-discovery-guest.mts';
+import {
+  makeDiscoveryMetricClient,
+  mintDiscoveryGuestClient,
+  startDiscoveryGuest,
+} from './commerce-search-discovery-guest.mts';
 import { runDiscoveryHidden } from './commerce-search-discovery-hidden.mts';
 import { discoveryCatalogBasis } from './commerce-search-discovery-host-assertions.mts';
 import { makeDiscoveryAuthority } from './commerce-search-discovery-host-authority.spec.mts';
@@ -92,16 +103,25 @@ import { startDiscoveryLoss } from './commerce-search-discovery-loss.mts';
 import { runDiscoveryNotice } from './commerce-search-discovery-notice.mts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 import { observeDiscoveryGuestVisibility, observeDiscoveryOmissions } from './commerce-search-discovery-omissions.mts';
-import { seedDiscoveryPolicy, seedDiscoverySecondPolicy } from './commerce-search-discovery-policy.mts';
+import {
+  seedDiscoveryMetricPolicy,
+  seedDiscoveryPolicy,
+  seedDiscoverySecondPolicy,
+} from './commerce-search-discovery-policy.mts';
 import { verifyDiscoveryPublication } from './commerce-search-discovery-publication.mts';
 import { runDiscoveryQuestions } from './commerce-search-discovery-questions.mts';
 import { verifyDiscoveryRanking } from './commerce-search-discovery-ranking.mts';
 import { startDiscoveryNoHistory } from './commerce-search-discovery-no-history.mts';
 import { verifyDiscoveryReadAudit } from './commerce-search-discovery-read-audit.mts';
-import { requestDiscoveryRebuild } from './commerce-search-discovery-rebuild.mts';
+import {
+  checkForeignTenantRebuild,
+  requestDiscoveryRebuild,
+  requestOtherSellerRebuild,
+} from './commerce-search-discovery-rebuild.mts';
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
-import { runDiscoveryRetail } from './commerce-search-discovery-retail.mts';
+import { runDiscoveryMetrics } from './commerce-search-discovery-metrics.mts';
+import { runDiscoveryRetail, openDiscoveryMetrics } from './commerce-search-discovery-retail.mts';
 import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
 import { runDiscoveryRecovery } from './commerce-search-discovery-recovery.mts';
 import { runDiscoveryRestriction } from './commerce-search-discovery-restriction.mts';
@@ -159,7 +179,11 @@ const owners = [
 ] as const;
 /** Party Registry answers whether a company is a Current Counterparty: only the business-buyer host needs it. */
 const parties = 'party-registry';
-type Owner = (typeof owners)[number] | typeof parties;
+const metricOwners = ['pricing', 'price-group-catalog', 'availability', 'inventory'] as const;
+const audienceOwners = { companies: [parties], guest: [], metrics: metricOwners } as const;
+const outageOwners = ['pricing', 'availability'] as const;
+type MetricOwner = (typeof outageOwners)[number];
+type Owner = (typeof owners)[number] | typeof parties | (typeof metricOwners)[number];
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const { languageTag } = facts.intent;
 
@@ -181,9 +205,10 @@ const discoveryPreviewKeys = Effect.acquireRelease(
 /** Share only immutable release inputs. Ports, Composition, authority, receivers and the worker
  * all belong to one host. The worker's contract is derived separately from the receiver's. */
 export const prepareDiscoveryRelease = Effect.fn('Discovery.prepareRelease')(function* prepareRelease(
-  audience: 'guest' | 'companies',
+  audience: keyof typeof audienceOwners,
 ) {
-  const hostOwners: readonly Owner[] = audience === 'companies' ? [...owners, parties] : owners;
+  const extraOwners = audienceOwners[audience];
+  const hostOwners: readonly Owner[] = [...owners, ...extraOwners];
   const contracts = yield* Effect.cached(publishedOwnerContracts(hostOwners));
   const build = yield* Effect.cached(
     contracts.pipe(
@@ -193,7 +218,7 @@ export const prepareDiscoveryRelease = Effect.fn('Discovery.prepareRelease')(fun
     ),
   );
   const worker = yield* Effect.cached(publishedOwnerContracts([search]));
-  return { audience, build, contracts, hostOwners, worker };
+  return { audience, build, contracts, extraOwners, hostOwners, worker };
 });
 
 type DiscoveryRelease = Effect.Success<ReturnType<typeof prepareDiscoveryRelease>>;
@@ -221,12 +246,9 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
   // the Shell or any credential. Do not start a receiver until the authority is complete.
   const [authority, artifacts] = yield* Effect.all(
     [
-      makeDiscoveryAuthority(
-        snapshot,
-        new URL(ownerBaseUrl(customerContext)).origin,
-        release.audience === 'companies' ? [parties] : [],
-        { links: options.links === true },
-      ),
+      makeDiscoveryAuthority(snapshot, new URL(ownerBaseUrl(customerContext)).origin, release.extraOwners, {
+        links: options.links === true,
+      }),
       release.build,
     ],
     { concurrency: 2 },
@@ -244,7 +266,10 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       ONTOS_STOREFRONT_ROUTE_LIMITS: Schema.String,
     }),
   )(storefront).pipe(Effect.mapError(() => new Error('Discovery fixture: missing Storefront settings')));
+  const transcripts = new Map<string, Effect.Effect<string>>();
   // Each owner's own log, redacted: an owner's refusal reason is printed only from here.
+  const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
+  const receivers = new Map<MetricOwner, Effect.Success<ReturnType<typeof startProductOwner>>['child']>();
   const start = Effect.fnUntraced(function* start(owner: Owner, index: number) {
     const contract = contracts[index];
     const built = artifacts[index];
@@ -255,7 +280,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       contract?.deployment.appId !== owner ||
       built === undefined ||
       port === undefined ||
-      (owner !== registry && owner !== cart && key === undefined)
+      (owner !== registry && owner !== cart && owner !== 'inventory' && key === undefined)
     ) {
       return yield* Effect.fail(new Error(`Discovery fixture: incomplete deployment for ${owner}`));
     }
@@ -278,7 +303,12 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     if (owner === search && authority.searchAddressReader !== undefined) {
       ownerEnvironment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'] = JSON.stringify([authority.searchAddressReader]);
     }
-    const { diagnostic, transcript } = yield* startProductOwner({
+    if (owner === 'availability') {
+      ownerEnvironment['ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS'] = JSON.stringify([
+        { customerConfigurationId, tenantId: authority.tenantId },
+      ]);
+    }
+    const { child, diagnostic, transcript } = yield* startProductOwner({
       artifacts: built,
       contract,
       environment: ownerEnvironment,
@@ -288,8 +318,42 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
       portalAuthRealm: owner === customerContext,
       prefix: `/${owner}-api`,
     });
-    return { buildMarker: contract.deployment.buildMarker, diagnostic, environment, moduleKey: key, owner, transcript };
+    if (owner === 'pricing' || owner === 'availability') {
+      receivers.set(owner, child);
+    }
+    if (discoveryFailureOwners.has(owner)) {
+      transcripts.set(owner, transcript);
+    }
+    ownerDiagnostics.set(owner, diagnostic);
+    return {
+      buildMarker: contract.deployment.buildMarker,
+      child,
+      diagnostic,
+      environment,
+      moduleKey: key,
+      owner,
+      transcript,
+    };
   });
+  const requireRunning = Effect.fnUntraced(function* requireRunning(owner: MetricOwner) {
+    const child = receivers.get(owner);
+    if (child === undefined || !(yield* child.isRunning)) {
+      return yield* Effect.fail(new Error(`Discovery: ${owner} is not running`));
+    }
+    return yield* Effect.void;
+  });
+  const withOwnerStopped = <A, E, R>(owner: MetricOwner, request: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      const child = receivers.get(owner);
+      if (child === undefined) {
+        return Effect.fail(new Error(`Discovery: ${owner} is not installed`));
+      }
+      return duringDiscoveryOutage(
+        child,
+        start(owner, hostOwners.indexOf(owner)).pipe(Effect.map((receiver) => receiver.child)),
+        request,
+      );
+    });
   // Ports and credentials are already assigned; keep the result order independent of readiness order.
   // Every cycle checks the marker and subscription and starts a fresh worker against its own watermark.
   // These cached authorities require the Shell and their own database, not the owner
@@ -326,11 +390,20 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     ),
     OutboxWake,
   );
-  const ownerDiagnostics = new Map(started.map(({ diagnostic, owner }) => [owner, diagnostic] as const));
   return {
     ...authority,
     composition: snapshot.composition,
     edgeTranscript: edgeOwner.transcript,
+    failureSummary: (correlation: string) =>
+      Effect.gen(function* failureSummary() {
+        const logs = new Map<string, string>();
+        for (const [owner, transcript] of transcripts) {
+          logs.set(owner, yield* transcript);
+        }
+        return discoveryFailureSummary(logs, correlation);
+      }),
+    metrics: { customerConfigurationId, requireRunning, withOwnerStopped },
+    searchTranscript: searchOwner.transcript,
     /** Prints the Shell gateway's and every owner's redacted log, for a failure that only they explain. */
     logDiagnostics: logOwnerDiagnostics(authority.gatewayDiagnostics(), ownerDiagnostics).pipe(Effect.ignore),
     ownerBaseUrl,
@@ -585,56 +658,38 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
   };
 });
 
-/**
- * I7/I8 (#1770, #1771) merchandising and rollback on the first storefront, then a second storefront of the same
- * seller for I1/I8 (#1764, #1771) Tenant layering and G5 (#1701) activation during a rebuild, and E3 (#1685)
- * prospective Category counts in both. Runs last: it changes the first storefront's merchandising history, adds a
- * storefront to the first Tenant and assigns Categories to its Products.
- */
-const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDiscoveryGovernance(
+// The four-lane rebuild and facet checks need the bilingual Products, not the recovery journey's
+// ranking and maximum-page corpora. Give both storefronts a single independent seller and policy.
+const runLayeringJourney = Effect.fn('Discovery.layering')(function* runLayeringJourney(
   host: Host,
-  input: {
-    readonly firstOnlyCandidates: readonly string[];
-    readonly guest: Parameters<typeof mintDiscoveryGuestClient>[0];
-    readonly previous: DiscoveryActivation;
-    readonly productIds: readonly [string, string | undefined];
-    readonly slice: Slice;
-  },
+  { access, guest, policy }: Effect.Success<ReturnType<typeof seedRetailShop>>,
 ) {
   const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
-  const { guest, previous, slice } = input;
-  const [pinnedProductId, secondProductId] = input.productIds;
-  if (secondProductId === undefined) {
+  const { limitProductIds, storefrontAppId } = policy;
+  const { 3: pinnedProductId, 4: secondProductId } = limitProductIds;
+  if (pinnedProductId === undefined || secondProductId === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture: missing the second storefront Products'));
   }
-  const current = { languageTag: slice.languageTag, storefrontAppId: slice.storefrontAppId };
+  const { marketId: firstMarketId, probe, withdrawProbe } = yield* seedDiscoveryMetricPolicy({ ...access, ...policy });
+  const current = { languageTag, storefrontAppId };
+  const slice = { ...current, marketId: firstMarketId };
+  yield* publishSlice(host, 'ENROLL', slice);
+  yield* publishSlice(host, 'ENROLL', { ...slice, languageTag: discoveryEnglish.languageTag });
   const governance = { compositionRevision, current, ownerBaseUrl, signBuyer };
-  const first = { ...governance, storefrontAppId: slice.storefrontAppId };
-  const { bearer: merchandisingBearer } = yield* mintDiscoveryGuestClient(guest);
-  yield* Effect.logInfo('D26 scenario I7/I8: merchandising and rollback');
-  yield* runDiscoveryMerchandising(
-    { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId, tenantId },
-    {
-      activate: (rules) => activateDiscoveryMerchandising(first, rules),
-      discardDraft: Effect.andThen(
-        saveDiscoveryMerchandisingDraft(first, []),
-        saveDiscoveryLexiconDraft(first, discoveryLexiconAddChanges),
-      ),
-      history: readDiscoveryActivations(governance),
-      previous,
-      rollback: (source) => rollbackDiscoveryStorefront(first, source),
-    },
-  );
+  // Recreate A's own lexicon and products-only relevance override before changing the Tenant default.
+  yield* saveDiscoveryLexiconDraft({ ...governance, storefrontAppId }, discoveryLexiconAddChanges);
+  yield* activateDiscoveryOptions(governance, { kind: 'STOREFRONT', storefrontAppId }, discoveryRelevanceOrder);
 
   // A second Guest-only storefront of the same seller, with its own client, Market and Czech and English lanes.
   yield* Effect.logInfo('D26 scenario I1/I8 and G5: second storefront, Tenant layering, activation during rebuild');
   const extra = yield* host.extraStorefront;
   const secondAppId = randomUUID();
   const { storefrontRegistrationId } = yield* registerStorefront({ ...host, storefront: extra }, secondAppId);
-  const { marketId } = yield* seedDiscoverySecondPolicy({
+  const { marketId, withdraw } = yield* seedDiscoverySecondPolicy({
     compositionRevision,
     legalEntityId,
     ownerBaseUrl,
+    probe,
     productIds: [pinnedProductId, secondProductId],
     signBuyer,
     storefrontAppId: secondAppId,
@@ -650,13 +705,22 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
   const firstGuest = yield* mintDiscoveryGuestClient(guest);
   const secondGuest = yield* mintDiscoveryGuestClient({ ...guest, storefront: extra });
   const second = { kind: 'STOREFRONT', storefrontAppId: secondAppId } as const;
+  if (!withdraw) {
+    return yield* Effect.fail(new Error('Missing second race withdrawal'));
+  }
   yield* runDiscoveryLayering(
-    { first: firstGuest, second: secondGuest, synonymProductId: pinnedProductId },
+    {
+      first: firstGuest,
+      probe,
+      second: secondGuest,
+      synonymProductId: pinnedProductId,
+      withdraw: Effect.andThen(withdrawProbe, withdraw),
+    },
     {
       activateSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'RELEVANCE' }),
       activateTenant: activateDiscoveryOptions(governance, { kind: 'TENANT' }, { defaultSort: 'TITLE_ASC' }),
       prepareSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'TITLE_ASC' }),
-      rebuildFirst: (during) =>
+      rebuildFirst: (during, rolledBack) =>
         Effect.gen(function* rebuildFirst() {
           const reconciled = yield* requestSlice(host, 'RECONCILE', slice);
           const { projectionRevision } = yield* runSlice(
@@ -669,15 +733,26 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
           return yield* holdDiscoveryReplacement(
             { ...host.worker, ...slice, ...request, admin, legalEntityId, projectionRevision, tenantId },
             during,
+            rolledBack,
           );
         }),
+      reseal: Effect.forEach(
+        [
+          slice,
+          { ...slice, languageTag: discoveryEnglish.languageTag },
+          { languageTag: slice.languageTag, marketId, storefrontAppId: secondAppId },
+          { languageTag: discoveryEnglish.languageTag, marketId, storefrontAppId: secondAppId },
+        ],
+        (lane) => publishSlice(host, 'RECONCILE', lane),
+        { discard: true },
+      ),
       rollbackSecond: (source) => rollbackDiscoveryStorefront({ ...governance, storefrontAppId: secondAppId }, source),
     },
   );
   return yield* runDiscoveryProspective(
     {
       access: { compositionRevision, ownerBaseUrl, signBuyer, tenantId },
-      firstOnlyCandidates: input.firstOnlyCandidates,
+      firstOnlyCandidates: limitProductIds,
       selectedProductId: secondProductId,
       sharedProductId: pinnedProductId,
     },
@@ -692,49 +767,238 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
   );
 });
 
-const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host: Host) {
-  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
+// Each journey creates its own storefront and Catalog, with the same bilingual Products.
+const seedRetailShop = Effect.fnUntraced(function* seedRetailShop(host: Host) {
+  const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
   const access = { compositionRevision, ownerBaseUrl, signBuyer, tenantId };
   const { storefrontAppId, storefrontRegistrationId } = yield* registerStorefront(host, randomUUID());
   const population = yield* initializePopulation(host);
-  const { catalog, permittedSources, revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
+  const { catalog, permittedSources, pricingCategory, revokeSkuLookup } = yield* seedDiscoveryCatalog(access);
   const { deniedProductId, deniedVariantId } = yield* seedDiscoveryDeniedProduct(access);
   const definitionRef = yield* seedDiscoveryPrivateDefinition(access);
-  const { axis, dualVariantId, gtinVariantId, limitProductIds, pieceUnit } = yield* seedDiscoveryLimitProducts(
-    access,
-    definitionRef,
-    population.generation,
-  );
-  const { knownVariantId, rankingProductIds, revokeKnownLookup } = yield* seedDiscoveryRankingProducts(access);
-  const { maximumProductIds } = yield* seedDiscoveryMaximumProducts(access);
-  const packaging = yield* seedDiscoveryPackage(access, permittedSources, pieceUnit);
-  const categories = yield* seedDiscoveryCategories(access, catalog, 'limits');
-  const content = yield* seedDiscoveryContent(access, 'limits');
+  const { axis, dualVariantId, gtinVariantId, limitProductIds, pieceUnit, unpricedVariantId } =
+    yield* seedDiscoveryLimitProducts(access, definitionRef, population.generation);
   const policy = {
     deniedProductId,
     hiddenProductId: catalog.hidden,
     legalEntityId,
     limitProductIds,
-    maximumProductIds,
     permittedProductId: catalog.permitted,
-    rankingProductIds,
     retailProfileId: host.retail.profileId,
     storefrontAppId,
     storefrontRegistrationId,
     tenantId,
   };
-  const { allowInventoryProduct, commercialScope, conflictFirst, conflictSecond, marketId, revokeVisibility } =
-    yield* seedDiscoveryPolicy({
-      ...access,
-      ...policy,
-    });
-  // The market and policy already admit this Guest. Only the mandatory Search publication is missing.
   const guest = {
     catalog,
     d24BaseUrl: ownerBaseUrl(edge),
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     storefront: host.storefront,
   };
+  const retailInput = {
+    catalog,
+    cccBaseUrl: ownerBaseUrl(customerContext),
+    deniedProductId,
+    deniedVariantId,
+    dualVariantId,
+    failureSummary: host.failureSummary,
+    limitProductIds,
+    retail: host.retail,
+    searchTranscript: host.searchTranscript,
+  };
+  return {
+    access,
+    axis,
+    definitionRef,
+    gtinVariantId,
+    guest,
+    permittedSources,
+    pieceUnit,
+    policy,
+    pricingCategory,
+    retailInput,
+    revokeSkuLookup,
+    unpricedVariantId,
+  };
+});
+
+export const runDiscoveryLayeringHost = Effect.gen(function* runDiscoveryLayeringHost() {
+  const host = yield* startDiscoveryHost(yield* GuestDiscoveryRelease);
+  yield* seedRetailShop(host).pipe(
+    Effect.flatMap((shop) => runLayeringJourney(host, shop)),
+    Effect.tapCause(() => host.logDiagnostics),
+  );
+});
+
+const bindMetricPurchases = Effect.fnUntraced(function* bindMetricPurchases(
+  host: Host,
+  bindings: Effect.Success<ReturnType<typeof seedDiscoveryPolicy>>,
+) {
+  const { legalEntityId, tenantId } = host;
+  // Test setup only: the Product administration API proves VISIBILITY, not PURCHASE.
+  // Use Assortment's fixture before publication so the slice includes the new policy generation.
+  const purchases = guestVisibilityFixture(host.assortment, { legalEntityId, tenantId });
+  for (const binding of bindings.metricPurchases) {
+    yield* purchases.bind(binding);
+  }
+});
+
+const runMetricJourney = Effect.fnUntraced(function* runMetricJourney(host: Host) {
+  const { access, axis, gtinVariantId, guest, pieceUnit, policy, pricingCategory, retailInput, unpricedVariantId } =
+    yield* seedRetailShop(host);
+  const { limitProductIds, storefrontAppId } = policy;
+  const unitId = pieceUnit.unit.resourceId;
+  yield* classifyDiscoveryRetail(access, pricingCategory, limitProductIds);
+  const bindings = yield* seedDiscoveryMetricPolicy({ ...access, ...policy });
+  yield* bindMetricPurchases(host, bindings);
+  const { marketId } = bindings;
+  const current = { languageTag, storefrontAppId };
+  const { projectionRevision } = yield* publishSlice(host, 'ENROLL', { ...current, marketId });
+  const activate = (options: (typeof discoveryMetricPolicies)[keyof typeof discoveryMetricPolicies]) =>
+    activateDiscoveryOptions({ ...access, current }, { kind: 'STOREFRONT', storefrontAppId }, options);
+  yield* activate(discoveryMetricPolicies.matching);
+  const client = yield* makeDiscoveryMetricClient(guest);
+  const read = yield* openDiscoveryMetrics({ ...client, ...retailInput, marketId, projectionRevision });
+  yield* runDiscoveryMetrics(
+    host,
+    { axis, client, gtinVariantId, limitProductIds, marketId, storefrontAppId, unitId, unpricedVariantId },
+    read,
+    activate(discoveryMetricPolicies.product),
+  );
+});
+
+export const runDiscoveryMetricHost = Effect.gen(function* runDiscoveryMetricHost() {
+  const host = yield* startDiscoveryHost(yield* prepareDiscoveryRelease('metrics'));
+  yield* runMetricJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
+});
+
+const runNoticeJourney = Effect.fnUntraced(function* runNoticeJourney(host: Host) {
+  const { admin, legalEntityId, tenantId } = host;
+  const { access, guest, policy } = yield* seedRetailShop(host);
+  const { limitProductIds, storefrontAppId, storefrontRegistrationId } = policy;
+  const { rankingProductIds } = yield* seedDiscoveryRankingProducts(access);
+  const { maximumProductIds } = yield* seedDiscoveryMaximumProducts(access);
+  const { commercialScope, marketId } = yield* seedDiscoveryPolicy({
+    ...access,
+    ...policy,
+    maximumProductIds,
+    rankingProductIds,
+  });
+  const slice = { languageTag, marketId, storefrontAppId };
+  yield* publishSlice(host, 'ENROLL', slice);
+  // G2 and G3 (#1698, #1699): only Catalog's notice tells Search about a later rename. No request follows it,
+  // and the same notice delivered again, or an older one, changes no public answer or count.
+  const { 3: renamedProductId } = limitProductIds;
+  if (renamedProductId === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: missing the notice Product'));
+  }
+  yield* Effect.logInfo('D26 scenario G2/G3: owner notice intake and redelivery');
+  const { bearer: noticeBearer } = yield* mintDiscoveryGuestClient(guest);
+  const ownerNotice = {
+    cycle: (requestId: string, basis: CatalogSearchBasis, acknowledged: Effect.Effect<boolean, Error>) =>
+      runDiscoveryNoticeCycle(
+        { ...host.worker, ...slice, admin, expectedCatalogBasis: basis, legalEntityId, requestId, tenantId },
+        acknowledged,
+      ),
+    observeBasis: Effect.gen(function* observeBasis() {
+      return yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
+    }),
+    reconcile: Effect.gen(function* reconcile() {
+      const request = yield* requestSlice(host, 'RECONCILE', slice);
+      const { projectionRevision: reconciledRevision } = yield* runSlice(
+        host,
+        slice,
+        request.expectedCatalogBasis,
+        request.requestId,
+      );
+      return { ...request, projectionRevision: reconciledRevision };
+    }),
+  };
+  const { renamedName } = yield* runDiscoveryNotice(
+    {
+      admin,
+      bearer: noticeBearer,
+      d24BaseUrl: guest.d24BaseUrl,
+      legalEntityId,
+      productId: renamedProductId,
+      tenantId,
+    },
+    {
+      ...ownerNotice,
+      rename: (name) =>
+        renameDiscoveryProduct(access, {
+          description: discoveryLimitDescription(3),
+          expectedRevision: 1,
+          name,
+          productId: renamedProductId,
+        }),
+    },
+  );
+  // E2 and G2 (#1684, #1698): Catalog moves, then renames, a Category. Only its notices tell Search, and the
+  // SUBTREE filter, the hits and the Category counts follow the Current hierarchy without a Product edit.
+  yield* Effect.logInfo('D26 scenario E2/G2: Category move and rename reach hits, filters and counts');
+  const { bearer: categoryBearer } = yield* mintDiscoveryGuestClient(guest);
+  yield* runDiscoveryCategoryMove(
+    {
+      access,
+      admin,
+      bearer: categoryBearer,
+      d24BaseUrl: guest.d24BaseUrl,
+      legalEntityId,
+      productId: renamedProductId,
+      productName: renamedName,
+    },
+    ownerNotice,
+  );
+  // G4 (#1700): a scheduled Assortment change ends a hit at its instant, by time alone. Runs last: it hides a Product.
+  yield* Effect.logInfo('D26 scenario G4: scheduled Assortment change');
+  return yield* runDiscoveryScheduledChange({
+    ...access,
+    ...slice,
+    admin,
+    bearer: (yield* mintDiscoveryGuestClient(guest)).bearer,
+    commercialScope,
+    d24BaseUrl: guest.d24BaseUrl,
+    legalEntityId,
+    rankingProductIds,
+    storefrontRegistrationId,
+  });
+});
+
+export const runDiscoveryNoticeHost = Effect.gen(function* runDiscoveryNoticeHost() {
+  const host = yield* startDiscoveryHost(yield* GuestDiscoveryRelease);
+  yield* runNoticeJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
+});
+
+const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host: Host) {
+  const { admin, compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
+  const {
+    access,
+    axis,
+    definitionRef,
+    gtinVariantId,
+    guest,
+    permittedSources,
+    pieceUnit,
+    policy: basePolicy,
+    pricingCategory,
+    retailInput,
+    revokeSkuLookup,
+  } = yield* seedRetailShop(host);
+  const { catalog, deniedProductId, deniedVariantId, dualVariantId, limitProductIds } = retailInput;
+  const { storefrontAppId, storefrontRegistrationId } = basePolicy;
+  const { knownVariantId, rankingProductIds, revokeKnownLookup } = yield* seedDiscoveryRankingProducts(access);
+  const { maximumProductIds } = yield* seedDiscoveryMaximumProducts(access);
+  const packaging = yield* seedDiscoveryPackage(access, permittedSources, pieceUnit);
+  const categories = yield* seedDiscoveryCategories(access, catalog, 'limits');
+  yield* classifyDiscoveryRetail(access, pricingCategory, limitProductIds);
+  const content = yield* seedDiscoveryContent(access, 'limits');
+  const policy = { ...basePolicy, maximumProductIds, rankingProductIds };
+  const bindings = yield* seedDiscoveryPolicy({ ...access, ...policy });
+  yield* bindMetricPurchases(host, bindings);
+  const { allowInventoryProduct, commercialScope, conflictFirst, conflictSecond, marketId, revokeVisibility } =
+    bindings;
+  // The market and policy already admit this Guest. Only the mandatory Search publication is missing.
   const finishGuest = yield* startDiscoveryGuest(guest);
   const existing = yield* admin`
     select 1 from commerce_search.discovery_slices
@@ -837,6 +1101,32 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     signStaff: signBuyer(search, true),
     staffPrincipalId: host.staffPrincipalId,
   });
+  const secondary = yield* host.secondarySeller;
+  if (
+    secondary.legalEntityId === legalEntityId ||
+    secondary.requesterId === host.requesterId ||
+    tenants.second.tenantId === tenantId
+  ) {
+    return yield* Effect.fail(new Error('Discovery REBUILD: missing a distinct other seller and foreign Tenant'));
+  }
+  const otherScope = {
+    admin,
+    admitted: { legalEntityId, tenantId },
+    issueRequesterFor: host.issueRequesterFor,
+    requesterId: host.requesterId,
+  };
+  // Each requester acts only for its registered company. The second seller's own REBUILD must not change the first
+  // seller's queue, and the original requester cannot select the foreign Tenant (#1709 H, G).
+  yield* requestOtherSellerRebuild({
+    admin,
+    admitted: otherScope.admitted,
+    baseUrl: ownerBaseUrl(search),
+    compositionRevision,
+    issueRequesterFor: secondary.issueRequesterFor,
+    requesterId: secondary.requesterId,
+    target: { ...tenants.first, legalEntityId: secondary.legalEntityId },
+  });
+  yield* checkForeignTenantRebuild({ ...otherScope, target: tenants.second });
   const reconciled = yield* runSlice(host, slice, expectedCatalogBasis, rebuild.requestId);
   const lossProof = yield* finishLoss(reconciled);
   const { projectionRevision } = reconciled;
@@ -957,36 +1247,6 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   };
   const { privateFactsProof, questionsProof } = yield* runDiscoveryQuestions(questionInput);
   const { authBindingId, bindingId, partyId, principalId, profileId } = host.retail;
-  const retailProof = yield* runDiscoveryRetail({
-    ...client,
-    catalog,
-    cccBaseUrl: ownerBaseUrl(customerContext),
-    deniedProductId,
-    deniedVariantId,
-    dualVariantId,
-    limitProductIds,
-    marketId,
-    projectionRevision,
-    retail: host.retail,
-    verifyDisclosure: verifyDiscoveryRetailDisclosure({
-      admin,
-      authBindingId,
-      bindingId,
-      catalog,
-      deniedProductId,
-      inventoryProductId: inventory.inventoryProductId,
-      legalEntityId,
-      limitProductIds,
-      marketId,
-      maximumProductIds,
-      partyId,
-      principalId,
-      profileId,
-      rankingProductIds,
-      storefrontAppId,
-      tenantId,
-    }),
-  });
   const { bearer: secondBearer } = yield* mintDiscoveryGuestClient({
     d24BaseUrl: guest.d24BaseUrl,
     shellBaseUrl: guest.shellBaseUrl,
@@ -1008,17 +1268,6 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     tenants,
   });
   yield* verifyUnaffected;
-  // Keep A's sealed lane serving across one draft insert, before any A policy activation.
-  const hiddenProof = yield* runDiscoveryHidden({
-    ...access,
-    ...groups,
-    ...fenceProbe,
-    ...reconciled,
-    axis,
-    composition: host.composition,
-    groupsProof,
-    tenants,
-  });
   const observeGuestVisibility = Effect.gen(function* observeVisibility() {
     const first = yield* observeDiscoveryGuestVisibility({
       ...tenants.first,
@@ -1076,7 +1325,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   if (moduleApiKey === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture: missing storefront delegation authority'));
   }
-  const configurationProof = yield* activateDiscoveryProductsOnly({
+  const activateProducts = activateDiscoveryProductsOnly({
     ...configuration,
     preview: {
       bearer: client.bearer,
@@ -1089,6 +1338,33 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     },
     restoredProof,
   });
+  const { activation: configurationProof, proof: retailProof } = yield* runDiscoveryRetail(
+    {
+      ...client,
+      ...retailInput,
+      marketId,
+      projectionRevision,
+      verifyDisclosure: verifyDiscoveryRetailDisclosure({
+        admin,
+        authBindingId,
+        bindingId,
+        catalog,
+        deniedProductId,
+        inventoryProductId: inventory.inventoryProductId,
+        legalEntityId,
+        limitProductIds,
+        marketId,
+        maximumProductIds,
+        partyId,
+        principalId,
+        profileId,
+        rankingProductIds,
+        storefrontAppId,
+        tenantId,
+      }),
+    },
+    activateProducts,
+  );
   const cursorProof = yield* cursor.afterActivation(configurationProof);
   const compatibilityProof = yield* finishCompatibility(configurationProof);
   const productsOnlyProof = yield* runDiscoveryProductsOnly({ ...groups, configurationProof, groupsProof });
@@ -1107,7 +1383,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     productsOnlyProof,
     refusedPolicyProof,
   });
-  const rankingProof = yield* verifyDiscoveryRanking({
+  const ranking = {
     ...groups,
     configurationProof,
     englishProjectionRevision,
@@ -1118,6 +1394,21 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     refusedPolicyProof,
     tenants,
     tenantsProof,
+  };
+  const rankingProof = yield* verifyDiscoveryRanking(ranking);
+  // Signed Retail requires exact Catalog epochs. Only Guest can serve the sealed lane across a draft insert.
+  const hiddenProof = yield* runDiscoveryHidden({
+    ...access,
+    ...groups,
+    ...fenceProbe,
+    ...reconciled,
+    ...(yield* mintDiscoveryGuestClient(guest)),
+    axis,
+    composition: host.composition,
+    groupsProof,
+    ranking,
+    rankingProof,
+    tenants,
   });
   const finishOrder = yield* startDiscoveryOrder(cursorProof);
   // Query-only settings must not swap or invalidate the serving publication underneath these observations.
@@ -1251,76 +1542,16 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
       rejectLateAllow,
     },
   );
-  // G2 and G3 (#1698, #1699): only Catalog's notice tells Search about a later rename. No request follows it,
-  // and the same notice delivered again, or an older one, changes no public answer or count.
-  const { 3: renamedProductId } = limitProductIds;
-  if (renamedProductId === undefined) {
-    return yield* Effect.fail(new Error('Discovery fixture: missing the notice Product'));
+  const { 3: synonymProductId } = limitProductIds;
+  if (synonymProductId === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: missing the synonym Product'));
   }
-  yield* Effect.logInfo('D26 scenario G2/G3: owner notice intake and redelivery');
-  const { bearer: noticeBearer } = yield* mintDiscoveryGuestClient(guest);
-  const ownerNotice = {
-    cycle: (requestId: string, basis: CatalogSearchBasis, acknowledged: Effect.Effect<boolean, Error>) =>
-      runDiscoveryNoticeCycle(
-        { ...host.worker, ...slice, admin, expectedCatalogBasis: basis, legalEntityId, requestId, tenantId },
-        acknowledged,
-      ),
-    observeBasis: Effect.gen(function* observeBasis() {
-      return yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
-    }),
-    reconcile: Effect.gen(function* reconcile() {
-      const request = yield* requestSlice(host, 'RECONCILE', slice);
-      const { projectionRevision: reconciledRevision } = yield* runSlice(
-        host,
-        slice,
-        request.expectedCatalogBasis,
-        request.requestId,
-      );
-      return { ...request, projectionRevision: reconciledRevision };
-    }),
-  };
-  const { renamedName } = yield* runDiscoveryNotice(
-    {
-      admin,
-      bearer: noticeBearer,
-      d24BaseUrl: guest.d24BaseUrl,
-      legalEntityId,
-      productId: renamedProductId,
-      tenantId,
-    },
-    {
-      ...ownerNotice,
-      rename: (name) =>
-        renameDiscoveryProduct(access, {
-          description: discoveryLimitDescription(3),
-          expectedRevision: 1,
-          name,
-          productId: renamedProductId,
-        }),
-    },
-  );
-  // E2 and G2 (#1684, #1698): Catalog moves, then renames, a Category. Only its notices tell Search, and the
-  // SUBTREE filter, the hits and the Category counts follow the Current hierarchy without a Product edit.
-  yield* Effect.logInfo('D26 scenario E2/G2: Category move and rename reach hits, filters and counts');
-  const { bearer: categoryBearer } = yield* mintDiscoveryGuestClient(guest);
-  yield* runDiscoveryCategoryMove(
-    {
-      access,
-      admin,
-      bearer: categoryBearer,
-      d24BaseUrl: guest.d24BaseUrl,
-      legalEntityId,
-      productId: renamedProductId,
-      productName: renamedName,
-    },
-    ownerNotice,
-  );
   // G4 (#1700): retiring an active synonym ends its matches and its continuations at once.
   yield* Effect.logInfo('D26 scenario G4: synonym retirement');
   const { bearer: synonymBearer } = yield* mintDiscoveryGuestClient(guest);
   let synonymAdded: DiscoveryActivation | undefined;
   yield* runDiscoverySynonymRetirement(
-    { bearer: synonymBearer, d24BaseUrl: guest.d24BaseUrl, synonymProductId: renamedProductId },
+    { bearer: synonymBearer, d24BaseUrl: guest.d24BaseUrl, synonymProductId },
     {
       activate: (step) =>
         activateDiscoveryLexicon({ ...access, storefrontAppId }, step).pipe(
@@ -1338,26 +1569,24 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   if (synonymAdded === undefined) {
     return yield* Effect.fail(new Error('Discovery fixture: missing the synonym add activation'));
   }
-  yield* runDiscoveryGovernance(host, {
-    firstOnlyCandidates: limitProductIds,
-    guest,
-    previous: synonymAdded,
-    productIds: [renamedProductId, limitProductIds[4]],
-    slice,
-  });
-  // G4 (#1700): a scheduled Assortment change ends a hit at its instant, by time alone. Runs last: it hides a Product.
-  yield* Effect.logInfo('D26 scenario G4: scheduled Assortment change');
-  yield* runDiscoveryScheduledChange({
-    ...access,
-    ...slice,
-    admin,
-    bearer: (yield* mintDiscoveryGuestClient(guest)).bearer,
-    commercialScope,
-    d24BaseUrl: guest.d24BaseUrl,
-    legalEntityId,
-    rankingProductIds,
-    storefrontRegistrationId,
-  });
+  const governance = { compositionRevision, current: { languageTag, storefrontAppId }, ownerBaseUrl, signBuyer };
+  const first = { ...governance, storefrontAppId };
+  const { bearer: merchandisingBearer } = yield* mintDiscoveryGuestClient(guest);
+  yield* Effect.logInfo('D26 scenario I7/I8: merchandising and rollback');
+  yield* runDiscoveryMerchandising(
+    { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId: synonymProductId, tenantId },
+    {
+      activate: (rules) => activateDiscoveryMerchandising(first, rules),
+      discardDraft: Effect.andThen(
+        saveDiscoveryMerchandisingDraft(first, []),
+        saveDiscoveryLexiconDraft(first, discoveryLexiconAddChanges),
+      ),
+      history: readDiscoveryActivations(governance),
+      previous: synonymAdded,
+      rollback: (source) => rollbackDiscoveryStorefront(first, source),
+    },
+  );
+
   return {
     ...recovery,
     ...inventory,
@@ -1410,7 +1639,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
 });
 
 export const runDiscoveryHost = Effect.gen(function* runDiscoveryHost() {
-  const host = yield* startDiscoveryHost(yield* prepareDiscoveryRelease('guest'));
+  const host = yield* startDiscoveryHost(yield* prepareDiscoveryRelease('metrics'));
   // An owner answers a refusal with a code; its reason is in its own log, printed here on any failure.
   return yield* runDiscoveryJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
 });

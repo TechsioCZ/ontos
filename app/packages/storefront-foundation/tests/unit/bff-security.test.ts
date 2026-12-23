@@ -258,6 +258,13 @@ describe('safe headers', () => {
     expect(contentSecurityPolicy()).not.toContain("'unsafe-eval'");
   });
 
+  test('images load from the page’s own origin and from the origins stated, and from no other', () => {
+    expect(contentSecurityPolicy()).toContain("img-src 'self' data:;");
+    expect(contentSecurityPolicy({ imageSources: ['https://media.example.test'] })).toContain(
+      "img-src 'self' data: https://media.example.test;",
+    );
+  });
+
   test('revealing headers and validators are removed and the safe ones replace the framework’s', () => {
     const headers = applySafeHeaders(
       new Headers({
@@ -419,4 +426,19 @@ test('names the session and anti-forgery cookies so that only their own host can
   expect(CSRF_COOKIE).toBe('__Host-ontos-csrf');
   // A cookie under the earlier name, which a sibling host could set, is no session.
   expect(Option.isNone(sessionOfCookie('ontos-session=planted-session-reference'))).toBe(true);
+});
+
+const issue = (value: string) => written(setCookie(CUSTOMER_SESSION_COOKIE, Redacted.make(value))).split(';')[0] ?? '';
+it('round trips exactly one portal cookie pair, never another cookie or a header injection', () => {
+  const pair = '__Secure-commerce-portal.session_token=abcdefgh.abc%2B%2F%3D';
+  const cookie = issue(pair);
+  expect(sessionOfCookie(cookie).pipe(Option.map(Redacted.value))).toEqual(Option.some(pair));
+  for (const bad of [
+    issue(`${pair}; other=abcdefgh`),
+    issue(`${pair}%0A`),
+    issue('other=abcdefgh'),
+    `${cookie}; ${cookie}`,
+  ]) {
+    expect(sessionOfCookie(bad)).toEqual(Option.none());
+  }
 });

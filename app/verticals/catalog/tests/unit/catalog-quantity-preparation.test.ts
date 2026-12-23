@@ -13,6 +13,7 @@ import {
   products,
   variantUnitDivisibility,
 } from '../../src/database/schema.ts';
+import { loadVariantQuantityRows } from '../../src/persistence/catalog-selection-rows-load.ts';
 import { catalogQuantityPreparationForScope } from '../../src/persistence/catalog-quantity-preparation.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 
@@ -130,6 +131,45 @@ describe('Catalog quantity preparation', () => {
           variant: { revision: 3 },
         });
       }
+    }),
+  );
+
+  it.effect('reads a fresh joined Variant basis for each observation, never borrowing an older Unit rule', () =>
+    Effect.gen(function* joinedQuantity() {
+      let statements = 0;
+      const observe = (revision: number, missing: boolean) => {
+        const joined = {
+          product: { currentRevision: 2, lifecycleState: 'ACTIVE', productId, tenantId },
+          rule: missing ? null : { revision, rounding: 'UP', step: '0.01', tenantId, unitId },
+          target: { currentRevision: 5, divisible: true, tenantId, unitId, variantId },
+          unit: { currentRuleRevision: revision, lifecycleState: 'ACTIVE', tenantId, unitId },
+          variant: { currentRevision: 3, lifecycleState: 'ACTIVE', productId, tenantId, variantId },
+        };
+        const query = {
+          leftJoin: () => query,
+          where: () =>
+            Effect.sync(() => {
+              statements += 1;
+              return [joined];
+            }),
+        };
+        const transaction = { select: () => ({ from: () => query }) };
+        // @ts-expect-error The fixture supports just the joined quantity observation.
+        return loadVariantQuantityRows(transaction, tenantId, selection).pipe(
+          Effect.flatMap((loaded) =>
+            // @ts-expect-error A second query in one observation must fail this fixture.
+            catalogQuantityPreparationForScope(transaction, scope, loaded).prepare({
+              amount: '2',
+              phase: 'PREPARE',
+              selection,
+            }),
+          ),
+        );
+      };
+      expect(yield* observe(7, false)).toMatchObject({ sources: { unitRuleRevision: 7 }, status: 'PREPARED' });
+      expect(yield* observe(8, false)).toMatchObject({ sources: { unitRuleRevision: 8 }, status: 'PREPARED' });
+      expect(yield* observe(8, true)).toMatchObject({ status: 'INDETERMINATE' });
+      expect(statements).toBe(3);
     }),
   );
 

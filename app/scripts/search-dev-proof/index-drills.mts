@@ -1,5 +1,11 @@
-import { Effect, Option } from 'effect';
-import type { Duration, Redacted } from 'effect';
+import { blockedCatalog, runCatalogRebuild } from './catalog-rebuild.mts';
+import type { RetiredWords } from './recovery.mts';
+import { FULL_DICTIONARY_FORM } from './language.mts';
+import { blockedTraversal, runTraversal } from './traversal-changes.mts';
+import { runRenamer, runWorker, blockedWorker } from './outage-drills.mts';
+import type { OperatorWindow } from './owner-drill.mts';
+import { Effect, Option, Scope } from 'effect';
+import type { Duration, FileSystem, Redacted } from 'effect';
 import type { HttpClient } from 'effect/http';
 
 import type { HarnessStepError } from '../search-local/outcomes.mts';
@@ -15,12 +21,19 @@ import { noResultsWord } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
 import { liveProjectionOperator } from './projection.mts';
 import type { ProjectionOperator, ProjectionTuple } from './projection.mts';
-import { runRebuildActivation } from './rebuild-activation.mts';
+import { awaitVisibleProbe, openRaceBuyer, businessQuestion, observeProbe, raceLocales } from './business.mts';
+import type { BusinessProduct } from './business-seed.mts';
+import { createProduct, retireProduct } from './business-seed.mts';
+import { publishRunRule } from './catalog-run.mts';
+import type { StorefrontCustomers } from './customers.mts';
+import { isDeepStrictEqual } from 'node:util';
+import { decodeFull } from './portal.mts';
+import { raceChecks, runRebuildActivation } from './rebuild-activation.mts';
 import { RECOVERY, runRecoveryDrill } from './recovery.mts';
 import { check, record } from './report.mts';
 import { STOREFRONT_LOCALE, ownerStep } from './seed.mts';
+import { openGuestReader, withOwnerApiKey } from './storefront.mts';
 import type { PinnedConfig, StorefrontProofResult } from './storefront.mts';
-import { openGuestReader } from './storefront.mts';
 
 /*
  * The index drills (#1697, #1701, #1702, #1707), last of the run because each changes Search's index state on the
@@ -35,13 +48,20 @@ const PHASE = 'storefront';
 /** The Category's word for the drills: its own ordinal, apart from the run's records (0–3) and the renames (12, 30). */
 export const DRILL_CATEGORY_ORDINAL = 40;
 
+export const wordFormProbe = (served: DrillProduct): DrillProbe => ({
+  label: 'run Product word form',
+  query: `${FULL_DICTIONARY_FORM} ${served.query}`,
+  target: { id: served.productId, kind: 'product' },
+});
 export interface IndexDrills {
   readonly articles: readonly DrillProbe[];
   readonly category: Option.Option<DrillProbe>;
   readonly noResults: string;
   readonly operator: ProjectionOperator;
   readonly product: DrillProduct;
+  readonly race?: ReturnType<typeof raceChecks>;
   readonly read: GuestRead;
+  readonly retired: RetiredWords;
   readonly timeout: Duration.Duration;
   readonly tuple: ProjectionTuple;
 }
@@ -69,7 +89,7 @@ export const runDrills = <E, R, SE, SR>(
       timeout,
       tuple,
     });
-    yield* runRebuildActivation({ activate, operator, product, read, timeout, tuple });
+    yield* runRebuildActivation({ ...drills, activate, operator, product, read, timeout, tuple });
     yield* withSynonym((synonyms) =>
       runRecoveryDrill({
         articles: drills.articles,
@@ -78,8 +98,10 @@ export const runDrills = <E, R, SE, SR>(
         operator,
         product,
         read,
+        retired: drills.retired,
         synonyms,
         timeout,
+        wordForm: wordFormProbe(drills.product),
       }),
     );
   });
@@ -88,19 +110,26 @@ export interface IndexDrillsInput {
   readonly actor: Option.Option<StaffSession>;
   /** Words that find a published Demo article (`--article-query`). */
   readonly articleQueries: readonly string[];
+  readonly catalogWindowEnabled: boolean;
   readonly config: PinnedConfig;
+  readonly customers: Option.Option<StorefrontCustomers>;
   readonly projectionKey: Option.Option<Redacted.Redacted>;
   /** Renames the run Category the Product is assigned to: a shared Catalog change. */
   readonly renameCategory: Option.Option<
     (marker: string) => Effect.Effect<unknown, HarnessStepError, HttpClient.HttpClient>
   >;
+  readonly retired: RetiredWords;
   readonly runId: string;
   readonly storefront: Option.Option<StorefrontProofResult>;
   readonly timeout: Duration.Duration;
   readonly token: string;
+  readonly window: OperatorWindow<FileSystem.FileSystem>;
 }
 
-const blocked = (expected: string) => record(check(PHASE, 'index drills (G1, G5, G6, H4)', 'BLOCKED', { expected }));
+const blocked = (expected: string) =>
+  record(check(PHASE, 'index drills (G1, G5, G6, H4)', 'BLOCKED', { expected })).pipe(
+    Effect.andThen(blockedCatalog(expected)),
+  );
 
 /** The run Category under its own word, once the serving lane finds it and the Product again; none without it. */
 const prepareCategory = (input: IndexDrillsInput, read: GuestRead, productProbe: DrillProbe) =>
@@ -156,14 +185,141 @@ const prepareCategory = (input: IndexDrillsInput, read: GuestRead, productProbe:
 const probesOf = (kind: string, queries: readonly string[]): readonly DrillProbe[] =>
   queries.map((query) => ({ label: `${kind} ${query}`, query }));
 
+interface ProbeRun {
+  readonly runId: string;
+  readonly session: StaffSession;
+}
+const retireProbe = (run: ProbeRun, product: BusinessProduct, retired: Set<string>) =>
+  Effect.gen(function* confirm() {
+    const receipt = yield* ownerStep('cleanup', 'G5 retire withdrawal probe', retireProduct(run, product), () => ({}));
+    if (Option.isSome(receipt)) {
+      retired.add(product.productId);
+    }
+  });
+
+// Fork first: the parent retires the Product before closing either channel's publications (LIFO).
+export const createWithdrawalProbe = (run: ProbeRun, query: string) =>
+  Effect.gen(function* acquireProbe() {
+    const publications = yield* Scope.fork(yield* Effect.scope);
+    const retired = new Set<string>();
+    const created = yield* ownerStep(
+      PHASE,
+      'G5 create withdrawal probe',
+      createProduct(
+        run,
+        'G5 probe',
+        query,
+        41,
+        (product) => Effect.addFinalizer(() => retireProbe(run, product, retired)),
+        raceLocales,
+      ),
+      ({ productId }) => ({ productId }),
+    );
+    return created.pipe(Option.map(({ productId }) => ({ productId, publications, query, retired })));
+  });
+const raceProbe = (
+  input: IndexDrillsInput,
+  session: StaffSession,
+  client: StorefrontProofResult['client'],
+  read: GuestRead,
+) =>
+  Effect.gen(function* prepareProbe() {
+    const query = recordMarker(input.token, 41, true);
+    const run = { client, runId: input.runId, session, token: input.token };
+    const created = yield* createWithdrawalProbe(run, query);
+    if (Option.isNone(created)) {
+      return null;
+    }
+    const probe = created.value;
+    const rule = (mode: 'ALLOW' | 'DENY') =>
+      ownerStep(
+        PHASE,
+        `G5 ${mode} withdrawal probe`,
+        withOwnerApiKey(`g5-${mode}-${input.runId}`, session, (key) =>
+          publishRunRule(run, `G5 ${mode}`, key, client, probe.productId, { effect: mode, retired: probe.retired }),
+        ),
+        () => ({}),
+      ).pipe(Scope.provide(probe.publications), Effect.map(Option.isSome));
+    if (!(yield* rule('ALLOW'))) {
+      return null;
+    }
+    const observe = (visible: boolean) =>
+      observeProbe(
+        { productId: probe.productId, query },
+        (route, locale) => read(route, businessQuestion(route, query, locale)),
+        visible,
+      );
+    const visible = yield* awaitVisibleProbe(observe(true), input.timeout);
+    yield* record(
+      check(PHASE, 'G5 withdrawal positive control', visible ? 'PASS' : 'FAIL', {
+        expected: 'ENROLL cs and en and serve the probe alone on listing, Full Search and suggestions',
+      }),
+    );
+    if (!visible) {
+      return null;
+    }
+    return {
+      absent: observe(false),
+      deny: rule('DENY'),
+      ...probe,
+    };
+  });
+const englishProbe = (
+  operator: ProjectionOperator,
+  tuple: ProjectionTuple,
+  read: GuestRead,
+  queries: readonly string[],
+) =>
+  Effect.gen(function* englishReading() {
+    const status = yield* Effect.option(operator.status);
+    if (
+      !Option.exists(status, (current) =>
+        current.slices.some(
+          (slice) =>
+            slice.marketId === tuple.marketId &&
+            slice.storefrontAppId === tuple.storefrontAppId &&
+            slice.languageTag === 'en' &&
+            slice.state === 'ACTIVE',
+        ),
+      )
+    ) {
+      return null;
+    }
+    for (const query of queries) {
+      const ask = read('full', { limit: 24, locale: 'en', query });
+      const before = yield* ask;
+      if (
+        before.status === 200 &&
+        Option.exists(
+          decodeFull(before.body),
+          (page) => page.content.state === 'ready' && page.content.items.length > 0,
+        )
+      ) {
+        const { content } = Option.getOrThrow(decodeFull(before.body));
+        return ask.pipe(
+          Effect.map(
+            (answer) =>
+              answer.status === 200 &&
+              Option.exists(decodeFull(answer.body), (page) => isDeepStrictEqual(page.content, content)),
+          ),
+        );
+      }
+    }
+    return null;
+  });
+
 /** The drills on the run's Storefront Client's storefront, as demo-owner and the projection integration key. */
 export const runIndexDrills = (input: IndexDrillsInput) =>
   Effect.gen(function* indexDrills() {
     if (Option.isNone(input.projectionKey)) {
+      yield* blockedWorker();
+      yield* blockedTraversal();
       yield* blocked('the DEV projection integration key (--projection-key)');
       return;
     }
     if (Option.isNone(input.actor) || Option.isNone(input.storefront)) {
+      yield* blockedWorker();
+      yield* blockedTraversal();
       yield* blocked('demo-owner signed in and the storefront serving the run Product');
       return;
     }
@@ -171,6 +327,8 @@ export const runIndexDrills = (input: IndexDrillsInput) =>
     const { client } = served;
     const read = yield* openGuestReader(input.config, client);
     if (Option.isNone(read)) {
+      yield* blockedWorker();
+      yield* blockedTraversal();
       yield* blocked('a Storefront Client token for the Guest reader');
       return;
     }
@@ -188,11 +346,32 @@ export const runIndexDrills = (input: IndexDrillsInput) =>
     };
     const category = yield* prepareCategory(input, read.value, productProbe);
     const noResults = noResultsWord(input.token);
+    const operator = liveProjectionOperator({
+      apiKey: input.projectionKey.value,
+      legalEntityId: client.sellingLegalEntityId,
+      runId: input.runId,
+      session,
+      tuple,
+    });
+    const probe = yield* raceProbe(input, session, client, read.value);
+    const buyer = probe === null ? null : yield* openRaceBuyer(input, client.storefrontAppId, probe);
+    const english = yield* englishProbe(operator, tuple, read.value, input.articleQueries);
+    const race = raceChecks({
+      absent: probe?.absent ?? null,
+      buyer,
+      deny: probe?.deny ?? null,
+      english,
+    });
     const activate = runConfigurationLifecycle({
+      afterActivation: race.afterActivation,
+      afterRollback: race.afterRollback,
       // Its own idempotency keys: the configuration proof earlier in the run used the run's.
       owner: liveConfigurationOwner(session, `${input.runId}:g5`, client.storefrontAppId),
+      // G5 proves the activation during a rebuild; the configuration proof compares the preview.
+      preview: Option.none(),
       query: noResults,
       read: read.value,
+      sellingLegalEntityId: client.sellingLegalEntityId,
       storefrontAppId: client.storefrontAppId,
       tenantId: session.tenantId,
       timeout: input.timeout,
@@ -213,19 +392,42 @@ export const runIndexDrills = (input: IndexDrillsInput) =>
         articles: probesOf('article', input.articleQueries),
         category,
         noResults,
-        operator: liveProjectionOperator({
-          apiKey: input.projectionKey.value,
-          legalEntityId: client.sellingLegalEntityId,
-          runId: input.runId,
-          session,
-          tuple,
-        }),
+        operator,
         product,
+        race,
         read: read.value,
+        retired: input.retired,
         timeout: input.timeout,
         tuple,
       },
       activate,
       (recover) => withRunSynonym(runSynonym, RECOVERY, recover),
     );
-  });
+    const rename = runRenamer(session, input.runId, input.token, product);
+    yield* runWorker(
+      { fresh: recordMarker(input.token, 41), product, read: read.value, rename, timeout: input.timeout },
+      input.window,
+    );
+    yield* runTraversal({
+      client,
+      deniedWord: recordMarker(input.token, 44),
+      fresh: recordMarker(input.token, 42),
+      insertedWord: recordMarker(input.token, 43),
+      operator,
+      product,
+      read: read.value,
+      rename,
+      runId: `${input.runId}/g4`,
+      session,
+      timeout: input.timeout,
+      tuple,
+    });
+    yield* runCatalogRebuild({
+      operator,
+      product,
+      read: read.value,
+      timeout: input.timeout,
+      tuple,
+      window: input.catalogWindowEnabled ? input.window : undefined,
+    });
+  }).pipe(Effect.scoped);

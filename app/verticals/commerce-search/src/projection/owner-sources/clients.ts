@@ -3,13 +3,75 @@ import { executeCatalogSearchPricingWithAuthorization } from '@app/catalog-selec
 import { executeCatalogSearchSelectionsWithAuthorization } from '@app/catalog-selection-contracts/catalog-search-selections/client';
 import { executeCatalogSearchSourceWithAuthorization } from '@app/catalog-selection-contracts/catalog-search-source/client';
 import { executeGuestDiscoverySliceBasisWithAuthorization } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis/client';
-import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
-import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
+import type { CoreSearchProjectionUnavailable, OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Context, Effect, Layer } from 'effect';
+import type { ProblemDetailsStatus } from '@app/shared-contracts/problem-details';
+import { Context, Effect, Layer, Match, Predicate } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { HttpClientError } from 'effect/http';
 
+import type { RunStallCode, RunStallOwner } from '../../database/run-stall.ts';
+import { DiscoveryOwnerUnavailable } from './discovery-owner-unavailable.ts';
 import { discoveryBuildDestinations } from './requirements.ts';
+
+/** The class of every status an owner answers with: each declared Problem Details status and the gateway's 502. */
+const statusClasses = {
+  400: 'INVALID',
+  401: 'REFUSED',
+  403: 'REFUSED',
+  404: 'NOT_FOUND',
+  405: 'INVALID',
+  409: 'CONFLICT',
+  410: 'NOT_FOUND',
+  411: 'INVALID',
+  422: 'REFUSED',
+  428: 'CONFLICT',
+  429: 'UNAVAILABLE',
+  500: 'INTERNAL',
+  502: 'UNAVAILABLE',
+  503: 'UNAVAILABLE',
+  504: 'TIMEOUT',
+} as const satisfies Record<ProblemDetailsStatus | 502, RunStallCode>;
+const statusClass = new Map<number, RunStallCode>(
+  Object.entries(statusClasses).map(([status, code]) => [Number(status), code]),
+);
+const classOfStatus = (status: number) => statusClass.get(status) ?? 'UNKNOWN';
+
+/** A transport failure never reached the owner; a request it could not encode or address is invalid. */
+const classOfClientError = ({ reason }: HttpClientError.HttpClientError): RunStallCode =>
+  Match.value(reason).pipe(
+    Match.tag('TransportError', () => 'UNAVAILABLE' as const),
+    Match.tag('EncodeError', 'InvalidUrlError', () => 'INVALID' as const),
+    // An answer of a declared status that does not decode is invalid; any other status keeps its own class.
+    Match.tag('DecodeError', 'EmptyBodyError', 'StatusCodeError', ({ response }) =>
+      response.status < 300 ? 'INVALID' : classOfStatus(response.status),
+    ),
+    Match.exhaustive,
+  );
+
+/** The class of one declared owner failure, read from the failure the owner client returned and nothing it wraps. */
+const classOf = <Failure>(failure: Failure): RunStallCode => {
+  if (HttpClientError.isHttpClientError(failure)) {
+    return classOfClientError(failure);
+  }
+  // A success answer outside the owner's contract.
+  if (Predicate.isTagged(failure, 'SchemaError')) {
+    return 'INVALID';
+  }
+  return Predicate.hasProperty(failure, 'status') && Predicate.isNumber(failure.status)
+    ? classOfStatus(failure.status)
+    : 'UNKNOWN';
+};
+
+/** The owner's failure, classified where its client returned it; the failure itself stays the cause. */
+const ownerUnavailable = <Failure>(owner: RunStallOwner, cause: Failure) =>
+  new DiscoveryOwnerUnavailable({
+    cause,
+    code: 'core_search_projection_unavailable',
+    failure: classOf(cause),
+    owner,
+    reason: `Governed discovery build source unavailable: ${owner}`,
+  });
 
 const crypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
@@ -58,14 +120,7 @@ export const governedDiscoveryCall =
           compositionRevision: authority.compositionRevision,
         }),
       ),
-      Effect.mapError(
-        (cause) =>
-          new CoreSearchProjectionUnavailable({
-            cause,
-            code: 'core_search_projection_unavailable',
-            reason: `Governed discovery build source unavailable: ${audience}`,
-          }),
-      ),
+      Effect.mapError((failure) => ownerUnavailable(audience, failure)),
     );
   };
 

@@ -25,13 +25,13 @@ import type { StorefrontRetailSelection } from '@app/commerce-search-contracts/d
 import { STOREFRONT_SEARCH_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
 import { ReadPermissionDenied } from '@app/core-runtime';
 import { readVerifiedStorefrontSearchRead } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
+import { CallForbiddenSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Schema } from 'effect';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../query/outcome.ts';
-import { storefrontEdgeRelay } from './guest-admission.ts';
+import { describeProductSearchCallFailure, logProductSearchFailure, storefrontEdgeRelay } from './guest-admission.ts';
 
 /** Every storefront read admits and discloses for a Retail shopper; only the listing also prices. */
 type RetailRunContext = Pick<
@@ -45,14 +45,14 @@ type RetailRunContext = Pick<
   >,
   'call' | 'scope'
 >;
-type RetailPricingCall = Pick<
+type RetailPricingContext = Pick<
   ReadRunContext<
     unknown,
     { catalogPricing: DeclaredCall<typeof catalogRetailSearchPricingOperation> },
     NoAccessQuestions
   >,
-  'call'
->['call'];
+  'call' | 'scope'
+>;
 type RetailFailure = InstanceType<typeof QueryUnavailable> | ReadPermissionDenied;
 /** Admission adds the shopper's own refusal to the storefront's: Customer Context denied the selected profile. */
 type AdmissionFailure = RetailFailure | SignedInSelectionDenied;
@@ -79,11 +79,20 @@ const denied = () =>
     reason: 'Storefront discovery is outside the trusted scope',
   });
 
-const ownerAnswer = <A>(outcome: CallOutcome<A>): Effect.Effect<A, RetailFailure> =>
-  Option.match(callAnswer(outcome), {
-    onNone: () => Effect.fail(Schema.is(CallForbiddenSchema)(outcome) ? denied() : unavailable()),
-    onSome: Effect.succeed,
-  });
+const refuse = (scope: RetailRunContext['scope'], stage: Parameters<typeof logProductSearchFailure>[1]) =>
+  logProductSearchFailure(scope, stage).pipe(Effect.andThen(Effect.fail(unavailable())));
+
+const ownerAnswer =
+  (scope: RetailRunContext['scope'], name: 'RetailAdmission' | 'RetailDisclosure' | 'RetailPricing') =>
+  <A>(outcome: CallOutcome<A>): Effect.Effect<A, RetailFailure> =>
+    Match.value(outcome).pipe(
+      Match.tag('Ok', ({ value }) => Effect.succeed(value)),
+      Match.orElse((failure) =>
+        Schema.is(CallForbiddenSchema)(failure)
+          ? Effect.fail(denied())
+          : refuse(scope, describeProductSearchCallFailure(name, failure)),
+      ),
+    );
 
 const readAdmission = Schema.decodeUnknownEffect(
   Schema.toType(SignedInStorefrontDiscoveryContextSchema),
@@ -103,19 +112,21 @@ const sameAdmission = Schema.toEquivalence(SignedInStorefrontDiscoveryContextSch
 const disclosureFor = (
   admitted: SignedInStorefrontDiscoveryContext,
   discoveryProof: string,
-  call: RetailRunContext['call'],
+  { call, scope }: RetailRunContext,
 ): RetailAdmission['disclose'] =>
   Effect.fnUntraced(function* disclose(refs) {
     const productRefs = yield* readProducts(refs).pipe(
-      Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
+      Effect.catchTag('SchemaError', () => refuse(scope, 'RetailDisclosureInputInvalid')),
     );
     if (
       productRefs.some(
         ({ resourceId, tenantId }) => tenantId !== admitted.tenantId || resourceId !== resourceId.toLowerCase(),
-      ) ||
-      DateTime.Order(yield* DateTime.now, admitted.nextApplicabilityBoundary) >= 0
+      )
     ) {
-      return yield* unavailable();
+      return yield* refuse(scope, 'RetailDisclosureScopeMismatch');
+    }
+    if (DateTime.Order(yield* DateTime.now, admitted.nextApplicabilityBoundary) >= 0) {
+      return yield* refuse(scope, 'RetailProofExpired');
     }
     const requestedIds = productRefs.map(({ resourceId }) => resourceId);
     const { channel, evidenceRef, languageTag, marketId } = admitted;
@@ -126,12 +137,14 @@ const disclosureFor = (
       languageTag,
       marketId,
       productRefs,
-    }).pipe(Effect.flatMap(ownerAnswer));
+    }).pipe(Effect.flatMap(ownerAnswer(scope, 'RetailDisclosure')));
 
     // Missing evidence is not a denial. Require a disjoint decision for every observed Product,
     // including those without a published document, before opening the dictionary.
     const { admission, context, excludedProductRefs, inclusions, policyBoundary, policyGeneration } =
-      yield* readDisclosure(response).pipe(Effect.catchTag('SchemaError', () => Effect.fail(unavailable())));
+      yield* readDisclosure(response).pipe(
+        Effect.catchTag('SchemaError', () => refuse(scope, 'RetailDisclosureAnswerInvalid')),
+      );
     const { evaluatedAt, nextApplicabilityBoundary } = admission;
     const remaining = new Set(requestedIds);
     if (
@@ -139,7 +152,7 @@ const disclosureFor = (
       DateTime.Order(context.trustedContext.operationTime, admitted.evaluatedAt) < 0 ||
       !inclusions.every(({ productRef }) => remaining.delete(productRef.resourceId))
     ) {
-      return yield* unavailable();
+      return yield* refuse(scope, 'RetailDisclosureEvidenceMismatch');
     }
     // Keep Catalog order regardless of the order in which the owner evaluated the Products.
     const approvedResourceIds = requestedIds.filter((id) => !remaining.has(id));
@@ -149,13 +162,13 @@ const disclosureFor = (
       ) ||
       remaining.size !== 0
     ) {
-      return yield* unavailable();
+      return yield* refuse(scope, 'RetailDisclosureIncomplete');
     }
     const expires = DateTime.min(admitted.nextApplicabilityBoundary, nextApplicabilityBoundary);
     const validUntil = policyBoundary === undefined ? expires : DateTime.min(expires, policyBoundary);
     const now = yield* DateTime.now;
     if (DateTime.Order(now, evaluatedAt) < 0 || DateTime.Order(now, validUntil) >= 0) {
-      return yield* unavailable();
+      return yield* refuse(scope, 'RetailDisclosureNotCurrent');
     }
     return { approvedResourceIds, policyGeneration, validUntil };
   });
@@ -174,11 +187,11 @@ const admissionCurrent = (context: SignedInStorefrontDiscoveryContext, now: Date
 
 const pricingFor = (
   context: SignedInStorefrontDiscoveryContext,
-  call: RetailPricingCall,
+  { call, scope }: RetailPricingContext,
 ): NonNullable<RetailAdmission['pricing']> =>
   Effect.fnUntraced(function* pricing(input) {
     const request = yield* readPricingRequest(input).pipe(
-      Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
+      Effect.catchTag('SchemaError', () => refuse(scope, 'RetailPricingInputInvalid')),
     );
     const { expectedBasis } = request;
     const start = yield* DateTime.now;
@@ -189,17 +202,20 @@ const pricingFor = (
       !admissionCurrent(context, start) ||
       !catalogRetailBasisCurrent(start, expectedBasis.nextBoundary)
     ) {
-      return yield* unavailable();
+      return yield* refuse(scope, 'RetailPricingPrerequisiteFailed');
     }
-    const answer = yield* call('catalogPricing', request).pipe(Effect.flatMap(ownerAnswer));
+    const answer = yield* call('catalogPricing', request).pipe(Effect.flatMap(ownerAnswer(scope, 'RetailPricing')));
     const verified = yield* readPricingResponse(answer).pipe(
-      Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
+      Effect.catchTag('SchemaError', () => refuse(scope, 'RetailPricingAnswerInvalid')),
     );
     if (verified.kind === 'too_many') {
       return verified;
     }
-    if (verified.kind !== 'verified' || !catalogRetailSearchPricingMatchesRequest(request, verified)) {
-      return yield* unavailable();
+    if (verified.kind !== 'verified') {
+      return yield* refuse(scope, 'RetailPricingOwnerUnavailable');
+    }
+    if (!catalogRetailSearchPricingMatchesRequest(request, verified)) {
+      return yield* refuse(scope, 'RetailPricingMismatch');
     }
     const now = yield* DateTime.now;
     if (
@@ -207,7 +223,7 @@ const pricingFor = (
       !admissionCurrent(context, now) ||
       !catalogRetailSearchPricingCurrent(verified, now)
     ) {
-      return yield* unavailable();
+      return yield* refuse(scope, 'RetailPricingNotCurrent');
     }
     return verified;
   });
@@ -235,7 +251,7 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
   }
   const [language] = Intl.getCanonicalLocales(languageTag);
   if (language === undefined) {
-    return yield* unavailable();
+    return yield* refuse(scope, 'RetailLanguageInvalid');
   }
   const answer = yield* call('signedIn', {
     channel: 'B2C',
@@ -244,12 +260,15 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
     marketId,
     storefrontAppId: relay.storefrontAppId,
     tenantId: scope.tenantId,
-  }).pipe(Effect.flatMap(ownerAnswer));
+  }).pipe(Effect.flatMap(ownerAnswer(scope, 'RetailAdmission')));
   if (answer.outcome !== 'ADMITTED') {
-    return yield* answer.outcome === 'DENIED' ? new SignedInSelectionDenied() : unavailable();
+    if (answer.outcome === 'DENIED') {
+      return yield* new SignedInSelectionDenied();
+    }
+    return yield* refuse(scope, 'RetailOwnerUnavailable');
   }
   const context = yield* readAdmission(answer.context).pipe(
-    Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
+    Effect.catchTag('SchemaError', () => refuse(scope, 'RetailContextInvalid')),
   );
   const now = yield* DateTime.now;
   if (
@@ -259,16 +278,18 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
     (scope.trustedStorefrontResourceId !== undefined &&
       context.storefrontApplicationId !== scope.trustedStorefrontResourceId) ||
     context.marketId !== marketId ||
-    context.languageTag !== language ||
-    !admissionCurrent(context, now)
+    context.languageTag !== language
   ) {
-    return yield* unavailable();
+    return yield* refuse(scope, 'RetailScopeMismatch');
   }
-  return { context, disclose: disclosureFor(context, discoveryProof, call) };
+  if (!admissionCurrent(context, now)) {
+    return yield* refuse(scope, 'RetailNotCurrent');
+  }
+  return { context, disclose: disclosureFor(context, discoveryProof, { call, scope }) };
 });
 
 /** A listing that asked for one-unit prices: the admitted shopper's own prices, from Catalog. */
-export const withRetailPricing = (admission: RetailAdmission, call: RetailPricingCall): RetailAdmission => ({
+export const withRetailPricing = (admission: RetailAdmission, run: RetailPricingContext): RetailAdmission => ({
   ...admission,
-  pricing: pricingFor(admission.context, call),
+  pricing: pricingFor(admission.context, run),
 });

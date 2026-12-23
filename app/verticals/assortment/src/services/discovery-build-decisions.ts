@@ -433,7 +433,7 @@ export const readCounterpartyDecisionSetSnapshot = Effect.fn('AssortmentDiscover
         proof: resolution.evidence.completeness.proof,
       } satisfies BuildDecision;
     });
-    return { decideProduct, policyEpoch, validUntil };
+    return { candidates: ordinary.candidates, decideProduct, policyEpoch, validUntil };
   },
 );
 

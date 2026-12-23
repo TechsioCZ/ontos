@@ -40,8 +40,14 @@ export const SourceStockPositionResolutionResponseSchema = Schema.Union([
       /** The item key has no Current ITEM correlation: the item was never provisioned. */
       'ITEM_NOT_PROVISIONED',
       'ITEM_CORRELATION_AMBIGUOUS',
-      /** The Stock Item has no Current Position at that location. */
+      /** The item key still names a retired Stock Item; waiting does not change that. */
+      'STOCK_ITEM_RETIRED',
+      /** The Stock Item has no Position at that location yet. */
       'POSITION_NOT_FOUND',
+      /** The Position of the Stock Item at that location has ended. */
+      'POSITION_NOT_CURRENT',
+      /** The Stock Item or its Position does not carry the unit or owner configuration of the policy. */
+      'POSITION_CONFIGURATION_MISMATCH',
     ]),
   }),
 ]);

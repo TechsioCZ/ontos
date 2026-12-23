@@ -103,6 +103,7 @@ const DOMAIN_PROBLEM_FLAG = 'domain-problem';
 const DOMAIN_ERROR_KIND_FLAG = 'domain-error-kind';
 const CONTRACT_MODULE_FLAG = 'contract-module';
 const REQUEST_SERVICES_FLAG = 'request-services';
+const PRINCIPAL_RESOLVER_FLAG = 'principal-resolver';
 const HOST_LAYER_FLAG = 'host-layer';
 const SCHEMA_MODULE_FLAG = 'schema-module';
 const RESULT_SCHEMA_FLAG = 'result-schema';
@@ -223,6 +224,7 @@ interface ParsedScaffoldFlags {
   readonly ownerVisibility: string | undefined;
   readonly page: string | undefined;
   readonly policy: string | undefined;
+  readonly principalResolver: string | undefined;
   readonly producer: string | undefined;
   readonly proposalOnly: boolean;
   readonly provider: string | undefined;
@@ -536,6 +538,7 @@ const coreActionHttpConfig = (
       domainErrorKinds: flags.domainErrorKind?.split(','),
       hostLayer: flags.hostLayer,
       module,
+      principalResolver: flags.principalResolver,
       requestServices: flags.requestServices,
       scope,
     };
@@ -553,10 +556,11 @@ const verticalActionHttpConfig = (
       flags.contractModule !== undefined ||
       flags.domainErrorKind !== undefined ||
       flags.hostLayer !== undefined ||
-      flags.requestServices !== undefined
+      flags.requestServices !== undefined ||
+      flags.principalResolver !== undefined
     ) {
       return yield* failScaffolding(
-        '--vertical is mutually exclusive with --scope, --module, --contract-module, --domain-error-kind, --request-services and --host-layer',
+        '--vertical is mutually exclusive with --scope, --module, --contract-module, --domain-error-kind, --request-services, --principal-resolver and --host-layer',
       );
     }
     const config = { action: flags.action ?? '', proposalOnly: flags.proposalOnly, vertical };
@@ -729,12 +733,13 @@ Options:
       CONTRACT_MODULE_FLAG,
       DOMAIN_ERROR_KIND_FLAG,
       REQUEST_SERVICES_FLAG,
+      PRINCIPAL_RESOLVER_FLAG,
       HOST_LAYER_FLAG,
     ],
     generator: actionHttpGeneratorEntry,
     help: `Usage:
-  pnpm scaffold:action-http -- --vertical <vertical> --action <action> [--proposal-only]
-  pnpm scaffold:action-http -- --scope core --module <core.module> --action <action> --contract-module <@app/core-runtime/export> [--domain-error-kind <Tag=kind>] [--request-services <./file.ts#export | name>] [--host-layer <name>]
+  pnpm scaffold:action-http -- --vertical <vertical> --action <action> [--proposal-only | --approved-execution]
+  pnpm scaffold:action-http -- --scope core --module <core.module> --action <action> --contract-module <@app/core-runtime/export> [--domain-error-kind <Tag=kind>] [--request-services <./file.ts#export | name>] [--host-layer <name>] [--principal-resolver <name>]
 
 Generate one explicit, typed public HTTP transport for an existing Action: a MicroVertical Action on its own
 API, or a Core-owned Action on the Shell host (\`POST /core/actions/<action>\`, the Shell's Idempotency-Key header).
@@ -760,6 +765,7 @@ Options:
   --result-schema <name> Result schema export (requires --schema-module)
   --domain-error-kind <Tag=kind> Core only: state the problem kind of a domain error the name heuristic cannot
                          decide (conflict, forbidden, ineligible, notFound or unavailable; repeatable)
+  --principal-resolver <name> Core only: host-owned request authentication resolver; defaults to session.
   --request-services <./file.ts#export | name> Core only: an owner-written provider of the request-scoped service the
                          Action needs and no host layer can supply: an export of a module under apps/shell-super-app/api,
                          or a name api/index.ts defines (it must run where the host provides services)
@@ -888,10 +894,19 @@ Example:
       }),
   }),
   [MODULE_API_COMMAND]: defineCommand({
-    flags: [ACCESS_RISK_FLAG, ACCESS_SELECTORS_FLAG, 'authorization', 'core', 'module', 'name', 'vertical'],
+    flags: [
+      ACCESS_RISK_FLAG,
+      ACCESS_SELECTORS_FLAG,
+      'authorization',
+      'core',
+      'module',
+      'name',
+      PRINCIPAL_RESOLVER_FLAG,
+      'vertical',
+    ],
     generator: moduleApiGenerator,
     help: `Usage: pnpm scaffold:module-api -- --vertical <vertical> --name <name> --authorization <public|authenticated_principal|protected> [--access-risk <routine|sensitive|critical>] [--access-selectors <all|assigned|entrusted|team>[,...]]
-  pnpm scaffold:module-api -- --core --module <core.module> --name <name> --authorization <authenticated_principal|protected> [--access-risk <routine|sensitive|critical>] [--access-selectors <all|assigned|entrusted|team>[,...]]
+  pnpm scaffold:module-api -- --core --module <core.module> --name <name> --authorization <authenticated_principal|protected> [--access-risk <routine|sensitive|critical>] [--access-selectors <all|assigned|entrusted|team>[,...]] [--principal-resolver <name>]
 
 Generate one typed owner-local module API contract and generated Effect client adapter.
 
@@ -905,6 +920,7 @@ Required flags:
 Options:
   --access-risk <risk>            Declaration risk tier of a protected read; defaults to sensitive
   --access-selectors <selectors>  Record slots of a record-scoped read; adds the accessTarget scaffold
+  --principal-resolver <name>     Core only: host-owned request authentication resolver; defaults to session
   --help                          Show this help without writing
 `,
     requiredFlags: ['authorization', 'name'],
@@ -915,10 +931,18 @@ Options:
           if (flags.vertical !== undefined || flags.module === undefined) {
             return yield* failScaffolding('--core requires --module and forbids --vertical');
           }
-          return { ...authorization, core: true as const, module: flags.module, name: flags.name ?? '' };
+          return {
+            ...authorization,
+            core: true as const,
+            module: flags.module,
+            name: flags.name ?? '',
+            principalResolver: flags.principalResolver,
+          };
         }
-        if (flags.vertical === undefined || flags.module !== undefined) {
-          return yield* failScaffolding('--vertical is required and --module is valid only with --core');
+        if (flags.vertical === undefined || flags.module !== undefined || flags.principalResolver !== undefined) {
+          return yield* failScaffolding(
+            '--vertical is required and --module and --principal-resolver are valid only with --core',
+          );
         }
         return {
           ...authorization,
@@ -1439,6 +1463,7 @@ const parseFlags = (
       ownerVisibility: parsed.get(OWNER_VISIBILITY_FLAG),
       page: parsed.get('page'),
       policy: parsed.get('policy'),
+      principalResolver: parsed.get(PRINCIPAL_RESOLVER_FLAG),
       producer: parsed.get('producer'),
       proposalOnly,
       provider: parsed.get('provider'),
@@ -1515,6 +1540,7 @@ const cliFlags = {
   ownerVisibility: optionalTextFlag(OWNER_VISIBILITY_FLAG),
   page: optionalTextFlag('page'),
   policy: optionalTextFlag('policy'),
+  principalResolver: optionalTextFlag(PRINCIPAL_RESOLVER_FLAG),
   producer: optionalTextFlag('producer'),
   proposalOnly: Flag.Boolean(PROPOSAL_ONLY_FLAG).pipe(Flag.withDefault(false)),
   provider: optionalTextFlag('provider'),

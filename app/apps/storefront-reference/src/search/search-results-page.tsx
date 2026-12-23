@@ -36,7 +36,7 @@ const Listing = ({ apply, audience, state }: ListingProps) => {
   const restart = answer?.outcome === 'REFUSED' && answer.reason === 'SEARCH_RESTART_REQUIRED';
   return (
     <>
-      {state.filters.stock !== undefined && (
+      {page === undefined && state.filters.stock !== undefined && (
         <Label htmlFor="selected-stock">
           <Checkbox
             checked
@@ -49,12 +49,18 @@ const Listing = ({ apply, audience, state }: ListingProps) => {
       {page !== undefined && (
         <aside>
           <SearchFacetsView
+            categoryScoped={state.categoryId !== undefined}
             facets={page.facets}
             filters={state.filters}
             labels={labels}
             onFilters={(filters) => apply(withFilters(state, filters))}
           />
-          <SearchSortView labels={labels} onSort={(sort) => apply(withSort(state, sort))} sort={page.sort} />
+          <SearchSortView
+            labels={labels}
+            onSort={(sort) => apply(withSort(state, sort))}
+            sort={state.sort ?? page.sort}
+            sorts={page.sorts}
+          />
         </aside>
       )}
       <SearchResultsView full={fullPanel} labels={labels} language={language} list={listPanel} />
@@ -81,7 +87,9 @@ export const SearchResultsPage = ({ audience, initial }: Props) => {
       {language !== undefined && <SiteHeader audience={audience} language={language} />}
       <main>
         <h1>
-          {labels.search.results.heading.replace('{query}', () => (read.outcome === 'READ' ? read.state.query : ''))}
+          {read.outcome === 'READ' && read.state.categoryId !== undefined
+            ? labels.search.results.products
+            : labels.search.results.heading.replace('{query}', () => (read.outcome === 'READ' ? read.state.query : ''))}
         </h1>
         {read.outcome === 'INVALID' ? (
           <SearchRefusalView labels={labels} reason="REQUEST_INVALID" />

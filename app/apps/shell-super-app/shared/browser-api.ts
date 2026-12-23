@@ -35,6 +35,13 @@ import {
   SuppliedApiKeySecretSchema,
 } from '@app/shared-contracts/integrations/connector-partners';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
+import { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
+import { PublicMediaIdSchema } from '@app/core-runtime/media/public-use-contract';
+import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
+import {
+  MediaDisposalRequestBodySchema,
+  RequestAssetDisposalResultSchema,
+} from '@app/core-runtime/media/disposal-contract';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, Schema } from '@modern-js/bff-effect/effect-client';
 import {
   AgentActivityRequestSchema,
@@ -103,6 +110,12 @@ import { SaveTenantThemeRequestSchema, SaveTenantThemeResultSchema } from './cor
 // @ontos-core-action attach-tenant-theme
 import { AttachTenantThemePayloadSchema } from '@app/core-runtime/themes/contract';
 import { AttachTenantThemeRequestSchema } from './core-actions/attach-tenant-theme.ts';
+
+// @ontos-core-action change-document-link
+import {
+  ChangeDocumentLinkRequestSchema,
+  ChangeDocumentLinkResultSchema,
+} from './core-actions/change-document-link.ts';
 
 // @ontos-core-action grant-public-use
 import { GrantPublicUseRequestSchema, GrantPublicUseResultSchema } from './core-actions/grant-public-use.ts';
@@ -500,6 +513,7 @@ export type ShellPreconditionRequiredProblem = typeof ShellPreconditionRequiredP
 export type ShellCapabilityUnavailableProblem = typeof ShellCapabilityUnavailableProblemSchema.Type;
 export type ShellInternalProblem = typeof ShellInternalProblemSchema.Type;
 export type ShellLengthRequiredProblem = typeof ShellLengthRequiredProblemSchema.Type;
+export type ShellContentErasedProblem = typeof ShellContentErasedProblemSchema.Type;
 export type ShellRateLimitedProblem = typeof ShellRateLimitedProblemSchema.Type;
 
 export type IdentityProblem =
@@ -514,8 +528,10 @@ export type IdentityProblem =
   | ShellCapabilityUnavailableProblem
   | ShellInternalProblem;
 
-/** Every failure of the byte-upload edge: the identity problems and the one that is its own, `411`. */
-export type MediaUploadProblem = IdentityProblem | ShellLengthRequiredProblem;
+/** Every failure of an operation that reads or writes the content of a Media Asset: identity and disposed, `410`. */
+export type MediaActionProblem = IdentityProblem | ShellContentErasedProblem;
+/** Every failure of the byte-upload edge: those and its own `411`. */
+export type MediaUploadProblem = MediaActionProblem | ShellLengthRequiredProblem;
 
 const safeTenantIdentityFields = {
   displayName: Schema.String,
@@ -1357,6 +1373,8 @@ export const ShellDocumentContextSchema = Schema.Struct({
 export type ShellDocumentContext = typeof ShellDocumentContextSchema.Type;
 /** A byte upload that did not state its exact Content-Length: no body is read for it. */
 export const ShellLengthRequiredProblemSchema = makeProblemDetailsSchema('ShellLengthRequiredProblem', 411);
+/** The content of a Media Asset was disposed of: the asset still exists, its bytes may not be read or written. */
+export const ShellContentErasedProblemSchema = makeProblemDetailsSchema('ShellContentErasedProblem', 410);
 export const ShellRateLimitedProblemSchema = makeProblemDetailsSchema('ShellRateLimitedProblem', 429, {
   retryAfterSeconds: Schema.Finite,
 });
@@ -1428,7 +1446,8 @@ export const ShellDocumentContextApiGroup = HttpApiGroup.make('documentContext')
   }),
 );
 
-const mediaUploadErrors = [...identityErrors, ShellLengthRequiredProblemSchema] as const;
+const mediaActionErrors = [...identityErrors, ShellContentErasedProblemSchema] as const;
+const mediaUploadErrors = [...mediaActionErrors, ShellLengthRequiredProblemSchema] as const;
 
 /**
  * What a client is told when its bytes are stored and sealed: the asset is `ready`, with the size and SHA-256 of
@@ -1457,6 +1476,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
           error: [
             InvalidCredentialsProblemSchema,
             OntosIdentityForbiddenProblemSchema,
+            ShellRateLimitedProblemSchema,
             AuthenticationUnavailableProblemSchema,
             AuthenticationInternalProblemSchema,
           ],
@@ -1840,7 +1860,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreActionRenameDisplayFilename').add(
       HttpApiEndpoint.post('executeRenameDisplayFilename', '/core/actions/rename-display-filename', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: IdentityRequestHeadersSchema,
         payload: RenameDisplayFilenameRequestSchema,
         success: RenameDisplayFilenameResultSchema,
@@ -1852,7 +1872,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreActionConfirmAsset').add(
       HttpApiEndpoint.post('executeConfirmAsset', '/core/actions/confirm-asset', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: IdentityRequestHeadersSchema,
         payload: ConfirmAssetRequestSchema,
         success: ConfirmAssetResultSchema,
@@ -1896,11 +1916,23 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
     ),
   )
 
+  // @ontos-core-action change-document-link
+  .add(
+    HttpApiGroup.make('coreActionChangeDocumentLink').add(
+      HttpApiEndpoint.post('executeChangeDocumentLink', '/core/actions/change-document-link', {
+        error: mediaActionErrors,
+        headers: IdentityRequestHeadersSchema,
+        payload: ChangeDocumentLinkRequestSchema,
+        success: ChangeDocumentLinkResultSchema,
+      }),
+    ),
+  )
+
   // @ontos-core-action grant-public-use
   .add(
     HttpApiGroup.make('coreActionGrantPublicUse').add(
       HttpApiEndpoint.post('executeGrantPublicUse', '/core/actions/grant-public-use', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: IdentityRequestHeadersSchema,
         payload: GrantPublicUseRequestSchema,
         success: GrantPublicUseResultSchema,
@@ -1927,11 +1959,60 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreMediaDownload').add(
       HttpApiEndpoint.get('downloadAsset', '/core/media/assets/:mediaAssetId/content', {
-        error: identityErrors,
+        error: mediaActionErrors,
         params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
         success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
       }),
     ),
+  )
+  // The bytes of one asset a person linked to a business owner's document, for that owner's own deployment (#1791):
+  // authenticated by the deployment's module credential, never by a session, and decided by the same `download` Read.
+  .add(
+    HttpApiGroup.make('coreMediaDocumentDownload').add(
+      HttpApiEndpoint.post('downloadDocumentAsset', '/core/media/document-downloads', {
+        error: mediaActionErrors,
+        headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
+        // `statOnly` answers as HEAD does: the whole decision and the stored object's facts, and no byte.
+        payload: Schema.Struct({
+          documentRef: LinkedDocumentRefSchema,
+          mediaAssetRef: MediaAssetRefSchema,
+          statOnly: Schema.optionalKey(Schema.Boolean),
+        }),
+        success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
+      }),
+    ),
+  )
+  // The image one module stored for its own records (Symmy products): the raw bytes of one raster image, under the
+  // deployment's module credential. Core Media reserves, stores, confirms and publishes it as the Tenant's one
+  // enrolled `core.media.module-ingest` workload. No payload schema: the handler reads the request stream.
+  .add(
+    HttpApiGroup.make('coreMediaModuleIngest')
+      .add(
+        HttpApiEndpoint.put('ingestModuleAsset', '/core/media/module-assets', {
+          error: mediaUploadErrors,
+          headers: Schema.Struct({
+            'content-type': Schema.String,
+            'idempotency-key': Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+            'x-api-key': Schema.optionalKey(Schema.String),
+            'x-media-content-sha256': Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+            'x-media-file-name': Schema.StringFromUriComponent,
+            'x-media-tenant-id': MediaTenantIdSchema,
+          }),
+          success: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema, publicId: PublicMediaIdSchema }),
+        }),
+      )
+      .add(
+        // Publishes again an image the same module stored before: `404` when it can no longer be served.
+        HttpApiEndpoint.put('publishModuleAsset', '/core/media/module-assets/:mediaAssetId/public-use', {
+          error: mediaUploadErrors,
+          headers: Schema.Struct({
+            'x-api-key': Schema.optionalKey(Schema.String),
+            'x-media-tenant-id': MediaTenantIdSchema,
+          }),
+          params: Schema.Struct({ mediaAssetId: MediaAssetIdSchema }),
+          success: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema, publicId: PublicMediaIdSchema }),
+        }),
+      ),
   )
   // The Core operations the Shell host serves to modules (#1443 P2). A module reaches them only by relaying its
   // requester as an audience-scoped Bearer assertion, never with a session cookie: one endpoint per operation.
@@ -2101,6 +2182,19 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
         error: mediaUploadErrors,
         params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
         success: MediaBytesUploadedResponseSchema,
+      }),
+    ),
+  )
+  // The disposal of one asset's content (ADR-0042, #1558): the request, the erasure with no Core transaction held and
+  // its record, all under the calling principal. A repeat call resumes it and verifies an erased asset again.
+  .add(
+    HttpApiGroup.make('coreMediaDisposal').add(
+      HttpApiEndpoint.post('disposeAsset', '/core/media/assets/:mediaAssetId/disposal', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
+        payload: Schema.toEncoded(MediaDisposalRequestBodySchema),
+        success: RequestAssetDisposalResultSchema,
       }),
     ),
   )

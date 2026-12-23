@@ -16,7 +16,7 @@ import {
   PartyContactPointPersistenceUnavailable,
   PartyContactPointRevisionConflict,
 } from '../../shared/domain/contact-point-errors.ts';
-import type { AddressPurposeAssignment, PartyContactPoint } from '../../shared/domain/contact-point.ts';
+import type { AddressPurposeAssignment, PartyContactPoint, PhoneUsage } from '../../shared/domain/contact-point.ts';
 import {
   AddressPurposeAssignmentSchema,
   ContactPointInputSchema,
@@ -231,6 +231,8 @@ const contactPointValueDto = (
       lookupValue: row.normalizedValue ?? '',
       preferred: row.preferred,
       type: 'PHONE' as const,
+      // SAFETY: the database CHECK admits only the closed phone usage vocabulary.
+      ...(row.phoneUsage === null ? {} : { usage: row.phoneUsage as PhoneUsage }),
     };
   }
   return {
@@ -497,8 +499,9 @@ const contactValueColumns = (normalized: ReturnType<typeof normalizeContactPoint
       ? {
           phoneCountryCode: normalized.countryCode,
           phoneExtension: normalized.extension,
+          phoneUsage: normalized.usage ?? null,
         }
-      : { phoneCountryCode: null, phoneExtension: null };
+      : { phoneCountryCode: null, phoneExtension: null, phoneUsage: null };
   return { ...addressColumns, ...channelColumns, ...phoneColumns };
 };
 

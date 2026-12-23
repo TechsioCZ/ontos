@@ -635,7 +635,9 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       ) {
         return yield* unavailable();
       }
-      return { ...safe, icoAuthority: 'ORGANIZATION' as const };
+      // The internal note is the source's own text, not a governed Organization business field.
+      const current = { ...safe, icoAuthority: 'ORGANIZATION' as const };
+      return item.note === undefined ? current : { ...current, note: item.note };
     },
   );
   /**

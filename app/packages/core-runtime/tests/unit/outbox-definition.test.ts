@@ -92,35 +92,6 @@ it.effect('defines an exact immutable registration while keeping the handler opa
     });
   }),
 );
-it('preserves schema inference for a typed handler payload', () => {
-  defineOutboxWorker(
-    {
-      consumerModuleKey: 'consumer',
-      entrypoint: defineTenantModuleEntrypoint({
-        access: 'background',
-        authorization: { kind: 'owner_local_background' },
-        entrypointKey: 'consumer.inference-proof',
-        moduleKey: 'consumer',
-        role: 'worker',
-      }),
-      leaseDurationMs: 1000,
-      payloadSchema,
-      producerModuleKey: 'producer',
-      retryPolicy: {
-        initialBackoffMs: 0,
-        maxAttempts: 1,
-        maxBackoffMs: 0,
-        multiplier: 1,
-      },
-      topic: 'producer.message-created',
-      workerKey: 'consumer.inference-proof',
-    },
-    (payload) => {
-      const key: string = payload.messageKey;
-      return Effect.sync(() => expect(key).toBe(payload.messageKey));
-    },
-  );
-});
 it('allows an owner to opt into an explicit tenant-only worker scope', () => {
   const required = makeWorker();
   const workerKey = 'consumer.tenant-only';

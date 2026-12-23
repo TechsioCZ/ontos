@@ -20,7 +20,7 @@ it.effect('rule discovery loads the selected production rule and rejects unknown
   }),
 );
 
-it('rule discovery uses file URLs in workspaces containing spaces, URL delimiters, and Unicode', () => {
+it('rule discovery loads only selected rules in workspaces containing spaces, URL delimiters, and Unicode', () => {
   withTemporaryWorkspace((directory) => {
     const workspace = path.join(directory, 'workspace #rules % café');
     const shared = path.join(workspace, 'shared');

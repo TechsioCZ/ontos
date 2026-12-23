@@ -91,10 +91,11 @@ export interface ReconciliationPass {
 
 export interface DiscoveryReconciliationPorts {
   /**
-   * Re-decide the company slices of every known tuple from Customer Context's B2B basis and enrolment. Runs once per
-   * enrolled pass (periodic, explicit or after a notice); it never fails and never holds the pass.
+   * Record the basis Customer Context names now on every known tuple's live Guest slice, and re-decide its company
+   * slices from the B2B basis and enrolment. Runs once per enrolled pass (periodic, explicit or after a notice); it
+   * never fails and never holds the pass.
    */
-  readonly maintainCompanies: Effect.Effect<void>;
+  readonly maintainSlices: Effect.Effect<void>;
   readonly owners: Sources;
   /** Return drift for corrupt serving evidence; fail to retry an unavailable or stale snapshot. */
   readonly readDigests: (
@@ -339,7 +340,7 @@ export const reconcileDiscoveryLanes = Effect.fn('CommerceSearch.reconcileDiscov
   const remaining = new Map(pass.remaining.map((work) => [work.laneId, work]));
   if (intervalDue || due.length > 0 || fresh.length > 0 || noticed) {
     if (intervalDue || fresh.length > 0 || noticed) {
-      yield* ports.maintainCompanies;
+      yield* ports.maintainSlices;
     }
     mergeEnrollment(current, remaining, enrolled, due, { fresh, intervalDue, noticed });
     checkpoint = {

@@ -79,6 +79,7 @@ import type { Cell } from '../../../../packages/core-runtime/src/access/model.ts
 import type { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import type { ActionRuntimeService, makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
 import type { CoreDatabaseExecutor } from '../../../../packages/core-runtime/src/db/types.ts';
+import type { MediaRestoreHold } from '../../../../packages/core-runtime/src/media/restore-hold.ts';
 import type { ObjectStorageService } from '../../../../packages/core-runtime/src/media/object-storage.ts';
 import { EMPTY_PAYLOAD_SHA256, signS3Request } from '../../../../packages/core-runtime/src/media/s3-signing.ts';
 import { deriveMediaStorageKey } from '../../../../packages/core-runtime/src/media/storage-key.ts';
@@ -89,6 +90,7 @@ import {
 import { bindLiveAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import type { OperationalScope } from '../../../../packages/core-runtime/src/operations/context.ts';
 import type { makeReadRuntime, ReadRuntimeService } from '../../../../packages/core-runtime/src/reads/runtime.ts';
+import { mediaRestoreHoldReleasedLayer } from '../../../../packages/core-runtime/src/testing/media-restore-hold.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { openModuleStateGate } from '../../../../packages/core-runtime/tests/support/open-module-state-gate.ts';
@@ -162,8 +164,10 @@ const PEOPLE = ['owner', 'metadataOnly', 'downloader', 'uploader', 'currentOnly'
 const MEDIA_CAPABILITIES = {
   confirm: 'core.media.asset.confirm',
   current: 'core.media.asset-current.read',
+  dispose: 'core.media.asset.dispose',
   download: 'core.media.asset-download.read',
   metadata: 'core.media.asset-metadata.read',
+  recordDisposal: 'core.media.asset.disposal.record',
   rename: 'core.media.display-filename.rename',
   upload: 'core.media.asset.upload',
 } as const;
@@ -192,7 +196,7 @@ const required = <Value>(value: Value | undefined, what: string): Effect.Effect<
 // The people of a tenant
 // ---------------------------------------------------------------------------------------------
 
-const rosterOf = (tenantId: string, label: string) =>
+const rosterOf = (tenantId: string, label: string, moduleKeys: readonly string[]) =>
   Effect.gen(function* makeRoster() {
     const crypto = yield* SecureRandom.SecureRandom;
     const actors = new Map<string, E2eActor>();
@@ -214,24 +218,28 @@ const rosterOf = (tenantId: string, label: string) =>
         roles: name === 'owner' ? (['full_access'] as const) : ([] as const),
       });
     }
-    const bootstrap = {
-      accounts,
-      tenant: {
-        defaultLocale: 'cs',
-        displayName: `E2E ${label} tenant`,
-        legalEntity: {
-          legalEntityId: yield* crypto.uuidV4(),
-          legalName: `E2E ${label} s.r.o.`,
-          registrationCountry: 'CZ',
-          registrationNumber: `E2E-${tenantId.slice(-8)}`,
+    const legalEntityId = yield* crypto.uuidV4();
+    const bootstraps: StageTenantBootstrap[] = [];
+    for (const moduleKey of moduleKeys) {
+      bootstraps.push({
+        accounts,
+        tenant: {
+          defaultLocale: 'cs',
+          displayName: `E2E ${label} tenant`,
+          legalEntity: {
+            legalEntityId,
+            legalName: `E2E ${label} s.r.o.`,
+            registrationCountry: 'CZ',
+            registrationNumber: `E2E-${tenantId.slice(-8)}`,
+          },
+          moduleKey,
+          moduleStateId: yield* crypto.uuidV4(),
+          slug: `e2e-${label}-${tenantId.slice(-8)}`,
+          tenantId,
         },
-        moduleKey: 'party.registry',
-        moduleStateId: yield* crypto.uuidV4(),
-        slug: `e2e-${label}-${tenantId.slice(-8)}`,
-        tenantId,
-      },
-    } satisfies StageTenantBootstrap;
-    return { actors, bootstrap };
+      });
+    }
+    return { actors, bootstraps, legalEntityId };
   });
 
 // ---------------------------------------------------------------------------------------------
@@ -402,7 +410,7 @@ const openFaultInjection = (storage: OpenedStorage) =>
 // ---------------------------------------------------------------------------------------------
 
 export interface ShellRequest {
-  readonly actor: E2eActor | undefined;
+  readonly actor?: E2eActor | undefined;
   readonly body?: Uint8Array<ArrayBuffer> | string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly method: string;
@@ -549,6 +557,8 @@ export interface MediaE2eWorld {
   readonly people: ReadonlyMap<string, E2eActor>;
   /** The Read runtime over the same database and engine (the Core owner reads that have no Shell route). */
   readonly reads: ReadRuntimeService;
+  /** CONTROLLED FAULT INJECTION: deletes one stored object out of band, a disposal marker included. */
+  readonly removeStoredObject: (key: string) => Effect.Effect<void>;
   /** CONTROLLED FAULT INJECTION: replaces the stored bytes of an asset out of band (the row and the digest stay). */
   readonly replaceStoredObject: (mediaAssetId: string, bytes: Uint8Array) => Effect.Effect<void>;
   /** A real command: ends one assignment, then the tenant is reconciled. */
@@ -780,6 +790,8 @@ const recordMembers = (
 export interface SystemWorkloadEnrolmentOptions {
   readonly kind?: 'service' | 'system';
   readonly status?: 'active' | 'archived' | 'disabled';
+  /** The workload a `system` principal records it is enrolled for: the bound one unless another is named. */
+  readonly systemWorkloadKey?: string;
 }
 
 /** A principal of the tenant (a `system` one by default) with one active binding for one workload key, written as the operator's install would. */
@@ -795,10 +807,18 @@ const enrolSystemWorkloadOf = (admin: PgClient.PgClient) =>
       crypto.uuidV4(),
       crypto.uuidV4(),
     ]);
+    const kind = options.kind ?? 'system';
     yield* admin.unsafe(
-      `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-           values ($1::uuid, $2::uuid, $3, $4, $5)`,
-      [principalId, tenantId, options.kind ?? 'system', `E2E workload ${workloadKey}`, options.status ?? 'active'],
+      `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+           values ($1::uuid, $2::uuid, $3, $4, $5, $6)`,
+      [
+        principalId,
+        tenantId,
+        kind,
+        `E2E workload ${workloadKey}`,
+        options.status ?? 'active',
+        kind === 'system' ? (options.systemWorkloadKey ?? workloadKey) : null,
+      ],
     );
     yield* admin.unsafe(
       `insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
@@ -824,12 +844,11 @@ const bindSystemWorkloadOf = (
     return { principal, principalId };
   }, Effect.orDie);
 
-/** CONTROLLED FAULT INJECTION: the stored bytes of one asset are replaced at the emulator, outside every Core path. */
-const replaceStored = (storage: OpenedStorage, tenantId: string) =>
-  Effect.fn('MediaE2e.replaceStoredObject')(
-    function* replaceStoredObject(mediaAssetId: string, bytes: Uint8Array) {
+/** CONTROLLED FAULT INJECTION: one object is deleted at the emulator, outside every Core path. */
+const removeStored = (storage: OpenedStorage) =>
+  Effect.fn('MediaE2e.removeStoredObject')(
+    function* removeStoredObject(key: string) {
       const settings = storage.direct;
-      const key = deriveMediaStorageKey({ mediaAssetId, tenantId });
       const client = yield* HttpClient.HttpClient;
       const url = new URL(`${settings.endpoint.origin}/${settings.bucket}/${key}`);
       const clock = yield* client.execute(HttpClientRequest.get(settings.endpoint.href));
@@ -844,11 +863,20 @@ const replaceStored = (storage: OpenedStorage, tenantId: string) =>
         url,
       });
       yield* client.execute(HttpClientRequest.make('DELETE')(url.href).pipe(HttpClientRequest.setHeaders(headers)));
-      yield* storage.directStorage.put({ body: Stream.make(bytes), contentType: 'application/octet-stream', key });
     },
     Effect.provide(FetchHttpClient.layer),
     Effect.orDie,
   );
+
+/** CONTROLLED FAULT INJECTION: the stored bytes of one asset are replaced at the emulator, outside every Core path. */
+const replaceStored = (storage: OpenedStorage, tenantId: string) =>
+  Effect.fn('MediaE2e.replaceStoredObject')(function* replaceStoredObject(mediaAssetId: string, bytes: Uint8Array) {
+    const key = deriveMediaStorageKey({ mediaAssetId, tenantId });
+    yield* removeStored(storage)(key);
+    yield* storage.directStorage
+      .put({ body: Stream.make(bytes), contentType: 'application/octet-stream', key })
+      .pipe(Effect.orDie);
+  });
 
 /** What the run must be configured with; without it the scenario is skipped (BLOCKED), never run against a guess. */
 const REQUIRED_ENVIRONMENT = [
@@ -890,7 +918,7 @@ const requireEnvironment = (ctx: { readonly skip: (note?: string) => void }, nam
 export const withMediaE2eWorld = <Value, Failure>(
   ctx: { readonly skip: (note?: string) => void },
   platform: E2ePlatform,
-  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure>,
+  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure, MediaRestoreHold>,
   options: { readonly contracts?: readonly unknown[]; readonly requires?: readonly string[] } = {},
 ) =>
   Effect.scoped(
@@ -924,12 +952,14 @@ export const withMediaE2eWorld = <Value, Failure>(
 
       const tenantId = yield* crypto.uuidV4();
       const foreignTenantId = yield* crypto.uuidV4();
-      const roster = yield* rosterOf(tenantId, 'own');
-      const foreignRoster = yield* rosterOf(foreignTenantId, 'foreign');
+      // Stage activates one declared base module per bootstrap. Reuse the tenant and its accounts for each owner.
+      const owners = installed.moduleIds.length === 0 ? ['party.registry'] : installed.moduleIds;
+      const roster = yield* rosterOf(tenantId, 'own', owners);
+      const foreignRoster = yield* rosterOf(foreignTenantId, 'foreign', owners);
       // Publish the whole fixture composition for both tenants. The workspace artifact also lists
       // unrelated deployments whose roles would otherwise be projected on every media command.
       const moduleKeys = new Set(
-        installedModuleKeysOf([roster.bootstrap.tenant.moduleKey, 'shell-super-app', ...installed.moduleIds], catalog),
+        installedModuleKeysOf(['party.registry', 'shell-super-app', ...installed.moduleIds], catalog),
       );
       const modules = catalog.filter(({ moduleId }) => moduleKeys.has(moduleId));
       // The real install path: identity rows, the derived `core.media` installation row and the owner's access.
@@ -938,7 +968,7 @@ export const withMediaE2eWorld = <Value, Failure>(
           attachedLogins: [],
           retiredPrincipals: [],
           retiredTenants: [],
-          tenants: [roster.bootstrap, foreignRoster.bootstrap],
+          tenants: [...roster.bootstraps, ...foreignRoster.bootstraps],
         },
         { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, composition: installed, modules },
       ).pipe(
@@ -980,9 +1010,10 @@ export const withMediaE2eWorld = <Value, Failure>(
         faultInjection,
         foreign: foreignRoster.actors,
         grant: commands.grant,
-        legalEntityId: roster.bootstrap.tenant.legalEntity.legalEntityId,
+        legalEntityId: roster.legalEntityId,
         people: roster.actors,
         reads: runtimes.reads,
+        removeStoredObject: removeStored(storage),
         replaceStoredObject: replaceStored(storage, tenantId),
         revoke: commands.revoke,
         shell: mountShell(platform, { databases, principals }),
@@ -991,5 +1022,5 @@ export const withMediaE2eWorld = <Value, Failure>(
         tenantId,
         withStorage: (effect) => Effect.provideService(effect, ObjectStorage, storage.shellFacingStorage),
       });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, mediaRestoreHoldReleasedLayer))),
   );

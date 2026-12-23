@@ -1,5 +1,6 @@
+import { Option } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { suggestionGroupsOf, suggestionsMessageOf } from '../../src/search/suggestion-groups.ts';
+import { suggestionErrorOf, suggestionGroupsOf, suggestionsMessageOf } from '../../src/search/suggestion-groups.ts';
 import { labelsOf } from '../../src/storefront/labels.ts';
 
 const labels = labelsOf('cs-CZ');
@@ -44,4 +45,18 @@ it('reports no suggestions only for an answered search with no items', () => {
   expect(
     suggestionsMessageOf({ groups: [{ group: 'PRODUCTS', items: [product] }], state: 'suggestions' }, labels),
   ).toBe('');
+});
+
+it('shows each refusal as itself and only an outage as unavailable', () => {
+  const identity = {
+    audience: { company: Option.none<string>(), market: Option.none<string>(), signedIn: false },
+    question: { kind: 'suggestions', language: 'cs-CZ', query: 'a' },
+  } as const;
+  const refused = (reason: 'SEARCH_REFUSED' | 'REQUEST_INVALID' | 'SEARCH_UNAVAILABLE' | 'SIGN_IN_REQUIRED') =>
+    suggestionErrorOf({ identity, outcome: 'REFUSED', reason }, labels);
+  expect(refused('SEARCH_UNAVAILABLE')).toBe(labels.search.box.unavailable);
+  for (const reason of ['SEARCH_REFUSED', 'REQUEST_INVALID', 'SIGN_IN_REQUIRED'] as const) {
+    expect(refused(reason)).toBe(labels.search.refusal[reason]);
+    expect(refused(reason)).not.toBe(labels.search.box.unavailable);
+  }
 });

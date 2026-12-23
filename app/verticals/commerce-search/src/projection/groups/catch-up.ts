@@ -10,12 +10,14 @@ import type {
 } from '@app/core-runtime';
 import { CoreSearchCoveredChangeSchema } from '@app/core-runtime/search/catch-up/contracts';
 import type { CoreSearchCatchUpStoreService } from '@app/core-runtime/search/catch-up/contracts';
+import { coreSearchStableDigest } from '@app/core-runtime/search/structured/contracts';
 import { Array as EffectArray, Clock, DateTime, Duration, Effect, Option, Order, Ref, Schema } from 'effect';
 
-import { groupNextVersion, groupRowOutcome, logSkipped } from './build.ts';
+import { contentRowKey, groupNextVersion, groupRowOutcome, logSkipped } from './build.ts';
 import type { GroupLease, GroupOwnerRow } from './build.ts';
-import { groupUnavailable, isCategoryGroup } from './units.ts';
-import type { GroupChangeCoverage, GroupUnitRow } from './units.ts';
+import { contentDocumentKey, contentDocumentOf } from './documents.ts';
+import { groupUnavailable, isCategoryGroup, pageChoiceOfRow } from './units.ts';
+import type { ContentReadScope, GroupChangeCoverage, GroupUnitRow } from './units.ts';
 
 /*
  * Catch-up of the serving group units, in the runner's catch-up slot after the Product lanes (D26 design section 4).
@@ -309,9 +311,38 @@ const catchUpCategories = Effect.fn('CommerceSearch.catchUpCategoryUnits')(funct
   return { more: changes.more || cut, nextEdgeMs };
 });
 
-/** The Content units from the oldest covered change position: one change read, one keyed read per language. */
-const catchUpContent = Effect.fn('CommerceSearch.catchUpContentUnits')(function* catchUpContent(
+/** The use keys a set of Content document keys names, each once. */
+const useKeysOf = (keys: readonly string[]) => [
+  ...new Set(keys.flatMap((key) => Option.toArray(contentDocumentOf(key)).map(({ useKey }) => useKey))),
+];
+
+/** The rows of exactly the changed pages: a keyed re-read answers every target of a use it names. */
+const changedRows = (rows: readonly GroupOwnerRow[], changed: ReadonlySet<string>) =>
+  rows.filter((raw) => Option.exists(contentRowKey(raw), (key) => changed.has(key)));
+
+/** The keyed read of one page choice's changed pages, in one language. */
+const readChangedPages =
+  (ports: GroupCatchUpPorts, scope: ContentReadScope): KeyedRead =>
+  (languageTag, keys) =>
+    ports
+      .leased(({ owners }) =>
+        owners.contentDocuments(
+          scope,
+          languageTag,
+          { after: Option.none(), ids: Option.some(useKeysOf(keys)) },
+          PUBLISHED_SEARCH_KEY_LIMIT,
+        ),
+      )
+      .pipe(Effect.map((rows) => changedRows(rows, new Set(keys))));
+
+/**
+ * The Content units of one page choice from the oldest change position they cover: one change read of the pages that
+ * storefront shows, one keyed read per language of the uses it names, then each unit's covered change of exactly the
+ * changed pages (a use's other targets are not touched).
+ */
+const catchUpPageChoice = Effect.fn('CommerceSearch.catchUpContentPageChoice')(function* catchUpPageChoice(
   ports: GroupCatchUpPorts,
+  scope: ContentReadScope,
   units: Units,
   deadlineMs: number,
 ) {
@@ -319,14 +350,16 @@ const catchUpContent = Effect.fn('CommerceSearch.catchUpContentUnits')(function*
   // Taken before the owner read: the instant a unit covers is never later than the answer it applies.
   const coveredAtMs = yield* Clock.currentTimeMillis;
   const changes = yield* ports.leased(({ owners }) =>
-    owners.contentChanges(from.toString(), PUBLISHED_SEARCH_KEY_LIMIT),
+    owners.contentChanges(scope, from.toString(), PUBLISHED_SEARCH_KEY_LIMIT),
   );
   if (changes.restart) {
     yield* rebuild(ports, units, 'OWNER_RESTART');
     return { more: false };
   }
   const keysOf = (languageTag: string) =>
-    changes.uses.flatMap(({ language, useKey }) => (language === languageTag ? [useKey] : []));
+    changes.uses.flatMap(({ language, publicationScope, useKey }) =>
+      language === languageTag ? [contentDocumentKey(publicationScope, useKey)] : [],
+    );
   const crowded = new Set(
     units.flatMap((row) => (keysOf(row.languageTag).length > PUBLISHED_SEARCH_KEY_LIMIT ? [row.unitId] : [])),
   );
@@ -335,14 +368,7 @@ const catchUpContent = Effect.fn('CommerceSearch.catchUpContentUnits')(function*
     units.filter((row) => crowded.has(row.unitId)),
     'TOO_MANY_KEYS',
   );
-  const readKeyed: KeyedRead = (languageTag, keys) =>
-    ports.leased(({ owners }) =>
-      owners.contentDocuments(
-        languageTag,
-        { after: Option.none(), ids: Option.some(keys) },
-        PUBLISHED_SEARCH_KEY_LIMIT,
-      ),
-    );
+  const readKeyed = readChangedPages(ports, scope);
   const cut = yield* applyChange(
     ports,
     {
@@ -353,6 +379,51 @@ const catchUpContent = Effect.fn('CommerceSearch.catchUpContentUnits')(function*
     units.filter((row) => !crowded.has(row.unitId)),
   );
   return { more: changes.more || cut };
+});
+
+/** The serving Content units by the page choice each reads; a unit of no page choice reads nothing. */
+const byPageChoice = (units: readonly GroupUnitRow[]) => {
+  const choices = new Map<string, { readonly scope: ContentReadScope; readonly units: GroupUnitRow[] }>();
+  for (const row of units) {
+    for (const choice of Option.toArray(pageChoiceOfRow(row))) {
+      const key = coreSearchStableDigest([row.storefrontAppId, choice.channel, choice.storefrontApplicationId]);
+      const entry = choices.get(key) ?? { scope: { ...choice, storefrontAppId: row.storefrontAppId }, units: [] };
+      choices.set(key, entry);
+      entry.units.push(row);
+    }
+  }
+  return [...choices.values()].flatMap(({ scope, units: rows }) => {
+    const [first, ...rest] = rows;
+    return first === undefined ? [] : [{ scope, units: [first, ...rest] as const }];
+  });
+};
+
+/** One page choice's catch-up while the budget lasts; its failure is logged and leaves the others to go on. */
+const catchUpChoiceInTurn = Effect.fnUntraced(function* catchUpChoiceInTurn(
+  ports: GroupCatchUpPorts,
+  choice: { readonly scope: ContentReadScope; readonly units: Units },
+  deadlineMs: number,
+) {
+  if ((yield* Clock.currentTimeMillis) >= deadlineMs) {
+    return { more: true };
+  }
+  return yield* catchUpPageChoice(ports, choice.scope, choice.units, deadlineMs).pipe(
+    Effect.catch((error) => failedCatchUp({ group: 'CONTENT' })(error).pipe(Effect.as({ more: false }))),
+  );
+});
+
+/** The Content units, one page choice after another within the budget. */
+const catchUpContent = Effect.fn('CommerceSearch.catchUpContentUnits')(function* catchUpContent(
+  ports: GroupCatchUpPorts,
+  units: Units,
+  deadlineMs: number,
+) {
+  const outcomes = yield* Effect.forEach(
+    byPageChoice(units),
+    (choice) => catchUpChoiceInTurn(ports, choice, deadlineMs),
+    { concurrency: 1 },
+  );
+  return { more: outcomes.some(({ more }) => more) };
 });
 
 /** The outcome of one group's pass: more is due soon, and the next Catalog edge to wake for. */

@@ -7,7 +7,11 @@ import {
   validateActiveApplicationCompositionSnapshot,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
-import type { ActiveApplicationCompositionServiceContract, ApplicationComposition } from '@app/core-runtime';
+import type {
+  ActiveApplicationCompositionServiceContract,
+  ApplicationComposition,
+  VerticalRuntimeRegistration,
+} from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import {
   compositionFixtureContentDigest,
@@ -31,8 +35,8 @@ import { symmyBrowserComposition, symmyContractComponents } from './symmy-browse
 
 /**
  * The genuine Core worker claim the Symmy job worker runs under. Its conditional owner operation
- * requirements are resolved by Core against a sealed Application Composition holding the actual Symmy
- * contract and the three owner deployments it delegates to; only the Core claim SQL is not run.
+ * requirements are resolved by Core against a sealed Application Composition holding the specified Symmy
+ * contract and the owner deployments it delegates to; only the Core claim SQL is not run.
  */
 type ModuleContract = typeof OntosModuleDeploymentContractSchema.Type;
 const decodeContract = Schema.decodeUnknownSync(OntosModuleDeploymentContractSchema, { onExcessProperty: 'error' });
@@ -82,10 +86,14 @@ const ownerDeployments = [
   { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' },
   { appId: 'privacy', moduleId: 'privacy.core' },
 ] as const;
-const providerContract = (appId: string, moduleId: string): ModuleContract => {
+const providerContract = (
+  appId: string,
+  moduleId: string,
+  requirements: ModuleContract['manifest']['requirements'],
+): ModuleContract => {
   const base = makeModuleContractFixture({ appId, moduleId });
   const required = new Map(
-    (owner.requirements?.operations ?? [])
+    (requirements?.operations ?? [])
       .filter(({ provider }) => provider.moduleId === moduleId)
       .map(({ provider }) => [provider.entrypointKey, provider.schemaVersion]),
   );
@@ -139,74 +147,84 @@ const compositionModule = (contract: ModuleContract) => {
   };
 };
 
-const composition: ApplicationComposition = sealApplicationCompositionFixture({
-  modules: [
-    { ...compositionModule(symmyContract), ...symmyBrowserComposition(symmyContract) },
-    ...ownerDeployments.map(({ appId, moduleId }) => compositionModule(providerContract(appId, moduleId))),
-  ],
-  revision: '0'.repeat(64),
-  schemaVersion: '2',
-  shell: {
-    contributionAbi: ONTOS_SHELL_CONTRIBUTION_ABI,
-    coreCapabilities: [],
-    deployment: { appId: 'shell-super-app', buildMarker: 'symmy-worker-claim-shell' },
-    federationManifest: {
-      sha256: 'a'.repeat(64),
-      url: 'https://shell.example.test/releases/symmy-worker-claim-shell/mf-manifest.json',
-    },
-    runtimeContract: {
-      sha256: 'b'.repeat(64),
-      url: 'https://shell.example.test/releases/symmy-worker-claim-shell/ontos-shell-runtime.json',
-    },
-    sharedSingletons: [],
-  },
-});
-
-/** The admitted release every Symmy worker delivery of these tests was claimed under. */
-export const symmyWorkerCompositionRevision = composition.revision;
-
-const authority: ActiveApplicationCompositionServiceContract = makeActiveApplicationCompositionService(
-  DateTime.now.pipe(
-    Effect.flatMap((observedAt) =>
-      validateActiveApplicationCompositionSnapshot({
-        composition,
-        observedAt,
-        validUntil: DateTime.add(observedAt, { hours: 1 }),
-      }),
-    ),
-  ),
-);
-
-/** Runs `effect` as the Symmy job worker holding the native claim of `context`'s delivery. */
-export const withSymmyWorkerClaim =
-  (context: OutboxWorkerHandlerContext) =>
-  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-    withWorkerRuntimeBinding(
-      {
-        authority,
-        expectedDeployment: symmyContract.deployment,
-        ownerRegistration: symmyIntegrationRegistration,
-        registrations: [executeSymmyJobWorker],
+export const symmyWorkerClaimFor = (
+  ownerRegistration: VerticalRuntimeRegistration,
+  deployments: readonly { readonly appId: string; readonly moduleId: string }[],
+) => {
+  const { requirements } = extractVerticalRuntimeSafeDescriptors(ownerRegistration);
+  const contract = decodeContract({ ...symmyContract, manifest: { ...symmyContract.manifest, requirements } });
+  const composition: ApplicationComposition = sealApplicationCompositionFixture({
+    modules: [
+      { ...compositionModule(contract), ...symmyBrowserComposition(contract) },
+      ...deployments.map(({ appId, moduleId }) => compositionModule(providerContract(appId, moduleId, requirements))),
+    ],
+    revision: '0'.repeat(64),
+    schemaVersion: '2',
+    shell: {
+      contributionAbi: ONTOS_SHELL_CONTRIBUTION_ABI,
+      coreCapabilities: [],
+      deployment: { appId: 'shell-super-app', buildMarker: 'symmy-worker-claim-shell' },
+      federationManifest: {
+        sha256: 'a'.repeat(64),
+        url: 'https://shell.example.test/releases/symmy-worker-claim-shell/mf-manifest.json',
       },
-      prepareNativeOutboxClaimAdmission([executeSymmyJobWorker], context.compositionRevision).pipe(
-        Effect.orDie,
-        Effect.flatMap((admission) =>
-          withNativeOutboxClaimExecution(
-            attestNativeOutboxClaim(
-              {
-                ...context,
-                attemptId: context.claimId,
-                consumerModuleKey: executeSymmyJobWorker.descriptor.consumerModuleKey,
-                payloadJson: {},
-                retryPolicy: executeSymmyJobWorker.descriptor.retryPolicy,
-              },
+      runtimeContract: {
+        sha256: 'b'.repeat(64),
+        url: 'https://shell.example.test/releases/symmy-worker-claim-shell/ontos-shell-runtime.json',
+      },
+      sharedSingletons: [],
+    },
+  });
+
+  const authority: ActiveApplicationCompositionServiceContract = makeActiveApplicationCompositionService(
+    DateTime.now.pipe(
+      Effect.flatMap((observedAt) =>
+        validateActiveApplicationCompositionSnapshot({
+          composition,
+          observedAt,
+          validUntil: DateTime.add(observedAt, { hours: 1 }),
+        }),
+      ),
+    ),
+  );
+
+  /** Runs `effect` as the Symmy job worker holding the native claim of `context`'s delivery. */
+  const withClaim =
+    (context: OutboxWorkerHandlerContext) =>
+    <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+      withWorkerRuntimeBinding(
+        {
+          authority,
+          expectedDeployment: symmyContract.deployment,
+          ownerRegistration,
+          registrations: [executeSymmyJobWorker],
+        },
+        prepareNativeOutboxClaimAdmission([executeSymmyJobWorker], context.compositionRevision).pipe(
+          Effect.orDie,
+          Effect.flatMap((admission) =>
+            withNativeOutboxClaimExecution(
+              attestNativeOutboxClaim(
+                {
+                  ...context,
+                  attemptId: context.claimId,
+                  consumerModuleKey: executeSymmyJobWorker.descriptor.consumerModuleKey,
+                  payloadJson: {},
+                  retryPolicy: executeSymmyJobWorker.descriptor.retryPolicy,
+                },
+                executeSymmyJobWorker,
+                admission,
+              ),
               executeSymmyJobWorker,
-              admission,
+              context,
+              effect,
             ),
-            executeSymmyJobWorker,
-            context,
-            effect,
           ),
         ),
-      ),
-    );
+      );
+  return { revision: composition.revision, withClaim };
+};
+
+export const { revision: symmyWorkerCompositionRevision, withClaim: withSymmyWorkerClaim } = symmyWorkerClaimFor(
+  symmyIntegrationRegistration,
+  ownerDeployments,
+);

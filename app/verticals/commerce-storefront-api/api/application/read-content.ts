@@ -24,6 +24,7 @@ import { ContentChangesRequestSchema } from '@app/content-contracts/content-chan
 import type { ContentChangeEntry } from '@app/content-contracts/content-changes';
 import { executeContentChangesWithAuthorization } from '@app/content-contracts/content-changes/client';
 import { PublishedContentRequestSchema } from '@app/content-contracts/published-content';
+import { namedCatalog } from '@app/content-contracts/published-projection';
 import type { PublishedContentRequest } from '@app/content-contracts/published-content';
 import { executePublishedContentWithAuthorization } from '@app/content-contracts/published-content/client';
 import { PublishedContentSetRequestSchema } from '@app/content-contracts/published-content-set';
@@ -39,7 +40,6 @@ import { contentOutcomeRefusals, mapContentReadFailure } from '../ingress/conten
 import { contentPositionKey, openContentPosition, sealContentPosition } from '../ingress/content-position.ts';
 import { contentCredential, contentTargetOf } from '../ingress/content-scope.ts';
 import {
-  namedCatalog,
   namesVariant,
   projectContent,
   publicSubject,
@@ -200,7 +200,11 @@ const scopeBinding = (
   tenantId: channel.tenantId,
 });
 
-/** One published text of one use, with every unit about a Product or Variant the storefront does not show withheld. */
+/**
+ * One published text of one use, with every unit about a Product or Variant the storefront does not show withheld.
+ * Content is asked for the public ids of its media, as those of the application the Registry confirmed for this
+ * request; no part of that question comes from the client.
+ */
 const readText = Effect.fnUntraced(function* readText(
   channel: StorefrontChannelRequestContext,
   query: StorefrontContentReadQuery,
@@ -219,10 +223,19 @@ const readText = Effect.fnUntraced(function* readText(
           resourceType: 'commerce.content.content',
           tenantId: channel.tenantId,
         };
+  // Without the application the Registry confirmed, nothing may ask for public ids: an unscoped question would be
+  // answered with the Tenant-wide ones (ADR-0038), so the text goes out alone and no image is delivered.
+  const base = withField(
+    { context: target.context, language: query.language, use },
+    'expectedContentRef',
+    expectedContentRef,
+  );
   const payload = yield* contentRequest(
     channel,
     PublishedContentRequestSchema,
-    withField({ context: target.context, language: query.language, use }, 'expectedContentRef', expectedContentRef),
+    channel.storefrontApplicationId === undefined
+      ? base
+      : { ...base, mediaPublicUse: { storefrontApplicationId: channel.storefrontApplicationId } },
   );
   const [credential, options] = ownerCall(yield* contentCredential(channel, target));
   const answer = yield* callStorefrontOwner(

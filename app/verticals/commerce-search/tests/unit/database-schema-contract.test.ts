@@ -2,8 +2,14 @@ import { coreSearchStructuredProfileFingerprint } from '@app/core-runtime/search
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'effect-rstest';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Effect, Option, Schema } from 'effect';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { Array as EffectArray, Effect, Option, Order, Schema } from 'effect';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import {
+  BUSINESS_DEFAULTS_VERSION,
+  BusinessDefaultsCatalog,
+  discoveryDefaultsV1,
+} from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
 import {
@@ -26,6 +32,8 @@ import {
   sliceRunPages,
   sliceRuns,
 } from '../../src/database/schema.ts';
+import { CONFIGURATION_CHOICE_FENCES_SQL } from '../../src/configuration/lifecycle/lane-routines.ts';
+import { RETIRE_LEGACY_CONTENT_SQL, RUN_STALL_SQL, runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { DiscoverySliceKeySchema } from '../../src/projection/slice/identity.ts';
 
 const attributeFields = (suffix: string) =>
@@ -72,6 +80,33 @@ const partialKeys = (table: Parameters<typeof getTableConfig>[0]) =>
   getTableConfig(table)
     .indexes.filter(({ config }) => config.unique && config.where !== undefined)
     .map(({ config }) => config.columns.map((column) => ('name' in column ? column.name : undefined)));
+const migrationRoot = new URL('../../drizzle/', import.meta.url);
+const snapshotId = Schema.String.pipe(Schema.brand('DrizzleSnapshotId'));
+const decodeSnapshot = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ddl: Schema.Array(
+        Schema.StructWithRest(Schema.Struct({ name: Schema.optionalKey(Schema.String) }), [
+          Schema.Record(Schema.String, Schema.Unknown),
+        ]),
+      ),
+      id: snapshotId,
+      prevIds: Schema.Array(snapshotId),
+    }),
+  ),
+);
+const snapshot = (name: string | undefined) => readFileSync(new URL(`${name}/snapshot.json`, migrationRoot), 'utf-8');
+/**
+ * A migration whose routines a later migration replaced is no longer what the code renders, and it must never change:
+ * its SQL is pinned byte for byte as applied.
+ */
+const expectApplied = (folder: string | undefined, sqlDigest: string) =>
+  expect(
+    createHash('sha256')
+      .update(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot)))
+      .digest('hex'),
+  ).toBe(sqlDigest);
+const migrationFolders = () => EffectArray.sort(readdirSync(migrationRoot), Order.String);
 const uniqueColumns = (table: Parameters<typeof getTableConfig>[0]) =>
   getTableConfig(table).uniqueConstraints.map(({ columns }) => columns.map((column) => column.name));
 const primaryKeyColumns = (table: Parameters<typeof getTableConfig>[0]) =>
@@ -195,6 +230,153 @@ describe('Commerce Search database contract', () => {
       ],
     );
     expect(primaryKeyColumns(discoveryGroupUnits)).toEqual([['tenant_id', 'unit_id']]);
+  });
+
+  it('pins existing heads to v1 and initializes new heads under the runner lock', () => {
+    const folder = '20261220033236_initial_defaults_pin';
+    // The run stall migration replaced its retirement and recovery routines, so it is pinned byte for byte as applied.
+    expectApplied(folder, 'e476a7e0550eee8bc27a66d6d4f6999e90d3bd10cad24754a67682082999a2ea');
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toContain(
+      `ADD COLUMN "initial_defaults_version" text DEFAULT '${BUSINESS_DEFAULTS_VERSION}' NOT NULL;`,
+    );
+    // A head the runner creates pins a new Tenant to the version a first configuration save pins, never a literal of
+    // its own: a later defaults version moves both together.
+    const creating = Object.values(runRoutines).filter(({ source }) =>
+      source.includes('INSERT INTO commerce_search.configuration_heads'),
+    );
+    expect(creating.map(({ name }) => name).toSorted()).toEqual(
+      [
+        runRoutines.attachGroupUnits,
+        runRoutines.promoteLane,
+        runRoutines.recoverSeller,
+        runRoutines.retireGroupUnits,
+        runRoutines.retireSlice,
+        runRoutines.upsertSlicePlan,
+      ]
+        .map(({ name }) => name)
+        .toSorted(),
+    );
+    for (const { source } of creating) {
+      expect(source).toContain(
+        `(tenant_id, initial_defaults_version) VALUES ($1, '${BusinessDefaultsCatalog.currentVersion}')`,
+      );
+    }
+  });
+  it('adds the run stall columns after the defaults pin, written and cleared only by the run routines it recreates', () => {
+    const folders = migrationFolders();
+    const index = folders.findIndex((name) => /^\d{14}_run_stall$/u.test(name));
+    const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
+    expect(predecessorFolder).toBe('20261220033236_initial_defaults_pin');
+    expect(folder).toMatch(/^\d{14}_run_stall$/u);
+    const columns = [
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stall_attempts" integer;',
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stall_code" text;',
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stall_owner" text;',
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stalled_at" timestamp with time zone;',
+    ];
+    const check =
+      `ALTER TABLE "commerce_search"."slice_runs" ADD CONSTRAINT "commerce_search_slice_runs_stall_ck" CHECK (("stall_attempts" is null and "stall_code" is null and "stall_owner" is null\n` +
+      `        and "stalled_at" is null) or ("status" = 'RUNNING' and "stall_attempts" > 0\n` +
+      `        and "stall_code" in ('CONFLICT', 'INTERNAL', 'INVALID', 'NOT_FOUND', 'REFUSED', 'TIMEOUT', 'UNAVAILABLE', 'UNKNOWN') and "stalled_at" is not null\n` +
+      `        and ("stall_owner" is null or "stall_owner" in ('assortment', 'catalog', 'commerce-customer-context'))));`;
+    // Only nullable columns are added: the release before ignores them, and no existing row changes.
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${columns.join('--> statement-breakpoint\n')}--> statement-breakpoint\n${check}\n--> statement-breakpoint\n${RUN_STALL_SQL}\n`,
+    );
+    // Its own routines are created with their grants; every page and every end of a run clears the stall.
+    expect(RUN_STALL_SQL).toContain(`CREATE FUNCTION commerce_search.${runRoutines.recordRunStall.name}(`);
+    expect(RUN_STALL_SQL).toContain(`CREATE FUNCTION commerce_search.${runRoutines.readRunStall.name}(`);
+    for (const routine of [
+      runRoutines.recordRunPage,
+      runRoutines.finishRun,
+      runRoutines.retireSlice,
+      runRoutines.recoverSeller,
+    ]) {
+      expect(RUN_STALL_SQL).toContain(`CREATE OR REPLACE FUNCTION commerce_search.${routine.name}(`);
+      expect(routine.source).toContain(
+        'stall_attempts = NULL, stall_code = NULL, stall_owner = NULL, stalled_at = NULL',
+      );
+    }
+    // No other routine writes the stall, and none writes it into the run's records.
+    const writers = Object.values(runRoutines).filter(({ source }) => /stall_\w+ =/u.test(source));
+    expect(writers.map(({ name }) => name).toSorted()).toEqual(
+      [
+        runRoutines.finishRun,
+        runRoutines.recordRunPage,
+        runRoutines.recordRunStall,
+        runRoutines.recoverSeller,
+        runRoutines.retireSlice,
+      ]
+        .map(({ name }) => name)
+        .toSorted(),
+    );
+    // The stall routine sets the stall columns alone: never the records, the pages or the lease.
+    expect(runRoutines.recordRunStall.source).toMatch(
+      /SET stall_attempts = coalesce\(\$5, 0\) \+ 1, stall_code = \$6, stall_owner = \$7, stalled_at = statement_timestamp\(\)\n\s+FROM/u,
+    );
+    const predecessor = decodeSnapshot(snapshot(predecessorFolder));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toHaveLength(predecessor.ddl.length + 5);
+    expect(current.ddl).toEqual(
+      expect.arrayContaining([
+        ...['stall_attempts', 'stall_code', 'stall_owner', 'stalled_at'].map((name) =>
+          expect.objectContaining({ entityType: 'columns', name, notNull: false, table: 'slice_runs' }),
+        ),
+        expect.objectContaining({ name: 'commerce_search_slice_runs_stall_ck', table: 'slice_runs' }),
+      ]),
+    );
+  });
+
+  it('records the page choice of a Content unit with additions only', () => {
+    const folders = migrationFolders();
+    const folder = folders.find((name) => name.endsWith('_content_page_choice'));
+    const predecessorFolder = folders.find((name) => name.endsWith('_run_stall'));
+    expect(predecessorFolder).toMatch(/_run_stall$/u);
+    expect(folder).toMatch(/_content_page_choice$/u);
+    expectApplied(folder, '0f2a7c564cdaad6fb67127ecfd6f4b982ad0de4bff5fb1169e26c642819ea8d2');
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed.match(/DROP FUNCTION/gu)).toHaveLength(2);
+    const predecessor = decodeSnapshot(snapshot(predecessorFolder));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toHaveLength(predecessor.ddl.length + 3);
+  });
+
+  it('fences Content choices by replacing only routines, preserving grants and data', () => {
+    const folders = migrationFolders();
+    const index = folders.findIndex((name) => name.endsWith('_content_choice_fences'));
+    const [previous, folder, retirement] = folders.slice(index - 1, index + 2);
+    expect(previous).toMatch(/_content_page_choice$/u);
+    expect(folder).toMatch(/_content_choice_fences$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expectApplied(folder, '6869d8c4838f8f8dd499609ca0f2568cb9e8e6cd246cc7542ade37b79024d18e');
+    expect(installed.endsWith(`${CONFIGURATION_CHOICE_FENCES_SQL}\n`)).toBe(true);
+    expect(retirement).toMatch(/_retire_legacy_content$/u);
+    expect(readFileSync(new URL(`${retirement}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${RETIRE_LEGACY_CONTENT_SQL}\n`,
+    );
+    const last = decodeSnapshot(snapshot(retirement));
+    const fences = decodeSnapshot(snapshot(folder));
+    expect(last.prevIds).toEqual([fences.id]);
+    expect(last.ddl).toEqual(fences.ddl);
+    for (const statement of installed.split('--> statement-breakpoint')) {
+      expect(statement.trim()).toMatch(/^CREATE OR REPLACE FUNCTION /u);
+    }
+    const predecessor = decodeSnapshot(snapshot(previous));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('joins the runner hand-over and Content ancestry without changing the serving schema', () => {
+    const handover = decodeSnapshot(snapshot('20261220061543_runner_claim_fence'));
+    const retired = decodeSnapshot(snapshot('20261220131128_retire_legacy_content'));
+    const joined = decodeSnapshot(snapshot('20261223170000_search_runner_content_convergence'));
+    expect(joined.prevIds).toEqual([handover.id, retired.id]);
+    expect(joined.ddl).toEqual(retired.ddl);
   });
 
   it('makes every governed write replay-safe with unique (tenant_id, action_invocation_id)', () => {
@@ -352,6 +534,7 @@ describe('Commerce Search database contract', () => {
       configuration_heads: [
         'active_generation:integer:true',
         'draft_version:integer:true',
+        'initial_defaults_version:text:true',
         'tenant_id:uuid:true',
         'updated_at:timestamp with time zone:true',
       ],
@@ -490,6 +673,7 @@ describe('Commerce Search projection schema', () => {
       [
         'analyzer_identity:text:true',
         'build:jsonb:false',
+        'channel:text:false',
         'core_active_revision:bigint:false',
         'core_invalidation_revision:bigint:false',
         'covered_at:timestamp with time zone:false',
@@ -505,6 +689,7 @@ describe('Commerce Search projection schema', () => {
         'skipped_count:integer:true',
         'state:text:true',
         'storefront_app_id:text:true',
+        'storefront_application_id:uuid:false',
         'tenant_id:uuid:true',
         'unit_id:uuid:true',
         'updated_at:timestamp with time zone:true',
@@ -586,6 +771,10 @@ describe('Commerce Search projection schema', () => {
         'rebuild_version:bigint:true',
         'recovery_epoch:bigint:true',
         'run_id:uuid:true',
+        'stall_attempts:integer:false',
+        'stall_code:text:false',
+        'stalled_at:timestamp with time zone:false',
+        'stall_owner:text:false',
         'started_at:timestamp with time zone:true',
         'status:text:true',
         'tenant_id:uuid:true',

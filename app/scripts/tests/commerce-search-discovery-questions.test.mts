@@ -34,6 +34,7 @@ import {
 } from './support/commerce-search-discovery-questions.spec.mts';
 import { catalog, exactSku, title } from './support/commerce-search-discovery-retail.spec.mts';
 import type { Reply } from './support/commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../integration/support/commerce-search-discovery-expected.mts';
 
 const correlationHeader = 'x-correlation-id';
 const revision = `${randomUUID()}:2:4:0`;
@@ -222,7 +223,7 @@ describe('D24 Guest discovery questions', () => {
   it.effect('requires the child hit and an exactly empty filtered synthetic search', () =>
     Effect.gen(function* subtree() {
       const hit = { ...title, matches: [] };
-      const results = { sort: 'RELEVANCE', state: 'results' };
+      const results = { sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' };
       for (const body of [
         { ...results, items: [hit] },
         { ...results, items: [], total: 0 },
@@ -295,7 +296,13 @@ describe('D24 Guest discovery questions', () => {
       }
       yield* reject(routes[0], undefined, (reply) => ({
         ...reply,
-        body: { facets: browseFacets(browseChild), items: [hit], sort: 'RELEVANCE', state: 'results' },
+        body: {
+          facets: browseFacets(browseChild),
+          items: [hit],
+          sort: 'RELEVANCE',
+          sorts: discoveryOfferedSorts,
+          state: 'results',
+        },
       }));
     }),
   );

@@ -1,6 +1,7 @@
 import { Context, Effect, Schema } from 'effect';
 
 import { mediaUnavailable } from './errors.ts';
+import { LinkedDocumentRefSchema } from './linked-owner.ts';
 import { MediaAssetRefSchema } from '../resources/media-asset.ts';
 import type { MediaAssetRef } from '../resources/media-asset.ts';
 import { MediaByteSizeSchema, MediaContentSha256Schema } from './public-contract.ts';
@@ -14,7 +15,11 @@ import type { MediaVerifiableAsset } from './verified-read.ts';
  * reference or URL (design-review M9).
  */
 
-export const AssetDownloadRequestSchema = Schema.Struct({ mediaAssetRef: MediaAssetRefSchema });
+export const AssetDownloadRequestSchema = Schema.Struct({
+  /** The document an owner workload reads the asset for, matched against its link; a person's download needs none. */
+  documentRef: Schema.optionalKey(LinkedDocumentRefSchema),
+  mediaAssetRef: MediaAssetRefSchema,
+});
 
 /** What a download is allowed to present: exactly the confirmed identity, and the recorded name and type. */
 export const AssetDownloadAuthorizationSchema = Schema.Struct({

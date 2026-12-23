@@ -61,6 +61,10 @@ export const createProductUnitAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.create-product-unit.access.v1',
     },
+    accessWorkload: {
+      reason: 'Create a Unit a registered Product import names for the first time',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductUnitAuditEvidenceSchema,
     auditProfile: 'standard',

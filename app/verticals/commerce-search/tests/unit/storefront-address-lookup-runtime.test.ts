@@ -110,11 +110,13 @@ const confirm = (
   tenant = tenantId,
   storefrontAppId = 'reference-shop',
   storefrontApplicationId = shopUuid,
+  market?: { marketId: string; sellingLegalEntityId: string },
 ) =>
   service
     .confirm({
       deadline: Duration.seconds(1),
       language: 'cs-CZ',
+      market,
       storefrontAppId,
       storefrontApplicationId,
       targets,
@@ -344,5 +346,40 @@ it.effect('confirms a newly registered application with the same Tenant credenti
     ]);
     expect(wire.seen[1]?.body).toContain(otherUuid);
     expect(wire.seen[3]?.body).toContain(shopUuid);
+  }),
+);
+
+it.effect('sends exact storefront scope through governed LINKS and never reuses a withdrawn address', () =>
+  Effect.gen(function* exactStorefront() {
+    const publicationScope = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: application.storefrontAppId };
+    const use = { contentId: productId, publicationScope, useKey: 'guide' };
+    const reference = `content:${productId}/guide/storefront:B2C:${application.storefrontAppId}`;
+    const page = { reference, target: Option.getOrThrow(decodeTargetReference(reference)) };
+    const market = { marketId: 'cz', sellingLegalEntityId: categoryId };
+    const url = 'https://shop.example.test/cs/guide';
+    const answer = { _tag: 'CONTENT_LINKS', application, language: 'cs-CZ', profileRevision: 2, revision: 1 };
+    const wire = registryNetwork([
+      [isToken, (_, attempt) => gatewayContext(`assertion-${attempt}`)],
+      [isBatch, (_, attempt) => json(200, { ...answer, links: attempt === 2 ? [{ ...use, url }] : [] })],
+    ]);
+    const [live, gone] = yield* withInstalled(wire, listing(key()), [], (installed) => {
+      const read = confirm(
+        [page],
+        Option.getOrThrow(installed),
+        tenantId,
+        application.storefrontAppId,
+        shopUuid,
+        market,
+      );
+      return Effect.all([read, read], { concurrency: 1 });
+    });
+    expect(live.get(reference)).toStrictEqual({ state: 'available', url });
+    expect(gone.get(reference)).toMatchObject({ reason: 'NO_ROUTE', state: 'unavailable' });
+    expect(wire.seen.filter(isBatch).map(({ body }) => JSON.parse(body))).toEqual(
+      Array.from({ length: 2 }, () => ({
+        application,
+        query: { _tag: 'LINKS', language: 'cs-CZ', scopedContentUses: [use], sellingLegalEntityId: categoryId },
+      })),
+    );
   }),
 );

@@ -30,6 +30,7 @@ export const AUTH_TABLE_INVENTORY = [
   'oauth_client_assertion',
   'gateway_relay_exchanges',
   'gateway_assertion_redemptions',
+  'staff_sign_in_limits',
 ] as const;
 
 export const authSchema = pgSchema(AUTH_SCHEMA_NAME);
@@ -405,6 +406,16 @@ export const gatewayAssertionRedemptions = authSchema.table(
   ],
 );
 
+export const staffSignInLimits = authSchema.table(
+  'staff_sign_in_limits',
+  {
+    subjectDigest: text('subject_digest').primaryKey(),
+    attempts: integer('attempts').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [index('auth_staff_sign_in_limits_expiry_idx').on(table.expiresAt)],
+);
+
 export const authDatabaseSchema = {
   account,
   apikey,
@@ -419,6 +430,7 @@ export const authDatabaseSchema = {
   oauthRefreshToken,
   oauthResource,
   session,
+  staffSignInLimits,
   supportImpersonationRecovery,
   user,
   verification,
@@ -474,4 +486,5 @@ export const AUTH_TABLES = [
   oauthClientAssertion,
   gatewayRelayExchanges,
   gatewayAssertionRedemptions,
+  staffSignInLimits,
 ] as const;

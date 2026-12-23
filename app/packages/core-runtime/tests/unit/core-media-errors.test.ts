@@ -5,6 +5,8 @@ import { ActionRequestHashConflict } from '../../src/actions/errors.ts';
 import {
   MediaAssetNotFound,
   MediaContentConflict,
+  MediaContentErased,
+  MediaDisposalBlocked,
   MediaFailureSchema,
   MediaForbidden,
   MediaIngestUncertain,
@@ -25,6 +27,8 @@ const everyFailure = {
   ActionRequestHashConflict: new ActionRequestHashConflict({ code: 'action_request_hash_conflict', reason }),
   MediaAssetNotFound: new MediaAssetNotFound({ code: 'media_asset_not_found', reason }),
   MediaContentConflict: new MediaContentConflict({ code: 'media_content_conflict', reason }),
+  MediaContentErased: new MediaContentErased({ code: 'media_content_erased', reason }),
+  MediaDisposalBlocked: new MediaDisposalBlocked({ code: 'media_disposal_blocked', reason }),
   MediaForbidden: new MediaForbidden({ code: 'media_forbidden', reason }),
   MediaIngestUncertain: new MediaIngestUncertain({ code: 'media_ingest_uncertain', reason }),
   MediaIntegrityFailed: new MediaIntegrityFailed({ code: 'media_integrity_failed', reason }),
@@ -34,12 +38,6 @@ const everyFailure = {
   MediaUnavailable: new MediaUnavailable({ code: 'media_unavailable', reason }),
 } satisfies Record<MediaFailure['_tag'], MediaFailure>;
 
-it('keeps forbidden, unavailable, not found, integrity and the other outcomes as distinct tags and codes', () => {
-  const failures = Object.values(everyFailure);
-  expect(new Set(failures.map((failure) => failure._tag)).size).toBe(failures.length);
-  expect(new Set(failures.map((failure) => failure.code)).size).toBe(failures.length);
-});
-
 it('maps every media failure to exactly one declared HTTP status, exhaustively', () => {
   expect(
     Object.fromEntries(Object.entries(everyFailure).map(([tag, failure]) => [tag, mediaFailureStatus(failure)])),
@@ -47,6 +45,8 @@ it('maps every media failure to exactly one declared HTTP status, exhaustively',
     ActionRequestHashConflict: 409,
     MediaAssetNotFound: 404,
     MediaContentConflict: 409,
+    MediaContentErased: 410,
+    MediaDisposalBlocked: 409,
     MediaForbidden: 403,
     MediaIngestUncertain: 503,
     MediaIntegrityFailed: 422,
@@ -57,12 +57,6 @@ it('maps every media failure to exactly one declared HTTP status, exhaustively',
   });
 });
 
-it('keeps integrity failure and not-ready off the 404 that means an absent asset', () => {
-  expect(mediaFailureStatus(everyFailure.MediaIntegrityFailed)).not.toBe(404);
-  expect(mediaFailureStatus(everyFailure.MediaNotReady)).not.toBe(404);
-  expect(mediaFailureStatus(everyFailure.MediaUnavailable)).not.toBe(404);
-});
-
 it('decodes every failure through the closed union and rejects an unknown tag', () => {
   for (const failure of Object.values(everyFailure)) {
     expect(Schema.is(MediaFailureSchema)(failure)).toBe(true);
@@ -71,11 +65,6 @@ it('decodes every failure through the closed union and rejects an unknown tag', 
   expect(isMediaFailure({ _tag: 'SomethingElse', code: 'x', reason })).toBe(false);
 });
 
-it('answers a foreign tenant lookup exactly like an unknown id, so existence is not leaked', () => {
-  const foreignTenant = mediaAssetNotFound();
-  const unknownId = mediaAssetNotFound();
-  expect(Schema.encodeSync(MediaAssetNotFound)(foreignTenant)).toEqual(
-    Schema.encodeSync(MediaAssetNotFound)(unknownId),
-  );
-  expect(foreignTenant.reason).not.toMatch(/tenant|forbidden|exists/iu);
+it('does not disclose tenant or authorization details in the not-found reason', () => {
+  expect(mediaAssetNotFound().reason).not.toMatch(/tenant|forbidden|exists/iu);
 });

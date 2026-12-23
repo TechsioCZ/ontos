@@ -6,6 +6,10 @@ import type {
   HttpClientError,
   Schema,
 } from '@modern-js/bff-effect/effect-client';
+import type {
+  MediaDisposalRequestBodySchema,
+  RequestAssetDisposalResult,
+} from '@app/core-runtime/media/disposal-contract';
 import { Context } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
@@ -98,6 +102,13 @@ import type { SaveTenantThemePayload, SaveTenantThemeResult } from '../../shared
 import { encodeAttachTenantThemePayload } from '../../shared/core-actions/attach-tenant-theme.ts';
 import type { AttachTenantThemePayload } from '../../shared/core-actions/attach-tenant-theme.ts';
 
+// @ontos-core-action change-document-link
+import { encodeChangeDocumentLinkPayload } from '../../shared/core-actions/change-document-link.ts';
+import type {
+  ChangeDocumentLinkPayload,
+  ChangeDocumentLinkResult,
+} from '../../shared/core-actions/change-document-link.ts';
+
 // @ontos-core-action grant-public-use
 import { encodeGrantPublicUsePayload } from '../../shared/core-actions/grant-public-use.ts';
 import type { GrantPublicUsePayload, GrantPublicUseResult } from '../../shared/core-actions/grant-public-use.ts';
@@ -140,7 +151,9 @@ import type {
   ShellDocumentContextRequest,
   ShellReloadRequiredProblem,
   ShellInternalProblem,
+  ShellRateLimitedProblem,
   IdentityProblem,
+  ShellContentErasedProblem,
   ApiKeyIssueResponse,
   ManagedApiKeyIssueResponse,
   ApiKeyLifecycleResponse,
@@ -210,6 +223,7 @@ export type ShellAuthenticationClientError =
   | Schema.SchemaError;
 
 export type ShellAuthenticationClientEffect<Success> = Effect.Effect<Success, ShellAuthenticationClientError>;
+export type SignInClientError = ShellAuthenticationClientError | ShellRateLimitedProblem;
 
 export type AvailableTenantsClientError =
   | TenantAuthenticationRequiredProblem
@@ -259,6 +273,8 @@ export type ShellSearchSuggestionsClientError = Exclude<ShellSearchClientError, 
 export type ShellResourceClientError = ShellTargetClientError;
 
 export type IdentityClientError = IdentityProblem | HttpClientError.HttpClientError | Schema.SchemaError;
+/** An Action that writes against a Media Asset may also answer that its content was disposed of. */
+export type MediaActionClientError = IdentityClientError | ShellContentErasedProblem;
 
 export interface IdentityClientOptions extends ShellAuthenticationClientOptions {
   readonly idempotencyKey: string;
@@ -343,7 +359,7 @@ const invokeShellAuthenticationClient = <Success, Failure>(
 export const signIn = (
   payload: SignInPayload,
   options: ShellAuthenticationClientOptions = {},
-): ShellAuthenticationClientEffect<SignInResponse> =>
+): Effect.Effect<SignInResponse, SignInClientError> =>
   invokeShellAuthenticationClient(options, (client) => client.authentication.signIn({ payload }));
 
 export const currentSession = (
@@ -672,7 +688,7 @@ export const executeTenantTheme = (
 export const executeRenameDisplayFilename = (
   payload: RenameDisplayFilenamePayload,
   options: IdentityClientOptions,
-): Effect.Effect<RenameDisplayFilenameResult, IdentityClientError> =>
+): Effect.Effect<RenameDisplayFilenameResult, MediaActionClientError> =>
   encodeRenameDisplayFilenamePayload(payload).pipe(
     Effect.flatMap((encoded) =>
       invokeShellAuthenticationClient(options, (client) =>
@@ -688,7 +704,7 @@ export const executeRenameDisplayFilename = (
 export const executeConfirmAsset = (
   payload: ConfirmAssetPayload,
   options: IdentityClientOptions,
-): Effect.Effect<ConfirmAssetResult, IdentityClientError> =>
+): Effect.Effect<ConfirmAssetResult, MediaActionClientError> =>
   encodeConfirmAssetPayload(payload).pipe(
     Effect.flatMap((encoded) =>
       invokeShellAuthenticationClient(options, (client) =>
@@ -744,11 +760,27 @@ export const executeAttachTenantTheme = (
     Effect.tap(() => announceTenantThemeChange),
   );
 
+// @ontos-core-action change-document-link
+export const executeChangeDocumentLink = (
+  payload: ChangeDocumentLinkPayload,
+  options: IdentityClientOptions,
+): Effect.Effect<ChangeDocumentLinkResult, MediaActionClientError> =>
+  encodeChangeDocumentLinkPayload(payload).pipe(
+    Effect.flatMap((encoded) =>
+      invokeShellAuthenticationClient(options, (client) =>
+        client.coreActionChangeDocumentLink.executeChangeDocumentLink({
+          headers: identityHeaders(options),
+          payload: encoded,
+        }),
+      ),
+    ),
+  );
+
 // @ontos-core-action grant-public-use
 export const executeGrantPublicUse = (
   payload: GrantPublicUsePayload,
   options: IdentityClientOptions,
-): Effect.Effect<GrantPublicUseResult, IdentityClientError> =>
+): Effect.Effect<GrantPublicUseResult, MediaActionClientError> =>
   encodeGrantPublicUsePayload(payload).pipe(
     Effect.flatMap((encoded) =>
       invokeShellAuthenticationClient(options, (client) =>
@@ -773,6 +805,19 @@ export const executeRevokePublicUse = (
     ),
   );
 // @ontos-codesmith-core-action-client-operations:end
+
+/**
+ * Disposes of one asset's content under the caller (ADR-0042): the same decision again resumes a disposal that did not
+ * succeed and verifies one that did. The answer says what the erasure proved; copies are never covered.
+ */
+export const disposeMediaAsset = (
+  mediaAssetId: string,
+  payload: typeof MediaDisposalRequestBodySchema.Encoded,
+  options: IdentityClientOptions,
+): Effect.Effect<RequestAssetDisposalResult, IdentityClientError> =>
+  invokeShellAuthenticationClient(options, (client) =>
+    client.coreMediaDisposal.disposeAsset({ headers: identityHeaders(options), params: { mediaAssetId }, payload }),
+  );
 
 // All administration calls use the typed native HttpApi client. The authenticated tenant is
 // resolved again by the BFF; neither a company selection nor a browser tenant id grants access.

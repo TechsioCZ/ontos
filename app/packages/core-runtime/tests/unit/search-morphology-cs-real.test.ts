@@ -26,6 +26,7 @@ const lexemesOf = Effect.fn('MorphologyCsRealTest.lexemesOf')(function* lexemesO
 });
 
 const shopNouns: readonly { readonly base: string; readonly forms: readonly string[] }[] = [
+  { base: 'dřevo', forms: ['dřeva', 'dřevem', 'dřevu'] },
   { base: 'lampa', forms: ['lampy', 'lampě', 'lampu', 'lampou', 'lampami', 'lampách'] },
   { base: 'pohovka', forms: ['pohovky', 'pohovce', 'pohovkou', 'pohovkami'] },
   { base: 'šroub', forms: ['šroubu', 'šrouby', 'šroubů', 'šroubem'] },

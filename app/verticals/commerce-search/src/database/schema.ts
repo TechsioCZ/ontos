@@ -20,6 +20,7 @@ import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import { LANE_RECLAMATION_FAILURES } from './lane-reclamation-failures.ts';
+import { RUN_STALL_CODES, RUN_STALL_OWNERS } from './run-stall.ts';
 
 export const COMMERCE_SEARCH_SCHEMA_NAME = 'commerce_search';
 
@@ -80,6 +81,7 @@ export const configurationHeads = commerceSearchSchema.table.withRLS(
   {
     activeGeneration: integer('active_generation').default(0).notNull(),
     draftVersion: integer('draft_version').default(0).notNull(),
+    initialDefaultsVersion: text('initial_defaults_version').default('ontos-commerce-search-defaults-v1').notNull(),
     tenantId: uuid('tenant_id').primaryKey(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -420,6 +422,8 @@ export const discoveryGroupUnits = commerceSearchSchema.table.withRLS(
   {
     analyzerIdentity: text('analyzer_identity').notNull(),
     build: jsonb('build'),
+    /** A Content unit's page choice: the storefront's channel. None for a Category unit. */
+    channel: text('channel'),
     coreActiveRevision: bigint('core_active_revision', { mode: 'bigint' }),
     coreInvalidationRevision: bigint('core_invalidation_revision', { mode: 'bigint' }),
     coveredAt: instant('covered_at'),
@@ -440,6 +444,11 @@ export const discoveryGroupUnits = commerceSearchSchema.table.withRLS(
     skippedCount: integer('skipped_count').default(0).notNull(),
     state: text('state').notNull(),
     storefrontAppId: text('storefront_app_id').notNull(),
+    /**
+     * A Content unit's page choice: the Storefront Registry registration the storefront's own determinations are read
+     * for. None for a Category unit.
+     */
+    storefrontApplicationId: uuid('storefront_application_id'),
     tenantId: tenantId(),
     unitId: uuid('unit_id').notNull(),
     updatedAt: updatedAt(),
@@ -459,6 +468,10 @@ export const discoveryGroupUnits = commerceSearchSchema.table.withRLS(
     check('commerce_search_discovery_group_units_group_ck', isOneOf(table.groupKind, DISCOVERY_GROUP_KINDS)),
     check('commerce_search_discovery_group_units_state_ck', isOneOf(table.state, [REQUESTED, SERVING, RETIRED])),
     check('commerce_search_discovery_group_units_skipped_ck', sql`${table.skippedCount} >= 0`),
+    check(
+      'commerce_search_discovery_group_units_page_choice_ck',
+      sql`(${table.channel} is null) = (${table.storefrontApplicationId} is null) and (${table.channel} is null or (${table.groupKind} = 'CONTENT' and ${table.channel} in ('B2C', 'B2B')))`,
+    ),
     check(
       'commerce_search_discovery_group_units_serving_ck',
       sql`${table.state} <> '${sql.raw(SERVING)}' or (
@@ -699,6 +712,15 @@ export const sliceRuns = commerceSearchSchema.table.withRLS(
     rebuildVersion: bigint('rebuild_version', { mode: 'bigint' }).notNull(),
     recoveryEpoch: bigint('recovery_epoch', { mode: 'bigint' }).notNull(),
     runId: runId(),
+    /**
+     * The current stall of a RUNNING run (#1697 section D): failed attempts in a row since its last staged page, the
+     * class and owner of the last failure and when it happened. Written only by the run's lease owner, cleared by its
+     * next staged page and by every end of the run. Staff evidence alone: no storefront read selects it.
+     */
+    stallAttempts: integer('stall_attempts'),
+    stallCode: text('stall_code'),
+    stalledAt: instant('stalled_at'),
+    stallOwner: text('stall_owner'),
     startedAt: instant('started_at').defaultNow().notNull(),
     status: text('status').notNull(),
     tenantId: tenantId(),
@@ -718,6 +740,13 @@ export const sliceRuns = commerceSearchSchema.table.withRLS(
     check(
       'commerce_search_slice_runs_progress_ck',
       sql`${table.rebuildVersion} >= 0 and ${table.pagesStaged} >= 0 and ${table.documentsStaged} >= 0`,
+    ),
+    check(
+      'commerce_search_slice_runs_stall_ck',
+      sql`(${table.stallAttempts} is null and ${table.stallCode} is null and ${table.stallOwner} is null
+        and ${table.stalledAt} is null) or (${table.status} = '${sql.raw(RUNNING)}' and ${table.stallAttempts} > 0
+        and ${isOneOf(table.stallCode, RUN_STALL_CODES)} and ${table.stalledAt} is not null
+        and (${table.stallOwner} is null or ${isOneOf(table.stallOwner, RUN_STALL_OWNERS)}))`,
     ),
     projectionRead(
       'slice_runs',

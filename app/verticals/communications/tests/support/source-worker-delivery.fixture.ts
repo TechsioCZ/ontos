@@ -54,9 +54,11 @@ export const seedSourceWorkerDelivery = (
           [ids.principalId, 'system'],
           [ids.originalPrincipalId, 'integration'],
         ] as const) {
+          // A scenario seeds several workers in one Tenant, so each system principal records a job of its own.
+          const systemWorkloadKey = kind === 'system' ? `fixture.source-worker.${principalId}` : null;
           yield* transaction.execute(
-            sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-                values (${principalId}::uuid, ${tenantId}::uuid, ${kind}, 'FICTIONAL source application principal', 'active')`,
+            sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+                values (${principalId}::uuid, ${tenantId}::uuid, ${kind}, 'FICTIONAL source application principal', 'active', ${systemWorkloadKey})`,
             'objects',
           );
         }

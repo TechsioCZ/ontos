@@ -36,6 +36,7 @@ const scopeWith = (withLegalEntity: boolean) => trustedScope(withLegalEntity ? {
 const epoch = DateTime.toDateUtc(DateTime.makeUnsafe(0));
 const baseRecord: MediaAssetRecord = {
   byteSize: 5n,
+  contentDisposalRequestedAt: null,
   contentSha256: null,
   createdAt: epoch,
   displayFilename: 'a.png',
@@ -73,6 +74,7 @@ const COLUMN_ORDER = [
   'contentSha256',
   'sealedAt',
   'processingStatus',
+  'contentDisposalRequestedAt',
   'createdAt',
   'updatedAt',
 ] as const satisfies readonly (keyof MediaAssetRecord)[];

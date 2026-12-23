@@ -55,6 +55,13 @@
         "scripts/demo/prove-sales-demo.mts",
         "scripts/fonts/subset-fonts.mjs",
         "scripts/demo/search-stage-dead-delivery.mts"
+        "scripts/bench/search-foundation/live-manifest.mts",
+        "scripts/bench/search-foundation/run.mts",
+        "scripts/search-dev-proof/cli.mts",
+        "scripts/search-dev-proof/customers-setup.mts",
+        "scripts/search-local/cli.mts",
+        "scripts/search-local/composition.mts",
+        "scripts/search-local/module-credentials.mts"
       ],
       "project": [
         "scripts/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",

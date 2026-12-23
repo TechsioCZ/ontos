@@ -11,6 +11,7 @@ import type { DiscoveryAxis } from '../../integration/support/commerce-search-di
 import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 
 export const axis: DiscoveryAxis = {
   attributeId: randomUUID(),
@@ -140,6 +141,7 @@ export const runCompatibility = Effect.fnUntraced(function* runCompatibility(
                 ...answer.extra,
                 items: answer.items,
                 sort: 'RELEVANCE',
+                sorts: discoveryOfferedSorts,
                 state: 'results',
                 total: answer.items.length,
               },

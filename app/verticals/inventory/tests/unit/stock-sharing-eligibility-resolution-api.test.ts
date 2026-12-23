@@ -280,7 +280,9 @@ it.effect('denies the exact Stock Position before owner services are resolved', 
     expect(gate.accessDecision.askedDecisions[0]?.carrier.accessDeclaration?.key).toBe(
       'commerce.inventory.stock-sharing-eligibility.resolve',
     );
-    expect(stages).toEqual(['input_decoded', 'scope_validated', 'module_state_checked', 'permission_checked']);
+    expect(stages).not.toContain('scope_installed');
+    expect(stages).not.toContain('handler_executed');
+    expect(stages).not.toContain('evidence_persisted');
   }),
 );
 

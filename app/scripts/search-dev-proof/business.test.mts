@@ -1,26 +1,37 @@
-import { Clock, Duration, Effect, Fiber, Option, Redacted } from 'effect';
+import { Clock, Duration, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { HttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { ownerRefused } from '../search-local/outcomes.mts';
+import { openShellClient } from '../search-local/session.mts';
 import {
   NOTICE_DUE_NEED,
   NOTICE_KEY_NEED,
   awaitNotice,
   businessQuestion,
+  judgeBuyerReplay,
+  judgeCompanyCursor,
   judgeExactListing,
+  judgeGroups,
+  judgePrivateAnswer,
+  judgeStrictBody,
   judgeFinds,
   judgeHidden,
   judgeLikeUnknown,
   judgeNotice,
+  judgeRaceBuyer,
   judgeRefused,
+  previewBuyers,
   requestCompanyReconcile,
   runBusinessProof,
 } from './business.mts';
+import { isolatedPair, matchesMarket, matchesBinding } from './business-pair.mts';
+import { StorefrontClientFileSchema } from './config.mts';
 import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts';
-import { BUSINESS_CUSTOMERS_NEED } from './customers.mts';
+import { BUSINESS_CUSTOMERS_NEED, BusinessPairSchema } from './customers.mts';
 import type { Exchange, JsonValue } from './http.mts';
 import type { ProjectionOperator } from './projection.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
@@ -48,6 +59,7 @@ const config: DevProofConfig = {
     warehouse: account('warehouse'),
   },
   demoTenant: { legalEntityId: 'unused', tenantId },
+  isolationClients: [],
   otherTenant: { legalEntityId: 'unused', tenantId: '2324e814-2274-41bc-92bf-10803cb30c8a' },
   shellOrigin: 'https://shell.invalid',
   storefrontApi: 'https://storefront.invalid',
@@ -84,6 +96,36 @@ const categoryFacet = (count: number) => ({
     ],
     state: 'ready',
   },
+});
+
+it('judges buyer A during G5: unchanged, declared unavailable or live with the same Products; never the withdrawn one', () => {
+  const baseline = listing([shared, hidden]);
+  const withdrawn = 'e2f35a45-0e79-46fb-c32e-e65ffecaf6fb';
+  const unavailable = answer(503, {
+    code: 'SEARCH_UNAVAILABLE',
+    correlationId: 'x',
+    retryable: true,
+    status: 503,
+    title: 'search unavailable',
+  });
+  expect(judgeRaceBuyer(baseline, listing([shared, hidden]), [withdrawn])).toBe('same');
+  expect(judgeRaceBuyer(baseline, unavailable, [withdrawn])).toBe('unavailable');
+  // A live decided page withholds its total; it still lists exactly the baseline's Products.
+  expect(
+    judgeRaceBuyer(
+      baseline,
+      answer(200, { items: [item(hidden), item(shared)], sort: 'RELEVANCE', state: 'results' }),
+      [withdrawn],
+    ),
+  ).toBe('live');
+  expect(judgeRaceBuyer(baseline, listing([shared, hidden, withdrawn]), [withdrawn])).toBe('shown');
+  expect(judgeRaceBuyer(baseline, { ...unavailable, body: `${unavailable.body}${withdrawn}` }, [withdrawn])).toBe(
+    'shown',
+  );
+  expect(judgeRaceBuyer(baseline, listing([shared]), [withdrawn])).toBe('drift');
+  expect(judgeRaceBuyer(baseline, listing([]), [withdrawn])).toBe('drift');
+  expect(judgeRaceBuyer(baseline, refused('SEARCH_UNAVAILABLE', 'x', 500), [withdrawn])).toBe('drift');
+  expect(judgeRaceBuyer(baseline, refused('PROFILE_ACCESS_DENIED', 'x'), [withdrawn])).toBe('drift');
 });
 
 it('finds the private Product only when the route names it', () => {
@@ -180,7 +222,21 @@ it.effect('reports MISSING with what DEV lacks when no business buyers are provi
       Effect.provide(SecureRandom.layerWebCrypto),
     );
     const recorder = yield* ProofRecorder;
-    expect(yield* recorder.checks).toMatchObject([{ step: 'business: company search', verdict: 'MISSING' }]);
+    expect(yield* recorder.checks).toMatchObject([
+      { step: 'business: the enrolment notice makes Search serve company A without a request', verdict: 'BLOCKED' },
+      {
+        step: 'business: after the revocation buyer A is refused on every route and its stored cursor',
+        verdict: 'BLOCKED',
+      },
+      { step: 'preview: revoked buyer A refused without Guest fallback', verdict: 'BLOCKED' },
+      {
+        expected: '--customers b2b.client and b2b.buyerA',
+        step: 'preview: buyer A draft shows only A’s private Product',
+        verdict: 'BLOCKED',
+      },
+      { step: 'business: company search', verdict: 'MISSING' },
+      { step: 'business: company search checks', verdict: 'BLOCKED' },
+    ]);
     expect(yield* recorder.needsOnDev).toEqual([BUSINESS_CUSTOMERS_NEED]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
@@ -316,3 +372,401 @@ it.effect('asks the reconcile with the projection key only: BLOCKED without it, 
     ]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
+
+const publicAnswer = (id: string) =>
+  answer(200, {
+    categories: { items: [{ categoryId: id, link: unavailableLink, name: 'Nářadí' }], state: 'ready' },
+    content: {
+      items: [{ contentId: id, language: 'cs', link: unavailableLink, name: 'Návod', useKey: 'navod' }],
+      state: 'ready',
+    },
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+    products: { items: [], total: 0 },
+    state: 'results',
+  });
+it('B2C Guest isolation compares every route to a clean control, including links, headers and counts', () => {
+  for (const [route, control] of [
+    ['listing', listing([])],
+    ['full', publicAnswer(shared)],
+    ['suggestions', suggestions([])],
+  ] as const) {
+    expect(judgePrivateAnswer(route, control, control, [hidden], true).verdict).toBe('PASS');
+    expect(
+      judgePrivateAnswer(route, { ...control, headers: [['link', `/p/${hidden}`]] }, control, [hidden], true).verdict,
+    ).toBe('FAIL');
+    expect(judgePrivateAnswer(route, refused('PROFILE_ACCESS_DENIED', 'a'), control, [hidden], true).verdict).toBe(
+      'FAIL',
+    );
+  }
+  for (const wrong of [listing([shared]), listing([], categoryFacet(0)), listing([], { total: 1 })]) {
+    expect(judgePrivateAnswer('listing', wrong, listing([]), [hidden], false).verdict).toBe('FAIL');
+  }
+  expect(judgePrivateAnswer('suggestions', suggestions([shared]), suggestions([]), [hidden], false).verdict).toBe(
+    'FAIL',
+  );
+});
+it('a private answer equals its control except for the per-request date, correlation and trace', () => {
+  const control = {
+    ...listing([]),
+    headers: [
+      ['date', 'Sun, 20 Dec 2026 10:00:00 GMT'],
+      ['x-request-id', 'a'],
+    ],
+  } as const;
+  const noise = {
+    ...listing([]),
+    headers: [
+      ['Date', 'Sun, 20 Dec 2026 10:00:01 GMT'],
+      ['X-Request-Id', 'b'],
+    ],
+  } as const;
+  expect(judgePrivateAnswer('listing', noise, control, [hidden], false).verdict).toBe('PASS');
+  const told = { ...noise, headers: [...noise.headers, ['x-total-count', '1']] } as const;
+  expect(judgePrivateAnswer('listing', told, control, [hidden], false).verdict).toBe('FAIL');
+});
+it('a Guest refused the Channel passes only when the nonexistent word is refused the same way', () => {
+  const channel = refused('STOREFRONT_CHANNEL_FORBIDDEN', 'a');
+  expect(
+    judgePrivateAnswer('full', channel, refused('STOREFRONT_CHANNEL_FORBIDDEN', 'b'), [hidden], true).verdict,
+  ).toBe('PASS');
+  expect(judgePrivateAnswer('full', channel, publicAnswer(shared), [hidden], true).verdict).toBe('FAIL');
+  expect(
+    judgePrivateAnswer('full', channel, refused('STOREFRONT_CHANNEL_FORBIDDEN', 'b'), [hidden], false).verdict,
+  ).toBe('FAIL');
+});
+it('strict body requires HTTP 400 without products', () => {
+  expect(judgeStrictBody(answer(400, {}), [hidden]).verdict).toBe('PASS');
+  expect(judgeStrictBody(answer(400, { products: [] }), [hidden]).verdict).toBe('FAIL');
+  expect(judgeStrictBody(listing([]), [hidden]).verdict).toBe('FAIL');
+});
+it('B cannot reuse A’s cursor or learn its private Product from a refusal', () => {
+  for (const response of [refused('SEARCH_RESTART_REQUIRED', 'b', 409), refused('PROFILE_ACCESS_DENIED', 'c')]) {
+    expect(judgeCompanyCursor(response, [hidden]).verdict).toBe('PASS');
+    expect(judgeCompanyCursor({ ...response, headers: [['link', hidden]] }, [hidden]).verdict).toBe('FAIL');
+  }
+  expect(judgeCompanyCursor(listing([shared]), [hidden]).verdict).toBe('FAIL');
+  expect(judgeCompanyCursor(refused('PROFILE_ACCESS_DENIED', 'x', 409), [hidden]).verdict).toBe('FAIL');
+});
+for (const group of ['categories', 'content'] as const) {
+  it(`public ${group} across buyers requires matching IDs, not matching counts`, () => {
+    const good = publicAnswer(shared);
+    expect(judgeGroups(group, [good, good, good]).verdict).toBe('PASS');
+    expect(judgeGroups(group, [good, publicAnswer(hidden), good]).verdict).toBe('FAIL');
+    expect(judgeGroups(group, [good, good, refused('PROFILE_ACCESS_DENIED', 'x')]).verdict).toBe('FAIL');
+    const empty = answer(200, {
+      categories: { items: [], state: 'ready' },
+      content: { items: [], state: 'ready' },
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+      products: { items: [] },
+      state: 'results',
+    });
+    expect(judgeGroups(group, [empty, empty, empty]).verdict).toBe('BLOCKED');
+  });
+}
+
+it.effect('requires working buyer access and original session validity through each signed-out replay', () =>
+  Effect.gen(function* buyerReplay() {
+    const problem = yield* makeStorefrontProblem({ code: 'CUSTOMER_SESSION_INVALID' }, tenantId);
+    const invalid = { body: JSON.stringify(problem), elapsedMs: 1, status: 401 };
+    const expiry = Option.some(Redacted.make((yield* Clock.currentTimeMillis) + 1000));
+    const replay = judgeBuyerReplay(invalid, expiry, 'PASS', [hidden]);
+    expect((yield* replay).verdict).toBe('PASS');
+    expect((yield* judgeBuyerReplay(invalid, expiry, 'FAIL', [hidden])).verdict).toBe('FAIL');
+    expect((yield* judgeBuyerReplay(invalid, Option.none(), 'PASS', [hidden])).verdict).toBe('FAIL');
+    expect((yield* judgeBuyerReplay(invalid, expiry, 'PASS', [tenantId])).verdict).toBe('FAIL');
+    yield* TestClock.adjust(Duration.seconds(1));
+    expect((yield* replay).verdict).toBe('FAIL');
+  }),
+);
+
+const provisionedClient = Schema.decodeUnknownSync(StorefrontClientFileSchema)({
+  clientId: shared,
+  marketId: hidden,
+  secret: 'unused',
+  sellingLegalEntityId: tenantId,
+  storefrontAppId: 'shop',
+  storefrontApplicationId: shared,
+});
+const buyerLogin = { email: 'a@example.invalid', password: Redacted.make('unused') };
+it.effect('names missing buyer B, companies and existing publication key before signing in', () =>
+  Effect.gen(function* missingPair() {
+    const portal = { authBaseUrl: new URL('https://portal.invalid/'), trustedOrigin: new URL('https://shop.invalid/') };
+    expect(
+      Option.isNone(
+        yield* previewBuyers(
+          Option.some({
+            b2b: { buyerA: buyerLogin, client: provisionedClient, languageTag: 'cs' },
+            portal,
+            schemaVersion: 1,
+          }),
+        ),
+      ),
+    ).toBe(true);
+    expect(yield* (yield* ProofRecorder).checks).toMatchObject([
+      {
+        expected: '--customers b2b.assortmentKey and b2b.buyerB and b2b.companyA and b2b.companyB',
+        verdict: 'BLOCKED',
+      },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it('requires explicit B2B context for the exact seller and market', () => {
+  const market = { marketId: hidden, selectionSource: 'EXPLICIT', sellingLegalEntityId: tenantId };
+  const context = { channel: 'B2B', choices: [], market, status: 'RESOLVED' };
+  expect(matchesMarket(answer(200, context), provisionedClient)).toBe(true);
+  for (const change of [{ marketId: shared }, { sellingLegalEntityId: shared }, { selectionSource: 'SOLE_ELIGIBLE' }]) {
+    expect(matchesMarket(answer(200, { ...context, market: { ...market, ...change } }), provisionedClient)).toBe(false);
+  }
+  expect(matchesBinding('opaque', provisionedClient, tenantId)).toBe(false);
+});
+
+const profileRead = 'counterparty.profile.read';
+it('rejects shared identities, overlapping memberships and unauthorized or inactive profiles', () => {
+  const membershipA = {
+    counterpartyId: shared,
+    permissions: [profileRead],
+    profileId: tenantId,
+    state: 'ACTIVE',
+  };
+  const membershipB = { ...membershipA, counterpartyId: hidden, profileId: shared };
+  const a = {
+    answer: answer(200, { counterparties: [membershipA] }),
+    company: shared,
+    email: buyerLogin.email,
+    session: Redacted.make('one'),
+    subject: Redacted.make('first'),
+  };
+  const b = {
+    answer: answer(200, { counterparties: [membershipB] }),
+    company: hidden,
+    email: 'b@example.invalid',
+    session: Redacted.make('two'),
+    subject: Redacted.make('second'),
+  };
+  expect(isolatedPair(a, b)).toBe(true);
+  expect(isolatedPair(a, { ...b, subject: Redacted.make('first') })).toBe(false);
+  expect(isolatedPair(a, { ...b, email: a.email.toUpperCase() })).toBe(false);
+  expect(isolatedPair(a, { ...b, session: Redacted.make('one') })).toBe(false);
+  for (const counterparties of [
+    [],
+    [membershipA],
+    [membershipB, membershipA],
+    [{ ...membershipB, permissions: [] }],
+    [{ ...membershipB, permissions: [...membershipB.permissions, 'counterparty.access.manage'] }],
+    [{ ...membershipB, state: 'SUSPENDED' }],
+    [{ ...membershipB, profileId: tenantId }],
+  ]) {
+    expect(isolatedPair(a, { ...b, answer: answer(200, { counterparties }) })).toBe(false);
+  }
+  expect(judgeLikeUnknown([], [], []).verdict).toBe('FAIL');
+});
+
+const clientClaims = {
+  aud: 'commerce-storefront-api',
+  compositionRevision: 'a'.repeat(64),
+  exp: 301,
+  iat: 1,
+  iss: 'fixture',
+  jti: hidden,
+  principal: {
+    authBindingId: shared,
+    authContextRef: 'fixture',
+    authenticationNamespaceId: 'staff',
+    authMethod: 'api_key',
+    legalEntityId: tenantId,
+    principalId: shared,
+    tenantId,
+    trustedStorefrontId: 'shop',
+    trustedStorefrontResourceId: shared,
+  },
+  sub: shared,
+  targetBuildMarker: 'fixture',
+  tokenUse: 'storefront_client_access',
+  ver: 2,
+};
+const fixtureBearer = `fixture.${Buffer.from(JSON.stringify(clientClaims)).toString('base64url')}.fixture`;
+it('compares the edge token to the exact client registration and Demo tenant', () => {
+  expect(matchesBinding(fixtureBearer, provisionedClient, tenantId)).toBe(true);
+  expect(matchesBinding(fixtureBearer, provisionedClient, shared)).toBe(false);
+  for (const field of ['clientId', 'sellingLegalEntityId', 'storefrontAppId', 'storefrontApplicationId']) {
+    expect(matchesBinding(fixtureBearer, { ...provisionedClient, [field]: hidden }, tenantId)).toBe(false);
+  }
+});
+const proofPair = Schema.decodeUnknownSync(BusinessPairSchema)({
+  assortmentKey: 'fixture-key',
+  buyerA: { email: buyerLogin.email, password: 'unused' },
+  buyerB: { email: 'b@example.invalid', password: 'unused' },
+  client: Schema.encodeSync(StorefrontClientFileSchema)(provisionedClient),
+  companyA: shared,
+  companyB: hidden,
+  languageTag: 'cs',
+});
+const meReply = (counterpartyId: string, profileId: string) => ({
+  counterparties: [{ counterpartyId, permissions: [profileRead], profileId, state: 'ACTIVE' }],
+});
+const sameSubject = 'same subject';
+const unverifiedGrant = 'unverified grant';
+const exchangePath = '/shell-super-app-api/auth/api-key/gateway-context';
+const explainPath = 'POST /shell-super-app-api/shell/access/explain';
+const issuedAnswer = (scenario: string) => {
+  const principalId = scenario === 'foreign owner' ? shared : hidden;
+  const claims = {
+    aud: 'assortment',
+    compositionRevision: clientClaims.compositionRevision,
+    exp: 300,
+    iat: 0,
+    iss: clientClaims.iss,
+    jti: clientClaims.jti,
+    principal: {
+      authBindingId: shared,
+      authContextRef: 'better-auth-api-key:fixture',
+      authenticationNamespaceId: 'ontos.staff.better-auth.v1',
+      authMethod: 'api_key',
+      legalEntityId: scenario === 'company key' ? tenantId : undefined,
+      principalId,
+      tenantId: scenario === 'foreign tenant' ? shared : tenantId,
+    },
+    sub: principalId,
+    targetBuildMarker: clientClaims.targetBuildMarker,
+    ver: 2,
+  };
+  return Response.json({
+    apiBaseUrl: '/shell-super-app-api/module-api/assortment/fixture/assortment-api',
+    compositionRevision: claims.compositionRevision,
+    expiresAt: claims.exp,
+    token: `fixture.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`,
+  });
+};
+for (const scenario of [
+  'guest',
+  sameSubject,
+  'manager',
+  'foreign owner',
+  'foreign tenant',
+  'company key',
+  unverifiedGrant,
+]) {
+  it.effect(`B2B ${scenario} stops all writes and signs both buyers out`, () =>
+    Effect.gen(function* preflight() {
+      const paths: string[] = [];
+      const pairRejected = scenario === sameSubject || scenario === 'manager';
+      const exchanges: string[] = [];
+      const send: typeof fetch = (input) => {
+        exchanges.push(new URL(new Request(input).url).pathname);
+        return Promise.resolve(issuedAnswer(scenario));
+      };
+      const replies: Response[] = [
+        Response.json({ access_token: fixtureBearer, expires_in: 300, token_type: 'Bearer' }),
+        ...['one', 'two'].map((value) =>
+          Response.json(
+            {
+              outcome: 'SESSION_CREATED',
+              session: { providerSubjectId: scenario === sameSubject ? 'same' : value },
+            },
+            { headers: { 'set-cookie': `__Secure-commerce-portal.session_token=${value}; Path=/; Secure; HttpOnly` } },
+          ),
+        ),
+        Response.json({
+          channel: 'B2B',
+          choices: [],
+          market: { marketId: hidden, selectionSource: 'EXPLICIT', sellingLegalEntityId: tenantId },
+          status: 'RESOLVED',
+        }),
+        Response.json(meReply(shared, tenantId)),
+        Response.json(
+          scenario === 'manager'
+            ? {
+                counterparties: [
+                  {
+                    ...meReply(hidden, shared).counterparties[0],
+                    permissions: [profileRead, 'counterparty.access.manage'],
+                  },
+                ],
+              }
+            : meReply(hidden, shared),
+        ),
+        ...Array.from({ length: pairRejected ? 0 : 12 }, (_, i) =>
+          scenario === 'guest' && i === 10
+            ? Response.json({ items: [] })
+            : Response.json({ code: 'PROFILE_ACCESS_DENIED' }, { status: 403 }),
+        ),
+        ...(scenario === unverifiedGrant ? [new Response(null, { status: 422 })] : []),
+        Response.json({ outcome: 'SESSION_REVOKED' }),
+        Response.json({ outcome: 'SESSION_REVOKED' }),
+      ];
+      const http = HttpClient.make((request, url) => {
+        paths.push(`${request.method} ${url.pathname}`);
+        const response = replies.shift();
+        return response === undefined
+          ? Effect.die('unexpected write')
+          : Effect.succeed(HttpClientResponse.fromWeb(request, response));
+      });
+      const client = yield* openShellClient(config.shellOrigin).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+      );
+      yield* runBusinessProof({
+        actor: Option.some({
+          client,
+          compositionRevision: clientClaims.compositionRevision,
+          email: buyerLogin.email,
+          principalId: hidden,
+          shellOrigin: config.shellOrigin,
+          tenantId,
+        }),
+        config: {
+          ...config,
+          accounts: { ...config.accounts, owner: { ...config.accounts.owner, principalId: hidden } },
+          demoTenant: { legalEntityId: tenantId, tenantId },
+        },
+        customers: Option.some({
+          b2b: proofPair,
+          portal: { authBaseUrl: new URL('https://portal.invalid/'), trustedOrigin: new URL('https://shop.invalid/') },
+          schemaVersion: 1,
+        }),
+        projectionKey: Option.none(),
+        timeout: Duration.seconds(1),
+        token: 'zkghij',
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, send),
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(SecureRandom.layerWebCrypto),
+      );
+      expect(paths.slice(3, 6)).toEqual([
+        'GET /storefront/v1/context',
+        'GET /storefront/v1/me',
+        'GET /storefront/v1/me',
+      ]);
+      expect(paths.slice(-2)).toEqual(['POST /sign-out', 'POST /sign-out']);
+      expect(replies).toHaveLength(0);
+      expect(exchanges).toEqual(pairRejected || scenario === 'guest' ? [] : [exchangePath]);
+      const probes = paths.slice(6, scenario === unverifiedGrant ? -3 : -2);
+      expect(probes).toHaveLength(pairRejected ? 0 : 12);
+      for (const path of probes) {
+        expect(path).toMatch(/^POST \/storefront\/v1\/(?:searches|product-searches|search-suggestions)$/u);
+      }
+      if (scenario === unverifiedGrant) {
+        expect(paths.at(-3)).toBe(explainPath);
+      }
+      const checks = yield* (yield* ProofRecorder).checks;
+      expect(
+        checks
+          .filter(({ step }) => step.includes('after the revocation') || step.includes('revoked buyer A'))
+          .map(({ verdict }) => verdict),
+      ).toEqual(['BLOCKED', 'BLOCKED']);
+      expect(paths.some((path) => path.includes('/access-grants'))).toBe(false);
+      if (scenario === 'guest') {
+        expect(checks).toContainEqual(
+          expect.objectContaining({
+            step: 'business: buyer B refused the opposite company before publication',
+            verdict: 'FAIL',
+          }),
+        );
+      } else {
+        expect(checks).toContainEqual(
+          expect.objectContaining({ step: 'business: company search checks', verdict: 'BLOCKED' }),
+        );
+      }
+    }).pipe(Effect.provide(ProofRecorderLive)),
+  );
+}

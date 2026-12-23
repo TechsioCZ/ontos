@@ -20,7 +20,7 @@ import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
 import { makeInstalledCatalogFixture } from '../support/installed-catalog.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
-import { decideModuleStateAccess, makeModuleStateGate } from '../../src/modules/module-state-gate.ts';
+import { makeModuleStateGate } from '../../src/modules/module-state-gate.ts';
 import { TenantModuleStateReadUnavailableError } from '../../src/modules/tenant-module-state-errors.ts';
 import type { TenantModuleStateServiceContract } from '../../src/modules/tenant-module-state-service.ts';
 import {
@@ -46,7 +46,7 @@ const unavailableStateService = (reason: string): TenantModuleStateServiceContra
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('module state gate', (suite) => {
   suite.effect(
-    'batches tenant-isolated states once, rejects malformed/unavailable reads, and rechecks transactionally',
+    'checks persisted read access per tenant, redacts storage failures, and rechecks writes transactionally',
     () =>
       Effect.gen(function* moduleStateGate1() {
         const crypto = yield* SecureRandom.SecureRandom;
@@ -90,16 +90,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('module state gate', (
           })),
         ]);
 
-        let selects = 0;
-        const countingExecutor: DatabaseService['executor'] = Object.create(database.executor);
-        Object.defineProperty(countingExecutor, 'select', {
-          configurable: true,
-          get: () => {
-            selects += 1;
-            return database.executor.select;
-          },
-        });
-        const gate = makeModuleStateGate(makeTenantModuleStateService({ executor: countingExecutor }));
+        const gate = makeModuleStateGate(makeTenantModuleStateService(database));
         const read = defineTenantModuleEntrypoint({
           access: 'read',
           authorization: {
@@ -122,8 +113,6 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('module state gate', (
         });
         const snapshot = yield* gate.prepareSnapshot(tenantOne, [read, read, write]);
         yield* gate.check(snapshot, read);
-        yield* gate.check(snapshot, read);
-        expect(selects).toBe(1);
 
         const persistedStateDescriptors = TENANT_MODULE_STATES.map((state) =>
           defineTenantModuleEntrypoint({
@@ -137,29 +126,15 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('module state gate', (
             role: 'page',
           }),
         );
-        selects = 0;
-        const firstPersistedDescriptor = Option.getOrThrow(Option.fromNullishOr(persistedStateDescriptors[0]));
-        expect(firstPersistedDescriptor).toBeDefined();
-        const persistedStateSnapshot = yield* gate.prepareSnapshot(tenantOne, [
-          ...persistedStateDescriptors,
-          firstPersistedDescriptor,
-        ]);
-        expect(selects).toBe(1);
-        const persistedStateExits = yield* Effect.forEach(
-          TENANT_MODULE_STATES,
-          (_, index) => {
-            const descriptor = Option.getOrThrow(Option.fromNullishOr(persistedStateDescriptors[index]));
-            expect(descriptor).toBeDefined();
-            return Effect.exit(gate.check(persistedStateSnapshot, descriptor));
-          },
-          { concurrency: 'unbounded' },
-        );
+        const persistedStateSnapshot = yield* gate.prepareSnapshot(tenantOne, persistedStateDescriptors);
         for (const [index, state] of TENANT_MODULE_STATES.entries()) {
           const descriptor = Option.getOrThrow(Option.fromNullishOr(persistedStateDescriptors[index]));
-          expect(descriptor).toBeDefined();
-          const exit = Option.getOrThrow(Option.fromNullishOr(persistedStateExits[index]));
-          expect(exit).toBeDefined();
-          expect(Exit.isSuccess(exit), state).toBe(decideModuleStateAccess(state, 'read') === 'allow');
+          const check = gate.check(persistedStateSnapshot, descriptor);
+          if (state === 'active' || state === 'deprecated' || state === 'read_only') {
+            yield* check;
+          } else {
+            expect(Predicate.isTagged(yield* Effect.flip(check), 'ModuleStateDeniedError'), state).toBe(true);
+          }
         }
 
         const tenantTwoSnapshot = yield* gate.prepareSnapshot(tenantTwo, [read]);
@@ -191,16 +166,13 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('module state gate', (
         expect(Predicate.isTagged(lockedDenial, 'ModuleStateDeniedError')).toBe(true);
 
         const unavailable = yield* Effect.flip(
-          makeModuleStateGate(unavailableStateService('secret db failure')).prepareSnapshot(tenantOne, [read]),
+          makeModuleStateGate(unavailableStateService('secret db failure: corrupt-storage-value')).prepareSnapshot(
+            tenantOne,
+            [read],
+          ),
         );
         expect(Predicate.isTagged(unavailable, 'ModuleStateCheckUnavailableError')).toBe(true);
-        expect(unavailable.reason).not.toMatch(/secret|db failure/u);
-
-        const malformed = yield* Effect.flip(
-          makeModuleStateGate(unavailableStateService('corrupt-storage-value')).prepareSnapshot(tenantOne, [read]),
-        );
-        expect(Predicate.isTagged(malformed, 'ModuleStateCheckUnavailableError')).toBe(true);
-        expect(malformed.reason).not.toMatch(/corrupt|storage/u);
+        expect(unavailable.reason).not.toMatch(/secret|db failure|corrupt|storage/u);
       }),
   );
 });

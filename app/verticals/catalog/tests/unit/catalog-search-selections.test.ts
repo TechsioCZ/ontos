@@ -16,7 +16,7 @@ import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/test
 import { NodeCrypto } from '@effect/platform-node';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Layer, Schema } from 'effect';
+import { DateTime, Effect, Layer, Logger, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -366,6 +366,11 @@ const fixture = (script: Script) => {
 };
 const read = (script: Script = {}) => {
   const { input, layer, members, owned, owner, prepare, prepared, reads, releases } = fixture(script);
+  const loads: (readonly CatalogSelection[])[] = [];
+  const load = (selections: readonly CatalogSelection[]) => {
+    loads.push(selections);
+    return Effect.succeed({ prepare });
+  };
   return Effect.gen(function* run() {
     const db = yield* makeWithDefaults();
     const result = yield* db.transaction((transaction) =>
@@ -377,12 +382,12 @@ const read = (script: Script = {}) => {
                 executor,
                 input,
                 owner,
-                script.pricing === undefined ? undefined : { amount: script.amount ?? '2', owner: { prepare } },
+                script.pricing === undefined ? undefined : { amount: script.amount ?? '2', load },
               ),
         ),
       ),
     );
-    return { owned, prepared, reads, releases, result };
+    return { loads, owned, prepared, reads, releases, result };
   }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
 };
 
@@ -541,7 +546,8 @@ for (const fail of ['STORAGE', 'OWNER'] as const) {
 
 it.effect('prepares exact Pricing handoffs including uncoded options before one shared release', () =>
   Effect.gen(function* pricing() {
-    const { prepared, releases, result } = yield* read({ pricing: 'exact' });
+    const { loads, prepared, releases, result } = yield* read({ pricing: 'exact' });
+    expect(loads).toStrictEqual([prepared.map(({ selection }) => selection)]);
     expect(
       prepared.map(({ amount, purpose, selection }) => [purpose, amount, selection.packageOption?.optionRef]),
     ).toStrictEqual([
@@ -569,6 +575,7 @@ it.effect('withholds the entire Pricing page on rounding, missing expiry, role d
       expect(result).toStrictEqual({ kind: 'incomplete' });
     }
     const overflow = yield* read({ members: population(29), pricing: 'exact' });
+    expect(overflow.loads).toHaveLength(0);
     expect(overflow.prepared).toHaveLength(0);
     expect(overflow.reads).toHaveLength(0);
     expect(overflow.result).toStrictEqual({ kind: 'incomplete' });
@@ -692,7 +699,8 @@ const retailFromRoster = ({ layer, owner }: ReturnType<typeof fixture>) => {
       { ...request, amount: '2' },
       {
         pricing: () => Effect.die('No price is read for a roster past one batch'),
-        selections: (input) => readCatalogSearchSelectionsWith(executor, input, owner),
+        selections: (input, diagnostic) =>
+          readCatalogSearchSelectionsWith(executor, input, owner, undefined, diagnostic),
       },
     );
   return Effect.gen(function* rosterOnly() {
@@ -704,6 +712,24 @@ const retailFromRoster = ({ layer, owner }: ReturnType<typeof fixture>) => {
     );
   }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
 };
+
+it.effect('reports one closed reason per withheld Retail roster', () =>
+  Effect.gen(function* diagnostics() {
+    const messages: unknown[] = [];
+    const logger = Logger.make(({ message }) => messages.push(message));
+    for (const script of [{ fail: 'STORAGE' }, { fail: 'OWNER' }, { grants: [] }, { releaseCurrent: false }] as const) {
+      expect(
+        yield* retailFromRoster(fixture(script)).pipe(Effect.provideService(Logger.CurrentLoggers, new Set([logger]))),
+      ).toEqual({ kind: 'unavailable' });
+    }
+    expect(messages).toStrictEqual(
+      ['database', 'dependency', 'grant', 'sources-currentness'].map((reason) => [
+        'Catalog retail search pricing withheld',
+        { reason, stage: 'selections' },
+      ]),
+    );
+  }),
+);
 
 it.effect('prices 30 Retail targets and answers 31 as too many to price, before any price is read', () =>
   Effect.gen(function* overflow() {

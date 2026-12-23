@@ -13,6 +13,7 @@ import { ChangeOrganizationCustomerProfileIcoPayloadSchema } from './organizatio
 import { ChangeCustomerProfileIcoPayloadSchema } from '../actions/change-customer-profile-ico.ts';
 import { AssignCustomerPriceGroupPayloadSchema } from '../actions/assign-customer-price-group.ts';
 import { AssignCounterpartyPriceGroupPayloadSchema } from '../actions/assign-counterparty-price-group.ts';
+import { SetCustomerProfileNotePayloadSchema } from '../actions/set-customer-profile-note.ts';
 
 const OWNER = 'commerce.customer-context' as const;
 type NativeTarget = Readonly<{
@@ -163,4 +164,14 @@ export const changeOrganizationCustomerProfileIcoRequestIdentity = (
       targetResourceId: decoded.profileRef.resourceId,
       targetResourceType: 'commerce.customer-context.organization-customer-profile-ico.change',
     }),
+  );
+
+export const setCustomerProfileNoteRequestIdentity = (
+  payload: Schema.Json | typeof SetCustomerProfileNotePayloadSchema.Encoded,
+) =>
+  requestIdentity(
+    SetCustomerProfileNotePayloadSchema,
+    payload,
+    'commerce.customer-context.set-customer-profile-note',
+    () => ({}),
   );

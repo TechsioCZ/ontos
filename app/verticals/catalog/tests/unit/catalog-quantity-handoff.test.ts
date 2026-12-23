@@ -290,10 +290,14 @@ it('keeps material Quantity identity stable across fresh membership attestations
 });
 
 // Owner-local unit facts only; public Cart-backed Configuration production is a separate prerequisite.
-const configuredMaterialInput = (observedAt = '2026-10-01T12:00:00.000Z', attestationId = 'observation-initial') => {
+const configuredMaterialInput = (
+  observedAt = '2026-10-01T12:00:00.000Z',
+  attestationId = 'observation-initial',
+  choice = 'A',
+) => {
   const configured = Schema.decodeUnknownSync(CatalogSelectionSchema)({
     configuration: {
-      choices: [{ choiceKey: 'mount', value: 'A' }],
+      choices: [{ choiceKey: 'mount', value: choice }],
       definition: {
         resourceRef: ref('commerce.catalog.configuration-definition', '88888888-8888-4888-8888-888888888888'),
         revision: 1,
@@ -361,6 +365,46 @@ const configuredMaterialInput = (observedAt = '2026-10-01T12:00:00.000Z', attest
     selection: configured,
   };
 };
+
+it('preserves issued selection and quantity identities for ASCII and non-BMP choices', () => {
+  for (const [choice, selectionKey, ownerRevision] of [
+    ['A', '7c59a1dde3e269e6', 'd57fd68b3d0378d5'],
+    ['Čaj 🫖', 'dd0f2c2c493a74d8', 'fa926168d0314098'],
+  ] as const) {
+    expect(assembleCatalogQuantityHandoff(configuredMaterialInput(undefined, undefined, choice))).toMatchObject({
+      equivalentSelectionKey: `commerce.catalog.selection:${selectionKey}`,
+      hierarchyRevision: 'commerce.catalog.hierarchy:b1e49dcedc63e407',
+      ownerRevision: `commerce.catalog.quantity:${ownerRevision}`,
+      status: 'READY',
+    });
+  }
+});
+
+it('leases plain Pricing quantities without extending purchase acceptance', () => {
+  const material = configuredMaterialInput();
+  const plain = Schema.decodeUnknownSync(CatalogSelectionSchema)({ productRef, variantRef });
+  const { validUntil: _end, ...facts } = material.current;
+  const prepare = (purpose: string) =>
+    assembleCatalogQuantityHandoff({
+      ...material,
+      current: {
+        ...facts,
+        basis: facts.basis.filter(({ role }) => role !== 'CONFIGURATION_DEFINITION'),
+        purpose,
+        selection: plain,
+      },
+      selection: plain,
+    });
+  const end = '2026-10-01T12:10:00.000Z';
+  expect(prepare('PRICING')).toMatchObject({
+    completeness: { nextApplicabilityBoundary: end },
+    evidence: { validUntil: end },
+    status: 'READY',
+  });
+  const purchase = prepare('PURCHASE_ACCEPTANCE');
+  expect(purchase.status).toBe('READY');
+  expect(purchase).not.toHaveProperty('evidence.validUntil');
+});
 
 it('retains every membership material field and all source, hierarchy, quantity and Unit inputs', () => {
   const original = configuredMaterialInput();

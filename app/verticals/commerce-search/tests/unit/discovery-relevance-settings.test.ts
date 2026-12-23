@@ -70,6 +70,7 @@ const descriptionRole = discoveryFieldRole({ kind: 'PRODUCT_DESCRIPTION' });
 interface Product {
   readonly description?: string;
   readonly id: string;
+  readonly sku?: string;
   readonly title: string;
 }
 
@@ -121,7 +122,7 @@ const search = Effect.fnUntraced(function* search(
     profile,
     slicePin: coreSearchStableJson(lexicalScope),
   };
-  const documents = products.map(({ description, id, title }) =>
+  const documents = products.map(({ description, id, sku, title }) =>
     Result.getOrThrow(
       buildStructuredIndexDocument({
         binding,
@@ -134,7 +135,7 @@ const search = Effect.fnUntraced(function* search(
           searchableText: [],
           sourceRevision: 'rev-1',
           structured: {
-            codes: [],
+            codes: sku === undefined ? [] : [{ kind: 'sku', state: 'current', target: id, value: sku }],
             facets: [],
             fields: [
               { role: titleRole, text: title },
@@ -180,7 +181,9 @@ const search = Effect.fnUntraced(function* search(
     ),
   );
   return page.hits.map((hit) => ({
+    codeMatches: hit.codeMatches,
     id: hit.document.ref.resourceId,
+    protected: hit.protected,
     reason: {
       slots: (hit.slots ?? []).map(({ mechanism, roles }) => ({ mechanism, roles })),
       tier: hit.tier ?? null,
@@ -249,6 +252,26 @@ describe('Product discovery relevance settings (#1765)', () => {
             ['description', { slots: [{ mechanism: 'direct', roles: [descriptionRole] }], tier: 'direct' }],
           ]),
         );
+      }
+    }),
+  );
+
+  it.effect('protects the current SKU above an exact title and a boosted description under custom priorities', () =>
+    Effect.gen(function* protectedSku() {
+      const query = 'AB1234';
+      const rows = [
+        { id: 'title', title: query },
+        { description: query, id: 'description', title: 'panel' },
+        { id: 'z', sku: query, title: 'deska' },
+      ];
+      for (const options of [{}, { classWeights: { A: 0, B: 0, C: 0, D: 1000 }, tierOrder: reversedTiers }]) {
+        const page = yield* search(query, rows, options);
+        expect(page).toHaveLength(3);
+        expect(page[0]).toMatchObject({
+          codeMatches: [{ kind: 'sku', state: 'current', target: 'z' }],
+          id: 'z',
+          protected: true,
+        });
       }
     }),
   );

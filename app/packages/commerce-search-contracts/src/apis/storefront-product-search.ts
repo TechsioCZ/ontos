@@ -24,9 +24,11 @@ import {
   StorefrontListingRequestSchema,
   asksForPrice,
   StorefrontListingResultsSchema,
+  StorefrontMetricFacetSchema,
   StorefrontSearchEmptySchema,
   StorefrontSearchRestartSchema,
 } from '../domain/storefront-search.ts';
+import type { StorefrontMetricFacet, StorefrontMetricFacetProduct } from '../domain/storefront-search.ts';
 
 // Only the internal listing hop carries a proof. Adding it leaves the query-or-filter refinement intact.
 const listing = StorefrontListingRequestSchema.mapFields(
@@ -53,10 +55,6 @@ const listing = StorefrontListingRequestSchema.mapFields(
       !asksForPrice(request) ||
       request.retail?.pricing === 'one_unit' ||
       'A price range or price order requires a priced Retail listing',
-  ),
-  Schema.makeFilter(
-    ({ retail, stock }) =>
-      stock === undefined || retail?.pricing === undefined || 'Stock is not asked beside Retail pricing',
   ),
   Schema.makeFilter(
     ({ b2b, stock }) => stock === undefined || b2b === undefined || 'Stock is answered for B2C storefronts only',
@@ -163,11 +161,75 @@ export type RetailPublishedPricing = Omit<RetailListingPricing, 'priceCohorts' |
 export const RETAIL_PRICING_TOO_MANY = 'TOO_MANY_SELECTIONS' as const;
 export const RetailPricingDeclinedSchema = Schema.Literal(RETAIL_PRICING_TOO_MANY);
 
+type MetricFacetProduct = StorefrontMetricFacetProduct;
+type ListingResults = typeof StorefrontListingResultsSchema.Type & { readonly retailPricing?: RetailListingPricing };
+
+const sameStockedVariant = (
+  left: NonNullable<MetricFacetProduct['variants']>[number],
+  right: NonNullable<MetricFacetProduct['variants']>[number],
+) =>
+  catalogSearchRefKey(left.variantRef) === catalogSearchRefKey(right.variantRef) &&
+  catalogSearchRefKey(left.unitRef) === catalogSearchRefKey(right.unitRef);
+
+/**
+ * A hypothetical Product is a hit of the answer, and names only selections of its own priced roster on a priced answer
+ * and only Variants of its own stock roster on a stocked one: a hypothesis never reaches beyond what the answer read.
+ */
+const hypothesisWithinAnswer = ({ products: { hits, stock }, retailPricing }: ListingResults) => {
+  const priced = new Map(
+    (retailPricing?.catalog.selections.products ?? []).map(({ productRef, selections }) => [
+      catalogSearchRefKey(productRef),
+      selections.map(({ selection }) => selection),
+    ]),
+  );
+  const stocked = new Map(
+    stock?.state === 'named'
+      ? stock.products.map(({ productRef, variants }) => [catalogSearchRefKey(productRef), variants])
+      : [],
+  );
+  const hitKeys = new Set(hits.map(({ identity }) => catalogSearchRefKey(identity.productRef)));
+  return ({ productRef, selections, variants }: MetricFacetProduct) => {
+    const key = catalogSearchRefKey(productRef);
+    const ownSelections = priced.get(key) ?? [];
+    const ownVariants = stocked.get(key) ?? [];
+    return (
+      hitKeys.has(key) &&
+      (selections === undefined) === (retailPricing === undefined) &&
+      (variants === undefined) === (stock?.state !== 'named') &&
+      (selections ?? []).every((selection) => ownSelections.some((choice) => sameSelection(choice, selection))) &&
+      (variants ?? []).every((variant) => ownVariants.some((own) => sameStockedVariant(own, variant)))
+    );
+  };
+};
+
+/** Facet hypotheses belong to a complete counted page and name nothing beyond it. */
+const metricFacetsMatchAnswer = (
+  answer: ListingResults & { readonly metricFacets?: readonly StorefrontMetricFacet[] },
+) => {
+  const { facets, metricFacets, products } = answer;
+  if (metricFacets === undefined) {
+    return true;
+  }
+  const within = hypothesisWithinAnswer(answer);
+  return (
+    (facets?.state === 'ready' &&
+      products.next === undefined &&
+      products.total?.value === products.hits.length &&
+      metricFacets.every(
+        (group) => group.state === 'uncounted' || group.values.every(({ products: named = [] }) => named.every(within)),
+      )) ||
+    'Expected facet hypotheses of a complete counted page, naming only its hits and their own rosters'
+  );
+};
+
 const results = StorefrontListingResultsSchema.mapFields((fields) => ({
   ...fields,
+  /** Present only when the listing asked `metricFacets`: see `StorefrontMetricFacetSchema`. */
+  metricFacets: StorefrontMetricFacetSchema.pipe(Schema.Array, Schema.optionalKey),
   retailPricing: Schema.optionalKey(RetailListingPricingSchema),
   retailPricingDeclined: Schema.optionalKey(RetailPricingDeclinedSchema),
 })).check(
+  Schema.makeFilter(metricFacetsMatchAnswer),
   Schema.makeFilter(({ facets, products: { hits, next, total }, retailPricing, retailPricingDeclined }) => {
     if (retailPricingDeclined !== undefined) {
       return (

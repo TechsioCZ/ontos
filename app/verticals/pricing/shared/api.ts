@@ -16,6 +16,7 @@ import { CommercialFeeScheduleApi } from './apis/commercial-fee-schedule.ts';
 import { CommitmentConfirmationVerificationApi } from '@app/pricing-contracts/commitment-confirmation-verification';
 import { ContractualDiscountResultLookupApi } from './apis/contractual-discount-result-lookup.ts';
 import { CurrencySupportResultLookupApi } from './apis/currency-support-result-lookup.ts';
+import { CurrentPricesByIdentityApi } from './apis/current-prices-by-identity.ts';
 import { CurrentPricingAlternativesApi } from '@app/pricing-contracts/current-pricing-alternatives';
 import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricing-decision';
 import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-supported-currencies';
@@ -83,6 +84,7 @@ type PricingApiGroups = GroupsOf<
   | typeof CommitmentConfirmationVerificationApi
   | typeof ContractualDiscountResultLookupApi
   | typeof CurrencySupportResultLookupApi
+  | typeof CurrentPricesByIdentityApi
   | typeof CurrentPricingAlternativesApi
   | typeof CurrentPricingDecisionApi
   | typeof CurrentSupportedCurrenciesApi
@@ -97,7 +99,6 @@ type PricingApiGroups = GroupsOf<
   | typeof ManageProductCommercialFeesBulkActionApi
   | typeof ManageProductPricesBulkActionApi
   | typeof ManagePriceReductionActionApi
-  | typeof PublicOfferPriceApi
   | typeof ManageQuantityTierActionApi
   | typeof ManageQuotationActionApi
   | typeof ManageZeroFloorAuthorizationActionApi
@@ -106,6 +107,7 @@ type PricingApiGroups = GroupsOf<
   | typeof PriceResultLookupApi
   | typeof PriceScheduleApi
   | typeof PriceSourceResultLookupApi
+  | typeof PublicOfferPriceApi
   | typeof QuantityTierResultLookupApi
   | typeof QuotationResultLookupApi
   | typeof QuotationVerificationApi
@@ -129,6 +131,7 @@ export const pricingApi: PricingApi = HttpApi.make('PricingApi')
   .addHttpApi(CommitmentConfirmationVerificationApi)
   .addHttpApi(ContractualDiscountResultLookupApi)
   .addHttpApi(CurrencySupportResultLookupApi)
+  .addHttpApi(CurrentPricesByIdentityApi)
   .addHttpApi(CurrentPricingAlternativesApi)
   .addHttpApi(CurrentPricingDecisionApi)
   .addHttpApi(CurrentSupportedCurrenciesApi)

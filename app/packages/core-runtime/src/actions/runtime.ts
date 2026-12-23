@@ -130,6 +130,7 @@ import { ActionPermission } from '../permissions/service.ts';
 import { createActionCollector } from './collector.ts';
 import type {
   ActionOwnerTransaction,
+  ActionOwnAccessQuestion,
   ActionTransportMetadata,
   CommittedActionDomainRejection,
   TrustedPrincipalContext,
@@ -240,6 +241,25 @@ const withOptionalProperty = <Base extends object, Key extends PropertyKey, Valu
   trailing: Trailing,
 ) => (condition ? { ...base, [key]: value, ...trailing } : { ...base, ...trailing });
 
+/** The gate an owner may ask from inside its own transaction, about this request's own scope and instant only. */
+const ownAccessQuestion =
+  (
+    gate: BoundAccessGate,
+    request: Pick<GateInput, 'now' | 'scope'>,
+    transaction: CoreTransaction,
+  ): ActionOwnAccessQuestion =>
+  ({ carrier, legalEntityScope, target }) =>
+    gate.decide(
+      withOptionalProperty(
+        { carrier, legalEntityScope, now: request.now, scope: request.scope },
+        target !== undefined,
+        'target',
+        target,
+        {},
+      ),
+      transaction,
+    );
+
 const attachFailureCause = <Failure extends object, FailureCause>(failure: Failure, cause: FailureCause): Failure => {
   Object.defineProperty(failure, 'cause', {
     configurable: false,
@@ -327,6 +347,11 @@ export interface RunActionInput<
   >;
   /** Trusted receiving deployment audience for per-operation admission. */
   readonly audience?: string;
+  /**
+   * The tag of the failure this caller runs the attempt to get, when an allowed attempt is meant to end with it: an
+   * attempt that fails with only that is not logged as a failed request. Nothing else about the attempt changes.
+   */
+  readonly expectedFailureTag?: DomainErrorSchema['Type']['_tag'] | undefined;
   /**
    * Runs once, just before the request answers, when the answer is the saved reply of an invocation
    * that already committed (its result, or its committed domain rejection) instead of a commit made
@@ -3787,7 +3812,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               input.registration.descriptor.auditEvidenceSchema,
               admittedCompositionRevision,
             );
-            const handlerContext = Object.freeze({
+            const baseContext = {
               actionInvocationId: lockedInvocation.actionInvocationId,
               addDomainEvent: collector.addDomainEvent,
               addOutboxMessage: collector.addOutboxMessage,
@@ -3796,7 +3821,19 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               recordDataAccess: collector.recordDataAccess,
               scope,
               services,
-            });
+            };
+            const handlerContext = Object.freeze(
+              accessDecision === undefined
+                ? baseContext
+                : {
+                    ...baseContext,
+                    decideOwnAccess: ownAccessQuestion(
+                      accessDecision,
+                      { now: operationDate, scope },
+                      drizzleTransaction,
+                    ),
+                  },
+            );
 
             const handlerExit = yield* Effect.exit(Effect.suspend(() => handler(payload, handlerContext)));
 
@@ -4325,8 +4362,14 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       }
       return yield* exit;
     });
+    const { expectedFailureTag } = input;
     const recordFailure = <Failure>(cause: Cause.Cause<Failure>) =>
-      recordFailedActionRequest(cause, attempt.invocationId);
+      expectedFailureTag !== undefined &&
+      cause.reasons.every(
+        (reason) => Cause.isFailReason(reason) && Predicate.isTagged(reason.error, expectedFailureTag),
+      )
+        ? Effect.void
+        : recordFailedActionRequest(cause, attempt.invocationId);
     if (postAttemptHook === undefined) {
       return yield* Effect.exit(warnedAttempt()).pipe(
         Effect.map(answerSavedReply),

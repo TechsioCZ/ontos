@@ -671,7 +671,7 @@ const withFacet = (kind: 'PRICE' | 'AVAILABILITY') => ({
   },
 });
 
-it.effect('keeps facet counts where the Price facet only admits a priced range, but not under Availability', () =>
+it.effect('keeps facet counts whether the storefront offers the Price or the Availability facet (#1768 I5-F06)', () =>
   Effect.gen(function* priceFacetCounts() {
     const valueRef = ref('controlled-attribute-value', 'd');
     const mapped = yield* mapAuthorizedFacetValues(
@@ -683,8 +683,10 @@ it.effect('keeps facet counts where the Price facet only admits a priced range, 
     expect(priced.listingTerms.counts).toEqual(
       expect.arrayContaining([expect.objectContaining({ facet: 'category' })]),
     );
+    // Stock is the edge's to state: the Availability facet blanks no Category, Brand or attribute count.
     const stocked = yield* resolveLaneListing(listingRequest, withFacet('AVAILABILITY'), readDictionary(mapped));
-    expect(stocked.listingTerms.counts).toBe('unavailable');
+    expect(stocked.listingTerms.counts).toStrictEqual(priced.listingTerms.counts);
+    expect(stocked.facetValues).toStrictEqual(priced.facetValues);
   }),
 );
 

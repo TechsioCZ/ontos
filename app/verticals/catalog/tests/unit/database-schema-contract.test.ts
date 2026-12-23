@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Migration contract reads checked-in Catalog SQL; expires: 2027-03-31.
+import { readdirSync, readFileSync } from 'node:fs';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { expect, it } from 'effect-rstest';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Order } from 'effect';
@@ -93,7 +96,25 @@ import {
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
+import {
+  CATALOG_DISCOVERY_FENCE_KEYED_TABLES,
+  catalogDiscoveryFenceCategoryAuthorityMigrationSql,
+  catalogDiscoveryFenceFunctionName,
+  catalogDiscoveryFenceMigrationSql,
+  catalogDiscoveryFenceSharedKeyMigrationSql,
+} from '../../src/persistence/discovery-fence-sql.ts';
 
+const DISCOVERY_AUTHORITY_MIGRATION = new URL(
+  '../../drizzle/20261204081645_discovery-authority/migration.sql',
+  import.meta.url,
+);
+const MIGRATION_ROOT = new URL('../../drizzle/', import.meta.url);
+const SHARED_KEY_MIGRATION = '20261211092339_search-impact-shared-keys';
+const CATEGORY_AUTHORITY_MIGRATION = '20261215033909_search-impact-category-authority';
+const discoveryChangeFenceFolders = () =>
+  readdirSync(MIGRATION_ROOT).filter((folder) => folder.endsWith('_discovery-change-fence'));
+const EPOCH_CHECK_REPLACEMENT =
+  'ALTER TABLE "catalog"."search_source_epochs" DROP CONSTRAINT "catalog_search_source_epochs_epoch_ck", ADD CONSTRAINT "catalog_search_source_epochs_epoch_ck" CHECK ("epoch" > 0);';
 const DISCOVERY_HEAD_TABLES = {
   discovery_field_grants: discoveryFieldGrants,
   discovery_localized_labels: discoveryLocalizedLabels,
@@ -129,6 +150,7 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'brand_revisions',
     'brands',
     'catalog_accepted_source_assertions',
+    'catalog_category_source_correlations',
     'catalog_local_override_heads',
     'catalog_local_override_revisions',
     'catalog_media_assignment_revisions',
@@ -189,6 +211,8 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'product_size_usage_revision_items',
     'product_size_usage_revisions',
     'product_size_usage_sets',
+    'product_supplementary_fact_revisions',
+    'product_supplementary_facts',
     'product_type_assignment_events',
     'product_type_assignments',
     'product_type_revision_attributes',
@@ -778,12 +802,153 @@ it('separates Product and Variant value sets with controlled-value ownership and
   );
 });
 
+it('checks migration hardening for force-RLS, append-only history, and stable identity', () => {
+  const migrationRoot = new URL('../../drizzle/', import.meta.url);
+  const combined = EffectArray.sort(readdirSync(migrationRoot), Order.String)
+    .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8'))
+    .join('\n');
+
+  // The replay-identity table is global pre-authentication state without Tenant rows, so it carries no RLS.
+  for (const table of CATALOG_TABLE_INVENTORY.filter(
+    (name) => name !== 'gateway_assertion_redemptions' && name !== 'standard_symbol_conversions',
+  )) {
+    expect(combined).toContain(`ALTER TABLE "catalog"."${table}" FORCE ROW LEVEL SECURITY`);
+  }
+  expect(combined).not.toContain('ALTER TABLE "catalog"."standard_symbol_conversions" ENABLE ROW LEVEL SECURITY');
+  expect(combined).toContain('GRANT SELECT ON TABLE "catalog"."standard_symbol_conversions" TO ontos_runtime');
+  expect(combined).toContain('catalog_gateway_redemptions_identity_uk');
+  expect(combined).toContain(
+    'GRANT SELECT, INSERT, DELETE ON TABLE "catalog"."gateway_assertion_redemptions" TO ontos_runtime',
+  );
+  expect(combined).toContain('catalog_product_revisions_append_only');
+  expect(combined).toContain('catalog_result_snapshots_append_only');
+  expect(combined).toContain('catalog_sku_assignment_revisions_append_only');
+  expect(combined).toContain('catalog_gtin_assignment_revisions_append_only');
+  expect(combined).toContain('catalog_configuration_definition_revisions_append_only');
+  expect(combined).toContain('catalog_configuration_choices_append_only');
+  expect(combined).toContain('catalog_configuration_unit_revisions_append_only');
+  expect(combined).toContain('catalog_configuration_units_identity_immutable');
+  expect(combined).toContain('catalog_configuration_option_allowances_append_only');
+  expect(combined).toContain('catalog_configuration_revision_activations_append_only');
+  expect(combined).toContain('catalog_configuration_definitions_identity_immutable');
+  expect(combined).toContain('catalog_product_lifecycle_events_append_only');
+  expect(combined).toContain('catalog_products_identity_immutable');
+  expect(combined).toContain('catalog_product_variants_identity_immutable');
+  expect(combined).toContain('catalog_product_type_revisions_append_only');
+  expect(combined).toContain('catalog_product_type_revision_attributes_append_only');
+  expect(combined).toContain('catalog_product_type_assignment_events_append_only');
+  expect(combined).toContain('catalog_product_category_events_append_only');
+  expect(combined).toContain('catalog_product_types_identity_immutable');
+  expect(combined).toContain('catalog_product_categories_identity_immutable');
+  expect(combined).toContain('catalog_category_revision_counters_monotonic');
+  expect(combined).toContain('catalog_attribute_definition_revisions_append_only');
+  expect(combined).toContain('catalog_controlled_value_revisions_append_only');
+  expect(combined).toContain('catalog_attribute_definitions_identity_immutable');
+  expect(combined).toContain('catalog_controlled_values_identity_immutable');
+  expect(combined).toContain('catalog_controlled_values_definition_kind');
+  expect(combined).toContain('catalog_attribute_value_revisions_append_only');
+  expect(combined).toContain('catalog_product_attribute_applicability_revisions_append_only');
+  expect(combined).toContain('catalog_product_variant_axis_events_append_only');
+  expect(combined).toContain('catalog_product_variant_axis_allowance_events_append_only');
+  expect(combined).toContain('catalog_product_variant_axis_allowed_values_append_only');
+  expect(combined).toContain('catalog_product_variant_revisions_append_only');
+  expect(combined).toContain('catalog_product_type_assignment_current_pointer');
+  expect(combined).toContain('catalog_product_type_assignment_event_pointer');
+  expect(combined).toContain('VALIDATE CONSTRAINT "catalog_product_variants_combination_ck"');
+  expect(combined).toContain('catalog_product_variants_axis_current');
+  expect(combined).toContain('catalog_product_variant_axes_current');
+  expect(combined).toContain('catalog_product_variant_axis_events_distinct');
+  expect(combined).toContain('catalog_package_content_revisions_append_only');
+  expect(combined).toContain('catalog_package_option_role_revisions_append_only');
+  expect(combined).toContain('catalog_package_definitions_identity_immutable');
+  expect(combined).toContain('catalog_product_unit_rule_revisions_append_only');
+  expect(combined).toContain('catalog_variant_unit_divisibility_revisions_append_only');
+  expect(combined).toContain('catalog_package_unit_divisibility_revisions_append_only');
+  expect(combined).toContain('catalog_product_units_identity_immutable');
+  expect(combined).toContain('catalog_variant_unit_divisibility_identity_immutable');
+  expect(combined).toContain('catalog_package_unit_divisibility_identity_immutable');
+  expect(combined).toContain('catalog_package_content_revisions_unit_fk');
+  expect(combined).toContain('catalog_product_relationship_revisions_append_only');
+  expect(combined).toContain('catalog_product_relationships_identity_immutable');
+  expect(combined).toContain('catalog_product_relationships_exact_uk" UNIQUE NULLS NOT DISTINCT');
+  expect(combined).toContain('catalog_set_composition_revisions_append_only');
+  expect(combined).toContain('catalog_set_composition_components_append_only');
+  expect(combined).toContain('catalog_set_compositions_identity_immutable');
+  expect(combined).toContain('catalog_set_compositions_current_revision_valid');
+  expect(combined).toContain('catalog_set_composition_components_no_nested_set');
+  expect(combined).toContain('catalog_set_compositions_no_nested_set');
+  expect(combined).toContain('ALTER COLUMN "target_id" SET DATA TYPE text USING "target_id"::text');
+  for (const trigger of [
+    'catalog_product_localized_fact_revisions_append_only',
+    'catalog_variant_localized_fact_revisions_append_only',
+    'catalog_media_assignment_set_revisions_append_only',
+    'catalog_media_assignment_revisions_append_only',
+    'catalog_product_localized_facts_identity_immutable',
+    'catalog_variant_localized_facts_identity_immutable',
+    'catalog_media_assignment_sets_identity_immutable',
+    'catalog_media_assignments_identity_immutable',
+    'catalog_product_supplementary_fact_revisions_append_only',
+    'catalog_product_supplementary_facts_identity_immutable',
+  ]) {
+    expect(combined).toContain(trigger);
+  }
+  for (const trigger of [
+    'catalog_brand_revisions_append_only',
+    'catalog_product_brand_assignment_revisions_append_only',
+    'catalog_manufacturer_relation_revisions_append_only',
+    'catalog_brands_identity_immutable',
+    'catalog_product_brand_assignments_identity_immutable',
+    'catalog_manufacturer_relations_identity_immutable',
+  ]) {
+    expect(combined).toContain(trigger);
+  }
+  expect(combined).toContain("'commerce.catalog.product-unit') NOT VALID");
+});
+
 it('allows SQL reason absence only on Product and Variant CREATED revisions', () => {
   for (const table of [productRevisions, productVariantRevisions]) {
     const config = getTableConfig(table);
     expect(config.columns.find((column) => column.name === 'reason')?.notNull).toBe(false);
     expect(config.checks.some((constraint) => constraint.name.endsWith('_reason_ck'))).toBe(true);
   }
+});
+
+it('keeps the latest Set head guard structural for successors and preserves the initial time gate', () => {
+  const migrationRoot = new URL('../../drizzle/', import.meta.url);
+  const original = readFileSync(new URL('20260917100244_past_living_lightning/migration.sql', migrationRoot), 'utf-8');
+  const prefix = 'CREATE FUNCTION "catalog"."validate_set_composition_current"()';
+  const originalFunction = readMigrationStatements(migrationRoot, '20260917100244_past_living_lightning')
+    .map((statement) => statement.trimStart())
+    .find((statement) => statement.startsWith(prefix));
+  const forward = readFileSync(
+    new URL('20261020103114_set_successor_publication_head/migration.sql', migrationRoot),
+    'utf-8',
+  );
+  if (originalFunction === undefined || !originalFunction.startsWith(prefix)) {
+    throw new Error('Missing original validation function');
+  }
+  const expected = originalFunction
+    .replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
+    .replace(
+      '      AND r.revision = NEW.current_revision AND r.effective_from <= now()\n' +
+        '      AND (r.effective_to IS NULL OR r.effective_to > now())',
+      '      AND r.revision = NEW.current_revision\n' +
+        '      AND (\n' +
+        '        NEW.current_revision > 1\n' +
+        '        OR (\n' +
+        '          r.effective_from <= now()\n' +
+        '          AND (r.effective_to IS NULL OR r.effective_to > now())\n' +
+        '        )\n' +
+        '      )',
+    );
+  expect(forward).toBe(expected);
+  const definitions = EffectArray.sort(readdirSync(migrationRoot), Order.String)
+    .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8'))
+    .filter((source) => source.includes('"validate_set_composition_current"() RETURNS trigger'));
+  expect(definitions.at(-1)).toBe(forward);
+  expect(forward).not.toContain('DROP TRIGGER');
+  expect(forward).not.toContain('ALTER TABLE');
+  expect(original).toContain('AFTER INSERT OR UPDATE ON "catalog"."set_compositions" DEFERRABLE INITIALLY DEFERRED');
 });
 
 it('stores discovery authority as one exact head per fact, use and language behind immutable decisions', () => {
@@ -981,4 +1146,89 @@ it('keys source epochs by tenant and indexes impacts by tenant, epoch and sequen
     'impact_seq',
   ]);
   expect([epochIndex?.config.unique, epochIndex?.config.where]).toEqual([false, undefined]);
+
+  const migration = readFileSync(DISCOVERY_AUTHORITY_MIGRATION, 'utf-8');
+  expect(migration).toContain('"impact_seq" bigint GENERATED ALWAYS AS IDENTITY');
+  expect(migration).toContain('"statement_id" bigint NOT NULL,');
+  expect(migration).toContain(
+    'CREATE INDEX "catalog_search_source_impacts_statement_idx" ON "catalog"."search_source_impacts" ("tenant_id","statement_id")',
+  );
+  expect(migration).toContain(
+    'REVOKE ALL ON SEQUENCE "catalog"."search_source_impacts_impact_seq_seq" FROM PUBLIC, ontos_runtime;',
+  );
+  // The fence migration replaces the epoch check: a tenant row starts at one, epoch zero has no row.
+  const [fenceFolder] = discoveryChangeFenceFolders();
+  expect(readFileSync(new URL(`${fenceFolder}/migration.sql`, MIGRATION_ROOT), 'utf-8')).toContain(
+    EPOCH_CHECK_REPLACEMENT,
+  );
+  // The fence writes these exact statements against this storage; no migration writes an epoch row.
+  const fence = catalogDiscoveryFenceMigrationSql();
+  expect(fence).toContain('gen_random_uuid(),\n        1');
+  expect(fence).not.toContain("VALUES ('00000000-0000-0000-0000-000000000000'");
+  expect(fence).toContain('("tenant_id", "family", "impact_kind", "product_id", "statement_id")');
+  expect(fence).toContain(`nextval('"catalog"."search_source_impacts_impact_seq_seq"'::regclass)`);
+  expect(fence).toContain('settled."tenant_id" = NEW."tenant_id" AND settled."statement_id" = v_statement');
+  for (const table of ['search_source_epochs', 'search_source_impacts']) {
+    expect(migration).toContain(`REVOKE ALL ON TABLE "catalog"."${table}" FROM PUBLIC, ontos_runtime;`);
+    expect(migration).toContain(`GRANT SELECT ON TABLE "catalog"."${table}" TO ontos_runtime;`);
+    expect(migration).not.toMatch(
+      new RegExp(`GRANT [A-Z, ]*(INSERT|UPDATE|DELETE)[A-Z, ]* ON TABLE "catalog"."${table}"`, 'u'),
+    );
+  }
+});
+
+it('installs the ledger epoch index and exactly the rendered discovery fence across forward migrations', () => {
+  const fences = discoveryChangeFenceFolders();
+  expect(fences).toHaveLength(1);
+  const [fence] = fences;
+  // Generated statements in generated order and spelling, then the rendered fence.
+  const installed = readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  const rendered = catalogDiscoveryFenceMigrationSql();
+  const statements = rendered.split('\n--> statement-breakpoint\n');
+  // The keyed trigger functions were replaced in place by later forward migrations (exactly as rendered now);
+  // every other rendered statement is the one the fence migration installed.
+  const sharedKeys = readFileSync(new URL(`${SHARED_KEY_MIGRATION}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  expect(sharedKeys.endsWith(`\n--> statement-breakpoint\n${catalogDiscoveryFenceSharedKeyMigrationSql()}\n`)).toBe(
+    true,
+  );
+  const authority = readFileSync(new URL(`${CATEGORY_AUTHORITY_MIGRATION}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  expect(authority).toBe(`${catalogDiscoveryFenceCategoryAuthorityMigrationSql()}\n`);
+  expect(authority.split('\n--> statement-breakpoint\n').map((sql) => sql.split('\n')[0])).toEqual([
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_field_grant_revisions"()',
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_field_grants"()',
+    'CREATE OR REPLACE FUNCTION "catalog"."fence_search_source_discovery_localized_labels"()',
+  ]);
+  expect(authority).not.toMatch(/\b(?:GRANT|REVOKE|ALTER|DROP)\b/u);
+  const installedStatements = readMigrationStatements(MIGRATION_ROOT, fence).map((statement) =>
+    statement.replaceAll(/^\n|\n$/gu, ''),
+  );
+  expect(installedStatements.slice(0, 3)).toEqual([
+    'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");',
+    EPOCH_CHECK_REPLACEMENT,
+    statements[0],
+  ]);
+  const replaced = new Set(
+    CATALOG_DISCOVERY_FENCE_KEYED_TABLES.map(
+      (table) => `CREATE FUNCTION "catalog"."${catalogDiscoveryFenceFunctionName(table)}"()`,
+    ),
+  );
+  const isReplaced = (statement: string) => [...replaced].some((head) => statement.startsWith(head));
+  expect(installedStatements.slice(2)).toHaveLength(statements.length);
+  for (const [index, statement] of statements.entries()) {
+    const original = installedStatements[index + 2];
+    if (isReplaced(statement)) {
+      expect(sharedKeys + authority).toContain(statement.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
+    } else {
+      expect(original).toBe(statement);
+    }
+  }
+  expect(statements.filter(isReplaced)).toHaveLength(CATALOG_DISCOVERY_FENCE_KEYED_TABLES.length);
+  for (const table of ['commercial_sku_assignment_revisions', 'commercial_gtin_assignment_revisions']) {
+    const relation = `ON "catalog"."${table}"`;
+    const trigger = statements.find(
+      (statement) => statement.startsWith('CREATE TRIGGER') && statement.includes(`AFTER INSERT ${relation}`),
+    );
+    expect(trigger).toBeDefined();
+    expect(installed).toContain(trigger ?? 'Missing rendered history trigger');
+  }
 });

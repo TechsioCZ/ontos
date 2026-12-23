@@ -690,6 +690,7 @@
         "forbidden": "This account is not permitted to access OntOS.",
         "internal": "Login failed. Try again.",
         "invalid": "The login or password is invalid.",
+        "throttled": "Too many sign-in attempts. Try again in a minute.",
         "title": "Unable to log in",
         "unavailable": "Authentication is temporarily unavailable. Try again."
       },

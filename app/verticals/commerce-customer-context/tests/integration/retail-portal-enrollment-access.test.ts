@@ -660,6 +660,18 @@ const checkConsent = (scenario: RetailScenario) =>
     ),
   );
 
+const customerAccessExecutors = (scenario: RetailScenario) =>
+  scenario.fixture.admin
+    .execute<{ readonly change: string; readonly executor: string; readonly kind: string; readonly record: string }>(
+      sql`select change, record_kind as record, executor_principal_id::text as executor, executor_kind as kind
+        from core.access_write_provenance
+        where tenant_id = ${scenario.realm.tenantId}::uuid and subject_principal_id = ${scenario.customerId}::uuid
+          and record_kind in ('assignment', 'membership')
+        order by record_kind`,
+      'objects',
+    )
+    .pipe(Effect.orDie);
+
 const byRole = Order.mapInput(Order.String, (assignment: { readonly role: string }) => assignment.role);
 
 /** The customer's access intent as Core holds it: its memberships and the roles it was assigned. */
@@ -747,21 +759,28 @@ it.live(
           apiKey: scenario.coreIdentityApiKey,
           payload: { lookup: 'subject', providerSubjectId: scenario.providerSubjectId, subjectType: 'user' },
         });
+        const expectedAssignments = [
+          { role: 'Zákazník e-shopu', status: 'active' },
+          { role: 'Zobrazení vlastních cen', status: 'active' },
+          { role: PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name, status: 'active' },
+          { role: 'Správa vlastních souhlasů', status: 'active' },
+          { role: 'Zobrazení vlastních faktur', status: 'active' },
+        ];
         expect(yield* customerAccessIntent(scenario)).toStrictEqual({
-          assignments: EffectArray.sort(
-            [
-              { role: 'Zákazník e-shopu', status: 'active' },
-              { role: 'Zobrazení vlastních cen', status: 'active' },
-              { role: PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name, status: 'active' },
-              { role: 'Správa vlastních souhlasů', status: 'active' },
-            ],
-            byRole,
-          ),
+          assignments: EffectArray.sort(expectedAssignments, byRole),
           memberships: [
             { recordedBy: scenario.customerId, status: 'active' },
             { recordedBy: scenario.customerId, status: 'active' },
           ],
         });
+        const written = { change: 'created', executor: scenario.realm.storefrontPrincipalId, kind: 'system' };
+        expect(yield* customerAccessExecutors(scenario)).toStrictEqual(
+          // One assignment per portal role, and the person's tenant and company memberships.
+          [...expectedAssignments.map(() => 'assignment'), 'membership', 'membership'].map((record) => ({
+            ...written,
+            record,
+          })),
+        );
 
         // The customer now reads its own profile and may manage its consents, through the real gate.
         const profile = yield* readProfile(scenario, 'customer');

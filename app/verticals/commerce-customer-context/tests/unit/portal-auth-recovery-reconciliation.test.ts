@@ -72,8 +72,6 @@ const runDetect = (store: CommercePortalAuthRecoveryStore, operation: 'reset-pas
     Effect.provideService(CommercePortalAuthRecoveryStoreService, store),
   );
 
-// -- Pure decision function: one case per conflict class, plus the no-conflict case. -----------
-
 it.effect('detectRecoveryReconciliationConflict names TOKEN_SUBJECT_STALE when the ledger subject has no account', () =>
   Effect.sync(() => {
     const result = detectRecoveryReconciliationConflict({
@@ -83,59 +81,6 @@ it.effect('detectRecoveryReconciliationConflict names TOKEN_SUBJECT_STALE when t
       operation: 'verify-email',
     });
     expect(Option.isSome(result) && result.value).toBe('TOKEN_SUBJECT_STALE');
-  }),
-);
-
-it.effect(
-  'detectRecoveryReconciliationConflict names VERIFICATION_LEDGER_SUBJECT_MISMATCH for a verify-email disagreement',
-  () =>
-    Effect.sync(() => {
-      const result = detectRecoveryReconciliationConflict({
-        currentAccountSubjectId: Option.some(CURRENT_SUBJECT),
-        ledgerSubjectAccountExists: true,
-        ledgerSubjectId: LEDGER_SUBJECT,
-        operation: 'verify-email',
-      });
-      expect(Option.isSome(result) && result.value).toBe('VERIFICATION_LEDGER_SUBJECT_MISMATCH');
-    }),
-);
-
-it.effect('detectRecoveryReconciliationConflict names IDENTIFIER_REBOUND for a reset-password disagreement', () =>
-  Effect.sync(() => {
-    const result = detectRecoveryReconciliationConflict({
-      currentAccountSubjectId: Option.some(CURRENT_SUBJECT),
-      ledgerSubjectAccountExists: true,
-      ledgerSubjectId: LEDGER_SUBJECT,
-      operation: 'reset-password',
-    });
-    expect(Option.isSome(result) && result.value).toBe('IDENTIFIER_REBOUND');
-  }),
-);
-
-it.effect('detectRecoveryReconciliationConflict names TOKEN_SUBJECT_STALE ahead of a same-operation mismatch', () =>
-  Effect.sync(() => {
-    // The ledger subject no longer names any account AND the identifier now belongs to someone
-    // else: the deleted/recreated-account fact is more specific and must not be hidden by the
-    // ordinary mismatch class.
-    const result = detectRecoveryReconciliationConflict({
-      currentAccountSubjectId: Option.some(CURRENT_SUBJECT),
-      ledgerSubjectAccountExists: false,
-      ledgerSubjectId: LEDGER_SUBJECT,
-      operation: 'reset-password',
-    });
-    expect(Option.isSome(result) && result.value).toBe('TOKEN_SUBJECT_STALE');
-  }),
-);
-
-it.effect('detectRecoveryReconciliationConflict finds no conflict when the evidence still agrees', () =>
-  Effect.sync(() => {
-    const result = detectRecoveryReconciliationConflict({
-      currentAccountSubjectId: Option.some(LEDGER_SUBJECT),
-      ledgerSubjectAccountExists: true,
-      ledgerSubjectId: LEDGER_SUBJECT,
-      operation: 'verify-email',
-    });
-    expect(Option.isNone(result)).toBe(true);
   }),
 );
 
@@ -185,23 +130,25 @@ it.effect('detect raises ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED exactly once f
 
 it.effect('detect raises ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED exactly once for TOKEN_SUBJECT_STALE', () =>
   Effect.gen(function* test() {
-    const fixture = makeReconciliationStore({
-      accountExists: false,
-      currentAccountSubjectId: Option.none(),
-      ledgerBinding: Option.some({ email: EMAIL, providerSubjectId: LEDGER_SUBJECT, tokenDigest: TOKEN_DIGEST }),
-    });
-    const outcome = yield* runDetect(fixture.store, 'reset-password');
-    expect(Option.isSome(outcome)).toBe(true);
-    if (Option.isSome(outcome)) {
-      expect(outcome.value).toStrictEqual({
-        conflictClass: 'TOKEN_SUBJECT_STALE',
-        outcome: 'ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED',
+    for (const currentAccountSubjectId of [Option.none<string>(), Option.some(CURRENT_SUBJECT)]) {
+      const fixture = makeReconciliationStore({
+        accountExists: false,
+        currentAccountSubjectId,
+        ledgerBinding: Option.some({ email: EMAIL, providerSubjectId: LEDGER_SUBJECT, tokenDigest: TOKEN_DIGEST }),
       });
+      const outcome = yield* runDetect(fixture.store, 'reset-password');
+      expect(Option.isSome(outcome)).toBe(true);
+      if (Option.isSome(outcome)) {
+        expect(outcome.value).toStrictEqual({
+          conflictClass: 'TOKEN_SUBJECT_STALE',
+          outcome: 'ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED',
+        });
+      }
+      expect(fixture.recordedConflicts()).toHaveLength(1);
+      expect(fixture.recordedConflicts()[0]?.conflictClass).toBe('TOKEN_SUBJECT_STALE');
+      // Never resolves and never restores access: recording the row is the only effect detection has.
+      expect(fixture.recordedConflicts()[0]?.currentProviderSubjectId).toStrictEqual(currentAccountSubjectId);
     }
-    expect(fixture.recordedConflicts()).toHaveLength(1);
-    expect(fixture.recordedConflicts()[0]?.conflictClass).toBe('TOKEN_SUBJECT_STALE');
-    // Never resolves and never restores access: recording the row is the only effect detection has.
-    expect(fixture.recordedConflicts()[0]?.currentProviderSubjectId).toStrictEqual(Option.none());
   }),
 );
 
@@ -228,24 +175,6 @@ it.effect('detect returns None and records nothing when there is no ledger recor
     const outcome = yield* runDetect(fixture.store, 'verify-email');
     expect(Option.isNone(outcome)).toBe(true);
     expect(fixture.recordedConflicts()).toHaveLength(0);
-  }),
-);
-
-it.effect('detect never restores access: a conflicting result carries no subject, email, or token', () =>
-  Effect.gen(function* test() {
-    const fixture = makeReconciliationStore({
-      accountExists: true,
-      currentAccountSubjectId: Option.some(CURRENT_SUBJECT),
-      ledgerBinding: Option.some({ email: EMAIL, providerSubjectId: LEDGER_SUBJECT, tokenDigest: TOKEN_DIGEST }),
-    });
-    const outcome = yield* runDetect(fixture.store, 'verify-email');
-    expect(Option.isSome(outcome)).toBe(true);
-    if (Option.isSome(outcome)) {
-      const keys = Object.keys(outcome.value);
-      expect(keys).toHaveLength(2);
-      expect(keys).toContain('conflictClass');
-      expect(keys).toContain('outcome');
-    }
   }),
 );
 

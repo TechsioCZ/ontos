@@ -11,6 +11,7 @@ import {
 import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
 import { groupFixture } from './commerce-search-discovery-groups.spec.mts';
 import type { Reply } from './commerce-search-discovery-retail.spec.mts';
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 
 const { catalog, limitProductIds } = groupFixture;
 const text = (field: string, mechanism = 'DIRECT') => ({ field, kind: 'text', mechanism });
@@ -70,7 +71,7 @@ const routes = ['product-searches', 'searches', 'search-suggestions'];
 const answer = (route: string, items: (typeof questions)[number]['items'], active: boolean): Reply['body'] => {
   const products = { items, total: items.length };
   if (route === 'product-searches') {
-    return { ...products, sort: 'RELEVANCE', state: 'results' };
+    return { ...products, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' };
   }
   if (route === 'searches') {
     const section: Schema.Json = active ? { state: 'disabled' } : { items: [], state: 'ready' };

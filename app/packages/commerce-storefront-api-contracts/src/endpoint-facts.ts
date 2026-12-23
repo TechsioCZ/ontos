@@ -135,6 +135,7 @@ export const PUBLIC_GROSS_PRICE = 'commerce.tax.api.public-gross-price';
 export const STOREFRONT_PRODUCT_SEARCH = 'commerce.search.api.storefront-product-search';
 export const STOREFRONT_SEARCH = 'commerce.search.api.storefront-search';
 export const STOREFRONT_SEARCH_SUGGESTIONS = 'commerce.search.api.storefront-search-suggestions';
+export const GUEST_PREVIEW = 'commerce.search.api.guest-preview';
 
 /** The storefront workload, delegated through the edge; no customer permission is involved. */
 export const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';

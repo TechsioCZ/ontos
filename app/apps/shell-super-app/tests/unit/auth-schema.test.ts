@@ -43,6 +43,7 @@ test('owns the exact Better Auth model inside the auth schema', () => {
     'oauth_client_assertion',
     'gateway_relay_exchanges',
     'gateway_assertion_redemptions',
+    'staff_sign_in_limits',
   ]);
   expect(expectedAuthTableCatalog).toEqual([
     'auth.user',
@@ -61,6 +62,7 @@ test('owns the exact Better Auth model inside the auth schema', () => {
     'auth.oauth_client_assertion',
     'auth.gateway_relay_exchanges',
     'auth.gateway_assertion_redemptions',
+    'auth.staff_sign_in_limits',
   ]);
 });
 
@@ -191,6 +193,7 @@ test('reports missing and unexpected authentication tables', () => {
       'auth.oauth_consent',
       'auth.oauth_refresh_token',
       'auth.oauth_resource',
+      'auth.staff_sign_in_limits',
       'auth.support_impersonation_recovery',
       'auth.verification',
     ],

@@ -1,4 +1,7 @@
+import { scopedGroup, groupOfSlice, registrationPattern } from '../groups/page-choice.sql.ts';
 import type { ScopedRoutineParameter } from '@app/core-runtime';
+
+import { BusinessDefaultsCatalog } from '../../configuration/policy/defaults.ts';
 
 const scope = [
   { source: 'tenantId', type: 'uuid' },
@@ -81,9 +84,10 @@ const lockLiveSlice = (target: string) => `
     FOR UPDATE OF s;
     IF NOT FOUND THEN RETURN; END IF;`;
 
-// Membership and seller publication serialize with configuration assessment before touching slices.
+// Membership and seller publication serialize with configuration assessment before touching slices. The head a
+// runner creates pins a new Tenant to the current business defaults, the same version a first configuration save pins.
 const lockConfigurationHead = `
-    INSERT INTO commerce_search.configuration_heads (tenant_id) VALUES ($1)
+    INSERT INTO commerce_search.configuration_heads (tenant_id, initial_defaults_version) VALUES ($1, '${BusinessDefaultsCatalog.currentVersion}')
     ON CONFLICT (tenant_id) DO NOTHING;
     PERFORM 1 FROM commerce_search.configuration_heads h WHERE h.tenant_id = $1 FOR UPDATE OF h;
     IF NOT FOUND THEN RETURN; END IF;`;
@@ -157,6 +161,15 @@ const runRecordFence = `CASE $5
           AND r.lease_owner = $3 AND r.lease_expires_at > clock_timestamp()
       END`;
 
+// Every end of a run and every page it stages clears its stall: the stall is the current one, never a past one.
+const clearStall = 'stall_attempts = NULL, stall_code = NULL, stall_owner = NULL, stalled_at = NULL';
+// The run named by $4 of the seller, locked after the runner row so a stale write waits and then sees the newer state.
+const lockSellerRun = `
+    PERFORM 1 FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.run_id = $4
+    FOR UPDATE OF r;
+    IF NOT FOUND THEN RETURN; END IF;`;
+
 // Take one wall-clock sample after the locks. A local release edge can shorten, never extend, the owner seal.
 const sealCut = '(SELECT clock_timestamp() AS checked_at) cut';
 const currentSeal = `l.valid_from <= cut.checked_at AND cut.checked_at < l.valid_until
@@ -172,40 +185,61 @@ const requestedCandidate = `l.tenant_id = $1 AND l.slice_id = $3 AND l.profile_f
 // The seller's group units (D26): only the lease owner named by $3 writes them, after waiting for the runner row.
 const groupLease = `${leaseInput}${lockRunner()}${requireRunnerLease}`;
 const groupScope = 'u.tenant_id = $1 AND u.selling_legal_entity_id = $2';
-const groupUnit = `${groupScope} AND u.unit_id = $4`;
+const groupUnit = `${groupScope} AND u.unit_id = $4 AND ${scopedGroup}`;
 // The group units the seller's configuration asks for: the parameter is a JSON array of {storefrontAppId, languageTag,
-// group, profileFingerprint}.
+// group, profileFingerprint}, a Content unit with the {channel, storefrontApplicationId} of its page choice.
+// Fail the whole operation before interpreting a missing choice as a removal, even in a mixed batch.
+const requireWanted = (parameter: string) => `
+    IF jsonb_typeof(${parameter}) IS DISTINCT FROM 'array' THEN RETURN; END IF;
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(${parameter}) AS wanted(w)
+      WHERE (jsonb_typeof(w->'storefrontAppId') = 'string' AND w->>'storefrontAppId' <> ''
+        AND jsonb_typeof(w->'languageTag') = 'string' AND w->>'languageTag' <> ''
+        AND jsonb_typeof(w->'profileFingerprint') = 'string' AND w->>'profileFingerprint' <> ''
+        AND (w->>'group' = 'CATEGORIES' OR (w->>'group' = 'CONTENT'
+          AND w->>'channel' IN ('B2B', 'B2C') AND jsonb_typeof(w->'storefrontApplicationId') = 'string'
+          AND w->>'storefrontApplicationId' ~* '${registrationPattern}'))) IS NOT TRUE
+    ) THEN RETURN; END IF;`;
 const wantedGroups = (parameter: string) => `SELECT w->>'storefrontAppId' AS storefront, w->>'languageTag' AS language,
-        w->>'group' AS grp, w->>'profileFingerprint' AS fingerprint
+        w->>'group' AS grp, w->>'profileFingerprint' AS fingerprint, w->>'channel' AS channel,
+        lower(w->>'storefrontApplicationId') AS registration
       FROM jsonb_array_elements(${parameter}) AS wanted(w)`;
+// A wanted unit w is one of slice s: its storefront and language, and a Content unit only of the slice's channel and of
+// the registration the slice's owner basis names.
+const wantedOfSlice = `w.storefront = s.storefront_app_id AND w.language = s.language_tag
+          AND (w.grp = 'CATEGORIES' OR (w.channel = s.channel AND w.registration = lower(s.planned_from->>'storefrontApplicationId')))`;
 // The SERVING unit of the seller of slice s that the wanted profile of one group names for the slice's storefront and
 // language; none while it does not serve or when the group is not wanted.
 const wantedServingUnit = (group: string) => `(
         SELECT u.unit_id FROM wanted w JOIN commerce_search.discovery_group_units u
           ON u.tenant_id = s.tenant_id AND u.selling_legal_entity_id = s.selling_legal_entity_id
           AND u.storefront_app_id = w.storefront AND u.language_tag = w.language AND u.group_kind = w.grp
-          AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
-        WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
+          AND ${groupOfSlice} AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
+        WHERE ${wantedOfSlice} AND w.grp = '${group}'
       )`;
 // The pointer of one group of slice s as the runner keeps it between promotions, under the configuration generation
 // the wanted units were computed from: the SERVING unit of the wanted profile; while that one does not serve yet, the
 // current pointer as long as it serves; none when the configuration does not ask for the group. This fills a pointer
 // (a slice that served before its groups had units) and moves one when the wanted profile changed without a new lane
 // or activation (a release that changes a group profile, or its analyzer, alone); the old unit then retires.
+// Only retain an already attached legacy ID. It is not a candidate for selection or reading.
+const retainedContent = `(${groupOfSlice} OR (u.channel IS NULL AND u.storefront_application_id IS NULL))`;
 const groupPointer = (group: string, column: string) => `CASE WHEN EXISTS (
-        SELECT 1 FROM wanted w WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
+        SELECT 1 FROM wanted w WHERE ${wantedOfSlice} AND w.grp = '${group}'
       ) THEN coalesce(${wantedServingUnit(group)}, (
         SELECT u.unit_id FROM commerce_search.discovery_group_units u
         WHERE u.tenant_id = s.tenant_id AND u.unit_id = s.${column} AND u.state = 'SERVING'
+          AND u.group_kind = '${group}' AND u.selling_legal_entity_id = s.selling_legal_entity_id
+          AND u.storefront_app_id = s.storefront_app_id AND u.language_tag = s.language_tag AND ${group === 'CONTENT' ? retainedContent : groupOfSlice}
       )) END`;
 // Every wanted group of slice s has a SERVING unit of its profile.
 const wantedGroupsServe = `NOT EXISTS (
           SELECT 1 FROM wanted w
-          WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND NOT EXISTS (
+          WHERE ${wantedOfSlice} AND NOT EXISTS (
             SELECT 1 FROM commerce_search.discovery_group_units u
             WHERE u.tenant_id = s.tenant_id AND u.selling_legal_entity_id = s.selling_legal_entity_id
               AND u.storefront_app_id = w.storefront AND u.language_tag = w.language AND u.group_kind = w.grp
-              AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
+              AND ${groupOfSlice} AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
           )
         )`;
 const groupNaturalKey = `${groupScope} AND u.storefront_app_id = $5 AND u.language_tag = $6
@@ -312,7 +346,7 @@ export const runRoutines = {
     [uuid, text, text],
     applied,
     `
-    UPDATE commerce_search.slice_runs r SET status = $5, updated_at = statement_timestamp()
+    UPDATE commerce_search.slice_runs r SET status = $5, updated_at = statement_timestamp(), ${clearStall}
     WHERE ${runScope} AND r.run_id = $3 AND r.lease_owner = $4
       AND r.lease_expires_at > clock_timestamp() AND r.status = 'RUNNING'
       AND ($5 = 'ABANDONED' OR ($5 = 'ACTIVATED' AND ${liveRunLane}))
@@ -382,7 +416,7 @@ export const runRoutines = {
     RETURNING true`,
     // Neither the incoming nor the outgoing lane may introduce a lock wait after the freshness check.
     `
-    IF $4 IS NULL OR jsonb_typeof($7) IS DISTINCT FROM 'array' THEN RETURN; END IF;${lockRunner()}${lockConfigurationHead}${generationMatches}${lockLiveSlice(sliceByLane)}
+    IF $4 IS NULL THEN RETURN; END IF;${requireWanted('$7')}${lockRunner()}${lockConfigurationHead}${generationMatches}${lockLiveSlice(sliceByLane)}
     PERFORM 1 FROM commerce_search.slice_lanes l
     JOIN commerce_search.discovery_slices s ON s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id
     WHERE ${liveSlice} AND ${sliceByLane} AND l.lane_id IN ($3, s.serving_lane_id)
@@ -421,7 +455,7 @@ export const runRoutines = {
       AND (s.category_unit_id IS DISTINCT FROM n.category OR s.content_unit_id IS DISTINCT FROM n.content)
     RETURNING s.slice_id`,
     `${groupLease}
-    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;${lockConfigurationHead}${generationMatches}`,
+    ${requireWanted('$4')}${lockConfigurationHead}${generationMatches}`,
   ),
   // The seller's live group units, one document each, in unit order.
   readGroupUnits: routine(
@@ -435,10 +469,11 @@ export const runRoutines = {
       'coveredAtMs', ${epochMs('u.covered_at')}::text, 'coveredPosition', u.covered_position::text,
       'groupKind', u.group_kind, 'incarnation', u.incarnation, 'languageTag', u.language_tag,
       'nextEdgeMs', ${epochMs('u.next_edge')}::text, 'profile', u.profile, 'profileFingerprint', u.profile_fingerprint,
-      'skippedCount', u.skipped_count, 'state', u.state, 'storefrontAppId', u.storefront_app_id, 'unitId', u.unit_id
+      'skippedCount', u.skipped_count, 'state', u.state, 'storefrontAppId', u.storefront_app_id, 'unitId', u.unit_id,
+      'channel', u.channel, 'storefrontApplicationId', u.storefront_application_id
     )
     FROM commerce_search.discovery_group_units u
-    WHERE ${groupScope} AND u.state <> 'RETIRED'
+    WHERE ${groupScope} AND u.state <> 'RETIRED' AND ${scopedGroup}
     ORDER BY u.unit_id`,
   ),
   readLaneSlice: routine(
@@ -535,6 +570,7 @@ export const runRoutines = {
     `
     SELECT jsonb_build_object(
       'activeGeneration', coalesce(h.active_generation, 0),
+      'initialDefaultsVersion', h.initial_defaults_version,
       'configuration', (
         SELECT jsonb_build_object(
           'businessDefaultsVersion', rv.business_defaults_version, 'options', sec.body, 'revisionId', rv.revision_id,
@@ -555,6 +591,7 @@ export const runRoutines = {
           'channel', s.channel, 'counterpartyId', s.counterparty_id,
           'languageTag', s.language_tag, 'marketId', s.market_id, 'servingLaneId', s.serving_lane_id,
           'sliceId', s.slice_id, 'state', s.state, 'storefrontAppId', s.storefront_app_id,
+          'storefrontApplicationId', s.planned_from->>'storefrontApplicationId',
           'lanes', coalesce((
             SELECT jsonb_agg(jsonb_build_object(
               'attributeRoleBindings', l.attribute_role_bindings, 'catalogBasis', l.catalog_basis,
@@ -596,13 +633,15 @@ export const runRoutines = {
     WHERE ${runnerScope}
     ORDER BY 3, 2, 1`,
   ),
-  // Stored slices of the seller for the planner; the owner basis key is the one recorded with the plan.
+  // Stored slices of the seller for the planner; the owner basis key is the one recorded with the plan, and only with the
+  // registration it names: a plan that recorded none has no recorded basis, so the next owner answer records it.
   readSlices: routine(
     'read_slices',
     [],
     '"sliceId" uuid, "basisKey" text, retired boolean, key jsonb',
     `
-    SELECT s.slice_id, s.planned_from->>'basisKey', s.state = 'RETIRED', jsonb_build_object(
+    SELECT s.slice_id, CASE WHEN s.planned_from ? 'storefrontApplicationId' THEN s.planned_from->>'basisKey' END,
+      s.state = 'RETIRED', jsonb_build_object(
       'channel', s.channel, 'languageTag', s.language_tag, 'marketId', s.market_id,
       'sellingLegalEntityId', s.selling_legal_entity_id, 'storefrontAppId', s.storefront_app_id,
       'subjectClass', s.subject_class, 'tenantId', s.tenant_id
@@ -657,14 +696,20 @@ export const runRoutines = {
     [uuid, integer, { ...json, nullable: true }, text, integer, text],
     applied,
     `
-    INSERT INTO commerce_search.slice_run_pages
-      (tenant_id, run_id, page_index, cursor_after, fingerprint, document_count)
-    SELECT $1, r.run_id, $4, $5, $6, $7
-    FROM commerce_search.slice_runs r
-    WHERE ${runScope} AND r.run_id = $3 AND r.status = 'RUNNING' AND $4 >= 0 AND $7 >= 0
-      AND r.lease_owner = $8 AND r.lease_expires_at > clock_timestamp() AND ${liveRunLane}
-    ON CONFLICT DO NOTHING
-    RETURNING true`,
+    WITH staged AS (
+      INSERT INTO commerce_search.slice_run_pages
+        (tenant_id, run_id, page_index, cursor_after, fingerprint, document_count)
+      SELECT $1, r.run_id, $4, $5, $6, $7
+      FROM commerce_search.slice_runs r
+      WHERE ${runScope} AND r.run_id = $3 AND r.status = 'RUNNING' AND $4 >= 0 AND $7 >= 0
+        AND r.lease_owner = $8 AND r.lease_expires_at > clock_timestamp() AND ${liveRunLane}
+      ON CONFLICT DO NOTHING
+      RETURNING run_id
+    ), progressed AS (
+      UPDATE commerce_search.slice_runs r SET ${clearStall}
+      FROM staged WHERE r.tenant_id = $1 AND r.run_id = staged.run_id AND r.stall_attempts IS NOT NULL
+    )
+    SELECT true FROM staged`,
     lockRun,
   ),
   // Receipt replay needs only the seller lock. A new request also locks configuration,
@@ -695,7 +740,7 @@ export const runRoutines = {
         ))
       )
     ), abandoned AS (
-      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp()
+      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp(), ${clearStall}
       FROM fenced WHERE ${runScope} AND r.status = 'RUNNING'
     )
     SELECT fenced.recovery_epoch::text FROM fenced`,
@@ -756,18 +801,20 @@ export const runRoutines = {
   // is the append itself or the identical entry already pending under the same fence, never the lane alone.
   // The entry names its slice: the rebuild of one company's (or the Guest) lane never rebuilds another slice
   // of the same tuple.
-  // A new group unit of the seller, unless a live one of the same storefront, language, group and profile exists.
+  // A new group unit of the seller, unless a live one of the same storefront, language, group and shape exists. A
+  // Content unit records the channel and registration of its page choice ($11, $12); a Category unit records neither.
   requestGroupUnit: routine(
     'request_group_unit',
-    [text, uuid, text, text, text, text, json, text],
+    [text, uuid, text, text, text, text, json, text, { ...text, nullable: true }, { ...uuid, nullable: true }],
     applied,
     `
     INSERT INTO commerce_search.discovery_group_units (
       tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
-      profile, analyzer_identity, state, build
+      profile, analyzer_identity, state, build, channel, storefront_application_id
     )
-    SELECT $1, $2, $4, $5, $6, $7, $8, $9, $10, 'REQUESTED', '{}'::jsonb
-    WHERE NOT EXISTS (SELECT 1 FROM commerce_search.discovery_group_units u WHERE ${groupNaturalKey})
+    SELECT $1, $2, $4, $5, $6, $7, $8, $9, $10, 'REQUESTED', '{}'::jsonb, $11, $12
+    WHERE ($7 = 'CONTENT') = ($11 IS NOT NULL AND $12 IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM commerce_search.discovery_group_units u WHERE ${groupNaturalKey})
     ON CONFLICT DO NOTHING
     RETURNING true`,
     groupLease,
@@ -825,7 +872,7 @@ export const runRoutines = {
       FROM retired_slice s
       WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
     ), abandoned AS (
-      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp()
+      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp(), ${clearStall}
       FROM retired_slice s, commerce_search.slice_lanes l
       WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
         AND r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id AND r.status = 'RUNNING'
@@ -852,13 +899,14 @@ export const runRoutines = {
     '"unitId" uuid',
     `
     UPDATE commerce_search.discovery_group_units u SET build = '{}'::jsonb, updated_at = statement_timestamp()
-    WHERE ${groupScope} AND u.state <> 'RETIRED'
+    WHERE ${groupScope} AND u.state <> 'RETIRED' AND ${scopedGroup}
     RETURNING u.unit_id`,
     groupLease,
   ),
   // Retire every live unit the configuration no longer asks for that no live slice points at and that no pending
   // configuration holds. A hold is a column of the unit row itself, so a hold committed while this update waits for
   // the row is seen when PostgreSQL rechecks the row.
+  // Serialize with generation publication. A legacy Content pointer still protects its unit by ID, even without a choice.
   retireGroupUnits: routine(
     'retire_group_units',
     [text, json],
@@ -867,21 +915,25 @@ export const runRoutines = {
     WITH wanted AS (${wantedGroups('$4')})
     UPDATE commerce_search.discovery_group_units u
     SET state = 'RETIRED', build = NULL, updated_at = statement_timestamp()
-    WHERE ${groupScope} AND u.state <> 'RETIRED'
+    WHERE ${groupScope} AND u.state <> 'RETIRED' AND (${scopedGroup}
+        OR (u.group_kind = 'CONTENT' AND u.channel IS NULL AND u.storefront_application_id IS NULL))
       AND (u.held_until IS NULL OR u.held_until <= clock_timestamp())
       AND NOT EXISTS (
         SELECT 1 FROM wanted w
         WHERE w.storefront = u.storefront_app_id AND w.language = u.language_tag AND w.grp = u.group_kind
           AND w.fingerprint = u.profile_fingerprint
+          AND (w.grp = 'CATEGORIES' OR (u.channel = w.channel AND u.storefront_application_id::text = w.registration))
       )
       AND NOT EXISTS (
         SELECT 1 FROM commerce_search.discovery_slices s
         WHERE s.tenant_id = u.tenant_id AND s.state <> 'RETIRED'
-          AND (s.category_unit_id = u.unit_id OR s.content_unit_id = u.unit_id)
+          AND s.selling_legal_entity_id = u.selling_legal_entity_id
+          AND ((u.group_kind = 'CATEGORIES' AND s.category_unit_id = u.unit_id)
+            OR (u.group_kind = 'CONTENT' AND s.content_unit_id = u.unit_id))
       )
     RETURNING u.unit_id`,
     `${groupLease}
-    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;`,
+    ${requireWanted('$4')}${lockConfigurationHead}${requireRunnerLease}`,
   ),
   // A rebuilt group unit serves its new generation from the owner position its traversal started at.
   sealLane: routine(
@@ -1074,6 +1126,33 @@ export const runRoutines = {
       DELETE FROM commerce_search.slice_runs r WHERE r.tenant_id = $1 AND r.lane_id = $4;
     END IF;`,
   ),
+  // The stall of one run of the seller: its failed attempts since its last staged page, null when it is not stalled.
+  readRunStall: routine(
+    'read_run_stall',
+    [uuid],
+    '"failedAttempts" integer',
+    `
+    SELECT r.stall_attempts FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.run_id = $3`,
+  ),
+  // One more failed attempt of the RUNNING run $4 of the current epoch, recorded only by its live lease owner $3 and
+  // only over the failed attempts $5 it read: the class $6 and owner $7 of the failure. It moves neither the records,
+  // the pages nor the lease, so a write a stale runner lost never replaces a newer runner's state.
+  recordRunStall: routine(
+    'record_run_stall',
+    [text, uuid, { ...integer, nullable: true }, text, { ...text, nullable: true }],
+    applied,
+    `
+    UPDATE commerce_search.slice_runs r
+    SET stall_attempts = coalesce($5, 0) + 1, stall_code = $6, stall_owner = $7, stalled_at = statement_timestamp()
+    FROM commerce_search.projection_runners runner
+    WHERE ${runnerLease} AND ${runScope} AND r.run_id = $4 AND r.status = 'RUNNING'
+      AND r.recovery_epoch = runner.recovery_epoch AND r.lease_owner = $3 AND r.lease_expires_at > clock_timestamp()
+      AND r.stall_attempts IS NOT DISTINCT FROM $5
+    RETURNING true`,
+    `${leaseInput}
+    IF $4 IS NULL OR $6 IS NULL OR $5 <= 0 THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}${lockSellerRun}`,
+  ),
   // Typed write-ahead records of one run in slice_runs.owner_cursor: a compare-and-set of one section
   // under the seller lease and the section's fence. Writing the stored value again is an exact replay.
   writeRunRecord: routine(
@@ -1153,17 +1232,6 @@ export const LANE_SUCCESSOR_ROUTINE_SQL = renderRoutine(runRoutines.stageLaneSuc
 /** The lane work carries the active merchandising section so the build can bound release at its schedule edges. */
 export const LANE_WORK_MERCHANDISING_SQL = renderRoutine(runRoutines.readLaneWork, replaceKeepAcl);
 
-/** The group units of each seller (D26) and the runner routines that alone write them. */
-export const GROUP_UNIT_ROUTINE_SQL = [
-  runRoutines.readGroupUnits,
-  runRoutines.requestGroupUnit,
-  runRoutines.recordGroupBuild,
-  runRoutines.serveGroupUnit,
-  runRoutines.recordGroupCatchUp,
-]
-  .map((definition) => renderRoutine(definition))
-  .join(statementBreakpoint);
-
 /**
  * The runner's group pointers under the configuration generation they were computed from (C12 review points 4 and 5):
  * attach takes that generation, so its signature changes and it is recreated with its grants.
@@ -1174,22 +1242,15 @@ export const GROUP_POINTER_GENERATION_SQL = [
 ].join(statementBreakpoint);
 
 /**
- * The reclamation of retired lanes made independent and fenced (#1703): each lane's failure is recorded on the lane and
- * backs it off, the batch size is the runner's, ending a reclamation deletes the lane's runs and pages, retiring a slice
- * abandons its running builds, and no build of a retired lane or slice records a page or an activation. Runs left
- * RUNNING by a slice retired before this migration are abandoned here.
+ * The stall of a running run (#1697 section D) in its own columns, never in the run's records: its routines, and every
+ * routine that stages a page or ends a run, which clears it.
  */
-export const LANE_RECLAMATION_FENCE_SQL = [
-  'DROP FUNCTION commerce_search.commerce_search_read_retired_lanes(uuid, uuid, text);',
-  renderRoutine(runRoutines.readRetiredLanes),
-  renderRoutine(runRoutines.recordLaneReclamationAttempt),
-  ...[runRoutines.writeLaneReclamation, runRoutines.retireSlice, runRoutines.recordRunPage, runRoutines.finishRun].map(
+export const RUN_STALL_SQL = [
+  renderRoutine(runRoutines.readRunStall),
+  renderRoutine(runRoutines.recordRunStall),
+  ...[runRoutines.recordRunPage, runRoutines.finishRun, runRoutines.retireSlice, runRoutines.recoverSeller].map(
     (definition) => renderRoutine(definition, replaceKeepAcl),
   ),
-  `UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp()
-FROM commerce_search.slice_lanes l, commerce_search.discovery_slices s
-WHERE r.status = 'RUNNING' AND l.tenant_id = r.tenant_id AND l.lane_id = r.lane_id
-  AND s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id AND s.state = 'RETIRED';`,
 ].join(statementBreakpoint);
 
 /**
@@ -1214,3 +1275,20 @@ export const RUNNER_CLAIM_FENCE_SQL = [
 UPDATE commerce_search.projection_runners SET lease_expires_at = ${releasedLease}
 WHERE lease_expires_at <> ${releasedLease};`,
 ].join(statementBreakpoint);
+
+export const CONTENT_CHOICE_FENCES_SQL = [
+  runRoutines.readGroupUnits,
+  runRoutines.attachGroupUnits,
+  runRoutines.promoteLane,
+  runRoutines.retireGroupUnits,
+  runRoutines.rebuildGroupUnits,
+  runRoutines.recordGroupBuild,
+  runRoutines.recordGroupCatchUp,
+  runRoutines.serveGroupUnit,
+]
+  .map((definition) => renderRoutine(definition, replaceKeepAcl))
+  .join(statementBreakpoint);
+
+export const RETIRE_LEGACY_CONTENT_SQL = [runRoutines.attachGroupUnits, runRoutines.retireGroupUnits]
+  .map((definition) => renderRoutine(definition, replaceKeepAcl))
+  .join(statementBreakpoint);

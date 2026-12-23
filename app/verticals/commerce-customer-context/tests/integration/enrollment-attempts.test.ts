@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 
 import {
   closeApplicationCompositionDurableAdmission,
@@ -231,6 +231,28 @@ const cleanupTenantFixtures = (
       yield* transaction.delete(portalEnrollmentAttempts).where(eq(portalEnrollmentAttempts.tenantId, tenantId));
     }),
   );
+
+it.live('keeps secrets out of durable enrollment attempts and owner operations', () =>
+  Effect.scoped(
+    Effect.gen(function* secretFreeEnrollmentStorage() {
+      const connections = yield* loadDatabaseConnectionPair();
+      const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+      const admin = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
+      const columns = yield* admin.execute<{ readonly column_name: string; readonly table_name: string }>(
+        sql`select table_name, column_name from information_schema.columns
+            where table_schema = 'commerce_customer_context'
+              and table_name in ('portal_enrollment_attempts', 'portal_enrollment_owner_operations')`,
+        'objects',
+      );
+      expect(new Set(columns.map((column) => column.table_name))).toEqual(
+        new Set(['portal_enrollment_attempts', 'portal_enrollment_owner_operations']),
+      );
+      expect(
+        columns.filter((column) => ['password', 'session_token', 'credential'].includes(column.column_name)),
+      ).toEqual([]);
+    }),
+  ),
+);
 
 it.live('proves durable Attempt CAS, expiry fencing, governed recovery, and RLS in PostgreSQL', () =>
   Effect.scoped(
@@ -853,13 +875,10 @@ it.live(
         });
         expect(replayed.portalEnrollmentAttemptId).toBe(created.portalEnrollmentAttemptId);
         expect(replayed.compositionRevision).toBe(ENROLLMENT_TEST_COMPOSITION_REVISION);
-        const [cutoverStatement] = readFileSync(
-          new URL(
-            '../../drizzle/20261002170900_enrollment-original-composition-revision/migration.sql',
-            import.meta.url,
-          ),
-          'utf-8',
-        ).split('--> statement-breakpoint');
+        const [cutoverStatement] = readMigrationStatements(
+          new URL('../../drizzle/', import.meta.url),
+          '20261002170900_enrollment-original-composition-revision',
+        );
         assert.isDefined(cutoverStatement);
         const cutoverGate = Schema.decodeSync(Schema.NonEmptyString)(cutoverStatement);
         const gateStart = cutoverGate.indexOf('DO $migration$');

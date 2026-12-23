@@ -967,7 +967,7 @@ const makeStorefront = (world: World, lane: LaneHolder) =>
       services: () => ({
         configuration: {
           loadActive: unexpectedRead,
-          loadHead: () => Effect.succeed({ activeGeneration: 0 }),
+          loadHead: () => Effect.succeed({ activeGeneration: 0, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
           loadRetirements: unexpectedRead,
           loadRevision: unexpectedRead,
           loadSections: unexpectedRead,

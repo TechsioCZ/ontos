@@ -1,3 +1,5 @@
+import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
+import { deriveClassification } from '../../verticals/catalog/shared/domain/category-classification.ts';
 import { ConfigurationUnitRefSchema } from '../../verticals/catalog/shared/resources/configuration-unit.ts';
 import {
   CreateProductUnitPayloadSchema,
@@ -11,6 +13,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { SetProductUnitTargetDivisibilityPayloadSchema } from '../../verticals/catalog/shared/actions/set-product-unit-target-divisibility.ts';
 import {
+  classifyDiscoveryRetail,
   seedDiscoveryCatalog,
   seedDiscoveryCategories,
   seedDiscoveryDeniedProduct,
@@ -108,8 +111,10 @@ const hidden = mug(intent.hiddenTitle, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', '
 const category = {
   category: {
     categoryRef: ref('product-category', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
+    hidden: false,
     lifecycle: 'ACTIVE',
     name: 'Hrnky',
+    position: 0,
     revision: 1,
   },
   changed: true,
@@ -780,7 +785,7 @@ describe('Guest Czech result limit', () => {
   const binding = { id: fixtureId(107), kind: 'MEASUREMENT_UNIT_BINDING', revision: 1 };
   const axisChanges = [
     ...changes,
-    ...[99, 105, 106].map((id) => ({ id: fixtureId(id), kind: 'FIELD_GRANT', revision: 1 })),
+    ...[99, 105, 106, 110, 111, 112].map((id) => ({ id: fixtureId(id), kind: 'FIELD_GRANT', revision: 1 })),
     binding,
   ];
   const pieceUnitAt = products.length;
@@ -1024,6 +1029,44 @@ describe('Guest Czech result limit', () => {
     }
   };
 
+  it.effect('provides direct Pricing classification for every limit Product, including the shared axis Product', () =>
+    Effect.gen(function* retailClassification() {
+      const { pricingCategory } = yield* exercise().seed;
+      const { limitProductIds } = yield* exerciseSeed(seedLimits, replies).seed;
+      const rows: { categoryId: string; productId: string; tenantId: string }[] = [];
+      const persist: DynamicReceipt = (bodies) => {
+        const { categoryRef, productRef: candidate } = Schema.decodeUnknownSync(
+          AddProductCategoryAssignmentPayloadSchema,
+        )(bodies.at(-1));
+        rows.push({
+          categoryId: categoryRef.resourceId,
+          productId: candidate.resourceId,
+          tenantId: candidate.tenantId,
+        });
+        return { assignmentRevision: rows.length + 2, categoryRef, changed: true, productRef: candidate };
+      };
+      yield* exerciseSeed(
+        (access) => classifyDiscoveryRetail(access, pricingCategory, limitProductIds),
+        limitProductIds.map(() => ['add-product-category-assignment', persist] as const),
+      ).seed;
+      for (const productId of limitProductIds) {
+        const candidate = { resourceId: productId, tenantId };
+        const assignments = rows
+          .filter((row) => row.tenantId === tenantId && row.productId === productId)
+          .map((row) => ({ categoryRef: { resourceId: row.categoryId, tenantId }, productRef: candidate }));
+        expect(
+          deriveClassification(candidate, assignments, [{ categoryRef: pricingCategory, lifecycle: 'ACTIVE' }], {
+            assignments: rows.length + 2,
+            hierarchy: 8,
+          }),
+        ).toMatchObject({
+          directCategories: [{ resourceId: pricingCategory.resourceId, tenantId }],
+          status: 'AVAILABLE',
+        });
+      }
+    }),
+  );
+
   it.effect('keeps the private and dual controls and grants only red a SKU on the sixth Product', () =>
     Effect.gen(function* seedLimit() {
       const { calls, seed } = exerciseSeed(seedLimits, replies);
@@ -1071,6 +1114,7 @@ describe('Guest Czech result limit', () => {
         gtinVariantId,
         limitProductIds: products.map((item) => item.productRef.resourceId),
         pieceUnit: { ruleRevision: { ...pieceRule, unit: pieceUnitRef }, unit: pieceUnitRef },
+        unpricedVariantId: products[0]?.variantRef.resourceId,
       });
       expect(calls[25]?.body).toStrictEqual({
         code: 'MODRÁ',
@@ -1218,6 +1262,7 @@ describe('Guest Czech result limit', () => {
             facet(last.variantRef.resourceId, resourceId),
             facet(variantRef.resourceId, resourceId),
           ]),
+          ...[0, 2, 3].map((index) => variantGrants(fixtureId(index * 2 + 1), effectiveAt).changes[3]),
           {
             decision: {
               definitionRef: capacity,
@@ -1357,6 +1402,7 @@ describe('Guest Czech result limit', () => {
       lastAction(updateAction),
       { changed: true, product: { ...last.active.product, revision: 3 } },
     ],
+    ['missing plain variant display', authorityAt, { changes: axisChanges.toSpliced(7, 1) }],
     ['partial axis grants', lastAction(authorityAction), { changes }],
     [
       'duplicate capacity grant',
@@ -1364,9 +1410,9 @@ describe('Guest Czech result limit', () => {
       { changes: axisChanges.with(6, { id: fixtureId(105), kind: 'FIELD_GRANT', revision: 1 }) },
     ],
     ['missing binding', authorityAt, { changes: axisChanges.slice(0, -1) }],
-    ['wrong binding kind', authorityAt, { changes: axisChanges.with(7, { ...binding, kind: 'FIELD_GRANT' }) }],
-    ['repeated binding identity', authorityAt, { changes: axisChanges.with(7, { ...binding, id: lookupGrantId }) }],
-    ['later binding revision', authorityAt, { changes: axisChanges.with(7, { ...binding, revision: 2 }) }],
+    ['wrong binding kind', authorityAt, { changes: axisChanges.with(10, { ...binding, kind: 'FIELD_GRANT' }) }],
+    ['repeated binding identity', authorityAt, { changes: axisChanges.with(10, { ...binding, id: lookupGrantId }) }],
+    ['later binding revision', authorityAt, { changes: axisChanges.with(10, { ...binding, revision: 2 }) }],
     ['noninitial English title revision', 14, { changed: true, revision: 2 }],
     ['foreign type', 7, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
     ['stale assignment', 8, { ...assigned, revision: 1 }],

@@ -97,6 +97,7 @@ import { findOpenDuplicateCandidateCase, insertPartyRecord, partyDto } from './p
 import {
   acceptMatchingOfficialIdentifierRecord,
   addOfficialIdentifierRecord,
+  findCurrentMatchingIdentifier,
 } from './party-official-identifier-persistence.service.ts';
 import { makePartyOfficialIdentifierRef } from './party-official-identifier-reference.ts';
 
@@ -566,6 +567,57 @@ const decisionEvidenceEvaluation = (candidate: PartyCandidate) => {
   return { ...evaluation, sourceInputFingerprint: createCandidateFingerprint(candidate) };
 };
 
+const suppliedFactsDifferField = (differ: boolean) => (differ ? { suppliedFactsDiffer: true as const } : {});
+
+/** A supplied name that the Party does not currently carry; names the candidate leaves out are not compared. */
+const suppliedNameDiffers = (supplied: string | undefined, current: string | null) =>
+  supplied !== undefined && supplied !== current;
+
+/**
+ * Create and ensure never update a Party. A source-correlated create that matches the existing Party reports
+ * whether the names or official identifiers it supplied differ from what the Party currently carries, and
+ * returns that boolean only. A supplied identifier the Party does not currently carry (changed, or new to it)
+ * differs; identifiers the candidate leaves out are not compared.
+ */
+const suppliedFactsDifferFromParty = Effect.fn('PartyMatchingPersistenceService.suppliedFactsDifferFromParty')(
+  function* factsDiffer(
+    transaction: Pick<PartyTransaction, 'select'>,
+    tenantId: string,
+    partyId: string,
+    candidate: PartyCandidate,
+  ) {
+    const [party] = yield* transaction
+      .select({ businessName: parties.businessName, firstName: parties.firstName, lastName: parties.lastName })
+      .from(parties)
+      .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, partyId)))
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    if (party === undefined) {
+      return yield* unavailable();
+    }
+    if (
+      suppliedNameDiffers(candidate.firstName, party.firstName) ||
+      suppliedNameDiffers(candidate.lastName, party.lastName) ||
+      suppliedNameDiffers(candidate.businessName, party.businessName)
+    ) {
+      return true;
+    }
+    const carried = yield* Effect.forEach(
+      candidate.officialIdentifiers.map(normalizeOfficialIdentifier),
+      (supplied) => findCurrentMatchingIdentifier(transaction, tenantId, partyId, supplied, false),
+      { concurrency: 1 },
+    );
+    return carried.includes(undefined);
+  },
+);
+
+/** The remembered answer of the decision that first matched an existing Party. */
+const storedSuppliedFactsDiffer = (evidenceEvaluation: typeof partyMatchDecisions.$inferSelect.evidenceEvaluation) =>
+  Schema.decodeUnknownEffect(PartyEvidenceEvaluationSchema)(evidenceEvaluation).pipe(
+    Effect.mapError(unavailable),
+    Effect.map((evaluation) => evaluation.suppliedFactsDiffer === true),
+  );
+
 const requireSameSourceCandidateInput = Effect.fn('PartyMatchingPersistenceService.requireSameSourceCandidateInput')(
   function* requireSameInput(decision: typeof partyMatchDecisions.$inferSelect | undefined, candidate: PartyCandidate) {
     if (decision === undefined) {
@@ -634,10 +686,14 @@ const persistDecision = (
     readonly partyIds: readonly string[];
     readonly retailEvidence?: RetailEnrollmentEvidence | undefined;
     readonly reviewedCaseId?: string;
+    readonly suppliedFactsDiffer?: true;
     readonly tenantId: string;
   },
 ) =>
-  Schema.encodeEffect(PartyEvidenceEvaluationSchema)(decisionEvidenceEvaluation(input.candidate)).pipe(
+  Schema.encodeEffect(PartyEvidenceEvaluationSchema)({
+    ...decisionEvidenceEvaluation(input.candidate),
+    ...suppliedFactsDifferField(input.suppliedFactsDiffer === true),
+  }).pipe(
     Effect.mapError(unavailable),
     Effect.flatMap((evidenceEvaluation) => {
       const evidenceExplanation = decisionEvidenceExplanation(input);
@@ -905,6 +961,45 @@ const buildSuccessorCaseInput = (input: CreateOrReuseCaseInput): CreateOrReuseCa
   skipOpenLookup: true,
 });
 
+/** Every import is a new occurrence of one record, so the record, not the occurrence, finds its review. */
+const sourceRecordDecisionEvidence = (assertion: PartyClientSourceAssertion) => {
+  const { issuer, namespace, recordType, routeRef } = assertion.source;
+  return sql`${partyMatchDecisions.evidenceEvaluation}->'evidence' @> jsonb_build_array(jsonb_build_object('kind', 'CLIENT_SOURCE_ASSERTION', 'source', jsonb_build_object('issuer', ${issuer}::text, 'namespace', ${namespace}::text, 'recordType', ${recordType}::text, 'routeRef', ${routeRef}::text), 'recordId', ${assertion.recordId}::text))`;
+};
+
+const findUnresolvedSourceRecordCase = Effect.fn('PartyMatchingPersistenceService.findUnresolvedSourceRecordCase')(
+  function* findRecordCase(
+    transaction: Pick<PartyTransaction, 'select'>,
+    tenantId: string,
+    assertion: PartyClientSourceAssertion,
+  ) {
+    const [unresolved] = yield* transaction
+      .select({ candidateCaseId: duplicateCandidateCases.candidateCaseId })
+      .from(partyMatchDecisions)
+      .innerJoin(
+        duplicateCandidateCases,
+        and(
+          eq(duplicateCandidateCases.tenantId, partyMatchDecisions.tenantId),
+          eq(duplicateCandidateCases.candidateCaseId, partyMatchDecisions.candidateCaseId),
+        ),
+      )
+      .where(
+        and(
+          eq(partyMatchDecisions.tenantId, tenantId),
+          eq(partyMatchDecisions.operation, 'CREATE'),
+          eq(partyMatchDecisions.outcome, 'AMBIGUOUS'),
+          sourceRecordDecisionEvidence(assertion),
+          eq(duplicateCandidateCases.matchRuleVersion, MATCH_RULE_VERSION),
+          inArray(duplicateCandidateCases.lifecycleState, ['OPEN', 'NEEDS_EVIDENCE']),
+        ),
+      )
+      .orderBy(desc(duplicateCandidateCases.createdAt))
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    return unresolved?.candidateCaseId;
+  },
+);
+
 const recordAmbiguousCreate = Effect.fn('PartyMatchingPersistenceService.recordAmbiguousCreate')(
   function* recordAmbiguity(
     transaction: Parameters<CreateOrMatchPartyOperation>[0],
@@ -940,6 +1035,14 @@ const recordAmbiguousCreate = Effect.fn('PartyMatchingPersistenceService.recordA
         reusableCase.candidateCaseId,
         reusableCase.selectedPartyId,
       );
+    }
+    const assertion = clientSourceAssertion(input.candidate.subjectEvidence);
+    const recordCaseId =
+      assertion === undefined
+        ? undefined
+        : yield* findUnresolvedSourceRecordCase(transaction, input.tenantId, assertion);
+    if (recordCaseId !== undefined) {
+      return yield* recordAmbiguousDecisionForCase(transaction, input, partyIds, recordCaseId);
     }
     const candidateCase = yield* createOrReuseCase(
       transaction,
@@ -1078,7 +1181,14 @@ const replaySourceCreate = Effect.fn('PartyMatchingPersistenceService.replaySour
     } as const;
   }
   if ((outcome === 'CREATED' || outcome === 'MATCHED_EXISTING') && previous.partyId !== null) {
-    return { decisionRef, outcome, partyRef: makePartyRef(input.tenantId, previous.partyId), replayed: true } as const;
+    const differ = yield* storedSuppliedFactsDiffer(previous.evidenceEvaluation);
+    return {
+      decisionRef,
+      outcome,
+      partyRef: makePartyRef(input.tenantId, previous.partyId),
+      replayed: true,
+      ...suppliedFactsDifferField(differ),
+    } as const;
   }
   return yield* unavailable();
 });
@@ -1109,7 +1219,6 @@ const requireNoOrganizationSourceCase = Effect.fn('PartyMatchingPersistenceServi
     tenantId: string,
     assertion: PartyClientSourceAssertion,
   ) {
-    const { issuer, namespace, recordType, routeRef } = assertion.source;
     const [existing] = yield* transaction
       .select({ matchDecisionId: partyMatchDecisions.matchDecisionId })
       .from(partyMatchDecisions)
@@ -1117,7 +1226,7 @@ const requireNoOrganizationSourceCase = Effect.fn('PartyMatchingPersistenceServi
         and(
           eq(partyMatchDecisions.tenantId, tenantId),
           isNotNull(partyMatchDecisions.candidateCaseId),
-          sql`${partyMatchDecisions.evidenceEvaluation}->'evidence' @> jsonb_build_array(jsonb_build_object('kind', 'CLIENT_SOURCE_ASSERTION', 'source', jsonb_build_object('issuer', ${issuer}::text, 'namespace', ${namespace}::text, 'recordType', ${recordType}::text, 'routeRef', ${routeRef}::text), 'recordId', ${assertion.recordId}::text))`,
+          sourceRecordDecisionEvidence(assertion),
         ),
       )
       .limit(1)
@@ -1246,6 +1355,86 @@ const requireNoNativeNameCollision = Effect.fn('PartyMatchingPersistenceService.
   },
 );
 
+/** The tax identifier half of the same weak rule: a Party that already holds it needs a review, not a twin. */
+const requireNoNativeIdentifierCollision = Effect.fn('PartyMatchingPersistenceService.requireNoIdentifierCollision')(
+  function* requireNoIdentifierCollision(
+    transaction: Pick<PartyTransaction, 'select'>,
+    tenantId: string,
+    identifiers: readonly NormalizedOfficialIdentifier[],
+  ) {
+    yield* Effect.forEach(
+      identifiers,
+      (identifier) =>
+        transaction
+          .select({ partyId: partyOfficialIdentifiers.partyId })
+          .from(partyOfficialIdentifiers)
+          .where(
+            and(
+              eq(partyOfficialIdentifiers.tenantId, tenantId),
+              eq(partyOfficialIdentifiers.identifierTypeKey, identifier.identifierType),
+              eq(partyOfficialIdentifiers.namespace, identifier.namespace),
+              eq(partyOfficialIdentifiers.normalizedValue, identifier.normalizedValue),
+              eq(partyOfficialIdentifiers.state, 'ACTIVE'),
+              eq(partyOfficialIdentifiers.isCurrent, true),
+            ),
+          )
+          .limit(1)
+          .pipe(
+            Effect.mapError(unavailable),
+            Effect.flatMap((rows) => (rows.length === 0 ? Effect.void : Effect.fail(organizationReviewRequired()))),
+          ),
+      { concurrency: 1, discard: true },
+    );
+  },
+);
+
+const requireNoNativeCollision = (
+  transaction: Pick<PartyTransaction, 'select'>,
+  tenantId: string,
+  candidate: PartyCandidate,
+) =>
+  requireNoNativeNameCollision(transaction, tenantId, candidate).pipe(
+    Effect.andThen(
+      requireNoNativeIdentifierCollision(
+        transaction,
+        tenantId,
+        candidate.officialIdentifiers.map(normalizeOfficialIdentifier),
+      ),
+    ),
+  );
+
+/**
+ * Organization source processing reads the business name only; person names are never selected. A supplied tax
+ * identifier the Party does not currently carry differs as well.
+ */
+const organizationFactsDiffer = Effect.fn('PartyMatchingPersistenceService.organizationFactsDiffer')(
+  function* factsDiffer(
+    transaction: Pick<PartyTransaction, 'select'>,
+    tenantId: string,
+    partyId: string,
+    candidate: PartyCandidate & { readonly businessName?: string },
+  ) {
+    const [party] = yield* transaction
+      .select({ businessName: parties.businessName })
+      .from(parties)
+      .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, partyId)))
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    if (party === undefined) {
+      return yield* unavailable();
+    }
+    if (suppliedNameDiffers(candidate.businessName, party.businessName)) {
+      return true;
+    }
+    const carried = yield* Effect.forEach(
+      candidate.officialIdentifiers.map(normalizeOfficialIdentifier),
+      (identifier) => findCurrentMatchingIdentifier(transaction, tenantId, partyId, identifier, false),
+      { concurrency: 1 },
+    );
+    return carried.includes(undefined);
+  },
+);
+
 /** Reuses the native decision/evidence contract, persisting no compatibility explanation snapshot. */
 const persistOrganizationSourceDecision = Effect.fn('PartyMatchingPersistenceService.persistOrganizationDecision')(
   function* persistOrganizationDecision(
@@ -1254,11 +1443,13 @@ const persistOrganizationSourceDecision = Effect.fn('PartyMatchingPersistenceSer
     operation: 'CREATE' | 'MATCH',
     outcome: 'CREATED' | 'MATCHED' | 'NO_MATCH',
     fingerprint: string,
-    partyId?: string,
+    partyId: string | undefined,
+    suppliedFactsDiffer: boolean,
   ) {
-    const evidenceEvaluation = yield* Schema.encodeEffect(PartyEvidenceEvaluationSchema)(
-      decisionEvidenceEvaluation(input.candidate),
-    ).pipe(Effect.mapError(unavailable));
+    const evidenceEvaluation = yield* Schema.encodeEffect(PartyEvidenceEvaluationSchema)({
+      ...decisionEvidenceEvaluation(input.candidate),
+      ...suppliedFactsDifferField(suppliedFactsDiffer),
+    }).pipe(Effect.mapError(unavailable));
     let committedCreateOutcome: string | null = null;
     if (operation === 'CREATE') {
       committedCreateOutcome = outcome === 'MATCHED' ? 'MATCHED_EXISTING' : outcome;
@@ -1328,6 +1519,18 @@ const insertOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
         })),
       )
       .pipe(Effect.mapError(unavailable));
+    yield* Effect.forEach(
+      input.candidate.officialIdentifiers.map(normalizeOfficialIdentifier),
+      (identifier) =>
+        addOfficialIdentifierRecord(transaction, input.tenantId, party.partyId, identifier, {
+          actionInvocationId: input.actionInvocationId,
+          principalId: input.principalId,
+          provenanceMethod: input.candidate.provenance.method,
+          provenanceSource: input.candidate.provenance.source,
+          validFrom: encodedCandidateInstant(input.candidate.validFrom),
+        }),
+      { concurrency: 1, discard: true },
+    );
     return party.partyId;
   },
 );
@@ -1343,6 +1546,7 @@ const organizationCreateResult = (tenantId: string, decision: OrganizationSource
   return Schema.decodeUnknownEffect(PartyCreateOutcomeSchema)({
     decisionRef: makePartyMatchDecisionRef(tenantId, decision.matchDecisionId),
     outcome: decision.committedCreateOutcome,
+    ...suppliedFactsDifferField(decision.suppliedFactsDiffer === 'true'),
     partyRef: makePartyRef(tenantId, decision.partyId),
   }).pipe(Effect.mapError(unavailable));
 };
@@ -1424,9 +1628,10 @@ const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
     }
     yield* requireSourceIcoAuthority(transaction, input.tenantId, candidate);
     const correlation = yield* findPartySourceTargetMetadata(transaction, input.tenantId, assertion, false);
+    let differ = false;
     let partyId = correlation?.partyId ?? undefined;
     if (partyId === undefined) {
-      yield* requireNoNativeNameCollision(transaction, input.tenantId, candidate);
+      yield* requireNoNativeCollision(transaction, input.tenantId, candidate);
       partyId = yield* insertOrganizationSourceParty(transaction, input, candidate.businessName);
     } else {
       if (
@@ -1436,6 +1641,7 @@ const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
         return yield* unavailable();
       }
       yield* requireOrganizationSourceTarget(transaction, scope, assertion, partyId, 'CREATE');
+      differ = yield* organizationFactsDiffer(transaction, input.tenantId, partyId, candidate);
     }
     // The company DIČ the source states becomes a current Party identifier, on a new Party or on the one it matched.
     const acceptedIds = new Set<string>();
@@ -1454,10 +1660,12 @@ const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
       outcome,
       createCandidateFingerprint(candidate),
       partyId,
+      differ,
     );
     const created = yield* Schema.decodeUnknownEffect(PartyCreateOutcomeSchema)({
       decisionRef: makePartyMatchDecisionRef(input.tenantId, decision.matchDecisionId),
       outcome: outcome === 'CREATED' ? 'CREATED' : 'MATCHED_EXISTING',
+      ...suppliedFactsDifferField(differ),
       partyRef: makePartyRef(input.tenantId, partyId),
     }).pipe(Effect.mapError(unavailable));
     return {
@@ -1509,7 +1717,7 @@ const matchOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService.
     const correlation = yield* findPartySourceTargetMetadata(transaction, input.tenantId, assertion, false);
     const partyId = correlation?.partyId ?? undefined;
     if (partyId === undefined) {
-      yield* requireNoNativeNameCollision(transaction, input.tenantId, candidate);
+      yield* requireNoNativeCollision(transaction, input.tenantId, candidate);
     } else {
       if (
         correlation === undefined ||
@@ -1527,6 +1735,7 @@ const matchOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService.
       outcome,
       sourceMatchRequestFingerprint(input),
       partyId,
+      false,
     );
     return yield* Schema.decodeUnknownEffect(PartyMatchResponseSchema)({
       candidateParties: partyId === undefined ? [] : [makePartyRef(input.tenantId, partyId)],
@@ -1683,11 +1892,13 @@ export const createOrMatchParty: CreateOrMatchPartyOperation = Effect.fn(
         target: { kind: 'PARTY', partyId },
       });
       yield* requireCurrentSourceParty(transaction, input.tenantId, partyId, input.candidate);
+      const differ = yield* suppliedFactsDifferFromParty(transaction, input.tenantId, partyId, input.candidate);
       const decision = yield* persistDecision(transaction, {
         actionInvocationId: input.actionInvocationId,
         candidate: input.candidate,
         candidateFingerprint: fingerprint,
         confirmedSource: true,
+        ...suppliedFactsDifferField(differ),
         operation,
         outcome: 'MATCHED',
         partyId,
@@ -1697,6 +1908,7 @@ export const createOrMatchParty: CreateOrMatchPartyOperation = Effect.fn(
       return {
         decisionRef: makePartyMatchDecisionRef(input.tenantId, decision.matchDecisionId),
         outcome: 'MATCHED_EXISTING',
+        ...suppliedFactsDifferField(differ),
         partyRef: makePartyRef(input.tenantId, partyId),
       } as const;
     }
@@ -2974,8 +3186,10 @@ const recoverIdentitySourceEffect = Effect.fn('PartySourceReceipt.recoverIdentit
   if (recovered === undefined) {
     return { outcome: 'INDETERMINATE' as const };
   }
+  const differ = yield* storedSuppliedFactsDiffer(decision.evidenceEvaluation);
   const result = {
     decisionRef: makePartyMatchDecisionRef(scope.tenantId, decision.matchDecisionId),
+    ...suppliedFactsDifferField(differ),
     outcome: decision.committedCreateOutcome,
     ...(decision.partyId === null
       ? { caseRef: makeDuplicateCandidateCaseRef(scope.tenantId, decision.candidateCaseId ?? '') }

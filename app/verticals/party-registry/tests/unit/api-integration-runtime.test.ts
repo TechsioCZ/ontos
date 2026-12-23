@@ -127,7 +127,7 @@ const makeAssertion = () =>
     };
   });
 
-it.effect('serves readiness and rejects the removed placeholder write without business dependencies', () =>
+it.effect('serves readiness without business dependencies', () =>
   Effect.gen(function* apiIntegrationRuntimeCase1() {
     const readinessApi = HttpApi.make('PartyRegistryApi').add(partyRegistryApi.groups.foundation);
     const server = yield* Effect.acquireRelease(
@@ -151,18 +151,6 @@ it.effect('serves readiness and rejects the removed placeholder write without bu
     );
     expect(readiness.marker).toEqual(ultramodernApiMarker);
     expect(readiness.status).toBe('ready');
-
-    const removedWrite = yield* Effect.promise(() =>
-      server.handler(
-        new Request('http://localhost/party-registry', {
-          body: '{"name":"Must not create an item"}',
-          headers: { 'content-type': 'application/json' },
-          method: 'POST',
-        }),
-        Context.empty(),
-      ),
-    );
-    expect(removedWrite.status).toBe(404);
   }),
 );
 

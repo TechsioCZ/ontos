@@ -696,6 +696,7 @@
         "forbidden": "Tento účet nemá přístup do OntOS.",
         "internal": "Přihlášení selhalo. Zkuste to znovu.",
         "invalid": "Přihlašovací jméno nebo heslo nejsou správné.",
+        "throttled": "Příliš mnoho pokusů o přihlášení. Zkuste to znovu za minutu.",
         "title": "Přihlášení se nezdařilo",
         "unavailable": "Ověření je dočasně nedostupné. Zkuste to znovu."
       },

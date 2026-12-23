@@ -103,6 +103,7 @@ import { PartySourceEffectReceiptApi } from './shared/apis/party-source-effect-r
 import { partySourceEffectReceiptRead } from './src/api/party-source-effect-receipt.read.ts';
 import { PersonEngagementProfileApi } from './shared/apis/person-engagement-profile.ts';
 import { PrivacyMeasureExecutionApi } from './shared/apis/privacy-measure-execution.ts';
+import { replacePartyOfficialIdentifierAction } from './src/actions/replace-party-official-identifier.action.ts';
 import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { resolveDuplicateCandidateCreateAction } from './src/actions/resolve-duplicate-candidate-create.action.ts';
 import { resolveDuplicateCandidateMatchAction } from './src/actions/resolve-duplicate-candidate-match.action.ts';
@@ -111,6 +112,8 @@ import { retailCustomerProfileRead } from './src/api/retail-customer-profile.rea
 import { SearchLabelsApi } from './shared/apis/search-labels.ts';
 import { SourceAdmissionSetApi } from './shared/apis/source-admission-set.ts';
 import { sourceAdmissionSetRead } from './src/api/source-admission-set.read.ts';
+import { SourceContactPointsApi } from './shared/apis/source-contact-points.ts';
+import { sourceContactPointsRead } from './src/api/source-contact-points.read.ts';
 import { SourceCounterpartyAdmissionApi } from './shared/apis/source-counterparty-admission.ts';
 import { sourceCounterpartyAdmissionRead } from './src/api/source-counterparty-admission.read.ts';
 import { SourcePartySearchApi } from './shared/apis/source-party-search.ts';
@@ -229,6 +232,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       fenceLegacyIcoAuthorityAction,
       markDuplicateCandidateNeedsEvidenceAction,
       matchPartyAction,
+      replacePartyOfficialIdentifierAction,
       requestSearchRebuildAction,
       resolveDuplicateCandidateCreateAction,
       resolveDuplicateCandidateMatchAction,
@@ -283,6 +287,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'retail-customer-profile': RetailCustomerProfileApi,
       'search-labels': SearchLabelsApi,
       'source-admission-set': SourceAdmissionSetApi,
+      'source-contact-points': SourceContactPointsApi,
       'source-counterparty-admission': SourceCounterpartyAdmissionApi,
       'source-party-search': SourcePartySearchApi,
       'source-person-admission': SourcePersonAdmissionApi,
@@ -325,6 +330,11 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         registration: updateContactPointAction,
       },
       { apiKey: 'party-commands', operationKey: 'partyCommands.endContactPoint', registration: endContactPointAction },
+      {
+        apiKey: 'party-commands',
+        operationKey: 'partyCommands.replacePartyOfficialIdentifier',
+        registration: replacePartyOfficialIdentifierAction,
+      },
       // <generated-module-manifest-operation-contracts>
       {
         apiKey: 'contact-point-counterparty-link',
@@ -416,6 +426,11 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         apiKey: 'source-admission-set',
         operationKey: 'sourceAdmissionSet.execute',
         registration: sourceAdmissionSetRead,
+      },
+      {
+        apiKey: 'source-contact-points',
+        operationKey: 'sourceContactPoints.execute',
+        registration: sourceContactPointsRead,
       },
       {
         apiKey: 'source-counterparty-admission',
@@ -807,12 +822,14 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         addContactPointAction,
         updateContactPointAction,
         endContactPointAction,
+        replacePartyOfficialIdentifierAction,
         resolveDuplicateCandidateMatchAction,
         resolveDuplicateCandidateCreateAction,
         dismissDuplicateCandidateAction,
         markDuplicateCandidateNeedsEvidenceAction,
         confirmDuplicatePartiesAction,
         partySourceEffectReceiptRead,
+        sourceContactPointsRead,
         sourcePersonAdmissionRead,
         sourceProfileExportRead,
         organizationBusinessNameExportRead,
@@ -980,6 +997,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     partySourceEffectReceiptRead,
     retailCustomerProfileRead,
     sourceAdmissionSetRead,
+    sourceContactPointsRead,
     sourceCounterpartyAdmissionRead,
     sourcePartySearchRead,
     sourcePersonAdmissionRead,

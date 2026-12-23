@@ -8,6 +8,8 @@
     "./actions/revise-price": "./shared/actions/revise-price.ts",
     "./api": "./shared/api.ts",
     "./api/client": "./src/api/pricing-client.ts",
+    "./apis/current-prices-by-identity": "./shared/apis/current-prices-by-identity.ts",
+    "./apis/external-price-source-policy": "./shared/apis/external-price-source-policy.ts",
     "./apis/price-group-source-prices": "./shared/apis/price-group-source-prices.ts",
     "./apis/price-result-lookup": "./shared/apis/price-result-lookup.ts",
     "./apis/price-schedule": "./shared/apis/price-schedule.ts",
@@ -19,6 +21,7 @@
     "./resources/commercial-fee": "./shared/resources/commercial-fee.ts",
     "./resources/price": "./shared/resources/price.ts",
     "./source-request-identity": "./shared/source-request-identity.ts",
+    "./testing/storefront-price": "./tests/support/storefront-price.fixture.ts",
     "./testing/c14-price-input-bootstrap": "./tests/support/c14-price-input-bootstrap.fixture.ts",
     "./testing/c14-source-authority-bootstrap": "./tests/support/c14-source-authority-bootstrap.fixture.ts",
     "./testing/c14-source-authority": "./tests/support/c14-source-authority.fixture.ts"
@@ -33,7 +36,7 @@
     "db:verify": "node scripts/verify-db-schema.mts",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
     "@app/catalog": "workspace:*",

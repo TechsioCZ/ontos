@@ -80,6 +80,12 @@ export const discoverySecondCorpus = Object.freeze({
 /** No journey configures a group order, so every Full Search answers the OntOS default. */
 export const discoveryDefaultGroupOrder = Object.freeze(['PRODUCTS', 'CATEGORIES', 'CONTENT'] as const);
 
+/**
+ * No journey configures the allowed sorts or asks Retail prices, so every Product search answer offers the shipped
+ * defaults' sorts in their configured order, none of them a price order (those need released prices).
+ */
+export const discoveryOfferedSorts = Object.freeze(['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'] as const);
+
 /** Equal public titles force the final identity tie-break independently of the lexical tier. */
 export const discoveryRankingCorpus = Object.freeze({
   products: Object.freeze([

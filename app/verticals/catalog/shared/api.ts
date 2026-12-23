@@ -1,3 +1,4 @@
+import { CatalogDocumentDisclosureApi } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
 import {
   MicroVerticalBuildMarkerSchema,
@@ -33,6 +34,7 @@ import { BindInitialVariantSourceActionApi } from './apis/bind-initial-variant-s
 import { BindInitialVariantSourceRecoveryApi } from './apis/bind-initial-variant-source-recovery.ts';
 import { BrandCurrentApi } from './apis/brand-current.ts';
 import { BrandHistoryApi } from './apis/brand-history.ts';
+import { CatalogCategorySourceApi } from './apis/catalog-category-source.ts';
 import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
 import { CatalogMediaContentApi } from './apis/catalog-media-content.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
@@ -133,11 +135,13 @@ import { ProductCategoryHistoryApi } from './apis/product-category-history.ts';
 import { ProductDetailApi } from '@app/catalog-selection-contracts/product-detail';
 import { ProductHistoryApi } from './apis/product-history.ts';
 import { ProductPageApi } from './apis/product-page.ts';
+import { ProductImportStateApi } from './apis/product-import-state.ts';
 import { ProductRelationshipCurrentApi } from './apis/product-relationship-current.ts';
 import { ProductRelationshipHistoryApi } from './apis/product-relationship-history.ts';
 import { ProductSizeCurrentApi } from './apis/product-size-current.ts';
 import { ProductTypeDetailApi } from './apis/product-type-detail.ts';
 import { ProductUnitDetailApi } from './apis/product-unit-detail.ts';
+import { ProductUnitsByCodeApi } from './apis/product-units-by-code.ts';
 import { ProductVariantSnapshotApi } from './apis/product-variant-snapshot.ts';
 import { PromotePackageDefinitionActionApi } from './apis/promote-package-definition-action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './apis/promote-package-definition-recovery.ts';
@@ -150,6 +154,8 @@ import { ReactivateBrandRecoveryApi } from './apis/reactivate-brand-recovery.ts'
 import { ReactivateControlledAttributeValueActionApi } from './apis/reactivate-controlled-attribute-value-action.ts';
 import { ReactivateControlledAttributeValueRecoveryApi } from './apis/reactivate-controlled-attribute-value-recovery.ts';
 import { ReactivateProductActionApi } from './apis/reactivate-product-action.ts';
+import { ReactivateProductCategoryActionApi } from './apis/reactivate-product-category-action.ts';
+import { ReactivateProductCategoryRecoveryApi } from './apis/reactivate-product-category-recovery.ts';
 import { ReactivateProductRecoveryApi } from './apis/reactivate-product-recovery.ts';
 import { ReactivateVariantActionApi } from './apis/reactivate-variant-action.ts';
 import { ReactivateVariantRecoveryApi } from './apis/reactivate-variant-recovery.ts';
@@ -221,18 +227,22 @@ import { SelectionEvidenceApi } from './apis/selection-evidence.ts';
 import { SelectionStockMeaningApi } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { SetCompositionCurrentApi } from './apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './apis/set-composition-history.ts';
-import { SetPackageOptionTaxCategoryActionApi } from './apis/set-package-option-tax-category-action.ts';
-import { SetPackageOptionTaxCategoryRecoveryApi } from './apis/set-package-option-tax-category-recovery.ts';
 import { SetPackageOptionNameActionApi } from './apis/set-package-option-name-action.ts';
 import { SetPackageOptionNameRecoveryApi } from './apis/set-package-option-name-recovery.ts';
+import { SetPackageOptionTaxCategoryActionApi } from './apis/set-package-option-tax-category-action.ts';
+import { SetPackageOptionTaxCategoryRecoveryApi } from './apis/set-package-option-tax-category-recovery.ts';
 import { SetProductAttributeValuesActionApi } from './apis/set-product-attribute-values-action.ts';
 import { SetProductAttributeValuesRecoveryApi } from './apis/set-product-attribute-values-recovery.ts';
 import { SetProductBrandActionApi } from './apis/set-product-brand-action.ts';
 import { SetProductBrandRecoveryApi } from './apis/set-product-brand-recovery.ts';
+import { SetProductCategoryAssignmentsActionApi } from './apis/set-product-category-assignments-action.ts';
+import { SetProductCategoryAssignmentsRecoveryApi } from './apis/set-product-category-assignments-recovery.ts';
 import { SetProductLocalizedFactsActionApi } from './apis/set-product-localized-facts-action.ts';
 import { SetProductLocalizedFactsRecoveryApi } from './apis/set-product-localized-facts-recovery.ts';
 import { SetProductManufacturerActionApi } from './apis/set-product-manufacturer-action.ts';
 import { SetProductManufacturerRecoveryApi } from './apis/set-product-manufacturer-recovery.ts';
+import { SetProductSupplementaryFactsActionApi } from './apis/set-product-supplementary-facts-action.ts';
+import { SetProductSupplementaryFactsRecoveryApi } from './apis/set-product-supplementary-facts-recovery.ts';
 import { SetProductTypeActionApi } from './apis/set-product-type-action.ts';
 import { SetProductTypeRecoveryApi } from './apis/set-product-type-recovery.ts';
 import { SetProductUnitTargetDivisibilityActionApi } from './apis/set-product-unit-target-divisibility-action.ts';
@@ -245,6 +255,8 @@ import { SkuLookupApi } from './apis/sku-lookup.ts';
 import { UpdateProductActionApi } from './apis/update-product-action.ts';
 import { UpdateProductRecoveryApi } from './apis/update-product-recovery.ts';
 import { VariantDetailApi } from './apis/variant-detail.ts';
+import { VariantCodesApi } from './apis/variant-codes.ts';
+import { VariantGtinAssignmentsApi } from './apis/variant-gtin-assignments.ts';
 import { VariantHistoryApi } from './apis/variant-history.ts';
 // </generated-governed-http-api-imports>
 import { ProductActionInvocationIdSchema } from './domain/product.ts';
@@ -286,6 +298,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof ActivatePackageOptionActionApi
   | typeof ActivatePackageOptionRecoveryApi
   | typeof AddProductCategoryAssignmentActionApi
+  | typeof SetProductCategoryAssignmentsActionApi
+  | typeof SetProductCategoryAssignmentsRecoveryApi
   | typeof AddProductCategoryAssignmentRecoveryApi
   | typeof AssertSizeEquivalenceActionApi
   | typeof AssertSizeEquivalenceRecoveryApi
@@ -300,6 +314,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof AssortmentSetCompositionV1Api
   | typeof BrandCurrentApi
   | typeof BrandHistoryApi
+  | typeof CatalogDocumentDisclosureApi
   | typeof CatalogDocumentCurrentApi
   | typeof CatalogMediaContentApi
   | typeof CatalogMediaCurrentApi
@@ -412,6 +427,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof ReactivateControlledAttributeValueActionApi
   | typeof ReactivateControlledAttributeValueRecoveryApi
   | typeof ReactivateProductActionApi
+  | typeof ReactivateProductCategoryActionApi
+  | typeof ReactivateProductCategoryRecoveryApi
   | typeof ReactivateProductRecoveryApi
   | typeof ReactivateVariantActionApi
   | typeof ReactivateVariantRecoveryApi
@@ -514,6 +531,13 @@ type CatalogApiGroups = GroupsOf<
   | typeof UpdateProductRecoveryApi
   | typeof VariantHistoryApi
   | typeof OwnerActionApprovalApi
+  | typeof ProductImportStateApi
+  | typeof ProductUnitsByCodeApi
+  | typeof SetProductSupplementaryFactsActionApi
+  | typeof SetProductSupplementaryFactsRecoveryApi
+  | typeof VariantCodesApi
+  | typeof VariantGtinAssignmentsApi
+  | typeof CatalogCategorySourceApi
 >;
 
 type CatalogApi = HttpApi.HttpApi<'CatalogApi', CatalogApiGroups>;
@@ -546,6 +570,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(BindInitialVariantSourceRecoveryApi)
   .addHttpApi(BrandCurrentApi)
   .addHttpApi(BrandHistoryApi)
+  .addHttpApi(CatalogCategorySourceApi)
+  .addHttpApi(CatalogDocumentDisclosureApi)
   .addHttpApi(CatalogDocumentCurrentApi)
   .addHttpApi(CatalogMediaContentApi)
   .addHttpApi(CatalogMediaCurrentApi)
@@ -646,11 +672,13 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ProductDetailApi)
   .addHttpApi(ProductHistoryApi)
   .addHttpApi(ProductPageApi)
+  .addHttpApi(ProductImportStateApi)
   .addHttpApi(ProductRelationshipCurrentApi)
   .addHttpApi(ProductRelationshipHistoryApi)
   .addHttpApi(ProductSizeCurrentApi)
   .addHttpApi(ProductTypeDetailApi)
   .addHttpApi(ProductUnitDetailApi)
+  .addHttpApi(ProductUnitsByCodeApi)
   .addHttpApi(ProductVariantSnapshotApi)
   .addHttpApi(PromotePackageDefinitionActionApi)
   .addHttpApi(PromotePackageDefinitionRecoveryApi)
@@ -663,6 +691,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ReactivateControlledAttributeValueActionApi)
   .addHttpApi(ReactivateControlledAttributeValueRecoveryApi)
   .addHttpApi(ReactivateProductActionApi)
+  .addHttpApi(ReactivateProductCategoryActionApi)
+  .addHttpApi(ReactivateProductCategoryRecoveryApi)
   .addHttpApi(ReactivateProductRecoveryApi)
   .addHttpApi(ReactivateVariantActionApi)
   .addHttpApi(ReactivateVariantRecoveryApi)
@@ -734,18 +764,22 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(SelectionStockMeaningApi)
   .addHttpApi(SetCompositionCurrentApi)
   .addHttpApi(SetCompositionHistoryApi)
-  .addHttpApi(SetPackageOptionTaxCategoryActionApi)
-  .addHttpApi(SetPackageOptionTaxCategoryRecoveryApi)
   .addHttpApi(SetPackageOptionNameActionApi)
   .addHttpApi(SetPackageOptionNameRecoveryApi)
+  .addHttpApi(SetPackageOptionTaxCategoryActionApi)
+  .addHttpApi(SetPackageOptionTaxCategoryRecoveryApi)
   .addHttpApi(SetProductAttributeValuesActionApi)
   .addHttpApi(SetProductAttributeValuesRecoveryApi)
   .addHttpApi(SetProductBrandActionApi)
   .addHttpApi(SetProductBrandRecoveryApi)
+  .addHttpApi(SetProductCategoryAssignmentsActionApi)
+  .addHttpApi(SetProductCategoryAssignmentsRecoveryApi)
   .addHttpApi(SetProductLocalizedFactsActionApi)
   .addHttpApi(SetProductLocalizedFactsRecoveryApi)
   .addHttpApi(SetProductManufacturerActionApi)
   .addHttpApi(SetProductManufacturerRecoveryApi)
+  .addHttpApi(SetProductSupplementaryFactsActionApi)
+  .addHttpApi(SetProductSupplementaryFactsRecoveryApi)
   .addHttpApi(SetProductTypeActionApi)
   .addHttpApi(SetProductTypeRecoveryApi)
   .addHttpApi(SetProductUnitTargetDivisibilityActionApi)
@@ -758,6 +792,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(UpdateProductActionApi)
   .addHttpApi(UpdateProductRecoveryApi)
   .addHttpApi(VariantDetailApi)
+  .addHttpApi(VariantCodesApi)
+  .addHttpApi(VariantGtinAssignmentsApi)
   .addHttpApi(VariantHistoryApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
@@ -967,11 +1003,27 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.catalog-category-source': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product-category',
+    permission: 'commerce.catalog.read.catalog-category-source',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.catalog-document-current': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'catalog-document',
     permission: 'commerce.catalog.read.catalog-document-current',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-document-disclosure': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'catalog-document',
+    permission: 'commerce.catalog.read.catalog-document-disclosure',
     scope: 'tenant',
     version: '1',
   },
@@ -1527,6 +1579,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.product-import-state': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.product-import-state',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.product-page': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -1572,6 +1632,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: productUnitBusinessTarget,
     permission: 'commerce.catalog.read.product-unit-detail',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.product-units-by-code': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.product-units-by-code',
     scope: 'tenant',
     version: '1',
   },
@@ -1628,6 +1696,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: controlledAttributeValueBusinessTarget,
     permission: 'commerce.catalog.read.reactivate-controlled-attribute-value-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.reactivate-product-category-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: productCategoryBusinessTarget,
+    permission: 'commerce.catalog.read.reactivate-product-category-recovery',
     scope: 'tenant',
     version: '1',
   },
@@ -1967,6 +2043,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.set-product-category-assignments-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.set-product-category-assignments-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.set-product-localized-facts-recovery': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -1980,6 +2064,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.set-product-manufacturer-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.set-product-supplementary-facts-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.set-product-supplementary-facts-recovery',
     scope: 'tenant',
     version: '1',
   },
@@ -2031,11 +2123,27 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.variant-codes': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.variant-codes',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.variant-detail': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'variant',
     permission: 'commerce.catalog.read.variant-detail',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.variant-gtin-assignments': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.variant-gtin-assignments',
     scope: 'tenant',
     version: '1',
   },
@@ -2351,6 +2459,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.reactivate-product-category': {
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: productCategoryBusinessTarget,
+    permission: 'commerce.catalog.reactivate-product-category',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.reactivate-variant': {
     accessKind: 'action',
     authorityBundle: 'CATALOG_LIFECYCLE_MANAGER',
@@ -2647,6 +2763,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.set-product-category-assignments': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.set-product-category-assignments',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.set-product-localized-facts': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2660,6 +2784,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'PRODUCT_EDITOR',
     businessTarget: 'product',
     permission: 'commerce.catalog.set-product-manufacturer',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.set-product-supplementary-facts': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.set-product-supplementary-facts',
     scope: 'tenant',
     version: '1',
   },
@@ -2723,6 +2855,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.promote-package-definition',
     'commerce.catalog.reactivate-brand',
     'commerce.catalog.reactivate-controlled-attribute-value',
+    'commerce.catalog.reactivate-product-category',
     'commerce.catalog.rename-attribute-definition',
     'commerce.catalog.rename-brand',
     'commerce.catalog.rename-controlled-attribute-value',
@@ -2774,6 +2907,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.change-local-override-recovery',
     'commerce.catalog.read.import-source-assertion-recovery',
     'commerce.catalog.read.release-local-override-recovery',
+    'commerce.catalog.read.catalog-document-disclosure',
     'commerce.catalog.read.catalog-document-current',
     'commerce.catalog.read.catalog-source-resolution',
     'commerce.catalog.read.external-target-resolution',
@@ -2797,6 +2931,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.assign-catalog-media-recovery',
     'commerce.catalog.read.assert-size-equivalence-recovery',
     'commerce.catalog.read.add-product-category-assignment-recovery',
+    'commerce.catalog.read.set-product-category-assignments-recovery',
     'commerce.catalog.read.activate-package-option-recovery',
     'commerce.catalog.read.activate-package-definition-recovery',
     'commerce.catalog.read.create-attribute-definition-recovery',
@@ -2825,6 +2960,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.publish-product-configuration-recovery',
     'commerce.catalog.read.reactivate-brand-recovery',
     'commerce.catalog.read.reactivate-controlled-attribute-value-recovery',
+    'commerce.catalog.read.reactivate-product-category-recovery',
     'commerce.catalog.read.reactivate-product-recovery',
     'commerce.catalog.read.reactivate-variant-recovery',
     'commerce.catalog.read.remove-catalog-media-recovery',
@@ -2845,6 +2981,12 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.set-product-attribute-values-recovery',
     'commerce.catalog.read.set-product-brand-recovery',
     'commerce.catalog.read.set-product-localized-facts-recovery',
+    'commerce.catalog.read.product-import-state',
+    'commerce.catalog.read.product-units-by-code',
+    'commerce.catalog.read.set-product-supplementary-facts-recovery',
+    'commerce.catalog.read.variant-codes',
+    'commerce.catalog.read.catalog-category-source',
+    'commerce.catalog.read.variant-gtin-assignments',
     'commerce.catalog.read.set-product-manufacturer-recovery',
     'commerce.catalog.read.set-product-type-recovery',
     'commerce.catalog.read.set-package-option-tax-category-recovery',
@@ -2911,6 +3053,7 @@ export const catalogAuthorityBundles = {
   PRODUCT_EDITOR: [
     bindInitialVariantSourcePermission,
     'commerce.catalog.add-product-category-assignment',
+    'commerce.catalog.set-product-category-assignments',
     'commerce.catalog.assign-catalog-media',
     'commerce.catalog.assign-sku',
     'commerce.catalog.change-product-manufacturer',
@@ -2947,6 +3090,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.set-product-attribute-values',
     'commerce.catalog.set-product-brand',
     'commerce.catalog.set-product-localized-facts',
+    'commerce.catalog.set-product-supplementary-facts',
     'commerce.catalog.set-product-manufacturer',
     'commerce.catalog.set-product-type',
     'commerce.catalog.set-variant-attribute-override',

@@ -1,0 +1,2 @@
+ALTER TABLE "commerce_customer_context"."customer_profiles" ADD COLUMN "note" text;--> statement-breakpoint
+ALTER TABLE "commerce_customer_context"."customer_profiles" ADD CONSTRAINT "ccc_profiles_note_ck" CHECK ("note" is null or ("note" = btrim("note") and length("note") between 1 and 2000));

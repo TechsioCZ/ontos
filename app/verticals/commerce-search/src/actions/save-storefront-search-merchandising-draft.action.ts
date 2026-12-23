@@ -18,6 +18,7 @@ import {
   InvocationConflict,
   StaleDraft,
 } from '../configuration/lifecycle/errors.ts';
+import { ConfigurationAuditEvidenceSchema } from '../configuration/lifecycle/audit-evidence.ts';
 import { makeConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 import type { ConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 
@@ -43,6 +44,9 @@ const handleSaveStorefrontSearchMerchandisingDraft = (
       target: payload.target,
     })
     .pipe(
+      Effect.tap(({ revisionId }) =>
+        context.services.draftAuditEvidence(revisionId).pipe(Effect.flatMap(context.recordAuditEvidence)),
+      ),
       Effect.catchTag('CONFIGURATION_NOT_FOUND', (cause) =>
         Effect.fail(new ConfigurationPersistenceUnavailable({ cause })),
       ),
@@ -66,6 +70,7 @@ export const saveStorefrontSearchMerchandisingDraftAction = defineAction(
     },
     accessTarget: (payload) => storefrontAccessTarget(payload.target.storefrontAppId),
     actionKey: 'commerce.search.save-storefront-search-merchandising-draft',
+    auditEvidenceSchema: ConfigurationAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: Schema.Union([
       ConfigurationPersistenceUnavailable,

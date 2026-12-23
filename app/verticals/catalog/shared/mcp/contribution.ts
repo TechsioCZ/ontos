@@ -44,6 +44,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Assign an SKU',
       },
     },
+    'set-product-category-assignments': {
+      title: {
+        cs: 'Nastavit kategorie produktu',
+        en: 'Set the categories of a product',
+      },
+    },
     // Owner-to-owner or enrolled source-workload integration action; never a general agent tool.
     'bind-initial-variant-source': OntosMcpHidden,
     'change-local-override': {
@@ -248,6 +254,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       title: {
         cs: 'Znovu aktivovat produkt',
         en: 'Reactivate a product',
+      },
+    },
+    'reactivate-product-category': {
+      title: {
+        cs: 'Obnovit kategorii produktů',
+        en: 'Reactivate a product category',
       },
     },
     'reactivate-variant': {
@@ -495,6 +507,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Set a product manufacturer',
       },
     },
+    'set-product-supplementary-facts': OntosMcpHidden,
     'set-product-type': {
       title: {
         cs: 'Nastavit typ produktu',
@@ -538,6 +551,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     en: 'Product catalog',
   },
   reads: {
+    // Introduced by main #2288; hidden until its agent tool text is designed.
     'activate-local-override-recovery': 'hidden',
     'activate-package-definition-recovery': 'hidden',
     'activate-package-option-recovery': 'hidden',
@@ -550,6 +564,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'assortment-product-current': 'hidden',
     'assortment-selection-assessment-v1': 'hidden',
     'assortment-set-composition-v1': 'hidden',
+    'catalog-document-disclosure': OntosMcpHidden,
+    'set-product-category-assignments-recovery': 'hidden',
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'attribute-definition-detail': {
       title: {
@@ -570,6 +586,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Brand history',
       },
     },
+    'catalog-category-source': OntosMcpHidden,
     'catalog-document-current': {
       title: {
         cs: 'Aktuální dokumenty katalogu',
@@ -807,6 +824,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'quantity-preparation': 'hidden',
     'reactivate-brand-recovery': 'hidden',
     'reactivate-controlled-attribute-value-recovery': 'hidden',
+    'reactivate-product-category-recovery': 'hidden',
     'reactivate-product-recovery': 'hidden',
     'reactivate-variant-recovery': 'hidden',
     'release-local-override-recovery': 'hidden',
@@ -860,7 +878,11 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'set-product-attribute-values-recovery': 'hidden',
     'set-product-brand-recovery': 'hidden',
     'set-product-localized-facts-recovery': 'hidden',
+    // Enrolled source-workload integration reads; never general agent tools.
+    'product-import-state': OntosMcpHidden,
+    'product-units-by-code': OntosMcpHidden,
     'set-product-manufacturer-recovery': 'hidden',
+    'set-product-supplementary-facts-recovery': 'hidden',
     'set-product-type-recovery': 'hidden',
     'set-product-unit-target-divisibility-recovery': 'hidden',
     'set-variant-attribute-override-recovery': 'hidden',
@@ -872,12 +894,14 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'update-product-recovery': 'hidden',
+    'variant-codes': OntosMcpHidden,
     'variant-detail': {
       title: {
         cs: 'Detail varianty',
         en: 'Variant details',
       },
     },
+    'variant-gtin-assignments': OntosMcpHidden,
     'variant-history': {
       title: {
         cs: 'Historie varianty',

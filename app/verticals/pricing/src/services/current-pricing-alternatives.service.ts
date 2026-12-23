@@ -14,7 +14,7 @@ import {
   PricingUnitBasisSchema,
 } from '@app/pricing-contracts/pricing-decision';
 import type { PricingLine, PricingNoApplicablePrice } from '@app/pricing-contracts/pricing-decision';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema, Semaphore } from 'effect';
 
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead } from '../integrations/current-pricing-decision-owner-final-fence.ts';
 import { currentPricingDecisionWholeEvaluationPerRead } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
@@ -35,6 +35,7 @@ import type { CurrentPricingDecisionSubjectAuthorityVerified } from './current-p
 
 type ScopedEvaluation = ReturnType<NonNullable<CurrentPricingDecisionEvaluationFactoryService['makeScoped']>>;
 
+const independentAlternatives = { concurrency: 3 } as const;
 const incomplete = { kind: 'incomplete' } as const;
 const unavailable = { kind: 'unavailable' } as const;
 const sameDecision = Schema.toEquivalence(PricingDecisionSchema);
@@ -175,8 +176,25 @@ const guardedClock = (initial: string) => {
     });
 };
 
+const sameValidity = (
+  a: CurrentPricingDecisionSubjectAuthorityVerified,
+  b: CurrentPricingDecisionSubjectAuthorityVerified,
+) =>
+  a.evidence.currentness.validFrom === b.evidence.currentness.validFrom &&
+  a.evidence.currentness.validTo === b.evidence.currentness.validTo;
+
+const confirmationTargets = (
+  purchases: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
+  absent: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
+) => {
+  const [first] = absent;
+  return first !== undefined && purchases.every((purchase) => sameValidity(first, purchase)) ? [first] : absent;
+};
+
+type PublishedPrice = CurrentPricingDecisionResolvedEvaluation & { readonly fencedFrom: string };
+
 const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* confirmAtCut(
-  { materialEvidence, projection }: CurrentPricingDecisionResolvedEvaluation,
+  { fencedFrom, materialEvidence, projection }: PublishedPrice,
   purchase: CurrentPricingDecisionSubjectAuthorityVerified | undefined,
   confirmThrough: ScopedEvaluation['confirmThrough'],
   cut: string,
@@ -196,14 +214,18 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
     line.occurrenceId !== choice.occurrenceId ||
     request.ownerFenceRequest === undefined
   ) {
-    return null;
+    return yield* Effect.fail(unavailable);
   }
-  const [dispatchedAt, confirmedThrough, returnedAt] = yield* Effect.all(
-    [readClock(), confirmThrough(request), readClock()],
-    { concurrency: 1 },
-  );
-  if (confirmedThrough < cut || confirmedThrough < dispatchedAt || confirmedThrough > returnedAt) {
-    return null;
+  // Only a publication dispatched after all accepted proofs were observed can cover the cut.
+  // If a retry advanced the cut, repeat the complete two-phase fence on this exact material.
+  if (fencedFrom < cut) {
+    const [dispatchedAt, confirmedThrough, returnedAt] = yield* Effect.all(
+      [readClock(), confirmThrough(request), readClock()],
+      { concurrency: 1 },
+    );
+    if (confirmedThrough < cut || confirmedThrough < dispatchedAt || confirmedThrough > returnedAt) {
+      return yield* Effect.fail(unavailable);
+    }
   }
   const [nextApplicabilityBoundary] = [
     purchase.evidence.currentness.validTo,
@@ -226,6 +248,32 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
   return nextApplicabilityBoundary === undefined ? price : { ...price, nextApplicabilityBoundary };
 });
 
+const verifyPurchasesForRead = Effect.fn('Pricing.verifyPurchasesForRead')(function* verifyPurchasesForRead(
+  scope: OperationalScope,
+  compositionRevision: string,
+  readClock: () => Effect.Effect<string, typeof unavailable>,
+) {
+  const trusted = yield* resolveCurrentPricingDecisionTrustedScope(scope);
+  const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
+    yield* CurrentPricingDecisionCustomerContextGatewayIssuer,
+    scope.correlationId,
+    compositionRevision,
+  );
+  return Effect.fn('Pricing.verifyAlternativePurchase')(function* verifyPurchase(
+    request: CurrentPricingDecisionRequest,
+  ) {
+    yield* readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope);
+    const dispatchedAt = yield* readClock();
+    const purchase = yield* verifyCurrentPricingDecisionSubject(request, trusted, authority.verify);
+    const returnedAt = yield* readClock();
+    const { observedAt } = purchase.evidence.currentness;
+    if (observedAt < dispatchedAt || observedAt > returnedAt) {
+      return yield* Effect.fail(unavailable);
+    }
+    return purchase;
+  });
+});
+
 export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurrentAlternatives')(
   function* prepareAlternatives(
     inputRequests: readonly CurrentPricingDecisionRequest[],
@@ -245,29 +293,8 @@ export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurre
     if (makeScoped === undefined) {
       return unavailable;
     }
-    const trusted = yield* resolveCurrentPricingDecisionTrustedScope(scope);
-    const authority = currentPricingDecisionCustomerContextSubjectAuthorityForIssuer(
-      yield* CurrentPricingDecisionCustomerContextGatewayIssuer,
-      scope.correlationId,
-      compositionRevision,
-    );
-    // Core checks the exact receiving scope against the active Read lease. The CCC adapter issues
-    // a fresh assertion on every verification, even when two purchases name the same context.
-    const purchases = yield* Effect.forEach(
-      requests.value,
-      Effect.fn('Pricing.verifyAlternativePurchase')(function* verifyPurchase(request) {
-        yield* readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope);
-        const dispatchedAt = yield* readClock();
-        const purchase = yield* verifyCurrentPricingDecisionSubject(request, trusted, authority.verify);
-        const returnedAt = yield* readClock();
-        const { observedAt } = purchase.evidence.currentness;
-        if (observedAt < dispatchedAt || observedAt > returnedAt) {
-          return yield* Effect.fail(unavailable);
-        }
-        return purchase;
-      }),
-      { concurrency: 1 },
-    );
+    const verifyPurchase = yield* verifyPurchasesForRead(scope, compositionRevision, readClock);
+    const purchases = yield* Effect.forEach(requests.value, verifyPurchase, independentAlternatives);
     const preparedAt = yield* readClock();
     if (!currentForSameSubject(purchases, scope, preparedAt)) {
       return incomplete;
@@ -286,14 +313,7 @@ export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurre
 
 export type PreparedPricingAlternatives = Effect.Success<ReturnType<typeof prepareCurrentPricingAlternatives>>;
 
-/** Each choice gets its own whole evaluation. Only short Pricing reads hold a connection. */
-/**
- * A list is not a purchase. Keep the entire ordinary evaluation (including retries, discounts and
- * promotions) inside each alternative. The transaction and its scoped owner fence are shared,
- * never the material of two candidates. No partial amount escapes if a proof cannot be replayed. A purchase the
- * ordinary evaluation proves has no applicable price is answered as such, beside the others' prices; it is a fact
- * about that purchase, not a gap in the set, and is never a zero.
- */
+/** Each choice keeps its own complete attempt and retries. Only short Pricing reads hold a connection. */
 export const makeCurrentPricingAlternativesEvaluator = (
   wholeEvaluationPerRead: typeof currentPricingDecisionWholeEvaluationPerRead,
   pricingOwnerFinalFencePerRead: typeof pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead,
@@ -321,21 +341,25 @@ export const makeCurrentPricingAlternativesEvaluator = (
       if (makeScoped === undefined) {
         return unavailable;
       }
+      // Share a single SQL lane across evaluation and replay. Waiting is interruptible; an issued
+      // owner transaction must settle before the next one starts. Remote calls never hold the lane.
+      const lane = yield* Semaphore.make(1);
+      const serialized: ReadOwnerTransaction = (read) => lane.withPermit(Effect.uninterruptible(transaction(read)));
       const source = yield* wholeEvaluationPerRead(
-        transaction,
+        serialized,
         scope,
         compositionRevision,
         currentPricingAlternativesRequirements,
       );
-      const gateway = pricingOwnerFinalFencePerRead(transaction, scope, compositionRevision);
-      const { confirmThrough, evaluation } = makeScoped(
+      const gateway = pricingOwnerFinalFencePerRead(serialized, scope, compositionRevision);
+      const { confirmThrough, prepare } = makeScoped(
         source,
         gateway,
         compositionRevision,
         scope,
         currentPricingAlternativesRequirements,
       );
-      const evaluatePurchase = Effect.fn('Pricing.evaluateAlternative')(function* evaluatePurchase({
+      const preparePurchase = Effect.fn('Pricing.prepareAlternative')(function* preparePurchase({
         evidence,
         input,
       }: CurrentPricingDecisionSubjectAuthorityVerified) {
@@ -349,27 +373,48 @@ export const makeCurrentPricingAlternativesEvaluator = (
         if (validUntil !== undefined && dispatchedAt >= validUntil) {
           return yield* Effect.fail(unavailable);
         }
-        const [result, returnedAt] = yield* Effect.all(
-          [
-            evaluation.evaluate(input.request, {
-              purchaseContextEvidence: evidence,
-              sellingLegalEntityId: input.scope.sellingLegalEntityId,
-              tenantId: scope.tenantId,
-            }),
-            readClock(),
-          ],
-          { concurrency: 1 },
-        );
-        // A price or an absence is proven by this evaluation only.
-        const proven = provenWithin(result, dispatchedAt);
-        if (proven === undefined || proven < dispatchedAt || proven > returnedAt) {
-          return yield* Effect.fail(unavailable);
-        }
-        return result;
+        const { publish } = yield* prepare(input.request, {
+          purchaseContextEvidence: evidence,
+          sellingLegalEntityId: input.scope.sellingLegalEntityId,
+          tenantId: scope.tenantId,
+        });
+        const finish = Effect.gen(function* publishAlternative() {
+          const startedAt = yield* readClock();
+          if ((validTo !== null && startedAt >= validTo) || (validUntil !== undefined && startedAt >= validUntil)) {
+            return yield* Effect.fail(unavailable);
+          }
+          const { confirmedThrough, result } = yield* publish;
+          const returnedAt = yield* readClock();
+          const proven = provenWithin(result, dispatchedAt);
+          if (proven === undefined || proven < dispatchedAt || proven > returnedAt) {
+            return yield* Effect.fail(unavailable);
+          }
+          if (result.kind === 'PRICE_RESOLVED') {
+            if (
+              confirmedThrough === undefined ||
+              confirmedThrough < startedAt ||
+              confirmedThrough < proven ||
+              confirmedThrough > returnedAt
+            ) {
+              return yield* Effect.fail(unavailable);
+            }
+            return { ...result, fencedFrom: startedAt };
+          }
+          const { outcome } = result;
+          if (outcome.outcome !== 'NO_APPLICABLE_PRICE' || !sameDecision(input.request.decision, outcome.decision)) {
+            return yield* Effect.fail(unavailable);
+          }
+          return { kind: result.kind, outcome } as const;
+        });
+        return { finish };
       });
-      const results = yield* Effect.forEach(purchases, (purchase) => evaluatePurchase(purchase), { concurrency: 1 });
+      // Overlap first reads so an unpriced selection need not wait for a priced sibling's
+      // entire evaluation. Concurrent profile lookups can join the same in-flight question.
+      // SQL still has one permit; issuance, publication and replay stay bounded to three.
+      const attempts = yield* Effect.forEach(purchases, (purchase) => preparePurchase(purchase), { concurrency: 6 });
+      const results = yield* Effect.forEach(attempts, ({ finish }) => finish, independentAlternatives);
       // A proven absence answers its own purchase and no other; every other non-resolved outcome withholds the set.
-      const resolved: [CurrentPricingDecisionResolvedEvaluation, CurrentPricingDecisionSubjectAuthorityVerified][] = [];
+      const resolved: [PublishedPrice, CurrentPricingDecisionSubjectAuthorityVerified][] = [];
       const absences: [PricingNoApplicablePrice, CurrentPricingDecisionSubjectAuthorityVerified][] = [];
       for (const [index, result] of results.entries()) {
         const purchase = purchases[index];
@@ -378,13 +423,8 @@ export const makeCurrentPricingAlternativesEvaluator = (
         }
         if (result.kind === 'PRICE_RESOLVED') {
           resolved.push([result, purchase]);
-        } else if (
-          result.outcome.outcome === 'NO_APPLICABLE_PRICE' &&
-          sameDecision(purchase.input.request.decision, result.outcome.decision)
-        ) {
-          absences.push([result.outcome, purchase]);
         } else {
-          return unavailable;
+          absences.push([result.outcome, purchase]);
         }
       }
 
@@ -399,14 +439,17 @@ export const makeCurrentPricingAlternativesEvaluator = (
         return unavailable;
       }
       const cut = proofs.toSorted().at(-1);
-      if (cut === undefined) {
+      const beforeReplay = yield* readClock();
+      if (
+        cut === undefined ||
+        !currentForSameSubject(purchases, scope, beforeReplay) ||
+        !comparable(
+          purchases.map(({ input }) => input.request),
+          beforeReplay,
+        )
+      ) {
         return unavailable;
       }
-      const prices = yield* Effect.forEach(
-        resolved,
-        ([result, purchase]) => confirmAtCut(result, purchase, confirmThrough, cut, readClock),
-        { concurrency: 1 },
-      );
       // An absence proven before the cut is proven again after it, on unchanged material: a price that started, or any
       // changed material, leaves no answer rather than a stale absence.
       const confirmAbsence = Effect.fnUntraced(function* confirmAbsence([
@@ -416,20 +459,15 @@ export const makeCurrentPricingAlternativesEvaluator = (
         const [choice] = purchase.input.request.decision.lines;
         let confirmed = outcome;
         if ((provenAt(outcome) ?? '') < cut) {
-          const again = yield* evaluatePurchase(purchase);
-          if (
-            again.kind === 'PRICE_RESOLVED' ||
-            again.outcome.outcome !== 'NO_APPLICABLE_PRICE' ||
-            !sameDecision(purchase.input.request.decision, again.outcome.decision) ||
-            absenceMaterial(again.outcome) !== absenceMaterial(outcome)
-          ) {
-            return null;
+          const again = yield* preparePurchase(purchase).pipe(Effect.flatMap(({ finish }) => finish));
+          if (again.kind === 'PRICE_RESOLVED' || absenceMaterial(again.outcome) !== absenceMaterial(outcome)) {
+            return yield* Effect.fail(unavailable);
           }
           confirmed = again.outcome;
         }
         const observedAt = provenAt(confirmed);
         if (choice === undefined || observedAt === undefined || observedAt < cut) {
-          return null;
+          return yield* Effect.fail(unavailable);
         }
         const boundaries = [
           purchase.evidence.currentness.validTo,
@@ -438,15 +476,49 @@ export const makeCurrentPricingAlternativesEvaluator = (
           ...absenceBoundaries(confirmed),
         ].flatMap((instant) => (instant === null || instant === undefined ? [] : [canonicalInstant(instant)]));
         if (!boundaries.every((instant) => instant !== undefined)) {
-          return null;
+          return yield* Effect.fail(unavailable);
         }
         const [nextApplicabilityBoundary] = boundaries.toSorted();
         const absent = { observedAt, occurrenceId: choice.occurrenceId };
         return nextApplicabilityBoundary === undefined ? absent : { ...absent, nextApplicabilityBoundary };
       });
-      const noApplicablePrice = yield* Effect.forEach(absences, confirmAbsence, { concurrency: 1 });
-      if (!prices.every((price) => price !== null) || !noApplicablePrice.every((absent) => absent !== null)) {
-        return unavailable;
+      // All replays depend on the same cut, not on each other. Let an early absence use a freed
+      // slot instead of waiting for the slowest price fence. SQL still has one permit.
+      const replayed = yield* Effect.all(
+        [
+          ...resolved.map(([result, purchase]) =>
+            confirmAtCut(result, purchase, confirmThrough, cut, readClock).pipe(Effect.map((price) => ({ price }))),
+          ),
+          ...absences.map((entry) => confirmAbsence(entry).pipe(Effect.map((absent) => ({ absent })))),
+        ],
+        independentAlternatives,
+      );
+      const prices = replayed.flatMap((answer) => ('price' in answer ? [answer.price] : []));
+      const noApplicablePrice = replayed.flatMap((answer) => ('absent' in answer ? [answer.absent] : []));
+      // Unlike a price fence, an exact absence does not confirm CCC rights. The verified subject,
+      // trusted principal and comparable decisions bind every CCC input; only validity can differ.
+      if (absences.length > 0) {
+        const verifyPurchase = yield* verifyPurchasesForRead(scope, compositionRevision, readClock);
+        const targets = confirmationTargets(
+          purchases,
+          absences.map(([, purchase]) => purchase),
+        );
+        yield* Effect.forEach(
+          targets,
+          Effect.fn('Pricing.confirmAbsentPurchaseSubject')(function* confirmSubject(
+            purchase: CurrentPricingDecisionSubjectAuthorityVerified,
+          ) {
+            const fresh = yield* verifyPurchase(purchase.input.request);
+            if (
+              !sameValidity(purchase, fresh) ||
+              !currentForSameSubject([purchase, fresh], scope, yield* readClock())
+            ) {
+              return yield* Effect.fail(unavailable);
+            }
+            return fresh;
+          }),
+          { ...independentAlternatives, discard: true },
+        );
       }
       const now = yield* readClock();
       const ended =

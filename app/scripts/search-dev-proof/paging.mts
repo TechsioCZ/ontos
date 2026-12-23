@@ -7,13 +7,23 @@ import {
   StorefrontSearchResultsSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type { StorefrontSearchFacets } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { leakedIn } from './disclosure.mts';
 import { httpStatusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { readAnswered } from './outcomes.mts';
 import type { AvailabilityTally, GuestRead } from './outcomes.mts';
 import { check, record } from './report.mts';
 import { STOREFRONT_LOCALE } from './seed.mts';
-import { browseQuestion, judgeListing, judged, listingOf, passOrFail, sameMembers } from './settle.mts';
+import {
+  browseQuestion,
+  judgeListing,
+  judged,
+  listingOf,
+  passOrFail,
+  recordSettled,
+  sameMembers,
+  settle,
+} from './settle.mts';
 import type { Judgement, Listing } from './settle.mts';
 
 /*
@@ -56,6 +66,8 @@ export type PairReading =
       readonly sort: string;
       readonly total: number;
     };
+
+type PageReading = Extract<PairReading, { readonly kind: 'page' }>;
 
 type FullProducts = Extract<typeof StorefrontSearchResultsSchema.Type, { readonly state: 'results' }>['products'];
 
@@ -117,11 +129,7 @@ export const judgeFirstPages = (first: PairReading, againAsked: boolean, expecte
 };
 
 /** The second page completes the set: same total, sort and facets, distinct Products, no further page. */
-export const judgeSecondPage = (
-  first: Extract<PairReading, { readonly kind: 'page' }>,
-  second: PairReading,
-  expected: readonly string[],
-): Judgement => {
+export const judgeSecondPage = (first: PageReading, second: PairReading, expected: readonly string[]): Judgement => {
   if (second.kind !== 'page') {
     return judged('FAIL', { ...second.fields, reading: second.kind });
   }
@@ -166,6 +174,56 @@ const recordPaging = (step: string, expected: string, judgement: Judgement, stat
     }),
   );
 
+const changedFilter = 'changed Category filter restarts';
+const changedLanguage = 'changed language restarts';
+const blockChanges = Effect.forEach(
+  [changedFilter, changedLanguage],
+  (step) => recordPaging(step, 'the unchanged listing cursor serving the second page again', judged('BLOCKED', {})),
+  { discard: true },
+);
+const listedIds = (answer: Exchange) =>
+  Option.map(listingOf(answer), (page) => page.items.map(({ productId }) => productId));
+
+/**
+ * The first listing cursor, which already served the second page, replayed under another filter and another language.
+ * Only a cursor that still serves that page unchanged makes their refusal mean anything: a cursor good once would
+ * refuse every replay. Without it both are BLOCKED.
+ */
+const replayChanges = (input: PagingInput, question: JsonBody, first: PageReading, control: Judgement) =>
+  Effect.gen(function* changes() {
+    const cursor = first.listingCursor;
+    const base = { ...question, facets: true };
+    // Each replay waits out a declared 503 or a lane catching up, as every other question does.
+    const ask = (body: JsonBody) =>
+      readAnswered(input.read, 'listing', body, input.timeout, input.tally).pipe(Effect.map(({ answer }) => answer));
+    const seen = new Set(first.ids);
+    const rest = input.productIds.filter((id) => !seen.has(id));
+    const unchanged = control.verdict === 'PASS' && cursor !== undefined ? yield* ask({ ...base, cursor }) : undefined;
+    if (
+      cursor === undefined ||
+      unchanged === undefined ||
+      !Option.exists(listedIds(unchanged), (ids) => sameMembers(ids, rest))
+    ) {
+      yield* blockChanges;
+      return;
+    }
+    const filtered = yield* ask({ ...base, cursor, filters: { categoryIds: [input.categoryId] } });
+    yield* recordPaging(changedFilter, RESTART, judgeRestart(filtered), filtered.status);
+    const english = { ...base, locale: 'en' };
+    const fresh = yield* ask(english);
+    if (Option.isNone(listingOf(fresh))) {
+      yield* recordPaging(
+        changedLanguage,
+        'en not served: need a valid English listing',
+        judged(fresh.status === 400 || fresh.status === 404 ? 'BLOCKED' : 'FAIL', {}),
+        fresh.status,
+      );
+      return;
+    }
+    const replay = yield* ask({ ...english, cursor });
+    yield* recordPaging(changedLanguage, RESTART, judgeRestart(replay), replay.status);
+  });
+
 export const runPagingChecks = (input: PagingInput) =>
   Effect.gen(function* paging() {
     const { productIds, query, read, tally, timeout } = input;
@@ -197,13 +255,15 @@ export const runPagingChecks = (input: PagingInput) =>
     );
     if (first.kind !== 'page' || first.fullCursor === undefined || first.listingCursor === undefined) {
       yield* recordPaging('second pages', 'a consistent first page to continue', judged('BLOCKED', {}));
+      yield* blockChanges;
       return;
     }
     const second = yield* askPair(limit, { full: first.fullCursor, listing: first.listingCursor });
+    const control = judgeSecondPage(first, second, productIds);
     yield* recordPaging(
       'second pages complete the run Products',
       'the same total, sort and facets; distinct Products completing the set; no further page',
-      judgeSecondPage(first, second, productIds),
+      control,
     );
     // Only the operation binding changes: this exact cursor continues Full Search.
     const refused = yield* read('listing', { ...question, cursor: first.fullCursor, facets: true });
@@ -213,6 +273,7 @@ export const runPagingChecks = (input: PagingInput) =>
       judgeRestart(refused),
       refused.status,
     );
+    yield* replayChanges(input, question, first, control);
     const filtered = yield* ask('listing', browseQuestion(STOREFRONT_LOCALE, [input.categoryId], query));
     yield* recordPaging(
       'the run Category filter counts and lists the same Products',
@@ -223,5 +284,98 @@ export const runPagingChecks = (input: PagingInput) =>
         productIds,
       }),
       filtered.status,
+    );
+  });
+
+interface InvalidationInput<R> extends Omit<PagingInput, 'categoryId'> {
+  readonly hide: (id: string) => Effect.Effect<boolean, never, R>;
+}
+const invalidation = 'withdrawn Product cannot continue on the old cursor';
+const safeReplay = (answer: Exchange, hidden: string) => {
+  const clean = leakedIn(answer, [hidden]).length === 0;
+  const restarted = judgeRestart(answer).verdict === 'PASS';
+  const exhausted = Option.exists(
+    listingOf(answer),
+    (page) => page.items.length === 0 && page.nextCursor === undefined && page.total === 1 && page.facets === undefined,
+  );
+  return passOrFail(clean && (restarted || exhausted), { clean, exhausted, restarted });
+};
+/**
+ * A Product withdrawn between pages (#1629, #1685): a limit-one listing of the two visible run Products must serve the
+ * second on its cursor, twice; then Assortment denies that Product and a new listing must count only the first. The
+ * old cursor must then restart, or end on an empty page whose total is that one Product, so the pages still add up
+ * to exactly what the Guest may see; it never names the denied Product.
+ */
+export const runInvalidation = <R,>(input: InvalidationInput<R>) =>
+  Effect.gen(function* invalidate() {
+    const { productIds, query, read, tally, timeout } = input;
+    const question = { limit: 1, locale: STOREFRONT_LOCALE, query };
+    const initial = yield* readAnswered(read, 'listing', question, timeout, tally);
+    const page = Option.getOrUndefined(listingOf(initial.answer));
+    const shown = page?.items[0]?.productId;
+    const hidden = productIds.find((id) => id !== shown);
+    if (
+      shown === undefined ||
+      hidden === undefined ||
+      !productIds.includes(shown) ||
+      page?.items.length !== 1 ||
+      page.total !== 2 ||
+      page.nextCursor === undefined
+    ) {
+      yield* recordPaging(
+        invalidation,
+        'a limit-one page of two run Products with a cursor',
+        judged('BLOCKED', {}),
+        initial.answer.status,
+      );
+      return;
+    }
+    const continuation = { ...question, cursor: page.nextCursor };
+    const ask = (body: JsonBody) =>
+      readAnswered(read, 'listing', body, timeout, tally).pipe(Effect.map(({ answer }) => answer));
+    const servesHidden = (answer: Exchange) =>
+      Option.exists(
+        listingOf(answer),
+        (next) =>
+          next.items.length === 1 &&
+          next.items[0]?.productId === hidden &&
+          next.total === 2 &&
+          next.nextCursor === undefined,
+      );
+    // Asked twice: a cursor good only once would refuse the replay after the DENY whatever the DENY did.
+    const control = yield* ask(continuation);
+    const again = servesHidden(control) ? yield* ask(continuation) : control;
+    if (!servesHidden(control) || !servesHidden(again)) {
+      yield* recordPaging(
+        invalidation,
+        'the cursor serves the Product about to be hidden, twice',
+        judged('BLOCKED', {}),
+        again.status,
+      );
+      return;
+    }
+    if (!(yield* input.hide(hidden))) {
+      yield* recordPaging(invalidation, 'Assortment commits the run DENY', judged('BLOCKED', {}));
+      return;
+    }
+    const fresh = yield* settle(
+      read,
+      'listing',
+      question,
+      (answer) => judgeListing(answer, { productIds: [shown] }),
+      timeout,
+      tally,
+    );
+    yield* recordSettled('paging: DENY leaves only the first Product', 'one visible Product counted once', fresh);
+    if (fresh.judgement.verdict !== 'PASS') {
+      yield* recordPaging(invalidation, 'DENY visible on a new listing', judged('BLOCKED', {}));
+      return;
+    }
+    const replay = yield* ask(continuation);
+    yield* recordPaging(
+      invalidation,
+      'restart or exhausted page with current total',
+      safeReplay(replay, hidden),
+      replay.status,
     );
   });

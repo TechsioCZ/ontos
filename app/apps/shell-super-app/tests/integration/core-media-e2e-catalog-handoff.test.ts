@@ -44,6 +44,7 @@ import {
   reservationPayload,
   rowOf,
 } from '../support/core-media-e2e-steps.ts';
+import { observeOutcome, observeOutcomes } from '../../../../scripts/integration/support/core-media-observations.mts';
 
 /*
  * EVIDENCE: the Catalog Current handoff, acceptance statement 7 of #1428, as far as ONE world can honestly run it.
@@ -286,7 +287,7 @@ const readyAsset = Effect.fn('CoreMediaE2e.chainReadyAsset')(function* readyAsse
   const id = reserved.mediaAssetRef.resourceId;
   const stored = yield* putBytes(edge, uploader, id, bytes);
   expect(stored.status, new TextDecoder().decode(stored.bytes)).toBe(200);
-  return id;
+  return { id, status: stored.status };
 });
 
 /** What the requester's Catalog read gets back: the typed outcome of its call, run on the consumer host. */
@@ -345,9 +346,23 @@ const kindsOf = (answer: typeof ConsumerResultSchema.Type): readonly string[] =>
 const entryFor = (answer: typeof ConsumerResultSchema.Type, mediaAssetId: string) =>
   entriesOf(answer).find((entry) => entry.resourceRef.resourceId === mediaAssetId);
 
+const kindFor = (answer: typeof ConsumerResultSchema.Type, mediaAssetId: string): string =>
+  entryFor(answer, mediaAssetId)?.kind ?? 'MISSING';
+
 /** The same bytes with one byte changed: another object of the same length. */
 const withByteChanged = (original: Uint8Array<ArrayBuffer>, index: number) =>
   original.map((byte, at) => (at === index ? (byte + 1) % 256 : byte));
+
+/** One answer of the chain, kept entry by entry. */
+const observeKinds = (
+  ctx: Parameters<typeof observeOutcome>[0],
+  label: string,
+  answer: { readonly kinds: readonly string[]; readonly outcome: string },
+  expected: readonly string[],
+) => {
+  observeOutcome(ctx, `${label}, call outcome`, 'Ok', answer.outcome);
+  observeOutcomes(ctx, `${label}, kind`, expected, answer.kinds);
+};
 
 /** What the requester's read answers for these assets, as the outcome and the kind of each entry. */
 const kindsAnswered = Effect.fn('CoreMediaE2e.chainKinds')(function* kindsAnswered(
@@ -383,8 +398,15 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 const relayed: RelayedRequester = { principal: Option.none() };
                 const route = yield* moduleRouteOver(world, edge, relayed);
 
-                const companyless = yield* readyAsset(world, edge, uploader, patternBytes(70_001), 'chain-companyless');
-                const ownCompany = yield* readyAsset(
+                const companylessAsset = yield* readyAsset(
+                  world,
+                  edge,
+                  uploader,
+                  patternBytes(70_001),
+                  'chain-companyless',
+                );
+                const companyless = companylessAsset.id;
+                const ownCompanyAsset = yield* readyAsset(
                   world,
                   edge,
                   owner,
@@ -392,6 +414,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                   'chain-company-a',
                   world.legalEntityId,
                 );
+                const ownCompany = ownCompanyAsset.id;
                 // Another company of the same tenant: a fixture row (throwaway database), and an asset stamped with it.
                 const companyB = '8b1f0c3e-6d1a-4f6e-9a55-2f3b6c1d7e90';
                 yield* world.admin.unsafe(
@@ -399,7 +422,20 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                    values ($1::uuid, $2::uuid, 'E2E other company', 'CZ', 'E2E-OTHER-COMPANY', 'active')`,
                   [companyB, world.tenantId],
                 );
-                const otherCompany = yield* readyAsset(world, edge, uploader, patternBytes(70_003), 'chain-company-b');
+                const otherCompanyAsset = yield* readyAsset(
+                  world,
+                  edge,
+                  uploader,
+                  patternBytes(70_003),
+                  'chain-company-b',
+                );
+                const otherCompany = otherCompanyAsset.id;
+                observeOutcomes(
+                  ctx,
+                  'byte upload of the three assets',
+                  [200, 200, 200],
+                  [companylessAsset.status, ownCompanyAsset.status, otherCompanyAsset.status],
+                );
                 yield* world.admin.unsafe(
                   `update core.media_assets set legal_entity_id = $1::uuid where media_asset_id = $2::uuid`,
                   [companyB, otherCompany],
@@ -417,21 +453,33 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
 
                 // No company selected: the whole tenant, every company's assets answer.
                 const tenantWide = yield* askAs(world, route, relayed, asker, ids);
-                expect(tenantWide.outcome).toBe('Ok');
-                expect(kindsOf(tenantWide)).toEqual([
-                  'AVAILABLE',
-                  'AVAILABLE',
-                  'AVAILABLE',
-                  'CURRENT_UNVERIFIED',
-                  'ABSENT',
-                ]);
+                observeOutcome(ctx, 'tenant wide call outcome', 'Ok', tenantWide.outcome);
+                observeOutcomes(
+                  ctx,
+                  'tenant wide Current kind',
+                  ['AVAILABLE', 'AVAILABLE', 'AVAILABLE', 'CURRENT_UNVERIFIED', 'ABSENT'],
+                  kindsOf(tenantWide),
+                );
                 // The owner selects company A: A's own and company-less assets answer, company B's is ABSENT exactly like
                 // an asset that never existed (no new outcome, no existence oracle across companies).
                 const selected = yield* askAs(world, route, relayed, owner, ids, {
                   legalEntityId: world.legalEntityId,
                 });
-                expect(selected.outcome).toBe('Ok');
-                expect(kindsOf(selected)).toEqual(['AVAILABLE', 'AVAILABLE', 'ABSENT', 'CURRENT_UNVERIFIED', 'ABSENT']);
+                observeOutcome(ctx, 'company selected call outcome', 'Ok', selected.outcome);
+                observeOutcomes(
+                  ctx,
+                  'company selected Current kind',
+                  ['AVAILABLE', 'AVAILABLE', 'ABSENT', 'CURRENT_UNVERIFIED', 'ABSENT'],
+                  kindsOf(selected),
+                );
+                observeOutcome(ctx, 'Current of another company asset', 'ABSENT', kindFor(selected, otherCompany));
+                observeOutcome(ctx, 'Current of an unknown asset', 'ABSENT', kindFor(selected, unknown));
+                observeOutcomes(
+                  ctx,
+                  'company selected entries name the asked assets',
+                  [true, true, true, true, true],
+                  entriesOf(selected).map((entry, index) => entry.resourceRef.resourceId === ids[index]),
+                );
                 expect(entryFor(selected, otherCompany)).toEqual({
                   kind: 'ABSENT',
                   resourceRef: refOf(world.tenantId, otherCompany),
@@ -441,6 +489,13 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                   resourceRef: refOf(world.tenantId, unknown),
                 });
                 // Current V1: revision 1, the exact ref, no revision id.
+                const v1 = entryFor(selected, companyless);
+                observeOutcome(
+                  ctx,
+                  'Current V1 revision through the SDK route',
+                  1,
+                  v1?.kind === 'AVAILABLE' ? v1.current.revision : 'MISSING',
+                );
                 expect(entryFor(selected, companyless)).toEqual({
                   current: { resourceRef: refOf(world.tenantId, companyless), revision: 1 },
                   kind: 'AVAILABLE',
@@ -449,8 +504,8 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
 
                 // The requester lacks the Current right: the whole call is refused, nothing is a grant.
                 const refused = yield* askAs(world, route, relayed, outsider, ids);
-                expect(refused.outcome).toBe('Forbidden');
-                expect(refused.entries).toBeUndefined();
+                observeOutcome(ctx, 'Current for a requester without the capability', 'Forbidden', refused.outcome);
+                observeOutcome(ctx, 'refused answer carries entries', false, refused.entries !== undefined);
               }),
             ).pipe(Effect.provide(NodeCrypto.layer)),
           { contracts: [catalogContract()], requires: ['ONTOS_GATEWAY_ISSUER', 'D20_E2E_GATEWAY_PRIVATE_JWK'] },
@@ -481,19 +536,28 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 const kinds = (ids: readonly string[]) => kindsAnswered(world, route, relayed, asker, ids);
 
                 const original = patternBytes(786_433);
-                const swapped = yield* readyAsset(world, edge, uploader, original, 'chain-swap');
-                const corrupted = yield* readyAsset(world, edge, uploader, patternBytes(786_433), 'chain-corrupt');
-                const outage = yield* readyAsset(world, edge, uploader, patternBytes(70_011), 'chain-outage');
-                expect(yield* kinds([swapped, corrupted, outage])).toEqual({
-                  kinds: ['AVAILABLE', 'AVAILABLE', 'AVAILABLE'],
-                  outcome: 'Ok',
-                });
+                const swappedAsset = yield* readyAsset(world, edge, uploader, original, 'chain-swap');
+                const corruptedAsset = yield* readyAsset(world, edge, uploader, patternBytes(786_433), 'chain-corrupt');
+                const outageAsset = yield* readyAsset(world, edge, uploader, patternBytes(70_011), 'chain-outage');
+                const [swapped, corrupted, outage] = [swappedAsset.id, corruptedAsset.id, outageAsset.id];
+                observeOutcomes(
+                  ctx,
+                  'byte upload of the three assets',
+                  [200, 200, 200],
+                  [swappedAsset.status, corruptedAsset.status, outageAsset.status],
+                );
+                observeKinds(ctx, 'before any fault', yield* kinds([swapped, corrupted, outage]), [
+                  'AVAILABLE',
+                  'AVAILABLE',
+                  'AVAILABLE',
+                ]);
                 // A same-length swap that nobody downloaded: the provider pin recorded at confirm no longer matches.
                 yield* world.replaceStoredObject(swapped, withByteChanged(original, 786_000));
-                expect(yield* kinds([swapped, corrupted, outage])).toEqual({
-                  kinds: ['CURRENT_UNVERIFIED', 'AVAILABLE', 'AVAILABLE'],
-                  outcome: 'Ok',
-                });
+                observeKinds(ctx, 'after a same length swap', yield* kinds([swapped, corrupted, outage]), [
+                  'CURRENT_UNVERIFIED',
+                  'AVAILABLE',
+                  'AVAILABLE',
+                ]);
 
                 // Proven corruption: a download that reads the whole object records `failed` through the bound workload.
                 yield* world.replaceStoredObject(corrupted, withByteChanged(original, 786_100));
@@ -504,19 +568,31 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                   path: `/core/media/assets/${corrupted}/content`,
                 });
                 yield* Effect.promise(async () => await download.arrayBuffer()).pipe(Effect.exit);
-                expect((yield* rowOf(world, corrupted))?.processing_status).toBe('failed');
-                expect((yield* downloadOf(edge, reader, corrupted)).status).toBe(409);
-                expect(yield* kinds([swapped, corrupted, outage])).toEqual({
-                  kinds: ['CURRENT_UNVERIFIED', 'CURRENT_UNVERIFIED', 'AVAILABLE'],
-                  outcome: 'Ok',
-                });
+                observeOutcome(
+                  ctx,
+                  'row after the proven corruption',
+                  'failed',
+                  (yield* rowOf(world, corrupted))?.processing_status ?? 'MISSING',
+                );
+                observeOutcome(
+                  ctx,
+                  'download of the failed asset',
+                  409,
+                  (yield* downloadOf(edge, reader, corrupted)).status,
+                );
+                observeKinds(ctx, 'after the proven corruption', yield* kinds([swapped, corrupted, outage]), [
+                  'CURRENT_UNVERIFIED',
+                  'CURRENT_UNVERIFIED',
+                  'AVAILABLE',
+                ]);
 
                 // The store is unreachable for the stat: UNAVAILABLE for that entry, never AVAILABLE and never ABSENT.
                 relay.setRules([{ fault: { kind: 'reset-before' }, method: 'HEAD', times: 50 }]);
                 const down = yield* kinds([outage]);
                 relay.setRules([]);
-                expect(down).toEqual({ kinds: ['UNAVAILABLE'], outcome: 'Ok' });
-                expect(yield* kinds([outage])).toEqual({ kinds: ['AVAILABLE'], outcome: 'Ok' });
+                observeOutcome(ctx, 'injected store outage, call outcome', 'Ok', down.outcome);
+                observeOutcomes(ctx, 'injected store outage, kind', ['UNAVAILABLE'], down.kinds);
+                observeKinds(ctx, 'once the store answers again', yield* kinds([outage]), ['AVAILABLE']);
               }),
             ).pipe(Effect.provide(NodeCrypto.layer)),
           { contracts: [catalogContract()], requires: ['ONTOS_GATEWAY_ISSUER', 'D20_E2E_GATEWAY_PRIVATE_JWK'] },

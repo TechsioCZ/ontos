@@ -307,10 +307,13 @@ export const staffSearchRequest = (
   ownerRevision: string,
   query: string,
   mode: StaffSearchMode,
+  invalidLanguage = false,
 ) => {
-  const revision = Option.getOrElse(staff.compositionRevision, () => ownerRevision);
-  const { body, path } = staffQuestion(mode, revision, query);
-  return shellPost(staff.browser, path, body);
+  const base = { compositionRevision: Option.getOrElse(staff.compositionRevision, () => ownerRevision), query };
+  const request = invalidLanguage ? { ...base, languageTag: '!' } : base;
+  return mode === 'suggestions'
+    ? shellPost(staff.browser, '/shell/search-suggestions', { ...request, purpose: mode })
+    : shellPost(staff.browser, '/shell/search', request);
 };
 
 const strict = { onExcessProperty: 'error' } as const;

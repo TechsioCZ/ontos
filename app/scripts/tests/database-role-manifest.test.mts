@@ -76,6 +76,7 @@ it('records the shared runtime owner read functions', () => {
     'catalog.guest_search_fence_v2',
     'catalog.public_category_hits',
     'content.published_page_hits',
+    'content.published_page_hits',
     'assortment.decision_set_generation',
     'storefront_registry.registry_generation',
     'commerce_market_catalog.completeness_generation',

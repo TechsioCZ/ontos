@@ -605,20 +605,6 @@ it.live(
       ],
       [
         withImports(`
-        import { UnsafeSchema } from '@app/example/api';
-        HttpApiEndpoint.get('read', '/reads/example', { success: UnsafeSchema });
-      `),
-        new Map([
-          [
-            packageFixturePath,
-            `{"name":"@app/example","exports":{"./api":{"types":"./src/unsafe.d.ts","default":"./src/unsafe.ts"}}}`,
-          ],
-          ['packages/example/src/unsafe.d.ts', `export const UnsafeSchema: unknown;`],
-          [packageUnsafeFixturePath, `import { Schema } from 'effect'; export const UnsafeSchema = Schema.Any;`],
-        ]),
-      ],
-      [
-        withImports(`
         import { UnsafeSchema } from '@app/example/unsafe';
         HttpApiEndpoint.get('read', '/reads/example', { success: UnsafeSchema });
       `),

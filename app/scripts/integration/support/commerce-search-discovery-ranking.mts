@@ -10,10 +10,12 @@ import type {
   DiscoveryConfigurationProof,
   DiscoveryRefusedPolicyProof,
 } from './commerce-search-discovery-configuration.mts';
+import { discoveryAnswerDifference } from './commerce-search-discovery-answers.mts';
 import {
   discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
   discoveryUnavailableLink,
@@ -87,7 +89,7 @@ const questions = (ids: typeof RankingIds.Type) => {
     sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'RELEVANCE',
     applied = sort ?? 'RELEVANCE',
   ) => ({
-    answer: { items: ordered, sort: applied, state: 'results', total },
+    answer: { items: ordered, sort: applied, sorts: discoveryOfferedSorts, state: 'results', total },
     body: sort === undefined ? body : { ...body, sort },
     route: 'product-searches',
   });
@@ -182,7 +184,8 @@ export const verifyDiscoveryRanking = Effect.fn('Discovery.verifyRanking')(funct
     for (const [index, { answer, body: request, route }] of batch.entries()) {
       const actual = yield* exchange(route, request, `D24 ranking ${index} ${route}`);
       if (!isDeepStrictEqual(actual, answer)) {
-        return yield* Effect.fail(new Error(`D24 ranking ${index} ${route}: unexpected public answer`));
+        const difference = discoveryAnswerDifference(answer, actual, secrets);
+        return yield* Effect.fail(new Error(`D24 ranking ${index} ${route}: unexpected public answer: ${difference}`));
       }
     }
     return yield* Effect.void;

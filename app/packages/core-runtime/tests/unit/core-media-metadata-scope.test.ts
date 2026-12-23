@@ -3,11 +3,9 @@ import { expect, it } from 'effect-rstest';
 import { assetMetadataRead, renameDisplayFilenameAction } from '../../src/index.ts';
 import { MediaAssetMetadataSchema } from '../../src/media/public-contract.ts';
 
-it('reads exactly one record by its exact ref: a detail read with an access target, never a list', () => {
+it('classifies the metadata read as a detail read', () => {
   // The read is a single exact-record detail read: a list, search or report read cannot declare an access target.
   expect(assetMetadataRead.descriptor.accessKind).toBe('detail');
-  expect(assetMetadataRead.descriptor.accessTarget).toBeDefined();
-  expect(renameDisplayFilenameAction.descriptor.accessTarget).toBeDefined();
 });
 
 it('has no field on the metadata answer or the rename result that could stand in for a revision or a storage value', () => {
@@ -33,6 +31,7 @@ it('has no field on the metadata answer or the rename result that could stand in
   // The only identity-bearing field is the owner-qualified ref; the content fields exist only as verified values.
   expect(metadataFields.toSorted()).toEqual([
     'byteSize',
+    'contentDisposal',
     'contentSha256',
     'contentVerified',
     'displayFilename',

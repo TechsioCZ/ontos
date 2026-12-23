@@ -38,6 +38,7 @@ import {
   outboxDeliveryResolutions,
   outboxMessages,
 } from '../packages/core-runtime/src/db/schema.ts';
+import { ApplicationCompositionSchema } from '../packages/core-runtime/src/modules/application-composition.ts';
 import { validateActiveApplicationCompositionSnapshot } from '../packages/core-runtime/src/modules/active-application-composition.ts';
 import {
   verifyLegacyCompletionPublication,
@@ -327,6 +328,38 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
   },
 );
 
+const BaselinePreconditionSchema = Schema.Struct({
+  baselineRevision: Schema.toEncoded(Schema.OptionFromNullOr(ApplicationCompositionSchema.fields.revision)),
+  // Expected canonical identity only; actual deployment observation remains a separate gate.
+  targetRevision: ApplicationCompositionSchema.fields.revision,
+});
+export type ApplicationCompositionBaselinePrecondition = typeof BaselinePreconditionSchema.Type;
+
+/** Compare native authority while the caller owns the existing publication session lock. */
+const requireCapturedBaseline = Effect.fn('ApplicationCompositionAuthority.requireCapturedBaseline')(
+  function* requireCapturedBaselineEffect(
+    current: { readonly phase: string; readonly revision: string } | undefined,
+    precondition?: ApplicationCompositionBaselinePrecondition,
+  ) {
+    if (precondition === undefined) {
+      return yield* Effect.void;
+    }
+    yield* Schema.decodeUnknownEffect(BaselinePreconditionSchema, { onExcessProperty: 'error' })(precondition).pipe(
+      Effect.mapError(() => unavailable('The captured publication baseline precondition is invalid')),
+    );
+    // Baseline first: same-revision renewal deliberately preserves Core phase and admission.
+    if ((current?.revision ?? null) === precondition.baselineRevision) {
+      return yield* Effect.void;
+    }
+    if (current?.revision === precondition.targetRevision && current.phase === 'active') {
+      return yield* Effect.void;
+    }
+    return yield* unavailable(
+      'The native publication authority no longer matches the captured baseline or active target',
+    );
+  },
+);
+
 const PUBLICATION_LOCK_KEY = "hashtextextended('ontos.application-composition-publication', 0)";
 
 /**
@@ -340,7 +373,21 @@ export const withApplicationCompositionPublicationTryLock = <Value, Failure, Req
 /** Every composition publisher and Shell artifact upload uses this same environment-wide database lock. */
 export const withApplicationCompositionPublicationLock = <Value, Failure, Requirements>(
   publication: Effect.Effect<Value, Failure, Requirements>,
-) => withSessionAdvisoryLock({ key: PUBLICATION_LOCK_KEY, params: [] }, () => publication);
+  precondition?: ApplicationCompositionBaselinePrecondition,
+) =>
+  withSessionAdvisoryLock({ key: PUBLICATION_LOCK_KEY, params: [] }, () =>
+    Effect.gen(function* publishAgainstCapturedBaseline() {
+      if (precondition !== undefined) {
+        const database = yield* CoreDatabase;
+        const [current] = yield* database.executor
+          .select({ phase: applicationCompositionAuthority.phase, revision: applicationCompositionAuthority.revision })
+          .from(applicationCompositionAuthority)
+          .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+        yield* requireCapturedBaseline(current, precondition);
+      }
+      return yield* publication;
+    }),
+  );
 
 // Live runtimes keep running short transactions, such as the Outbox matcher, so one snapshot can
 // catch one in flight. Waiting for a quiet snapshot is still only an observation; owner locks fence.
@@ -470,6 +517,9 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
             // includes COMMIT, not just the transaction callback's return.
             Effect.ensuring(Fiber.interrupt(core)),
           ),
+        ).pipe(
+          // An owner may fail before invoking the callback; settle the waiting Core transaction too.
+          Effect.ensuring(Fiber.interrupt(core)),
         );
       }),
     );

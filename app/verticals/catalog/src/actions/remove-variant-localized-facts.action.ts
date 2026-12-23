@@ -123,6 +123,10 @@ export const removeVariantLocalizedFactsAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.remove-variant-localized-facts.access.v1',
     },
+    accessWorkload: {
+      reason: 'Remove a localized Variant source fact the registered C14 integration no longer states',
+      workloads: ['commerce.catalog.symmy-variant-localized-facts'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

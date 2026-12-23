@@ -150,6 +150,7 @@ const detail = Effect.fnUntraced(function* detail(href: string, id: string) {
       dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
       kind,
       language,
+      mediaPublicUse: 'ANSWERED',
       title: name,
     },
     { headers },

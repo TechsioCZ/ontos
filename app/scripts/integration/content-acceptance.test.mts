@@ -17,6 +17,7 @@ import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
+import { GrantPublicUseResultSchema } from '../../packages/core-runtime/src/media/public-use-contract.ts';
 import { ContentChangesResponseSchema } from '../../packages/content-contracts/src/apis/content-changes.ts';
 import { ContentExternalDomainsResponseSchema } from '../../packages/content-contracts/src/apis/content-external-domains.ts';
 import { PublishedContentResponseSchema } from '../../packages/content-contracts/src/apis/published-content.ts';
@@ -69,6 +70,15 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 const CURRENT_RIGHT = 'core.media.asset-current.read';
 const DOWNLOAD_RIGHT = 'core.media.asset-download.read';
 const MEDIA_READ = 'content-media-current';
+const GRANT_RIGHT = 'core.media.public-use.grant';
+const REVOKE_RIGHT = 'core.media.public-use.revoke';
+/** A one-pixel PNG: real image bytes, which Core Media stores and serves. */
+const PIXEL = Uint8Array.from(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+);
 
 /** A file reserved in Core Media by the person: it exists, and is usable only once its bytes are stored. */
 const reserveFile = Effect.fnUntraced(function* reserveFile(name: string, text: string) {
@@ -1422,6 +1432,77 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           // Revoked: the reference the page still holds opens nothing.
           expect((yield* download).status).toBe(403);
         }).pipe(Effect.ensuring(current.revoke()));
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    '#2293 serves a published image to anybody under the public id the storefront client is answered, until revoked',
+    () =>
+      Effect.gen(function* publicImageOfContent() {
+        const j = yield* openCase('2293');
+        const { editorRoles, media } = j.world;
+        const reserved = yield* media.reserve({
+          declaredByteSize: PIXEL.byteLength,
+          declaredContentSha256: createHash('sha256').update(PIXEL).digest('hex'),
+          displayFilename: 'pixel.png',
+          ingestionSource: 'user',
+          mimeType: 'image/png',
+        });
+        expect(reserved.status, reserved.text).toBe(200);
+        const { mediaAssetRef } = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ mediaAssetRef: ContentAssetRefSchema })),
+        )(reserved.text);
+        const stored = yield* media.store(mediaAssetRef.resourceId, PIXEL);
+        expect(stored.status, stored.text).toBe(200);
+        const confirmed = yield* media.act('confirm-asset', { mediaAssetRef });
+        expect(confirmed.status, confirmed.text).toBe(200);
+
+        const page = yield* j.publishedVariant('PAGE', {
+          blocks: [mediaPlacement('photo', mediaAssetRef, 'Fotografie')],
+          title: 'Obrázek',
+        });
+        yield* j.select(page, { useKey: 'public-image' });
+        const read = j
+          .published({ context: {}, language: 'cs', mediaPublicUse: {}, use: { useKey: 'public-image' } })
+          .pipe(
+            Effect.map((answer) =>
+              answer.outcome === 'PUBLISHED'
+                ? {
+                    mediaPublicUse: answer.mediaPublicUse,
+                    publicIds: answer.blocks.map((block) =>
+                      block.type === 'mediaPlacement' ? (block.publicId ?? null) : null,
+                    ),
+                  }
+                : answer.outcome,
+            ),
+          );
+        expect(yield* read).toStrictEqual({ mediaPublicUse: 'ANSWERED', publicIds: [null] });
+
+        const publisher = yield* editorRoles.capabilityRole([GRANT_RIGHT, REVOKE_RIGHT]);
+        yield* publisher.grant();
+        yield* Effect.gen(function* grantedAndRevoked() {
+          const granted = yield* media.act('grant-public-use', { mediaAssetRef });
+          expect(granted.status, granted.text).toBe(200);
+          const { publicId } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(GrantPublicUseResultSchema))(
+            granted.text,
+          );
+          expect(yield* read).toStrictEqual({ mediaPublicUse: 'ANSWERED', publicIds: [publicId] });
+
+          const image = yield* media.publicImage(publicId);
+          expect({ contentType: image.contentType, status: image.status }).toStrictEqual({
+            contentType: 'image/png',
+            status: 200,
+          });
+          expect(createHash('sha256').update(image.bytes).digest('hex')).toBe(
+            createHash('sha256').update(PIXEL).digest('hex'),
+          );
+
+          const revoked = yield* media.act('revoke-public-use', { mediaAssetRef });
+          expect(revoked.status, revoked.text).toBe(200);
+          expect((yield* media.publicImage(publicId)).status).toBe(404);
+          expect(yield* read).toStrictEqual({ mediaPublicUse: 'ANSWERED', publicIds: [null] });
+        }).pipe(Effect.ensuring(publisher.revoke()));
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
   );

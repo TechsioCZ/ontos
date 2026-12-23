@@ -11,6 +11,7 @@ import type { DiscoveryAxis } from '../../integration/support/commerce-search-di
 import { groupClient, groupFixture, limitHits } from './commerce-search-discovery-groups.spec.mts';
 
 import { boundsReplies } from './commerce-search-discovery-policy-bounds.spec.mts';
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 
 const isLeak = Schema.is(Schema.Literals(['productId', 'variantId', 'title']));
 const limitReply = (suggest: boolean, fault: string) => {
@@ -117,6 +118,7 @@ export const hiddenPairClient = (
       facets: { items: active === 'facets' ? [] : buckets, state: 'ready' },
       items: active === 'empty' || fault === 'both-empty' ? [] : ordered,
       sort: 'TITLE_ASC',
+      sorts: discoveryOfferedSorts,
       state: 'results',
       total: active === 'total' ? 5 : 6,
     };

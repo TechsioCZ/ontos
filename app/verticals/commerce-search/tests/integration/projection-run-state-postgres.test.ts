@@ -1,3 +1,7 @@
+import { NativeReadTestOwnerRegistration, makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
+import { NodeCrypto } from '@effect/platform-node';
+import { searchProjectionStatusRead } from '../../src/api/search-projection-status.read.ts';
+import { commerceSearchRegistration } from '../../vertical.registration.ts';
 import {
   CoreSearchProjectionDocumentSchema,
   CoreSearchProjectionStore,
@@ -23,6 +27,7 @@ import { makeCoreSearchCatchUpLive } from '@app/core-runtime/search/catch-up/liv
 import {
   CORE_SEARCH_TIER_MECHANISMS,
   CoreSearchStructuredProfileSchema,
+  coreSearchStableDigest,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import { makeCoreSearchStructuredStoreLive } from '@app/core-runtime/search/structured/live';
@@ -32,7 +37,7 @@ import { sql } from 'drizzle-orm';
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../../src/configuration/policy/defaults.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
 import { buildGroupUnits } from '../../src/projection/groups/build.ts';
@@ -45,6 +50,7 @@ import {
   GroupUnitIdSchema,
   groupUnitState,
 } from '../../src/projection/groups/units.ts';
+import { ContentPageChoiceSchema } from '../../src/projection/groups/page-choice.ts';
 import type { DesiredGroupUnit, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import {
@@ -2001,6 +2007,7 @@ it.live('promotes a lane only with serving group units, moves a pointer in attac
         analyzerIdentity: 'none',
         group: 'CATEGORIES',
         languageTag: 'cs',
+        pageChoice: Option.none(),
         profile: groupProfile,
         profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
         storefrontAppId: 'sample-store',
@@ -2097,6 +2104,143 @@ it.live('promotes a lane only with serving group units, moves a pointer in attac
 );
 
 /*
+ * D26 B4: a Content unit belongs to one storefront page choice. Two units of one storefront, language and profile for
+ * two registrations live side by side; a slice is pointed only at the unit of the registration its owner basis names,
+ * moves with it, and a slice whose registration is not recorded has no Content unit and no recorded basis.
+ */
+it.live('points a slice only at the Content unit of the registration its basis names, and moves with it', () =>
+  Effect.gen(function* contentPageChoiceProof() {
+    const { admin, claim, connections, first, laneOperations, runner, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const seller = crypto.randomUUID();
+    const slice = crypto.randomUUID();
+    const lane = crypto.randomUUID();
+    const ops = laneOperations(first, seller);
+    expect(yield* ops.enroll(slice)).toEqual([{ sliceId: slice }]);
+    expect(yield* runner(first, seller, owner)).toEqual(applied);
+    expect(yield* ops.request(slice, lane, emptyBinding)).toEqual(applied);
+    expect(yield* claim(first, seller, lane, lane, owner)).toEqual([{ runId: lane }]);
+    expect(yield* ops.seal(lane, emptyBinding, owner, 0, 'content')).toEqual(applied);
+    const units = <A, E>(work: (state: GroupUnitState) => Effect.Effect<A, E>) =>
+      governed(seller, (invoker) => work(groupUnitState(invoker, owner)));
+    const stored = () => governed(seller, (invoker) => leasedState(invoker).readSlices());
+    const basisKey = `v1:${'b'.repeat(64)}`;
+    const [registered, again] = [crypto.randomUUID(), crypto.randomUUID()];
+    // A plan of the basis key alone: the planner reads it as no recorded basis, so the next owner answer records both.
+    yield* admin`update commerce_search.discovery_slices
+      set planned_from = planned_from || jsonb_build_object('basisKey', ${basisKey}::text)
+      where tenant_id = ${tenant} and slice_id = ${slice}`;
+    expect((yield* stored()).map((row) => row.basisKey)).toEqual([null]);
+    const record = (registration: string) =>
+      admin`update commerce_search.discovery_slices
+        set planned_from = planned_from || jsonb_build_object('storefrontApplicationId', ${registration}::text)
+        where tenant_id = ${tenant} and slice_id = ${slice}`;
+    const groupProfile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
+      analyzer: { kind: 'none' },
+      exactTitle: true,
+      formatVersion: 2,
+      language: 'cs',
+      metrics: [],
+      roles: [{ key: 't', typo: true, weightClass: 'A' }],
+    });
+    const contentUnit = (registration: string): DesiredGroupUnit => ({
+      analyzerIdentity: 'none',
+      group: 'CONTENT',
+      languageTag: 'cs',
+      pageChoice: Option.some(
+        Schema.decodeUnknownSync(ContentPageChoiceSchema)({ channel: 'B2C', storefrontApplicationId: registration }),
+      ),
+      profile: groupProfile,
+      profileFingerprint: coreSearchStableDigest([
+        coreSearchStructuredProfileFingerprint(groupProfile),
+        'B2C',
+        registration,
+      ]),
+      storefrontAppId: 'sample-store',
+    });
+    const serve = (unitId: string) =>
+      units((state) =>
+        state.serveUnit(
+          unitId,
+          {
+            coreActiveRevision: '1',
+            coreInvalidationRevision: '1',
+            coveredAtMs: DateTime.toEpochMillis(DateTime.makeUnsafe('2026-12-20T12:00:00.000Z')),
+            coveredPosition: '0',
+            nextEdgeMs: Option.none(),
+          },
+          Option.none(),
+          0,
+        ),
+      );
+    const contentPointer = () =>
+      admin<{ content: string | null }>`select content_unit_id::text as content
+        from commerce_search.discovery_slices where tenant_id = ${tenant} and slice_id = ${slice}`;
+    const [firstUnit, secondUnit] = [crypto.randomUUID(), crypto.randomUUID()];
+    // A Content unit always names its page choice: one without it is never requested.
+    expect(
+      yield* units((state) => state.requestUnit({ ...contentUnit(registered), pageChoice: Option.none() }, firstUnit)),
+    ).toBe(false);
+    expect(yield* units((state) => state.requestUnit(contentUnit(registered), firstUnit))).toBe(true);
+    expect(yield* units((state) => state.requestUnit(contentUnit(again), secondUnit))).toBe(true);
+    expect(
+      yield* admin<{
+        channel: string;
+        registration: string;
+      }>`select channel, storefront_application_id::text as registration
+        from commerce_search.discovery_group_units where tenant_id = ${tenant} and unit_id = ${firstUnit}`,
+    ).toEqual([{ channel: 'B2C', registration: registered }]);
+    yield* serve(firstUnit);
+    yield* serve(secondUnit);
+    const both = [contentUnit(registered), contentUnit(again)];
+    const malformed = { ...contentUnit(again), pageChoice: Option.none() };
+    expect(
+      yield* governed(seller, (invoker) =>
+        leasedState(invoker).promoteLane({
+          attributeRoleBindings: {},
+          expectedConfigurationGeneration: 0,
+          expectedProfileFingerprint: profile,
+          groupUnits: [malformed],
+          laneId: lane,
+        }),
+      ),
+    ).toEqual([]);
+    // The lane promotes without a Content pointer while the slice names no registration: its group is not ready.
+    expect(
+      yield* governed(seller, (invoker) =>
+        leasedState(invoker).promoteLane({
+          attributeRoleBindings: {},
+          expectedConfigurationGeneration: 0,
+          expectedProfileFingerprint: profile,
+          groupUnits: [],
+          laneId: lane,
+        }),
+      ),
+    ).toEqual(applied);
+    expect(yield* units((state) => state.attachUnits(both, 0))).toEqual([]);
+    expect(yield* contentPointer()).toEqual([{ content: null }]);
+    // Once the basis names a registration, the slice is pointed at the unit of exactly that one.
+    yield* record(registered);
+    expect((yield* stored()).map((row) => row.basisKey)).toEqual([basisKey]);
+    expect(yield* units((state) => state.attachUnits(both, 0))).toEqual([slice]);
+    expect(yield* contentPointer()).toEqual([{ content: firstUnit }]);
+    expect(yield* units((state) => state.attachUnits([malformed], 0))).toEqual([]);
+    expect(yield* units((state) => state.retireUnits([malformed]))).toEqual([]);
+    expect(yield* contentPointer()).toEqual([{ content: firstUnit }]);
+    // Even a matching fingerprint cannot retain or select a unit of a different registration.
+    yield* record(again);
+    const forged = { ...contentUnit(again), profileFingerprint: contentUnit(registered).profileFingerprint };
+    expect(yield* units((state) => state.attachUnits([forged], 0))).toEqual([slice]);
+    expect(yield* contentPointer()).toEqual([{ content: null }]);
+    // Registered again: the pointer moves to the new registration's unit and the earlier one retires.
+    yield* record(again);
+    expect(yield* units((state) => state.attachUnits([contentUnit(again)], 0))).toEqual([slice]);
+    expect(yield* contentPointer()).toEqual([{ content: secondUnit }]);
+    expect(yield* units((state) => state.retireUnits([contentUnit(again)]))).toEqual([firstUnit]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/*
  * C12 review points 2 and 6. The first deploy: a slice that served before the gates keeps its lane, with no pointer,
  * while its unit builds, and gets the pointer once the unit serves. Its sealed successor waits for the unit; a seal
  * that passes during the wait is never promoted, even once the unit serves: the runner's next request retires it, and
@@ -2123,6 +2267,7 @@ it.live('keeps a slice that served before the gates, and rebuilds a successor wh
       analyzerIdentity: 'none',
       group: 'CATEGORIES',
       languageTag: 'cs',
+      pageChoice: Option.none(),
       profile: groupProfile,
       profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
       storefrontAppId: 'sample-store',
@@ -2231,7 +2376,12 @@ const groupCoreHarness = Effect.fn('CommerceSearchTest.groupCoreHarness')(functi
   const units = <A, E>(work: (state: GroupUnitState) => Effect.Effect<A, E>) =>
     governed(seller, (invoker) => work(groupUnitState(invoker, owner)));
 
-  const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+  // The Tenant is new and never saves a configuration: its Category unit is that of the current business defaults.
+  const currentDefaults = BusinessDefaultsCatalog.documents.get(BusinessDefaultsCatalog.currentVersion);
+  if (currentDefaults === undefined) {
+    return yield* Effect.die('The defaults catalog names no current document');
+  }
+  const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(currentDefaults.options);
   const groupProfile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'CATEGORIES',
@@ -2243,6 +2393,7 @@ const groupCoreHarness = Effect.fn('CommerceSearchTest.groupCoreHarness')(functi
     analyzerIdentity: 'none',
     group: 'CATEGORIES',
     languageTag: 'cs',
+    pageChoice: Option.none(),
     profile: groupProfile,
     profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
     storefrontAppId: 'sample-store',
@@ -2535,4 +2686,209 @@ it.live('withdraws a hidden Category by a keyed delete in Core, never by a rebui
     expect(yield* group.entry(second, hidden.activeGenerationKey)).toMatchObject([{ deleted: true }]);
     expect(yield* group.total('kategorie')).toBe(1);
   }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/** The stall columns of one run with the parts of the run a stall write must never move. */
+const storedStall = (admin: PgClient.PgClient, tenant: string, run: string) =>
+  admin<{
+    attempts: number | null;
+    code: string | null;
+    cursor: unknown;
+    lease: string;
+    leaseOwner: string;
+    owner: string | null;
+    stalled: boolean;
+  }>`select stall_attempts as attempts, stall_code as code, stall_owner as owner, stalled_at is not null as stalled,
+    owner_cursor as cursor, lease_owner as "leaseOwner", md5(lease_owner || lease_expires_at::text) as lease
+    from commerce_search.slice_runs where tenant_id = ${tenant} and run_id = ${run}`;
+const noStall = { attempts: null, code: null, owner: null, stalled: false };
+
+it.live(
+  'records a run stall only for the live lease owner over the count it read, and clears it on progress and end',
+  () =>
+    Effect.gen(function* stallProof() {
+      const { admin, connections, seed, tenant } = yield* fixture;
+      const governed = yield* governedRoutines(connections, tenant);
+      const { lane, run, seller } = yield* seed(crypto.randomUUID());
+      const claimRun = (runnerId: string) =>
+        governed(seller, (invoker) =>
+          claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId }).pipe(
+            Effect.andThen(
+              leasedState(invoker, runnerId).claimSliceRun({
+                generationKey: crypto.randomUUID(),
+                laneId: lane,
+                leaseDurationMs: liveLease,
+                rebuildVersion: '1',
+                runId: run,
+                runnerId,
+              }),
+            ),
+          ),
+        );
+      expect(yield* claimRun(owner)).toEqual([{ runId: run }]);
+      const stall = (runnerId: string, expected: Option.Option<number>) =>
+        governed(seller, (invoker) =>
+          leasedState(invoker, runnerId).recordRunStall({
+            code: 'UNAVAILABLE',
+            expected,
+            owner: Option.some('catalog'),
+            runId: run,
+          }),
+        );
+      const readStall = () => governed(seller, (invoker) => leasedState(invoker).readRunStall({ runId: run }));
+      yield* governed(seller, (invoker) =>
+        leasedState(invoker).writeRunRecord({ expected: null, runId: run, section: 'base', value: { page: 1 } }),
+      );
+      const [before] = yield* storedStall(admin, tenant, run);
+      expect(before).toMatchObject({ ...noStall, cursor: { base: { page: 1 } }, leaseOwner: owner });
+
+      // Only the live lease owner writes, and only over the count it read; the records and the lease stay as they were.
+      expect(yield* stall(successor, Option.none())).toBe(false);
+      expect(yield* stall(owner, Option.none())).toBe(true);
+      expect(yield* stall(owner, Option.none())).toBe(false);
+      expect(yield* stall(owner, Option.some(1))).toBe(true);
+      expect(yield* readStall()).toEqual(Option.some(2));
+      expect((yield* storedStall(admin, tenant, run))[0]).toEqual({
+        ...before,
+        attempts: 2,
+        code: 'UNAVAILABLE',
+        owner: 'catalog',
+        stalled: true,
+      });
+
+      // A newer runner takes the run over after both leases expired: the stale runner can no longer write over its state.
+      yield* admin`update commerce_search.projection_runners set lease_expires_at = ${expired}
+      where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
+      yield* admin`update commerce_search.slice_runs set lease_expires_at = ${expired}
+      where tenant_id = ${tenant} and run_id = ${run}`;
+      expect(yield* stall(owner, Option.some(2))).toBe(false);
+      expect(yield* claimRun(successor)).toEqual([{ runId: run }]);
+      expect(yield* stall(owner, Option.some(2))).toBe(false);
+      expect(yield* stall(successor, Option.some(2))).toBe(true);
+      expect(yield* readStall()).toEqual(Option.some(3));
+
+      // A staged page is progress: it clears the stall, and the next failure counts from one again.
+      expect(
+        yield* governed(seller, (invoker) =>
+          leasedState(invoker, successor).recordRunPage({
+            cursorAfter: null,
+            documentCount: 1,
+            fingerprint: 'stall-progress',
+            pageIndex: 0,
+            runId: run,
+            runnerId: successor,
+          }),
+        ),
+      ).toEqual(applied);
+      expect(yield* readStall()).toEqual(Option.none());
+      expect((yield* storedStall(admin, tenant, run))[0]).toMatchObject(noStall);
+      expect(yield* stall(successor, Option.none())).toBe(true);
+      expect(yield* readStall()).toEqual(Option.some(1));
+
+      // The end of the run clears it for good: no ended run keeps a stall, and none can be recorded on it.
+      expect(
+        yield* governed(seller, (invoker) =>
+          leasedState(invoker, successor).finishRun({ runId: run, runnerId: successor, status: 'ACTIVATED' }),
+        ),
+      ).toEqual(applied);
+      expect((yield* storedStall(admin, tenant, run))[0]).toMatchObject(noStall);
+      expect(yield* stall(successor, Option.none())).toBe(false);
+      const violation = yield* Effect.flip(
+        admin`update commerce_search.slice_runs set stall_attempts = 1, stall_code = 'UNKNOWN', stalled_at = now()
+        where tenant_id = ${tenant} and run_id = ${run}`,
+      );
+      // The stall check refuses a stall on a run that is not RUNNING.
+      expect(Option.getOrNull(findPostgresFailure(violation))?.code).toBe('23514');
+    }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/** One staff member's projection status read through the native read runtime, as the API serves it. */
+const staffStatus = (native: Effect.Success<ReturnType<typeof makeNativeReadTestContext>>) =>
+  native.runtime
+    .runRead({
+      input: {},
+      principal: native.principal,
+      registration: searchProjectionStatusRead,
+      transport: { correlationId: 'projection-status-stall' },
+    })
+    .pipe(Effect.provide(native.layer));
+
+it.live('shows a run stall to the staff of its own Tenant and seller only, and to nobody without the read right', () =>
+  Effect.gen(function* stallStatus() {
+    const { admin, connections, seed, tenant } = yield* fixture;
+    const native = yield* makeNativeReadTestContext({
+      access: 'allowed',
+      contextPermissions: [],
+      moduleId: 'commerce.search',
+      ownerFixtureRetention: 'retain-complete-context',
+    }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, commerceSearchRegistration));
+    const stalledRun = (tenantId: string, seller: string, lane: string, run: string) =>
+      governedRoutines(connections, tenantId).pipe(
+        Effect.flatMap((governed) =>
+          governed(seller, (invoker) =>
+            claimRunnerLease(invoker, { leaseDurationMs: liveLease, runnerId: owner }).pipe(
+              Effect.andThen(
+                leasedState(invoker).claimSliceRun({
+                  generationKey: crypto.randomUUID(),
+                  laneId: lane,
+                  leaseDurationMs: liveLease,
+                  rebuildVersion: '1',
+                  runId: run,
+                  runnerId: owner,
+                }),
+              ),
+              Effect.andThen(
+                leasedState(invoker).recordRunStall({
+                  code: 'TIMEOUT',
+                  expected: Option.none(),
+                  owner: Option.some('assortment'),
+                  runId: run,
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+    // Tenant A's stalled run.
+    const other = yield* seed(crypto.randomUUID());
+    expect(yield* stalledRun(tenant, other.seller, other.lane, other.run)).toBe(true);
+    // Tenant B's staff, at its own seller, with a stalled run of its own.
+    const tenantB = native.principal.tenantId;
+    const sellerB = native.principal.legalEntityId ?? '';
+    const [slice, lane, run] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    yield* admin`insert into commerce_search.discovery_slices
+      (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class, state, planned_from)
+      values (${tenantB}, ${sellerB}, ${slice}, 'sample-store', 'sample-market', 'cs', 'B2C', 'GUEST', 'PLANNED', ${knownLayout}::jsonb)`;
+    yield* admin`insert into commerce_search.slice_lanes
+      (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
+      values (${tenantB}, ${slice}, ${lane}, ${profile}, 'REQUESTED', '{}'::jsonb)`;
+    expect(yield* stalledRun(tenantB, sellerB, lane, run)).toBe(true);
+
+    const status = yield* staffStatus(native);
+    expect(status.slices.map(({ sliceId }) => sliceId)).toEqual([slice]);
+    expect(status.slices[0]?.runs).toEqual([
+      {
+        failure: {
+          code: 'TIMEOUT',
+          failedAttempts: 1,
+          lastAttemptAt: expect.anything(),
+          owner: 'assortment',
+          pagesStaged: 0,
+        },
+        laneId: lane,
+        runId: run,
+        startedAt: expect.anything(),
+        status: 'RUNNING',
+      },
+    ]);
+    expect(status.slices.flatMap(({ runs }) => runs.map(({ runId }) => runId))).not.toContain(other.run);
+
+    const denied = yield* makeNativeReadTestContext({
+      access: 'denied',
+      contextPermissions: [],
+      moduleId: 'commerce.search',
+      ownerFixtureRetention: 'retain-complete-context',
+    }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, commerceSearchRegistration));
+    expect(yield* Effect.flip(staffStatus(denied))).toMatchObject({ code: 'read_permission_denied' });
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer), Effect.provide(Reactivity.layer)),
 );

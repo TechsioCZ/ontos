@@ -1,10 +1,11 @@
+import { runWorker } from './outage-drills.mts';
 import { Duration, Effect, Fiber, Option } from 'effect';
 import { HttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
-import { judgeRebuildAnswer, observeRebuild, recordRebuild, runOutageProof } from './outage.mts';
+import { marketWindow, judgeRebuildAnswer, observeRebuild, recordRebuild, runOutageProof } from './outage.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
@@ -203,4 +204,132 @@ it.effect('renames the run Category once with its own word before observing, and
       ['rebuild: no answer carries internal metadata, no problem carries results', 'PASS'],
     ]);
   }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+const active = [servedListing, servedFull, suggested];
+/** The suspension drill against scripted answers; the clock is moved on so every bounded poll can run its course. */
+const suspension = (answers: Exchange[], restore = true) =>
+  Effect.gen(function* market() {
+    const { read } = scriptedReader(answers);
+    const fiber = yield* marketWindow({
+      product,
+      read,
+      restore: Effect.succeed(restore),
+      suspend: Effect.succeed(true),
+      timeout: Duration.seconds(3),
+    }).pipe(offline, Effect.forkChild);
+    yield* TestClock.adjust('10 seconds');
+    yield* Fiber.join(fiber);
+    return (yield* (yield* ProofRecorder).checks).map((c) => c.verdict);
+  }).pipe(Effect.provide(ProofRecorderLive));
+const suspendedChecks = (middle: Exchange[], restore = true) => suspension([...active, ...middle, ...active], restore);
+it.effect('checks each suspended route and restores even after a complete empty answer', () =>
+  Effect.gen(function* test() {
+    expect(yield* suspendedChecks([catchingUpListing, catchingUpFull, unavailable])).toEqual([
+      'PASS',
+      'PASS',
+      'PASS',
+      'PASS',
+    ]);
+    expect(yield* suspendedChecks([listing([], { total: 0 }), full([], 0), suggestions([])])).toEqual([
+      'FAIL',
+      'FAIL',
+      'FAIL',
+      'PASS',
+    ]);
+    // Each route is judged on its own answer.
+    expect(yield* suspendedChecks([unavailable, full([], 0), unavailable])).toEqual(['PASS', 'FAIL', 'PASS', 'PASS']);
+    expect(yield* suspendedChecks([unavailable, unavailable, unavailable], false)).toEqual([
+      'PASS',
+      'PASS',
+      'PASS',
+      'FAIL',
+    ]);
+  }),
+);
+it.effect(
+  'waits for Search to observe the suspension and to serve again, and fails a route serving past the bound',
+  () =>
+    Effect.gen(function* test() {
+      // Search still serves for one round, then declares the outage; after reactivation it serves on the second ask.
+      expect(
+        yield* suspension([...active, ...active, unavailable, catchingUpFull, unavailable, unavailable, ...active]),
+      ).toEqual(['PASS', 'PASS', 'PASS', 'PASS']);
+      // The full search keeps serving the suspended Market's Product through every round of the bound.
+      expect(
+        yield* suspension([...active, unavailable, servedFull, unavailable, servedFull, servedFull, ...active]),
+      ).toEqual(['PASS', 'FAIL', 'PASS', 'PASS']);
+      // Search never serves again after reactivation: the restore check fails at the bound.
+      expect(
+        yield* suspension([...active, unavailable, unavailable, unavailable, unavailable, unavailable, unavailable]),
+      ).toEqual(['PASS', 'PASS', 'PASS', 'FAIL']);
+    }),
+);
+it.effect('blocks every suspension check without a dedicated client', () =>
+  Effect.gen(function* missing() {
+    yield* marketWindow<never>().pipe(offline);
+    expect((yield* (yield* ProofRecorder).checks).map((c) => c.verdict)).toEqual([
+      'BLOCKED',
+      'BLOCKED',
+      'BLOCKED',
+      'BLOCKED',
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+const worker = (during: Exchange, after: Exchange[], restore = true, ready = true) =>
+  Effect.gen(function* simulate() {
+    const absent = full([], 0);
+    const { read } = scriptedReader([servedFull, absent, during, ...after, servedFull, absent]);
+    let signals = 0;
+    const renamed: string[] = [];
+    const fiber = yield* runWorker(
+      {
+        fresh: 'fresh',
+        product,
+        read,
+        rename: (word) =>
+          Effect.sync(() => {
+            renamed.push(word);
+            return word !== query || restore;
+          }),
+        timeout: Duration.millis(100),
+      },
+      {
+        confirmed: () =>
+          Effect.sync(() => {
+            signals += 1;
+            return signals <= 2;
+          }),
+        wait: () => Effect.succeed(ready),
+      },
+    ).pipe(offline, Effect.forkChild);
+    yield* TestClock.adjust('3 seconds');
+    yield* Fiber.join(fiber);
+    return { renamed, verdicts: (yield* (yield* ProofRecorder).checks).map((c) => c.verdict) };
+  }).pipe(Effect.provide(ProofRecorderLive));
+it.effect('worker downtime must be honest and both names converge before cleanup', () =>
+  Effect.gen(function* test() {
+    const absent = full([], 0);
+    const correct = [servedFull, absent];
+    expect((yield* worker(unavailable, correct)).verdicts).toEqual(['PASS', 'PASS', 'PASS', 'PASS']);
+    expect((yield* worker(LOST, correct, false)).verdicts).toEqual(['PASS', 'PASS', 'PASS', 'FAIL']);
+    // A lane catching up after the rename is the honest answer while the worker is down.
+    expect((yield* worker(catchingUpFull, correct)).verdicts).toEqual(['PASS', 'PASS', 'PASS', 'PASS']);
+    expect((yield* worker(absent, correct)).verdicts).toEqual(['FAIL', 'PASS', 'PASS', 'PASS']);
+    expect((yield* worker(unavailable, [absent, servedFull, absent, servedFull])).verdicts).toEqual([
+      'PASS',
+      'FAIL',
+      'FAIL',
+      'PASS',
+    ]);
+    expect(yield* worker(servedFull, [])).toEqual({
+      renamed: ['fresh', query],
+      verdicts: ['BLOCKED', 'BLOCKED', 'BLOCKED', 'PASS'],
+    });
+    expect(yield* worker(LOST, [], true, false)).toEqual({
+      renamed: [],
+      verdicts: ['BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED'],
+    });
+  }),
 );

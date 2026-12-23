@@ -6,6 +6,7 @@ import {
   CategoryNameSchema,
   CategoryRevisionSchema,
   CategoryCounterSchema,
+  CategoryPositionSchema,
 } from '../actions/create-product-category.ts';
 import { ProductInstantSchema } from '../domain/product.ts';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
@@ -28,14 +29,27 @@ export const ProductCategoryHistoryResponseSchema = Schema.Struct({
       assignmentRevision: CategoryCounterSchema,
       // oxlint-disable-next-line effect-native/no-nullable-schema-field -- retained assignment events may have SQL NULL revision; null is the historical wire value, expires: 2027-03-31.
       categoryRevision: Schema.NullOr(CategoryRevisionSchema),
-      changeKind: Schema.Literals(['CREATED', 'RENAMED', 'MOVED', 'RETIRED', 'ASSIGNED', 'UNASSIGNED']),
+      changeKind: Schema.Literals([
+        'CREATED',
+        'RENAMED',
+        'REVISED',
+        'MOVED',
+        'RETIRED',
+        'REACTIVATED',
+        'ASSIGNED',
+        'UNASSIGNED',
+      ]),
       hierarchyRevision: CategoryCounterSchema,
+      nextHidden: Schema.optionalKey(Schema.Boolean),
       nextLifecycle: Schema.optionalKey(CategoryLifecycleSchema),
       nextName: Schema.optionalKey(CategoryNameSchema),
       nextParentRef: Schema.optionalKey(ProductCategoryRefSchema),
+      nextPosition: Schema.optionalKey(CategoryPositionSchema),
+      previousHidden: Schema.optionalKey(Schema.Boolean),
       previousLifecycle: Schema.optionalKey(CategoryLifecycleSchema),
       previousName: Schema.optionalKey(CategoryNameSchema),
       previousParentRef: Schema.optionalKey(ProductCategoryRefSchema),
+      previousPosition: Schema.optionalKey(CategoryPositionSchema),
       productRef: Schema.optionalKey(ProductRefSchema),
       recordedAt: ProductInstantSchema,
     }),

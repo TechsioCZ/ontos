@@ -48,6 +48,7 @@ import { verifyCounterpartyCoverage } from '../../src/services/counterparty-cove
 import type { CoverageSlice } from '../../src/services/coverage-audience.ts';
 import type { DecisionSetReadTransaction } from '../../src/services/decision-set-reader.ts';
 import {
+  decideCompanyPublication,
   resolveCounterpartyBuildCoverageWith,
   resolveGuestBuildCoverageWith,
 } from '../../src/services/guest-coverage-evaluator.ts';
@@ -59,7 +60,8 @@ import type {
   CoveragePageRow,
   CoverageSealRow,
 } from '../../src/services/guest-coverage-set.repository.ts';
-import { readGuestCoverageVerificationSnapshot } from '../../src/services/guest-coverage-verification-snapshot.ts';
+import type { CounterpartyVerificationOwnerReads } from '../../src/services/counterparty-coverage-verification.ts';
+import { readCompanyVerificationSnapshot } from '../../src/services/guest-coverage-verification-snapshot.ts';
 import { assortmentMeaningFingerprint } from '../../src/services/policy-administration.service.ts';
 
 const id = (sequence: number) => `018f8b4e-35a2-7b51-8d56-${String(sequence).padStart(12, '0')}`;
@@ -711,9 +713,13 @@ const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
   tenantId,
 });
 
-/** A seller-scoped transaction whose only owner access is the verification routine, answering `payload`. */
-const snapshotTransaction = Effect.fnUntraced(function* makeSnapshotTransaction(payload: Schema.Json) {
-  const connection = testSqlConnection(() => Effect.die('The verification snapshot reads no table directly'));
+/** The scoped verification routine and the bounded lookup of all members under the seal. */
+const snapshotTransaction = Effect.fnUntraced(function* makeSnapshotTransaction(
+  payload: Schema.Json,
+  ids: readonly string[],
+  memberCount: number,
+) {
+  const connection = testSqlConnection(() => Effect.succeed(ids.map((productId) => ({ id: productId, memberCount }))));
   const database = yield* makeWithDefaults().pipe(
     Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
   );
@@ -798,6 +804,8 @@ const verifier = (
   options: {
     readonly admitted?: SignedInStorefrontDiscoveryContextResponse;
     readonly generation?: string;
+    readonly live?: Policy;
+    readonly memberCount?: number;
   } = {},
 ) => ({
   admit: () =>
@@ -806,11 +814,30 @@ const verifier = (
     ),
   classificationFence: () =>
     Effect.succeed({ classificationBasis: classificationRevision, searchBasis: 'CURRENT' as const }),
-  snapshot: (seal: GuestCoverageSeal, productIds: readonly string[]) =>
-    snapshotTransaction(verificationPayload(store, seal, productIds, options.generation ?? policyEpoch)).pipe(
-      Effect.flatMap((transaction) => readGuestCoverageVerificationSnapshot(transaction, seal, productIds)),
+  decide: ((basis, company, time, refs) =>
+    options.live === undefined
+      ? Effect.succeedNone
+      : policyTransaction(options.live).pipe(
+          Effect.flatMap((transaction) => decideCompanyPublication(transaction, basis, company, time, refs)),
+          Effect.orDie,
+        )) satisfies CounterpartyVerificationOwnerReads<never>['decide'],
+  snapshot: (seal: GuestCoverageSeal, productIds: readonly string[]) => {
+    const record = [...store.seals.values()].find(({ setId }) => setId === seal.setId);
+    const ids = record === undefined || options.live === undefined ? [] : sealedIds(store, record.buildId);
+    return snapshotTransaction(
+      verificationPayload(
+        store,
+        seal,
+        options.live === undefined ? productIds : ids,
+        options.generation ?? policyEpoch,
+      ),
+      ids,
+      options.memberCount ?? record?.memberCount ?? 0,
+    ).pipe(
+      Effect.flatMap((transaction) => readCompanyVerificationSnapshot(transaction, seal, productIds)),
       Effect.orDie,
-    ),
+    );
+  },
 });
 
 const verifyRequest = (
@@ -853,7 +880,7 @@ it.effect('verifies a company set CURRENT for its own admitted buyer, and fails 
     expect(yield* verifyCounterpartyCoverage(verifyRequest(seal, companyA, [p3]), actor, verifier(store))).toEqual({
       status: 'STALE',
     });
-    // Any Assortment policy write after the seal: no live decision for a company, the set is STALE until resealed.
+    // An epoch alone cannot establish a live subset.
     expect(
       yield* verifyCounterpartyCoverage(
         verifyRequest(seal, companyA, [p1, p2]),
@@ -861,6 +888,41 @@ it.effect('verifies a company set CURRENT for its own admitted buyer, and fails 
         verifier(store, { generation: '13' }),
       ),
     ).toEqual({ status: 'STALE' });
+  }),
+);
+
+it.effect('proves a whole company withdrawal even on an empty page, refusing additions and a racing epoch', () =>
+  Effect.gen(function* verifyWithdrawal() {
+    const { sealCompany, store } = yield* harness(sharedAndOwn);
+    const { seal } = yield* sealCompany(id(201), companyA, [[p1, p2, p3]]);
+    const denied = binding(1100, { kind: 'PRODUCT', productId: p1 }, { kind: 'SHARED' }, 'DENY');
+    const live = { ...sharedAndOwn, bindings: [denied, ...sharedAndOwn.bindings.slice(1)], epoch: '13' };
+    const run = (policy: Policy) =>
+      verifyCounterpartyCoverage(
+        verifyRequest(seal, companyA, []),
+        actor,
+        verifier(store, { generation: '13', live: policy }),
+      );
+    expect(yield* run(live)).toMatchObject({
+      eligible: [{ resourceId: p2 }],
+      policyEpoch: '13',
+      published: [{ resourceId: p1 }, { resourceId: p2 }],
+      status: 'RESTRICTED',
+    });
+    expect(
+      yield* verifyCounterpartyCoverage(
+        verifyRequest(seal, companyA, [p2]),
+        actor,
+        verifier(store, { generation: '13', live, memberCount: 3 }),
+      ),
+    ).toEqual({ status: 'STALE' });
+    expect(yield* run({ ...live, epoch: '14' })).toEqual({ status: 'STALE' });
+    for (const extra of [
+      binding(1200, { kind: 'PRODUCT', productId: p3 }, { kind: 'SHARED' }),
+      binding(1200, { kind: 'ALL' }, { kind: 'SHARED' }),
+    ]) {
+      expect(yield* run({ ...live, bindings: [...live.bindings, extra] })).toEqual({ status: 'STALE' });
+    }
   }),
 );
 

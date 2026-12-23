@@ -1,4 +1,4 @@
-import { Context, DateTime, Duration, Effect, Option, Stream } from 'effect';
+import { Context, DateTime, Duration, Effect, Layer, Option, Result, Schema, Stream } from 'effect';
 import { WebCrypto } from 'effect/crypto';
 import { sha256Bytes } from '../crypto/sha256.ts';
 import { Hex } from 'effect/encoding';
@@ -6,6 +6,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 import type { HttpClientError, HttpClientResponse } from 'effect/http';
 
 import {
+  ObjectStorage,
   ObjectStorageChecksumUnsupported,
   ObjectStorageNetworkError,
   ObjectStorageObjectExists,
@@ -14,15 +15,17 @@ import {
   ObjectStorageTimeout,
 } from './object-storage.ts';
 import type {
+  EraseResult,
   ObjectBody,
   ObjectStat,
   ObjectStorageFailure,
   ObjectStorageService,
   PutObjectRequest,
 } from './object-storage.ts';
-import { S3_MAXIMUM_PART_BYTES, S3_MINIMUM_PART_BYTES } from './s3-config.ts';
+import { S3_MAXIMUM_PART_BYTES, S3_MINIMUM_PART_BYTES, loadS3ObjectStorageConfig } from './s3-config.ts';
 import type { S3ObjectStorageConfigValue } from './s3-config.ts';
 import { EMPTY_PAYLOAD_SHA256, signS3Request } from './s3-signing.ts';
+import { MediaStorageKeySchema } from './storage-key.ts';
 import type { MediaStorageKey } from './storage-key.ts';
 
 /*
@@ -31,9 +34,11 @@ import type { MediaStorageKey } from './storage-key.ts';
  * workerd. It owns provider schemas, request construction, failure mapping and redacted diagnostics.
  *
  * What it deliberately does not do:
- * - delete or overwrite a confirmed object: the port has no delete, a write is create-only where the
- *   deployment states the provider supports it, and the only DELETE it issues aborts its own unfinished
- *   multipart upload;
+ * - delete a bucket, a prefix, several objects in one request or any key but the one it was handed, or overwrite a
+ *   confirmed object: a write is create-only where the deployment states the provider supports it, and its one DELETE
+ *   request always names one object key, to abort an unfinished multipart upload of it or, for `erase` only, to
+ *   remove it;
+ * - bypass a retention: it never sends `x-amz-bypass-governance-retention`, so Object Lock stays a refusal;
  * - retry, back off or time out on a value of its own: a request fails once with a typed failure, and a timeout
  *   exists only when the deployment configures one (recovery is the caller's, through the Action identity);
  * - ask the provider to verify a whole-object SHA-256: it is not part of the supported request set, so a
@@ -52,6 +57,15 @@ import type { MediaStorageKey } from './storage-key.ts';
  * Fetch client nor workerd can frame with a length). The body is read to the end of a part before it is sent,
  * and a failing body aborts the multipart upload (or never sends the single request), so nothing is readable
  * under the key.
+ *
+ * `erase` takes only a key of the content-key shape. It lists the unfinished uploads and every version and delete marker of exactly its key, removes each one by
+ * its id and reads back (both listings and a HEAD) before it says `erased`. A provider that answers the version
+ * listing with 501 is handled as unversioned: Cloudflare R2 documents no ListObjectVersions, no bucket versioning,
+ * and 501 for a listing parameter it does not support. The object is then removed by its key alone, and an answer
+ * that says a delete marker was made instead is `indeterminate`, never `erased`. A refusal is `blocked`: 403
+ * AccessDenied (AWS S3, also for a version under Object Lock), 409 ObjectLockedByBucketPolicy (R2 bucket lock) and
+ * 400 InvalidRequest "WORM protected" (MinIO Object Lock). The credential therefore needs to list versions and
+ * uploads and to delete objects and versions.
  */
 
 /** Parts per multipart upload. An S3 protocol constant, shared by the providers this adapter targets. */
@@ -71,12 +85,20 @@ const Operations = {
   abort: 'abort',
   complete: 'complete',
   createUpload: 'create-upload',
+  deleteObject: 'delete-object',
+  deleteVersion: 'delete-version',
   get: 'get',
   head: 'head',
+  listUploads: 'list-uploads',
+  listVersions: 'list-versions',
   put: 'put',
   uploadPart: 'upload-part',
 } as const;
 type Operation = (typeof Operations)[keyof typeof Operations];
+
+const isNetworkError = Schema.is(ObjectStorageNetworkError);
+const isTimeout = Schema.is(ObjectStorageTimeout);
+const isContentKey = Schema.is(MediaStorageKeySchema);
 
 const networkError = (reason: string) =>
   new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason });
@@ -109,6 +131,15 @@ const versionRefOf = (response: HttpClientResponse.HttpClientResponse): string |
 
 const statOf = (byteSize: number, versionRef: string | undefined): ObjectStat =>
   versionRef === undefined ? { byteSize } : { byteSize, versionRef };
+
+/** Only the standard HeadObject algorithm is evidence, never user metadata, a key id or an unknown value. */
+const headStatOf = (byteSize: number, response: HttpClientResponse.HttpClientResponse): ObjectStat => {
+  const stat = statOf(byteSize, versionRefOf(response));
+  const algorithm = headerOf(response, 'x-amz-server-side-encryption');
+  return response.status === 200 && (algorithm === 'AES256' || algorithm === 'aws:kms' || algorithm === 'aws:kms:dsse')
+    ? { ...stat, advertisesAtRestEncryption: true }
+    : stat;
+};
 
 const parseLength = (value: string | undefined): number | undefined =>
   value !== undefined && CONTENT_LENGTH.test(value) ? Number(value) : undefined;
@@ -239,20 +270,34 @@ interface PutTarget {
   readonly key: MediaStorageKey;
 }
 
-const objectUrl = (
-  config: S3ObjectStorageConfigValue,
-  key: MediaStorageKey,
-  query: Readonly<Record<string, string>> = {},
-) => {
-  const url =
-    config.addressingStyle === 'path'
-      ? new URL(`${config.endpoint.origin}/${config.bucket}/${key}`)
-      : new URL(`${config.endpoint.protocol}//${config.bucket}.${config.endpoint.host}/${key}`);
+const withQuery = (address: string, query: Readonly<Record<string, string>>) => {
+  const url = new URL(address);
   for (const [name, value] of Object.entries(query)) {
     url.searchParams.set(name, value);
   }
   return url;
 };
+
+const objectUrl = (
+  config: S3ObjectStorageConfigValue,
+  key: MediaStorageKey,
+  query: Readonly<Record<string, string>> = {},
+) =>
+  withQuery(
+    config.addressingStyle === 'path'
+      ? `${config.endpoint.origin}/${config.bucket}/${key}`
+      : `${config.endpoint.protocol}//${config.bucket}.${config.endpoint.host}/${key}`,
+    query,
+  );
+
+/** The bucket's own address: used to list one key's versions and uploads, never to write or remove. */
+const bucketUrl = (config: S3ObjectStorageConfigValue, query: Readonly<Record<string, string>>) =>
+  withQuery(
+    config.addressingStyle === 'path'
+      ? `${config.endpoint.origin}/${config.bucket}`
+      : `${config.endpoint.protocol}//${config.bucket}.${config.endpoint.host}/`,
+    query,
+  );
 
 const PRINTABLE_ASCII = /^[\u0020-\u007E]+$/u;
 const UNTYPED_CONTENT = 'application/octet-stream';
@@ -307,6 +352,11 @@ const send = Effect.fn('S3ObjectStorage.send')(function* send(wiring: Wiring, in
   );
 });
 
+const logRefusal = (operation: Operation, providerCode: string, status: number) =>
+  Effect.logWarning('Object storage request was refused').pipe(
+    Effect.annotateLogs({ operation, providerCode, status }),
+  );
+
 /** Passes a 2xx answer on, and maps anything else to the port failure (logging only its kind and status). */
 const expectSuccess = Effect.fn('S3ObjectStorage.expectSuccess')(function* expectSuccess<Value, Failure, Requirement>(
   operation: Operation,
@@ -318,9 +368,7 @@ const expectSuccess = Effect.fn('S3ObjectStorage.expectSuccess')(function* expec
     return yield* onSuccess(response);
   }
   const code = safeCode(operation === Operations.head ? '' : yield* readErrorText(response));
-  yield* Effect.logWarning('Object storage request was refused').pipe(
-    Effect.annotateLogs({ operation, providerCode: code, status: response.status }),
-  );
+  yield* logRefusal(operation, code, response.status);
   return yield* mapStatus(operation, response.status, code, createOnly);
 });
 
@@ -336,7 +384,7 @@ const stat = Effect.fn('S3ObjectStorage.stat')(function* stat(wiring: Wiring, ke
         const length = parseLength(headerOf(ok, 'content-length'));
         return length === undefined
           ? Effect.fail(serverError('head: the provider answered without a length'))
-          : Effect.succeed(statOf(length, versionRefOf(ok)));
+          : Effect.succeed(headStatOf(length, ok));
       }),
     ),
   );
@@ -482,13 +530,17 @@ const completeUpload = Effect.fn('S3ObjectStorage.completeUpload')(function* com
   );
 });
 
+/** The adapter's one DELETE request. It always addresses one object key, never a bucket or a prefix. */
+const sendDelete = (
+  wiring: Wiring,
+  operation: Operation,
+  key: MediaStorageKey,
+  query: Readonly<Record<string, string>>,
+) => send(wiring, { method: 'DELETE', operation, url: objectUrl(wiring.config, key, query) });
+
 /** Best effort: an unfinished multipart upload is never readable. No lifecycle rule that would expire one is verified. */
 const abortUpload = (wiring: Wiring, key: MediaStorageKey, uploadId: string) =>
-  send(wiring, {
-    method: 'DELETE',
-    operation: Operations.abort,
-    url: objectUrl(wiring.config, key, { uploadId }),
-  }).pipe(
+  sendDelete(wiring, Operations.abort, key, { uploadId }).pipe(
     Effect.flatMap(drain),
     Effect.tapError(() => Effect.logWarning('Object storage could not abort an unfinished upload')),
     Effect.ignore,
@@ -577,13 +629,344 @@ const put = Effect.fn('S3ObjectStorage.put')(function* put<BodyError>(
   );
 });
 
+/** The provider refused to remove or to show what is stored: Object Lock, a retention rule or a permission. */
+const isRefusal = (status: number, code: string, text: string) =>
+  (status === 403 && code === 'AccessDenied') ||
+  (status === 409 && code === 'ObjectLockedByBucketPolicy') ||
+  (status === 400 && code === 'InvalidRequest' && text.includes('WORM protected'));
+
+/** For a non-2xx answer of an erase request: succeeds on a refusal, fails with the port failure on anything else. */
+const expectRefusal = Effect.fn('S3ObjectStorage.expectRefusal')(function* expectRefusal(
+  operation: Operation,
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  const text = yield* readErrorText(response);
+  const code = safeCode(text);
+  yield* logRefusal(operation, code, response.status);
+  return yield* isRefusal(response.status, code, text)
+    ? Effect.void
+    : Effect.fail(mapStatus(operation, response.status, code, false));
+});
+
+const XML_ENTITY = /&(?:#x[0-9a-fA-F]{1,5}|#\d{1,6}|amp|apos|gt|lt|quot);/gu;
+const NAMED_ENTITIES = Object.entries({ amp: '&', apos: "'", gt: '>', lt: '<', quot: '"' });
+
+const entityText = (entity: string): string => {
+  const name = entity.slice(1, -1);
+  if (name.startsWith('#')) {
+    return String.fromCodePoint(Number(name.startsWith('#x') ? `0x${name.slice(2)}` : name.slice(1)));
+  }
+  return NAMED_ENTITIES.find(([candidate]) => candidate === name)?.[1] ?? '';
+};
+
+const unescapeXml = (text: string): string => text.replaceAll(XML_ENTITY, entityText);
+
+const fieldOf = (text: string, tag: string): string | undefined => {
+  const value = textTag(text, tag);
+  return value === undefined ? undefined : unescapeXml(value);
+};
+
+/** One of the two listings an erase reads, both filtered by the provider to the key as a prefix. */
+interface Listing {
+  readonly entry: RegExp;
+  readonly id: string;
+  /** The answer's element and the query parameter of each continuation marker. */
+  readonly markers: readonly (readonly [string, string])[];
+  readonly operation: Operation;
+  readonly root: string;
+  readonly subresource: string;
+}
+
+const VERSION_LISTING: Listing = {
+  entry: /<(?<tag>Version|DeleteMarker)>(?<entry>.*?)<\/\k<tag>>/gsu,
+  id: 'VersionId',
+  markers: [
+    ['NextKeyMarker', 'key-marker'],
+    ['NextVersionIdMarker', 'version-id-marker'],
+  ],
+  operation: Operations.listVersions,
+  root: 'ListVersionsResult',
+  subresource: 'versions',
+};
+
+const UPLOAD_LISTING: Listing = {
+  entry: /<Upload>(?<entry>.*?)<\/Upload>/gsu,
+  id: 'UploadId',
+  markers: [
+    ['NextKeyMarker', 'key-marker'],
+    ['NextUploadIdMarker', 'upload-id-marker'],
+  ],
+  operation: Operations.listUploads,
+  root: 'ListMultipartUploadsResult',
+  subresource: 'uploads',
+};
+
+type ListingQuery = Readonly<Record<string, string>>;
+
+interface ListingPage {
+  /** The ids listed under exactly the key: a longer key that starts with it is never among them. */
+  readonly ids: readonly string[];
+  /** The query of the next page, when the answer is truncated and another entry of the key can still follow. */
+  readonly next: Option.Option<ListingQuery>;
+}
+
+/** None when the answer is not a complete listing: nothing may be concluded from it. */
+const listingPage = (listing: Listing, key: MediaStorageKey, text: string): Option.Option<ListingPage> => {
+  const truncated = textTag(text, 'IsTruncated');
+  const entries = [...text.matchAll(listing.entry)].map((match) => {
+    const entry = match.groups?.['entry'] ?? '';
+    return { id: fieldOf(entry, listing.id), key: fieldOf(entry, 'Key') };
+  });
+  const ids = entries.flatMap((entry) => (entry.key === key && entry.id !== undefined ? [entry.id] : []));
+  const complete =
+    text.includes(`</${listing.root}>`) &&
+    (truncated === 'true' || truncated === 'false') &&
+    entries.every((entry) => entry.key !== undefined && entry.id !== undefined);
+  if (!complete) {
+    return Option.none();
+  }
+  // Keys are listed in order and the key itself sorts before every longer one: past it, there is nothing of ours.
+  if (truncated === 'false' || entries.some((entry) => entry.key !== key)) {
+    return Option.some({ ids, next: Option.none() });
+  }
+  const next = Object.fromEntries(
+    listing.markers.flatMap(([element, parameter]) => {
+      const marker = fieldOf(text, element);
+      return marker === undefined ? [] : [[parameter, marker] as const];
+    }),
+  );
+  return next['key-marker'] === undefined ? Option.none() : Option.some({ ids, next: Option.some(next) });
+};
+
+type Listed =
+  | { readonly ids: readonly string[]; readonly kind: 'listed' }
+  | { readonly kind: 'refused' }
+  /** The provider answered 501: it has no such listing. */
+  | { readonly kind: 'unsupported' };
+
+/** Reads the listing of one key page by page, from `query` on. */
+const listFrom: (
+  wiring: Wiring,
+  listing: Listing,
+  key: MediaStorageKey,
+  query: ListingQuery,
+  previous: string,
+) => Effect.Effect<Listed, ObjectStorageFailure> = Effect.fn('S3ObjectStorage.listFrom')(
+  function* listPage(wiring, listing, key, query, previous) {
+    const url = bucketUrl(wiring.config, { ...query, [listing.subresource]: '', prefix: key });
+    // A provider that repeats its markers would be read for ever.
+    if (url.search === previous) {
+      return yield* serverError(`${listing.operation}: the listing does not advance`);
+    }
+    const response = yield* send(wiring, { method: 'GET', operation: listing.operation, url });
+    // Only the first page can say the listing does not exist: later, ids already read would be forgotten.
+    if (response.status === 501 && previous === '') {
+      yield* drain(response);
+      return { kind: 'unsupported' } satisfies Listed;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      yield* expectRefusal(listing.operation, response);
+      return { kind: 'refused' } satisfies Listed;
+    }
+    const page = listingPage(listing, key, yield* readAnswer(listing.operation, response));
+    if (Option.isNone(page)) {
+      return yield* serverError(`${listing.operation}: the answer is not the listing asked for`);
+    }
+    const { ids, next } = page.value;
+    if (Option.isNone(next)) {
+      return { ids, kind: 'listed' } satisfies Listed;
+    }
+    const rest = yield* listFrom(wiring, listing, key, next.value, url.search);
+    return rest.kind === 'listed' ? ({ ids: [...ids, ...rest.ids], kind: 'listed' } satisfies Listed) : rest;
+  },
+);
+
+const listKey = (wiring: Wiring, listing: Listing, key: MediaStorageKey) => listFrom(wiring, listing, key, {}, '');
+
+interface KeyContents {
+  readonly uploads: readonly string[];
+  /** None when the provider lists no versions and is therefore handled as unversioned. */
+  readonly versions: Option.Option<readonly string[]>;
+}
+
+/** What the provider lists under exactly the key, or none when it refuses to say. */
+const contentsOf = Effect.fn('S3ObjectStorage.contentsOf')(function* contentsOf(wiring: Wiring, key: MediaStorageKey) {
+  const uploads = yield* listKey(wiring, UPLOAD_LISTING, key);
+  if (uploads.kind === 'unsupported') {
+    return yield* serverError('list-uploads: the provider cannot list unfinished uploads');
+  }
+  const versions = yield* listKey(wiring, VERSION_LISTING, key);
+  if (uploads.kind === 'refused' || versions.kind === 'refused') {
+    return Option.none<KeyContents>();
+  }
+  return Option.some<KeyContents>({
+    uploads: uploads.ids,
+    versions: versions.kind === 'listed' ? Option.some(versions.ids) : Option.none(),
+  });
+});
+
+/** What the read back of an erased key found. */
+const ReadBackSchema = Schema.Literals(['gone', 'present', 'refused']);
+type ReadBack = typeof ReadBackSchema.Type;
+
+/**
+ * The proof of an erase: both listings and a HEAD find nothing under the key. A provider that listed versions before
+ * the removals has to list them again: without that, a HEAD proves nothing about them.
+ */
+const readBack = Effect.fn('S3ObjectStorage.readBack')(function* readBack(
+  wiring: Wiring,
+  key: MediaStorageKey,
+  listedVersions: boolean,
+) {
+  const contents = yield* contentsOf(wiring, key);
+  if (Option.isNone(contents)) {
+    return 'refused' satisfies ReadBack;
+  }
+  const { uploads, versions } = contents.value;
+  if (listedVersions && Option.isNone(versions)) {
+    return yield* serverError('list-versions: the provider stopped listing versions');
+  }
+  if (uploads.length > 0 || Option.exists(versions, (ids) => ids.length > 0)) {
+    return 'present' satisfies ReadBack;
+  }
+  // Not `stat`: here an absent object is the expected answer, not a refused request.
+  const head = yield* send(wiring, { method: 'HEAD', operation: Operations.head, url: objectUrl(wiring.config, key) });
+  if (head.status === 404) {
+    yield* drain(head);
+    return 'gone' satisfies ReadBack;
+  }
+  // A HEAD has no body to name the refusal; the listings above already accepted the credential.
+  if (head.status === 403) {
+    yield* drain(head);
+    return 'refused' satisfies ReadBack;
+  }
+  return yield* expectSuccess(Operations.head, head, false, (ok) => drain(ok).pipe(Effect.as<ReadBack>('present')));
+});
+
+type Removal =
+  | { readonly kind: 'accepted' }
+  | { readonly failure: ObjectStorageFailure; readonly kind: 'failed' }
+  /** A delete by key alone made a delete marker: the provider keeps versions it does not list. */
+  | { readonly kind: 'hidden' }
+  | { readonly kind: 'refused' };
+
+const ALREADY_GONE = /^NoSuch(?:Key|Upload|Version)$/u;
+
+const requestRemoval = Effect.fn('S3ObjectStorage.requestRemoval')(function* requestRemoval(
+  wiring: Wiring,
+  operation: Operation,
+  key: MediaStorageKey,
+  query: Readonly<Record<string, string>>,
+) {
+  const response = yield* sendDelete(wiring, operation, key, query);
+  if (response.status >= 200 && response.status < 300) {
+    yield* drain(response);
+    const marked = operation === Operations.deleteObject && headerOf(response, 'x-amz-delete-marker') === 'true';
+    return { kind: marked ? 'hidden' : 'accepted' } satisfies Removal;
+  }
+  if (response.status === 404 && ALREADY_GONE.test(safeCode(yield* readErrorText(response)))) {
+    return { kind: 'accepted' } satisfies Removal;
+  }
+  yield* expectRefusal(operation, response);
+  return { kind: 'refused' } satisfies Removal;
+});
+
+/** One removal of an erase. It never stops the others: what can be removed is removed, and the read back decides. */
+const removeOne = (
+  wiring: Wiring,
+  operation: Operation,
+  key: MediaStorageKey,
+  query: Readonly<Record<string, string>>,
+) =>
+  requestRemoval(wiring, operation, key, query).pipe(
+    Effect.result,
+    Effect.map(
+      Result.match({
+        onFailure: (failure): Removal => ({ failure, kind: 'failed' }),
+        onSuccess: (removal): Removal => removal,
+      }),
+    ),
+  );
+
+const eraseResult = (kind: EraseResult['kind']) => Effect.succeed<EraseResult>({ kind });
+
+/** A removal that was never answered may still be carried out. */
+const isUnanswered = (removal: Removal) =>
+  removal.kind === 'failed' && (isNetworkError(removal.failure) || isTimeout(removal.failure));
+
+/** What the removals and the read back prove together. It fails only when nothing was removed, for a technical reason. */
+const eraseResultOf = (
+  removals: readonly Removal[],
+  after: Result.Result<ReadBack, ObjectStorageFailure>,
+): Effect.Effect<EraseResult, ObjectStorageFailure> => {
+  const some = (kind: Removal['kind']) => removals.some((removal) => removal.kind === kind);
+  const sent = removals.length > 0;
+  if (Result.isFailure(after)) {
+    if (some('refused')) {
+      return eraseResult('blocked');
+    }
+    return sent ? eraseResult('indeterminate') : Effect.fail(after.failure);
+  }
+  if (some('hidden')) {
+    return eraseResult('indeterminate');
+  }
+  if (after.success === 'gone') {
+    return eraseResult('erased');
+  }
+  if (some('refused')) {
+    return eraseResult('blocked');
+  }
+  if (after.success === 'refused') {
+    return eraseResult(sent ? 'indeterminate' : 'blocked');
+  }
+  if (removals.some(isUnanswered)) {
+    return eraseResult('indeterminate');
+  }
+  const failed = removals.find((removal) => removal.kind === 'failed');
+  return failed !== undefined && !some('accepted') ? Effect.fail(failed.failure) : eraseResult('partial');
+};
+
+const erase = Effect.fn('S3ObjectStorage.erase')(function* erase(wiring: Wiring, key: MediaStorageKey) {
+  // The brand is gone at run time and an erase cannot be undone: an empty key would address the bucket, a path could
+  // resolve to another object and a disposal marker is never erased.
+  if (!isContentKey(key)) {
+    return yield* serverError('erase: not the key of stored content');
+  }
+  const before = yield* contentsOf(wiring, key);
+  if (Option.isNone(before)) {
+    return { kind: 'blocked' } satisfies EraseResult;
+  }
+  const { uploads, versions } = before.value;
+  // Uploads first, so that none of them can be completed into a new object after its versions were removed.
+  const removals = [
+    ...uploads.map((uploadId) => removeOne(wiring, Operations.abort, key, { uploadId })),
+    ...Option.match(versions, {
+      onNone: () => [removeOne(wiring, Operations.deleteObject, key, {})],
+      onSome: (ids) => ids.map((versionId) => removeOne(wiring, Operations.deleteVersion, key, { versionId })),
+    }),
+  ];
+  const outcomes = yield* Effect.all(removals, { concurrency: 1 });
+  return yield* eraseResultOf(outcomes, yield* Effect.result(readBack(wiring, key, Option.isSome(versions))));
+});
+
+/** The read back of an erase without a removal before it: listings and a HEAD, nothing that changes the key. */
+const holds = Effect.fn('S3ObjectStorage.holds')(function* holds(wiring: Wiring, key: MediaStorageKey) {
+  const found = yield* readBack(wiring, key, false);
+  if (found === 'refused') {
+    return yield* serverError('holds: the provider refused to say what is under the key');
+  }
+  return found === 'present';
+});
+
 /** The adapter, ready to be composed: it needs the Effect `HttpClient` and host WebCrypto services and nothing else. */
 export const makeS3ObjectStorage = Effect.fn('S3ObjectStorage.make')(function* makeS3ObjectStorage(
   config: S3ObjectStorageConfigValue,
 ) {
   const wiring: Wiring = { client: yield* HttpClient.HttpClient, config, crypto: yield* WebCrypto.WebCrypto };
   const service: ObjectStorageService = {
+    erase: (key) => erase(wiring, key),
     get: (key) => get(wiring, key),
+    holds: (key) => holds(wiring, key),
     maximumObjectBytes: S3_MAXIMUM_PARTS * S3_MAXIMUM_PART_BYTES,
     providerId: config.providerId,
     put: (request) => put(wiring, request),
@@ -591,3 +974,13 @@ export const makeS3ObjectStorage = Effect.fn('S3ObjectStorage.make')(function* m
   };
   return service;
 });
+
+/**
+ * The adapter as a layer, configured from `CORE_MEDIA_S3_*` (process environment, then the root environment file). It
+ * fails to build when the configuration is missing or malformed, so an operator tool never runs against a guess; the
+ * Shell composes its own tolerant variant that falls back to an unconfigured store.
+ */
+export const s3ObjectStorageLayer = Layer.effect(
+  ObjectStorage,
+  loadS3ObjectStorageConfig().pipe(Effect.flatMap(makeS3ObjectStorage)),
+);

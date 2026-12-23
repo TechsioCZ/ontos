@@ -13,7 +13,92 @@ import {
   testSqlConnection,
 } from '../../packages/core-runtime/src/testing/scripted-pg-client.ts';
 import { grantSharedRuntimeRole, legacySharedEntries } from '../postgres/runtime-role-bootstrap.mts';
+import { readMigrationStatements } from '../migration-reader.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
+
+const normalizeSql = (sql: string): string => sql.replaceAll('"', '').replaceAll(/\s+/gu, ' ').trim().toLowerCase();
+const migrationGrants = (migration: string): readonly string[] =>
+  readMigrationStatements(new URL('../../verticals/catalog/drizzle/', import.meta.url), migration)
+    .map((statement) => normalizeSql(statement).replace(/;$/u, ''))
+    .filter((statement) => /^(?:grant|revoke) /u.test(statement));
+const ownerGrants = migrationGrants('20261021181412_catalog_gateway_assertion_redemptions');
+// Catalog's standard symbol facts: the runtime reads them and only a migration writes them.
+const referenceGrants = migrationGrants('20261217123903_standard-symbol-conversions');
+const broadGrant = 'grant select, insert, update, delete on all tables in schema catalog to ontos_runtime';
+const defaultGrant =
+  'alter default privileges in schema catalog grant select, insert, update, delete on tables to ontos_runtime';
+
+const expectOwnerGrants = (statements: readonly string[]): void => {
+  expect(statements).toContain(broadGrant);
+  expect(statements).toContain(defaultGrant);
+  const ledgerGrants = statements.filter((statement) =>
+    /^(?:grant|revoke) .* on table catalog\.gateway_assertion_redemptions /u.test(statement),
+  );
+  expect(ledgerGrants).toEqual(ownerGrants);
+  const tableGrants = statements.filter((statement) =>
+    /^(?:grant|revoke) .* on table catalog\.standard_symbol_conversions /u.test(statement),
+  );
+  expect(referenceGrants).toEqual([
+    'revoke all on table catalog.standard_symbol_conversions from public, ontos_runtime',
+    'grant select on table catalog.standard_symbol_conversions to ontos_runtime',
+  ]);
+  expect(tableGrants).toEqual(referenceGrants);
+  for (const statement of [...ledgerGrants, ...tableGrants]) {
+    expect(statements.indexOf(statement)).toBeGreaterThan(statements.indexOf(defaultGrant));
+  }
+};
+
+const marketFenceGrants = [
+  'revoke all on table commerce_market_catalog.market_retirement_admissions from public, ontos_runtime',
+  'grant select, insert, update on table commerce_market_catalog.market_retirement_admissions to ontos_runtime',
+];
+
+const expectMarketFenceGrants = (statements: readonly string[]): void => {
+  expect(
+    statements.filter((statement) =>
+      /^(?:grant|revoke) .* on table commerce_market_catalog\.market_retirement_admissions /u.test(statement),
+    ),
+  ).toEqual(marketFenceGrants);
+  expect(statements).not.toContain('grant usage on schema commerce_market_catalog to ontos_runtime');
+};
+
+it.effect('bootstrap restores exact Catalog and Market table grants on every run', () =>
+  Effect.gen(function* restoreOwnerGrants() {
+    const legacy = Option.getOrThrow(Option.fromUndefinedOr(legacySharedEntries[0]));
+    const statements: string[] = [];
+    const available = new Set<unknown>([
+      'catalog',
+      'catalog.gateway_assertion_redemptions',
+      'catalog.standard_symbol_conversions',
+      'commerce_market_catalog',
+      'commerce_market_catalog.market_retirement_admissions',
+    ]);
+    const connection = testSqlConnection((sql, values) =>
+      Effect.sync(() => {
+        statements.push(normalizeSql(sql));
+        return values.length === 0 ? [] : [{ exists: available.has(values[0]) }];
+      }),
+    );
+    const client = yield* PgClient.PgClient.pipe(
+      Effect.provide(scriptedPgClientLayer(Effect.succeed(connection))),
+      Effect.provide(Reactivity.layer),
+    );
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      statements.length = 0;
+      yield* grantSharedRuntimeRole(client, legacy);
+      expectOwnerGrants(statements);
+      expectMarketFenceGrants(statements);
+    }
+    for (const absent of ['commerce_market_catalog', 'commerce_market_catalog.market_retirement_admissions']) {
+      available.delete(absent);
+      statements.length = 0;
+      yield* grantSharedRuntimeRole(client, legacy);
+      expectOwnerGrants(statements);
+      expect(statements.some((statement) => statement.includes('on table commerce_market_catalog.'))).toBe(false);
+      available.add(absent);
+    }
+  }),
+);
 
 it.effect('schema revocation overrides an otherwise active table exception', () =>
   Effect.gen(function* revokedSchemaWins() {

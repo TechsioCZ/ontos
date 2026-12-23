@@ -38,6 +38,8 @@ export interface WorkloadBindingHolder {
   readonly companyRegistration?: typeof CompanyRegistrationSchema.Type;
   readonly kind: PrincipalKind;
   readonly principalId: string;
+  /** The system workload a `system` Principal was enrolled for; null for every other kind. */
+  readonly systemWorkloadKey: string | null;
 }
 
 const querySchema = Schema.Struct({
@@ -113,6 +115,7 @@ export const readActiveWorkloadBindingHolders = Effect.fn('AccessWorkloadBinding
         companyRegistration,
         kind: principals.kind,
         principalId: principals.principalId,
+        systemWorkloadKey: principals.systemWorkloadKey,
       })
       .from(accessWorkloadBindings)
       .innerJoin(

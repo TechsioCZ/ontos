@@ -1,9 +1,11 @@
 import { Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { HttpClient, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { ownerRefused } from '../search-local/outcomes.mts';
+import { openShellClient } from '../search-local/session.mts';
+import { CART_BASIS_READ_NEED, CART_SELECTIONS_NEED } from './axis-seed.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
@@ -17,6 +19,7 @@ import {
   groupStep,
   groupsWord,
   judgeProductCap,
+  privateImpactBasis,
   runSuggestionGroups,
 } from './suggestion-groups.mts';
 import type { AutocompleteSettings, SuggestionGroup, SuggestionGroupsOwner } from './suggestion-groups.mts';
@@ -28,6 +31,10 @@ import type { AutocompleteSettings, SuggestionGroup, SuggestionGroupsOwner } fro
  * reported as what they are, and everything seeded must be retired or withdrawn again in every case.
  */
 
+const MISSING_EN = 'missing en';
+const ENGLISH_CONTROL = 'English Full Search finds the English-only page';
+const CLEAR_ATTRIBUTE = 'clear attribute';
+const LATE_DRAFT = 'late draft';
 const token = 'zkabcdefghij';
 const word = groupsWord(token);
 const wideQuery = 'hrnek';
@@ -42,7 +49,7 @@ const nextId = () => {
 };
 const answer = (body: JsonBody): Exchange => ({ body: JSON.stringify(body), elapsedMs: 1, status: 200 });
 /** The question every Guest route of this proof sends: its words in `query`. */
-const decodeQuestion = Schema.decodeUnknownSync(Schema.Struct({ query: Schema.String }));
+const decodeQuestion = Schema.decodeUnknownSync(Schema.Struct({ locale: Schema.String, query: Schema.String }));
 const CATEGORY_STEP = groupStep('CATEGORIES');
 const CONTENT_STEP = groupStep('CONTENT');
 const SEEDED_STEP = `suggestions name the run Categories and Content for "${word}"`;
@@ -50,10 +57,35 @@ const CLEARED_STEP = `retired run Categories and withdrawn run Content leave the
 const CLEARED_FULL_STEP = `retired run Categories and withdrawn run Content leave Full Search for "${word}"`;
 
 interface StorefrontOptions {
+  readonly backwards?: boolean;
   /** Full Search groups the storefront reports as turned off. */
   readonly disabledFullGroups?: readonly ('CATEGORIES' | 'CONTENT')[];
   /** A faulty storefront that names a retired Category or withdrawn Content in another hit. */
   readonly echoRetiredName?: boolean;
+  readonly fault?:
+    | 'empty instead'
+    | 'products off'
+    | 'short maximum'
+    | 'draft'
+    | 'late draft'
+    | 'late english'
+    | 'dead link'
+    | 'replace'
+    | 'english'
+    | 'attribute'
+    | 'count'
+    | 'header'
+    | 'link'
+    | 'mask'
+    | 'order'
+    | 'zero'
+    | 'cap'
+    | 'ready'
+    | 'missing draft'
+    | 'not public'
+    | typeof MISSING_EN
+    | 'missing attribute'
+    | 'missing profile';
   /** A faulty storefront that keeps retired Categories and withdrawn Content public. */
   readonly keepRetiredHits?: boolean;
   readonly refusePublication?: boolean;
@@ -67,13 +99,19 @@ interface StorefrontOptions {
 }
 
 type CategoryState = Map<string, { disclosed: boolean; name: string; retired: boolean }>;
-type PageState = Map<string, { name: string; published: boolean; useKey?: string }>;
+type PageState = Map<string, { draft?: string; language: string; name: string; published: boolean; useKey?: string }>;
 
 /** A published page as the scripted Content owner keeps it: selecting it for a use makes it public. */
-const scriptedPage = (pages: PageState, calls: string[], name: string) => {
+const scriptedPage = (
+  pages: PageState,
+  calls: string[],
+  name: string,
+  language: string,
+  options: StorefrontOptions,
+) => {
   const id = nextId();
   calls.push(`publish content ${name}`);
-  pages.set(id, { name, published: true });
+  pages.set(id, { language, name, published: true });
   const unset = (useKey: string) =>
     Effect.sync(() => {
       calls.push(`unset ${useKey}`);
@@ -85,6 +123,18 @@ const scriptedPage = (pages: PageState, calls: string[], name: string) => {
   return {
     id,
     name,
+    saveDraft: (title: string) =>
+      options.fault === 'missing draft'
+        ? Effect.fail(ownerRefused('seed', 'draft', 'content', 'refused'))
+        : Effect.sync(() => {
+            const page = pages.get(id);
+            if (page) {
+              page.draft = title;
+              if (options.fault === 'replace') {
+                page.name = title;
+              }
+            }
+          }),
     select: (useKey: string) =>
       Effect.sync(() => {
         calls.push(`select ${useKey}`);
@@ -126,8 +176,12 @@ const limitOf = (settings: AutocompleteSettings, group: SuggestionGroup) => sett
 
 /** Catalog, Content and the Guest storefront over one shared state. */
 const scriptedStorefront = (options: StorefrontOptions = {}) => {
-  const settings = options.settings ?? DEFAULT_AUTOCOMPLETE;
+  let disabled = false;
+  let marker = '';
+  let settings = options.settings ?? DEFAULT_AUTOCOMPLETE;
   const calls: string[] = [];
+  /** How often each route was asked each word: a late fault leaks only from a route's second answer on. */
+  const asked = new Map<string, number>();
   const categories: CategoryState = new Map();
   const pages: PageState = new Map();
   const products = Array.from({ length: options.wideProducts ?? 0 }, (_, index) => ({
@@ -135,6 +189,14 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
     matches: [],
     name: `Hrnek ${String(index)}`,
     productId: nextId(),
+  }));
+  const wideCategories = products.map(({ name }) => ({ categoryId: nextId(), link: pageLink(nextId()), name }));
+  const widePages = products.map(({ name }) => ({
+    contentId: nextId(),
+    language: 'cs',
+    link: pageLink(nextId()),
+    name,
+    useKey: 'wide',
   }));
   const owner: SuggestionGroupsOwner = {
     createCategory: (name) => Effect.sync(() => scriptedCategory(categories, calls, name)),
@@ -148,56 +210,141 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
           }
         }
       }),
-    publishContent: (name) =>
-      options.refusePublication === true
+    privateProduct: (value, _word, cleanups) =>
+      Effect.sync(() => {
+        if (options.fault === 'missing attribute') {
+          return false;
+        }
+        marker = value;
+        cleanups.push({
+          run: Effect.sync(() => {
+            marker = '';
+            calls.push(CLEAR_ATTRIBUTE);
+          }),
+          step: CLEAR_ATTRIBUTE,
+        });
+        return true;
+      }),
+    profile: (label, next, off, observe) =>
+      Effect.gen(function* profile() {
+        if (options.fault === 'missing profile') {
+          return;
+        }
+        const original = settings;
+        yield* observe('original');
+        settings = next;
+        disabled = off;
+        calls.push(`activate ${label}`);
+        yield* observe('changed');
+        settings = original;
+        disabled = false;
+        calls.push(`restore ${label}`);
+        yield* observe('original');
+      }),
+    publishContent: (name, _ordinal, language) =>
+      options.refusePublication === true || (language === 'en' && options.fault === MISSING_EN)
         ? Effect.fail(ownerRefused('seed', 'publish', 'content', 'refused'))
-        : Effect.sync(() => scriptedPage(pages, calls, name)),
+        : Effect.sync(() => scriptedPage(pages, calls, name, language, options)),
     settings: Effect.succeed(settings),
   };
   const publicCategories = (query: string) =>
-    [...categories.entries()]
-      .filter(
-        ([, { disclosed, name, retired }]) =>
-          disclosed && (options.keepRetiredHits === true || !retired) && name.includes(query),
-      )
-      .map(([categoryId, { name }]) => ({ categoryId, link: pageLink(categoryId), name }));
-  const publicContent = (query: string) =>
-    [...pages.entries()].flatMap(([contentId, { name, published, useKey }]) =>
-      (options.keepRetiredHits === true || (published && useKey !== undefined)) && name.includes(query)
+    query === wideQuery
+      ? wideCategories
+      : [...categories.entries()]
+          .filter(
+            ([, { disclosed, name, retired }]) =>
+              disclosed && (options.keepRetiredHits === true || !retired) && name.includes(query),
+          )
+          .map(([categoryId, { name }]) => ({ categoryId, link: pageLink(categoryId), name }));
+  const seededContent = (query: string, late: boolean) =>
+    [...pages.entries()].flatMap(([contentId, { draft, language, name, published, useKey }]) =>
+      (language === 'cs' || options.fault === 'english' || (options.fault === 'late english' && late)) &&
+      (options.keepRetiredHits === true || (published && useKey !== undefined)) &&
+      (name.includes(query) ||
+        ((options.fault === 'draft' || (options.fault === LATE_DRAFT && late)) && draft?.includes(query) === true))
         ? [{ contentId, language: 'cs', link: pageLink(contentId), name, useKey: useKey ?? 'retired' }]
         : [],
     );
+  const publicContent = (query: string, late = false) => (query === wideQuery ? widePages : seededContent(query, late));
   const retiredName = () =>
     options.echoRetiredName === true
       ? ([...categories.values()].find(({ disclosed, retired }) => disclosed && retired)?.name ??
         [...pages.values()].find(({ published }) => !published)?.name)
       : undefined;
   const productsFor = (query: string) => {
+    if (
+      marker &&
+      ((options.fault === 'attribute' && query === marker) || (options.fault === 'count' && query === word))
+    ) {
+      return [{ link, matches: [], name: 'Sklenice', productId: nextId() }];
+    }
     if (query === wideQuery) {
-      return products;
+      return !settings.enabled && options.fault === 'products off' ? [] : products;
     }
     const leaked = retiredName();
     return leaked === undefined ? [] : [{ link, matches: [], name: `Hrnek ${leaked}`, productId: nextId() }];
   };
-  const read: GuestRead = (route, body) =>
+  const localizedContent = (locale: string, query: string, late: boolean) =>
+    locale === 'en'
+      ? [...pages.entries()].flatMap(([contentId, page]) =>
+          page.language === 'en' &&
+          page.published &&
+          page.useKey !== undefined &&
+          page.name.includes(query) &&
+          options.fault !== 'not public'
+            ? [
+                {
+                  contentId,
+                  language: page.language,
+                  link: pageLink(contentId),
+                  name: page.name,
+                  useKey: page.useKey,
+                },
+              ]
+            : [],
+        )
+      : publicContent(query, late);
+  // `Inspirace <word>` finds the title match and the body-only match, in that order unless `backwards`.
+  const fullContent = (locale: string, query: string, late: boolean) => {
+    if (!query.startsWith('Inspirace ')) {
+      return localizedContent(locale, query, late);
+    }
+    const rows = publicContent(groupsWord(token)).slice(0, 2);
+    return options.backwards === true ? rows.toReversed() : rows;
+  };
+  const available: GuestRead = (route, body) =>
     Effect.sync(() => {
-      const { query } = decodeQuestion(body);
+      const { locale, query } = decodeQuestion(body);
+      const times = (asked.get(`${route} ${query}`) ?? 0) + 1;
+      asked.set(`${route} ${query}`, times);
+      const late = times > 1;
+      if (route === 'listing') {
+        const items = productsFor(query);
+        const response = answer({ items, sort: 'RELEVANCE', state: 'results', total: items.length });
+        return options.fault === 'header' && marker
+          ? { ...response, headers: [['x-extra', marker]] as const }
+          : response;
+      }
       if (route === 'full') {
         const categoryRows = publicCategories(query);
-        const contentRows = publicContent(query);
+        const contentRows = fullContent(locale, query, late);
+        const off = options.fault === 'ready' ? { items: [], state: 'ready' } : { state: 'disabled' };
         return answer({
           categories:
             options.disabledFullGroups?.includes('CATEGORIES') === true
               ? { state: 'disabled' }
               : { items: categoryRows, state: 'ready' },
           content:
-            options.disabledFullGroups?.includes('CONTENT') === true
-              ? { state: 'disabled' }
+            disabled || options.disabledFullGroups?.includes('CONTENT') === true
+              ? off
               : { items: contentRows, state: 'ready' },
           groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
           products: { items: productsFor(query), total: productsFor(query).length },
           state: 'results',
         });
+      }
+      if (!settings.enabled && options.fault === 'empty instead') {
+        return answer({ groups: [], state: 'suggestions' });
       }
       if (!settings.enabled) {
         return answer({ state: 'disabled' });
@@ -205,20 +352,36 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
       const spill = options.spill ?? 0;
       const items = {
         CATEGORIES: publicCategories(query).slice(0, settings.limits.categories + spill),
-        CONTENT: publicContent(query).slice(0, settings.limits.content + spill),
-        PRODUCTS: productsFor(query).slice(0, options.wideSuggested ?? settings.limits.products),
+        CONTENT: publicContent(query, late).slice(
+          0,
+          settings.limits.content + spill + (options.fault === 'cap' ? 1 : 0),
+        ),
+        PRODUCTS: productsFor(query).slice(
+          0,
+          options.wideSuggested ?? (options.fault === 'short maximum' ? 23 : settings.limits.products),
+        ),
       };
       return answer({
-        groups: settings.groupOrder
-          .filter((group) => limitOf(settings, group) > 0)
+        groups: (options.fault === 'order' ? DEFAULT_AUTOCOMPLETE : settings).groupOrder
+          .filter((group) => limitOf(settings, group) > 0 || options.fault === 'zero')
           .map((group) => ({ group, items: items[group] })),
         state: 'suggestions',
       });
     });
   const http = HttpClient.make((request, address) => {
     const item = [...publicCategories(''), ...publicContent('')].find((row) => row.link.url === address.href);
-    return item === undefined
-      ? Effect.die(`Unexpected request to ${request.url}`)
+    return item === undefined || options.fault === 'dead link'
+      ? Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              options.fault === 'mask'
+                ? [...pages.values(), ...categories.values()].map((row) => row.name).join(' ')
+                : 'gone',
+              { status: options.fault === 'link' ? 200 : 404 },
+            ),
+          ),
+        )
       : Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
@@ -226,16 +389,17 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
           ),
         );
   });
-  return { calls, categories, http, owner, pages, read };
+  return { calls, categories, http, owner, pages, read: available };
 };
 
 const prove = (options: StorefrontOptions = {}, wide: Option.Option<string> = Option.none()) =>
   Effect.gen(function* run() {
     const storefront = scriptedStorefront(options);
     yield* runSuggestionGroups({
+      englishStorefront: options.fault !== MISSING_EN,
       owner: storefront.owner,
       read: storefront.read,
-      timeout: Duration.seconds(2),
+      timeout: Duration.millis(200),
       token,
       wideQuery: wide,
     }).pipe(Effect.provideService(HttpClient.HttpClient, storefront.http), Effect.provide(SecureRandom.layerWebCrypto));
@@ -267,6 +431,24 @@ it.live('proves the default 5/2/2 groups on three seeded Categories and pages, t
       [ARTICLE_LINK_STEP, 'PASS'],
       [ARTICLE_LINK_STEP, 'PASS'],
       [ARTICLE_LINK_STEP, 'PASS'],
+      ['full search: Category title before description', 'BLOCKED'],
+      ['full search: Content title before body', 'BLOCKED'],
+      [ENGLISH_CONTROL, 'PASS'],
+      ...['full', 'suggestions'].flatMap((route) =>
+        ['shared word', 'unique word'].map((by) => [`cs ${route} excludes English-only page by ${by}`, 'PASS']),
+      ),
+      ...['listing', 'full', 'suggestions'].map((route) => [
+        `ungranted Catalog attribute stays hidden on ${route}`,
+        'PASS',
+      ]),
+      ...['listing', 'full', 'suggestions'].map((route) => [
+        `private field leaves shared totals unchanged on ${route}`,
+        'PASS',
+      ]),
+      ...['draft', 'koncept'].flatMap((label) =>
+        ['listing', 'full', 'suggestions'].map((route) => [`${label} stays hidden on ${route}`, 'PASS']),
+      ),
+      ...['full', 'suggestions'].map((route) => [`published title survives draft on ${route}`, 'PASS']),
       [PRODUCT_CAP_STEP, 'BLOCKED'],
     ]);
     expect(result.checks.filter(({ phase }) => phase === 'cleanup').every(({ verdict }) => verdict === 'PASS')).toBe(
@@ -274,7 +456,7 @@ it.live('proves the default 5/2/2 groups on three seeded Categories and pages, t
     );
     expect(result.verdict(CLEARED_STEP)).toBe('PASS');
     expect(result.verdict(CLEARED_FULL_STEP)).toBe('PASS');
-    expect(result.calls.filter((call) => /^(?:retire|withdraw|unset)/u.test(call))).toHaveLength(9);
+    expect(result.calls.filter((call) => /^(?:retire|withdraw|unset)/u.test(call))).toHaveLength(11);
     expect(leftNothingPublic(result)).toBe(true);
   }),
 );
@@ -334,7 +516,9 @@ it.live('judges a configured order and limits as configured, and a zero limit as
         limits: { categories: 1, content: 0, products: 5 },
       },
     });
+    expect(result.calls).toContain(`activate ${DEFAULTS_STEP}`);
     expect(result.verdict(DEFAULTS_STEP)).toBe('BLOCKED');
+    expect(result.verdict(`${DEFAULTS_STEP}: ${CONTENT_STEP}`)).toBe('PASS');
     expect(result.verdict(ORDER_STEP)).toBe('PASS');
     expect(result.verdict(CATEGORY_STEP)).toBe('PASS');
     expect(result.verdict(CONTENT_STEP)).toBe('PASS');
@@ -390,3 +574,200 @@ it('fails Product suggestions out of Full Search order or naming a Product twice
       .verdict,
   ).toBe('FAIL');
 });
+
+for (const backwards of [true, false]) {
+  it.live(`Content order reversed: ${String(backwards)}`, () =>
+    Effect.gen(function* test() {
+      const result = yield* prove({ backwards, settings: { ...DEFAULT_AUTOCOMPLETE, contentText: true } });
+      expect(result.verdict('full search: Content title before body')).toBe(backwards ? 'FAIL' : 'PASS');
+      expect(result.verdict(CLEARED_FULL_STEP)).toBe('PASS');
+    }),
+  );
+}
+
+const customLabel = 'Content first 3/0/1';
+const offLabel = 'disable Content suggestions';
+const disabledLabel = 'disable Full Search Content';
+it.live('checks independent limits and order, disabled Content and rollback', () =>
+  Effect.gen(function* profiles() {
+    const result = yield* prove({ wideProducts: 7 }, Option.some(wideQuery));
+    for (const step of [ORDER_STEP, CATEGORY_STEP, CONTENT_STEP, PRODUCT_CAP_STEP]) {
+      expect(result.verdict(`${customLabel}: ${step}`)).toBe('PASS');
+    }
+    expect(result.verdict(`${offLabel}: ${CONTENT_STEP}`)).toBe('PASS');
+    expect(result.verdict(`${offLabel}: ${CATEGORY_STEP}`)).toBe('PASS');
+    expect(result.calls).toContain(`restore ${offLabel}`);
+    expect(result.verdict(`${disabledLabel}: Full Search Content is disabled, not ready-empty`)).toBe('PASS');
+    expect(result.verdict(`${disabledLabel}: Content suggestions stay on independently`)).toBe('PASS');
+    expect(result.calls).toContain(CLEAR_ATTRIBUTE);
+    expect(result.checks.filter((row) => row.step.startsWith('former '))).toHaveLength(6);
+  }),
+);
+it.live('rejects disclosure, replacement, stale links and settings errors and still restores', () =>
+  Effect.gen(function* errors() {
+    for (const [fault, step] of [
+      ['draft', 'draft stays hidden on full'],
+      ['draft', 'koncept stays hidden on suggestions'],
+      [LATE_DRAFT, 'draft stays hidden on full'],
+      [LATE_DRAFT, 'koncept stays hidden on suggestions'],
+      ['late english', 'cs suggestions excludes English-only page by unique word'],
+      ['replace', 'published title survives draft on full'],
+      ['english', 'cs suggestions excludes English-only page by unique word'],
+      ['english', 'cs full excludes English-only page by shared word'],
+      ['attribute', 'ungranted Catalog attribute stays hidden on full'],
+      ['count', 'private field leaves shared totals unchanged on listing'],
+      ['header', 'ungranted Catalog attribute stays hidden on listing'],
+      ['link', 'former category link masks withdrawn record'],
+      ['mask', 'former content link masks withdrawn record'],
+      ['order', `${customLabel}: ${ORDER_STEP}`],
+      ['zero', `${customLabel}: ${CATEGORY_STEP}`],
+      ['zero', `${offLabel}: ${CONTENT_STEP}`],
+      ['cap', `${customLabel}: ${CONTENT_STEP}`],
+      ['ready', `${disabledLabel}: Full Search Content is disabled, not ready-empty`],
+    ] as const) {
+      const result = yield* prove({ fault });
+      expect([fault, result.verdict(step)]).toEqual([fault, 'FAIL']);
+      expect(leftNothingPublic(result)).toBe(true);
+      expect(result.calls).toContain(`restore ${disabledLabel}`);
+    }
+  }),
+);
+it.live('blocks absent authoring, private Catalog fixture and safe configuration baseline', () =>
+  Effect.gen(function* missing() {
+    for (const [fault, step] of [
+      ['missing draft', 'unpublished Content revision'],
+      [MISSING_EN, 'English-only publication'],
+      ['missing attribute', 'ungranted Catalog attribute'],
+      ['missing profile', customLabel],
+      ['dead link', 'former content link masks withdrawn record'],
+    ] as const) {
+      const result = yield* prove({ fault });
+      expect(result.verdict(step)).toBe('BLOCKED');
+      expect(leftNothingPublic(result)).toBe(true);
+    }
+  }),
+);
+
+it.live('requires one simultaneous maximum answer, not truncated, reordered or without a wide fixture', () =>
+  Effect.gen(function* maxima() {
+    const step = 'maximum suggestion limits: all three groups served together at their maxima in configured order';
+    for (const [fault, expected] of [
+      [undefined, 'PASS'],
+      ['short maximum', 'FAIL'],
+      ['order', 'FAIL'],
+    ] as const) {
+      const result = yield* prove(fault ? { fault, wideProducts: 24 } : { wideProducts: 24 }, Option.some(wideQuery));
+      expect(result.verdict(step)).toBe(expected);
+      expect(result.calls).toContain('restore maximum suggestion limits');
+    }
+    expect((yield* prove()).verdict(step)).toBe('BLOCKED');
+    // One candidate short of the maxima in every group: a fixture gap, never a FAIL of the order or the count.
+    for (const options of [{ wideProducts: 23 }, { fault: 'order', wideProducts: 23 }] as const) {
+      expect((yield* prove(options, Option.some(wideQuery))).verdict(step)).toBe('BLOCKED');
+    }
+  }),
+);
+
+it.live('distinguishes autocomplete off from empty suggestions and preserves the same live Products', () =>
+  Effect.gen(function* off() {
+    const disabled = 'autocomplete off: suggestions report disabled';
+    const mandatory = 'autocomplete off: Full Search Products stay on';
+    const wide = Option.some(wideQuery);
+    const result = yield* prove({ wideProducts: 7 }, wide);
+    expect(result.verdict(disabled)).toBe('PASS');
+    expect(result.verdict(mandatory)).toBe('PASS');
+    expect(result.calls).toContain('restore autocomplete off');
+    expect((yield* prove({ fault: 'empty instead', wideProducts: 7 }, wide)).verdict(disabled)).toBe('FAIL');
+    expect((yield* prove({ fault: 'products off', wideProducts: 7 }, wide)).verdict(mandatory)).toBe('FAIL');
+    expect((yield* prove()).verdict(mandatory)).toBe('BLOCKED');
+  }),
+);
+
+it.live('never credits a Czech absence without a public English positive control', () =>
+  Effect.gen(function* english() {
+    for (const [fault, expected] of [
+      [MISSING_EN, 'BLOCKED'],
+      ['not public', 'FAIL'],
+    ] as const) {
+      const result = yield* prove({ fault });
+      expect(result.verdict(ENGLISH_CONTROL)).toBe(expected);
+      for (const route of ['suggestions', 'full']) {
+        expect(result.verdict(`cs ${route} excludes English-only page by shared word`)).toBe('BLOCKED');
+        expect(result.verdict(`cs ${route} excludes English-only page by unique word`)).toBe('BLOCKED');
+      }
+      expect(leftNothingPublic(result)).toBe(true);
+    }
+  }),
+);
+
+/** Cart's answer to demo-owner's basis read: a token of an empty or an occupied population, or a refusal. */
+const BasisAnswerSchema = Schema.Literals(['empty', 'occupied', 'refused']);
+const basisTenant = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
+const emptyDigest = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const scriptedCart =
+  (reply: typeof BasisAnswerSchema.Type, asked: string[]): typeof fetch =>
+  async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith('gateway-context')) {
+      return Response.json({
+        apiBaseUrl: '/commerce-cart-api',
+        compositionRevision: 'a'.repeat(64),
+        expiresAt: 2_000_000_000,
+        token: 'x',
+      });
+    }
+    asked.push(pathname);
+    if (reply === 'refused') {
+      return Response.json(
+        {
+          _tag: 'OpenSelectionImpactBasisForbiddenProblem',
+          detail: 'The principal is not permitted to read this',
+          status: 403,
+          title: 'Forbidden',
+          type: 'https://ontos.dev/problems/forbidden',
+        },
+        { headers: { 'content-type': 'application/problem+json' }, status: 403 },
+      );
+    }
+    const digest = reply === 'empty' ? emptyDigest : 'd'.repeat(64);
+    return Response.json({ revisionToken: `cart:v1:${basisTenant}:7:${digest}`, tenantId: basisTenant });
+  };
+const askCartBasis = (reply: typeof BasisAnswerSchema.Type) => {
+  const asked: string[] = [];
+  return Effect.gen(function* basis() {
+    const shellOrigin = 'https://shell.invalid';
+    const session = {
+      client: yield* openShellClient(shellOrigin),
+      compositionRevision: 'a'.repeat(64),
+      email: 'owner@example.invalid',
+      principalId: 'owner',
+      shellOrigin,
+      tenantId: basisTenant,
+    };
+    const found = yield* privateImpactBasis(session, 'run');
+    const checks = yield* (yield* ProofRecorder).checks;
+    return { asked, checks: checks.map(({ expected, step, verdict }) => [step, verdict, expected]), found };
+  }).pipe(
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.Fetch, scriptedCart(reply, asked)),
+    Effect.provide(ProofRecorderLive),
+    Effect.provide(SecureRandom.layerWebCrypto),
+  );
+};
+
+it.effect("types the private probe Product on Cart's own basis read, never an operator's value", () =>
+  Effect.gen(function* basis() {
+    const empty = yield* askCartBasis('empty');
+    expect(empty.found).toEqual(Option.some(`cart:v1:${basisTenant}:7:${emptyDigest}`));
+    expect(empty.checks).toEqual([]);
+    expect(empty.asked).toHaveLength(1);
+    expect(empty.asked[0]?.endsWith('/reads/open-selection-impact-basis')).toBe(true);
+    const occupied = yield* askCartBasis('occupied');
+    expect(Option.isNone(occupied.found)).toBe(true);
+    expect(occupied.checks).toEqual([['private Cart impact basis', 'BLOCKED', CART_SELECTIONS_NEED]]);
+    const refused = yield* askCartBasis('refused');
+    expect(Option.isNone(refused.found)).toBe(true);
+    expect(refused.checks).toEqual([['private Cart impact basis', 'BLOCKED', CART_BASIS_READ_NEED]]);
+  }),
+);

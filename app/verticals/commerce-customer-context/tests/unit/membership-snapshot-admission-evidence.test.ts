@@ -89,8 +89,9 @@ it.effect('records each exact Group whose Current facts admitted the source snap
   Effect.gen(function* recordsGroupLookups() {
     const evidence = yield* collectAdmissionEvidence(false);
     const groups = evidence.dataAccessEvents.filter((event) => event.targetResourceType === groupType);
-    expect(groups).toHaveLength(groupIds.length);
-    expect(groups.map((event) => event.targetResourceId)).toEqual(groupIds);
+    expect(
+      groups.map((event) => event.targetResourceId).toSorted((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(groupIds.toSorted((a, b) => a.localeCompare(b)));
     for (const group of groups) {
       expect(group).toMatchObject({
         accessKind: 'read',
@@ -109,7 +110,33 @@ it.effect('records each exact Group whose Current facts admitted the source snap
 it.effect('does not claim fresh Group reads when returning an existing snapshot proof', () =>
   Effect.gen(function* retainsReplayEvidence() {
     const evidence = yield* collectAdmissionEvidence(true);
-    expect(evidence.dataAccessEvents.filter((event) => event.targetResourceType === groupType)).toEqual([]);
-    expect(evidence.dataAccessEvents).toHaveLength(3);
+    const { profile, route } = payload.snapshot;
+    const profileQuery = `membership-snapshot-profile:${profile.profileRef.resourceId}`;
+    expect(evidence.dataAccessEvents.map((event) => event.queryHash).toSorted((a, b) => a.localeCompare(b))).toEqual(
+      [
+        profileQuery,
+        `membership-snapshot-source-route:${route.id}:${route.revision}`,
+        `membership-snapshot-proof:${result.digest}`,
+      ].toSorted((a, b) => a.localeCompare(b)),
+    );
+    for (const event of evidence.dataAccessEvents) {
+      expect(event).toMatchObject({
+        accessKind: 'read',
+        evidenceCaptureMode: 'metadata_only',
+        resultCount: 1,
+        servingModuleKey: owner,
+      });
+      expect(event).not.toHaveProperty('evidencePayloadJson');
+      if (event.queryHash === profileQuery) {
+        expect(event).toMatchObject({
+          targetModuleKey: owner,
+          targetResourceId: profile.profileRef.resourceId,
+          targetResourceType: profile.profileRef.resourceType,
+        });
+      } else {
+        expect(event.targetResourceType).toBeUndefined();
+        expect(event.targetResourceId).toBeUndefined();
+      }
+    }
   }),
 );

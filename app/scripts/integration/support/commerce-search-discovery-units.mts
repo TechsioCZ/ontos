@@ -20,7 +20,7 @@ import { GovernVariantAllowedValuesResultSchema } from '../../../verticals/catal
 import { GovernVariantAxesResultSchema } from '../../../verticals/catalog/shared/actions/govern-variant-axes.ts';
 import { SetVariantAttributeOverrideResultSchema } from '../../../verticals/catalog/shared/actions/set-variant-attribute-override.ts';
 import { ConfigurationUnitRefSchema } from '../../../verticals/catalog/shared/resources/configuration-unit.ts';
-import { matchesAxisListing } from './commerce-search-discovery-axis.mts';
+import { axisListingDifference, matchesAxisListing } from './commerce-search-discovery-axis.mts';
 import {
   applyAttribute,
   catalogActions,
@@ -31,7 +31,7 @@ import {
   seedDiscoveryCompanyProducts,
   typeMug,
 } from './commerce-search-discovery-catalog.mts';
-import { discoveryUnavailableLink } from './commerce-search-discovery-expected.mts';
+import { discoveryOfferedSorts, discoveryUnavailableLink } from './commerce-search-discovery-expected.mts';
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import { discoveryUnavailable } from './commerce-search-discovery-host-assertions.mts';
 import {
@@ -380,6 +380,7 @@ const listing = (shop: Shop, amounts: readonly string[]) => {
         ? []
         : [{ link: discoveryUnavailableLink, matches: [], name: shop.name, productId: shop.productId }],
     sort: 'RELEVANCE',
+    sorts: discoveryOfferedSorts,
     state: 'results',
     total: amounts.length === 0 ? 0 : 1,
   };
@@ -428,7 +429,8 @@ const ask = Effect.fnUntraced(function* ask(shop: Shop, withheld: readonly strin
   );
   const answer = Option.getOrUndefined(decode(text));
   if (refused ? !isDeepStrictEqual(answer, discoveryUnavailable(received)) : !matchesAxisListing(answer, expected)) {
-    return yield* fail(`unexpected answer ${text}`);
+    const wanted = refused ? discoveryUnavailable(received) : expected;
+    return yield* fail(`unexpected answer: ${axisListingDifference(answer, wanted, [])}`);
   }
   const lowered = text.toLowerCase();
   if (withheld.some((id) => lowered.includes(id.toLowerCase()))) {

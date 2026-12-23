@@ -63,6 +63,13 @@ export const MediaStoredObjectVerificationSchema = Schema.Union([
     outcome: Schema.Literal('unverifiable'),
     reason: UnverifiableReasonSchema,
   }),
+  // No finding about an upload: a disposal was accepted while the bytes were on their way, and the caller that wrote
+  // them could not prove them erased. `succeeded` is not a value of it, so it can only lower what a disposal claims.
+  Schema.Struct({
+    ...EvidenceBaseFields,
+    outcome: Schema.Literal('late_write_left'),
+    status: Schema.Literals(['partial', 'blocked', 'technical_failed', 'indeterminate']),
+  }),
 ]).pipe(Schema.brand('MediaStoredObjectVerification'));
 export type MediaStoredObjectVerification = typeof MediaStoredObjectVerificationSchema.Type;
 export const isMediaStoredObjectVerification = Schema.is(MediaStoredObjectVerificationSchema);

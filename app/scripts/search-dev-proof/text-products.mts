@@ -1,3 +1,4 @@
+import { probeSkuOnly } from './exact-codes.mts';
 import { Clock, DateTime, Effect, Option, Ref } from 'effect';
 import type { Duration } from 'effect';
 
@@ -43,6 +44,9 @@ export interface TextProductSpec {
   /** A short run-unique key, part of every step and idempotency key of the Product. */
   readonly key: string;
   readonly name: string;
+  readonly omitVariantDisplay?: boolean;
+  /** A word added to the word Product's description, which the code Product holds in its title (field weights). */
+  readonly rankWord?: string;
   /** The word a listing question finds the Product by once it is served. */
   readonly servedBy: string;
   /** The current SKU of the Product's initial Variant, when it has one. */
@@ -100,12 +104,13 @@ const assignSku = (input: OwnerInput, spec: TextProductSpec, variantId: string, 
       step: `text ${spec.key} sku`,
     });
     const effectiveFrom = yield* isoNow;
-    const grants = [
+    const allGrants = [
       { field: 'SKU', use: 'LOOKUP' },
       { field: 'SKU', use: 'MATCH' },
       { field: 'SKU', use: 'DISPLAY' },
       { field: 'VARIANT_IDENTITY', use: 'DISPLAY' },
     ] as const;
+    const grants = allGrants.filter(({ field }) => spec.omitVariantDisplay !== true || field !== 'VARIANT_IDENTITY');
     const step = `text ${spec.key} code grants`;
     yield* governedAction({
       audience: CATALOG,
@@ -147,8 +152,11 @@ const assignSku = (input: OwnerInput, spec: TextProductSpec, variantId: string, 
     );
   });
 
+/** Only the localized description carries this word; the run retires it with the word Product. */
+export const descriptionWord = (marker: string) => `popis${marker}`;
+
 /** Creates, names and activates one Product; FAIL with the owner's refusal answers none. */
-const activateTextProduct = (input: OwnerInput, spec: TextProductSpec) =>
+const activateTextProduct = (input: OwnerInput, spec: TextProductSpec, owned: TextProduct[]) =>
   ownerStep(
     PHASE,
     `create and activate product "${spec.name}"`,
@@ -169,12 +177,25 @@ const activateTextProduct = (input: OwnerInput, spec: TextProductSpec) =>
       if (productRef.tenantId !== session.tenantId || created.product.name !== spec.name) {
         return yield* stepFailed(PHASE, `text ${spec.key} product`, 'the run Product', 'mismatched creation receipt');
       }
+      const revision = yield* Ref.make(created.product.revision);
+      const product: TextProduct = {
+        key: spec.key,
+        name: spec.name,
+        productId: productRef.resourceId,
+        revision,
+        servedBy: spec.servedBy,
+        variantId: created.variantId,
+      };
+      owned.push(product);
       yield* governedAction({
         audience: CATALOG,
         candidate: {
           evidenceRefs: [`${OWNER_ACTOR}:${input.runId}`],
           expectedRevision: 0,
-          facts: { name: spec.name },
+          facts:
+            spec.key === 'word'
+              ? { description: [descriptionWord(spec.servedBy), spec.rankWord].join(' ').trim(), name: spec.name }
+              : { name: spec.name },
           locale: STOREFRONT_LOCALE,
           productRef,
           reason: reason(run),
@@ -186,15 +207,6 @@ const activateTextProduct = (input: OwnerInput, spec: TextProductSpec) =>
         session,
         step: `text ${spec.key} facts ${STOREFRONT_LOCALE}`,
       });
-      const revision = yield* Ref.make(created.product.revision);
-      const product: TextProduct = {
-        key: spec.key,
-        name: spec.name,
-        productId: productRef.resourceId,
-        revision,
-        servedBy: spec.servedBy,
-        variantId: created.variantId,
-      };
       yield* activateProduct(
         { runId: input.runId, session },
         { productId: product.productId, revision, step: `text ${spec.key}`, variantId: product.variantId },
@@ -204,26 +216,24 @@ const activateTextProduct = (input: OwnerInput, spec: TextProductSpec) =>
     (product) => ({ productId: product.productId, variantId: product.variantId }),
   );
 
-/** The run's text Products: every one the run made ACTIVE (all retired at the end), and those the checks may use. */
+/** Cleanup owns every acknowledged draft, but checks require successful activation and any requested SKU. */
 export interface TextProducts {
-  readonly active: readonly TextProduct[];
+  readonly owned: readonly TextProduct[];
   readonly usable: readonly TextProduct[];
 }
 
-/**
- * Creates and activates every Product, then gives each its SKU when it has one. A Product an owner refused before it
- * was ACTIVE is absent; one whose SKU was refused stays among the active ones, so it is still retired, but no check
- * uses it. Every refusal is recorded as its step's FAIL.
- */
 export const createTextProducts = (input: OwnerInput, specs: readonly TextProductSpec[]) =>
-  Effect.forEach(
-    specs,
-    (spec) =>
-      Effect.gen(function* create() {
-        const product = yield* activateTextProduct(input, spec);
-        if (Option.isNone(product) || spec.sku === undefined) {
-          return { product, usable: Option.isSome(product) };
-        }
+  Effect.gen(function* create() {
+    const owned: TextProduct[] = [];
+    const usable: TextProduct[] = [];
+    for (const spec of specs) {
+      const product = yield* activateTextProduct(input, spec, owned);
+      if (Option.isNone(product)) {
+        continue;
+      }
+      if (spec.sku === undefined) {
+        usable.push(product.value);
+      } else {
         const { sku } = spec;
         const coded = yield* ownerStep(
           PHASE,
@@ -231,15 +241,13 @@ export const createTextProducts = (input: OwnerInput, specs: readonly TextProduc
           assignSku(input, spec, product.value.variantId, sku),
           () => ({ productId: product.value.productId, sku }),
         );
-        return { product, usable: Option.isSome(coded) };
-      }),
-    { concurrency: 1 },
-  ).pipe(
-    Effect.map((created): TextProducts => ({
-      active: created.flatMap(({ product }) => Option.toArray(product)),
-      usable: created.flatMap(({ product, usable }) => (usable ? Option.toArray(product) : [])),
-    })),
-  );
+        if (Option.isSome(coded)) {
+          usable.push(product.value);
+        }
+      }
+    }
+    return { owned, usable } satisfies TextProducts;
+  });
 
 /**
  * Assortment publishes every Product on the storefront with one owner API key, each with its own rule and binding;
@@ -296,14 +304,14 @@ export const serveTextProducts = (input: TextProductsInput, products: readonly T
   });
 
 /** Retires every Product the run made ACTIVE, so no run Product stays on the storefront. */
-export const retireTextProducts = (input: OwnerInput, products: readonly TextProduct[]) =>
+export const retireTextProducts = (input: OwnerInput, products: readonly TextProduct[], confirmed?: Set<string>) =>
   Effect.forEach(
     products,
     (product) =>
       Effect.gen(function* retire() {
         const run = { runId: input.runId };
         const step = `text ${product.key} retire`;
-        yield* ownerStep(
+        const receipt = yield* ownerStep(
           'cleanup',
           `catalog retires text product "${product.name}"`,
           governedAction({
@@ -319,9 +327,34 @@ export const retireTextProducts = (input: OwnerInput, products: readonly TextPro
             schema: RetireProductPayloadSchema,
             session: input.session,
             step,
-          }),
+          }).pipe(
+            Effect.filterOrFail(
+              ({ product: retired }) =>
+                retired.lifecycle === 'RETIRED' &&
+                retired.productRef.resourceId === product.productId &&
+                retired.productRef.tenantId === input.session.tenantId,
+              () => stepFailed(PHASE, step, 'the same Product retired', 'mismatched retirement receipt'),
+            ),
+          ),
           ({ product: retired }) => ({ lifecycle: retired.lifecycle, productId: product.productId }),
         );
+        if (Option.isSome(receipt)) {
+          confirmed?.add(product.productId);
+        }
       }),
     { discard: true },
   );
+
+export const seedSkuOnly = (input: TextProductsInput, token: string) =>
+  Effect.gen(function* skuOnlyFixture() {
+    const key = 'sku-only';
+    const sku = `${token.toUpperCase()}HX`;
+    const name = `skryta${token}`;
+    const run = { ...input, runId: `${input.runId}/sku-only` };
+    const created = yield* Effect.acquireRelease(
+      createTextProducts(run, [{ key, name, omitVariantDisplay: true, servedBy: name, sku }]),
+      (products) => retireTextProducts(run, products.owned),
+    );
+    const served = created.usable.length === 0 ? undefined : (yield* serveTextProducts(run, created.usable)).get(key);
+    return yield* probeSkuOnly(input.read, sku, served, input.timeout);
+  });

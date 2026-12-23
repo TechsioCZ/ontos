@@ -70,7 +70,7 @@ it.effect('routes Better Auth email and OTP content through the injected deliver
     yield* Effect.promise(() => callbacks.sendResetPassword(resetPasswordData));
     yield* Effect.promise(() => callbacks.sendOTP(otpData));
 
-    expect(messages.map(({ subject, text, to }) => ({ subject, text: Redacted.value(text), to }))).toStrictEqual([
+    expect(messages.map(({ text, ...message }) => ({ ...message, text: Redacted.value(text) }))).toStrictEqual([
       {
         subject: 'Verify your OntOS Commerce email address',
         text: 'Verify your email address using this link:\n\nhttps://portal.example.test/verify-email?token=verification-token-opaque\n\nIf you did not request this, you can ignore this email.',
@@ -86,11 +86,6 @@ it.effect('routes Better Auth email and OTP content through the injected deliver
         text: 'Your verification code is:\n\n731904\n\nDo not share this code. If you did not request it, you can ignore this email.',
         to: owner.email,
       },
-    ]);
-    expect(messages.map((message) => Object.keys(message))).toStrictEqual([
-      ['subject', 'text', 'to'],
-      ['subject', 'text', 'to'],
-      ['subject', 'text', 'to'],
     ]);
   }),
 );

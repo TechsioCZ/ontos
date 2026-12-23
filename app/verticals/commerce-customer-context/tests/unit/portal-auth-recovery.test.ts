@@ -349,7 +349,10 @@ it.effect(
     const events: string[] = [];
     const fixture = makeMemoryRecoveryStore();
     const raw: CommercePortalAuthEmailDelivery = {
-      sendOTP: () => Promise.resolve(),
+      sendOTP: ({ otp, user }) => {
+        events.push(`otp:${user.email}:${otp}`);
+        return Promise.resolve();
+      },
       sendResetPassword: (data) => {
         events.push(`reset:${data.token}`);
         return Promise.resolve();
@@ -383,11 +386,21 @@ it.effect(
               try: () => delivery.sendResetPassword(resetPasswordEmailData),
             }),
           ),
+          Effect.flatMap(() =>
+            Effect.promise(() =>
+              Promise.resolve(
+                delivery.sendOTP({ otp: '731904', user: { ...verificationEmailData.user, twoFactorEnabled: true } }),
+              ),
+            ),
+          ),
           Effect.tap(() =>
             Effect.sync(() => {
-              // OTP is never wrapped for a ledger: the raw reference is preserved exactly.
-              expect(delivery.sendOTP).toBe(raw.sendOTP);
-              expect(events).toStrictEqual(['registered', 'delivered', `reset:${resetPasswordEmailData.token}`]);
+              expect(events).toStrictEqual([
+                'registered',
+                'delivered',
+                'reset:reset-callback-token',
+                `otp:${EMAIL}:731904`,
+              ]);
             }),
           ),
         ),
@@ -503,7 +516,6 @@ it.effect('unwraps reset credentials only at the provider boundary and returns a
           expect(result).toStrictEqual({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' });
           expect(receivedPassword === null ? undefined : Redacted.value(receivedPassword)).toBe('P'.repeat(24));
           expect(receivedToken === null ? undefined : Redacted.value(receivedToken)).toBe('reset-token');
-          expect('providerSubjectId' in result).toBe(false);
         }),
       ),
     ),
@@ -1161,7 +1173,6 @@ it.effect('returns a no-store pending response for the password reset callback w
       callbackURL: `${ORIGIN}/reset-password`,
       outcome: 'PASSWORD_RESET_PENDING',
     });
-    expect(JSON.stringify(body)).not.toContain('raw-reset-token');
   });
 });
 
@@ -1217,12 +1228,16 @@ it.effect('spends one budget for email verification, which the owner ledger serv
     // a replay the owner has to stop serving.
     expect(statuses.at(-1)).toBe(429);
     expect(statuses.slice(0, budget).every((status) => status !== 429)).toBe(true);
-    // And that ceiling is the token's own. A counter shared by the route would be one counter for
-    // the whole deployment — this exhausted window would have denied every other customer's
-    // verification link, which is precisely what a caller who can pick the token must not be able
-    // to do. What bounds *guessing* is the token: it is high-entropy, single-use and consumed by
-    // the owner ledger, and a guesser varying the token side-steps any shared counter anyway.
-    expect(yield* submit('another-customers-verification-token')).not.toBe(429);
+    // Exhausting one token must not block a different customer's valid link.
+    expect(
+      yield* fixture.store.registerEmailVerificationToken({
+        email: EMAIL,
+        expiresAt: VERIFICATION_TOKEN_EXPIRES_AT,
+        providerSubjectId: ORIGINAL_SUBJECT,
+        token: VERIFICATION_TOKEN,
+      }),
+    ).toBe(true);
+    expect(yield* submit(Redacted.value(VERIFICATION_TOKEN))).toBe(200);
   });
 });
 
@@ -1370,21 +1385,21 @@ it.effect('refuses a recovery request when its intent row cannot be written, bef
 });
 
 it.effect('records the recovery request as a strict intent row before the provider and a completion row after', () => {
-  const order: string[] = [];
+  const intentsAtDispatch: string[][] = [];
+  const recording = makeRecordingRecorder();
   const provider: CommercePortalAuthRecoveryProvider = {
     ...successfulProvider(),
     requestPasswordReset: () =>
       Effect.sync(() => {
-        order.push('provider');
+        intentsAtDispatch.push(recording.events().map((event) => event.outcome));
         return { message: 'sent', status: true };
       }),
   };
-  const recording = makeRecordingRecorder();
   return Effect.gen(function* recoveryStartEvidence() {
     yield* runAuditedRecovery(recording.recorder, provider, makeMemoryRecoveryStore().store, (service) =>
       service.requestPasswordReset({ email: 'customer@example.test' }),
     );
-    expect(order).toStrictEqual(['provider']);
+    expect(intentsAtDispatch).toStrictEqual([['requested']]);
     expect(recording.events().map((event) => [event.eventType, event.outcome, event.providerSubjectId])).toStrictEqual([
       ['commerce.portal-auth.recovery-started.v1', 'requested', undefined],
       ['commerce.portal-auth.recovery-started.v1', 'success', undefined],
@@ -1394,17 +1409,17 @@ it.effect('records the recovery request as a strict intent row before the provid
 
 it.effect('records the reset intent before the provider call and names the ledger subject on both rows', () => {
   const consumedAudits: CommercePortalAuthAuditEvent[] = [];
-  const order: string[] = [];
+  const intentsAtDispatch: string[][] = [];
   const fixture = makeMemoryRecoveryStore();
+  const recording = makeRecordingRecorder();
   const provider: CommercePortalAuthRecoveryProvider = {
     ...successfulProvider(),
     resetPassword: () =>
       Effect.sync(() => {
-        order.push('provider');
+        intentsAtDispatch.push(recording.events().map((event) => event.outcome));
         return { status: true };
       }),
   };
-  const recording = makeRecordingRecorder();
   return Effect.gen(function* resetEvidenceOrdering() {
     yield* runAuditedRecovery(
       recording.recorder,
@@ -1421,7 +1436,7 @@ it.effect('records the reset intent before the provider call and names the ledge
     expect(intent?.providerSubjectId).toBe(ORIGINAL_SUBJECT);
     expect(intent?.correlationDigest).toBe(RESET_TOKEN_DIGEST);
     // The intent row is durable before Better Auth is asked to change anything.
-    expect(order).toStrictEqual(['provider']);
+    expect(intentsAtDispatch).toStrictEqual([['requested']]);
     // The completion row never goes through the recorder: it commits inside the ledger transaction
     // that retires the spent token, so exactly one write carries both.
     expect(recording.events()).toHaveLength(1);

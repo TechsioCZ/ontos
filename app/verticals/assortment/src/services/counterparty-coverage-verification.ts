@@ -1,6 +1,9 @@
 import { CounterpartyCoverageVerifyRequestSchema } from '@app/assortment-contracts/counterparty-discovery-coverage';
 import type { CounterpartyCoverageVerifyRequest } from '@app/assortment-contracts/counterparty-discovery-coverage';
-import { GUEST_COVERAGE_PARSE_OPTIONS } from '@app/assortment-contracts/guest-discovery-coverage';
+import {
+  CoveragePageProductRefsSchema,
+  GUEST_COVERAGE_PARSE_OPTIONS,
+} from '@app/assortment-contracts/guest-discovery-coverage';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   CounterpartyStorefrontDiscoveryContextSchema,
@@ -81,10 +84,23 @@ export interface CounterpartyVerificationOwnerReads<E> {
     expectedBasis: CatalogSearchBasis,
     productIds: readonly CounterpartyCoverageVerifyRequest['productRefs'][number]['resourceId'][],
   ) => Effect.Effect<CatalogFenceObservation, E>;
+  readonly decide: (
+    basis: CoverageSliceBasis,
+    company: string,
+    at: DateTime.Utc,
+    refs: readonly (typeof GuestCoverageProductRefSchema.Type)[],
+  ) => Effect.Effect<
+    Option.Option<{
+      readonly eligibleProductIds: readonly string[];
+      readonly policyEpoch: string;
+      readonly validUntil: DateTime.Utc | undefined;
+    }>,
+    E
+  >;
   readonly snapshot: (
     seal: CounterpartyCoverageVerifyRequest['seal'],
     productIds: readonly string[],
-  ) => Effect.Effect<Snapshot, E>;
+  ) => Effect.Effect<Snapshot & { readonly complete: boolean }, E>;
 }
 
 const decodeRequest = Schema.decodeUnknownEffect(Schema.toType(CounterpartyCoverageVerifyRequestSchema));
@@ -189,7 +205,7 @@ const attestedBasis = (admitted: CounterpartyAdmission, input: VerifyInput, scop
  * accepted is the one that fresh admission names: it must equal the requested Counterparty and the one the set was
  * sealed for, on the same tenant, seller, storefront application, B2B Channel, Market and language. Anything else
  * (a revoked or foreign buyer, another company, another tenant or seller, a guessed or altered seal) is UNVERIFIABLE;
- * a set whose Assortment policy moved after the seal is STALE: a Counterparty is never decided live. A Customer
+ * a moved policy requires a complete current subset proof. A Customer
  * Context or Catalog outage fails the read, never answers an empty set.
  */
 export const verifyCounterpartyCoverage = Effect.fn('CounterpartyCoverageVerification.verify')(function* verify<E>(
@@ -275,6 +291,43 @@ export const verifyCounterpartyCoverage = Effect.fn('CounterpartyCoverageVerific
     sliceBasisKey: material.basisKey,
   });
   const equivalence = checkCoverageEquivalence({ live, members, presented, productRefs, set: Option.some(set) });
+  if (equivalence.status === 'STALE' && policyEpoch !== set.policyEpoch) {
+    if (!snapshot.complete || members.length === 0) {
+      return equivalence;
+    }
+    const published = yield* Schema.decodeUnknownEffect(Schema.toType(CoveragePageProductRefsSchema))(
+      members
+        .map(({ productRef }) => productRef)
+        .toSorted((left, right) => left.resourceId.localeCompare(right.resourceId)),
+    );
+    const checked = checkCoverageEquivalence({
+      live: { ...live, policyEpoch: set.policyEpoch },
+      members,
+      presented,
+      productRefs: [...productRefs, ...members.map(({ productRef }) => productRef)],
+      set: Option.some(set),
+    });
+    if (checked.status !== 'CURRENT') {
+      return checked;
+    }
+    const result = yield* owners.decide(
+      material,
+      input.counterpartyId,
+      operationTime,
+      members.map(({ productRef }) => productRef),
+    );
+    if (Option.isNone(result) || result.value.policyEpoch !== policyEpoch) {
+      return equivalence;
+    }
+    const decision = result.value;
+    const validUntil = earlier(checked.validUntil, decision.validUntil);
+    const approved = new Set<string>(decision.eligibleProductIds);
+    const eligible = published.filter(({ resourceId }) => approved.has(resourceId));
+    if (eligible.length !== decision.eligibleProductIds.length || !DateTime.isLessThan(operationTime, validUntil)) {
+      return equivalence;
+    }
+    return { eligible, policyEpoch, published, status: 'RESTRICTED', validFrom: operationTime, validUntil } as const;
+  }
   return equivalence.status === 'STALE'
     ? yield* servingWhileCatchingUp<never>({
         fence,

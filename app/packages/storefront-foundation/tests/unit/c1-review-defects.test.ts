@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import {
   applyAssetHeaders,
@@ -24,6 +27,7 @@ import {
   d24PageLayer,
   RetailPriceReads,
   STOREFRONT_API_MAXIMUM_IN_FLIGHT,
+  STOREFRONT_SERVER_ONLY_MARKER,
   StorefrontTokenProvider,
 } from '@app/storefront-foundation/d24';
 import {
@@ -341,6 +345,36 @@ describe('D4: what the logs and traces of the server show of a request', () => {
       const traced = yield* Effect.service(Tracer.Tracer);
       expect(traced).toBeDefined();
     }).pipe(Effect.provide(redactedObservability([]))),
+  );
+});
+
+it('D5: a browser can load the host profile but every credential-bearing module stops with the server marker', () => {
+  const source = fileURLToPath(new URL('../../src/', import.meta.url));
+  const modules = ['bff', 'd24'].flatMap((area) =>
+    readdirSync(`${source}${area}`)
+      .filter((name) => name.endsWith('.ts'))
+      .map((name) => `./${area}/${name}`),
+  );
+  // Use a fresh module cache: this suite already loaded the server modules without a window.
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `
+    import { rejects } from 'node:assert/strict';
+    globalThis.window = {};
+    await import('./host/index.ts');
+    const [, marker, ...modules] = process.argv;
+    for (const path of modules) {
+      await rejects(import(path), { _tag: 'ServerOnlyModuleInBrowserError', marker }, path);
+    }
+  `,
+      STOREFRONT_SERVER_ONLY_MARKER,
+      './host/deployment.ts',
+      ...modules,
+    ],
+    { cwd: source },
   );
 });
 

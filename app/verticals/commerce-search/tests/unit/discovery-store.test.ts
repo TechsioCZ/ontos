@@ -131,6 +131,7 @@ const enrolledCompanies = (...counterpartyIds: string[]): CounterpartyDiscoveryS
     Effect.succeed({
       basis: {
         basisKey: `v1:${'b'.repeat(64)}`,
+        storefrontApplicationId: '5e000000-0000-4000-8000-000000000002',
         tuple: { channel: 'B2B', ...tuple, sellingLegalEntityId: sellerKey, tenantId },
       },
       outcome: 'ELIGIBLE_PROJECTION_BASIS',

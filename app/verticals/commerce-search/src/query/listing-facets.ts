@@ -311,10 +311,10 @@ export const resolveLaneListing = Effect.fnUntraced(function* resolveLaneListing
   const count = request.facets === 'include' && enabled.length > 0;
   const filters = request.filters ?? {};
   const filtered = hasFilters(filters);
-  // Core holds no customer price: the Price facet only admits a priced Retail range and never costs the counts.
-  const metrics = enabled.some(({ key }) => key.kind === 'AVAILABILITY');
+  // Core holds no customer price or stock: the Price and Availability facets are stated by the edge from the owners'
+  // answers, and neither costs the Category, Brand and attribute counts, which never depend on them (#1768 I5-F06).
   const empty: DiscoveryListingTerms = { counts: count ? unavailableCounts : [], filters: [], metricFilters: [] };
-  if (!filtered && (!count || metrics)) {
+  if (!filtered && !count) {
     return { facetValues: [], listingTerms: empty, scopeId: null };
   }
   const mapping = yield* facetOptionsOf(policy.options).pipe(
@@ -329,7 +329,7 @@ export const resolveLaneListing = Effect.fnUntraced(function* resolveLaneListing
     return { facetValues: [], listingTerms: empty, scopeId: basis.scopeId };
   }
   const listingTerms: DiscoveryListingTerms = {
-    counts: count && !metrics ? countsOf(facets) : empty.counts,
+    counts: count ? countsOf(facets) : empty.counts,
     filters: yield* filtersOf(filters, facets, policy),
     metricFilters: [],
   };

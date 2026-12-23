@@ -27,6 +27,7 @@
     { "path": "../../packages/merchandise-storefront-contracts" },
     { "path": "../../packages/tax-contracts" },
     { "path": "../../packages/commerce-search-contracts" },
+    { "path": "../../packages/commerce-order-contracts" },
     {
       "path": "../../packages/assortment-storefront-contracts"
     },

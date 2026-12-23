@@ -22,6 +22,7 @@ interface Enrollment {
 const run = (input: {
   readonly company?: boolean;
   readonly enrollmentMode?: 'system' | 'system-or-canonical-company-service';
+  readonly executorJobKey?: string;
   readonly requireCompanyRegistration?: true;
   readonly services?: readonly Enrollment[];
   readonly systems?: readonly Enrollment[];
@@ -81,6 +82,9 @@ const run = (input: {
               enrollmentMode: input.enrollmentMode ?? 'system',
               workloadKey: input.workloadKey,
             };
+            if (input.executorJobKey !== undefined) {
+              Object.assign(declaration, { executorJobKey: input.executorJobKey });
+            }
             if (input.requireCompanyRegistration === true) {
               Object.assign(declaration, { requireCompanyRegistration: input.requireCompanyRegistration });
             }
@@ -91,6 +95,23 @@ const run = (input: {
       .pipe(Effect.result);
     return { result, statements };
   });
+
+it.effect(
+  'selects the enrolled job before limiting shared owner bindings, without filtering company services by job',
+  () =>
+    Effect.gen(function* exactJob() {
+      const executorJobKey = 'integration.symmy.execute-symmy-job';
+      const { statements } = yield* run({
+        enrollmentMode: 'system-or-canonical-company-service',
+        executorJobKey,
+        workloadKey: 'party.registry.source-write',
+      });
+      const [system, service] = statements;
+      expect(system?.sql.split('limit')[0]).toContain('"system_workload_key" = $');
+      expect(system?.values).toContain(executorJobKey);
+      expect(service?.values).not.toContain(executorJobKey);
+    }),
+);
 
 it.effect('resolves both real owner source-write jobs through exact platform company service bindings', () =>
   Effect.gen(function* test() {

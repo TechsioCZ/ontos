@@ -20,7 +20,8 @@ import {
 import type { LogReading, LogSource, SentinelAsk, SentinelRoute, SentSentinel } from './query-retention.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
-const [staffFull, staffSuggestions, storefrontListing, storefrontFull, storefrontSuggestions] = SENTINEL_ROUTES;
+const [staffFull, staffSuggestions, storefrontListing, storefrontFull, storefrontSuggestions, storefrontPreview] =
+  SENTINEL_ROUTES;
 const token = 'zkabhcdeijk';
 const start = Date.UTC(2026, 11, 18, 10);
 const window = { firstSentAt: start, lastAnsweredAt: start + 900, lastSentAt: start + 800 };
@@ -123,16 +124,16 @@ const reaches = (route: SentinelRoute) => `${route} sentinel question reaches Se
 const holdsNone = (label: string) => `${label} log holds no sentinel question`;
 const storefrontApplication = 'storefront/application';
 
-it.effect('asks every route once, then judges every sink until each read covers the sentinels', () =>
+it.effect('asks accepted and refused questions, then judges every sink until each read covers the sentinels', () =>
   Effect.gen(function* run() {
     yield* TestClock.setTime(start);
     const questions: [SentinelRoute, string][] = [];
     const ask =
       (route: SentinelRoute, status: number | null): SentinelAsk<never> =>
-      (question) =>
+      (question, invalid) =>
         Effect.sync(() => {
           questions.push([route, question]);
-          return answered(status);
+          return answered(invalid || question.length === 201 ? 400 : status);
         });
     const reads: string[] = [];
     let appReads = 0;
@@ -155,6 +156,7 @@ it.effect('asks every route once, then judges every sink until each read covers 
         [staffSuggestions]: Option.some(ask(staffSuggestions, 200)),
         [storefrontFull]: Option.some(ask(storefrontFull, 200)),
         [storefrontListing]: Option.some(ask(storefrontListing, 503)),
+        [storefrontPreview]: Option.none(),
         [storefrontSuggestions]: Option.none(),
       },
       read: Option.some(logRead),
@@ -163,19 +165,28 @@ it.effect('asks every route once, then judges every sink until each read covers 
     }).pipe(Effect.forkChild);
     yield* TestClock.adjust(LOG_SETTLE);
     yield* Fiber.join(fiber);
+    const available: SentinelRoute[] = [staffFull, staffSuggestions, storefrontListing, storefrontFull];
     expect(questions).toEqual(
-      [staffFull, staffSuggestions, storefrontListing, storefrontFull].map((route) => [
-        route,
-        sentinelQuestion(token, route),
-      ]),
+      available.flatMap((route) => {
+        const q = sentinelQuestion(token, route);
+        return [
+          [route, q],
+          [route, q.padEnd(201, 'x')],
+          [route, `${q}lang`],
+        ];
+      }),
     );
     const checks = yield* (yield* ProofRecorder).checks;
+    expect(JSON.stringify(checks)).not.toContain(token);
     expect(checks.map(({ step, verdict }) => `${verdict} ${step}`)).toEqual([
-      `PASS ${reaches(staffFull)}`,
-      `PASS ${reaches(staffSuggestions)}`,
-      `BLOCKED ${reaches(storefrontListing)}`,
-      `PASS ${reaches(storefrontFull)}`,
-      `BLOCKED ${reaches(storefrontSuggestions)}`,
+      ...SENTINEL_ROUTES.flatMap((route) => {
+        const result = available.includes(route) && route !== storefrontListing ? 'PASS' : 'BLOCKED';
+        return [
+          `${result} ${reaches(route)}`,
+          `${available.includes(route) ? 'PASS' : 'BLOCKED'} ${route} refuses 201 characters`,
+          `${available.includes(route) ? 'PASS' : 'BLOCKED'} ${route} refuses invalid language`,
+        ];
+      }),
       `PASS ${holdsNone('app/webserver')}`,
       `FAIL ${holdsNone(storefrontApplication)}`,
       `PASS ${holdsNone('storefront/webserver')}`,
@@ -183,7 +194,7 @@ it.effect('asks every route once, then judges every sink until each read covers 
       `PASS ${holdsNone('db18/application')}`,
     ]);
     expect(checks.every(({ phase }) => phase === 'query-retention')).toBe(true);
-    expect(checks[2]).toMatchObject({ httpStatus: 503 });
+    expect(checks[6]).toMatchObject({ httpStatus: 503 });
     expect(checks.at(-1)).toMatchObject({ fields: { coveredBy: 'settle' } });
     // The first round reads every sink; the unreadable and the quiet one are read again until they settle.
     expect(reads.slice(0, LOG_SOURCES.length)).toEqual(LOG_SOURCES.map(sourceLabel));
@@ -200,6 +211,7 @@ it.effect('blocks the log check without a reader or any route to ask', () =>
         [staffSuggestions]: none,
         [storefrontFull]: none,
         [storefrontListing]: none,
+        [storefrontPreview]: none,
         [storefrontSuggestions]: none,
       },
       read: Option.none(),
@@ -276,5 +288,72 @@ it.effect('reads the DEV project and services for zcli and refuses STABLE', () =
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks.map(({ verdict }) => verdict)).toEqual(['PASS', 'FAIL']);
     expect(checks[1]).toMatchObject({ expected: 'the DEV project, never STABLE' });
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+const lostOrRefused = (text: string, invalid: boolean) => {
+  if (invalid) {
+    return null;
+  }
+  return text.length === 201 ? 400 : 200;
+};
+
+it.effect('catches refused questions by hash in every sink and blocks a lost refusal or an empty sink', () =>
+  Effect.gen(function* refused() {
+    yield* TestClock.setTime(start);
+    const q = sentinelQuestion(token, staffFull);
+    // The long question is refused; the invalid language gets no answer at all, which proves nothing.
+    const ask = Option.some<SentinelAsk<never>>((text, invalid) =>
+      Effect.succeed(answered(lostOrRefused(text, invalid))),
+    );
+    const none = Option.none<SentinelAsk<never>>();
+    const asks = {
+      [staffFull]: ask,
+      [staffSuggestions]: none,
+      [storefrontFull]: none,
+      [storefrontListing]: none,
+      [storefrontPreview]: none,
+      [storefrontSuggestions]: none,
+    };
+    const hashes = [q.padEnd(201, 'x'), `${q}lang`].map((text) => createHash('sha256').update(text).digest('hex'));
+    const readings = [...hashes.map((hash) => lines([...safeLines, at(1200, hash)])), lines([]), lines(safeLines)];
+    for (const reading of readings) {
+      yield* runQueryRetentionProof({
+        asks,
+        read: Option.some(() => Effect.succeed(reading)),
+        sources: LOG_SOURCES,
+        token,
+      });
+    }
+    const checks = yield* (yield* ProofRecorder).checks;
+    for (const source of LOG_SOURCES) {
+      expect(
+        checks.filter(({ step }) => step === holdsNone(sourceLabel(source))).map(({ verdict }) => verdict),
+      ).toEqual(['FAIL', 'FAIL', 'BLOCKED', 'PASS']);
+    }
+    expect(checks.find(({ step }) => step === `${staffFull} refuses 201 characters`)?.verdict).toBe('PASS');
+    expect(checks.find(({ step }) => step === `${staffFull} refuses invalid language`)?.verdict).toBe('BLOCKED');
+    expect(JSON.stringify(checks)).not.toContain(token);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('fails a route that answers a question it must refuse', () =>
+  Effect.gen(function* accepted() {
+    const none = Option.none<SentinelAsk<never>>();
+    yield* runQueryRetentionProof({
+      asks: {
+        [staffFull]: Option.some(() => Effect.succeed(answered(200))),
+        [staffSuggestions]: none,
+        [storefrontFull]: none,
+        [storefrontListing]: none,
+        [storefrontPreview]: none,
+        [storefrontSuggestions]: none,
+      },
+      read: Option.none(),
+      sources: LOG_SOURCES,
+      token,
+    });
+    const checks = yield* (yield* ProofRecorder).checks;
+    expect(checks.slice(0, 3).map(({ verdict }) => verdict)).toEqual(['PASS', 'FAIL', 'FAIL']);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );

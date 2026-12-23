@@ -4,13 +4,14 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 // <generated-governed-http-api-imports>
 import { ActivateStorefrontSearchConfigurationActionApi } from './apis/activate-storefront-search-configuration-action.ts';
 import { ActivateTenantSearchConfigurationActionApi } from './apis/activate-tenant-search-configuration-action.ts';
-import { GuestPreviewApi } from './apis/guest-preview.ts';
+import { GuestPreviewApi } from '@app/commerce-search-contracts/guest-preview';
+import { PublishStorefrontSearchActionApi } from './apis/publish-storefront-search-action.ts';
 import { RequestSearchProjectionWorkActionApi } from './apis/request-search-projection-work-action.ts';
 import { SaveStorefrontSearchConfigurationDraftActionApi } from './apis/save-storefront-search-configuration-draft-action.ts';
-import { SaveTenantSearchConfigurationDraftActionApi } from './apis/save-tenant-search-configuration-draft-action.ts';
 import { SaveStorefrontSearchLexiconDraftActionApi } from './apis/save-storefront-search-lexicon-draft-action.ts';
-import { SaveTenantSearchLexiconDraftActionApi } from './apis/save-tenant-search-lexicon-draft-action.ts';
 import { SaveStorefrontSearchMerchandisingDraftActionApi } from './apis/save-storefront-search-merchandising-draft-action.ts';
+import { SaveTenantSearchConfigurationDraftActionApi } from './apis/save-tenant-search-configuration-draft-action.ts';
+import { SaveTenantSearchLexiconDraftActionApi } from './apis/save-tenant-search-lexicon-draft-action.ts';
 import { SaveTenantSearchMerchandisingDraftActionApi } from './apis/save-tenant-search-merchandising-draft-action.ts';
 import { SearchConfigurationActivationStatusApi } from './apis/search-configuration-activation-status.ts';
 import { SearchConfigurationCapabilitiesApi } from './apis/search-configuration-capabilities.ts';
@@ -44,12 +45,13 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(ActivateStorefrontSearchConfigurationActionApi)
   .addHttpApi(ActivateTenantSearchConfigurationActionApi)
   .addHttpApi(GuestPreviewApi)
+  .addHttpApi(PublishStorefrontSearchActionApi)
   .addHttpApi(RequestSearchProjectionWorkActionApi)
   .addHttpApi(SaveStorefrontSearchConfigurationDraftActionApi)
-  .addHttpApi(SaveTenantSearchConfigurationDraftActionApi)
   .addHttpApi(SaveStorefrontSearchLexiconDraftActionApi)
-  .addHttpApi(SaveTenantSearchLexiconDraftActionApi)
   .addHttpApi(SaveStorefrontSearchMerchandisingDraftActionApi)
+  .addHttpApi(SaveTenantSearchConfigurationDraftActionApi)
+  .addHttpApi(SaveTenantSearchLexiconDraftActionApi)
   .addHttpApi(SaveTenantSearchMerchandisingDraftActionApi)
   .addHttpApi(SearchConfigurationActivationStatusApi)
   .addHttpApi(SearchConfigurationCapabilitiesApi)

@@ -30,6 +30,7 @@ const workspaceRoot = path.resolve(import.meta.dirname, '../../..');
 const receivers = [
   'commerce-cart',
   'commerce-market-catalog',
+  'commerce-order',
   'inventory',
   'price-group-catalog',
   'storefront-registry',

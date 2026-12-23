@@ -3,11 +3,14 @@
  * asks the provider module's declared verification endpoint, and projects its answer into a Core observation that
  * stays valid for the admission deadline the module declares.
  */
+import { SessionSubjectVerifier } from '@app/core-runtime';
+import type { SessionSubjectVerification } from '@app/core-runtime';
 import {
   AuthenticationNamespaceRegistry,
   externalIdentityFailure,
   makeAuthenticationNamespaceRegistry,
   TrustedAdmissionObservation,
+  makeTrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
 import type {
   AuthenticationAdmissionRequest,
@@ -18,6 +21,7 @@ import {
   AuthenticationAdmissionObservationSchema,
   AuthenticationNamespaceRegistrationSchema,
   ExternalSubjectAdmissionObservationSchema,
+  TenantIdSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
 import type {
   AuthenticationAdmissionObservation,
@@ -28,10 +32,18 @@ import type {
   ExternalIdentityVerificationRequest,
   ExternalIdentityVerificationResult,
 } from '@app/core-runtime/auth/external-identity-provider';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 
-import { ExternalIdentityProviderConfigurationService } from '../external-identity-provider.ts';
+import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
+import { GatewayIssuer } from '../gateway-issuer.ts';
+import { ExternalIdentityWorkloadAuthorization, resolveWorkloadFor } from './workload-authorization.ts';
+import { ExternalIdentityHttpConfigurationService } from './configuration.ts';
+import {
+  ExternalIdentityProviderConfigurationService,
+  installedExternalIdentityProviderOf,
+} from '../external-identity-provider.ts';
 import type {
   ExternalIdentityProviderConfiguration,
   InstalledExternalIdentityProvider,
@@ -41,7 +53,11 @@ import { DelegatedExternalSessionAuthority } from './delegated-session.ts';
 import type { DelegatedSessionQuestion } from './delegated-session.ts';
 import { InstalledExternalIdentityProviderResolver } from './provider-resolver.ts';
 import { ExternalIdentityVerificationClient } from './provider-verification-client.ts';
-import { ExternalIdentityHttpWorkloadContext, provideExternalIdentityHttpWorkload } from './request-context.ts';
+import {
+  SessionSubjectRevision,
+  ExternalIdentityHttpWorkloadContext,
+  provideExternalIdentityHttpWorkload,
+} from './request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from './request-context.ts';
 
 const invalid = (reason: string, cause?: unknown): ExternalIdentityFailure =>
@@ -332,6 +348,149 @@ export const ProviderAdmissionObservationLive = Layer.effect(
           );
         },
       ),
+    };
+  }),
+);
+
+const sessionSubjectOperation = 'core.identity.resolve-session-subject';
+
+const sessionSubjectObservation = (
+  client: ExternalIdentityVerificationClient['Service'],
+  configuration: ExternalIdentityProviderConfiguration,
+  installed: InstalledExternalIdentityProvider,
+  context: ExternalIdentityHttpWorkloadContextValue,
+): TrustedAdmissionObservation['Service'] => ({
+  observeAuthentication: () => Effect.fail(invalid('Session resolution cannot attest a binding')),
+  observeExternalSubject: Effect.fn('ProviderSessionSubject.observe')(function* observe(input) {
+    yield* validateSharedContext(context, input, configuration);
+    if (
+      context.operation !== 'resolve' ||
+      context.binding !== undefined ||
+      context.sessionCredential !== undefined ||
+      context.targetAudience !== undefined ||
+      context.providerSubjectId !== input.providerSubjectId ||
+      input.operationRef !== sessionSubjectOperation
+    ) {
+      return yield* invalid('The session subject does not match the resolution request');
+    }
+    const request = yield* makeProviderRequest({ admission: input, configuration, context, installed });
+    const result = yield* client
+      .verify(installed, request, { requestCorrelation: request.operationRef })
+      .pipe(Effect.mapError(providerUnavailable));
+    return yield* observeSubjectResult(result, request, input, installed.declaration.admissionDeadlineMs);
+  }),
+});
+
+export const ProviderSessionSubjectLive = Layer.effect(
+  SessionSubjectVerifier,
+  Effect.gen(function* installSessionSubjectVerifier() {
+    const client = yield* ExternalIdentityVerificationClient;
+    const configuration = yield* ExternalIdentityProviderConfigurationService;
+    const registry = yield* AuthenticationNamespaceRegistry;
+    const authorization = yield* ExternalIdentityWorkloadAuthorization;
+    const issuer = yield* GatewayIssuer;
+    const catalog = yield* ShellInstalledModuleCatalog;
+    const crypto = yield* SecureRandom.SecureRandom;
+    const clock = yield* Clock.Clock;
+    const fetch = yield* FetchHttpClient.Fetch;
+    const trusted = Context.make(AuthenticationNamespaceRegistry, registry).pipe(
+      Context.add(Clock.Clock, clock),
+      Context.add(FetchHttpClient.Fetch, fetch),
+      Context.add(GatewayIssuer, issuer),
+      Context.add(ExternalIdentityWorkloadAuthorization, authorization),
+      Context.add(ExternalIdentityHttpConfigurationService, {
+        grants: configuration.grants,
+        providerEndpointAudience: configuration.providerEndpointAudience,
+      }),
+      Context.add(SecureRandom.SecureRandom, crypto),
+    );
+    const admit = Effect.fn('ProviderSessionSubject.admit')(function* admit(
+      { principal, sessionRef, subject, tenantId }: SessionSubjectVerification,
+      compositionRevision: string,
+    ) {
+      if (
+        principal.tenantId !== tenantId ||
+        subject.authenticationNamespaceId !== configuration.authenticationNamespaceId ||
+        subject.subjectType !== 'user' ||
+        resolveWorkloadFor(principal, subject.authenticationNamespaceId, configuration) !== 'core.identity-resolver'
+      ) {
+        return yield* externalIdentityFailure(
+          'identity_forbidden',
+          'Session resolution is not granted for this subject',
+        );
+      }
+      yield* authorization
+        .authorizePrincipal(principal, {
+          operation: 'resolve',
+          targetAuthenticationNamespaceId: subject.authenticationNamespaceId,
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            externalIdentityFailure('identity_forbidden', 'Session resolution is not authorized', cause),
+          ),
+        );
+      const checkRevision = catalog.load.pipe(
+        Effect.mapError((cause) => unavailable('Cannot approve the session resolution release', cause)),
+        Effect.flatMap((current) =>
+          current.composition.revision === compositionRevision
+            ? Effect.succeed(current)
+            : Effect.fail(unavailable('The session resolution release changed')),
+        ),
+      );
+      // Resolve the verification endpoint from the very release we checked, not a second catalog read.
+      const current = yield* checkRevision;
+      const installed = yield* Effect.fromOption(
+        installedExternalIdentityProviderOf(current, configuration.authenticationNamespaceId),
+        () => unavailable('No installed module provides the configured external identity namespace'),
+      );
+      const service = makeTrustedExternalSubjectAdmissionService({
+        attesterPrincipalId: configuration.attesterPrincipalId,
+        maxAdmissionWindowMillis: installed.declaration.admissionDeadlineMs,
+      });
+      const context: ExternalIdentityHttpWorkloadContextValue = {
+        authenticationRef: sessionRef,
+        compositionRevision,
+        operation: 'resolve',
+        principal,
+        providerSubjectId: subject.providerSubjectId,
+        targetAuthenticationNamespaceId: subject.authenticationNamespaceId,
+      };
+      const expected = {
+        ...subject,
+        audience: configuration.providerEndpointAudience,
+        authContextRef: sessionRef,
+        nonce: yield* crypto.uuidV4(),
+        operationRef: sessionSubjectOperation,
+        tenantId: yield* Schema.decodeEffect(TenantIdSchema)(tenantId).pipe(
+          Effect.mapError((cause) => invalid('Invalid resolver tenant', cause)),
+        ),
+      };
+      const admission = yield* provideExternalIdentityHttpWorkload(context, service.admit(expected)).pipe(
+        Effect.provideContext(
+          Context.make(
+            TrustedAdmissionObservation,
+            sessionSubjectObservation(client, configuration, installed, context),
+          ),
+        ),
+        Effect.timeoutOrElse({
+          duration: installed.declaration.admissionDeadlineMs,
+          orElse: () => Effect.fail(unavailable('Session resolution timed out')),
+        }),
+      );
+      yield* checkRevision;
+      return { admission, match: { expected, kind: 'subject' as const } };
+    });
+    return {
+      registry,
+      verify: Effect.fn('ProviderSessionSubject.verify')(function* verify(input: SessionSubjectVerification) {
+        const revision = yield* Effect.serviceOption(SessionSubjectRevision);
+        if (Option.isNone(revision)) {
+          return yield* unavailable('The session resolution release is missing');
+        }
+        return yield* admit(input, revision.value).pipe(
+          Effect.updateContext<never, ExternalIdentityHttpConfigurationService>(() => trusted),
+        );
+      }),
     };
   }),
 );

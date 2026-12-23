@@ -25,7 +25,7 @@ import type { CounterpartyDiscoverySources } from '../owner-sources/counterparty
 import { DiscoveryCoverageSliceSchema, audienceCoverage } from '../slice/coverage.ts';
 import type { DiscoveryCoverageSlice } from '../slice/coverage.ts';
 import { resumeDiscoveryRun } from '../run/rebuild.ts';
-import type { ClaimedDiscoveryRun, DiscoveryPublication, DiscoveryRebuildPorts } from '../run/rebuild.ts';
+import type { ClaimedDiscoveryRun, DiscoveryPublication, DiscoveryRebuildPorts, RunStall } from '../run/rebuild.ts';
 import {
   discoveryGenerationReadRegistration,
   discoveryProjectionRegistration,
@@ -366,6 +366,28 @@ const laneOwners = (delivery: Pick<DeliveryLanes, 'companies' | 'owners'>, slice
   coverage: audienceCoverage({ counterparty: delivery.companies.coverage, guest: delivery.owners.coverage }, slice),
 });
 
+/**
+ * Count one more failed attempt of the run's current stall in its own columns, over the attempts read in the same
+ * leased transaction. Staff evidence only: a refused or failed write is logged and never fails or replaces the run's
+ * own failure.
+ */
+const recordStall = (lease: Lease, runId: string, stall: RunStall) => {
+  const notRecorded = (code: 'run_stall_refused' | 'run_stall_unavailable', ...cause: readonly unknown[]) =>
+    Effect.logWarning('commerce-search.run-stall-not-recorded', ...cause).pipe(
+      Effect.annotateLogs({ code, runId, stall: stall.code }),
+    );
+  return lease((state) =>
+    state
+      .readRunStall({ runId })
+      .pipe(Effect.flatMap((expected) => state.recordRunStall({ ...stall, expected, runId }))),
+  ).pipe(
+    Effect.matchEffect({
+      onFailure: (cause) => notRecorded('run_stall_unavailable', cause),
+      onSuccess: (recorded) => (recorded ? Effect.void : notRecorded('run_stall_refused')),
+    }),
+  );
+};
+
 /** The rebuild ports of one claimed lane, every durable step in its own leased transaction. */
 const rebuildPorts = (
   delivery: DeliveryLanes,
@@ -402,6 +424,7 @@ const rebuildPorts = (
       work,
     });
   }),
+  recordStall: (runId, stall) => recordStall(lease, runId, stall),
   state: {
     finishRun: (input) => lease((state) => state.finishRun(input)),
     recordRunPage: (input) => lease((state) => state.recordRunPage(input)),

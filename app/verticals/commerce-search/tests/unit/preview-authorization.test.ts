@@ -3,7 +3,10 @@ import {
   GatewayAssertionReplayError,
   GatewayAssertionRedemptionUnavailableError,
 } from '@app/core-runtime/auth/gateway-assertion-redemption';
-import { GuestPreviewRequestSchema, StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import {
+  GuestPreviewRequestSchema,
+  StaffPreviewAuthorizeRequestSchema,
+} from '@app/commerce-search-contracts/domain/preview';
 import { NodeCrypto } from '@effect/platform-node';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -113,33 +116,74 @@ describe('Search preview authorization', () => {
       );
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
-  it.effect('binds the single-use receipt to the exact real signed-in selection', () =>
-    Effect.gen(function* selection() {
-      const { guest, request, ring, staff } = yield* fixture();
-      const discoveryProof = `ccc:discovery:v1:${'a'.repeat(16)}.${'q'.repeat(24)}`;
-      const retail = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+  it.effect('seals each member of the staff-authorized audience, and a Guest receipt to no audience', () =>
+    Effect.gen(function* audienceFields() {
+      const { guest, proof, request, ring, staff } = yield* fixture();
+      const decode = Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema);
+      const profile = '11111111-1111-4111-8111-111111111111';
+      const company = '22222222-2222-4222-8222-222222222222';
+      const shopper = yield* decode({
         ...request,
-        retail: { discoveryProof, marketId: 'online-cz' },
+        audience: { channel: 'B2C', marketId: 'cz', retailProfileId: profile },
       });
-      const issued = yield* issuePreviewAuthorization(retail, staff, false).pipe(
-        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
-      );
-      expect(Redacted.value(issued)).not.toContain(discoveryProof);
-      const changed = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
-        ...retail,
-        retail: { ...retail.retail, marketId: 'other-market' },
+      const buyer = yield* decode({
+        ...request,
+        audience: { channel: 'B2B', counterpartyId: company, marketId: 'cz' },
       });
-      const ledger = GatewayAssertionRedemptionService.of({ consume: () => Effect.void });
-      yield* verifyPreviewAuthorization(retail, guest, issued).pipe(
+      const consumed = yield* Ref.make(0);
+      const ledger = GatewayAssertionRedemptionService.of({
+        consume: () => Ref.update(consumed, (count) => count + 1),
+      });
+      yield* Effect.gen(function* sealed() {
+        const shopperReceipt = yield* issuePreviewAuthorization(shopper, staff, false);
+        const buyerReceipt = yield* issuePreviewAuthorization(buyer, staff, false);
+        const refusals = [
+          // Each member of the Retail audience: the profile, the Market, the Channel, and no audience at all.
+          [{ ...shopper, audience: { ...shopper.audience, retailProfileId: company } }, shopperReceipt],
+          [{ ...shopper, audience: { ...shopper.audience, marketId: 'sk' } }, shopperReceipt],
+          [{ ...shopper, audience: { channel: 'B2B', counterpartyId: profile, marketId: 'cz' } }, shopperReceipt],
+          [request, shopperReceipt],
+          // Each member of the company audience.
+          [{ ...buyer, audience: { ...buyer.audience, counterpartyId: profile } }, buyerReceipt],
+          [{ ...buyer, audience: { ...buyer.audience, marketId: 'sk' } }, buyerReceipt],
+          [{ ...buyer, audience: { channel: 'B2C', marketId: 'cz', retailProfileId: company } }, buyerReceipt],
+          [request, buyerReceipt],
+          // A Guest receipt never admits a signed-in audience.
+          [shopper, proof],
+          [buyer, proof],
+        ] as const;
+        for (const [asked, receipt] of refusals) {
+          const target = yield* decode(asked);
+          const failure = yield* Effect.flip(verifyPreviewAuthorization(target, guest, receipt));
+          expect(failure).toMatchObject({ code: 'read_permission_denied' });
+        }
+        expect(yield* Ref.get(consumed)).toBe(0);
+        // Positive control: each receipt admits exactly its own audience, once.
+        yield* verifyPreviewAuthorization(shopper, guest, shopperReceipt);
+        yield* verifyPreviewAuthorization(buyer, guest, buyerReceipt);
+        expect(yield* Ref.get(consumed)).toBe(2);
+      }).pipe(
         Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
         Effect.provideService(GatewayAssertionRedemptionService, ledger),
       );
-      const refused = yield* verifyPreviewAuthorization(changed, guest, issued).pipe(
-        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
-        Effect.provideService(GatewayAssertionRedemptionService, ledger),
-        Effect.flip,
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+  it.effect("admits the receipt under the relay's own correlation id, which authorizes nothing", () =>
+    Effect.gen(function* ownCorrelation() {
+      const { proof, request, ring } = yield* fixture();
+      const relayed = scope(
+        'api_key',
+        tenant,
+        'a',
+        clientId,
+        'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        '12121212-1212-4121-8121-121212121212',
       );
-      expect(refused).toMatchObject({ code: 'read_permission_denied' });
+      const verified = yield* verifyPreviewAuthorization(request, relayed, proof).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+        Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+      );
+      expect(verified.namesMerchandisingRules).toBe(false);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect('hides ledger outages and refuses completion at the exclusive deadline', () =>
@@ -337,7 +381,6 @@ describe('Search preview authorization', () => {
           verifyPreviewAuthorization({ ...request, storefrontAppId: changed.storefrontAppId }, guest, proof),
           verifyPreviewAuthorization(request, scope('api_key', clientId), proof),
           verifyPreviewAuthorization(request, scope('api_key', tenant, 'a', clientId, staffId), proof),
-          verifyPreviewAuthorization(request, scope('api_key', tenant, 'a', clientId, undefined, staffId), proof),
           verifyPreviewAuthorization(request, scope('api_key', tenant, 'b'), proof),
           verifyPreviewAuthorization(request, scope('api_key', tenant, 'a', staffId), proof),
           verifyPreviewAuthorization(request, { ...guest }, proof),

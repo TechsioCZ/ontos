@@ -32,7 +32,7 @@ export const discoveryRebuildRefusalStatement = (input: RefusalInput) => {
       select outbox_message_id, domain_event_id, producer_module_key, payload_json
       from core.outbox_messages where tenant_id = ${input.tenantId} and topic = ${topic}
     ), runners as (
-      select selling_legal_entity_id, requested from commerce_search.projection_runners
+      select r.* from commerce_search.projection_runners r
       where tenant_id = ${input.tenantId}
     )
     select (
@@ -50,7 +50,7 @@ export const discoveryRebuildRefusalStatement = (input: RefusalInput) => {
     ) as denied,
       array(select domain_event_id from wakes order by domain_event_id)::text as events,
       array(select outbox_message_id from messages order by outbox_message_id)::text as messages,
-      array(select jsonb_build_array(selling_legal_entity_id, requested) from runners
+      array(select to_jsonb(r) from runners r
         order by selling_legal_entity_id)::text as queues,
       exists (
         select 1 from wakes e join messages m using (domain_event_id)

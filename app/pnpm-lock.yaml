@@ -739,9 +739,15 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../../verticals/commerce-customer-context
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-customer-context-contracts
       '@app/commerce-market-catalog':
         specifier: workspace:*
         version: link:../../verticals/commerce-market-catalog
+      '@app/commerce-order':
+        specifier: workspace:*
+        version: link:../../verticals/commerce-order
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -1376,6 +1382,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
+      '@app/party-registry-contracts':
+        specifier: workspace:*
+        version: link:../party-registry-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -1450,6 +1459,9 @@ importers:
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
+      '@app/storefront-registry-contracts':
+        specifier: workspace:*
+        version: link:../storefront-registry-contracts
       effect:
         specifier: 4.1.4
         version: 4.1.4
@@ -3309,6 +3321,9 @@ importers:
       '@app/commerce-customer-context-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-customer-context-contracts
+      '@app/commerce-order-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-order-contracts
       '@app/commerce-search-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-search-contracts

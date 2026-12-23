@@ -19,6 +19,7 @@ import {
   stockedFullSearch,
   stockedListing,
 } from '../../api/ingress/listing-stock-answer.ts';
+import type { StockedCounting } from '../../api/ingress/listing-stock-answer.ts';
 
 const tenantId = '50000000-0000-4000-8000-000000000001';
 const productA = '10000000-0000-4000-8000-000000000001';
@@ -247,9 +248,20 @@ const manyVariants = (productRef: typeof productRefA, offset: number) => ({
 });
 const stockOfItems = (results: typeof stockedBase) => results.items.map((item) => item.stock);
 
+/** The edge's facet counter, recorded: it is given every Product before the stock filter and how many passed it. */
+const recordingCounter = () => {
+  const asked: { readonly all: readonly string[]; readonly total: number }[] = [];
+  const count: StockedCounting = (all, total) => {
+    asked.push({ all: all.map(({ productId }) => productId), total });
+    return { items: [], state: 'ready' };
+  };
+  return { asked, count };
+};
+const notCounted = recordingCounter();
+
 describe('Stocked listing (#1687, #1767)', () => {
   it('passes the response schema with a stock facet on a complete answer', () => {
-    const answer = stockedListing(stockedBase, stockInput());
+    const answer = stockedListing(stockedBase, stockInput(), notCounted.count);
     expect(answer.kind).toBe('answer');
     if (answer.kind !== 'answer') {
       return;
@@ -280,7 +292,7 @@ describe('Stocked listing (#1687, #1767)', () => {
       nextCursor: 'c',
       total: 5,
     });
-    const answer = stockedListing(incomplete, stockInput());
+    const answer = stockedListing(incomplete, stockInput(), notCounted.count);
     expect(answer.kind).toBe('answer');
     if (answer.kind !== 'answer') {
       return;
@@ -301,20 +313,27 @@ describe('Stocked listing (#1687, #1767)', () => {
     expect(answer.results.facets).toStrictEqual({ items: [], state: 'ready' });
   });
 
-  it('filters by inStock, counts matches and answers facets unavailable', () => {
-    const answer = stockedListing(stockedBase, stockInput({ inStock: true }));
+  it('filters by inStock, counts matches and counts the facets under the filter from every Product', () => {
+    const counter = recordingCounter();
+    const answer = stockedListing(stockedBase, stockInput({ inStock: true }), counter.count);
     expect(answer.kind).toBe('answer');
     if (answer.kind !== 'answer') {
       return;
     }
     expect(answer.results.items.map(({ productId }) => productId)).toStrictEqual([productA]);
     expect(answer.results.total).toBe(1);
-    expect(answer.results.facets).toStrictEqual({ state: 'unavailable' });
+    // A value's hypothetical answer may hold a Product the filtered page dropped: counting sees every one.
+    expect(counter.asked).toStrictEqual([{ all: [productA, productB], total: 1 }]);
+    // Every Product that passed is in stock.
+    expect(answer.results.facets).toStrictEqual({
+      items: [{ count: 1, key: { kind: 'stock' }, kind: 'in_stock' }],
+      state: 'ready',
+    });
     expect(Schema.is(StorefrontProductSearchResponseSchema)(answer.results)).toBe(true);
   });
 
   it('answers no matches under a minimum above every IN_STOCK Variant', () => {
-    const answer = stockedListing(stockedBase, stockInput({ minimum: '3' }));
+    const answer = stockedListing(stockedBase, stockInput({ minimum: '3' }), notCounted.count);
     expect(answer.kind).toBe('answer');
     if (answer.kind !== 'answer') {
       return;
@@ -324,8 +343,11 @@ describe('Stocked listing (#1687, #1767)', () => {
   });
 
   it('refuses a too_many roster with and without a filter', () => {
-    expect(stockedListing(stockedBase, tooManyInput())).toStrictEqual({ code: 'REQUEST_TOO_LARGE', kind: 'refuse' });
-    expect(stockedListing(stockedBase, tooManyInput({ inStock: true }))).toStrictEqual({
+    expect(stockedListing(stockedBase, tooManyInput(), notCounted.count)).toStrictEqual({
+      code: 'REQUEST_TOO_LARGE',
+      kind: 'refuse',
+    });
+    expect(stockedListing(stockedBase, tooManyInput({ inStock: true }), notCounted.count)).toStrictEqual({
       code: 'REQUEST_TOO_LARGE',
       kind: 'refuse',
     });
@@ -337,35 +359,35 @@ describe('Stocked listing (#1687, #1767)', () => {
       nextCursor: 'c',
       total: 5,
     });
-    expect(stockedListing(incomplete, stockInput({ inStock: true }))).toStrictEqual({
+    expect(stockedListing(incomplete, stockInput({ inStock: true }), notCounted.count)).toStrictEqual({
       code: 'REQUEST_TOO_LARGE',
       kind: 'refuse',
     });
   });
 
   it('states stock unavailable without a filter and refuses PRODUCT_DATA_UNAVAILABLE with one when Availability did not answer', () => {
-    const answer = stockedListing(stockedBase, outageInput());
+    const answer = stockedListing(stockedBase, outageInput(), notCounted.count);
     expect(answer.kind).toBe('answer');
     if (answer.kind === 'answer') {
       expect(answer.results.stock).toStrictEqual({ state: 'unavailable' });
       expect(answer.results.items.every((item) => item.stock === undefined)).toBe(true);
       expect(Schema.is(StorefrontProductSearchResponseSchema)(answer.results)).toBe(true);
     }
-    expect(stockedListing(stockedBase, outageInput({ inStock: true }))).toStrictEqual({
+    expect(stockedListing(stockedBase, outageInput({ inStock: true }), notCounted.count)).toStrictEqual({
       code: 'PRODUCT_DATA_UNAVAILABLE',
       kind: 'refuse',
     });
   });
 
   it('answers an unavailable roster as Availability did not answer', () => {
-    const answer = stockedListing(stockedBase, unavailableInput());
+    const answer = stockedListing(stockedBase, unavailableInput(), notCounted.count);
     expect(answer.kind).toBe('answer');
     if (answer.kind === 'answer') {
       expect(answer.results.stock).toStrictEqual({ state: 'unavailable' });
       expect(answer.results.items.every((item) => item.stock === undefined)).toBe(true);
       expect(Schema.is(StorefrontProductSearchResponseSchema)(answer.results)).toBe(true);
     }
-    expect(stockedListing(stockedBase, unavailableInput({ inStock: true }))).toStrictEqual({
+    expect(stockedListing(stockedBase, unavailableInput({ inStock: true }), notCounted.count)).toStrictEqual({
       code: 'PRODUCT_DATA_UNAVAILABLE',
       kind: 'refuse',
     });

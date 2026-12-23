@@ -1,5 +1,6 @@
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Option, Layer } from 'effect';
+import { Effect, Option, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -25,7 +26,6 @@ it.layer(nativeServices, { excludeTestServices: true })('Application Composition
     () =>
       Effect.gen(function* durableWorkMigrationEffect() {
         const { admin, runtime } = yield* testDatabaseClients;
-        const fileSystem = yield* FileSystem.FileSystem;
         const crypto = yield* SecureRandom.SecureRandom;
         const name = `composition_durable_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
         const schema = `"${name}"`;
@@ -36,14 +36,13 @@ it.layer(nativeServices, { excludeTestServices: true })('Application Composition
         yield* admin.unsafe(`create schema ${schema}`);
         yield* Effect.addFinalizer(() => admin.unsafe(`drop schema ${schema} cascade`).pipe(Effect.orDie));
         for (const folder of migrationFolders) {
-          const migration = yield* fileSystem.readFileString(
-            new URL(`../../drizzle/${folder}/migration.sql`, import.meta.url).pathname,
-          );
-          for (const statement of migration
-            .replaceAll('"core"', schema)
-            .replaceAll('core.', `${schema}.`)
-            .replaceAll('pg_catalog, core', `pg_catalog, ${schema}`)
-            .split('--> statement-breakpoint')) {
+          const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), folder);
+          for (const statement of migration.map((sql) =>
+            sql
+              .replaceAll('"core"', schema)
+              .replaceAll('core.', `${schema}.`)
+              .replaceAll('pg_catalog, core', `pg_catalog, ${schema}`),
+          )) {
             if (statement.trim().length > 0) {
               yield* admin.unsafe(statement);
             }

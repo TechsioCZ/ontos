@@ -1208,7 +1208,10 @@ export const symmyRelatedRouteRefusals = (
         (inventory.selected === true && sameSelectedSource(row.fixturePlan, request.configuration.selector))),
   );
   const peerKeys = new Set(symmySourceFamilyPeers(request.routeKey));
-  const peers = others.filter(({ routeKey }) => peerKeys.has(routeKey));
+  const isEnrolledKey = Schema.is(RouteKeySchema);
+  const peers = others.flatMap((row) =>
+    isEnrolledKey(row.routeKey) && peerKeys.has(row.routeKey) ? [{ ...row, routeKey: row.routeKey }] : [],
+  );
   const readable = peers.flatMap((row): readonly SymmyEnrolledSource[] =>
     Option.match(decodeStoredConfiguration(row.fixturePlan), {
       onNone: () => [],

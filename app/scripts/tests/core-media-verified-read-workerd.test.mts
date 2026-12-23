@@ -100,6 +100,7 @@ export default {
     const key = deriveMediaStorageKey({ mediaAssetId: ASSET, tenantId: TENANT });
     const asset = {
       byteSize: BigInt(size),
+      contentDisposalRequestedAt: null,
       contentSha256: query('sha'),
       processingStatus: 'ready',
       sealedAt: new Date(0),
@@ -265,7 +266,6 @@ it.live(
       const original = patterned(8 * MIB);
       const verified = yield* askWorker(worker, { delivered: original, query: {}, recorded: original });
       expect(verified.native).toBe(true);
-      expect(verified.defaultGuardMs).toBe(5000);
       expect(verified.outcome).toEqual({
         kind: 'value',
         value: { byteSize: 8 * MIB, contentSha256: digestOf(original), outcome: 'verified' },

@@ -421,6 +421,15 @@ export const contentRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         key: 'commerce.content.requirement.core-media-current',
         provider: { entrypointKey: 'core.media.api.asset-current', moduleId: 'core.media', schemaVersion: '1' },
       },
+      {
+        // Core Media's public-use read (D27): the public id of each placed asset that has a current grant, asked for a
+        // published read whose request states it. A Core provider names no callers.
+        condition: 'commerce.content.condition.core-media-public-use',
+        entrypointKey: publishedContentRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.content.evidence.core-media.asset-public-use'],
+        key: 'commerce.content.requirement.core-media-public-use',
+        provider: { entrypointKey: 'core.media.api.asset-public-use', moduleId: 'core.media', schemaVersion: '1' },
+      },
       storefrontCurrentRequirement(changeSelectionAction.descriptor.entrypoint.entrypointKey, 'change-selection'),
       publicationCurrentRequirement(contentChangesRead.descriptor.entrypoint.entrypointKey, 'content-changes'),
       storefrontCurrentRequirement(contentMediaCurrentRead.descriptor.entrypoint.entrypointKey, 'content-media'),

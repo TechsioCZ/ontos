@@ -5741,6 +5741,137 @@ const nativePublicOperationInventory = (surface: string | undefined): NativeOper
     : null;
 };
 
+/** Runtime accepts the full literal array of the genuine owner manifest, including owner-authored entries. */
+const nativeOwnerOperationContracts = (
+  manifest: string,
+  registration: string,
+  runtimeDeclaration: string | undefined,
+  ownerPath: string,
+): NativeOperationInventory | null | undefined => {
+  if (runtimeDeclaration !== undefined) {
+    // The caller already proved both views delegate to this exact canonical owner declaration.
+    const name = `${toCamelCase(path.posix.basename(ownerPath))}RuntimeManifest`;
+    const root = maskComments(constInitializer(runtimeDeclaration, name) ?? '');
+    const surface = objectProperty(root, 'publicSurface');
+    return nativePublicOperationInventory(surface);
+  }
+  const owner = nativeMetadataRoot(manifest, 'defineOntosModuleManifest');
+  const registered = nativeMetadataRoot(registration, 'defineVerticalRuntimeRegistration');
+  if (owner === undefined || registered === undefined) {
+    // Legacy literal fixtures have no native factory; a malformed native root cannot fall back to marker text.
+    const nativeRootUsed = [
+      [manifest, 'defineOntosModuleManifest'],
+      [registration, 'defineVerticalRuntimeRegistration'],
+    ].some(([source = '', factory = '']) => {
+      const tokens = tokenizeGovernedClient(source);
+      return tokens.some(
+        (token, index) =>
+          token.kind === SyntaxKind.Identifier &&
+          token.value === factory &&
+          tokens[index + 1]?.kind === SyntaxKind.OpenParenToken,
+      );
+    });
+    return nativeRootUsed ? null : undefined;
+  }
+  if (
+    !hasClosedMetadataObject(owner.value) ||
+    !hasClosedMetadataObject(registered.value) ||
+    objectProperty(registered.value, 'manifest') !== owner.name ||
+    !hasExactValueImport(registration, owner.name, './vertical.manifest.ts', true)
+  ) {
+    return null;
+  }
+  return nativePublicOperationInventory(objectProperty(owner.value, 'publicSurface'));
+};
+
+const hasMatchingModuleApiSlots = (
+  manifest: string,
+  registration: string,
+  contributions: readonly GeneratedContribution[],
+  sources: ReadonlyMap<string, string>,
+  ownerPath: string,
+  moduleId: string,
+  runtimeDeclaration: string | undefined,
+  isPublishedActionContract: (file: string, source: string) => boolean,
+): boolean => {
+  const moduleApiCount = contributions.filter((entry) => entry[2]?.kind === MODULE_API_KIND).length;
+  const manifestApis = generatedSlotEntries(manifest, MANIFEST_API_SLOT_START, MANIFEST_API_SLOT_END);
+  const registrationApis = generatedSlotEntries(
+    registration,
+    '// <generated-module-registration-apis>',
+    '// </generated-module-registration-apis>',
+  );
+  if (
+    manifestApis === undefined ||
+    registrationApis?.filter((entry) => !isOwnerApprovalLoaderEntry(entry)).length !== moduleApiCount
+  ) {
+    return false;
+  }
+  const readKeys = new Set(
+    contributions.flatMap((entry) => (entry[2]?.kind === MODULE_API_KIND ? [entry[2].contractStem] : [])),
+  );
+  const readApis = manifestApis.filter((entry) => readKeys.has(objectEntryKey(entry) ?? ''));
+  const actionApis = manifestApis.filter(
+    (entry) => !readKeys.has(objectEntryKey(entry) ?? '') && !isOwnerApprovalApiEntry(entry),
+  );
+  const nativeOperations = nativeOwnerOperationContracts(manifest, registration, runtimeDeclaration, ownerPath);
+  if (nativeOperations === null) {
+    return false;
+  }
+  const operationEntries =
+    nativeOperations?.contracts ??
+    generatedSlotEntries(
+      manifest,
+      '// <generated-module-manifest-operation-contracts>',
+      '// </generated-module-manifest-operation-contracts>',
+    );
+  const keys = manifestApis.map(objectEntryKey);
+  const publishedKeys = new Set(nativeOperations?.publicApiNames ?? keys);
+  return (
+    readApis.length === moduleApiCount &&
+    new Set(keys).size === keys.length &&
+    (operationEntries === undefined ||
+      operationEntries.every((entry) => {
+        const apiKey = tokenizeGovernedClient(objectProperty(entry, 'apiKey') ?? '');
+        return (
+          apiKey.length === 1 && apiKey[0]?.kind === SyntaxKind.StringLiteral && publishedKeys.has(apiKey[0].value)
+        );
+      })) &&
+    actionApis.every((entry) => {
+      const key = objectEntryKey(entry);
+      if (key === undefined || !key.endsWith('-action')) {
+        return false;
+      }
+      const slug = key.slice(0, -'-action'.length);
+      const apiValue = `${toPascalCase(key)}Api`;
+      const action = toCamelCase(key);
+      const contractFile = `${ownerPath}/shared/apis/${key}.ts`;
+      const contract = sources.get(contractFile);
+      const operation = operationEntries?.filter((candidate) => objectProperty(candidate, 'apiKey') === `'${key}'`);
+      const claim = operation?.length === 1 ? operation[0] : undefined;
+      return (
+        contract !== undefined &&
+        // The contract is generated here, or published by the owner's contracts package and only re-exported here.
+        ((hasGeneratedSourceHeader(
+          contract,
+          `${ACTION_HTTP_HEADER}// @ontos-action-http-owner ${moduleId}\n// @ontos-action-http-slug ${slug}\n`,
+        ) &&
+          [HTTP_API_CONTRACT_MODULE, '@modern-js/bff-effect/effect-client'].some((module) =>
+            hasContractImports(contract, { HttpApi: module, HttpApiEndpoint: module, HttpApiGroup: module }),
+          )) ||
+          isPublishedActionContract(contractFile, contract)) &&
+        (entry === `'${key}': ${apiValue}` || entry === `${key}: ${apiValue}`) &&
+        hasExactValueImport(manifest, apiValue, `./shared/apis/${key}.ts`) &&
+        hasExactValueImport(manifest, action, `./src/actions/${slug}.action.ts`) &&
+        claim !== undefined &&
+        topLevelObjectEntries(claim)?.length === 3 &&
+        objectProperty(claim, 'operationKey') === `'${action}.execute'` &&
+        objectProperty(claim, 'registration') === action
+      );
+    })
+  );
+};
+
 const governedOwnerModuleId = (manifest: string | undefined): string | undefined =>
   /^\/\/ @ontos-module-id (?<moduleId>[^\s]+)$/mu.exec(manifest ?? '')?.groups?.['moduleId'];
 
@@ -6522,136 +6653,6 @@ export const hasPublishedGeneratedActionContractShim = (
       moduleId: inputs.moduleId,
       packageName: inputs.ownerPackage.name,
     }) !== undefined
-  );
-};
-
-/** Runtime accepts the full literal array of the genuine owner manifest, including owner-authored entries. */
-const nativeOwnerOperationContracts = (
-  manifest: string,
-  registration: string,
-  runtimeDeclaration: string | undefined,
-  ownerPath: string,
-): NativeOperationInventory | null | undefined => {
-  if (runtimeDeclaration !== undefined) {
-    // The caller already proved both views delegate to this exact canonical owner declaration.
-    const name = `${toCamelCase(path.posix.basename(ownerPath))}RuntimeManifest`;
-    const root = maskComments(constInitializer(runtimeDeclaration, name) ?? '');
-    const surface = objectProperty(root, 'publicSurface');
-    return nativePublicOperationInventory(surface);
-  }
-  const owner = nativeMetadataRoot(manifest, 'defineOntosModuleManifest');
-  const registered = nativeMetadataRoot(registration, 'defineVerticalRuntimeRegistration');
-  if (owner === undefined || registered === undefined) {
-    // Legacy literal fixtures have no native factory; a malformed native root cannot fall back to marker text.
-    const nativeRootUsed = [
-      [manifest, 'defineOntosModuleManifest'],
-      [registration, 'defineVerticalRuntimeRegistration'],
-    ].some(([source = '', factory = '']) => {
-      const tokens = tokenizeGovernedClient(source);
-      return tokens.some(
-        (token, index) =>
-          token.kind === SyntaxKind.Identifier &&
-          token.value === factory &&
-          tokens[index + 1]?.kind === SyntaxKind.OpenParenToken,
-      );
-    });
-    return nativeRootUsed ? null : undefined;
-  }
-  if (
-    !hasClosedMetadataObject(owner.value) ||
-    !hasClosedMetadataObject(registered.value) ||
-    objectProperty(registered.value, 'manifest') !== owner.name ||
-    !hasExactValueImport(registration, owner.name, './vertical.manifest.ts', true)
-  ) {
-    return null;
-  }
-  return nativePublicOperationInventory(objectProperty(owner.value, 'publicSurface'));
-};
-
-const hasMatchingModuleApiSlots = (
-  manifest: string,
-  registration: string,
-  contributions: readonly GeneratedContribution[],
-  sources: ReadonlyMap<string, string>,
-  ownerPath: string,
-  moduleId: string,
-  runtimeDeclaration: string | undefined,
-): boolean => {
-  const moduleApiCount = contributions.filter((entry) => entry[2]?.kind === MODULE_API_KIND).length;
-  const manifestApis = generatedSlotEntries(manifest, MANIFEST_API_SLOT_START, MANIFEST_API_SLOT_END);
-  const registrationApis = generatedSlotEntries(
-    registration,
-    '// <generated-module-registration-apis>',
-    '// </generated-module-registration-apis>',
-  );
-  if (
-    manifestApis === undefined ||
-    registrationApis?.filter((entry) => !isOwnerApprovalLoaderEntry(entry)).length !== moduleApiCount
-  ) {
-    return false;
-  }
-  const readKeys = new Set(
-    contributions.flatMap((entry) => (entry[2]?.kind === MODULE_API_KIND ? [entry[2].contractStem] : [])),
-  );
-  const readApis = manifestApis.filter((entry) => readKeys.has(objectEntryKey(entry) ?? ''));
-  const actionApis = manifestApis.filter(
-    (entry) => !readKeys.has(objectEntryKey(entry) ?? '') && !isOwnerApprovalApiEntry(entry),
-  );
-  const nativeOperations = nativeOwnerOperationContracts(manifest, registration, runtimeDeclaration, ownerPath);
-  if (nativeOperations === null) {
-    return false;
-  }
-  const operationEntries =
-    nativeOperations?.contracts ??
-    generatedSlotEntries(
-      manifest,
-      '// <generated-module-manifest-operation-contracts>',
-      '// </generated-module-manifest-operation-contracts>',
-    );
-  const keys = manifestApis.map(objectEntryKey);
-  const publishedKeys = new Set(nativeOperations?.publicApiNames ?? keys);
-  return (
-    readApis.length === moduleApiCount &&
-    new Set(keys).size === keys.length &&
-    (operationEntries === undefined ||
-      operationEntries.every((entry) => {
-        const apiKey = tokenizeGovernedClient(objectProperty(entry, 'apiKey') ?? '');
-        return (
-          apiKey.length === 1 && apiKey[0]?.kind === SyntaxKind.StringLiteral && publishedKeys.has(apiKey[0].value)
-        );
-      })) &&
-    actionApis.every((entry) => {
-      const key = objectEntryKey(entry);
-      if (key === undefined || !key.endsWith('-action')) {
-        return false;
-      }
-      const slug = key.slice(0, -'-action'.length);
-      const apiValue = `${toPascalCase(key)}Api`;
-      const action = toCamelCase(key);
-      const contractFile = `${ownerPath}/shared/apis/${key}.ts`;
-      const contract = sources.get(contractFile);
-      const operation = operationEntries?.filter((candidate) => objectProperty(candidate, 'apiKey') === `'${key}'`);
-      const claim = operation?.length === 1 ? operation[0] : undefined;
-      return (
-        contract !== undefined &&
-        // Demo-only: or a closed re-export of the same generated contract its contract package publishes.
-        (hasPublishedGeneratedActionContractShim(sources, contractFile, contract) ||
-          (hasGeneratedSourceHeader(
-            contract,
-            `${ACTION_HTTP_HEADER}// @ontos-action-http-owner ${moduleId}\n// @ontos-action-http-slug ${slug}\n`,
-          ) &&
-            [HTTP_API_CONTRACT_MODULE, '@modern-js/bff-effect/effect-client'].some((module) =>
-              hasContractImports(contract, { HttpApi: module, HttpApiEndpoint: module, HttpApiGroup: module }),
-            ))) &&
-        (entry === `'${key}': ${apiValue}` || entry === `${key}: ${apiValue}`) &&
-        hasExactValueImport(manifest, apiValue, `./shared/apis/${key}.ts`) &&
-        hasExactValueImport(manifest, action, `./src/actions/${slug}.action.ts`) &&
-        claim !== undefined &&
-        topLevelObjectEntries(claim)?.length === 3 &&
-        objectProperty(claim, 'operationKey') === `'${action}.execute'` &&
-        objectProperty(claim, 'registration') === action
-      );
-    })
   );
 };
 
@@ -7830,6 +7831,7 @@ const hasCompleteGeneratedContributions = (
       inputs.verticalPath,
       inputs.moduleId,
       inputs.runtimeDeclaration,
+      (file, source) => hasPublishedGeneratedActionContractShim(sources, file, source),
     )
   ) {
     diagnostics?.push('manifest or registration contribution inventory');

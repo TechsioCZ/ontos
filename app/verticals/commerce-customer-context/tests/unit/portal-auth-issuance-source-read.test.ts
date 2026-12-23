@@ -236,4 +236,9 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
       ).toBe(true);
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it('advertises version 2 to both the read runtime and SDK callers', () => {
+    expect(portalAuthIssuanceSourceRead.descriptor.schemaVersion).toBe('2');
+    expect(portalAuthIssuanceSourceOperation.provider.schemaVersion).toBe('2');
+  });
 });

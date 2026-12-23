@@ -27,6 +27,7 @@ import { ruleRevisionDetailRead } from './src/api/rule-revision-detail.read.ts';
 import { sealCounterpartyDiscoveryCoverageRead } from './src/api/seal-counterparty-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { stableRuleDetailRead } from './src/api/stable-rule-detail.read.ts';
+import { setSourceProductVisibilityAction } from './src/actions/set-source-product-visibility.action.ts';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
 import { storefrontPurchaseEligibilityRead } from './src/api/storefront-purchase-eligibility.read.ts';
@@ -49,6 +50,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     replaceApplicabilityBindingAction,
     replaceClosedAssortmentBoundaryAction,
     retireRuleAction,
+    setSourceProductVisibilityAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {

@@ -118,7 +118,8 @@ import {
   generatedPartyDetailClientSource,
   governedClientFixture,
   governedServerFixture,
-  makeActualCatalogSelectionFixture,
+  makeCatalogPublication,
+  writePublishedSources,
   makeFixture,
   makePortalPublicRoleFixture,
   makeResolvedOwnerFixture,
@@ -4123,31 +4124,46 @@ ${allowed ? 'export const privateCallable = () => true;' : "export { privateCall
   );
 }
 
-for (const [binding, subpath, allowed] of [
-  ['CatalogSelectionWithQuantitySchema', CATALOG_SELECTION_CONTRACT_SUBPATH, true],
-  ['CatalogSelectionSchema', 'catalog-selection', true],
-  ['CatalogResourceRefSchema', 'catalog-resource-reference', true],
-  ['privateCatalogDispatch', CATALOG_SELECTION_CONTRACT_SUBPATH, false],
-] as const) {
-  it.live(`checks actual Catalog selection source and dependency chain for ${binding}`, () =>
-    Effect.gen(function* actualCatalogSelectionPublication() {
-      const root = yield* makeActualCatalogSelectionFixture();
-      const original = yield* Effect.promise(() => readFile(path.join(root, CATALOG_SELECTION_CONTRACT), 'utf-8'));
-      yield* write(
-        root,
-        CATALOG_SELECTION_CONTRACT,
-        `${original}\nexport const privateCatalogDispatch = () => globalThis;\n`,
-      );
-      yield* write(
-        root,
-        'apps/shell-super-app/src/catalog-selection-consumer.ts',
-        `import { ${binding} } from '@app/catalog-selection-contracts/${subpath}';\n`,
-      );
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      expect(Exit.isSuccess(result), Exit.isFailure(result) ? Cause.pretty(result.cause) : binding).toBe(allowed);
-    }),
-  );
-}
+it.live('accepts public Catalog selection schemas through their real dependency chain', () =>
+  Effect.gen(function* catalogSelectionDependencies() {
+    const root = yield* makeCatalogPublication();
+    yield* writePublishedSources(root, [CATALOG_SELECTION_CONTRACT]);
+    const original = yield* Effect.promise(() => readFile(path.join(root, CATALOG_SELECTION_CONTRACT), 'utf-8'));
+    yield* write(
+      root,
+      CATALOG_SELECTION_CONTRACT,
+      `${original}\nexport const privateCatalogDispatch = () => globalThis;\n`,
+    );
+    yield* write(
+      root,
+      'apps/shell-super-app/src/catalog-selection-consumer.ts',
+      `import { CatalogSelectionWithQuantitySchema } from '@app/catalog-selection-contracts/${CATALOG_SELECTION_CONTRACT_SUBPATH}';
+import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
+import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';`,
+    );
+    yield* checkModuleEntrypointBoundaries(root);
+  }),
+);
+
+it.live('rejects a private dispatch beside Catalog selection evidence', () =>
+  Effect.gen(function* catalogSelectionPublication() {
+    const root = yield* makeCatalogPublication();
+    yield* write(
+      root,
+      CATALOG_SELECTION_CONTRACT,
+      `import { Schema } from 'effect';
+export const CatalogSelectionWithQuantitySchema = Schema.Struct({});
+export const privateCatalogDispatch = () => globalThis;`,
+    );
+    yield* write(
+      root,
+      'apps/shell-super-app/src/catalog-selection-consumer.ts',
+      "import { privateCatalogDispatch } from '@app/catalog-selection-contracts/catalog-selection-evidence';",
+    );
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result) ? Cause.pretty(result.cause) : '').toContain(CATALOG_SELECTION_CONTRACT);
+  }),
+);
 
 it.live('exempts from the barrel-file lint only the Pricing Action forwarders that still exist', () =>
   Effect.gen(function* actionForwarderLintExemption() {

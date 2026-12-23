@@ -1,6 +1,7 @@
+import { withdrawalCases } from './withdrawal.mts';
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v13';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v17';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -58,11 +59,10 @@ const retail = blocker(
 );
 const newB2bBinding =
   'Establish the Current new B2B binding and replay the old Guest result and continuation under it, proving no stale positive release.';
-const subjectChange = blocker(1626, context, newB2bBinding);
 const listingMetric = blocker(
   1696,
   pricing,
-  'Prove Current owner-backed comparable minimum, range, sorting and outage through D24.',
+  'Compose the real Pricing (with Price Group Catalog) and Availability (with Inventory) owners in a native D24 host and prove there the Retail one-unit comparable minimum, range and sorting, B2C stock, and each owner outage and recovery.',
 );
 const currentCategory = blocker(
   1694,
@@ -439,23 +439,24 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ['H1-02', 'Current Retail results honor exact subject binding without Guest fallback.', {}],
   ]),
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, 'd24-b2b', b2bA, [
-    ['H1-02', 'Current B2B results honor exact counterparty and commercial scope without Guest fallback.', retail],
+    ['H1-02', 'Current B2B results honor exact counterparty and commercial scope without Guest fallback.', {}],
   ]),
+  ...withdrawalCases.flatMap(({ buyer, locale, phase, records, route, variant }) =>
+    commerceCases(1704, 'company-baskets', route, nativeBoundary, variant, { ...b2bA, locale }, [
+      ['H1-02', `Buyer ${buyer} ${phase} withdrawal: only ${records.join(' and ')} on ${route} in ${locale}.`, {}],
+    ]),
+  ),
   ...(
     [
       ['d24-guest-a', guestA, 'Guest A returns only P1.'],
       ['d24-guest-b', guestB, 'Guest B returns only P4.'],
       ['d24-b2b-a', b2bA, 'The first B2B binding returns only P1 and P2.'],
-      [
-        'd24-b2b-b',
-        { ...b2bA, legalEntity: 'synthetic-le-commercial-b' },
-        'The second B2B binding returns only P1 and P3.',
-      ],
+      ['d24-b2b-b', b2bA, 'The second B2B binding returns only P1 and P3.'],
       ['d24-retail', retailA, 'Retail returns only its exact Current grant.'],
     ] as const
   ).flatMap(([variant, scope, expected]) =>
     commerceCases(1705, nonInference, storefrontSearch, nativeBoundary, variant, scope, [
-      ['H2-02', expected, scope.subjectClass === guest ? {} : retail],
+      ['H2-02', expected, scope.subjectClass === retailA.subjectClass ? retail : {}],
     ]),
   ),
   ...commerceCases(1705, nonInference, storefrontSearch, nativeBoundary, 'd24-shared-fallback', b2bA, [
@@ -491,7 +492,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ['H1-05', 'Current Category forms a separate group and opens its exact authorized selection.', currentCategory],
   ]),
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, 'listing-price', retailA, [
-    ['H1-02', 'Optional listing price corresponds to the exact Current Retail or B2B context.', listingMetric],
+    ['H1-02', 'Optional listing price corresponds to the exact Current Retail or B2B context.', {}],
   ]),
   ...commerceCases(
     1704,
@@ -517,7 +518,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     [
       'H2-04',
       'Another subject’s private price or Availability cannot affect membership, sorting, rank or text.',
-      listingMetric,
+      { scope: retailA },
     ],
     ['H2-06', 'Staff-only records, private Catalog fields and drafts do not affect customer search.'],
     ['H2-07', 'Staff selectors or admin operations are refused without an existence oracle.'],
@@ -533,22 +534,19 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     [
       ['revoked', guestA, 'Reject stale positive results and continuation after Current rights are revoked.'],
       ['locale-changed', englishA, 'Reject stale positive results and continuation from the old Czech locale.'],
-      [
-        'subject-changed',
-        b2bA,
-        'Reject stale positive results and continuation from the old Guest subject.',
-        subjectChange,
-      ],
+      ['subject-changed', b2bA, 'Reject stale positive results and continuation from the old Guest subject.'],
     ] as const
-  ).flatMap(([variant, scope, expected, dependency]) => [
+  ).flatMap(([variant, scope, expected]) => [
     ...commerceCases(1705, nonInference, storefrontSearch, nativeBoundary, `${d24}-${variant}`, scope, [
-      ['H2-05', expected, dependency ?? {}],
+      ['H2-05', expected],
     ]),
     ...commerceCases(1705, nonInference, storefrontSearch, nativeBoundary, `d25-${variant}`, scope, [
       [
         'H2-05',
         `${expected} Exercise the live browser and cache.`,
-        dependency === undefined ? browser : { ...browser, unblocksWhen: `${browser.unblocksWhen} ${newB2bBinding}` },
+        variant === 'subject-changed'
+          ? { ...browser, unblocksWhen: `${browser.unblocksWhen} ${newB2bBinding}` }
+          : browser,
       ],
     ]),
   ]),
@@ -663,12 +661,12 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     [
       'H4-07',
       'Optional metric outage omits only an approved optional component, without fabricated zero or stock.',
-      listingMetric,
+      { scope: retailA },
     ],
     [
       'H4-08',
       'Active metric outage is unavailable; individual unknown is distinct under both policies.',
-      { dependency: listingMetric, outcomeCodes: [unavailable] },
+      { outcomeCodes: [unavailable], scope: retailA },
     ],
     [
       'H4-14',
@@ -705,7 +703,15 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
   ...commerceCases(1707, outcomes, recovery, nativeBoundary, 'worker', guestA, [
     ['H4-10', 'Pause owner delivery with an active old generation; observe suppression and fresh inventory recovery.'],
     ['H4-11', 'Fail the real worker during replace and verify Current recovery without a partial activation.'],
-    ['H4-12', 'Restore after Content withdrawal without reviving Current owner denial.', currentContent],
+    [
+      'H4-12',
+      'Restore after Content withdrawal without reviving Current owner denial.',
+      blocker(
+        1460,
+        content,
+        'After native Publication withdrawal, recover the worker from an older generation and prove the withdrawn Content stays absent while a still-published control returns.',
+      ),
+    ],
   ]),
   ...commerceCases(1708, correctness, storefrontSearch, unitBoundary, reference, guestA, relevance, commerceUnitSuite),
   ...commerceCases(

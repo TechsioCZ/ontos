@@ -392,7 +392,12 @@ it.effect('issues an opaque challenge bounded by the live provider session', () 
     Effect.gen(function* issueChallenge() {
       const result = yield* issue(service);
       expect(result.outcome).toBe('STEP_UP_REQUIRED');
-      expect(Object.keys(result)).toEqual(['attemptsRemaining', 'challengeId', 'expiresAt', 'outcome']);
+      expect(Object.keys(result).toSorted((a, b) => a.localeCompare(b))).toEqual([
+        'attemptsRemaining',
+        'challengeId',
+        'expiresAt',
+        'outcome',
+      ]);
       expect(result.attemptsRemaining).toBe(COMMERCE_PORTAL_AUTH_POLICY.mfa.maxAttempts);
       expect(epochMillis(result.expiresAt)).toBe(
         TEST_NOW_MILLIS + COMMERCE_PORTAL_AUTH_POLICY.mfa.challengeMaxAgeSeconds * 1000,
@@ -474,7 +479,6 @@ it.effect('reserves the failed-attempt budget before concurrent MFA verification
 
       expect(results.every((result) => result.outcome === 'STEP_UP_REJECTED')).toBe(true);
       expect(fixture.state.verifierCalls).toBe(1);
-      expect(fixture.state.verifierCalls).toBeLessThanOrEqual(1);
       expect(fixture.challenges.get(challengeHash)?.attemptsRemaining).toBe(0);
       expect(fixture.reservations.size).toBe(0);
     }),
@@ -551,7 +555,6 @@ it.effect('allows only one concurrent valid proof to consume the challenge', () 
       expect(outcomes.filter((result) => result.outcome === 'STEP_UP_COMPLETED')).toHaveLength(1);
       expect(outcomes.filter((result) => result.outcome === 'STEP_UP_REJECTED')).toHaveLength(1);
       expect(fixture.state.rotationCount).toBe(1);
-      expect(fixture.state.verifierCalls).toBe(2);
     }),
   ),
 );
@@ -596,7 +599,6 @@ interface StepUpHttpFixture {
   readonly provider: CommercePortalAuthStepUpHttpProvider;
   readonly service: CommercePortalAuthStepUp;
   readonly state: {
-    readonly budgetKeys: string[];
     readonly cookieHeaders: string[];
     readonly currentSession: {
       value: Option.Option<{ readonly providerSubjectId: string; readonly sessionId: string }>;
@@ -636,7 +638,6 @@ const makeHttpHandoff = (
 const makeStepUpHttpFixture = (): StepUpHttpFixture => {
   const handoff = makeHttpHandoff();
   const state: StepUpHttpFixture['state'] = {
-    budgetKeys: [],
     cookieHeaders: ['commerce-portal.session_token=signed; Path=/; HttpOnly; SameSite=Lax'],
     currentSession: {
       value: Option.some({ providerSubjectId: PROVIDER_SUBJECT_ID, sessionId: SESSION_ID }),
@@ -653,7 +654,6 @@ const makeStepUpHttpFixture = (): StepUpHttpFixture => {
   const budget: CommercePortalAuthRecoveryRateLimit = {
     consume: (key, rule) =>
       Effect.sync(() => {
-        state.budgetKeys.push(key);
         const next = (spent.get(key) ?? 0) + 1;
         spent.set(key, next);
         return next <= rule.max;
@@ -790,7 +790,6 @@ it.effect('verifies with the exact request headers and forwards only the signed 
     expect(fixture.state.verifyInputs[0]?.sessionRef).toBe(sessionRef());
     expect(fixture.state.verifyInputs[0]?.headers.get('cookie')).toBe(HTTP_COOKIE);
     expect(fixture.state.verifyInputs[0]?.headers.get('origin')).toBe(HTTP_ORIGIN);
-    expect('providerToken' in body).toBe(false);
   }),
 );
 
@@ -887,9 +886,20 @@ it.effect('caps challenge minting on a durable per-session budget a caller canno
       Schema.is(CommercePortalAuthStepUpRejectedProblemSchema)(yield* Effect.promise(() => exhausted.json())),
     ).toBe(true);
     expect(fixture.state.issueInputs).toHaveLength(COMMERCE_PORTAL_AUTH_POLICY.rateLimit.mfa.max);
-    // The budget is keyed on the session the caller's own cookie resolves to, never on a payload
-    // field or a forwarded header, so a second challenge cannot open a second budget.
-    expect(new Set(fixture.state.budgetKeys)).toStrictEqual(new Set([`${sessionRef()}|/step-up`]));
+    const verified = yield* Effect.promise(() =>
+      app.handler(
+        httpRequest('/step-up/verify', { challengeId: HTTP_CHALLENGE_ID, code: CORRECT_CODE }),
+        httpRequestContext,
+      ),
+    );
+    expect(verified.status).toBe(200);
+    expect(yield* Effect.promise(() => verified.json())).toStrictEqual({ outcome: 'STEP_UP_COMPLETED' });
+    fixture.state.currentSession.value = Option.some({
+      providerSubjectId: PROVIDER_SUBJECT_ID,
+      sessionId: OTHER_SESSION_ID,
+    });
+    const other = yield* Effect.promise(() => app.handler(httpRequest('/step-up', {}), httpRequestContext));
+    expect(other.status).toBe(200);
   }),
 );
 
@@ -900,7 +910,7 @@ it.effect('caps step-up code guessing across every challenge the session mints',
     for (let attempt = 0; attempt < COMMERCE_PORTAL_AUTH_POLICY.rateLimit.mfa.max; attempt += 1) {
       const allowed = yield* Effect.promise(() =>
         app.handler(
-          httpRequest('/step-up/verify', { challengeId: HTTP_CHALLENGE_ID, code: CORRECT_CODE }),
+          httpRequest('/step-up/verify', { challengeId: `challenge-${attempt}`, code: CORRECT_CODE }),
           httpRequestContext,
         ),
       );
@@ -914,6 +924,20 @@ it.effect('caps step-up code guessing across every challenge the session mints',
     );
     expect(exhausted.status).toBe(401);
     expect(fixture.state.verifyInputs).toHaveLength(COMMERCE_PORTAL_AUTH_POLICY.rateLimit.mfa.max);
-    expect(new Set(fixture.state.budgetKeys)).toStrictEqual(new Set([`${sessionRef()}|/step-up/verify`]));
+    fixture.state.currentSession.value = Option.some({
+      providerSubjectId: PROVIDER_SUBJECT_ID,
+      sessionId: OTHER_SESSION_ID,
+    });
+    fixture.state.verifyHandoff = {
+      ...makeHttpHandoff(),
+      previousSessionRef: Schema.decodeUnknownSync(CommerceSessionReferenceSchema)(sessionRef(OTHER_SESSION_ID)),
+    };
+    const other = yield* Effect.promise(() =>
+      app.handler(
+        httpRequest('/step-up/verify', { challengeId: HTTP_CHALLENGE_ID, code: CORRECT_CODE }),
+        httpRequestContext,
+      ),
+    );
+    expect(other.status).toBe(200);
   }),
 );

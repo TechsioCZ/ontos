@@ -45,16 +45,27 @@ const categories = bindingOf({
 });
 const content = bindingOf({
   ...base,
+  requiresPageEntries: true,
   roles: [
     { key: 't', typo: true, weightClass: 'A' },
     { key: 'd', typo: false, weightClass: 'D' },
   ],
 });
-const contentTitleOnly = bindingOf({ ...base, roles: [{ key: 't', typo: true, weightClass: 'A' }] });
-const contentTextOnly = bindingOf({ ...untitled, roles: [{ key: 'd', typo: false, weightClass: 'D' }] });
+const contentTitleOnly = bindingOf({
+  ...base,
+  requiresPageEntries: true,
+  roles: [{ key: 't', typo: true, weightClass: 'A' }],
+});
+const contentTextOnly = bindingOf({
+  ...untitled,
+  requiresPageEntries: true,
+  roles: [{ key: 'd', typo: false, weightClass: 'D' }],
+});
 
 const page = {
   contentId,
+  namedCatalog: { productIds: [contentId], variantIds: [] },
+  publicationScope: 'TENANT' as const,
   revisionId,
   texts: ['Popis stránky', 'Shrnutí stránky'],
   title: Option.some('O nás'),
@@ -99,14 +110,18 @@ describe('group documents', () => {
       { role: 'd', text: 'Shrnutí stránky' },
     ]);
     if (outcome.kind === 'document') {
-      expect(outcome.document.ref.resourceId).toBe('about-us');
+      // One document per target and use: the Tenant's page and a storefront's own page of a use never share one.
+      expect(outcome.document.ref.resourceId).toBe('TENANT:about-us');
       expect(outcome.document.projectionVersion).toBe('1');
       expect(outcome.document.sourceRevision).toBe(revisionId);
       expect(outcome.document.metadata).toEqual([
         { key: 'content-id', kind: 'string', value: contentId },
         { key: 'variant-id', kind: 'string', value: variantId },
         { key: 'revision-id', kind: 'string', value: revisionId },
+        { key: 'named-products', kind: 'strings', value: [contentId] },
       ]);
+      // Core reads the page for an audience only beside a Product page holding each Product it names.
+      expect(outcome.document.structured?.requiredResourceIds).toEqual([contentId]);
     }
     expect(fieldsOf(contentGroupDocument(page, context(contentTitleOnly)))).toEqual([{ role: 't', text: 'O nás' }]);
     expect(fieldsOf(contentGroupDocument(page, context(contentTextOnly)))).toEqual([
@@ -120,11 +135,25 @@ describe('group documents', () => {
     expect(contentGroupDocument({ ...page, title: Option.none() }, context)).toEqual({
       kind: 'skipped',
       reason: 'MISSING_TITLE',
-      resourceId: 'about-us',
+      resourceId: 'TENANT:about-us',
     });
     expect(contentGroupDocument({ ...page, title: Option.some('   ') }, context)).toMatchObject({
       reason: 'MISSING_TITLE',
     });
+    // The storefront's page read refuses every page whose title unit names a Variant: Search does not list one.
+    expect(
+      contentGroupDocument({ ...page, namedCatalog: { productIds: [], variantIds: [variantId] } }, context),
+    ).toEqual({ kind: 'skipped', reason: 'NAMES_VARIANT', resourceId: 'TENANT:about-us' });
+    // A document requires at most 30 page entries: a page naming more is refused, never indexed with a part of them.
+    const naming = (count: number) => {
+      const productIds = Array.from(
+        { length: count },
+        (_, index) => `40000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      );
+      return contentGroupDocument({ ...page, namedCatalog: { productIds, variantIds: [] } }, context);
+    };
+    expect(naming(30).kind).toBe('document');
+    expect(naming(31)).toEqual({ kind: 'skipped', reason: 'CORE_REFUSED', resourceId: 'TENANT:about-us' });
     // PostgreSQL cannot store U+0000: Core refuses the document and only this row is skipped.
     expect(
       categoryGroupDocument(

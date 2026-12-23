@@ -162,7 +162,7 @@ const retireRuleRoutine = defineScopedRoutine({
   routineKey: 'policy.retire_rule',
   schema: 'assortment',
 });
-const endBindingRoutine = defineScopedRoutine({
+export const endBindingRoutine = defineScopedRoutine({
   name: 'end_binding',
   ownerModuleKey: MODULE_KEY,
   parameters: [
@@ -174,7 +174,7 @@ const endBindingRoutine = defineScopedRoutine({
   routineKey: 'policy.end_binding',
   schema: 'assortment',
 });
-const lockBindingRoutine = defineScopedRoutine({
+export const lockBindingRoutine = defineScopedRoutine({
   name: 'lock_binding',
   ownerModuleKey: MODULE_KEY,
   parameters: [
@@ -187,7 +187,7 @@ const lockBindingRoutine = defineScopedRoutine({
   schema: 'assortment',
 });
 
-const requireAcceptance = (rows: readonly { readonly accepted: boolean }[]) =>
+export const requireAcceptance = (rows: readonly { readonly accepted: boolean }[]) =>
   rows.length === 1 && rows[0]?.accepted === true ? Effect.void : Effect.fail(unavailable());
 
 const uniqueViolationSqlState = ['23', '505'].join('');

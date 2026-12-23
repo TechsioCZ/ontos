@@ -9,11 +9,14 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 
 // <generated-governed-http-api-imports>
+import { AcceptedOrdersApi } from './apis/accepted-orders.ts';
+import { BuyerInvoicesApi } from '@app/commerce-order-contracts/buyer-invoices';
 import { CancelOrderCommitmentActionApi } from './apis/cancel-order-commitment-action.ts';
 import { CommitOrderActionApi } from './apis/commit-order-action.ts';
 import { CommittedOrderApprovalEvidenceApi } from '@app/commerce-order-contracts/committed-order-approval-evidence';
 import { CompleteOrderApprovalConsumptionActionApi } from './apis/complete-order-approval-consumption-action.ts';
 import { CompleteOrderPreparationActionApi } from './apis/complete-order-preparation-action.ts';
+import { ImportOrderInvoicesActionApi } from './apis/import-order-invoices-action.ts';
 import { MarketAffectedUseApi } from '@app/commerce-order-contracts/market-affected-use';
 import { OrderCommitmentStateApi } from './apis/order-commitment-state.ts';
 import { OrderDetailApi } from './apis/order-detail.ts';
@@ -53,11 +56,14 @@ export const commerceOrderApi = HttpApi.make('CommerceOrderApi')
   .addHttpApi(commerceOrderFoundationApi)
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(AcceptedOrdersApi)
+  .addHttpApi(BuyerInvoicesApi)
   .addHttpApi(CancelOrderCommitmentActionApi)
   .addHttpApi(CommitOrderActionApi)
   .addHttpApi(CommittedOrderApprovalEvidenceApi)
   .addHttpApi(CompleteOrderApprovalConsumptionActionApi)
   .addHttpApi(CompleteOrderPreparationActionApi)
+  .addHttpApi(ImportOrderInvoicesActionApi)
   .addHttpApi(MarketAffectedUseApi)
   .addHttpApi(OrderCommitmentStateApi)
   .addHttpApi(OrderDetailApi)

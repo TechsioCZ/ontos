@@ -141,11 +141,11 @@ const known = new Set(routes.map(({ id }) => id));
 const idsExist = (ids: readonly string[]) => ids.filter((id) => !known.has(id));
 
 describe('the Storefront API definition the conventions are read from', () => {
-  it('states every endpoint fully, with 58 operations whose answers all decode', () => {
+  it('states every endpoint fully, with 59 operations whose answers all decode', () => {
     expect(gaps).toStrictEqual([]);
-    expect(routes).toHaveLength(58);
+    expect(routes).toHaveLength(59);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 31, 2, 9, 7]);
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 31, 2, 10, 7]);
     for (const path of [
       '/storefront/v1/pages',
       '/storefront/v1/product-details',
@@ -208,8 +208,8 @@ describe('no verb in a path (ADR-0037 decision 2)', () => {
 });
 
 describe('a question is a POST read that answers 200 (ADR-0037, decision 8, proposed)', () => {
-  it('asks the three Search questions as POST bodies with no query, answering 200 without Location or a key', () => {
-    expect(idsOf(questions)).toStrictEqual(['search.full', 'search.list', 'search.suggestions']);
+  it('asks the four Search questions as POST bodies with no query, answering 200 without Location or a key', () => {
+    expect(idsOf(questions)).toStrictEqual(['search.full', 'search.list', 'search.preview', 'search.suggestions']);
     for (const route of questions) {
       expect(route.endpoint.method, route.id).toBe('POST');
       expect(route.endpoint.schemas.payload.length, route.id).toBeGreaterThan(0);
@@ -587,7 +587,13 @@ describe('the document states the request headers and the Bearer security (T2-4,
     // Optional on enrollment, and on a Product listing where only a Retail selection requires it.
     expect(
       idsOf(declaring(storefrontHeaderNames.customerSession).filter((route) => publicRoutes.includes(route))),
-    ).toStrictEqual(['customer-enrollments.start', 'search.full', 'search.list', 'search.suggestions']);
+    ).toStrictEqual([
+      'customer-enrollments.start',
+      'search.full',
+      'search.list',
+      'search.preview',
+      'search.suggestions',
+    ]);
     expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([
       'customer-enrollments.start',
     ]);
@@ -602,7 +608,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
           parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
         ),
     );
-    expect(headerSchemas).toHaveLength(344);
+    expect(headerSchemas).toHaveLength(349);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

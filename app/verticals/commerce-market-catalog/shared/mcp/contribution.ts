@@ -70,6 +70,8 @@ export const commerceMarketCatalogMcpContribution = defineOntosMcpContribution({
     en: 'Commerce markets',
   },
   reads: {
+    // Introduced by main #2257; hidden until its agent tool text is designed.
+    'staff-market-eligibility': OntosMcpHidden,
     // Introduced by main #1626; hidden until its agent tool text is designed.
     'b2b-projection-market-tuple': OntosMcpHidden,
     // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.

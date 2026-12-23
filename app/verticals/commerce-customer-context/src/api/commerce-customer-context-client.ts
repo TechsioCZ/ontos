@@ -89,6 +89,7 @@ export * from './revoke-counterparty-commerce-access-action-client.ts';
 export * from './revoke-guest-session-action-client.ts';
 export * from './revoke-retail-portal-permission-action-client.ts';
 export * from './revoke-retail-portal-profile-binding-action-client.ts';
+export * from './set-customer-profile-note-action-client.ts';
 export * from './set-default-billing-address-action-client.ts';
 export * from './set-default-delivery-destination-action-client.ts';
 export * from './start-portal-enrollment-action-client.ts';

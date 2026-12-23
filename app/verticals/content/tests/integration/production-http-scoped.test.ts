@@ -5,6 +5,7 @@ import { paragraph, words } from '../../../../packages/content-contracts/tests/s
 import { makeContentApiRuntime } from '../../api/index.ts';
 import { nativeServices, relayedClient } from '../support/production-http.fixture.ts';
 import type { ContentResponse, Principal } from '../support/production-http.fixture.ts';
+import { publicMedia } from '../support/public-media.fixture.ts';
 import { publishedTenant } from '../support/published.fixture.ts';
 import type { Target } from '../support/published.fixture.ts';
 import { storefrontOwners } from '../support/storefront-owners.fixture.ts';
@@ -146,6 +147,41 @@ describe('machine reads of one Channel and one Storefront over the production HT
         expect(selected(replayed)).toEqual([storefrontScope(SECOND)]);
         expect(JSON.stringify(replayed)).not.toContain(firstPage.variantId);
         expect(JSON.stringify(kept)).not.toContain(secondPage.variantId);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '2293 answers a storefront client in its company the public ids of its confirmed application alone',
+    () =>
+      Effect.gen(function* publicUse() {
+        const content = yield* scopedTenant();
+        const { askPublished, first, publishedVariant, select, tenantId } = content;
+        const media = yield* publicMedia(content.administrator, tenantId);
+        const image = yield* media.readyImage();
+        const own = yield* media.grant(image, FIRST_APPLICATION);
+        const target = storefrontScope(FIRST);
+        const page = yield* publishedVariant(
+          'PAGE',
+          { blocks: [{ assetRef: image, blockId: 'photo', type: 'mediaPlacement' }], title: 'Photo' },
+          { scope: target },
+        );
+        yield* select(page, { target });
+        const context = inStorefront(FIRST);
+        const asking = (storefrontApplicationId: string) =>
+          askPublished({ ...asked(context), mediaPublicUse: { storefrontApplicationId } }, first);
+
+        const answer = yield* asking(FIRST_APPLICATION);
+        expect(answer.status, answer.text).toBe(200);
+        expect(answer.body).toMatchObject({
+          blocks: [{ publicId: own }],
+          mediaPublicUse: 'ANSWERED',
+          outcome: 'PUBLISHED',
+        });
+        // Content holds the confirmed registration, so no other application's ids are asked for in its context.
+        const foreign = yield* asking(SECOND_APPLICATION);
+        expect(foreign.status, foreign.text).toBe(403);
+        expect(foreign.body).toMatchObject({ type: READ_FORBIDDEN });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

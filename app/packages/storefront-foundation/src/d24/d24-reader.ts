@@ -48,10 +48,11 @@ export type D24Result<Answer> =
   | { readonly outcome: 'REFUSED'; readonly refusal: OwnerRefusal }
   | { readonly code: StorefrontProblemCode; readonly outcome: 'SESSION_REFUSED'; readonly ownerCorrelation?: string };
 
-/** What of the API's answer the page keeps: its own request id and how long it asked to wait. */
+/** What of the API's answer the page keeps: its HTTP status, its own request id and how long it asked to wait. */
 interface Observed {
   readonly ownerCorrelation?: string;
   readonly retryAfterSeconds?: number;
+  readonly status?: number;
 }
 
 /** What one attempt sends. Nothing of it comes from the browser's request: it is the deployment's and the context's. */
@@ -99,7 +100,7 @@ const refusalFrom = (failure: ClientFailure, observed: Observed): ApiRefusal | u
     failure.correlationId ?? observed.ownerCorrelation,
   );
   return withOptional(
-    withOptional(stated, 'retryAfterSeconds', observed.retryAfterSeconds),
+    withOptional(withOptional(stated, 'retryAfterSeconds', observed.retryAfterSeconds), 'status', observed.status),
     'storefrontLifecycle',
     'storefrontLifecycle' in failure ? failure.storefrontLifecycle : undefined,
   );
@@ -140,8 +141,13 @@ const recordObservation = (
   response: Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError>,
 ) =>
   Effect.tap(response, (received) =>
-    Effect.flatMap(Effect.service(D24CallScope), ({ observed }) =>
-      observed === undefined ? Effect.void : Ref.set(observed, observationOf(received.headers)),
+    D24CallScope.pipe(
+      Effect.service,
+      Effect.flatMap(({ observed }) =>
+        observed === undefined
+          ? Effect.void
+          : Ref.set(observed, { ...observationOf(received.headers), status: received.status }),
+      ),
     ),
   );
 
@@ -184,7 +190,11 @@ const tokenFailure = (error: StorefrontTokenError): OwnerFactsError =>
 
 /** A failure that is not one of the API's declared answers: the answer was off the contract, or never came. */
 const unexpected = (failure: ClientFailure, observed: Observed): OwnerFactsError => {
-  const evidence = withOptional({ cause: withheldCause(failure) }, 'correlationId', observed.ownerCorrelation);
+  const evidence = withOptional(
+    withOptional({ cause: withheldCause(failure) }, 'correlationId', observed.ownerCorrelation),
+    'status',
+    observed.status,
+  );
   return Match.value(failure).pipe(
     Match.tag(
       'SchemaError',

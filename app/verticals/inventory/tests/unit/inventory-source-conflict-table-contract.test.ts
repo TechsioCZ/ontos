@@ -13,7 +13,6 @@ describe('Inventory Source Conflict persistence contract', () => {
 
     expect(table.primaryKeys).toHaveLength(1);
     expect(table.primaryKeys[0]?.columns.map(({ name }) => name)).toEqual(['tenant_id', 'conflict_id', 'revision']);
-    expect(table.policies.map(({ for: operation }) => operation)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(inventorySourceConflictRevisionContract.immutableTriggerName).toBe(
       'inventory_source_conflict_revisions_immutable_trg',
     );

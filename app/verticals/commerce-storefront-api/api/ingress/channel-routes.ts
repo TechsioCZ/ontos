@@ -12,6 +12,7 @@ import { Config, Context, Effect, Record, Schema } from 'effect';
 export {
   CHANGE_BODY_CEILING_BYTES,
   CONTENT_VISIBILITY_BATCH_BUDGET,
+  LISTING_STOCK_OWNER_ATTEMPTS,
   PRODUCT_SCAN_PAGE_BUDGET,
   PRODUCT_SCAN_PAGE_SIZE,
   PRODUCT_SUMMARY_STEP,
@@ -19,6 +20,7 @@ export {
   ChannelRouteLimitsSchema,
   channelRouteKeys,
   channelRouteOwnerAttempts,
+  listingQuestionOwnerAttempts,
 } from '@app/commerce-storefront-api-contracts/deployment';
 export type {
   ChangeRouteKey,

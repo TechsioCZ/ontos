@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 /** Installed registered-call rules still constrain every edge; this only identifies its actual enrolled executor. */
 export const registeredAssertionPrincipalEligibility = (input: {
   readonly enrollmentMode: 'system' | 'system-or-canonical-company-service';
+  readonly executorJobKey?: string | null | undefined;
   readonly legalEntityId?: string | undefined;
   readonly side: 'receiver' | 'source';
   readonly tenantId: string;
@@ -11,16 +12,22 @@ export const registeredAssertionPrincipalEligibility = (input: {
 }) => {
   const principal = sql.raw(input.side === 'receiver' ? 'receiver_principal' : 'source_principal');
   const binding = sql.raw(input.side === 'receiver' ? 'receiver' : 'current_source');
+  // Count and select the same job. Without a declaration, any recorded job counts towards ambiguity.
+  const matchesJob = (alias: typeof principal) =>
+    input.executorJobKey === null || input.executorJobKey === undefined
+      ? sql`${alias}.system_workload_key is not null`
+      : sql`${alias}.system_workload_key = ${input.executorJobKey}`;
   const systemCount = sql`(
     select count(*) from core.access_workload_bindings legacy_binding
     join core.principals legacy_principal
       on legacy_principal.tenant_id=legacy_binding.tenant_id
       and legacy_principal.principal_id=legacy_binding.principal_id
       and legacy_principal.kind='system' and legacy_principal.status='active'
+      and ${matchesJob(sql`legacy_principal`)}
     where legacy_binding.tenant_id=${input.tenantId}::uuid
       and legacy_binding.workload_key=${input.workloadKey} and legacy_binding.status='active'
   )`;
-  const legacy = sql`(${principal}.kind='system' and ${systemCount}=1)`;
+  const legacy = sql`(${principal}.kind='system' and ${matchesJob(principal)} and ${systemCount}=1)`;
   if (input.legalEntityId === undefined || input.enrollmentMode !== 'system-or-canonical-company-service') {
     return legacy;
   }
@@ -47,6 +54,7 @@ export const registeredAssertionPrincipalEligibility = (input: {
 /** Recovery uses the same native executor selection as fresh registered calls; it does not adopt arbitrary services. */
 export const registeredRecoveryReceiverStatement = (input: {
   readonly enrollmentMode: 'system' | 'system-or-canonical-company-service';
+  readonly executorJobKey?: string | null | undefined;
   readonly legalEntityId?: string | undefined;
   readonly tenantId: string;
   readonly workloadKey: string;

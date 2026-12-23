@@ -26,7 +26,6 @@ import {
 
 import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-registry/src/db/database-grants.ts';
 
-const statementBreakpoint = '--> statement-breakpoint';
 const coreOwner = 'core-runtime';
 const commerceSearchOwner = 'commerce-search';
 const workspacePackageSchema = Schema.fromJsonString(
@@ -118,15 +117,20 @@ it.effect('rejects ambiguous or misspelled migration instructions before configu
   }),
 );
 
-it.effect('requires a migration script on every primary owner', () =>
+it.effect('runs every required primary owner through the real workspace migration command', () =>
   Effect.gen(function* actualMigrationCommandCoverage() {
     const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs
+      .readFileString(fileURLToPath(new URL('../../package.json', import.meta.url)))
+      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
     const inventory = yield* loadApplicationMigrationInventory();
+    const commands = root.scripts['db:migrate']?.split(' && ') ?? [];
     for (const owner of inventory.filter(({ database, optional }) => database === 'primary' && !optional)) {
       const ownerPackage = yield* fs
         .readFileString(fileURLToPath(new URL(`../../${owner.directory}/package.json`, import.meta.url)))
         .pipe(Effect.flatMap(Schema.decodeUnknownEffect(workspacePackageSchema)));
       expect(ownerPackage.scripts['db:migrate'], ownerPackage.name).toBeDefined();
+      expect(commands, ownerPackage.name).toContain(`pnpm --filter ${ownerPackage.name} db:migrate`);
     }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -134,6 +138,7 @@ it.effect('requires a migration script on every primary owner', () =>
 it.effect('rejects a native whole-folder migration beyond the reviewed bound before execution', () =>
   Effect.gen(function* rejectsBound() {
     const failure = yield* assertNativeMigrationBounds(plan, [stream]).pipe(Effect.flip);
+    expect(failure.reason).toBe('Native whole-owner migration would exceed the reviewed target for example');
     expect(Predicate.isTagged(failure, 'ApplicationMigrationRuntimeError')).toBe(true);
   }),
 );
@@ -170,11 +175,10 @@ it.effect('only pending migrations bootstrap roles named by executable PostgreSQ
     const ids = yield* migrationRuntimeIdentityIds(
       [
         'CREATE TABLE "audit TO !" (id integer)',
-        statementBreakpoint,
         'GRANT SELECT ON TABLE "audit TO !" TO party_registry_worker;',
         'ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO party_registry_runtime;',
         'GRANT shell_gateway_issuer TO analyst;',
-      ].join('\n'),
+      ],
       first.name,
     );
     const withRequirement = {
@@ -188,18 +192,20 @@ it.effect('only pending migrations bootstrap roles named by executable PostgreSQ
       'party_registry_worker',
     ]);
     expect(pendingMigrationRuntimeIdentityIds(withRequirement, [second])).toEqual(['shared_runtime']);
-    const failure = yield* migrationRuntimeIdentityIds('GRANT SELECT ON', first.name).pipe(Effect.flip);
+    const failure = yield* migrationRuntimeIdentityIds(['GRANT SELECT ON'], first.name).pipe(Effect.flip);
+    expect(failure.reason).toContain(first.name);
     expect(Schema.is(ApplicationMigrationInventoryError)(failure)).toBe(true);
   }),
 );
 
 it.effect('ignores empty and comment-only fragments including a trailing Drizzle breakpoint', () =>
   Effect.gen(function* emptyBreakpointFragments() {
-    const sql = [' \n', '-- comment\n/* outer /* nested */ end */', 'GRANT analyst TO party_registry_worker;', ''].join(
-      statementBreakpoint,
-    );
+    const sql = [' \n', '-- comment\n/* outer /* nested */ end */', 'GRANT analyst TO party_registry_worker;', ''];
     expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(['party_registry_worker']);
-    const failure = yield* migrationRuntimeIdentityIds(`${sql}/* unclosed`, first.name).pipe(Effect.flip);
+    const failure = yield* migrationRuntimeIdentityIds([...sql.slice(0, 3), '/* unclosed'], first.name).pipe(
+      Effect.flip,
+    );
+    expect(failure.reason).toContain('(fragment 4)');
     expect(Schema.is(ApplicationMigrationInventoryError)(failure)).toBe(true);
   }),
 );
@@ -233,7 +239,7 @@ for (const [sql, expected] of [
 ] as const) {
   it.effect(`inventories role operands of ${sql}`, () =>
     Effect.gen(function* nativeRoleOperands() {
-      expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(expected);
+      expect(yield* migrationRuntimeIdentityIds([sql], first.name)).toEqual(expected);
     }),
   );
 }
@@ -241,6 +247,7 @@ for (const [sql, expected] of [
 it.effect('refuses a changed pending plan on verification-only execution', () =>
   Effect.gen(function* rejectsVerificationWrites() {
     const failure = yield* assertMigrationVerificationOnly(plan).pipe(Effect.flip);
+    expect(failure.reason).toBe('Verification-only execution refuses pending migration or bootstrap work');
     expect(Predicate.isTagged(failure, 'ApplicationMigrationRuntimeError')).toBe(true);
   }),
 );
@@ -593,6 +600,7 @@ it.effect(
       expect(changes).toHaveLength(2);
       expect(changes[0]?.index).toBeGreaterThan(added);
       expect(changes[0]).toMatchObject({ columns: [], grant: false });
+      expect(changes[1]?.index).toBe((changes[0]?.index ?? -1) + 1);
       expect(changes[1]?.grant).toBe(true);
       const granted = changes[1]?.columns;
       const manifest = PARTY_REGISTRY_WORKER_DATABASE_GRANTS.tables.find(

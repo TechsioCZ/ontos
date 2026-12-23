@@ -95,6 +95,7 @@ const commands = HttpApiBuilder.group(OwnerApi, 'partyCommands', (group) =>
     .handle('acceptRetailEnrollmentEvidence', unexpectedCommand)
     .handle('addContactPoint', unexpectedCommand)
     .handle('addPartyOfficialIdentifier', unexpectedCommand)
+    .handle('replacePartyOfficialIdentifier', unexpectedCommand)
     .handle('archiveParty', unexpectedCommand)
     .handle('confirmDuplicateParties', unexpectedCommand)
     .handle('correctPartyFact', unexpectedCommand)

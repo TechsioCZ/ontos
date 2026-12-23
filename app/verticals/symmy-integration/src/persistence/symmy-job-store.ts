@@ -52,6 +52,7 @@ import {
   materializeSymmyCatalogPricingInventorySourceOccurrence,
 } from '../services/symmy-catalog-pricing-inventory-adapters.ts';
 import { prepareSymmyPartyCommerceRequestHash } from '../services/symmy-party-commerce-adapters.ts';
+import { SymmyProductMediaIntentSchema } from '../../shared/domain/symmy-product-media.ts';
 import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import { isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
@@ -1218,10 +1219,15 @@ const pinSyncEffect = Effect.fn('SymmyJobStore.pinSyncEffect')(function* pinSync
   if (receiver === undefined) {
     return yield* routeDenied('request_outside_route')();
   }
-  const enrollment = yield* readScopedWorkloadEnrollment(transaction, receiver).pipe(Effect.mapError(unavailable));
+  const enrollment = yield* readScopedWorkloadEnrollment(transaction, {
+    ...receiver,
+    executorJobKey: symmyExecutionRegistration.jobKey,
+  }).pipe(Effect.mapError(unavailable));
   if (
     Option.isNone(enrollment) ||
     effect.intent === undefined ||
+    // A gallery belongs to the durable job, never to synchronous source writes.
+    Schema.is(SymmyProductMediaIntentSchema)(effect.intent) ||
     Schema.is(SymmyPolicyFixtureIntentSchema)(effect.intent)
   ) {
     return yield* routeDenied('request_outside_route')();

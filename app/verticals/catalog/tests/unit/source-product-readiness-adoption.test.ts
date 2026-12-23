@@ -1,10 +1,13 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { Effect, Match, Schema } from 'effect';
+import { encode as encodeHex } from 'effect/encoding/Hex';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -44,7 +47,7 @@ import {
   productTypeUntypedDecisionPersistenceForScope,
 } from '../../src/persistence/product-type-untyped-decision-persistence.ts';
 import { productUnitPersistenceServiceFactory } from '../../src/actions/product-unit-action-support.ts';
-import { axisFreeCombinationKey } from '../../src/persistence/variant-current-basis.ts';
+import { stableCombinationKeyContent } from '../../shared/domain/variant-axes.ts';
 import { variantAxisPersistenceForScope } from '../../src/persistence/variant-axis-persistence.ts';
 import {
   ConfirmedVariantCombinationSchema,
@@ -104,7 +107,16 @@ const product = {
 };
 const variant = {
   combinationAxisRevision: 1,
-  combinationKey: axisFreeCombinationKey(),
+  // The source record distinguishes a source Variant; the read seam below answers the fixture's one correlation row.
+  combinationKey: encodeHex(
+    sha256(
+      utf8ToBytes(
+        stableCombinationKeyContent([
+          [tenantId, 'source-record', 'readiness-source', 'source-route', 'products', 'product:SKU:ready'],
+        ]),
+      ),
+    ),
+  ),
   createdAt: at,
   currentRevision: 2,
   lifecycleState: 'ACTIVE',
@@ -127,6 +139,7 @@ const facts = {
   locale: 'en',
   name: product.name,
   productId,
+  shortDescription: null,
   state: 'SET',
   tenantId,
 };

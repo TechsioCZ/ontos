@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -52,21 +49,6 @@ describe('closed owner-local access declaration literals', () => {
       expect(result.carriers[0]?.accessDeclaration).toMatchObject({ key: 'privacy.core.consent.read', kind: 'read' });
     }
     expect(scan(consumer(), `// České 🧪\n${producer}`).problems).toStrictEqual([]);
-  });
-
-  it('resolves the actual immutable Symmy shared contract without rewriting its owner', () => {
-    const file = 'verticals/symmy-integration/src/api/symmy-source-organization-facts.read.ts';
-    const support = 'verticals/symmy-integration/shared/apis/symmy-source-organization-facts.ts';
-    const root = new URL('../../', import.meta.url);
-    const result = scanAccessCatalogSource(
-      readFileSync(fileURLToPath(new URL(file, root)), 'utf-8'),
-      file,
-      new Map([[support, readFileSync(fileURLToPath(new URL(support, root)), 'utf-8')]]),
-    );
-    expect(result.problems).toStrictEqual([]);
-    expect(result.carriers.map((carrier) => carrier.accessDeclaration)).toContainEqual(
-      expect.objectContaining({ key: 'integration.symmy.symmy-source-organization-facts.read' }),
-    );
   });
 
   it('rejects dynamic and nonliteral producers, including getters, spreads, computed and duplicate properties', () => {

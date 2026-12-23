@@ -5,9 +5,9 @@ import {
   PublicCategoryChangesRowSchema,
 } from '@app/catalog-selection-contracts/public-category-documents';
 import {
-  publishedSearchChangesRoutine,
-  publishedSearchDocumentsRoutine,
-  PublishedSearchChangesRowSchema,
+  publishedStorefrontChangesRoutine,
+  publishedStorefrontDocumentsRoutine,
+  PublishedStorefrontChangesRowSchema,
 } from '@app/content-contracts/published-search-documents';
 import {
   CoreSearchProjectionInvalid,
@@ -44,6 +44,8 @@ import {
 } from '../lane-build/descriptor.ts';
 import type { LaneWork } from '../lane-build/descriptor.ts';
 import { runRoutines } from '../run/routines.sql.ts';
+import { contentPageChoice, ContentPageChoiceSchema, wantedOf } from './page-choice.ts';
+import type { ContentPageChoice } from './page-choice.ts';
 import { discoveryProjectionWorker, isDiscoveryRunner } from '../run/registration.ts';
 import {
   CATEGORY_GROUP_MODULE,
@@ -55,8 +57,10 @@ import {
 /*
  * The Category and Content group units of one seller (D26): one Core projection unit per storefront, language tag,
  * group and group profile, built from the owners' paged reads and kept current from their change reads. Markets and
- * company slices of one storefront and language share a unit. The seller's runner alone writes the unit rows, through
- * lease-fenced routines; nothing serves from a unit before step 8 points a slice at it.
+ * company slices of one storefront and language share a Category unit. A Content unit holds the pages of one page
+ * choice: the storefront's channel and the registration its own determinations are read for, so the Guest slices
+ * (B2C) and the company slices (B2B) of a storefront each read their own. The seller's runner alone writes the unit
+ * rows, through lease-fenced routines; nothing serves from a unit before step 8 points a slice at it.
  */
 
 export const GROUP_PROJECTION_KEY = 'commerce.search.discovery-groups';
@@ -64,6 +68,7 @@ const WRITER_MODULE_KEY = 'commerce.search';
 
 export type DiscoveryGroupKind = (typeof DISCOVERY_GROUP_KINDS)[number];
 const CATEGORIES: DiscoveryGroupKind = 'CATEGORIES';
+export const isCategoryGroup = (group: DiscoveryGroupKind) => group === CATEGORIES;
 
 const groupSources = {
   CATEGORIES: { moduleId: CATEGORY_GROUP_MODULE, resourceType: CATEGORY_GROUP_RESOURCE_TYPE },
@@ -144,6 +149,8 @@ export type GroupBuild = typeof GroupBuildSchema.Type;
 export const GroupUnitRowSchema = Schema.Struct({
   analyzerIdentity: Schema.String,
   build: Schema.OptionFromNullOr(GroupBuildSchema),
+  /** A Content unit's channel; none for a Category unit. */
+  channel: Schema.OptionFromNullOr(ContentPageChoiceSchema.fields.channel),
   coreActiveRevision: Schema.OptionFromNullOr(DecimalSchema),
   coreInvalidationRevision: Schema.OptionFromNullOr(DecimalSchema),
   coveredAtMs: Schema.OptionFromNullOr(DecimalSchema),
@@ -157,9 +164,18 @@ export const GroupUnitRowSchema = Schema.Struct({
   skippedCount: Schema.Int,
   state: Schema.Literals(['REQUESTED', 'SERVING']),
   storefrontAppId: StorefrontAppIdSchema,
+  /** A Content unit's registration; none for a Category unit. */
+  storefrontApplicationId: Schema.OptionFromNullOr(ContentPageChoiceSchema.fields.storefrontApplicationId),
   unitId: GroupUnitIdSchema,
 });
 export type GroupUnitRow = typeof GroupUnitRowSchema.Type;
+
+/** The page choice a stored Content unit was requested for; none for a Category unit. */
+export const pageChoiceOfRow = (row: Pick<GroupUnitRow, 'channel' | 'storefrontApplicationId'>) =>
+  Option.map(Option.all({ channel: row.channel, storefrontApplicationId: row.storefrontApplicationId }), (choice) => ({
+    channel: choice.channel,
+    storefrontApplicationId: choice.storefrontApplicationId,
+  }));
 const decodeUnitRow = Schema.decodeUnknownEffect(GroupUnitRowSchema, strict);
 const encodeBuild = Schema.encodeEffect(GroupBuildSchema);
 
@@ -208,15 +224,6 @@ export interface GroupCoverage {
 /** An instant as a routine's timestamptz argument: ISO text at the driver edge. */
 const instant = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 const edge = (nextEdgeMs: Option.Option<number>) => Option.getOrNull(nextEdgeMs.pipe(Option.map(instant)));
-
-/** The units a configuration asks for, as the pointer and retirement routines take them. */
-const wantedOf = (units: readonly DesiredGroupUnit[]) =>
-  units.map(({ group, languageTag, profileFingerprint, storefrontAppId }) => ({
-    group,
-    languageTag,
-    profileFingerprint,
-    storefrontAppId,
-  }));
 
 /** The seller's group unit rows under the runner lease of `runnerId`, over one seller-scoped routine invoker. */
 export const groupUnitState = (invoker: ScopedRoutineInvoker, runnerId: string) => ({
@@ -280,6 +287,14 @@ export const groupUnitState = (invoker: ScopedRoutineInvoker, runnerId: string) 
         unit.profileFingerprint,
         unit.profile,
         unit.analyzerIdentity,
+        unit.pageChoice.pipe(
+          Option.map(({ channel }) => channel),
+          Option.getOrNull,
+        ),
+        unit.pageChoice.pipe(
+          Option.map(({ storefrontApplicationId }) => storefrontApplicationId),
+          Option.getOrNull,
+        ),
       ])
       .pipe(
         Effect.mapError(failed(runRoutines.requestGroupUnit.routineKey)),
@@ -314,15 +329,31 @@ export type GroupUnitState = ReturnType<typeof groupUnitState>;
 
 const ownerFailed = (reason: string) => (cause: unknown) => groupUnavailable(reason, cause);
 const decodeCategoryChanges = Schema.decodeUnknownEffect(PublicCategoryChangesRowSchema);
-const decodeContentChanges = Schema.decodeUnknownEffect(PublishedSearchChangesRowSchema);
+const decodeContentChanges = Schema.decodeUnknownEffect(PublishedStorefrontChangesRowSchema);
 const singleAnswer = <Value>(rows: readonly Value[], reason: string) => {
   const [row] = rows;
   return rows.length === 1 && row !== undefined ? Effect.succeed(row) : Effect.fail(groupUnavailable(reason));
 };
 
+/** The pages of one storefront page choice: its application id and its channel and registration. */
+export interface ContentReadScope extends ContentPageChoice {
+  readonly storefrontAppId: string;
+}
+
+/** The Content read scope of a stored Content unit; a unit requested before page choices has none to read. */
+export const contentReadScopeOf = (
+  row: Pick<GroupUnitRow, 'channel' | 'storefrontAppId' | 'storefrontApplicationId'>,
+) =>
+  Option.match(pageChoiceOfRow(row), {
+    onNone: () => Effect.fail(groupUnavailable('The Content unit names no page choice')),
+    onSome: (choice): Effect.Effect<ContentReadScope> =>
+      Effect.succeed({ ...choice, storefrontAppId: row.storefrontAppId }),
+  });
+
 /**
  * The Catalog and Content runner reads over the seller's routine invoker: scoped routines, the Tenant injected by Core.
- * Document pages come back as raw rows; the builder decodes each one alone.
+ * Document pages come back as raw rows; the builder decodes each one alone. Content is read for one storefront page
+ * choice at a time.
  */
 export const groupOwnerReads = (invoker: ScopedRoutineInvoker) => ({
   categoryChanges: (afterEpoch: string, edgesAfterMs: Option.Option<number>, limit: number) =>
@@ -340,24 +371,36 @@ export const groupOwnerReads = (invoker: ScopedRoutineInvoker) => ({
     invoker
       .invoke(publicCategoryDocumentsRoutine, [locale, Option.getOrNull(page.after), Option.getOrNull(page.ids), limit])
       .pipe(Effect.mapError(ownerFailed('Catalog public Categories are unavailable'))),
-  contentChanges: (afterPosition: string, limit: number) =>
-    invoker.invoke(publishedSearchChangesRoutine, [afterPosition, limit]).pipe(
-      Effect.mapError(ownerFailed('Content published page changes are unavailable')),
-      Effect.flatMap((rows) => singleAnswer(rows, 'Content answered no published page changes')),
-      Effect.flatMap(({ published_search_changes: answer }) => decodeContentChanges(answer)),
-      Effect.mapError(ownerFailed('Content published page changes are outside their contract')),
-    ),
+  contentChanges: (scope: ContentReadScope, afterPosition: string, limit: number) =>
+    invoker
+      .invoke(publishedStorefrontChangesRoutine, [
+        afterPosition,
+        limit,
+        scope.storefrontAppId,
+        scope.channel,
+        scope.storefrontApplicationId,
+      ])
+      .pipe(
+        Effect.mapError(ownerFailed('Content published page changes are unavailable')),
+        Effect.flatMap((rows) => singleAnswer(rows, 'Content answered no published page changes')),
+        Effect.flatMap(({ published_search_changes: answer }) => decodeContentChanges(answer)),
+        Effect.mapError(ownerFailed('Content published page changes are outside their contract')),
+      ),
   contentDocuments: (
+    scope: ContentReadScope,
     language: string,
     page: { readonly after: Option.Option<string>; readonly ids: Option.Option<readonly string[]> },
     limit: number,
   ) =>
     invoker
-      .invoke(publishedSearchDocumentsRoutine, [
+      .invoke(publishedStorefrontDocumentsRoutine, [
         language,
         Option.getOrNull(page.after),
         Option.getOrNull(page.ids),
         limit,
+        scope.storefrontAppId,
+        scope.channel,
+        scope.storefrontApplicationId,
       ])
       .pipe(Effect.mapError(ownerFailed('Content published pages are unavailable'))),
 });
@@ -370,12 +413,18 @@ export interface DesiredGroupUnit {
   readonly analyzerIdentity: string;
   readonly group: DiscoveryGroupKind;
   readonly languageTag: string;
+  /** A Content unit's page choice; none for a Category unit. */
+  readonly pageChoice: Option.Option<ContentPageChoice>;
   readonly profile: CoreSearchStructuredProfile;
+  /**
+   * The unit's shape: the fingerprint of its Core profile and, for a Content unit, its page choice. Units are compared,
+   * requested, pointed at and retired by it; Core is asked with the profile's own fingerprint.
+   */
   readonly profileFingerprint: string;
   readonly storefrontAppId: string;
 }
 
-/** The identity a stored unit is compared by: storefront, language, group and profile. */
+/** The identity a stored unit is compared by: storefront, language, group and shape. */
 export const groupUnitKey = (
   unit: Pick<DesiredGroupUnit, 'languageTag' | 'profileFingerprint' | 'storefrontAppId'> & {
     readonly group: DiscoveryGroupKind;
@@ -384,55 +433,88 @@ export const groupUnitKey = (
 
 type DiscoveryAnalyzer = Parameters<typeof discoveryStructuredProfile>[0]['analyzer'];
 
+/** The shape of a unit: its Core profile's fingerprint, and a Content unit's page choice. */
+const unitFingerprint = (profile: CoreSearchStructuredProfile, pageChoice: Option.Option<ContentPageChoice>) => {
+  const fingerprint = coreSearchStructuredProfileFingerprint(profile);
+  return Option.match(pageChoice, {
+    onNone: () => fingerprint,
+    onSome: ({ channel, storefrontApplicationId }) =>
+      coreSearchStableDigest([fingerprint, channel, storefrontApplicationId]),
+  });
+};
+
 const unitOfProfile = (
   scope: { readonly languageTag: string; readonly storefrontAppId: string },
   analyzer: DiscoveryAnalyzer,
   group: DiscoveryGroupKind,
   profile: CoreSearchStructuredProfile,
-): DesiredGroupUnit => ({
-  analyzerIdentity: analyzer.kind === 'morphology' ? coreSearchStableDigest(analyzer.identity) : analyzer.kind,
-  group,
-  languageTag: scope.languageTag,
-  profile,
-  profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
-  storefrontAppId: scope.storefrontAppId,
-});
+  pageChoice: Option.Option<ContentPageChoice>,
+): DesiredGroupUnit => {
+  const choice = isCategoryGroup(group) ? Option.none<ContentPageChoice>() : pageChoice;
+  return {
+    analyzerIdentity: analyzer.kind === 'morphology' ? coreSearchStableDigest(analyzer.identity) : analyzer.kind,
+    group,
+    languageTag: scope.languageTag,
+    pageChoice: choice,
+    profile,
+    profileFingerprint: unitFingerprint(profile, choice),
+    storefrontAppId: scope.storefrontAppId,
+  };
+};
 
 /**
  * The units one storefront and language needs under one set of effective options: one per group the options answer
- * and the host installs the owner of, each with the group's own profile. The runner asks this of the active
- * configuration, the configuration assessment of the candidate it validates or activates.
+ * and the host installs the owner of, each with the group's own profile. The Content unit is the one of `pageChoice`:
+ * without a known page choice there is none, so the group is never read from another storefront's pages. The runner
+ * asks this of the active configuration, the configuration assessment of the candidate it validates or activates, and
+ * the query of the asking storefront.
  */
 export const groupUnitsOfOptions = Effect.fn('CommerceSearch.groupUnitsOfOptions')(
   function* groupUnitsOfOptions(input: {
     readonly analyzer: DiscoveryAnalyzer;
     readonly installed: CommerceSearchCapabilityStates;
     readonly options: SearchOptions;
+    readonly pageChoice: Option.Option<ContentPageChoice>;
     readonly scope: { readonly languageTag: string; readonly storefrontAppId: string };
   }) {
-    const { analyzer, installed, options, scope } = input;
+    const { analyzer, installed, options, pageChoice, scope } = input;
     const [language] = scope.languageTag.split('-');
     if (language !== 'cs' && language !== 'en') {
       return [];
     }
     const groups = DISCOVERY_GROUP_KINDS.filter(
       (group) =>
-        discoveryGroupActive(options, optionGroups[group]) && installed[groupCapabilities[group]].kind === 'installed',
+        discoveryGroupActive(options, optionGroups[group]) &&
+        installed[groupCapabilities[group]].kind === 'installed' &&
+        (isCategoryGroup(group) || Option.isSome(pageChoice)),
     );
     const profiles = yield* Effect.forEach(
       groups,
       (group) => discoveryStructuredProfile({ analyzer, group, language, metrics: [], options }),
       { concurrency: 1 },
     ).pipe(Effect.mapError((cause) => groupUnavailable('The group profile is invalid', cause)));
-    return profiles.map((profile, index) => unitOfProfile(scope, analyzer, groups[index] ?? CATEGORIES, profile));
+    return profiles.map((profile, index) =>
+      unitOfProfile(scope, analyzer, groups[index] ?? CATEGORIES, profile, pageChoice),
+    );
   },
 );
 
-/** The units of one storefront and language: one per group its effective configuration answers. */
+/** One storefront and language of the seller's slices, with the page choices its slices name. */
+interface SliceScope {
+  readonly languageTag: string;
+  readonly pageChoices: readonly ContentPageChoice[];
+  readonly storefrontAppId: string;
+  readonly tenantId: string;
+}
+
+/**
+ * The units of one storefront and language: the Category unit its effective configuration answers, and the Content unit
+ * of each page choice its slices name.
+ */
 const unitsOfScope = Effect.fnUntraced(function* unitsOfScope(
   capabilities: CommerceSearchCapabilities['Service'],
   work: LaneWork,
-  scope: { readonly languageTag: string; readonly storefrontAppId: string; readonly tenantId: string },
+  { pageChoices, ...scope }: SliceScope,
 ) {
   const analyzer = Option.getOrUndefined(capabilities.scopeEvidence(scope))?.profileAnalyzer;
   if (analyzer === undefined) {
@@ -440,28 +522,38 @@ const unitsOfScope = Effect.fnUntraced(function* unitsOfScope(
   }
   const options = yield* effectiveOptions(work, scope);
   const installed = yield* capabilities.read;
-  return yield* groupUnitsOfOptions({ analyzer, installed, options, scope });
+  const ofChoice = (pageChoice: Option.Option<ContentPageChoice>) =>
+    groupUnitsOfOptions({ analyzer, installed, options, pageChoice, scope });
+  const categories = (yield* ofChoice(Option.none())).filter(({ group }) => isCategoryGroup(group));
+  const content = yield* Effect.forEach(pageChoices, (choice) => ofChoice(Option.some(choice)), { concurrency: 1 });
+  return [...categories, ...content.flat().filter(({ group }) => !isCategoryGroup(group))];
 });
 
 /**
- * One unit per storefront, language and active group of the seller's live slices, under the effective configuration
+ * One Category unit per storefront, language and active group of the seller's live slices, and one Content unit per
+ * page choice of them (each slice's channel and the registration its basis names), under the effective configuration
  * as a lane of that slice resolves it: the same analyzer evidence and the group's own profile. A language without an
- * analyzer, or a group no storefront answers, has none.
+ * analyzer, a group no storefront answers, or a slice whose registration is not recorded yet has none.
  */
 export const desiredGroupUnits = Effect.fn('CommerceSearch.desiredGroupUnits')(function* desiredGroupUnits(
   capabilities: CommerceSearchCapabilities['Service'],
   target: { readonly tenantId: string; readonly work: LaneWork },
 ) {
   const { tenantId, work } = target;
-  const scopes = new Map(
-    work.slices.map(({ languageTag, storefrontAppId }) => [
-      coreSearchStableDigest([storefrontAppId, languageTag]),
-      { languageTag, storefrontAppId, tenantId },
-    ]),
+  const scopes = new Map<string, SliceScope & { readonly choices: Map<string, ContentPageChoice> }>();
+  for (const { channel, languageTag, storefrontAppId, storefrontApplicationId } of work.slices) {
+    const key = coreSearchStableDigest([storefrontAppId, languageTag]);
+    const scope = scopes.get(key) ?? { choices: new Map(), languageTag, pageChoices: [], storefrontAppId, tenantId };
+    scopes.set(key, scope);
+    for (const choice of Option.toArray(contentPageChoice(channel, Option.getOrUndefined(storefrontApplicationId)))) {
+      scope.choices.set(coreSearchStableDigest([choice.channel, choice.storefrontApplicationId]), choice);
+    }
+  }
+  const units = yield* Effect.forEach(
+    [...scopes.values()],
+    ({ choices, ...scope }) => unitsOfScope(capabilities, work, { ...scope, pageChoices: [...choices.values()] }),
+    { concurrency: 1 },
   );
-  const units = yield* Effect.forEach([...scopes.values()], (scope) => unitsOfScope(capabilities, work, scope), {
-    concurrency: 1,
-  });
   return units.flat();
 });
 
@@ -552,5 +644,3 @@ export const groupRegistration = Effect.fn('CommerceSearch.groupRegistration')(f
   };
   return { registration, unit };
 });
-
-export const isCategoryGroup = (group: DiscoveryGroupKind) => group === CATEGORIES;

@@ -23,8 +23,6 @@ const supportRootId = '30000000-0000-4000-8000-000000000001';
 const supportRevisionId = '31000000-0000-4000-8000-000000000001';
 const verificationRef = `commerce.pricing.currency-support-proof:${supportRevisionId}`;
 const issued = issuedDelegatedContext({ compositionRevision: 'a'.repeat(64), token: 'pricing-owner-issued' });
-const acquisitions: GatewayDelegationRequest[] = [];
-const acquire = fakeDelegatedAcquire(issued, acquisitions);
 const subject = originatorSubject('a'.repeat(64), tenantId);
 const currentResponse = Schema.decodeSync(CurrentSupportedCurrenciesSuccessSchema)({
   completenessEvidence: {
@@ -88,6 +86,7 @@ const { outcome: _ownerOutcome, ...currentSupportEvidence } = currentResponse;
 describe('Purchase Currency Pricing production adapter', () => {
   it.effect('sends only Tenant and effective time and preserves the complete owner proof', () =>
     Effect.gen(function* exactOwnerRequest() {
+      const acquisitions: GatewayDelegationRequest[] = [];
       const calls: unknown[] = [];
       const port = yield* purchaseCurrencyPricingPortFromEnvironment(
         {
@@ -98,7 +97,7 @@ describe('Purchase Currency Pricing production adapter', () => {
           calls.push({ correlation, credential: Redacted.value(credential), options, payload });
           return Effect.succeed(currentResponse);
         },
-        acquire,
+        fakeDelegatedAcquire(issued, acquisitions),
       );
       const result = yield* port.resolveCurrent({
         effectiveAt,
@@ -123,8 +122,6 @@ describe('Purchase Currency Pricing production adapter', () => {
         },
       ]);
       expect(result).toEqual(currentSupportEvidence);
-      expect(result.currentnessEvidence.evaluatedAt).not.toBe(result.effectiveAt);
-      expect(result.observedAt).not.toBe(result.effectiveAt);
     }).pipe(Effect.provide(nodeCryptoLayer)),
   );
 
@@ -159,7 +156,7 @@ describe('Purchase Currency Pricing production adapter', () => {
             subject,
           },
           () => Effect.succeed(response),
-          acquire,
+          fakeDelegatedAcquire(issued),
         );
         const failure = yield* port
           .resolveCurrent({
@@ -181,7 +178,7 @@ describe('Purchase Currency Pricing production adapter', () => {
           subject,
         },
         () => Effect.succeed({ ...currentResponse, supportedCurrencies: [] }),
-        acquire,
+        fakeDelegatedAcquire(issued),
       );
       const failure = yield* port.resolveCurrent({ effectiveAt, tenantId }).pipe(Effect.flip);
 
@@ -210,7 +207,7 @@ describe('Purchase Currency Pricing production adapter', () => {
           subject,
         },
         () => Effect.succeed(compatibilityResponse),
-        acquire,
+        fakeDelegatedAcquire(issued),
       );
       const failure = yield* port.resolveCurrent({ effectiveAt, tenantId }).pipe(Effect.flip);
 

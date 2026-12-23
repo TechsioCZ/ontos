@@ -39,8 +39,8 @@ const list: SearchQuestion = {
   sort: 'TITLE_ASC',
 };
 
-it('B2C is a Guest even when the request carries a session', () => {
-  expect(seatOf('B2C', b2bAudience, session)).toEqual({ marketId: 'cs-CZ', outcome: 'GUEST' });
+it('B2C refuses a session without a verified profile', () => {
+  expect(seatOf('B2C', b2bAudience, session)).toEqual({ outcome: 'REFUSED', reason: 'ACCESS_DENIED' });
 });
 
 it('B2B without a session asks the visitor to sign in', () => {
@@ -130,13 +130,13 @@ it('a request the owner calls invalid is REQUEST_INVALID', () => {
 });
 
 it('only reports failures declared by the operation', () => {
-  const restart = new OwnerResponseMismatchError({ ownerCode: 'SEARCH_RESTART_REQUIRED', reason: 'x' });
+  const restart = new OwnerResponseMismatchError({ ownerCode: 'SEARCH_RESTART_REQUIRED', reason: 'x', status: 409 });
   expect(refusalOfFailure('search.list', restart)).toBe('SEARCH_RESTART_REQUIRED');
-  expect(refusalOfFailure('search.suggestions', restart)).toBe('SEARCH_UNAVAILABLE');
+  expect(refusalOfFailure('search.suggestions', restart)).toBe('SEARCH_REFUSED');
   expect(
     refusalOfFailure(
       'search.suggestions',
-      new OwnerResponseMismatchError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x' }),
+      new OwnerResponseMismatchError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x', status: 503 }),
     ),
   ).toBe('SEARCH_UNAVAILABLE');
   expect(
@@ -150,11 +150,39 @@ it('a denied profile is ACCESS_DENIED', () => {
   ).toBe('ACCESS_DENIED');
 });
 
-it('a failure with no code or an unlisted code is SEARCH_UNAVAILABLE', () => {
+// #1647: whether trying again can help, and whether it is the question, the session or the shop.
+for (const [ownerCode, status, reason] of [
+  ['AUTHORIZATION_UNAVAILABLE', 503, 'SEARCH_UNAVAILABLE'],
+  ['CUSTOMER_DATA_UNAVAILABLE', 503, 'SEARCH_UNAVAILABLE'],
+  ['OWNER_SERVICE_TIMEOUT', 504, 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_CONFIGURATION_UNAVAILABLE', 503, 'SEARCH_UNAVAILABLE'],
+  ['REQUEST_LIMIT_EXCEEDED', 429, 'SEARCH_UNAVAILABLE'],
+  ['INTERNAL_ERROR', 500, 'SEARCH_UNAVAILABLE'],
+  ['ORIGIN_NOT_ALLOWED', 403, 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_AUTHENTICATION_FAILED', 401, 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_CHANNEL_FORBIDDEN', 403, 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_NOT_CURRENT', 403, 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_NOT_PERMITTED', 403, 'SEARCH_UNAVAILABLE'],
+  ['PROFILE_RECONCILIATION_REQUIRED', 409, 'SEARCH_REFUSED'],
+  ['CUSTOMER_SESSION_REQUIRED', 401, 'SEARCH_REFUSED'],
+] as const) {
+  it(`a declared ${ownerCode} answers ${reason} on every surface`, () => {
+    for (const operation of ['search.full', 'search.list', 'search.suggestions'] as const) {
+      expect(refusalOfFailure(operation, new OwnerUnavailableError({ ownerCode, reason: 'x', status }))).toBe(reason);
+    }
+  });
+}
+
+const failed = (fields: { readonly ownerCode?: string; readonly status?: number }) =>
+  refusalOfFailure('search.list', new OwnerResponseMismatchError({ ...fields, reason: 'x' }));
+
+it('an undeclared answer is refused only when its status is a 4xx', () => {
+  expect(failed({ ownerCode: 'SOMETHING_ELSE', status: 400 })).toBe('SEARCH_REFUSED');
+  expect(failed({ status: 422 })).toBe('SEARCH_REFUSED');
+  expect(failed({ ownerCode: 'SOMETHING_ELSE', status: 502 })).toBe('SEARCH_UNAVAILABLE');
+  expect(failed({ status: 500 })).toBe('SEARCH_UNAVAILABLE');
+  expect(failed({ status: 200 })).toBe('SEARCH_UNAVAILABLE');
   expect(refusalOfFailure('search.list', new OwnerUnavailableError({ reason: 'x' }))).toBe('SEARCH_UNAVAILABLE');
-  expect(refusalOfFailure('search.list', new OwnerUnavailableError({ ownerCode: 'SOMETHING_ELSE', reason: 'x' }))).toBe(
-    'SEARCH_UNAVAILABLE',
-  );
 });
 
 const listIdentity: SearchIdentity = {
@@ -221,4 +249,19 @@ it('asks stock only for guest listings with a market and preserves the cursor', 
     'cursor',
     list.cursor,
   );
+});
+it('omits sort from the API payload for the storefront default', () => {
+  expect(
+    searchPayloadOf(
+      { filters: {}, kind: 'list', language: 'cs', query: 'a' },
+      answered(seatOf('B2C', guestAudience, Option.none())),
+    ),
+  ).not.toHaveProperty('sort');
+});
+
+it('sends category browse to Listing without an empty text query', () => {
+  const filters = { categoryIds: ['3f7a2e4c-1b2d-4c3e-8a9f-0b1c2d3e4f5a'] };
+  expect(
+    searchPayloadOf<'list'>({ filters, kind: 'list', language: 'cs-CZ', query: '' }, { outcome: 'GUEST' }),
+  ).toEqual({ facets: true, filters, locale: 'cs-CZ' });
 });

@@ -2710,6 +2710,48 @@ const isCanonicalGovernedWrapperCall = (
   return contained;
 };
 
+const isPipeBinding = (bindings: readonly GraphValue[], provider: string, namespace: string, member: string): boolean =>
+  bindings.length > 0 &&
+  bindings.every(
+    (binding) =>
+      binding.kind === 'external' &&
+      binding.specifier === provider &&
+      binding.name === namespace &&
+      binding.members.length === 1 &&
+      binding.members[0] === member,
+  );
+
+// The module graph leaves a factory used as a pipe receiver unresolved. Prove the
+// factory and both Effect transforms before inspecting all reachable API arguments.
+const isCachedNativeClient = (state: BoundaryCheckState, value: GraphValue): boolean => {
+  if (value.kind !== 'unresolved' || value.node.type !== 'CallExpression') {
+    return false;
+  }
+  const { arguments: transforms, callee } = value.node;
+  if (
+    callee.type !== 'MemberExpression' ||
+    callee.computed ||
+    callee.property.type !== 'Identifier' ||
+    callee.property.name !== 'pipe' ||
+    callee.object.type !== 'CallExpression' ||
+    transforms.length !== 2
+  ) {
+    return false;
+  }
+  const factories = state.graph.evaluate(value.module, callee.object.callee);
+  return (
+    factories.length > 0 &&
+    factories.every(isNativeEffectClientConstructor) &&
+    transforms.every((transform, index) => {
+      if (transform.type !== 'MemberExpression') {
+        return false;
+      }
+      const bindings = state.graph.evaluate(value.module, transform);
+      return isPipeBinding(bindings, EFFECT_CLIENT_PROVIDER, 'Effect', index === 0 ? 'cached' : 'runSync');
+    })
+  );
+};
+
 const hasNativeClientApi = (
   state: BoundaryCheckState,
   binding: { readonly expression: SchemaNode; readonly module: SourceModule },
@@ -2731,7 +2773,10 @@ const hasNativeClientApi = (
   const nodes: { readonly module: SourceModule; readonly node: SchemaNode }[] = [
     { module: binding.module, node: binding.expression },
   ];
-  if (reachable.some(isNativeEffectClientConstructor)) {
+  if (
+    reachable.some(isNativeEffectClientConstructor) ||
+    reachable.some((value) => isCachedNativeClient(state, value))
+  ) {
     for (const value of reachable) {
       if (value.kind === 'node' || value.kind === 'unresolved') {
         nodes.push({ module: value.module, node: value.node });

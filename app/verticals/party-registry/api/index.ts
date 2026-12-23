@@ -65,6 +65,7 @@ import { privacyMeasureExecutionReadApiLive } from './privacy-measure-execution-
 import { retailCustomerProfileReadApiLive } from './retail-customer-profile-read-server.ts';
 import { searchLabelsReadApiLive } from './search-labels-read-server.ts';
 import { sourceAdmissionSetReadApiLive } from './source-admission-set-read-server.ts';
+import { sourceContactPointsReadApiLive } from './source-contact-points-read-server.ts';
 import { sourceCounterpartyAdmissionReadApiLive } from './source-counterparty-admission-read-server.ts';
 import { sourcePartySearchReadApiLive } from './source-party-search-read-server.ts';
 import { sourcePersonAdmissionReadApiLive } from './source-person-admission-read-server.ts';
@@ -274,6 +275,7 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     retailCustomerProfileReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchLabelsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceAdmissionSetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    sourceContactPointsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceCounterpartyAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourcePartySearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourcePersonAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

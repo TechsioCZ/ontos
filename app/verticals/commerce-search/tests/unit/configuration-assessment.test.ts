@@ -1,6 +1,6 @@
 import { MorphologyIdentitySchema } from '@app/core-runtime/search/lexical/contracts';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ValidationVerdictSchema } from '../../shared/actions/validate-search-configuration.ts';
@@ -28,6 +28,7 @@ import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../s
 import type { SearchOptionsPatch } from '../../src/configuration/policy/schema.ts';
 import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import type { DesiredGroupUnit } from '../../src/projection/groups/units.ts';
+import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 
 const scope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
   languageTag: 'en',
@@ -59,6 +60,7 @@ const slice = (name: string, units: readonly DesiredGroupUnit[]) =>
     groupUnits: groupUnitsOf(name, units),
     metricBindings: {},
     metrics: [],
+    pageChoice: Option.some(pageChoiceOf(TEST_STOREFRONT_REGISTRATION)),
     servingLaneId: null,
     sliceId: ReadinessSliceIdSchema.make(name),
     state: 'ACTIVE',
@@ -77,6 +79,7 @@ const defaultGroupUnits = Effect.fn('test.defaultGroupUnits')(function* defaultG
     analyzer: { kind: 'none' },
     installed: fixtureCapabilities,
     options: baseline.options,
+    pageChoice: Option.some(pageChoiceOf(TEST_STOREFRONT_REGISTRATION)),
     scope,
   });
 });

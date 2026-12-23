@@ -974,14 +974,3 @@ export const customerPriceGroupProfileValidationForTransaction = (
   inspect: (profile, effectiveAt, expectedCounterpartyRef) =>
     inspectCustomerPriceGroupProfile(transaction, scope, profile, effectiveAt, expectedCounterpartyRef),
 });
-
-export const priceGroupRoutineAllowlist = Object.freeze([
-  inspectPriceGroupProfileRoutine,
-  readPriceGroupAssignmentsRoutine,
-  resolvePriceGroupAssignmentsRoutine,
-  assignPriceGroupRoutine,
-  removePriceGroupAssignmentRoutine,
-  migratePriceGroupAssignmentsRoutine,
-  readPriceGroupCompatibilityEvidenceRoutine,
-  bindPriceGroupCompatibilityEvidenceRoutine,
-]);

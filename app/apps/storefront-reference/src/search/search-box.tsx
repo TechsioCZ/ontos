@@ -2,13 +2,14 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { Input } from '@techsio/ui-kit/atoms/input';
 import { Combobox } from '@techsio/ui-kit/molecules/combobox';
 import { SearchForm } from '@techsio/ui-kit/molecules/search-form';
-import { useState } from 'react';
+import { AccountLoss, AccountReady, useAccountLifecycle } from './account-lifecycle.ts';
+import { useContext, useState } from 'react';
 import { labelsOf } from '../storefront/labels.ts';
 import type { Labels } from '../storefront/labels.ts';
 import { useHydrated } from '../storefront/use-hydrated.ts';
 import { SEARCH_PATH } from './search-wire.ts';
 import type { SearchAudience, SearchIdentity } from './search-wire.ts';
-import { suggestionGroupsOf, suggestionsMessageOf } from './suggestion-groups.ts';
+import { suggestionErrorOf, suggestionGroupsOf, suggestionsMessageOf } from './suggestion-groups.ts';
 import type { SuggestionData } from './suggestion-groups.ts';
 import { useSearchAnswer } from './use-search-answer.ts';
 
@@ -69,7 +70,7 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
   const groups = suggestions === undefined ? [] : suggestionGroupsOf(suggestions, labels);
   const noResultsMessage = suggestionsMessageOf(suggestions, labels);
   const { box, exact, link } = labels.search;
-  const refusal = answer?.outcome === 'REFUSED' ? box.unavailable : undefined;
+  const refusal = suggestionErrorOf(answer, labels);
   return (
     <search aria-label={box.label}>
       <form action={SEARCH_PATH} aria-label={box.label} method="get">
@@ -107,9 +108,25 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
     </search>
   );
 };
+const StandaloneSuggestions = ({ audience, labels, language }: BoxProps & Words) => {
+  const { view } = useAccountLifecycle(audience, false);
+  const current = view?.state.account?.audience;
+  return view?.ready === true && !view.state.denied && current !== undefined ? (
+    <AccountLoss key={view.generation} value={view.observe}>
+      <SuggestionCombobox audience={current} labels={labels} language={language} />
+    </AccountLoss>
+  ) : (
+    <SearchBoxFallback labels={labels} language={language} />
+  );
+};
 export const SearchBox = ({ audience, language }: BoxProps) => {
   const labels = labelsOf(language);
-  return useHydrated() ? (
+  const ready = useContext(AccountReady);
+  const hydrated = useHydrated();
+  if (hydrated && ready === undefined && globalThis.location.protocol === 'https:') {
+    return <StandaloneSuggestions audience={audience} labels={labels} language={language} />;
+  }
+  return hydrated && ready !== false ? (
     <SuggestionCombobox audience={audience} labels={labels} language={language} />
   ) : (
     <SearchBoxFallback labels={labels} language={language} />

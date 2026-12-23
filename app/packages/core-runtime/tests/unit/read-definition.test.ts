@@ -698,26 +698,19 @@ it('binds the owner-local facts of a read to the capability it declares (O70)', 
 
 const declaredReadWithoutPermissionTarget = () => {
   const { permissionTarget: _legacyTarget, ...rest } = declaredReadDescriptor();
-  expect(_legacyTarget).toBe('module');
   return rest;
 };
 
-const protectedReadDescriptorWithoutLegacyTarget = () => {
-  const { accessDeclaration, permissionTarget: _legacyTarget, ...rest } = declaredReadDescriptor();
-  expect(accessDeclaration.key).toBe('core.shell.list.read');
-  expect(_legacyTarget).toBe('module');
-  return {
-    ...rest,
-    accessDeclaration,
-    entrypoint: defineSystemModuleEntrypoint({
-      access: 'read' as const,
-      authorization: { kind: 'protected' as const },
-      entrypointKey: 'core.shell.list',
-      moduleKey: 'core.shell',
-      role: 'api' as const,
-    }),
-  };
-};
+const protectedReadDescriptorWithoutLegacyTarget = () => ({
+  ...declaredReadWithoutPermissionTarget(),
+  entrypoint: defineSystemModuleEntrypoint({
+    access: 'read' as const,
+    authorization: { kind: 'protected' as const },
+    entrypointKey: 'core.shell.list',
+    moduleKey: 'core.shell',
+    role: 'api' as const,
+  }),
+});
 
 it('accepts a protected governed read that declares no legacy permission target or resolver (O62)', () => {
   const registration = defineRead(protectedReadDescriptorWithoutLegacyTarget(), readHandler, readServices);

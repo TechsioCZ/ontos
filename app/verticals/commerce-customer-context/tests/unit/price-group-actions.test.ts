@@ -373,15 +373,25 @@ describe('customer PriceGroup Actions', () => {
     }).pipe(Effect.provide(nodeCryptoLayer)),
   );
 
-  it.effect('keeps scheduling time separate from Current catalog verification time', () =>
+  it.effect.each([
+    {
+      effectiveFrom: '2027-02-01T00:00:00.000Z',
+      requested: { effectiveFrom: '2027-02-01T00:00:00.000Z' },
+      title: 'keeps scheduling time separate from Current catalog verification time',
+    },
+    {
+      effectiveFrom: '2027-01-01T00:00:00.000Z',
+      requested: {},
+      title: 'starts an assignment with no stated start at the owner recording time',
+    },
+  ])('$title', ({ effectiveFrom, requested }) =>
     Effect.gen(function* threadsScheduledInstant() {
-      const effectiveFrom = '2027-02-01T00:00:00.000Z';
       const recordedAt = '2027-01-01T00:00:00.000Z';
       const observed: string[] = [];
       const collector = collectorFor(assignCustomerPriceGroupAction);
       yield* handleAssignCustomerPriceGroup(
         {
-          effectiveFrom,
+          ...requested,
           expectedProfileRevision: 2,
           priceGroupRef,
           profile,
@@ -396,9 +406,9 @@ describe('customer PriceGroup Actions', () => {
           recordDataAccess: collector.recordDataAccess,
           scope: temporalScope,
           services: {
-            captureAssignmentReceipt: (invocationId, result, originalCommand) => {
+            captureAssignmentReceipt: (invocationId, result) => {
               observed.push(
-                `receipt:${invocationId}:${result.assignment.assignmentRef.resourceId}:${originalCommand.payload.effectiveFrom}`,
+                `receipt:${invocationId}:${result.assignment.assignmentRef.resourceId}:${result.assignment.effectiveFrom}`,
               );
               return Effect.void;
             },
@@ -464,11 +474,11 @@ describe('customer PriceGroup Actions', () => {
           },
         },
       );
-      expect(observed).toEqual([
-        `profile:${effectiveFrom}`,
+      expect(observed.toSorted()).toEqual([
         `catalog:${recordedAt}`,
-        `store:${effectiveFrom}:${recordedAt}`,
+        `profile:${effectiveFrom}`,
         `receipt:44444444-4444-4444-8444-444444444444:${assignmentRef.resourceId}:${effectiveFrom}`,
+        `store:${effectiveFrom}:${recordedAt}`,
       ]);
     }),
   );
@@ -561,11 +571,11 @@ describe('customer PriceGroup Actions', () => {
         },
       );
       expect(result).toEqual({ _tag: 'MIGRATED', assignments: [], changed: false });
-      expect(accesses).toEqual([
-        'counterparty-price-group-migration:counterparty-1:1',
+      expect(accesses.toSorted()).toEqual([
+        'counterparty-price-group-migration-catalog:contract-pricing-v2:1',
         'counterparty-price-group-migration-target:assignment-1:3',
         'counterparty-price-group-migration-target:assignment-2:4',
-        'counterparty-price-group-migration-catalog:contract-pricing-v2:1',
+        'counterparty-price-group-migration:counterparty-1:1',
       ]);
     }),
   );

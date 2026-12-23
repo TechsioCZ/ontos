@@ -27,6 +27,7 @@ const key = deriveMediaStorageKey(
 /** A confirmed row as a configured host recorded it: sealed, ready, naming the provider that stored it. */
 const readyAssetOn = (storageProvider: string): MediaVerifiableAsset => ({
   byteSize: BigInt(bytes.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: 'a'.repeat(64),
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),

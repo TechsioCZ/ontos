@@ -16,6 +16,7 @@ import {
   InvocationConflict,
   StaleDraft,
 } from '../configuration/lifecycle/errors.ts';
+import { ConfigurationAuditEvidenceSchema } from '../configuration/lifecycle/audit-evidence.ts';
 import { makeConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 import type { ConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 
@@ -36,11 +37,17 @@ const handleSaveTenantSearchConfigurationDraft = (
   context.services
     .saveSectionDraft({
       actionInvocationId: context.actionInvocationId,
-      edit: { options: payload.options, section: 'OPTIONS' },
+      edit:
+        payload.adoptDefaults === undefined
+          ? { options: payload.options, section: 'OPTIONS' }
+          : { section: 'DEFAULTS_ADOPTION', version: payload.adoptDefaults },
       expectedDraftVersion: payload.expectedDraftVersion,
       target: payload.target,
     })
     .pipe(
+      Effect.tap(({ revisionId }) =>
+        context.services.draftAuditEvidence(revisionId).pipe(Effect.flatMap(context.recordAuditEvidence)),
+      ),
       Effect.catchTag('CONFIGURATION_NOT_FOUND', (cause) =>
         Effect.fail(new ConfigurationPersistenceUnavailable({ cause })),
       ),
@@ -63,6 +70,7 @@ export const saveTenantSearchConfigurationDraftAction = defineAction(
       policyKey: 'commerce.search.save-tenant-search-configuration-draft.access.v1',
     },
     actionKey: 'commerce.search.save-tenant-search-configuration-draft',
+    auditEvidenceSchema: ConfigurationAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: Schema.Union([
       ConfigurationPersistenceUnavailable,

@@ -5,12 +5,6 @@ import { coreOperations } from '@app/core-runtime/sdk/core';
 
 import { ShellAuthenticationApi } from '../../shared/browser-api.ts';
 
-/*
- * The Shell endpoint that hosts Core Media Current V1 for a module (#1443 P2): one POST, the Core operation's own
- * schemas, only Bearer problems (no session), and a source that never reads a cookie or resolves a session. Which
- * operation the mounted route authenticates against and serves is proven by request in the HTTP integration suite.
- */
-
 const { coreHostedOperations: group } = ShellAuthenticationApi.groups;
 const { assetCurrent: endpoint } = group.endpoints;
 const coreOperationRequest = Schema.toEncoded(coreOperations.assetCurrent.request);

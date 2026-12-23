@@ -6,10 +6,13 @@ import type {
   PriceGroupCompatibilityDecision,
   ValidatePriceGroupCompatibilityRequest,
 } from '@app/price-group-catalog-contracts';
-import { Effect, Redacted } from 'effect';
+import { Deferred, Effect, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { makeCommerceResolutionPort } from '../../src/integrations/commerce-price-group-resolution.ts';
+import {
+  makeCommerceResolutionPort,
+  resolveAlternativeAssignments,
+} from '../../src/integrations/commerce-price-group-resolution.ts';
 import { makePriceGroupCompatibilityPort } from '../../src/integrations/price-group-compatibility.ts';
 import type {
   OwnerGatewayConnectionAcquire,
@@ -141,6 +144,63 @@ const priceGroupOwner = (issued: OwnerGatewayConnectionInput[]) =>
   recordingOwner(issued, 'Bearer price-group-owner-issued', 'https://price-groups.example.test');
 
 describe('Price Group interpretation owner adapters', () => {
+  it.effect('joins only identical in-flight assignments of one alternatives read, never its replay', () =>
+    Effect.gen(function* sharedAssignment() {
+      const issued: OwnerGatewayConnectionInput[] = [];
+      const ready = yield* Deferred.make<boolean>();
+      const source = commercePort(
+        'alternatives',
+        (input) =>
+          Effect.gen(function* readAssignment() {
+            if (issued.length >= 4) {
+              yield* Deferred.succeed(ready, true);
+            }
+            yield* Deferred.await(ready);
+            return { effectiveAt: input.effectiveAt, profile: input.profile, resolution: { _tag: 'NONE' } };
+          }),
+        commerceOwner(issued),
+      );
+      const batch = resolveAlternativeAssignments(source);
+      const input = { request: assignmentRequest, sellingLegalEntityId: legalEntityId };
+      const later = { ...assignmentRequest, effectiveAt: '2026-09-27T10:00:01.000Z' };
+      const other = { ...profile, resourceId: otherTenantId };
+      const answers = yield* Effect.all(
+        [
+          batch.resolve(input),
+          batch.resolve({ ...input, request: { ...assignmentRequest, profile: { ...profile } } }),
+          batch.resolve({ ...input, request: later }),
+          batch.resolve({ ...input, request: { ...assignmentRequest, profile: other } }),
+          resolveAlternativeAssignments(source).resolve(input),
+        ],
+        { concurrency: 5 },
+      );
+      expect(issued).toHaveLength(4);
+      expect(answers[0]).toEqual(answers[1]);
+      expect(answers[2].effectiveAt).toBe(later.effectiveAt);
+      expect(answers[3].profile).toEqual(other);
+      yield* batch.resolve(input);
+      expect(issued).toHaveLength(5);
+    }),
+  );
+
+  it.effect('shares an invalid assignment refusal but obtains a new decision on the next read', () =>
+    Effect.gen(function* refusedAssignment() {
+      const issued: OwnerGatewayConnectionInput[] = [];
+      const source = commercePort(
+        'alternatives',
+        () => Effect.yieldNow.pipe(Effect.as(issued.length === 1 ? {} : assignmentResponse)),
+        commerceOwner(issued),
+      );
+      const batch = resolveAlternativeAssignments(source);
+      const lookup = batch.resolve({ request: assignmentRequest, sellingLegalEntityId: legalEntityId });
+      const refusals = yield* Effect.all([Effect.flip(lookup), Effect.flip(lookup)], { concurrency: 2 });
+      expect(refusals.map(({ kind }) => kind)).toEqual(['UNVERIFIABLE', 'UNVERIFIABLE']);
+      expect(issued).toHaveLength(1);
+      expect(yield* lookup).toEqual(assignmentResponse);
+      expect(issued).toHaveLength(2);
+    }),
+  );
+
   it.effect('sends the exact customer profile request and preserves the complete Commerce owner decision', () =>
     Effect.gen(function* exactCommerceResolution() {
       const calls: unknown[] = [];

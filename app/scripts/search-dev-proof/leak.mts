@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Effect, Option, Schema } from 'effect';
 import type { Duration } from 'effect';
 
@@ -7,10 +8,12 @@ import {
   StorefrontSearchSuggestionsResponseSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type { StorefrontSearchFacets } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { gtin13 } from '../search-local/seed-data.mts';
 import { leakedIn } from './disclosure.mts';
 import { httpStatusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
-import { newTally, readAnswered, recordAvailability } from './outcomes.mts';
+import type { ExactCodes } from './exact-codes.mts';
+import { GUEST_ROUTES, Outcome, classifyAnswer, newTally, readAnswered, recordAvailability } from './outcomes.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { check, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
@@ -333,4 +336,68 @@ export const runLeakSuite = (read: GuestRead, hidden: HiddenProduct, timeout: Du
       judgeSuggestionsLeak(suggested, hidden),
     );
     yield* recordAvailability('hidden Product questions', tally);
+  });
+
+/** Headers that differ between any two requests, whatever was asked: the clock and correlation or trace ids. */
+const PER_REQUEST_HEADER = /^(?:date|traceparent|tracestate|x-correlation-id|x-request-id)$/iu;
+const comparableHeaders = (answer: Exchange) =>
+  (answer.headers ?? [])
+    .flatMap(([name, value]) => (PER_REQUEST_HEADER.test(name) ? [] : [`${name.toLowerCase()}: ${value ?? ''}`]))
+    .toSorted();
+
+/** Both answered 200 with the same bytes and the same headers, apart from the per-request ones. */
+export const equalCodeAnswers = (a: Exchange, b: Exchange) =>
+  a.status === 200 &&
+  b.status === 200 &&
+  a.body === b.body &&
+  isDeepStrictEqual(comparableHeaders(a), comparableHeaders(b));
+
+/** A valid GTIN of the run's own restricted-circulation block that Catalog never assigns: a code nothing carries. */
+export const unknownRunCode = (codes: ExactCodes) => gtin13(Number(codes.variantGtin.slice(0, -1)) + 8);
+
+export const emptyCodeAnswer = (route: GuestRoute, answer: Exchange) => {
+  const result = classifyAnswer(route, answer);
+  return (
+    result.outcome === Outcome.NoResults &&
+    (route === 'suggestions' || result.fields['total'] === 0) &&
+    leakedIn(answer, []).length === 0
+  );
+};
+
+export const unpublishedCodes = (
+  read: GuestRead,
+  visible: ReadonlySet<GuestRoute>,
+  codes: Option.Option<ExactCodes>,
+  hidden: HiddenProduct & { readonly variantId: string },
+) =>
+  Effect.gen(function* unpublished() {
+    for (const route of GUEST_ROUTES) {
+      const ask = (query: string) => read(route, { locale: STOREFRONT_LOCALE, query });
+      for (const kind of ['variantGtin', 'sharedCode'] as const) {
+        const step = `${route} unpublished ${kind} equals unknown code`;
+        if (Option.isNone(codes) || !visible.has(route)) {
+          yield* record(
+            check(PHASE, step, 'BLOCKED', {
+              expected: Option.isNone(codes)
+                ? 'seeded run GTIN and shared code'
+                : 'visible SKU-only Product on this route',
+            }),
+          );
+          continue;
+        }
+        const value = codes.value[kind];
+        const unknown = yield* ask(unknownRunCode(codes.value));
+        const actual = yield* ask(value);
+        const passes =
+          emptyCodeAnswer(route, unknown) &&
+          equalCodeAnswers(actual, unknown) &&
+          leakedIn(actual, [...hiddenValues(hidden), hidden.variantId, value]).length === 0;
+        yield* record(
+          check(PHASE, step, passes ? 'PASS' : 'FAIL', {
+            expected: 'same complete empty body and headers, no hidden values',
+            ...httpStatusField(actual.status),
+          }),
+        );
+      }
+    }
   });

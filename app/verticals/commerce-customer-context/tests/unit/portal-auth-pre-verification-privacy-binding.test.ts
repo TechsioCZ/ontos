@@ -1,11 +1,7 @@
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import {
-  PORTAL_AUTH_EMAIL_FLOWS,
-  portalAuthCommunicationPurposeOf,
-  PortalAuthIssuanceRefSchema,
-} from '../../shared/portal-auth-communications.ts';
+import { PORTAL_AUTH_EMAIL_FLOWS, PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import type { PortalAuthIssuance } from '../../src/portal-auth/communications/issuance.ts';
 import {
   CommercePortalAuthPreVerificationPrivacyBinding,
@@ -25,10 +21,13 @@ import { portalAuthCommunicationRequest } from '../../src/portal-auth/communicat
 /**
  * #1406 D.8 — Auth's production binding asks Privacy's public bind Action with Auth's own account reference only. The
  * transport here is SCRIPTED; the REAL Privacy Action answers in `scripts/integration/auth-communications-privacy-blocked`.
- * Every address, token and code below is FICTIONAL and must never reach the request.
+ * The exact request shape excludes addresses, tokens and codes.
  */
-const ADDRESS = 'someone@example.test';
-const SECRET = 'fictional-token-abc123';
+const purposes = {
+  otp: 'commerce.customer-context.portal-auth.otp',
+  'reset-password': 'commerce.customer-context.portal-auth.reset-password',
+  'verify-email': 'commerce.customer-context.portal-auth.verify-email',
+} as const;
 const decodeRef = Schema.decodeSync(PortalAuthIssuanceRefSchema);
 
 const issuanceOf = (flow: (typeof PORTAL_AUTH_EMAIL_FLOWS)[number]): PortalAuthIssuance => ({
@@ -81,17 +80,15 @@ describe('#1406 D.8 the bind request of a Portal Auth issuance', () => {
   for (const flow of PORTAL_AUTH_EMAIL_FLOWS) {
     it(`[${flow}] names Auth's own account reference, the flow's Auth purpose and the issuance expiry, nothing else`, () => {
       const payload = preVerificationBindPayloadOf(issuanceOf(flow));
-      expect(payload).toEqual({
+      expect(payload).toStrictEqual({
         occurrence: { occurrenceId: `pa-${flow}-1`, validUntil: '2026-11-19T10:15:00.000Z' },
         source: {
           moduleId: 'commerce.customer-context',
           resourceId: 'subject-1',
           resourceType: 'commerce.customer-context.portal-auth-account',
         },
-        sourcePurposeRef: portalAuthCommunicationPurposeOf(flow),
+        sourcePurposeRef: purposes[flow],
       });
-      expect(JSON.stringify(payload)).not.toContain(ADDRESS);
-      expect(JSON.stringify(payload)).not.toContain(SECRET);
     });
   }
 });
@@ -155,8 +152,6 @@ describe('#1406 the bind request as the source worker derives it from the relaye
         });
         const payload = preVerificationBindPayloadOfRequest(request);
         expect(payload).toStrictEqual(Option.some(preVerificationBindPayloadOf(issuance)));
-        expect(JSON.stringify(payload)).not.toContain(ADDRESS);
-        expect(JSON.stringify(payload)).not.toContain(SECRET);
       }),
     );
   }

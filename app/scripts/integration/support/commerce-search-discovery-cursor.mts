@@ -15,6 +15,7 @@ import {
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
@@ -159,6 +160,7 @@ export const startDiscoveryOrder = Effect.fnUntraced(function* startDiscoveryOrd
 const paginationLimit = { limit: 2 };
 const opaqueCursor = /^v1\.[a-z0-9-]{1,64}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/u;
 const ordered = { ...paginationLimit, facets: true, sort: 'TITLE_ASC' };
+const relevance = { sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' } as const;
 const { products, query } = discoveryLimitCorpus;
 const { 1: facts } = discoveryExpectedFacts['guest-czech-mug'];
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
@@ -316,11 +318,13 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
   const listing = (offset: number) => ({
     items: hits.slice(offset, offset + 2),
     sort: 'TITLE_ASC',
+    sorts: discoveryOfferedSorts,
     state: 'results',
   });
+  // An omitted Product never uses up a slot: Search refills the page from the following ones in the same order.
+  // While omissions are being caught up, the page states neither a total nor a continuation.
   const checkOmission = Effect.fnUntraced(function* checkOmission(omitted: Omitted) {
-    const baseline = listing(0);
-    for (const hit of baseline.items.slice(0, omitted)) {
+    for (const hit of hits.slice(0, omitted)) {
       if (hit.productId === undefined || hit.name === undefined) {
         yield* Effect.fail(failure());
       } else {
@@ -329,7 +333,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       }
     }
     const body = yield* ask(query, 200, undefined, { ...paginationLimit, sort: 'TITLE_ASC' });
-    if (!isDeepStrictEqual(body, { ...baseline, items: baseline.items.slice(omitted) })) {
+    if (!isDeepStrictEqual(body, listing(omitted))) {
       yield* Effect.fail(failure());
     }
   });
@@ -423,7 +427,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       const locale = discoveryEnglish.languageTag;
       yield* ask(query, 409, fresh.cursor, paginationLimit, locale);
       const empty = yield* ask(query, 200, undefined, paginationLimit, locale);
-      if (!isDeepStrictEqual(empty, { items: [], sort: 'RELEVANCE', state: 'results', total: 0 })) {
+      if (!isDeepStrictEqual(empty, { ...relevance, items: [], total: 0 })) {
         yield* Effect.fail(failure());
       }
       const { codeMatches, exactTarget, query: sku } = facts.exactSku;
@@ -435,7 +439,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
         name: discoveryEnglish.permittedTitle,
         productId: catalog.permitted,
       };
-      if (!isDeepStrictEqual(localized, { items: [item], sort: 'RELEVANCE', state: 'results', total: 1 })) {
+      if (!isDeepStrictEqual(localized, { ...relevance, items: [item], total: 1 })) {
         yield* Effect.fail(failure());
       }
     });
@@ -448,7 +452,7 @@ export const startDiscoveryCursor = Effect.fnUntraced(function* startDiscoveryCu
       yield* ask(query, 409, revocationCursor, ordered);
       for (const text of [facts.title.query, facts.exactSku.query]) {
         const body = yield* ask(text, 200, undefined, {});
-        if (!isDeepStrictEqual(body, { items: [], sort: 'RELEVANCE', state: 'results' })) {
+        if (!isDeepStrictEqual(body, { ...relevance, items: [] })) {
           yield* Effect.fail(failure());
         }
       }

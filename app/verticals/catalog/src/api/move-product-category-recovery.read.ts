@@ -79,6 +79,10 @@ export const moveProductCategoryRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of move product category',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: moveProductCategoryRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

@@ -416,7 +416,6 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
     messageHandoff,
     outboxes,
     outboxRows: auth.outboxRows,
-    ownerPortSources: owner.ownerPortSources,
     /** The Privacy owner of the world, for a suite that withdraws or inspects a binding as Privacy itself would. */
     privacy,
     privacyAsked,

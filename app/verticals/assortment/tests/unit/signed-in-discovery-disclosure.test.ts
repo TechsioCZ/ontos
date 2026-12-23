@@ -133,6 +133,7 @@ it('pins the signed-in CCC operation and never decodes partial proof, identity o
     { ...guest, discoveryProof },
     { ...guest, evidenceRef },
     { ...guest, retailProfileId: profileId },
+    { ...selection, productRefs: [visible, visible] },
     { ...selection, productRefs: [{ ...visible, principalId: admission.principalId }] },
     { ...selection, productRefs: [visible, { ...denied, tenantId: id(97) }] },
     { ...selection, productRefs: [visible, { ...visible, resourceId: visible.resourceId.toUpperCase() }] },
@@ -176,11 +177,13 @@ const rule = (
   subjectResourceId: audience === 'SUBJECT' ? profileId : null,
   tenantId,
 });
+const extraProducts = Array.from({ length: MAX_DISCOVERY_DISCLOSURE_PRODUCTS - 2 }, (_, index) => product(300 + index));
 const rules = [
   rule(20, visible, 'SHARED', 'ALLOW'),
   rule(30, denied, 'SHARED', 'ALLOW'),
   rule(40, denied, 'SUBJECT', 'DENY'),
   rule(50, privateProduct, 'SUBJECT', 'ALLOW'),
+  ...[15, 16, 17].map((n) => rule(n * 10, product(n), 'SHARED', 'ALLOW')),
 ];
 const emptyBoundary = {
   admissionSetId: id(70),
@@ -237,7 +240,9 @@ const observation = {
 interface Fixture {
   readonly boundary?: 'CLOSED' | 'CONFLICT';
   readonly category?: 'CURRENT' | 'STALE';
+  readonly changedAfterFirst?: 'BOUNDARY' | 'ORDINARY' | 'EFFECT' | 'FENCE';
   readonly first?: unknown;
+  readonly fullBatch?: boolean;
   readonly guest?: boolean;
   readonly includeGroup?: boolean;
   readonly invalidated?: boolean;
@@ -247,7 +252,7 @@ interface Fixture {
   readonly ordinaryConflict?: boolean;
   readonly populationChanged?: boolean;
   readonly productRefs?: readonly (typeof visible)[];
-  readonly proofFailure?: 'MISSING' | 'MALFORMED' | 'REUSED';
+  readonly proofFailure?: 'MISSING' | 'MALFORMED' | 'REUSED' | 'FOREIGN';
   readonly releaseAt?: DateTime.Utc;
   readonly scheduled?: DateTime.Utc;
   readonly scope?: OperationalScope;
@@ -256,8 +261,14 @@ interface Fixture {
 
 // Exact commercial-scope queries do not return the malformed DENY. Only the unfiltered
 // SHARED population or the identified scope checks can detect it.
-const sharedPopulation = ({ guest, legacyScope, populationChanged }: Fixture) => {
-  const shared = rules.filter(({ bindingKind }) => bindingKind === 'SHARED');
+const rulesFor = (fixture: Fixture) =>
+  fixture.fullBatch === true
+    ? [...rules, ...extraProducts.map((ref, index) => rule(500 + index * 10, ref, 'SHARED', 'ALLOW'))]
+    : rules;
+
+const sharedPopulation = (fixture: Fixture) => {
+  const { guest, legacyScope, populationChanged } = fixture;
+  const shared = rulesFor(fixture).filter(({ bindingKind }) => bindingKind === 'SHARED');
   const bindings = (guest === true ? shared.slice(0, 1) : shared).map((row) => ({ ...row, effectiveFrom: instant }));
   if (legacyScope === 'SHARED_MARKET' || legacyScope === 'SHARED_STOREFRONT') {
     bindings.push({
@@ -289,23 +300,63 @@ const incomparableRows = (sql: string, params: readonly unknown[], scope: Fixtur
   return scope === 'SUBJECT' || scope === 'GROUP' ? [{ id: id(90) }] : [];
 };
 
+const boundaryRows = (fixture: Fixture, proofCount: number) => {
+  if (fixture.changedAfterFirst === 'BOUNDARY' && proofCount > 0) {
+    return [emptyBoundary];
+  }
+  if (fixture.category !== undefined) {
+    return [categoryBoundary];
+  }
+  if (fixture.boundary === 'CONFLICT') {
+    return [emptyBoundary, { ...emptyBoundary, boundaryId: id(73) }];
+  }
+  return fixture.boundary === 'CLOSED' ? [emptyBoundary] : [];
+};
+
+const ordinaryRows = (fixture: Fixture, proofCount: number) => {
+  if (fixture.changedAfterFirst === 'ORDINARY' && proofCount > 0) {
+    return rules.filter((row) => row.bindingKind !== 'SUBJECT');
+  }
+  if (fixture.changedAfterFirst === 'EFFECT' && proofCount > 0) {
+    return rules.map((row) => (row.bindingKind === 'SUBJECT' ? { ...row, revisionEffect: 'ALLOW' } : row));
+  }
+  if (fixture.ordinaryConflict === true) {
+    return [...rules, rule(90, denied, 'SUBJECT', 'ALLOW')];
+  }
+  if (fixture.malformedDeny === true) {
+    return [...rules, rule(90, { ...visible, resourceId: visible.resourceId.toUpperCase() }, 'SUBJECT', 'DENY')];
+  }
+  return fixture.includeGroup === true
+    ? [...rules, rule(60, visible, 'COMMERCE_CUSTOMER_GROUP', 'DENY')]
+    : rulesFor(fixture);
+};
+
 // Only the SQL transport and the remote owner are scripted. The registered run, full decision sets,
 // boundary resolution, ordinary precedence and persisted proof creation are the production implementations.
 const runRead = (fixture: Fixture = {}) => {
   const calls: string[] = [];
+  const statements: string[] = [];
   const persisted: (readonly unknown[])[] = [];
   const transaction = Effect.fnUntraced(function* makeTransaction() {
     const connection = testSqlConnection((sql, params) =>
       Effect.sync(() => {
+        statements.push(sql);
         if (sql.startsWith('insert into')) {
-          persisted.push(params);
-          if (fixture.proofFailure !== undefined && params.includes('INELIGIBLE')) {
-            if (fixture.proofFailure === 'MISSING') {
-              return [];
+          const rows = [];
+          for (let offset = 0; offset < params.length; offset += 6) {
+            const record = params.slice(offset, offset + 6);
+            persisted.push(record);
+            const failure = record.includes('INELIGIBLE') ? fixture.proofFailure : undefined;
+            if (failure === 'MISSING') {
+              continue;
             }
-            return [{ decisionEvidenceId: fixture.proofFailure === 'REUSED' ? id(101) : 'not-an-evidence-id' }];
+            const decisionEvidenceId = failure === 'REUSED' ? id(101) : id(100 + persisted.length);
+            rows.push({
+              decisionEvidenceId: failure === 'MALFORMED' ? 'not-an-evidence-id' : decisionEvidenceId,
+              requestFingerprint: failure === 'FOREIGN' ? 'wrong-product' : record[2],
+            });
           }
-          return [{ decisionEvidenceId: id(100 + persisted.length) }];
+          return rows.toReversed();
         }
         if (sql.includes('!~')) {
           expect(fixture.guest).not.toBe(true);
@@ -323,22 +374,10 @@ const runRead = (fixture: Fixture = {}) => {
         }
         expect(params).toContain(profileId);
         if (sql.includes('assortment_closed_boundaries')) {
-          if (fixture.category !== undefined) {
-            return [categoryBoundary];
-          }
-          if (fixture.boundary === 'CONFLICT') {
-            return [emptyBoundary, { ...emptyBoundary, boundaryId: id(73) }];
-          }
-          return fixture.boundary === 'CLOSED' ? [emptyBoundary] : [];
+          return boundaryRows(fixture, persisted.length);
         }
         expect(sql).toContain('assortment_applicability_bindings');
-        if (fixture.ordinaryConflict === true) {
-          return [...rules, rule(90, denied, 'SUBJECT', 'ALLOW')];
-        }
-        if (fixture.malformedDeny === true) {
-          return [...rules, rule(90, { ...visible, resourceId: visible.resourceId.toUpperCase() }, 'SUBJECT', 'DENY')];
-        }
-        return fixture.includeGroup === true ? [...rules, rule(60, visible, 'COMMERCE_CUSTOMER_GROUP', 'DENY')] : rules;
+        return ordinaryRows(fixture, persisted.length);
       }),
     );
     const database = yield* makeWithDefaults().pipe(
@@ -351,13 +390,18 @@ const runRead = (fixture: Fixture = {}) => {
         install: () => Effect.succeed('session_setting' as const),
         scopedRoutineInvoker: () => ({
           invoke: (routine) => {
+            statements.push(routine.name);
             if (routine.name === 'read_guest_visibility_candidates') {
               return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
                 { payload: sharedPopulation(fixture) },
               ]).pipe(Effect.orDie);
             }
             expect(routine.name).toBe('lock_decision_set_fence');
-            const generation = fixture.invalidated === true && calls.length === 2 ? id(81) : id(80);
+            const generation =
+              (fixture.invalidated === true && calls.length === 2) ||
+              (fixture.changedAfterFirst === 'FENCE' && persisted.length > 0)
+                ? id(81)
+                : id(80);
             return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ generation }]).pipe(Effect.orDie);
           },
         }),
@@ -429,7 +473,12 @@ const runRead = (fixture: Fixture = {}) => {
             ),
         });
   const release = fixture.releaseAt ?? at;
-  return { calls, persisted, read: TestClock.setTime(DateTime.toEpochMillis(release)).pipe(Effect.andThen(read)) };
+  return {
+    calls,
+    persisted,
+    read: TestClock.setTime(DateTime.toEpochMillis(release)).pipe(Effect.andThen(read)),
+    statements,
+  };
 };
 
 it.effect('partitions SHARED winners and persisted Retail subject denials for the exact profile', () =>
@@ -451,6 +500,7 @@ it.effect('partitions SHARED winners and persisted Retail subject denials for th
     expect(result.inclusions[0]?.coverage).toMatchObject({
       context: result.context,
       productRef: visible,
+      proof: { evidenceRef: { resourceId: id(101) } },
       state: 'ESTABLISHED',
     });
     expect(persisted).toHaveLength(2);
@@ -583,12 +633,18 @@ it.effect('observes and renews Catalog classifications required only by a Retail
 
 it.effect('applies the exact closed Boundary before any SHARED allowance', () =>
   Effect.gen(function* check() {
-    const { persisted, read } = runRead({ boundary: 'CLOSED' });
+    const { persisted, read, statements } = runRead({ boundary: 'CLOSED' });
     const { result } = yield* read;
     expect(result.inclusions).toEqual([]);
     expect(result).toHaveProperty('excludedProductRefs', [visible, denied]);
     expect(persisted).toHaveLength(2);
     expect(persisted.every((params) => params.includes('INELIGIBLE'))).toBe(true);
+    // Only the separate classification probe reads ordinary candidates.
+    expect(
+      statements.filter(
+        (sql) => sql.includes('assortment_applicability_bindings') && !sql.includes('limit') && !sql.includes('!~'),
+      ),
+    ).toHaveLength(1);
   }),
 );
 
@@ -653,6 +709,7 @@ it.effect.each([
   ['missing policy', { productRefs: [visible, product(14)] }],
   ['conflicting ordinary winners', { ordinaryConflict: true }],
   ['conflicting closed Boundaries', { boundary: 'CONFLICT' }],
+  ['mismatched Product proof', { proofFailure: 'FOREIGN' }],
   ['missing persisted denial proof', { proofFailure: 'MISSING' }],
   ['same proof returned for an ALLOW and a DENY', { proofFailure: 'REUSED' }],
   ['malformed persisted Boundary proof', { boundary: 'CLOSED', proofFailure: 'MALFORMED' }],
@@ -680,5 +737,53 @@ it.effect.each([
   Effect.gen(function* check() {
     const { read } = runRead(fixture);
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(read))).toBe(true);
+  }),
+);
+
+for (const productRefs of [[visible], [product(17), denied, visible, product(15), product(16)]] as const) {
+  it.effect(`independently verifies and persists ${productRefs.length} products in request order`, () =>
+    Effect.gen(function* check() {
+      const { calls, persisted, read, statements } = runRead({ productRefs });
+      const { result } = yield* read;
+      expect(result.inclusions.map(({ productRef }) => productRef)).toStrictEqual(
+        productRefs.filter((ref) => ref !== denied),
+      );
+      expect(result).toHaveProperty(
+        'excludedProductRefs',
+        productRefs.filter((ref) => ref === denied),
+      );
+      expect(calls).toEqual(['signedIn', 'signedIn']);
+      expect(persisted).toHaveLength(productRefs.length);
+      expect(statements).toHaveLength(22);
+    }),
+  );
+}
+
+it.effect.each(['BOUNDARY', 'ORDINARY', 'EFFECT', 'FENCE'] as const)(
+  'refuses changed %s material after staging decisions and before releasing the batch',
+  (changedAfterFirst) =>
+    Effect.gen(function* check() {
+      const { calls, persisted, read } = runRead({ changedAfterFirst });
+      expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(read))).toBe(true);
+      expect(persisted).toHaveLength(2);
+      expect(calls).toEqual(['signedIn']);
+    }),
+);
+
+it.effect('bounds policy reads for a full Retail batch while proving each inclusion and exclusion', () =>
+  Effect.gen(function* check() {
+    const productRefs = [visible, ...extraProducts, denied];
+    const { persisted, read, statements } = runRead({ fullBatch: true, productRefs });
+    const { result } = yield* read;
+    expect(result.inclusions.map(({ productRef }) => productRef)).toStrictEqual([visible, ...extraProducts]);
+    expect(result).toHaveProperty('excludedProductRefs', [denied]);
+    expect(persisted).toHaveLength(productRefs.length);
+    expect(statements.filter((sql) => sql.startsWith('insert into'))).toHaveLength(1);
+    // Classification probe, evaluation and independent confirmation, regardless of inventory size.
+    for (const table of ['assortment_closed_boundaries', 'assortment_applicability_bindings']) {
+      expect(
+        statements.filter((sql) => sql.includes(table) && !sql.includes('limit') && !sql.includes('!~')),
+      ).toHaveLength(3);
+    }
   }),
 );

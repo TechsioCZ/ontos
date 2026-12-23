@@ -4,6 +4,7 @@ import { GatewayActorClaimSchema } from '@app/shared-contracts';
 import { Clock, Config, Effect, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { observeOutcome, observeOutcomes } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { GatewayIssuer, makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
@@ -85,6 +86,18 @@ const person = (world: MediaE2eWorld, name: string): E2eActor => {
   return actor;
 };
 
+const AnsweredSchema = Schema.Struct({
+  entries: Schema.Array(
+    Schema.Struct({
+      current: Schema.optionalKey(Schema.Struct({ revision: Schema.Int })),
+      kind: Schema.String,
+      resourceRef: Schema.Struct({ resourceId: Schema.String.pipe(Schema.brand('ResourceId')) }),
+    }),
+  ),
+});
+/** The kind and revision of every entry, as the response body states them. */
+const entriesIn = (bytes: Uint8Array) => Schema.decodeUnknownSync(AnsweredSchema)(parseJson(bytes)).entries;
+
 const noScopeGrants = Layer.succeed(GatewayScopeGrantRegistrar, { register: () => Effect.void });
 
 /** One assertion signed by the real issuer for the audience, on behalf of the requester, relayed by the module. */
@@ -157,7 +170,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 const bytes = bytesOf('the file Catalog assigned');
                 const ready = (yield* reserve(world, uploader, bytes, { idempotencyKey: 'hosted-ready' })).mediaAssetRef
                   .resourceId;
-                expect((yield* putBytes(edge, uploader, ready, bytes)).status).toBe(200);
+                observeOutcome(ctx, 'byte upload', 200, (yield* putBytes(edge, uploader, ready, bytes)).status);
                 const reserved = (yield* reserve(world, uploader, bytesOf('never uploaded'), {
                   idempotencyKey: 'hosted-reserved',
                 })).mediaAssetRef.resourceId;
@@ -167,8 +180,27 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 // The requester's own Current capability decides: AVAILABLE only for the confirmed asset.
                 const token = yield* issueFor(world, asker, 'shell-super-app');
                 const answered = yield* postCurrent(world, edge.origin, token, ids);
-                expect(answered.status).toBe(200);
+                observeOutcome(ctx, 'hosted Current with a relayed assertion', 200, answered.status);
                 const refReady = refOf(world.tenantId, ready);
+                const answeredEntries = entriesIn(answered.bytes);
+                observeOutcomes(
+                  ctx,
+                  'hosted Current kind of a ready, an unconfirmed and an unknown asset',
+                  ['AVAILABLE', 'CURRENT_UNVERIFIED', 'ABSENT'],
+                  answeredEntries.map(({ kind }) => kind),
+                );
+                observeOutcome(
+                  ctx,
+                  'hosted Current V1 revision of the ready asset',
+                  1,
+                  answeredEntries[0]?.current?.revision ?? 'MISSING',
+                );
+                observeOutcomes(
+                  ctx,
+                  'hosted entries name the asked assets',
+                  [true, true, true],
+                  answeredEntries.map(({ resourceRef }, index) => resourceRef.resourceId === ids[index]),
+                );
                 expect(parseJson(answered.bytes)).toEqual({
                   entries: [
                     { current: { resourceRef: refReady, revision: 1 }, kind: 'AVAILABLE', resourceRef: refReady },
@@ -176,10 +208,20 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                     { kind: 'ABSENT', resourceRef: refOf(world.tenantId, unknown) },
                   ],
                 });
-                expect(textOf(answered.bytes)).not.toMatch(/storage|s3:|core-media\/v1|credential|revisionId/u);
+                observeOutcome(
+                  ctx,
+                  'hosted answer names a storage value, a credential or a revision id',
+                  false,
+                  /storage|s3:|core-media\/v1|credential|revisionId/u.test(textOf(answered.bytes)),
+                );
 
                 // The assertion is single use: the same token again is not answered.
-                expect((yield* postCurrent(world, edge.origin, token, ids)).status).toBe(401);
+                observeOutcome(
+                  ctx,
+                  'assertion replayed',
+                  401,
+                  (yield* postCurrent(world, edge.origin, token, ids)).status,
+                );
                 // The module's service credential adds no permission: a requester without the capability is refused.
                 const forbidden = yield* postCurrent(
                   world,
@@ -187,17 +229,33 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                   yield* issueFor(world, outsider, 'shell-super-app'),
                   ids,
                 );
-                expect(forbidden.status).toBe(403);
-                expect(textOf(forbidden.bytes)).not.toContain('AVAILABLE');
+                observeOutcome(ctx, 'requester without the capability', 403, forbidden.status);
+                observeOutcome(
+                  ctx,
+                  'refused answer says AVAILABLE',
+                  false,
+                  textOf(forbidden.bytes).includes('AVAILABLE'),
+                );
                 // An assertion issued to another audience, a person's own (no module) and no assertion are all refused.
-                expect(
+                observeOutcome(
+                  ctx,
+                  'assertion for another audience',
+                  401,
                   (yield* postCurrent(world, edge.origin, yield* issueFor(world, asker, 'catalog'), ids)).status,
-                ).toBe(401);
-                expect(
+                );
+                observeOutcome(
+                  ctx,
+                  'person assertion with no module',
+                  401,
                   (yield* postCurrent(world, edge.origin, yield* issueFor(world, asker, 'shell-super-app', false), ids))
                     .status,
-                ).toBe(401);
-                expect((yield* postCurrent(world, edge.origin, undefined, ids)).status).toBe(401);
+                );
+                observeOutcome(
+                  ctx,
+                  'no assertion',
+                  401,
+                  (yield* postCurrent(world, edge.origin, undefined, ids)).status,
+                );
 
                 // The provider is unreachable (CONTROLLED FAULT INJECTION): UNAVAILABLE, never AVAILABLE or ABSENT.
                 faults.setRules([{ fault: { kind: 'reset-before' }, method: 'HEAD', times: 50 }]);
@@ -208,7 +266,13 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                   [ready],
                 );
                 faults.setRules([]);
-                expect(outage.status).toBe(200);
+                observeOutcome(ctx, 'hosted Current during an injected provider outage', 200, outage.status);
+                observeOutcomes(
+                  ctx,
+                  'hosted Current kind during an injected provider outage',
+                  ['UNAVAILABLE'],
+                  entriesIn(outage.bytes).map(({ kind }) => kind),
+                );
                 expect(parseJson(outage.bytes)).toEqual({
                   entries: [{ kind: 'UNAVAILABLE', resourceRef: refReady }],
                 });

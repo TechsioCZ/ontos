@@ -17,7 +17,7 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
 import { FacetMappingOptionsSchema, facetMappingBinding } from '../../facets/evidence.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../configuration/policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../../configuration/policy/defaults.ts';
 import { resolveEffectivePolicy } from '../../configuration/policy/effective.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../configuration/policy/profile.ts';
 import { validateMerchandising } from '../../configuration/merchandising/rules.ts';
@@ -78,6 +78,8 @@ const LaneWorkSliceSchema = Schema.Struct({
   sliceId: DiscoverySliceIdSchema,
   state: Schema.Literals(['PLANNED', 'BUILDING', 'ACTIVE']),
   storefrontAppId: StorefrontAppIdSchema,
+  /** The Storefront Registry registration the slice's owner basis names; none until the runner recorded one. */
+  storefrontApplicationId: Schema.OptionFromNullOr(Schema.String),
 });
 export type LaneWorkSlice = typeof LaneWorkSliceSchema.Type;
 
@@ -92,6 +94,7 @@ export const LaneWorkSchema = Schema.Struct({
       revisionId: ConfigurationRevisionIdSchema,
     }),
   ),
+  initialDefaultsVersion: Schema.OptionFromNullOr(Schema.String),
   slices: Schema.Array(LaneWorkSliceSchema),
 });
 export type LaneWork = typeof LaneWorkSchema.Type;
@@ -113,13 +116,17 @@ export const effectiveOptions = Effect.fn('CommerceSearch.laneEffectiveOptions')
   if (work.activeGeneration > 0 && configuration === undefined) {
     return yield* unavailable('The active search configuration revision is missing');
   }
-  if (configuration !== undefined && configuration.businessDefaultsVersion !== BUSINESS_DEFAULTS_VERSION) {
+  const businessDefaults = BusinessDefaultsCatalog.documents.get(
+    configuration?.businessDefaultsVersion ??
+      Option.getOrElse(work.initialDefaultsVersion, () => BusinessDefaultsCatalog.currentVersion),
+  );
+  if (businessDefaults === undefined) {
     return yield* unavailable('The active search configuration pins unknown business defaults');
   }
   const active = work.activeGeneration === 0 ? undefined : configuration;
   const policy = yield* resolveEffectivePolicy({
-    businessDefaults: discoveryDefaultsV1,
-    revisionId: active?.revisionId ?? BUSINESS_DEFAULTS_VERSION,
+    businessDefaults,
+    revisionId: active?.revisionId ?? businessDefaults.version,
     scope,
     section: active?.options ?? emptyOptionsSection,
   }).pipe(Effect.mapError((cause) => unavailable('The effective search options are invalid', cause)));

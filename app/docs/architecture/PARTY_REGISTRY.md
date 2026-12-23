@@ -256,6 +256,8 @@ Do not persist `OTHER`, generic `VAT_ID`, connector IDs, or Source Record Refere
 
 `CZ_DIC` is the Czech tax identifier. Current VAT registration, payer status, reverse-charge eligibility, and tax treatment remain outside Party Registry.
 
+A source may replace or end the `CZ_DIC` of a Party its record is correlated to (`party.registry.replace-party-official-identifier`), but only a value that same source record wrote: a DIC that staff or another source added is left alone and a different value is added beside it. A value another Party holds is refused, and the action never merges or re-points Parties. An organization candidate may carry one `CZ_DIC`.
+
 ## Contact Points
 
 Initial Contact Point Types are `EMAIL`, `PHONE`, and structured `ADDRESS`.
@@ -276,6 +278,8 @@ CORRESPONDENCE
 BILLING and DELIVERY are reusable Party-level defaults only when independent of a Legal Entity, Counterparty, contract, or transaction. Context-specific preferences remain with that context. A completed document owns the exact address snapshot it used.
 
 Any searchable Contact Point requires an explicit privacy classification and Read permission. Do not index inactive, retracted, or disputed values as current facts.
+
+A source reads the current Contact Points its own records added (`party.registry.api.source-contact-points`), including one staff later corrected, and may update or end those; a record whose Contact Point is no longer current may add one again. A phone may state its usage (`MOBILE`, `LANDLINE`, `FAX`).
 
 ## Party Relationships
 
@@ -361,7 +365,7 @@ the existing owner write paths.
 requires its own Party. The resolution rechecks the case and subject evidence in the same tenant
 identity write boundary. Equal declared identifiers can still describe separate Parties.
 
-Creating or reusing the case and its AMBIGUOUS Party Match Decision is a committed successful Action outcome. Resolution is a separate Action. Repeated identical evidence reuses the prior open or resolved case unless a new fact, policy version, or Candidate meaning changes the decision input.
+Creating or reusing the case and its AMBIGUOUS Party Match Decision is a committed successful Action outcome. Resolution is a separate Action. Repeated identical evidence reuses the prior open or resolved case unless a new fact, policy version, or Candidate meaning changes the decision input. An ambiguous create of a source record whose earlier case is still open attaches to that case, so a repeated import does not open another; the matching rules are the same.
 
 ## Correction
 

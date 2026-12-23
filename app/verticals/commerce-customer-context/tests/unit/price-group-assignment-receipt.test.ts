@@ -139,7 +139,7 @@ it.effect('does not inspect a target profile before proving the exact original r
       scope,
       services: {
         ...store,
-        now: Effect.succeed(command.payload.effectiveFrom),
+        now: Effect.succeed(command.payload.effectiveFrom ?? '2026-11-07T00:00:00.000Z'),
         profileValidation: {
           inspect: () =>
             Effect.sync(() => {

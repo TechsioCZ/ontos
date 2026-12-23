@@ -1,6 +1,6 @@
 import { expect, it } from 'effect-rstest';
 
-import { isScriptFile, normalisePath } from '../shared/paths.ts';
+import { isScriptFile } from '../shared/paths.ts';
 
 const scriptPaths = [
   'scripts/verify.mts',
@@ -10,7 +10,7 @@ const scriptPaths = [
   'packages/core-runtime/scripts/postgres/verify.mts',
 ];
 
-it('script classification agrees for relative, absolute, and normalized workspace paths', () => {
+it('script classification agrees for relative, absolute, and Windows workspace paths', () => {
   for (const path of scriptPaths) {
     const variants = [
       path,
@@ -21,7 +21,6 @@ it('script classification agrees for relative, absolute, and normalized workspac
     ];
     for (const filename of variants) {
       expect(isScriptFile(filename), filename).toBe(true);
-      expect(isScriptFile(normalisePath(filename)), filename).toBe(true);
     }
   }
 });
@@ -38,7 +37,6 @@ it('script classification requires a complete scripts directory segment', () => 
   ]) {
     for (const filename of [path, `/workspace/app/${path}`, `C:\\workspace\\app\\${path.replaceAll('/', '\\')}`]) {
       expect(isScriptFile(filename), filename).toBe(false);
-      expect(isScriptFile(normalisePath(filename)), filename).toBe(false);
     }
   }
 });

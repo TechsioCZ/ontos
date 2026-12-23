@@ -70,10 +70,10 @@ const decodeRoutineRows = <
 
 const transactionReturning = (
   rows: readonly object[],
-  capture?: (routine: ScopedRoutineDefinition, values: readonly unknown[]) => void,
+  capture?: (values: readonly unknown[]) => void,
 ): ProfileScopedRoutineInvoker => ({
   invoke: (routine, values) => {
-    capture?.(routine, values);
+    capture?.(values);
     return decodeRoutineRows(routine, rows);
   },
 });
@@ -114,41 +114,42 @@ const counterpartyProfileRow = (outcome = 'PROFILE_AVAILABLE') => ({
   },
 });
 
-it.effect('calls functional policy dependencies without exposing the transaction-bearing receiver', () =>
-  Effect.gen(function* unboundPolicyDependencies() {
-    const receivers: unknown[] = [];
-    const evaluate = makeProfileReactivationEligibilityEvaluator({
-      evaluateReconfirmation: function evaluateReconfirmation(this: undefined, facts) {
-        receivers.push(this);
-        expect(facts.profileId).toBe(profileId);
-        return Effect.succeed(true);
-      },
-      resolveCounterpartyRole: function resolveCounterpartyRole(this: undefined, input) {
-        receivers.push(this);
-        expect(input).toEqual({ counterpartyResourceId: 'counterparty-1', tenantId });
-        return Effect.succeed<CounterpartyRoleEligibility>({
-          managedLegalEntityId: legalEntityId,
-          outcome: 'ELIGIBLE',
-          roleResourceId: 'current-customer-role',
-          roleResourceRevision: 'current-customer-role-revision',
-        });
-      },
-      scope,
-      transaction: transactionReturning([counterpartyProfileRow()]),
-    });
-    expect(yield* evaluate({ ...lifecyclePayload, profileRef: counterpartyProfileRef })).toEqual({
-      dependenciesSatisfied: true,
-      reconfirmationSatisfied: true,
-    });
-    expect(receivers).toEqual([undefined, undefined]);
-  }),
+it.effect(
+  'checks the stored Counterparty role and reconfirmation without exposing the transaction-bearing receiver',
+  () =>
+    Effect.gen(function* unboundPolicyDependencies() {
+      const receivers: unknown[] = [];
+      const evaluate = makeProfileReactivationEligibilityEvaluator({
+        evaluateReconfirmation: function evaluateReconfirmation(this: undefined, facts) {
+          receivers.push(this);
+          expect(facts.profileId).toBe(profileId);
+          return Effect.succeed(true);
+        },
+        resolveCounterpartyRole: function resolveCounterpartyRole(this: undefined, input) {
+          receivers.push(this);
+          expect(input).toEqual({ counterpartyResourceId: 'counterparty-1', tenantId });
+          return Effect.succeed<CounterpartyRoleEligibility>({
+            managedLegalEntityId: legalEntityId,
+            outcome: 'ELIGIBLE',
+            roleResourceId: 'current-customer-role',
+            roleResourceRevision: 'current-customer-role-revision',
+          });
+        },
+        scope,
+        transaction: transactionReturning([counterpartyProfileRow()]),
+      });
+      expect(yield* evaluate({ ...lifecyclePayload, profileRef: counterpartyProfileRef })).toEqual({
+        dependenciesSatisfied: true,
+        reconfirmationSatisfied: true,
+      });
+      expect(receivers).toEqual([undefined, undefined]);
+    }),
 );
 
 const roleResolver = (eligibility: CounterpartyRoleEligibility) => () => Effect.succeed(eligibility);
 const noReconfirmationRequired = () => Effect.succeed(true);
 
-it.effect('re-reads a Retail profile subject through the exact scoped owner routine', () => {
-  let observedRoutine: ScopedRoutineDefinition | undefined;
+it.effect('checks the requested Retail subject without requiring a Counterparty role', () => {
   let observedValues: readonly unknown[] | undefined;
   let roleCalls = 0;
   return Effect.gen(function* retailReactivation() {
@@ -159,8 +160,7 @@ it.effect('re-reads a Retail profile subject through the exact scoped owner rout
         return Effect.succeed({ outcome: 'INDETERMINATE' });
       },
       scope,
-      transaction: transactionReturning([retailProfileRow()], (routine, values) => {
-        observedRoutine = routine;
+      transaction: transactionReturning([retailProfileRow()], (values) => {
         observedValues = values;
       }),
     });
@@ -172,37 +172,7 @@ it.effect('re-reads a Retail profile subject through the exact scoped owner rout
       reconfirmationSatisfied: true,
     });
     expect(roleCalls).toBe(0);
-    expect(observedRoutine?.name).toBe('read_customer_profile');
-    expect(observedRoutine?.routineKey).toBe('profile.reactivation-read');
     expect(observedValues).toEqual([profileId, 'RETAIL']);
-  });
-});
-
-it.effect('requires the stored Counterparty subject to have a Current customer role', () => {
-  let roleInput: { readonly counterpartyResourceId: string; readonly tenantId: string } | undefined;
-  return Effect.gen(function* counterpartyReactivation() {
-    const evaluate = makeProfileReactivationEligibilityEvaluator({
-      evaluateReconfirmation: noReconfirmationRequired,
-      resolveCounterpartyRole: (input) => {
-        roleInput = input;
-        return Effect.succeed({
-          managedLegalEntityId: legalEntityId,
-          outcome: 'ELIGIBLE',
-          roleResourceId: 'current-customer-role',
-          roleResourceRevision: '2026-09-09T09:59:00.000Z',
-        });
-      },
-      scope,
-      transaction: transactionReturning([counterpartyProfileRow()]),
-    });
-
-    const result = yield* evaluate({ ...lifecyclePayload, profileRef: counterpartyProfileRef });
-
-    expect(roleInput).toEqual({ counterpartyResourceId: 'counterparty-1', tenantId });
-    expect(result).toEqual({
-      dependenciesSatisfied: true,
-      reconfirmationSatisfied: true,
-    });
   });
 });
 

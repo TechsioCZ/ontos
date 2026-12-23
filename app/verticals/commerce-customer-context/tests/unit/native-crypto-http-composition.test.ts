@@ -21,7 +21,6 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { makeCommerceCustomerContextApiRuntime } from '../../api/index.ts';
 import { commercePortalAuthRealmUnavailableLive } from '../../api/portal-auth/realm-unavailable.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { makeRootOwnerApprovals } from '../support/root-owner-approvals.ts';
@@ -177,9 +176,6 @@ it.live('projects the actual enrollment owner into a closed composition with a s
       owner.contractDocument,
     );
     const authored = extractVerticalRuntimeSafeDescriptors(commerceCustomerContextRegistration);
-    expect(contract.manifest.publicSurface.components).toHaveLength(
-      Object.keys(commerceCustomerContextManifest.publicSurface.components).length,
-    );
     expect(contract.manifest.requirements).toEqual(authored.requirements);
     expect(contract.manifest.publicSurface.operationContracts).toEqual(authored.operationContracts);
     expect(first.composition.revision).toBe(second.composition.revision);

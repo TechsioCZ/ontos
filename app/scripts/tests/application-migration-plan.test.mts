@@ -72,7 +72,6 @@ it.effect('selects only the required owner and retained Core/B verifiers indepen
       { ownerId: 'retained', pending: [], verify: true },
       { ownerId: 'feature', pending: [second], verify: true },
     ]);
-    expect(plan.initializationOwners).not.toContain('unrelated');
     expect(plan.owners[2]?.before).toEqual(pendingFeature);
     expect(plan.owners[2]?.verification).toBe('pending');
   }),

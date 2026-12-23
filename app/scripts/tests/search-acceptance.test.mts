@@ -340,6 +340,30 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('requires separate native evidence for each Current company binding', () =>
+    runWithNode(
+      Effect.gen(function* companyRows() {
+        for (const key of [
+          h1B2b,
+          'commerce/#1705/H2-02/d24-b2b-a/NATIVE_COMPOSITION',
+          'commerce/#1705/H2-02/d24-b2b-b/NATIVE_COMPOSITION',
+        ]) {
+          const unchecked = yield* invoke([proof, scenarioFlag, key]);
+          const { rows } = yield* readOutput(unchecked.stdout);
+          expect(rows.find((row) => searchEvidenceRowKey(row) === key)).toMatchObject({
+            reasonCode: missingEvidence,
+            scopedFixtureRefs: { subjectClass: 'b2b' },
+            status: notRun,
+          });
+          const fixture = yield* proofFixture(key);
+          const result = yield* invoke(fixture.args);
+          expect(result.status, result.stderr).toBe(0);
+          const admitted = yield* readOutput(result.stdout);
+          expect(admitted.rows.filter(({ status }) => status === pass).map(searchEvidenceRowKey)).toEqual([key]);
+        }
+      }),
+    ),
+  );
   it.effect('requires evidence for Current Retail and admits it only for the H1 owner journey', () =>
     runWithNode(
       Effect.gen(function* inspectRetailProof() {
@@ -407,7 +431,7 @@ describe('Search acceptance evidence runner', () => {
         const fixture = yield* proofFixture(h1Guest, { status: fail });
         const failed = yield* invoke(fixture.args);
         const unexecuted = yield* invoke([proof, scenarioFlag, fixture.scenario]);
-        const dependency = yield* invoke([proof, scenarioFlag, h1B2b]);
+        const dependency = yield* invoke([proof, scenarioFlag, 'commerce/#1705/H2-02/d24-retail/NATIVE_COMPOSITION']);
         const results = [
           [failed, fail],
           [unexecuted, notRun],
@@ -514,13 +538,11 @@ describe('Search acceptance evidence runner', () => {
         const { rows, summaries } = yield* readOutput(result.stdout);
         const d24 = rows.find((row) => searchEvidenceRowKey(row) === subjectChange);
         expect(d24).toMatchObject({
-          dependencyIssue: 1626,
-          dependencyOwner: 'Commerce Customer Context / Assortment',
+          reasonCode: missingEvidence,
           scopedFixtureRefs: { subjectClass: 'b2b' },
-          status: blocked,
+          status: notRun,
         });
-        expect(summaries).toContainEqual(selectedSummary(blocked));
-
+        expect(summaries).toContainEqual(selectedSummary(notRun));
         const browser = rows.find(
           ({ scenarioId, variant }) => scenarioId === 'H2-05' && variant === 'd25-subject-changed',
         );
@@ -530,9 +552,9 @@ describe('Search acceptance evidence runner', () => {
         });
 
         const fixture = yield* proofFixture(subjectChange);
-        const rejected = yield* invoke(fixture.args);
-        expect(rejected.status).toBe(1);
-
+        const transition = yield* invoke(fixture.args);
+        expect(transition.status, transition.stderr).toBe(0);
+        expect((yield* readOutput(transition.stdout)).summaries).toContainEqual(selectedSummary(pass));
         yield* Effect.forEach(['revoked', 'locale-changed'], (variant) =>
           Effect.gen(function* admitIndependentTransition() {
             const independent = yield* proofFixture(`commerce/#1705/H2-05/d24-${variant}/NATIVE_COMPOSITION`);
@@ -1227,8 +1249,6 @@ describe('Search acceptance evidence runner', () => {
         expect(rows.find((row) => searchEvidenceRowKey(row) === guestKey)?.status).toBe(pass);
         const required = rows.filter(({ scenarioId }) => scenarioId === 'H2-02');
         expect(required.filter((row) => row.status === blocked).map((row) => row.variant)).toEqual([
-          'd24-b2b-a',
-          'd24-b2b-b',
           'd24-retail',
           'd24-shared-fallback',
         ]);

@@ -3558,7 +3558,18 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       },
       createdAt: at,
       currency: 'CZK',
-      deliveryDestination: { address: {}, kind: 'DELIVERY', method: 'NATIVE_UNRESOLVED' },
+      deliveryDestination: {
+        address: {
+          addressLine1: '1 Native Street',
+          city: 'Prague',
+          countryCode: 'CZ',
+          email: 'buyer@example.test',
+          postalCode: '11000',
+          recipientName: 'Native Buyer',
+        },
+        kind: 'DELIVERY',
+        method: 'NATIVE_UNRESOLVED',
+      },
       effectiveLimit: null,
       expiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 10 })),
       hierarchyInputs: {
@@ -3568,7 +3579,18 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
         storefrontId,
       },
       identity: { buyer: principalRef, counterpartyRef: counterparty.counterpartyRef, profileRef: profile.profileRef },
-      invoiceRecipient: { address: {}, kind: 'INVOICE', method: 'NATIVE_UNRESOLVED' },
+      invoiceRecipient: {
+        address: {
+          addressLine1: '1 Native Street',
+          city: 'Prague',
+          countryCode: 'CZ',
+          email: 'buyer@example.test',
+          postalCode: '11000',
+          recipientName: 'Native Buyer',
+        },
+        kind: 'INVOICE',
+        method: 'NATIVE_UNRESOLVED',
+      },
       lines: entries.map((entry) => ({
         configuration: entry.selection,
         discount: zero,

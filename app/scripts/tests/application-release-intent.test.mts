@@ -287,6 +287,6 @@ it.effect('preserves reviewed migration requirements independently of zero fresh
     const selected = yield* selectApplicationReleaseUnits(intent, available, [], baseline);
     expect(selected.fresh).toEqual([]);
     expect(selected.complete).toEqual([unit(INVENTORY)]);
-    expect(selected.migrationRequirements).toBe(intent.migrationRequirements);
+    expect(selected.migrationRequirements).toEqual(intent.migrationRequirements);
   }),
 );

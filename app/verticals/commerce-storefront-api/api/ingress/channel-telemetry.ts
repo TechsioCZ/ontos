@@ -167,6 +167,7 @@ const ownerCapabilityPrefixes = {
   catalog: 'commerce.catalog.',
   'commerce-customer-context': 'commerce.customer-context.',
   'commerce-market-catalog': 'commerce.market-catalog.',
+  'commerce-order': 'commerce.order.',
   'commerce-search': 'commerce.search.',
   content: 'commerce.content.',
   inventory: 'commerce.inventory.',

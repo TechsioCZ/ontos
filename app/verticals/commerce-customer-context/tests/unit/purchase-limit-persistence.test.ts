@@ -1,7 +1,7 @@
 /* eslint-disable anti-slop/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- The test harness decodes database-shaped fixture rows through each owner routine schema before exposing Core's private branded transaction capability; expires: 2027-03-31. */
 import { ScopedRoutineInvocationError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { ScopedRoutineDefinition, ScopedTransactionExecutor } from '@app/core-runtime';
-import { Effect, Match, Option, Schema } from 'effect';
+import { Effect, Match, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -9,13 +9,15 @@ import {
   changePrincipalPurchaseLimitOverride,
   purchaseApprovalTriggerEvidenceSourceForTransaction,
   purchaseLimitEvaluationSourceForTransaction,
-  purchaseLimitRoutineAllowlist,
   readCurrentPurchaseLimitPolicy,
   readCurrentPurchaseLimitPolicyState,
+  readCurrentPurchaseProposalRoutine,
 } from '../../src/persistence/purchase-limit-persistence.ts';
 import { TriggerPurchaseApprovalPayloadSchema } from '../../shared/actions/trigger-purchase-approval.ts';
 import { PurchaseApprovalDependencyUnavailableSchema } from '../../shared/domain/purchase-limit-approval-trigger.ts';
 import {
+  evaluatePurchaseLimit,
+  findStalePurchaseLimitSources,
   PurchaseLimitEvaluationContextSchema,
   PurchaseLimitEvaluationQuerySchema,
 } from '../../shared/domain/purchase-limit-evaluation.ts';
@@ -82,12 +84,27 @@ const externalSourceRevisions = [
   { revision: 'storefront-context:5', source: 'storefront-context' },
 ] as const;
 
-const transactionReturning = (rows: readonly object[]) =>
+const expectScopedRoutine = (routine: ScopedRoutineDefinition, name: string, routineKey: string) => {
+  expect(routine.ownerModuleKey).toBe('commerce.customer-context');
+  expect(routine.parameters.slice(0, 2)).toEqual([
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+  ]);
+  expect(routine.name).toBe(name);
+  expect(routine.routineKey).toBe(routineKey);
+};
+
+const transactionReturning = (rows: readonly object[], operation: 'read' | 'change' = 'read') =>
   // SAFETY: The harness decodes every fixture with the invoked routine schema before exposing the
   // private Core brand; persistence under test only consumes `invoke`.
   ({
-    invoke: (routine: ScopedRoutineDefinition) =>
-      Schema.decodeUnknownEffect(Schema.Array(Schema.toType(routine.resultSchema)))(rows).pipe(
+    invoke: (routine: ScopedRoutineDefinition) => {
+      if (operation === 'change') {
+        expectScopedRoutine(routine, 'change_purchase_limit_policy', 'purchase-limit.change-policy');
+      } else {
+        expectScopedRoutine(routine, 'read_purchase_limit_policies', 'purchase-limit.read-current-policies');
+      }
+      return Schema.decodeUnknownEffect(Schema.Array(Schema.toType(routine.resultSchema)))(rows).pipe(
         Effect.mapError(
           () =>
             new ScopedRoutineInvocationError({
@@ -99,7 +116,8 @@ const transactionReturning = (rows: readonly object[]) =>
               routineKey: routine.routineKey,
             }),
         ),
-      ),
+      );
+    },
   }) as unknown as ScopedTransactionExecutor;
 
 // SAFETY: This failure harness implements the only capability exercised by the persistence read.
@@ -150,20 +168,12 @@ const mutationRow = (overrides: Partial<MutationRowInput> = {}): MutationRowInpu
   ...overrides,
 });
 
-it('declares immutable exact routine allowlist entries with Core-injected scope first', () => {
-  expect(purchaseLimitRoutineAllowlist.map(({ name, routineKey }) => [name, routineKey])).toEqual([
-    ['read_current_purchase_proposal_revision', 'purchase-approval.read-current-proposal'],
-    ['read_purchase_limit_policies', 'purchase-limit.read-current-policies'],
-    ['change_purchase_limit_policy', 'purchase-limit.change-policy'],
-  ]);
-  for (const routine of purchaseLimitRoutineAllowlist) {
-    expect(Object.isFrozen(routine)).toBe(true);
-    expect(routine.ownerModuleKey).toBe('commerce.customer-context');
-    expect(routine.parameters.slice(0, 2)).toEqual([
-      { source: 'tenantId', type: 'uuid' },
-      { source: 'legalEntityId', type: 'uuid' },
-    ]);
-  }
+it('binds proposal currentness to the scoped Customer Context revision reader', () => {
+  expectScopedRoutine(
+    readCurrentPurchaseProposalRoutine,
+    'read_current_purchase_proposal_revision',
+    'purchase-approval.read-current-proposal',
+  );
 });
 
 it.effect('maps Current default and exact Principal override rows with override precedence', () =>
@@ -311,7 +321,7 @@ it.effect('rejects a PrincipalRef from another Tenant before invoking persistenc
 
 it.effect('maps exact numeric storage canonically and preserves a material mutation result', () =>
   Effect.gen(function* changedDefault() {
-    const result = yield* changeCounterpartyPurchaseLimit(transactionReturning([mutationRow()]), {
+    const result = yield* changeCounterpartyPurchaseLimit(transactionReturning([mutationRow()], 'change'), {
       actionInvocationId,
       actorPrincipalId,
       change: {
@@ -342,15 +352,18 @@ it.effect('maps exact numeric storage canonically and preserves a material mutat
 it.effect('maps a serialized CAS miss to the typed conflict and exposes only logical Current revision', () =>
   Effect.gen(function* conflict() {
     const error = yield* Effect.flip(
-      changePrincipalPurchaseLimitOverride(transactionReturning([mutationRow({ outcome: 'REVISION_CONFLICT' })]), {
-        actionInvocationId,
-        actorPrincipalId,
-        change: { _tag: 'CLEAR' },
-        counterpartyRef,
-        expectedRevision: 1,
-        principalRef: { principalId: targetPrincipalId, tenantId },
-        reason: 'Remove individual override',
-      }),
+      changePrincipalPurchaseLimitOverride(
+        transactionReturning([mutationRow({ outcome: 'REVISION_CONFLICT' })], 'change'),
+        {
+          actionInvocationId,
+          actorPrincipalId,
+          change: { _tag: 'CLEAR' },
+          counterpartyRef,
+          expectedRevision: 1,
+          principalRef: { principalId: targetPrincipalId, tenantId },
+          reason: 'Remove individual override',
+        },
+      ),
     );
     if (!Schema.is(PurchaseLimitPolicyConflictSchema)(error)) {
       throw new Error('Expected a Purchase Limit policy conflict');
@@ -378,7 +391,7 @@ it.effect('maps Core routine failure to a sanitized typed dependency failure', (
   }),
 );
 
-it.effect('composes trusted Current facts with both owner-local policy revisions', () =>
+it.effect('returns stale input when the persisted counterparty policy advanced', () =>
   Effect.gen(function* composeEvaluationSource() {
     const authoritativePurchaseValue = {
       monetaryAmount: { amount: amount100, currency: 'CZK' },
@@ -395,9 +408,9 @@ it.effect('composes trusted Current facts with both owner-local policy revisions
           policy_id: '60000000-0000-4000-8000-000000000001',
           policy_kind: 'MONETARY_LIMIT',
           recorded_at: '2026-09-09T10:00:00.000Z',
-          revision: 1,
+          revision: 2,
           source: 'COUNTERPARTY_DEFAULT',
-          source_revision: 'counterparty-policy:1',
+          source_revision: 'counterparty-policy:2',
         },
       ]),
       evaluationScope,
@@ -439,9 +452,12 @@ it.effect('composes trusted Current facts with both owner-local policy revisions
     expect(input.purchaseValue.monetaryAmount.amount).toBe('100');
     expect(input.currentSourceRevisions).toEqual([
       ...externalSourceRevisions,
-      { revision: 'counterparty-policy:1', source: 'counterparty-policy' },
+      { revision: 'counterparty-policy:2', source: 'counterparty-policy' },
       { revision: 'principal-override:absent', source: 'principal-override' },
     ]);
+    const result = evaluatePurchaseLimit(input);
+    expect(Predicate.isTagged(result, 'STALE_INPUT')).toBe(true);
+    expect(result).toMatchObject({ staleSources: ['counterparty-policy'] });
   }),
 );
 
@@ -537,7 +553,7 @@ it.effect('re-reads exact profile and proposal evidence for the approval trigger
       counterpartyRef,
       expectedSourceRevisions: [
         {
-          revision: 'counterparty-policy:absent',
+          revision: 'counterparty-policy:1',
           source: 'counterparty-policy',
         },
         ...approvalExternalRevisions,
@@ -557,12 +573,20 @@ it.effect('re-reads exact profile and proposal evidence for the approval trigger
       sellingLegalEntityId: evaluationScope.legalEntityId,
       storefrontId: evaluationScope.trustedStorefrontId,
     });
-    const invokedRoutines: string[] = [];
+    const pendingReads = new Map([
+      ['read_profile_trading_gate', 'profile.read-trading-gate'],
+      ['read_purchase_limit_policies', 'purchase-limit.read-current-policies'],
+    ]);
     // SAFETY: The harness schema-decodes the fixture with the invoked routine's declared result
     // schema before exposing the only private transaction capability exercised by this adapter.
     const transaction = {
       invoke: (routine: ScopedRoutineDefinition) => {
-        invokedRoutines.push(routine.name);
+        const key = pendingReads.get(routine.name);
+        if (key === undefined) {
+          throw new Error(`Unexpected or duplicate read: ${routine.name}`);
+        }
+        expectScopedRoutine(routine, routine.name, key);
+        pendingReads.delete(routine.name);
         return Effect.succeed(
           Schema.decodeUnknownSync(Schema.Array(Schema.toType(routine.resultSchema)))(
             routine.name === 'read_profile_trading_gate'
@@ -586,7 +610,19 @@ it.effect('re-reads exact profile and proposal evidence for the approval trigger
                     },
                   },
                 ]
-              : [],
+              : [
+                  {
+                    amount: '150.000000000',
+                    currency_code: 'CZK',
+                    outcome: 'PRESENT',
+                    policy_id: '60000000-0000-4000-8000-000000000001',
+                    policy_kind: 'MONETARY_LIMIT',
+                    recorded_at: '2026-09-09T10:00:00.000Z',
+                    revision: 3,
+                    source: 'COUNTERPARTY_DEFAULT',
+                    source_revision: 'counterparty-policy:3',
+                  },
+                ],
           ),
         );
       },
@@ -614,16 +650,17 @@ it.effect('re-reads exact profile and proposal evidence for the approval trigger
       payload,
       trustedContext,
     });
-    expect(invokedRoutines).toHaveLength(2);
-    expect(invokedRoutines).toContain('read_profile_trading_gate');
-    expect(invokedRoutines).toContain('read_purchase_limit_policies');
+    expect(pendingReads.size).toBe(0);
     expect(evidence.currentSourceRevisions).toEqual([
       ...approvalExternalRevisions,
       {
-        revision: 'counterparty-policy:absent',
+        revision: 'counterparty-policy:3',
         source: 'counterparty-policy',
       },
       { revision: 'principal-override:absent', source: 'principal-override' },
+    ]);
+    expect(findStalePurchaseLimitSources(payload.expectedSourceRevisions, evidence.currentSourceRevisions)).toEqual([
+      'counterparty-policy',
     ]);
     expect(evidence.profileEvidence).toMatchObject({
       counterpartyRef,
@@ -820,30 +857,36 @@ it.effect(
         reason: 'Native nullable wire regression',
       };
       const initial = yield* changeCounterpartyPurchaseLimit(
-        transactionReturning([
-          mutationRow({
-            current_amount: null,
-            current_currency_code: null,
-            current_policy_kind: 'UNLIMITED',
-            current_revision: 1,
-          }),
-        ]),
+        transactionReturning(
+          [
+            mutationRow({
+              current_amount: null,
+              current_currency_code: null,
+              current_policy_kind: 'UNLIMITED',
+              current_revision: 1,
+            }),
+          ],
+          'change',
+        ),
         input,
       );
       expect(initial.previousPolicy).toBeNull();
       expect(policyProjection(initial.currentPolicy)).toEqual({ kind: 'UNLIMITED' });
       expect(initial.currentPolicy?.revision).toBe(1);
       const replaced = yield* changeCounterpartyPurchaseLimit(
-        transactionReturning([
-          mutationRow({
-            previous_amount: null,
-            previous_currency_code: null,
-            previous_policy_id: '60000000-0000-4000-8000-000000000002',
-            previous_policy_kind: 'UNLIMITED',
-            previous_recorded_at: '2026-09-09T09:00:00.000Z',
-            previous_revision: 1,
-          }),
-        ]),
+        transactionReturning(
+          [
+            mutationRow({
+              previous_amount: null,
+              previous_currency_code: null,
+              previous_policy_id: '60000000-0000-4000-8000-000000000002',
+              previous_policy_kind: 'UNLIMITED',
+              previous_recorded_at: '2026-09-09T09:00:00.000Z',
+              previous_revision: 1,
+            }),
+          ],
+          'change',
+        ),
         { ...input, expectedRevision: 1 },
       );
       expect(policyProjection(replaced.previousPolicy)).toEqual({ kind: 'UNLIMITED' });
@@ -889,7 +932,7 @@ it.effect('rejects malformed native mutation scalars instead of normalizing them
       { ...mutationRow(), current_amount: 100 },
     ]) {
       const failure = yield* Effect.flip(
-        changeCounterpartyPurchaseLimit(transactionReturning([row]), {
+        changeCounterpartyPurchaseLimit(transactionReturning([row], 'change'), {
           actionInvocationId,
           actorPrincipalId,
           change: { _tag: 'SET', policy: { _tag: 'UNLIMITED' } },

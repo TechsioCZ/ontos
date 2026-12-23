@@ -305,3 +305,44 @@ it('shows no header or row label a published table leaves out, and its first row
   expect(html).not.toMatch(/<tbody[^>]*>.*Příkon.*<\/tbody>/su);
   expect(html).toMatch(/<tbody[^>]*>.*800.*<\/tbody>/su);
 });
+
+it('shows a delivered image at its address with its alt, and only the words of a blocked one', () => {
+  const src = 'https://api.example.test/core/media/public/public-1';
+  const placement = { decorative: false, kind: 'mediaPlacement' as const };
+  const html = render(
+    productView({
+      contents: [
+        {
+          blocks: [
+            { ...placement, alt: 'Vrtačka', id: 'a', media: { kind: 'DELIVERED', src } },
+            { ...placement, alt: 'Kufr', id: 'b', media: { kind: 'BLOCKED_UPSTREAM' } },
+          ],
+          title: 'Obrázky',
+        },
+      ],
+    }),
+  );
+  expect(html).toContain(`<img alt="Vrtačka" src="${src}"/>`);
+  expect(html.match(/<img /gu)).toHaveLength(1);
+  expect(html).toContain('Kufr');
+});
+
+it('shows a delivered decorative image with an empty alt, and nothing of a blocked one', () => {
+  const src = 'https://api.example.test/core/media/public/public-2';
+  const placement = { decorative: true, kind: 'mediaPlacement' as const };
+  const html = render(
+    productView({
+      contents: [
+        {
+          blocks: [
+            { ...placement, id: 'a', media: { kind: 'DELIVERED', src } },
+            { ...placement, id: 'b', media: { kind: 'BLOCKED_UPSTREAM' } },
+          ],
+          title: 'Ozdoby',
+        },
+      ],
+    }),
+  );
+  expect(html).toContain(`<img alt="" src="${src}"/>`);
+  expect(html.match(/<img /gu)).toHaveLength(1);
+});

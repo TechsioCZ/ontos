@@ -79,6 +79,10 @@ export const catalogMediaCurrentRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Compare the source images with the Current Product images',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: catalogMediaCurrentEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

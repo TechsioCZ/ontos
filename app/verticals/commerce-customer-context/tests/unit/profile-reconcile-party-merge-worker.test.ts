@@ -250,7 +250,11 @@ it.effect('opens fail-closed Retail reconciliation with every required owner pen
         },
       ),
     );
-    expect(observation?.initialOwnerOutcomes).toEqual(pendingOwnerOutcomes());
+    const owners = observation?.initialOwnerOutcomes ?? [];
+    expect(owners).toHaveLength(RECONCILIATION_REQUIRED_OWNERS.length);
+    for (const owner of RECONCILIATION_REQUIRED_OWNERS) {
+      expect(owners).toContainEqual({ owner, status: 'PENDING' });
+    }
     expect(observation?.absorbedPartyRefs).toEqual(payload.absorbedPartyRefs);
     expect(observation?.survivorPartyRef).toEqual(payload.survivorPartyRef);
   });
@@ -341,10 +345,9 @@ it.effect('observes the event independently in every Core-verified legal-entity 
       }),
       fanout([otherLegalEntityId, legalEntityId]),
     );
-    expect(observed.map(({ legalEntityId: observedLegalEntityId }) => observedLegalEntityId)).toEqual([
-      otherLegalEntityId,
-      legalEntityId,
-    ]);
+    expect(observed).toHaveLength(2);
+    const observedIds = observed.map((entry) => entry.legalEntityId);
+    expect(new Set(observedIds)).toEqual(new Set([otherLegalEntityId, legalEntityId]));
     expect(observed.every(({ tenantId: observedTenantId }) => observedTenantId === tenantId)).toBe(true);
   });
 });

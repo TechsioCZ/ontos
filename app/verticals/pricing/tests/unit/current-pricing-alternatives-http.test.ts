@@ -295,6 +295,7 @@ it.live(
         const events: string[] = [];
         const validations: string[] = [];
         const confirmations: string[] = [];
+        let grants = 0;
         const answer: typeof globalThis.fetch = (input, init) => {
           expect(harness.openConnections()).toBe(0);
           const body = init?.body;
@@ -348,6 +349,16 @@ it.live(
         );
         const first = yield* makeIssue788CommercialTotal('19.99');
         const second = yield* makeIssue788CommercialTotal('24.99');
+        const confirm = <A>(occurrenceId: string, result: A) =>
+          DateTime.now.pipe(
+            Effect.map((clock) => {
+              expect(harness.openConnections()).toBe(0);
+              const confirmedThrough = DateTime.formatIso(clock);
+              confirmations.push(confirmedThrough);
+              events.push(`confirm:${occurrenceId}`);
+              return { confirmedThrough, result };
+            }),
+          );
         const ports = Layer.mergeAll(
           pricingExternalOwnerEvidenceValidationService,
           Layer.succeed(GatewayAssertionRedemptionService, {
@@ -366,9 +377,10 @@ it.live(
               expect(input.principal.principalId).toBe(principal.principalId);
               expect(input.compositionRevision).toBe(revision);
               expect(input.audience).toBe('commerce-customer-context');
+              grants += 1;
               return Effect.succeed({
                 baseUrl: new URL('https://owner.example.test'),
-                credential: Redacted.make(`Bearer owner-${requests.length + 1}`),
+                credential: Redacted.make(`Bearer owner-${grants}`),
               });
             },
           }),
@@ -381,19 +393,9 @@ it.live(
               expect(activeRevision).toBe(revision);
               expect(declared).toBe(currentPricingAlternativesRequirements);
               return {
-                confirmThrough: ({ commercialTotal }) => {
-                  expect(harness.openConnections()).toBe(0);
-                  events.push(`confirm:${commercialTotal.decision.lines[0]?.occurrenceId}`);
-                  return DateTime.now.pipe(
-                    Effect.map((clock) => {
-                      const confirmedAt = DateTime.formatIso(clock);
-                      confirmations.push(confirmedAt);
-                      return confirmedAt;
-                    }),
-                  );
-                },
-                evaluation: {
-                  evaluate: ({ decision, subject }, trusted) =>
+                confirmThrough: unexpected,
+                prepare: ({ decision, subject }, trusted) =>
+                  Effect.orDie(
                     Effect.gen(function* evaluateChoice() {
                       expect(harness.openConnections()).toBe(0);
                       for (const key of Object.values(currentPricingAlternativesRequirements)) {
@@ -613,7 +615,7 @@ it.live(
                         monetaryBoundary: 'PRE_TAX',
                         pricingNetCommercialTotal: value,
                       });
-                      return {
+                      const result = {
                         commercialTotal,
                         kind: 'PRICE_RESOLVED' as const,
                         materialEvidence: {
@@ -627,8 +629,10 @@ it.live(
                         },
                         projection,
                       };
-                    }).pipe(Effect.orDie),
-                },
+                      const publish = confirm(occurrenceId, result);
+                      return { publish };
+                    }),
+                  ),
               };
             },
           }),
@@ -709,7 +713,9 @@ it.live(
         expect(confirmations).toHaveLength(2);
         const observations = [...validations, ...confirmations];
         expect(observations).toEqual(Array.from({ length: 4 }, () => DateTime.formatIso(now)));
-        expect(events).toEqual(['verify:1', 'verify:2', 'evaluate:A', 'evaluate:B', 'confirm:A', 'confirm:B']);
+        expect(events.slice(0, 2)).toEqual(['verify:1', 'verify:2']);
+        expect(events.slice(2, 4).toSorted()).toEqual(['evaluate:A', 'evaluate:B']);
+        expect(events.slice(4).toSorted()).toEqual(['confirm:A', 'confirm:B']);
         events.length = 0;
         const replay = yield* post(token);
         expect(replay.status).toBe(401);

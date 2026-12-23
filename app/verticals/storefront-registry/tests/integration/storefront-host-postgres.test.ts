@@ -930,7 +930,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
             revisionCommand(revision, {
               ...create,
               languages: [
-                serving ? { ...currentCzech, servesTenantContent: true } : currentCzech,
+                serving ? { ...currentCzech, servesScopedContent: true, servesTenantContent: true } : currentCzech,
                 { ...slovak, enabled: true },
               ],
               operation: 'PREPARE',
@@ -956,6 +956,28 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
           expect(yield* changeContent(16, '/clanky/kanal', welcome, { channel: 'B2C', kind: 'CHANNEL' })).toMatchObject(
             { revision: 17 },
           );
+          const scopedWelcome = { ...welcomeUse, publicationScope: { channel: 'B2C', kind: 'CHANNEL' } };
+          const exactLinks = {
+            _tag: 'LINKS',
+            language: 'cs',
+            scopedContentUses: [scopedWelcome],
+            sellingLegalEntityId: entityId,
+          };
+          expect(yield* scopedRead(clientId, exactLinks)).toMatchObject({
+            links: [{ ...scopedWelcome, url: `https://${otherHost}/clanky/kanal` }],
+            outcome: 'CONTENT_LINKS',
+          });
+          expect(yield* scopedRead(clientId, { ...exactLinks, sellingLegalEntityId: otherClientId })).toEqual({
+            outcome: 'DENIED',
+          });
+          expect(
+            yield* scopedRead(clientId, {
+              ...exactLinks,
+              scopedContentUses: [
+                { ...welcomeUse, publicationScope: { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'west' } },
+              ],
+            }),
+          ).toEqual({ outcome: 'DENIED' });
           const subject = {
             moduleId: 'commerce.catalog',
             resourceId: entityId,
@@ -989,6 +1011,23 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
             revision: 20,
           });
           expect(yield* scopedRead(clientId, contentLinks)).toEqual({ ...contentReply, links: [], revision: 20 });
+          const eastScope = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: application.storefrontAppId };
+          const eastUse = { ...welcomeUse, publicationScope: eastScope };
+          const eastLinks = { ...exactLinks, scopedContentUses: [eastUse] };
+          expect(yield* scopedRead(clientId, eastLinks)).toMatchObject({ links: [] });
+          expect(yield* changeContent(20, '/clanky/east', welcome, eastScope)).toMatchObject({ revision: 21 });
+          expect(yield* scopedRead(clientId, eastLinks)).toMatchObject({
+            links: [{ ...eastUse, url: `https://${otherHost}/clanky/east` }],
+          });
+          const clickEast = { _tag: 'ADDRESS', host: otherHost, path: '/clanky/east' } as const;
+          const clicked = resolve(clickEast).pipe(Effect.map((result) => result?.address));
+          expect(yield* clicked).toMatchObject({
+            disposition: 'CANONICAL',
+            target: { contentId: entityId, contentScope: 'STOREFRONT', kind: 'CONTENT', useKey: welcome.useKey },
+          });
+          expect(yield* changeContent(21, '/clanky/east', welcome, eastScope, 'GONE')).toMatchObject({ revision: 22 });
+          expect(yield* scopedRead(clientId, eastLinks)).toMatchObject({ links: [] });
+          expect(Predicate.isTagged(yield* clicked, 'GONE')).toBe(true);
           expect(yield* prepareContent(20, false)).toMatchObject({ revision: 21 });
           expect(yield* scopedRead(clientId, { ...contentLinks, contentUses: [aboutUse] })).toEqual({
             outcome: 'UNAVAILABLE',

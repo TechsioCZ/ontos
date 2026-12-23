@@ -416,17 +416,6 @@ const verifyPaymentTermsReconciliationOwnerRoutine = defineScopedRoutine({
   schema,
 });
 
-export const paymentTermsRoutineAllowlist = Object.freeze([
-  readPaymentTermsRoutine,
-  readReconciliationPaymentTermsRoutine,
-  assessPaymentTermEntitlementUseRoutine,
-  persistPaymentTermsRoutine,
-  persistReconciliationPaymentTermsRoutine,
-  resolveLegacyPaymentTermIntentRoutine,
-  reservePaymentTermRetirementRoutine,
-  verifyPaymentTermsReconciliationOwnerRoutine,
-]);
-
 export interface PaymentTermDefinitionRequest {
   readonly at: string;
   readonly expectedSemanticRevisionId?: string;

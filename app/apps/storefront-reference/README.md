@@ -17,15 +17,32 @@ Remove `profileVersion`, `queryClasses.variantParameter`, `approvedHosts`, `lang
 
 Set `ONTOS_STOREFRONT_NOT_FOUND_FLOOR` above the slowest read of a hidden target. The default is two seconds.
 
+Set `ONTOS_CORE_MEDIA_PUBLIC_BASE_URL` to the API base of the Shell as a visitor's browser reaches it, for example `https://host/shell-super-app-api`, to show the images of Content. The server then addresses a placed image as `<base>/core/media/public/<publicId>` and allows the origin of the base in `img-src`. It must be an `https` URL (`http` only for localhost) without a query or fragment; any other value refuses the start. An image without a current Core Media public-use grant is shown as its words only. Unset, no image is shown.
+
 ## Search
 
 The app owns `GET /search` and `POST /search`. Do not use `search` for a Registry address or language segment. The app refuses or shadows it.
 
 The first HTML contains the form. After hydration the browser posts questions to `/search` with `Accept: application/vnd.ontos.search+json`. The guard calls the Commerce Storefront API for `search.suggestions`, `search.full` and `search.list`.
 
-The app reads `__Host-ontos-session` for sign-in and `ontos-market` for the market. The account area selects the company. This app only reads its `ontos-company` cookie. B2B search requires a session, a company and a market.
+On HTTPS the hydrated search page posts account state, email sign-in, company selection and sign-out to `/search/account`. Keep this path on the approved shop origin. Forward `Origin`, `Sec-Fetch-Site`, `X-Ontos-Account` and cookies intact. Do not cache these requests or search answers. The BFF issues a Secure, HttpOnly `__Host-ontos-session` and validates `ontos-company` against the current D24 `me` grants. Sign-out revokes the portal session and clears both cookies.
 
-B2C uses Guest discovery. The app never requests Retail prices, so it shows no prices. For B2C with a known market, list searches request live stock. The listing shows the product stock state and in-stock facet count. It omits amounts because the listing contract supplies neither unit nor variant labels. The app refuses a stock filter combined with a cursor. An outage means unknown stock, not zero availability. B2B never requests stock.
+Set these **server-only** settings on both shops:
+
+- `ONTOS_STOREFRONT_PORTAL_AUTH_URL`: the HTTPS portal authentication base, including its route prefix, without credentials, query or fragment. The BFF appends `/sign-in/email` and `/sign-out` and expects `SESSION_CREATED` with one portal session cookie and `SESSION_REVOKED`, respectively.
+- `ONTOS_STOREFRONT_PORTAL_ORIGIN`: the exact HTTPS origin trusted by that portal for these POSTs, without a path or trailing slash. Use the same portal session authority that D24 accepts.
+
+Configure `d24.marketId` and `d24.sellingLegalEntityId` together for fresh browser contexts without an `ontos-market` selection. B2C guests see no prices. A shopper with exactly one active Retail profile gets one-unit pricing on the first list page. Missing prices and unavailable pricing are different states. B2C asks for stock with a known market. B2B requires a session, an authorized company and a market, and never requests stock.
+
+### Mandatory signed journeys on DEV
+
+From `app/apps/storefront-reference`, run `pnpm exec playwright test -c playwright-signed.config.ts` with Chromium installed. Inject credentials privately into the process environment, never command arguments. Do not enable debugging, recording, filters or retries. `--list` only checks discovery. Require both PASS lines and a successful exit.
+
+Set `RUN_PRODUCT_NAME` to a linked public Product returned by the Retail shop's guest query. All names below have the **`STOREFRONT_LIVE_` prefix**:
+
+- `LOGIN_PATH`: `/search?lang=cs-CZ` or another local search path shared by both shops. `BASE_URL` and `B2B_BASE_URL` are distinct HTTPS origins without trailing slashes. `LANGUAGE` and `B2B_LANGUAGE` are their enabled Czech or English language tags.
+- `EMAIL`, `PASSWORD`: Retail shopper. `QUERY` returns the public control as Guest and linked `PRICED_NAME` and `NO_PRICE_NAME` as Retail. Use a non-exact Product-level match with one price (`AMOUNT` as a decimal, `CURRENCY` as a three-letter uppercase code) and a distinct Product with no price. The priced Product must also appear in suggestions. Retail-only Products need not be public.
+- `A_EMAIL`, `A_PASSWORD`, `B_EMAIL`, `B_PASSWORD`: two different B2B buyers. `COMPANY` and `OTHER_COMPANY` are their respective lowercase counterparty UUIDs. B must not have A's grant. `B2B_QUERY` returns exactly two linked Products for A (`SHARED_NAME` and `PRIVATE_NAME`) and only the shared one for B, including suggestions. `PRIVATE_QUERY` is a distinct search term matching only A's private Product and nothing for B. Enable exact totals and avoid unrelated suggestion groups. Never use the public control as the private Product.
 
 ## Publishing
 
@@ -43,4 +60,4 @@ A disabled index or an unbound host cannot serve the sitemap.
 ## Ports without an owner yet
 
 A Product Category and the Content of a Variant or a Category are never disclosed: the Storefront API has no read for
-them. Media bytes and Category listings are not rendered.
+them. Category listings are not rendered.

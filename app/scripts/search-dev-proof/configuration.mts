@@ -1,8 +1,11 @@
-import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { Clock, Duration, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
-import { StorefrontSearchResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
+import {
+  StorefrontSearchPreviewResponseSchema,
+  StorefrontSearchResponseSchema,
+} from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { SaveStorefrontSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
 import { ValidateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
@@ -34,17 +37,19 @@ import type { HarnessPhase, HarnessStepError } from '../search-local/outcomes.mt
 import { governedAction } from '../search-local/owner-call.mts';
 import { ownerCallContext } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
+import { problemOf } from './http.mts';
+import type { Exchange, JsonBody } from './http.mts';
 import { newTally, noResultsWord, readAnswered } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
 import { check, record } from './report.mts';
-import type { ProofFields, ProofVerdict } from './report.mts';
+import type { ProofFields, ProofRecorder, ProofVerdict } from './report.mts';
 import { STOREFRONT_LOCALE, idempotencyKey, refusalFields } from './seed.mts';
-import { withGuestReader } from './storefront.mts';
 import type { PinnedConfig } from './storefront.mts';
+import { askPreview, openGuestReader } from './storefront.mts';
 
 /*
  * The configuration lifecycle on the Demo storefront (#1764, #1771, #1772): read the active Storefront configuration,
- * save a draft that turns Category results the other way, validate it, authorize its preview, activate it, see the
+ * save a draft that turns Category results the other way, validate it, authorize its Guest preview, compare it with live through the storefront's preview route, activate it, see the
  * change in a real Guest search answer, roll back, and see the original answer again. Save, validation and preview
  * must leave the live answer alone. The proof edits only the storefront's own layer, and only after it reproduced
  * the active revision's exact fingerprint from the read; anything else (a pending draft, other layers) leaves the
@@ -89,8 +94,8 @@ export type ValidateCandidate = typeof ValidateStorefrontSearchConfigurationPayl
 /** The Commerce Search owner as the lifecycle uses it: its reads and governed Actions for one storefront. */
 export interface ConfigurationOwner {
   readonly activate: (candidate: ActivateCandidate, step: string) => OwnerCall<ActivationResult>;
-  /** Whether Search issued a Staff preview authorization for exactly this request. */
-  readonly authorizePreview: (candidate: PreviewCandidate) => OwnerCall<boolean>;
+  /** Staff receipt for this request and selling company. */
+  readonly authorizePreview: (candidate: PreviewCandidate, legalEntityId: string) => OwnerCall<Redacted.Redacted>;
   readonly current: OwnerCall<ConfigurationView>;
   readonly revision: (revisionNumber: number) => OwnerCall<Option.Option<Revision>>;
   readonly save: (candidate: SaveCandidate, step: string) => OwnerCall<SaveResult>;
@@ -127,9 +132,16 @@ export const observeCategories = (
       );
       const page = answer.status === 200 ? Option.getOrUndefined(fullAnswer(answer.body)) : undefined;
       const state: CategoryGroup = page?.state === 'results' ? page.categories.state : 'unanswered';
+      const groupOrder = page?.state === 'results' ? page.groupOrder.join(',') : '';
       const elapsedMs = (yield* Clock.currentTimeMillis) - started;
       if (state === expected || elapsedMs + Duration.toMillis(POLL_INTERVAL) >= Duration.toMillis(timeout)) {
-        return { attempts, elapsedMs, state, unavailable: tally.unavailable + tally.undeclared + tally.lost };
+        return {
+          attempts,
+          elapsedMs,
+          groupOrder,
+          state,
+          unavailable: tally.unavailable + tally.undeclared + tally.lost,
+        };
       }
       yield* Effect.sleep(POLL_INTERVAL);
     }
@@ -176,11 +188,15 @@ export const layerFingerprint = (
   businessDefaultsVersion: string,
   storefrontAppId: string,
   options: SearchOptionsPatch,
+  tenantTitle = false,
 ) =>
   Effect.gen(function* fingerprint() {
     const empty = yield* fingerprintConfigurationSection({ layers: [], schemaVersion: 1 });
     const section = yield* Schema.decodeUnknownEffect(ConfigurationJsonSchema)({
-      layers: [{ kind: STOREFRONT, options, storefrontAppId }],
+      layers: [
+        { kind: STOREFRONT, options, storefrontAppId },
+        ...(tenantTitle ? [{ kind: 'TENANT', options: { defaultSort: 'TITLE_ASC' } }] : []),
+      ],
       schemaVersion: 1,
     });
     return yield* fingerprintConfigurationSection({
@@ -198,13 +214,81 @@ const GROUP_GENERATION_REQUIRED = 'GROUP_GENERATION_REQUIRED';
 const awaitsGroupUnits = ({ outcome, problems }: ValidationResult) =>
   outcome === 'BLOCKED' && problems.length > 0 && problems.every((problem) => problem === GROUP_GENERATION_REQUIRED);
 
+const COMPARE_STEP = 'compare the draft with live in a Guest preview';
+/** The page both reads ask: the staff authorization and the storefront's preview carry the same size. */
+const PREVIEW_PAGE = 24;
+const previewAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontSearchPreviewResponseSchema), {
+  onExcessProperty: 'error',
+});
+
+/** The group order each side of one Guest preview answered, comma-joined like the live answer's. */
+interface PreviewSides {
+  readonly live: string;
+  readonly proposed: string;
+}
+/** PASS when live shows the active group order and the draft the reversed one, neither with a Product. */
+interface PreviewJudgment {
+  readonly fields: ProofFields;
+  readonly sides: Option.Option<PreviewSides>;
+  readonly verdict: ProofVerdict;
+}
+const judgePreviewComparison = (
+  answer: Exchange,
+  expected: { readonly live: readonly string[]; readonly proposed: readonly string[] },
+): PreviewJudgment => {
+  const decoded = answer.status === 200 ? previewAnswer(answer.body) : Option.none();
+  if (Option.isNone(decoded) || decoded.value.state !== 'comparison') {
+    const previewState = Option.isSome(decoded) ? decoded.value.state : 'undecodable';
+    return {
+      fields: { problem: answer.status === 200 ? previewState : problemOf(answer), status: answer.status ?? 'none' },
+      sides: Option.none(),
+      verdict: 'FAIL',
+    };
+  }
+  const { live, proposed } = decoded.value;
+  const empty = (side: typeof live) => side.productIds.length === 0 && side.total === 0;
+  const passes =
+    live.groupOrder.join(',') === expected.live.join(',') &&
+    proposed.groupOrder.join(',') === expected.proposed.join(',') &&
+    empty(live) &&
+    empty(proposed);
+  return {
+    fields: {
+      liveOrder: live.groupOrder.join(','),
+      liveTotal: live.total,
+      proposedOrder: proposed.groupOrder.join(','),
+      proposedTotal: proposed.total,
+    },
+    sides: Option.some({ live: live.groupOrder.join(','), proposed: proposed.groupOrder.join(',') }),
+    verdict: passes ? 'PASS' : 'FAIL',
+  };
+};
+
+export interface PreviewDraft {
+  readonly authorize: ConfigurationOwner['authorizePreview'];
+  readonly live: readonly string[];
+  /** The active revision the draft was saved over: a receipt for the draft must not preview it. */
+  readonly liveRevisionId: string;
+  readonly proposed: readonly string[];
+  readonly revisionId: string;
+  readonly sellingLegalEntityId: string;
+  readonly storefrontAppId: string;
+}
 export interface LifecycleInput {
+  readonly afterActivation?: Effect.Effect<void, never, HttpClient.HttpClient>;
+  readonly afterRollback?: Effect.Effect<void, never, HttpClient.HttpClient>;
   readonly owner: ConfigurationOwner;
+  /** The configuration proof compares the preview (none: no Storefront Client token); G5 skips it. */
+  readonly preview: Option.Option<
+    (body: JsonBody) => Effect.Effect<Option.Option<Exchange>, never, HttpClient.HttpClient>
+  >;
   readonly query: string;
   readonly read: GuestRead;
+  readonly sellingLegalEntityId: string;
   readonly storefrontAppId: string;
   readonly tenantId: string;
   readonly timeout: Duration.Duration;
+  readonly validatedDraft?: Ref.Ref<Option.Option<PreviewDraft>>;
 }
 
 const note = (step: string, verdict: ProofVerdict, expected: string, fields: ProofFields = {}) =>
@@ -217,12 +301,64 @@ const attempt = <A,>(step: string, expected: string, call: OwnerCall<A>) =>
     onSuccess: (value) => Effect.succeed(Option.some(value)),
   });
 
+const comparePreview = (
+  input: LifecycleInput,
+  authorized: { readonly nonce: string; readonly receipt: Redacted.Redacted; readonly revisionId: string },
+  expected: { readonly live: readonly string[]; readonly proposed: readonly string[] },
+) =>
+  Effect.gen(function* compare() {
+    if (Option.isNone(input.preview)) {
+      return Option.none<PreviewSides>();
+    }
+    const body: JsonBody = {
+      executionNonce: authorized.nonce,
+      limit: PREVIEW_PAGE,
+      locale: STOREFRONT_LOCALE,
+      query: input.query,
+      receipt: Redacted.value(authorized.receipt),
+      revisionId: authorized.revisionId,
+    };
+    const answer = yield* input.preview.value(body);
+    if (Option.isNone(answer)) {
+      yield* note(COMPARE_STEP, 'BLOCKED', 'a Storefront Client token for the Guest preview route');
+      return Option.none<PreviewSides>();
+    }
+    const comparison = judgePreviewComparison(answer.value, expected);
+    yield* note(
+      COMPARE_STEP,
+      comparison.verdict,
+      'the Guest preview answers live in the active group order and the draft in its reversed order, both without a Product for the no-results word',
+      comparison.fields,
+    );
+    return comparison.sides;
+  });
+
+/**
+ * The live Guest answer against one side of the Guest preview: before the activation the preview's live side must be
+ * what Guests are answered, after it the draft side. No row when no preview was compared.
+ */
+const matchPreview = (
+  step: string,
+  previewed: Option.Option<string>,
+  outcome: Effect.Success<ReturnType<typeof observeCategories>>,
+) =>
+  Option.match(previewed, {
+    onNone: () => Effect.void,
+    onSome: (groupOrder) =>
+      note(
+        step,
+        outcome.state !== 'unanswered' && outcome.groupOrder === groupOrder ? 'PASS' : 'FAIL',
+        `the live full search answers the group order ${groupOrder}`,
+        { answered: outcome.groupOrder, categories: outcome.state, previewed: groupOrder },
+      ),
+  });
+
 /**
  * Validates, and validates again while the only blocking reason is a group unit that does not serve yet (the runner
  * builds it), until it serves or the run's timeout passes. A refusal is the step's FAIL and answers none.
  */
 const validateWhileUnitsBuild = (
-  input: LifecycleInput,
+  input: DraftScope,
   verdict: { readonly expected: string; readonly step: string },
   candidate: ValidateCandidate,
   callStep = verdict.step,
@@ -258,7 +394,8 @@ interface Baseline {
   readonly view: ActiveView;
 }
 
-const readBaseline = (input: LifecycleInput) =>
+type DraftScope = Pick<LifecycleInput, 'owner' | 'storefrontAppId' | 'sellingLegalEntityId' | 'tenantId' | 'timeout'>;
+const readBaseline = (input: DraftScope, reverted = false) =>
   Effect.gen(function* baseline() {
     const step = 'read and reproduce the active storefront configuration';
     const expected =
@@ -283,7 +420,7 @@ const readBaseline = (input: LifecycleInput) =>
       return Option.none<Baseline>();
     }
     const fields = { draftVersion: active.draftVersion, generation: active.generation };
-    if (Option.isNone(head.value) || head.value.value.revisionId !== active.revisionId) {
+    if (Option.isNone(head.value) || (!reverted && head.value.value.revisionId !== active.revisionId)) {
       // Someone's pending draft: replacing it would lose their work. Nothing is changed.
       yield* note(step, 'BLOCKED', expected, { ...fields, pendingDraft: true });
       return Option.none<Baseline>();
@@ -319,7 +456,7 @@ const observed = (
   );
 
 const layerCandidate = (
-  input: LifecycleInput,
+  input: DraftScope,
   expectedDraftVersion: number,
   options: SearchOptionsPatch,
 ): SaveCandidate => ({
@@ -328,11 +465,173 @@ const layerCandidate = (
   target: { kind: STOREFRONT, storefrontAppId: input.storefrontAppId },
 });
 
+// Per execution, never inferred from matching content or a later read.
+export interface ProofWrites {
+  activated?: ActivationResult;
+  saved?: SaveResult;
+}
+
+export const ownedHead = (
+  owner: Pick<ConfigurationOwner, 'current' | 'revision'>,
+  step: string,
+  view: ActiveView,
+  writes: ProofWrites,
+) =>
+  Effect.gen(function* verifyOwnership() {
+    const expected = 'the acknowledged draft head and activation have not moved';
+    const now = yield* attempt(step, expected, owner.current);
+    if (Option.isNone(now)) {
+      return Option.none<ActiveView>();
+    }
+    const current = now.value;
+    const active = writes.activated ?? view;
+    const sameActivation =
+      'activationId' in current &&
+      current.activationId === active.activationId &&
+      current.generation === active.generation &&
+      current.revisionId === active.revisionId;
+    const { saved } = writes;
+    if (!saved && sameActivation && current.draftVersion === view.draftVersion) {
+      yield* note(step, 'PASS', expected, { changed: false });
+      return Option.none<ActiveView>();
+    }
+    if (
+      saved &&
+      sameActivation &&
+      current.draftVersion === saved.draftVersion &&
+      saved.draftVersion === view.draftVersion + 1 &&
+      saved.revisionId !== view.revisionId
+    ) {
+      const head = yield* attempt(step, expected, owner.revision(saved.draftVersion));
+      if (
+        Option.exists(
+          Option.flatten(head),
+          (item) => item.revisionNumber === saved.draftVersion && item.revisionId === saved.revisionId,
+        )
+      ) {
+        return Option.some(current);
+      }
+    }
+    yield* note(step, 'FAIL', expected, { ownershipConfirmed: false });
+    return Option.none<ActiveView>();
+  });
+
+const buyerRestore = 'preview: B2B draft reverted and live answer unchanged';
+const restoreBuyer = (
+  input: DraftScope,
+  { head, layer, view }: Baseline,
+  receipt: Option.Option<SaveResult>,
+  unchanged: Effect.Effect<boolean, never, HttpClient.HttpClient>,
+) =>
+  Effect.gen(function* revert() {
+    const expected = 'original draft fingerprint, unchanged activation, generation, options and buyer answer';
+    const step = 'restore: save original B2B layer';
+    const owned = yield* ownedHead(
+      input.owner,
+      buyerRestore,
+      view,
+      Option.isSome(receipt) ? { saved: receipt.value } : {},
+    );
+    if (Option.isNone(owned)) {
+      return;
+    }
+    // Compare-and-swap only the version we saved, never a later editor's work.
+    const saved = yield* attempt(
+      step,
+      expected,
+      input.owner.save(layerCandidate(input, view.draftVersion + 1, layer), step),
+    );
+    const after = yield* attempt(buyerRestore, expected, input.owner.current);
+    const revision = yield* attempt(buyerRestore, expected, input.owner.revision(view.draftVersion + 2));
+    const live = yield* unchanged;
+    const exact =
+      Option.isSome(saved) &&
+      saved.value.draftVersion === view.draftVersion + 2 &&
+      Option.isSome(after) &&
+      'activationId' in after.value &&
+      after.value.activationId === view.activationId &&
+      after.value.generation === view.generation &&
+      after.value.revisionId === view.revisionId &&
+      after.value.draftVersion === saved.value.draftVersion &&
+      sameOptions(after.value.options, view.options) &&
+      Option.exists(
+        Option.flatten(revision),
+        (item) => item.revisionId === saved.value.revisionId && item.fingerprint === head.fingerprint,
+      );
+    yield* note(buyerRestore, exact && live ? 'PASS' : 'FAIL', expected, { live });
+  });
+
+/** A save advances the append-only head. Reproduce the original fingerprint without an activation. */
+export const withBuyerDraft = (
+  input: DraftScope,
+  unchanged: Effect.Effect<boolean, never, HttpClient.HttpClient>,
+  compare: (
+    draft: PreviewDraft,
+  ) => Effect.Effect<boolean, never, HttpClient.HttpClient | SecureRandom.SecureRandom | ProofRecorder>,
+) =>
+  Effect.gen(function* buyerDraft() {
+    const baseline = yield* readBaseline(input, true);
+    if (Option.isNone(baseline)) {
+      return Option.none<PreviewDraft>();
+    }
+    const { layer, view } = baseline.value;
+    const proposed = view.options.groupOrder.toReversed();
+    const step = 'preview: save reversed B2B group order';
+    return yield* Effect.acquireUseRelease(
+      attempt(
+        step,
+        'new B2B draft',
+        input.owner.save(layerCandidate(input, view.draftVersion, { ...layer, groupOrder: proposed }), step),
+      ),
+      (saved) =>
+        Effect.gen(function* compareBuyer() {
+          if (Option.isNone(saved)) {
+            return Option.none<PreviewDraft>();
+          }
+          const { draftVersion, revisionId } = saved.value;
+          const validation = 'preview: validate B2B draft';
+          const expected = 'READY for the new B2B revision at the live generation';
+          const result = yield* validateWhileUnitsBuild(
+            input,
+            { expected, step: validation },
+            {
+              expectedGeneration: view.generation,
+              revisionId,
+              target: { kind: STOREFRONT, storefrontAppId: input.storefrontAppId },
+            },
+          );
+          const ready =
+            draftVersion === view.draftVersion + 1 &&
+            revisionId !== view.revisionId &&
+            Option.isSome(result) &&
+            result.value.outcome === 'READY' &&
+            result.value.revisionId === revisionId &&
+            result.value.observedGeneration === view.generation;
+          yield* note(validation, ready ? 'PASS' : 'FAIL', expected);
+          if (!ready) {
+            return Option.none<PreviewDraft>();
+          }
+          const draft = {
+            authorize: input.owner.authorizePreview,
+            live: view.options.groupOrder,
+            liveRevisionId: view.revisionId,
+            proposed,
+            revisionId,
+            sellingLegalEntityId: input.sellingLegalEntityId,
+            storefrontAppId: input.storefrontAppId,
+          };
+          return (yield* compare(draft)) ? Option.some(draft) : Option.none<PreviewDraft>();
+        }),
+      (saved) => restoreBuyer(input, baseline.value, saved, unchanged),
+    );
+  });
+
 /** Save → (unchanged) → validate → preview → (unchanged) → activate → (changed). Stops at the first refusal. */
-const change = (input: LifecycleInput, { layer, view }: Baseline) =>
+const change = (input: LifecycleInput, { layer, view }: Baseline, writes: ProofWrites) =>
   Effect.gen(function* changeOnce() {
     const original = groupOf(view.options);
     const flipped: CategoryGroup = original === 'ready' ? 'disabled' : 'ready';
+    const proposedOrder = [...view.options.groupOrder].toReversed();
     const target = { kind: STOREFRONT, storefrontAppId: input.storefrontAppId } as const;
     const saveStep = `save a draft that turns Category results ${flipped}`;
     const saved = yield* attempt(
@@ -342,6 +641,7 @@ const change = (input: LifecycleInput, { layer, view }: Baseline) =>
         layerCandidate(input, view.draftVersion, {
           ...layer,
           fullSearch: { ...layer.fullSearch, categories: flipped === 'ready' },
+          groupOrder: proposedOrder,
         }),
         saveStep,
       ),
@@ -356,6 +656,7 @@ const change = (input: LifecycleInput, { layer, view }: Baseline) =>
     if (!savedOk) {
       return;
     }
+    writes.saved = saved.value;
     const { revisionId } = saved.value;
     const validateStep = 'validate the draft';
     const readyDraft = 'READY for exactly this draft at the active generation';
@@ -382,36 +683,60 @@ const change = (input: LifecycleInput, { layer, view }: Baseline) =>
     if (!ready) {
       return;
     }
+    if (input.validatedDraft !== undefined) {
+      yield* Ref.set(
+        input.validatedDraft,
+        Option.some({
+          authorize: input.owner.authorizePreview,
+          live: view.options.groupOrder,
+          liveRevisionId: view.revisionId,
+          proposed: proposedOrder,
+          revisionId,
+          sellingLegalEntityId: input.sellingLegalEntityId,
+          storefrontAppId: input.storefrontAppId,
+        }),
+      );
+    }
     const nonce = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
     const previewStep = 'authorize a Guest preview of the draft';
-    const preview = yield* attempt(
+    const receipt = yield* attempt(
       previewStep,
       'a Staff preview authorization for this draft and storefront',
-      input.owner.authorizePreview({
-        executionNonce: nonce,
-        intent: {
-          kind: 'full_search',
-          languageTag: STOREFRONT_LOCALE,
-          pageSize: 24,
-          purpose: 'text',
-          query: input.query,
+      input.owner.authorizePreview(
+        {
+          executionNonce: nonce,
+          intent: {
+            kind: 'full_search',
+            languageTag: STOREFRONT_LOCALE,
+            pageSize: PREVIEW_PAGE,
+            purpose: 'text',
+            query: input.query,
+          },
+          revisionId,
+          storefrontAppId: input.storefrontAppId,
         },
-        revisionId,
-        storefrontAppId: input.storefrontAppId,
-      }),
+        input.sellingLegalEntityId,
+      ),
     );
-    if (Option.isSome(preview)) {
-      yield* note(previewStep, preview.value ? 'PASS' : 'FAIL', 'a Staff preview authorization for this draft');
-    }
-    yield* note(
-      'compare the draft with live in a Guest preview',
-      'BLOCKED',
-      'a Guest test context delegated by a module key (preview.guest-test-scope), which the DEV proof does not hold',
-    );
-    yield* observed(
-      'save, validation and preview leave the live answer as it was',
-      original,
-      yield* observeCategories(input.read, input.query, original, Duration.seconds(1)),
+    const previewed = yield* Option.match(receipt, {
+      onNone: () => Effect.succeed(Option.none<PreviewSides>()),
+      onSome: (proof) =>
+        note(previewStep, 'PASS', 'a Staff preview authorization for this draft').pipe(
+          Effect.andThen(
+            comparePreview(
+              input,
+              { nonce, receipt: proof, revisionId },
+              { live: view.options.groupOrder, proposed: proposedOrder },
+            ),
+          ),
+        ),
+    });
+    const unmoved = yield* observeCategories(input.read, input.query, original, Duration.seconds(1));
+    yield* observed('save, validation and preview leave the live answer as it was', original, unmoved);
+    yield* matchPreview(
+      'the live side of the Guest preview is the live answer',
+      previewed.pipe(Option.map((sides) => sides.live)),
+      unmoved,
     );
     const activateStep = 'activate the validated draft';
     const activated = yield* attempt(
@@ -430,13 +755,21 @@ const change = (input: LifecycleInput, { layer, view }: Baseline) =>
       return;
     }
     const live = activated.value.revisionId === revisionId && activated.value.generation === view.generation + 1;
+    if (live) {
+      writes.activated = activated.value;
+    }
     yield* note(activateStep, live ? 'PASS' : 'FAIL', 'the draft active at the next generation', {
       generation: activated.value.generation,
     });
-    yield* observed(
-      'the live answer shows the activated change',
-      flipped,
-      yield* observeCategories(input.read, input.query, flipped, input.timeout),
+    if (live && input.afterActivation) {
+      yield* input.afterActivation;
+    }
+    const changed = yield* observeCategories(input.read, input.query, flipped, input.timeout);
+    yield* observed('the live answer shows the activated change', flipped, changed);
+    yield* matchPreview(
+      'the activated live answer is the draft the Guest preview showed',
+      previewed.pipe(Option.map((sides) => sides.proposed)),
+      changed,
     );
   });
 
@@ -445,19 +778,17 @@ const change = (input: LifecycleInput, { layer, view }: Baseline) =>
  * and activated by a ROLLBACK to the original activation, so the draft head is the active revision again; then the
  * effective options, the revision fingerprint and the live answer must be those found.
  */
-const restore = (input: LifecycleInput, { head, layer, view }: Baseline) =>
+const reportRestore = (exact: boolean, input: LifecycleInput) =>
+  exact && input.afterRollback ? input.afterRollback : Effect.void;
+const restore = (input: LifecycleInput, { head, layer, view }: Baseline, writes: ProofWrites) =>
   Effect.gen(function* restoreOnce() {
     const step = 'configuration left exactly as found';
     const expected = 'the original effective options, revision fingerprint and live answer, draft head active';
-    const now = yield* attempt(step, expected, input.owner.current);
-    if (Option.isNone(now) || !('activationId' in now.value)) {
+    const owned = yield* ownedHead(input.owner, step, view, writes);
+    if (Option.isNone(owned)) {
       return;
     }
-    const current = now.value;
-    if (current.draftVersion === view.draftVersion && current.activationId === view.activationId) {
-      yield* note(step, 'PASS', expected, { changed: false });
-      return;
-    }
+    const current = owned.value;
     const saveStep = 'restore: save the original storefront layer';
     const saved = yield* attempt(
       step,
@@ -480,6 +811,9 @@ const restore = (input: LifecycleInput, { head, layer, view }: Baseline) =>
     }
     if (Option.isNone(validated) || validated.value.outcome !== 'READY') {
       yield* note(step, 'FAIL', expected, { restoredDraft: saved.value.revisionId, validated: false });
+      return;
+    }
+    if (Option.isNone(yield* ownedHead(input.owner, step, current, { saved: saved.value }))) {
       return;
     }
     const rolledBack = yield* attempt(
@@ -512,6 +846,7 @@ const restore = (input: LifecycleInput, { head, layer, view }: Baseline) =>
         Option.exists(found, ({ fingerprint }) => fingerprint === head.fingerprint),
       ) &&
       answer.state === groupOf(view.options);
+    yield* reportRestore(exact, input);
     yield* note(step, exact ? 'PASS' : 'FAIL', expected, {
       attempts: answer.attempts,
       categories: answer.state,
@@ -537,9 +872,9 @@ export const runConfigurationLifecycle = (input: LifecycleInput) =>
       return;
     }
     yield* Effect.acquireUseRelease(
-      Effect.succeed(baseline.value),
-      (found) => change(input, found),
-      (found) => restore(input, found),
+      Effect.sync((): ProofWrites => ({})),
+      (writes) => change(input, baseline.value, writes),
+      (writes) => restore(input, baseline.value, writes),
     );
   });
 
@@ -550,6 +885,7 @@ export const liveConfigurationOwner = (
   session: StaffSession,
   runId: string,
   storefrontAppId: string,
+  languageTag: string = STOREFRONT_LOCALE,
 ): ConfigurationOwner => {
   const target = { kind: STOREFRONT, storefrontAppId } as const;
   const read = <A,>(
@@ -593,19 +929,25 @@ export const liveConfigurationOwner = (
         execute: executeActivateStorefrontSearchConfigurationWithAuthorization,
         schema: ActivateStorefrontSearchConfigurationPayloadSchema,
       }),
-    authorizePreview: (candidate) =>
-      Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(candidate).pipe(
-        Effect.mapError(() => ownerRefused(OWNER_PHASE, 'preview request', AUDIENCE, 'request refused by its schema')),
-        Effect.flatMap((request) =>
-          read('authorize preview', (bearer, correlation, options) =>
-            executeStaffPreviewAuthorizeWithAuthorization(request, Redacted.value(bearer), correlation, options),
+    authorizePreview: (candidate, legalEntityId) =>
+      Effect.gen(function* authorize() {
+        const step = 'authorize preview';
+        const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(candidate).pipe(
+          Effect.mapError(() =>
+            ownerRefused(OWNER_PHASE, 'preview request', AUDIENCE, 'request refused by its schema'),
           ),
-        ),
-        Effect.map((proof) => Redacted.value(proof).length > 0),
-      ),
+        );
+        const context = yield* ownerCallContext(session, OWNER_PHASE, step, AUDIENCE, legalEntityId);
+        return yield* executeStaffPreviewAuthorizeWithAuthorization(
+          request,
+          Redacted.value(context.credential),
+          yield* newId,
+          { baseUrl: context.baseUrl, compositionRevision: context.compositionRevision },
+        ).pipe(Effect.mapError((error) => ownerRefused(OWNER_PHASE, step, AUDIENCE, describeFailure(error))));
+      }),
     current: read('current search configuration', (bearer, correlation, options) =>
       executeSearchConfigurationCurrentWithAuthorization(
-        { languageTag: STOREFRONT_LOCALE, target },
+        { languageTag, target },
         Redacted.value(bearer),
         correlation,
         options,
@@ -661,22 +1003,26 @@ export const runConfigurationProof = (input: ConfigurationProofInput) =>
     const expected = 'demo-owner signed in and the Demo Storefront Client with a token';
     if (Option.isNone(input.actor) || Option.isNone(input.config.storefrontClient)) {
       yield* note('configuration lifecycle', 'BLOCKED', expected);
-      return;
+      return Option.none<PreviewDraft>();
     }
     const client = input.config.storefrontClient.value;
-    const session = input.actor.value;
-    // The Guest reader uses the release-pinned bearer of every other storefront read.
-    const done = yield* withGuestReader(input.config, client, (read) =>
-      runConfigurationLifecycle({
-        owner: liveConfigurationOwner(session, input.runId, client.storefrontAppId),
-        query: noResultsWord(input.token),
-        read,
-        storefrontAppId: client.storefrontAppId,
-        tenantId: session.tenantId,
-        timeout: input.timeout,
-      }),
-    );
-    if (Option.isNone(done)) {
+    const guest = yield* openGuestReader(input.config, client);
+    if (Option.isNone(guest)) {
       yield* note('configuration lifecycle', 'BLOCKED', expected);
+      return Option.none<PreviewDraft>();
     }
+    const session = input.actor.value;
+    const validatedDraft = yield* Ref.make(Option.none<PreviewDraft>());
+    yield* runConfigurationLifecycle({
+      owner: liveConfigurationOwner(session, input.runId, client.storefrontAppId),
+      preview: Option.some((body: JsonBody) => askPreview(input.config, client, body)),
+      query: noResultsWord(input.token),
+      read: guest.value,
+      sellingLegalEntityId: client.sellingLegalEntityId,
+      storefrontAppId: client.storefrontAppId,
+      tenantId: session.tenantId,
+      timeout: input.timeout,
+      validatedDraft,
+    });
+    return yield* Ref.get(validatedDraft);
   });

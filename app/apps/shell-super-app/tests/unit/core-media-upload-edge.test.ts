@@ -58,9 +58,9 @@ it('answers success only as the ready identity and carries no storage value', ()
   expect([...endpoint.success]).toHaveLength(1);
 });
 
-it('keeps every failure a distinct, redacted Problem Details status, with 411 for a body of unstated length', () => {
+it('keeps every failure a distinct, redacted Problem Details status, with 410 for disposed content and 411 for a body of unstated length', () => {
   const statuses = [...endpoint.error].map(statusOf).toSorted((left, right) => left - right);
-  expect(statuses).toEqual([400, 401, 403, 404, 409, 411, 422, 428, 429, 500, 503]);
+  expect(statuses).toEqual([400, 401, 403, 404, 409, 410, 411, 422, 428, 429, 500, 503]);
   for (const forbidden of [206, 301, 302, 303, 307, 308, 304, 413]) {
     expect(statuses).not.toContain(forbidden);
   }

@@ -1,5 +1,5 @@
 import { DateTime, Schema } from 'effect';
-import { expect, it, rs } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { PartyEvidenceEvaluationSchema } from '../../shared/domain/identity-contracts.ts';
 import {
@@ -247,19 +247,10 @@ it('does not reinterpret legacy decisions, weak provenance or unknown rules as G
   }
 });
 
-it('rejects a non-finite retained timestamp read and restores its instance-local seam', () => {
-  const timestamp = DateTime.toDateUtc(request.requestedAt);
-  const retainedDecision = { ...decision, decidedAt: timestamp };
-  expect(qualifyGuestIdentityDecision(retainedDecision, [review], request)).toBeDefined();
-  // The owner guard consumes getTime(); NaN is the same malformed-time signal as an invalid retained Date.
-  const getTime = rs.spyOn(timestamp, 'getTime').mockReturnValue(Number.NaN);
-  try {
-    expect(qualifyGuestIdentityDecision(retainedDecision, [review], request)).toBeUndefined();
-    expect(getTime).toHaveBeenCalledTimes(1);
-  } finally {
-    getTime.mockRestore();
-  }
-  expect(qualifyGuestIdentityDecision(retainedDecision, [review], request)).toBeDefined();
+it('rejects a retained decision with an invalid timestamp', () => {
+  const decidedAt = DateTime.toDateUtc(request.requestedAt);
+  decidedAt.setTime(Number.NaN);
+  expect(qualifyGuestIdentityDecision({ ...decision, decidedAt }, [review], request)).toBeUndefined();
 });
 
 it('requires the exact resolved case, invocation, effective time and selected Party for reviewed proof', () => {

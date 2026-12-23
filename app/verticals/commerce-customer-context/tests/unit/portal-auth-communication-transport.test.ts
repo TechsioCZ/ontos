@@ -415,6 +415,36 @@ describe('The Portal Auth source worker past its ordinary retry budget (#1406 D1
 /** Auth's own store cannot record the decision now. */
 const storeDown = () => Effect.fail(new PortalAuthCommunicationUnavailable({ operation: 'request-decision' }));
 
+/** A FICTIONAL binding in the shape of Privacy's published bind result, for the account of the fixture issuance. */
+const boundBy = (version: string) =>
+  Schema.decodeUnknownSync(BindPreVerificationSubjectResultSchema)({
+    bindingRef: '00000000-0000-4000-8000-00000000b1d0',
+    policy: { policyRef: 'fictional-policy', revision: version },
+    scope: {
+      controllerRef: 'fictional-controller',
+      dataCategoryRefs: ['fictional:contact'],
+      operation: 'FICTIONAL_SEND_AUTH_MESSAGE',
+      processingScopeRef: { scopeId: 'fictional-scope', scopeType: 'privacy.processing-scope' },
+      purposeRef: 'fictional-purpose',
+      purposeVersionId: 'fictional-v1',
+      recipientRefs: ['fictional.communications'],
+      subjectRef: {
+        moduleId: 'privacy.core',
+        resourceId: '00000000-0000-4000-8000-00000000b1d0',
+        resourceType: 'privacy.core.privacy-subject',
+        tenantId: TENANT,
+      },
+    },
+    status: 'ACTIVE',
+    validUntil: '2099-01-01T00:00:00.000Z',
+  });
+
+const PrivacyOfRequestSchema = Schema.Struct({
+  originalRecipients: Schema.Array(Schema.Struct({ privacy: Schema.optionalKey(Schema.Unknown) })),
+});
+const privacyOf = (request: CommunicationRequestEncoded | undefined) =>
+  Schema.decodeUnknownSync(PrivacyOfRequestSchema)(request).originalRecipients.map(({ privacy }) => privacy);
+
 describe('The Portal Auth source worker reports the decision back to Auth (#1406 D4)', () => {
   it.effect('an unreachable Auth store keeps a usable issuance retryable, so the same decision is reported again', () =>
     Effect.gen(function* usable() {
@@ -433,13 +463,26 @@ describe('The Portal Auth source worker reports the decision back to Auth (#1406
     Effect.gen(function* expired() {
       yield* TestClock.setTime(DateTime.add(ISSUED_AT, { minutes: 31 }).epochMilliseconds);
       const request = yield* requestOf('pa-transport-report-2');
-      const gateway = gatewayDouble(undefined, undefined, storeDown);
+      const binding = boundBy('expired-r1');
+      const decision = { ...NO_MESSAGE_DECISION, replayed: true };
+      const gateway = gatewayDouble(
+        () => Effect.succeed(decision),
+        () => Effect.succeedSome(binding),
+        storeDown,
+      );
       yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(Effect.provide(gateway.layer));
       expect(gateway.order).toStrictEqual([
         'bind:pa-transport-report-2',
         'submit:pa-transport-report-2',
         'report:pa-transport-report-2',
       ]);
+      expect(privacyOf(gateway.calls[0]?.request)).toStrictEqual([
+        {
+          intendedUse: { ref: binding.policy.policyRef, version: binding.policy.revision },
+          subject: { bindingRef: binding.bindingRef, kind: 'PRIVACY_BINDING' },
+        },
+      ]);
+      expect(gateway.reported).toStrictEqual([decision]);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });
@@ -482,36 +525,6 @@ describe('The Portal Auth source worker ends a request Communications refused fo
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });
-
-/** A FICTIONAL binding in the shape of Privacy's published bind result, for the account of the fixture issuance. */
-const boundBy = (version: string) =>
-  Schema.decodeUnknownSync(BindPreVerificationSubjectResultSchema)({
-    bindingRef: '00000000-0000-4000-8000-00000000b1d0',
-    policy: { policyRef: 'fictional-policy', revision: version },
-    scope: {
-      controllerRef: 'fictional-controller',
-      dataCategoryRefs: ['fictional:contact'],
-      operation: 'FICTIONAL_SEND_AUTH_MESSAGE',
-      processingScopeRef: { scopeId: 'fictional-scope', scopeType: 'privacy.processing-scope' },
-      purposeRef: 'fictional-purpose',
-      purposeVersionId: 'fictional-v1',
-      recipientRefs: ['fictional.communications'],
-      subjectRef: {
-        moduleId: 'privacy.core',
-        resourceId: '00000000-0000-4000-8000-00000000b1d0',
-        resourceType: 'privacy.core.privacy-subject',
-        tenantId: TENANT,
-      },
-    },
-    status: 'ACTIVE',
-    validUntil: '2099-01-01T00:00:00.000Z',
-  });
-
-const PrivacyOfRequestSchema = Schema.Struct({
-  originalRecipients: Schema.Array(Schema.Struct({ privacy: Schema.optionalKey(Schema.Unknown) })),
-});
-const privacyOf = (request: CommunicationRequestEncoded | undefined) =>
-  Schema.decodeUnknownSync(PrivacyOfRequestSchema)(request).originalRecipients.map(({ privacy }) => privacy);
 
 describe('The Portal Auth source worker submits Privacy references and never erases on a changed body (#1752)', () => {
   it.effect('adds the intended use and subject binding Privacy gave, and none of the resolved scope', () =>
@@ -567,7 +580,6 @@ describe('The Portal Auth source worker submits Privacy references and never era
           }
           expect(gateway.calls).toHaveLength(2);
           expect(gateway.reported).toStrictEqual([]);
-          expect(gateway.order.filter((step) => step.startsWith('refused:'))).toStrictEqual([]);
         }
       }).pipe(Effect.provide(TestClock.layer())),
   );

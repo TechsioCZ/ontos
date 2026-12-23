@@ -110,6 +110,7 @@ export const ShellNativeRelaySourceSchema = Schema.Struct({
   sourceBuildMarker: Schema.String.check(Schema.isMinLength(1)),
 });
 export const ShellNativeModuleAppIdSchema = Schema.Literals([
+  'availability',
   'assortment',
   searchAppId,
   'party-registry',
@@ -223,6 +224,7 @@ export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
       'privacy',
       'party-registry',
       customerContextAppId,
+      'commerce-order',
     ]),
     legalEntityId: SwitchLegalEntityPayloadSchema.fields.legalEntityId,
   }),

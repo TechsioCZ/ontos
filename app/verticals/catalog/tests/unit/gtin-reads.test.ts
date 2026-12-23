@@ -205,10 +205,10 @@ describe('governed GTIN Current and history reads', () => {
   it.effect('reports lifecycle eligibility from one snapshot without hiding an existing assignment', () =>
     Effect.gen(function* checksLifecycle() {
       for (const states of [
-        { eligible: false, pack: 'ACTIVE', product: 'DRAFT', variant: 'ACTIVE' },
-        { eligible: false, pack: 'ACTIVE', product: 'ACTIVE', variant: 'RETIRED' },
-        { eligible: false, pack: 'RETIRED', product: 'ACTIVE', variant: 'ACTIVE' },
-        { eligible: true, pack: 'ACTIVE', product: 'ACTIVE', variant: 'ACTIVE' },
+        { eligible: false, pack: 'ACTIVE', product: 'DRAFT', variant: 'ACTIVE', variantEligible: false },
+        { eligible: false, pack: 'ACTIVE', product: 'ACTIVE', variant: 'RETIRED', variantEligible: false },
+        { eligible: false, pack: 'RETIRED', product: 'ACTIVE', variant: 'ACTIVE', variantEligible: true },
+        { eligible: true, pack: 'ACTIVE', product: 'ACTIVE', variant: 'ACTIVE', variantEligible: true },
       ]) {
         for (const variantOnly of [false, true]) {
           const retained = variantOnly
@@ -229,11 +229,11 @@ describe('governed GTIN Current and history reads', () => {
           if (Option.isSome(current)) {
             expect(current.value.assignment.state).toBe(retained.state);
             expect(gtinTargetFromRow(current.value.assignment, tenantId)).toEqual(
-              gtinTargetFromRow(retained, tenantId),
+              variantOnly
+                ? { kind: 'VARIANT', tenantId, variantId }
+                : { kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId },
             );
-            expect(current.value.targetEligible).toBe(
-              variantOnly ? states.product === 'ACTIVE' && states.variant === 'ACTIVE' : states.eligible,
-            );
+            expect(current.value.targetEligible).toBe(variantOnly ? states.variantEligible : states.eligible);
           } else {
             expect.fail('Expected the retained assignment');
           }

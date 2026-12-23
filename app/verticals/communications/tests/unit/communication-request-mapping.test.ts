@@ -55,14 +55,13 @@ describe('The published Communication Request maps onto the domain decision with
       }),
   );
 
-  it('is the one payload schema of the intake Action: the contract, not a mirror of it', () => {
-    expect(SubmitCommunicationRequestPayloadSchema).toBe(CommunicationRequestSchema);
-    expect(() => decodeFixture({ ...fixtureJson, preferredLanguage: 'en' })).toThrow();
-    expect(() => decodeFixture({ ...fixtureJson, recipientAddress: 'someone@example.test' })).toThrow();
-  });
-
-  it('carries no address, secret or delivery result anywhere in the fixture request', () => {
-    expect(JSON.stringify(fixtureJson)).not.toMatch(/@|otp|token|password|secret/iu);
+  it('rejects caller-supplied language and address at the intake Action', () => {
+    const decodePayload = Schema.decodeUnknownSync(SubmitCommunicationRequestPayloadSchema, {
+      onExcessProperty: 'error',
+    });
+    expect(decodePayload(fixtureJson)).toEqual(decodeFixture(fixtureJson));
+    expect(() => decodePayload({ ...fixtureJson, preferredLanguage: 'en' })).toThrow();
+    expect(() => decodePayload({ ...fixtureJson, recipientAddress: 'someone@example.test' })).toThrow();
   });
 });
 

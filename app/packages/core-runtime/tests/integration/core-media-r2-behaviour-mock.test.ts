@@ -525,6 +525,32 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer), { excludeTestS
       ),
     );
 
+    mockIt('lists no object versions: an unsupported listing parameter is documented as 501', () =>
+      withMock({}, (mock) =>
+        Effect.gen(function* noVersionListing() {
+          const answer = yield* rawRequest(mock, { method: 'GET', url: pathStyle(mock, '', '?prefix=a&versions=') });
+          expect(answer.status).toBe(501);
+          expect(answer.text).toContain('<Code>NotImplemented</Code>');
+        }),
+      ),
+    );
+
+    mockIt('refuses to delete or overwrite an object under a bucket lock rule with 409, leaving it as it was', () =>
+      withMock({}, (mock) =>
+        Effect.gen(function* bucketLock() {
+          expect((yield* put(mock, 'locked', encoder.encode('a'))).status).toBe(200);
+          mock.admin.lock(mock.bucket, 'locked');
+          const removed = yield* rawRequest(mock, { method: 'DELETE', url: pathStyle(mock, 'locked') });
+          const overwritten = yield* put(mock, 'locked', encoder.encode('b'), { 'if-none-match': '*' });
+          for (const answer of [removed, overwritten]) {
+            expect(answer.status).toBe(409);
+            expect(answer.text).toContain('<Code>ObjectLockedByBucketPolicy</Code>');
+          }
+          expect(textOf(mock.admin.get(mock.bucket, 'locked'))).toBe('a');
+        }),
+      ),
+    );
+
     mockIt('lists unfinished multipart uploads (ListMultipartUploads is documented as supported)', () =>
       withMock({}, (mock) =>
         Effect.gen(function* listUploads() {

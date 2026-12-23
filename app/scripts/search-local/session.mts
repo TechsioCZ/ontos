@@ -118,12 +118,17 @@ export const ownerCallContext = (
   phase: HarnessPhase,
   step: string,
   audience: string,
+  legalEntityId?: string,
 ): Effect.Effect<OwnerCallContext, HarnessStepError> =>
   Effect.gen(function* issueOwnerContext() {
-    const payload = yield* decodePayload(phase, step, SHELL, GatewayContextRequestSchema, {
-      audience,
-      compositionRevision: session.compositionRevision,
-    });
+    const scope = { audience, compositionRevision: session.compositionRevision };
+    const payload = yield* decodePayload(
+      phase,
+      step,
+      SHELL,
+      GatewayContextRequestSchema,
+      legalEntityId === undefined ? scope : { ...scope, legalEntityId },
+    );
     const context = yield* session.client.gatewayContext
       .issueGatewayContext({ payload })
       .pipe(Effect.mapError((error) => ownerRefused(phase, step, SHELL, describeFailure(error))));

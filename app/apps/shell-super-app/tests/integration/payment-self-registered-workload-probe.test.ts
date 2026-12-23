@@ -359,12 +359,12 @@ it.live(
           sql`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status) values(${legalEntityId}::uuid,${tenantId}::uuid,'Payment company','CZ','1','active'),(${siblingLegalEntityId}::uuid,${tenantId}::uuid,'Sibling company','CZ','2','active'),(${suspendedLegalEntityId}::uuid,${tenantId}::uuid,'Suspended company','CZ','3','active')`,
         );
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values
-          (${notificationPrincipal}::uuid,${tenantId}::uuid,'integration','Provider notification relay','active'),
-          (${reconciliationPrincipal}::uuid,${tenantId}::uuid,'integration','Provider reconciliation driver','active'),
-          (${humanPrincipal}::uuid,${tenantId}::uuid,'human','Operator','active'),
-          (${receiverPrincipal}::uuid,${tenantId}::uuid,'system','Payment evidence receiver','active'),
-          (${modulePrincipal}::uuid,${tenantId}::uuid,'service','Payment deployment','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values
+          (${notificationPrincipal}::uuid,${tenantId}::uuid,'integration','Provider notification relay','active',null),
+          (${reconciliationPrincipal}::uuid,${tenantId}::uuid,'integration','Provider reconciliation driver','active',null),
+          (${humanPrincipal}::uuid,${tenantId}::uuid,'human','Operator','active',null),
+          (${receiverPrincipal}::uuid,${tenantId}::uuid,'system','Payment evidence receiver','active',${sourceIngress}),
+          (${modulePrincipal}::uuid,${tenantId}::uuid,'service','Payment deployment','active',null)`,
         );
         yield* insert(
           sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenantId}::uuid,${modulePrincipal}::uuid,${authenticationNamespaceId},'better_auth','api_key',${shellProviderKey},'active')`,
@@ -728,7 +728,7 @@ it.live(
         // A second receiving system principal makes the receiver ambiguous: issuance fails closed.
         const secondReceiver = yield* crypto.uuidV4();
         yield* insert(
-          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${secondReceiver}::uuid,${tenantId}::uuid,'system','Second receiver','active')`,
+          sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status,system_workload_key) values(${secondReceiver}::uuid,${tenantId}::uuid,'system','Second receiver','active','payment.second-receiver')`,
         );
         yield* bind(secondReceiver, sourceIngress);
         expect(yield* deniedIssue(workerSubject(workloadRecovery, recoverWorker, recoveryRequirement))).toBe(true);

@@ -20,6 +20,8 @@ import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import type { HttpClientResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
+import { observeOutcome, observeOutcomes } from './support/core-media-observations.mts';
+
 import {
   buildProductOwner,
   c14AppRoot,
@@ -285,6 +287,42 @@ const available = (ref: WireRef) => ({
 });
 const without = (ref: WireRef, kind: string) => ({ assigned: ref.resourceId, kind, revision: null });
 
+/** What Catalog answered for one target, entry by entry: the kind, the revision and whether it is the assigned file. */
+const observeCurrent = (
+  ctx: Parameters<typeof observeOutcome>[0],
+  label: string,
+  expected: readonly ReturnType<typeof available | typeof without>[],
+  observed: readonly {
+    readonly assigned: string;
+    readonly kind: string;
+    readonly revision: { readonly resourceRef: { readonly resourceId: string }; readonly revision: number } | null;
+  }[],
+) => {
+  observeOutcomes(
+    ctx,
+    `${label}, kind`,
+    expected.map(({ kind }) => kind),
+    observed.map(({ kind }) => kind),
+  );
+  observeOutcomes(
+    ctx,
+    `${label}, revision`,
+    expected.map(({ revision }) => revision?.revision ?? 'none'),
+    observed.map(({ revision }) => revision?.revision ?? 'none'),
+  );
+  observeOutcomes(
+    ctx,
+    `${label}, names the assigned file`,
+    expected.map(() => true),
+    observed.map(
+      (entry, index) =>
+        entry.assigned === expected[index]?.assigned &&
+        (entry.revision === null || entry.revision.resourceRef.resourceId === entry.assigned),
+    ),
+  );
+  expect(observed).toEqual(expected);
+};
+
 it.live(
   "D20 handoff: Catalog's own document Current read is answered by Core through the real Shell receiver",
   (ctx) =>
@@ -437,29 +475,41 @@ it.live(
         const delegated = shell.gatewayDiagnostics().pipe(Effect.map((outcomes) => outcomes.length));
         const delegatedBefore = yield* delegated;
 
-        expect(yield* current(productRef)).toEqual([
-          available(ready),
-          without(pending, 'CURRENT_UNVERIFIED'),
-          without(unknown, 'ABSENT'),
-        ]);
-        expect(yield* current(variantRef)).toEqual([without(pending, 'CURRENT_UNVERIFIED')]);
+        observeCurrent(
+          ctx,
+          'product before storage',
+          [available(ready), without(pending, 'CURRENT_UNVERIFIED'), without(unknown, 'ABSENT')],
+          yield* current(productRef),
+        );
+        observeCurrent(
+          ctx,
+          'variant before storage',
+          [without(pending, 'CURRENT_UNVERIFIED')],
+          yield* current(variantRef),
+        );
 
         // Only Core's own state changes: the same Catalog assignments now answer AVAILABLE.
         yield* media.store(pending.resourceId, pendingBytes);
-        expect(yield* current(variantRef)).toEqual([available(pending)]);
-        expect(yield* current(productRef)).toEqual([available(ready), available(pending), without(unknown, 'ABSENT')]);
+        observeCurrent(ctx, 'variant after storage', [available(pending)], yield* current(variantRef));
+        const stored = [available(ready), available(pending), without(unknown, 'ABSENT')];
+        observeCurrent(ctx, 'product after storage', stored, yield* current(productRef));
 
         // Storing another file changes no assignment: the Product stays on what it was given (#1446 D.15).
         const replacementBytes = new TextEncoder().encode('D20 handoff: the replacement document');
         const replacement = yield* media.reserve(replacementBytes, 'replacement');
         yield* media.store(replacement.resourceId, replacementBytes);
-        expect(yield* current(productRef)).toEqual([available(ready), available(pending), without(unknown, 'ABSENT')]);
+        observeCurrent(ctx, 'product after storing another file', stored, yield* current(productRef));
 
         // Each read made Catalog fetch its own delegated credential from the Shell: nothing was answered locally.
         const outcomes = yield* shell.gatewayDiagnostics();
-        expect(outcomes.slice(delegatedBefore)).toEqual(
-          Array.from({ length: 5 }, () => ({ problem: 'success', status: 200 })),
+        const delegations = outcomes.slice(delegatedBefore);
+        observeOutcomes(
+          ctx,
+          'delegated credential status',
+          Array.from({ length: 5 }, () => 200),
+          delegations.map(({ status }) => status),
         );
+        expect(delegations).toEqual(Array.from({ length: 5 }, () => ({ problem: 'success', status: 200 })));
 
         // Replacing is Catalog's own explicit choice: remove the old assignment, then assign the new file.
         const removed = yield* catalogApi.post(
@@ -475,25 +525,43 @@ it.live(
           `d20-handoff-remove-${originalAssignmentId}`,
         );
         yield* assign(productRef, replacement, 1, { expectedSetRevision: removed.setRevision });
-        expect(yield* current(productRef)).toEqual([
-          available(replacement),
-          available(pending),
-          without(unknown, 'ABSENT'),
-        ]);
+        observeCurrent(
+          ctx,
+          'product after the explicit replacement',
+          [available(replacement), available(pending), without(unknown, 'ABSENT')],
+          yield* current(productRef),
+        );
 
         // The history still says which file the removed assignment named, and Core still holds that file.
         const history = yield* admin`select owner_resource_id::text as resource, state
           from catalog.catalog_media_assignment_revisions
           where tenant_id = ${tenantId} and assignment_id = ${originalAssignmentId}
           order by revision`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(AssignmentHistorySchema)));
+        observeOutcomes(
+          ctx,
+          'history state of the removed assignment',
+          ['ACTIVE', 'REMOVED'],
+          history.map(({ state }) => state),
+        );
+        observeOutcome(
+          ctx,
+          'history still names the first file',
+          true,
+          history.every(({ resource }) => resource === ready.resourceId),
+        );
         expect(history).toEqual([
           { resource: ready.resourceId, state: 'ACTIVE' },
           { resource: ready.resourceId, state: 'REMOVED' },
         ]);
-        expect(yield* current(variantRef)).toEqual([available(pending)]);
+        observeCurrent(ctx, 'variant after the replacement', [available(pending)], yield* current(variantRef));
         const kept = yield* admin`select processing_status as status from core.media_assets
           where tenant_id = ${tenantId} and media_asset_id = ${ready.resourceId}`;
-        expect(kept).toEqual([{ status: 'ready' }]);
+        observeOutcomes(
+          ctx,
+          'replaced file in Core',
+          ['ready'],
+          kept.map((row) => String(row['status'])),
+        );
         return yield* Effect.void;
       }),
     ).pipe(Effect.provide(services)),

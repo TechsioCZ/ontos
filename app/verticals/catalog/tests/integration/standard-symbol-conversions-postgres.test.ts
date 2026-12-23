@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- The migration under test is read as its own SQL file; expires: 2027-03-31.
-import { readFileSync } from 'node:fs';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
@@ -46,13 +46,10 @@ import type { CatalogSearchValueRows } from '../../src/persistence/catalog-searc
 import { readDiscoveryPublicProfile } from '../../src/persistence/discovery-field-authority.ts';
 
 // The whole migration that records Catalog's standard symbol facts, statement by statement.
-const migration = readFileSync(
-  new URL('../../drizzle/20261217123903_standard-symbol-conversions/migration.sql', import.meta.url),
-  'utf-8',
-)
-  .split('--> statement-breakpoint')
-  .map((statement) => statement.trim())
-  .filter((statement) => statement.length > 0);
+const migration = readMigrationStatements(
+  new URL('../../drizzle/', import.meta.url),
+  '20261217123903_standard-symbol-conversions',
+).map((statement) => statement.trim());
 const seed = migration.find((statement) => statement.startsWith('INSERT INTO')) ?? '';
 const past = new Date('2020-01-01T00:00:00.000Z');
 const day = 86_400_000;

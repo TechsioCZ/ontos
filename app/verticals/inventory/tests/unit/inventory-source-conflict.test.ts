@@ -347,7 +347,10 @@ const makeConflictAwareImportHarness = (
           Ref.get(entries).pipe(
             Effect.map((current) => current.filter((entry) => entry.outcome.status === 'ACCEPTED')),
           ),
+        readUnresolvedHistory: () => Effect.succeed([]),
       },
+      overwriteOnHand: () => Effect.void,
+      readOnHand: () => Effect.die('preflight conflict must not read on hand'),
       readPositionOnHand: () => Effect.die('independent observations do not check staff currentness'),
     });
     return {

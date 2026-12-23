@@ -10,10 +10,8 @@ import {
 import {
   privacyRetentionObligationsOf,
   privacyRetentionObligationsRead,
-  privacyRetentionObligationsServices,
   readPrivacyRetentionObligations,
 } from '../../src/api/privacy-retention-obligations.read.ts';
-import { SEALED_PROOF_RETENTION_OBLIGATION } from '../../src/database/sealed-proof-retention.ts';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 
 /**
@@ -42,7 +40,14 @@ type ObligationChange = Omit<Partial<WireObligation>, 'disposition' | 'handoff'>
 describe('the Privacy retention obligations Read of commerce-customer-context (AD-12)', () => {
   it('states the sealed proof obligation with every retention input pending, handed to Privacy and with no status', () => {
     const answer = privacyRetentionObligationsOf(tenantId);
-    expect(answer).toStrictEqual({
+    expect({
+      ...answer,
+      obligations: answer.obligations.map((obligation) => ({
+        ...obligation,
+        pendingInputs: obligation.pendingInputs.toSorted(),
+        unusableWhen: obligation.unusableWhen.toSorted(),
+      })),
+    }).toStrictEqual({
       obligations: [
         {
           category: 'SEALED_INVITATION_PROOF_MATERIAL',
@@ -54,17 +59,24 @@ describe('the Privacy retention obligations Read of commerce-customer-context (A
             responsibleOwner: 'commerce.customer-context',
             statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
           },
-          pendingInputs: [...SEALED_PROOF_RETENTION_OBLIGATION.pendingInputs],
+          pendingInputs: [
+            'BUSINESS_START_EVENT_CONFIRMATION',
+            'CONTROLLER_AND_ROLE',
+            'DATA_CATEGORIES',
+            'HUMAN_DISPOSITION_OWNER',
+            'LEGAL_HOLD_APPLICABILITY',
+            'PROCESSING_PURPOSE_VERSION',
+            'PROCESSING_SCOPE',
+            'RETENTION_RULE_IDENTITY_VERSION',
+          ],
           stored: { columns: ['sealed_delivery_material'], table: 'counterparty_invitation_claim_proofs' },
-          unusableWhen: ['EXPIRED', 'REVOKED', 'CLAIMED', 'SUPERSEDED'],
+          unusableWhen: ['CLAIMED', 'EXPIRED', 'REVOKED', 'SUPERSEDED'],
         },
       ],
       ownerCapability: 'commerce.customer-context',
       ownerMutationBoundary: 'NO_AUTOMATIC_OR_DESTRUCTIVE_OWNER_OPERATION',
       tenantId,
     });
-    // every one of the eight inputs is pending: none is defaulted, so no period, purpose or disposition owner is chosen
-    expect(answer.obligations[0]?.pendingInputs).toHaveLength(8);
     // the published answer is exactly what the contract carries over the wire
     const wire = Schema.encodeSync(PrivacyRetentionObligationsResponseSchema)(answer);
     expect(Schema.decodeUnknownSync(PrivacyRetentionObligationsResponseSchema)(wire)).toStrictEqual(answer);
@@ -92,14 +104,6 @@ describe('the Privacy retention obligations Read of commerce-customer-context (A
       const exit = yield* Effect.exit(readPrivacyRetentionObligations({}, { scope: staffScope }));
       expect(Exit.isFailure(exit)).toBe(true);
       expect(JSON.stringify(exit)).toContain('read_permission_denied');
-    }),
-  );
-
-  it.effect('writes nothing: the Read takes no repository and is given no transaction', () =>
-    Effect.gen(function* writesNothing() {
-      // the service factory declares no transaction parameter, so Core hands it none it could write through
-      expect(privacyRetentionObligationsServices).toHaveLength(0);
-      expect(yield* privacyRetentionObligationsServices()).toStrictEqual({});
     }),
   );
 

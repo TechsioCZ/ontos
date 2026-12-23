@@ -12,7 +12,7 @@ import {
   SignedInStorefrontDiscoveryContextRequestSchema,
   SignedInStorefrontDiscoveryContextResponseSchema,
 } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -119,7 +119,7 @@ const tuple = {
 /** An owner change a test may set later; none at the start. */
 const noChange = <Change extends string>(): Change | undefined => undefined;
 
-const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
+const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(recheck = Effect.void) {
   yield* TestClock.setTime(millis);
   const state = {
     active: true,
@@ -346,7 +346,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
             } as const;
             return Effect.succeed({ _tag: 'Ok', value } as const);
           }
-          return Effect.succeed({
+          return Effect.as(legs === 2 ? recheck : Effect.void, {
             _tag: 'Ok',
             value: {
               ...input,
@@ -537,6 +537,22 @@ it.effect(
       expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
       expect(state.coreReads).toBe(0);
     }),
+);
+
+it.effect('checks Core during the Registry recheck but still catches a grant revoked before it returns', () =>
+  Effect.gen(function* revokeDuringRecheck() {
+    const started = yield* Deferred.make<boolean>();
+    const { state, token, verify } = yield* fixture(
+      Deferred.succeed(started, true).pipe(Effect.andThen(Effect.sleep('1 second'))),
+    );
+    const pending = yield* verify(token).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* TestClock.adjust(500);
+    expect(state.coreReads).toBe(1);
+    state.granted = false;
+    yield* TestClock.adjust(500);
+    expect(yield* Fiber.join(pending)).toEqual({ outcome: 'DENIED' });
+  }),
 );
 
 it.effect('loses admission on session, Core, binding, grant, profile or either commercial owner changing', () =>

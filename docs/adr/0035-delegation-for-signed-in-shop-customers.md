@@ -4,6 +4,12 @@ status: accepted
 
 # ADR-0035: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
 
+> **Amendment, 19 December 2026.** The Product Owner chose to retain the narrow Pricing → Promotion pair
+> ([#1906](https://github.com/TechsioCZ/ontos/issues/1906), Q1 A) and to keep customer delegation single-hop
+> (Q2 A). See the [security disposition](#amendment-19-december-2026-pricing-to-promotion) and
+> [ADR-0041](0041-storefront-principle-of-one-endpoint.md#customer-bound-purchase-composition).
+> Production opt-in still requires security sign-off; this is not a release authorization.
+
 > **Status, 3 December 2026.** `accepted`: approved by the user as Product Owner on 3 December 2026 (chat instruction in the implementing session: "ADR-0035 ok, approve"). No separate person has security-reviewed the Pricing relay; the residual risks listed below stay open and are accepted by that approval.
 
 Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), and reduced on 2 December
@@ -41,8 +47,9 @@ storefront's client with Core and Shell's own configuration.**
   Tenant and one destination. Pricing's relay needs a grant that also names it as the source
   ([ADR-0036](0036-display-price-before-a-cart.md)); since the amendment of 8 December 2026 every pair's
   grant must name its source.
-- **Reviewed pairs in code:** for a display price ([ADR-0036](0036-display-price-before-a-cart.md)),
-  `pricing` to `commerce-customer-context`, `catalog` and `commerce-market-catalog`; since the amendments of
+- **Fixed pairs in code (subject to the security disposition of each pair):** for a display price ([ADR-0036](0036-display-price-before-a-cart.md)),
+  `pricing` to `commerce-customer-context`, `catalog`, `commerce-market-catalog` and (when installed)
+  `promotion` (19 December 2026 amendment); since the amendments of
   8 December 2026, `commerce-customer-context` to `payment-term-catalog` (a Retail payment term preference) and to
   `party-registry` (an invitation's contact), and `privacy` to `commerce-customer-context` (the customer's own
   Consent). Configuration cannot add a pair.
@@ -92,8 +99,9 @@ storefront's client with Core and Shell's own configuration.**
   edge, but does not by itself stop a relay within an already issued assertion's window.
 - Each relay costs one authentication owner call.
 
-- **Pricing's three pairs** are what a relayed customer can reach in Customer Context, Catalog and
-  Market Catalog; [ADR-0036](0036-display-price-before-a-cart.md#consequences-and-residual-risk) states it.
+- **Pricing's four pairs** are bounded by the receiving operations in Customer Context, Catalog, Market Catalog
+  and Promotion; [ADR-0036](0036-display-price-before-a-cart.md#consequences-and-residual-risk) and the
+  Promotion amendment below state their surfaces and release conditions.
 
 ## Considered options
 
@@ -218,3 +226,56 @@ customer is, and Privacy's own decision would rest on a fact it never observed.
 Privacy's module credential can learn, for a customer whose assertion it was handed, whether that customer is bound
 to a profile and which Party the profile belongs to. Privacy uses this only to match its own Data Subjects and
 publishes neither.
+
+## Amendment, 19 December 2026: Pricing to Promotion
+
+**Accepted product direction (Q1 A, #1906): retain the existing pair `pricing` → `promotion` for the
+Current Promotion proof used by signed-in display pricing when Promotion is installed.** The pair was
+introduced in #1808; removing it would make an otherwise ordinary signed-in price unavailable even when
+no offer applies. This amendment records the Product Owner's choice in chat on 19 December 2026.
+It approves neither more customer pairs nor the use of this pair for a Cart write, proof issuance,
+shipping entitlement or purchase commitment.
+
+**Source review, 19 December 2026.** Reviewed against
+[main `db4ee83f`](https://github.com/TechsioCZ/ontos/tree/db4ee83fc21d32611bf5edb40cd9927ab43bf32f).
+This was a static agent review, not an independent security audit or a new runtime test.
+
+- Shell's [fixed pairs and admission](../../app/apps/shell-super-app/api/auth/gateway-delegation-external-session.ts)
+  require an installed source and destination, the original customer assertion for the same Tenant, Legal Entity and
+  trusted Storefront, and exactly one named opt-in for `sourceAudience: "pricing"`,
+  `targetAudience: "promotion"`. The Current binding and session are revalidated; a delegated assertion,
+  operation-restricted assertion or tenant-only relay is refused. No special signing or second customer hop is added.
+- Promotion's [receiving verifier](../../app/verticals/promotion/api/auth/action-principal.ts) accepts the Commerce
+  namespace for its own audience. Its [surface test](../../app/verticals/promotion/tests/unit/pricing-delegation-surface.test.ts)
+  pins exactly two entries admitting Pricing: `commerce.promotion.api.verify-promotion-proof` under `identity`
+  and `commerce.promotion.issue-promotion-proof` under `rights`. The latter requires its own capability
+  (`commerce.promotion.promotion-proof.issue`); ordinary shop portal roles must never grant it. The price read
+  uses the former only.
+- [Pricing's owner adapter](../../app/verticals/pricing/src/integrations/promotion-owner.ts) binds its request to
+  the decision's scope, currency, context and occurrences. The [display request builder](../../app/verticals/pricing/src/services/promotion-application.service.ts)
+  supplies no voucher choice and the read receives no handle. Promotion returns the Current merchandise proof
+  or a positively established `NO_APPLICABLE_OFFER`; an unavailable owner is not absence. The
+  [historical #1808 evidence](../../app/docs/evidence/1773/1808.md#audit-remediation-lane-r05-pr-2239-2026-12-12)
+  records the red/green installed-Promotion no-offer case and the surface test.
+- **Residual subject-binding risk:** the [verify Read](../../app/verticals/promotion/src/api/verify-promotion-proof.read.ts)
+  checks trusted Tenant and Selling Legal Entity and verifies the exact purchase or handle, but does not independently
+  tie the request's purchasing context to the relayed Principal or Storefront. The module-audience relay is not
+  operation- or purchase-restricted, and the same Read also accepts voucher choices and existing proof handles.
+  The normal Pricing display adapter constrains its request; this is not an owner-side denial of a substituted
+  same-company purchase from compromised Pricing. The surface test pins declarations, not those negative cases.
+  The earlier residual risks of ADR-0035 also remain.
+
+**Release disposition: dormant, not security-signed-off.** Keep the code pair and its narrow use. Before enabling
+the separate named grant, #1808 / #894 must record a named security reviewer, date and source, and demonstrate
+actual Shell/owner admission and denial for the wrong source, target, Tenant, company, expired/revoked session,
+second hop and issue Action. Verify that a substituted customer/context, foreign purchase or handle and arbitrary
+voucher choices cannot expose another customer's data through the relayed Read; narrow admission or verify the
+customer-bound evidence at the owner if these cases are not refused. Record the review of any residual trust in
+Pricing explicitly. Do not configure production grants before the required sign-off and do not conflate this
+product decision with it. The [operator runbook](../runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog)
+remains the opt-in procedure.
+
+For purchase preparation and subsequent consumers, [ADR-0041](0041-storefront-principle-of-one-endpoint.md#customer-bound-purchase-composition)
+defines the accepted composition direction. No second customer relay is permitted. Any additional pair or
+expanded receiver surface requires its own review under this ADR; a workload may establish only facts admitted
+under its own authority, never act as a substitute customer.

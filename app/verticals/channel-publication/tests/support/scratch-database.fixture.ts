@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { Context, Effect, Layer, Redacted, Scope } from 'effect';
@@ -11,20 +11,7 @@ import { SecureRandom } from 'effect/crypto';
  */
 
 const MIGRATIONS = new URL('../../drizzle/', import.meta.url);
-const STATEMENT_BREAKPOINT = '--> statement-breakpoint';
-
-/** The vertical's migration statements in folder order, split exactly where Drizzle splits them. */
-const migrationStatements = (): readonly string[] =>
-  readdirSync(MIGRATIONS, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .toSorted()
-    .flatMap((folder) =>
-      readFileSync(new URL(`${folder}/migration.sql`, MIGRATIONS), 'utf-8')
-        .split(STATEMENT_BREAKPOINT)
-        .map((statement) => statement.trim())
-        .filter((statement) => statement.length > 0),
-    );
+const migrationStatements = () => readMigrationStatements(MIGRATIONS).map((statement) => statement.trim());
 
 const databaseUrl = (connectionString: string, database: string): string => {
   const url = new URL(connectionString);

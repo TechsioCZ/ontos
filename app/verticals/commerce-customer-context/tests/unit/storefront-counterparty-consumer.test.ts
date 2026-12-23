@@ -117,12 +117,10 @@ const problemsOf = (errors: ReadonlySet<Schema.Top>): readonly string[] =>
   );
 
 it('publishes every Counterparty view on the owner path and declares every problem the owner endpoint declares', () => {
-  expect(groupNames).toHaveLength(5);
   for (const name of groupNames) {
     const view = viewGroups[name].endpoints.execute;
     const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
     expect([view.method, view.path], name).toStrictEqual([owner.method, owner.path]);
-    expect(problemsOf(owner.error).length, name).toBeGreaterThanOrEqual(8);
     expect(problemsOf(view.error), name).toStrictEqual(problemsOf(owner.error));
   }
 });

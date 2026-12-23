@@ -319,7 +319,7 @@ const admitGuest = Effect.fn('GuestStorefrontDiscoveryContextRead.run')(function
     bootstrap.value,
     context,
     evaluatedAt,
-    eligible,
+    Effect.succeed(eligible),
     policyFor(context, evaluatedAt, sellerId, policy),
   ).pipe(timeGuestDiscoveryPhase('resolve'));
   if (result.marketResolution.outcome === 'MARKET_ELIGIBILITY_UNAVAILABLE') {

@@ -48,7 +48,7 @@ import { Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema } from 'e
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
@@ -167,7 +167,12 @@ const reclamationFixture = Effect.gen(function* reclamationFixture() {
     }).pipe(Effect.orDie),
   );
 
-  const { options } = discoveryDefaultsV1;
+  // The Tenant is new and never saves a configuration: its lanes are those of the current business defaults.
+  const currentDefaults = BusinessDefaultsCatalog.documents.get(BusinessDefaultsCatalog.currentVersion);
+  if (currentDefaults === undefined) {
+    return yield* Effect.die('The defaults catalog names no current document');
+  }
+  const { options } = currentDefaults;
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'PRODUCTS',

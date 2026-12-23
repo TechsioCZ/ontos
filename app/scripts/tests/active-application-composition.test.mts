@@ -10,6 +10,7 @@ import {
   applicationCompositionRevision,
   assertNoConflictingPublication,
   deriveActiveApplicationCompositionSnapshot,
+  deriveApplicationComposition,
   encodeActiveApplicationCompositionSnapshot,
 } from '../active-application-composition.mts';
 import type {
@@ -134,6 +135,7 @@ interface KitSharedEntry {
 const PARTY_REGISTRY = 'party-registry';
 const PARTY_REMOTE = 'verticalPartyRegistry';
 const CUSTOMER_CONTEXT = 'commerce-customer-context';
+const CUSTOMER_CONTEXT_MODULE = 'commerce.customer-context';
 const PARTY_MODULE = 'party.registry';
 const PAGE_EXPOSE = './PageContacts';
 const SHELL_MANIFEST_URL = 'https://shell.example/mf-manifest.json';
@@ -166,7 +168,7 @@ const customerContext: ObservedModuleDeployment = {
     moduleContract({
       appId: CUSTOMER_CONTEXT,
       components: [],
-      moduleId: 'commerce.customer-context',
+      moduleId: CUSTOMER_CONTEXT_MODULE,
       search: [],
     }),
   ),
@@ -192,13 +194,33 @@ const observation = (modules: readonly ObservedModuleDeployment[]): ActiveApplic
   validity: ACTIVE_APPLICATION_COMPOSITION_POLICY.validity,
 });
 
+it.effect('derives expected content from pinned local bytes without creating observation or freshness evidence', () =>
+  Effect.gen(function* derivesPlanningContent() {
+    const observed = observation([partyRegistry, customerContext]);
+    const expected = yield* deriveApplicationComposition({
+      environment: observed.environment,
+      modules: observed.modules,
+      shell: observed.shell,
+    });
+    const snapshot = yield* deriveActiveApplicationCompositionSnapshot(observed);
+    expect(expected).toEqual(snapshot.composition);
+    expect(expected).not.toHaveProperty('observedAt');
+    expect(expected).not.toHaveProperty('validUntil');
+    const later = yield* deriveActiveApplicationCompositionSnapshot({
+      ...observed,
+      observedAt: DateTime.add(observed.observedAt, { hours: 1 }),
+    });
+    expect(later.composition).toEqual(expected);
+  }),
+);
+
 it.effect('derives a schema-valid snapshot of the complete browser and server-only inventory', () =>
   Effect.gen(function* derivesCompleteInventory() {
     const snapshot = yield* deriveActiveApplicationCompositionSnapshot(observation([partyRegistry, customerContext]));
     const { composition } = snapshot;
 
     expect(composition.modules.map(({ federation, moduleId }) => [moduleId, federation.execution])).toEqual([
-      ['commerce.customer-context', 'server'],
+      [CUSTOMER_CONTEXT_MODULE, 'server'],
       [PARTY_MODULE, 'browser'],
     ]);
     expect(composition.shell.contributionAbi).toEqual(ONTOS_SHELL_CONTRIBUTION_ABI);
@@ -299,6 +321,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
       deriveActiveApplicationCompositionSnapshot(observation([{ ...customerContext, appId: 'pricing' }])),
     );
     expect(misidentified.reason).toBe('invalid_observation');
+    expect(misidentified.message).toMatch(/identifies commerce-customer-context, not pricing/u);
 
     const incompatibleShell = observation([partyRegistry]);
     const shellWithOldReact = {
@@ -314,6 +337,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
     };
     const incompatible = yield* Effect.flip(deriveActiveApplicationCompositionSnapshot(shellWithOldReact));
     expect(incompatible.reason).toBe('invalid_observation');
+    expect(incompatible.message).toMatch(/share @modern-js\/plugin-i18n\/runtime as one versioned singleton/u);
 
     const olderReactShell = {
       ...incompatibleShell,
@@ -330,6 +354,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
     };
     const olderReact = yield* Effect.flip(deriveActiveApplicationCompositionSnapshot(olderReactShell));
     expect(olderReact.reason).toBe('invalid_observation');
+    expect(olderReact.message).toMatch(/valid Application Composition/u);
 
     const unsharedReact = observation([
       {
@@ -343,6 +368,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
     ]);
     const unshared = yield* Effect.flip(deriveActiveApplicationCompositionSnapshot(unsharedReact));
     expect(unshared.reason).toBe('invalid_observation');
+    expect(unshared.message).toMatch(/does not share react as one versioned singleton/u);
 
     const noKitFiles: KitFallbackFiles = { css: { async: [], sync: [] }, js: { async: [], sync: [] } };
     const remoteWithKit = (kit: readonly KitSharedEntry[]) =>
@@ -381,6 +407,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
       ),
     );
     expect(kitCopy.reason).toBe('invalid_observation');
+    expect(kitCopy.message).toMatch(/share @techsio\/ui-kit as one versioned singleton provided by the Shell/u);
 
     const mixedKit = yield* Effect.flip(
       deriveActiveApplicationCompositionSnapshot(
@@ -391,6 +418,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
       ),
     );
     expect(mixedKit.reason).toBe('invalid_observation');
+    expect(mixedKit.message).toMatch(/share @techsio\/ui-kit as one versioned singleton/u);
 
     const olderKit = yield* Effect.flip(
       deriveActiveApplicationCompositionSnapshot(
@@ -398,6 +426,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
       ),
     );
     expect(olderKit.reason).toBe('invalid_observation');
+    expect(olderKit.message).toMatch(/valid Application Composition/u);
 
     const withoutI18n = observation([
       {
@@ -469,3 +498,58 @@ it('reads quoted Zerops env-file values', () => {
   expect(environment.get('PLAIN')).toBe('value');
   expect(environment.has('invalid')).toBe(false);
 });
+
+it.effect('publishes exact intrinsic dependencies and capabilities from observed owner requirements', () =>
+  Effect.gen(function* publisherDerivesOwnerRequirements() {
+    const base = moduleContract({
+      appId: CUSTOMER_CONTEXT,
+      components: [],
+      moduleId: CUSTOMER_CONTEXT_MODULE,
+      search: [],
+    });
+    const requiredCapability = { id: 'fixture.intrinsic-compatibility', version: '1' };
+    const declared = {
+      ...customerContext,
+      contract: artifact(customerContext.contract.url, {
+        ...base,
+        manifest: {
+          ...base.manifest,
+          requirements: {
+            coreCapabilities: [requiredCapability],
+            intrinsic: [{ moduleId: PARTY_MODULE, requiredOperations: [] }],
+            operations: [],
+            schemaVersion: '1',
+          },
+        },
+      }),
+    };
+    const input = observation([partyRegistry, declared]);
+    const fixtureRuntime = createShellRuntimeContract('shell-immutable-build');
+    const trustedFixture = {
+      ...input,
+      shell: {
+        ...input.shell,
+        runtimeContract: artifact(input.shell.runtimeContract.url, {
+          ...fixtureRuntime,
+          coreCapabilities: [requiredCapability],
+        }),
+      },
+    };
+    const snapshot = yield* deriveActiveApplicationCompositionSnapshot(trustedFixture);
+    const consumer = snapshot.composition.modules.find(({ moduleId }) => moduleId === CUSTOMER_CONTEXT_MODULE);
+    expect(consumer?.dependencies).toEqual([PARTY_MODULE]);
+    expect(consumer?.requiredCoreCapabilities).toEqual([requiredCapability]);
+    const missing = yield* Effect.flip(
+      deriveActiveApplicationCompositionSnapshot({ ...trustedFixture, modules: [declared] }),
+    );
+    expect(missing.reason).toBe('invalid_observation');
+    const missingCause = yield* Schema.decodeUnknownEffect(Schema.Struct({ reason: Schema.String }))(missing.cause);
+    expect(missingCause.reason).toMatch(/dependency party.registry/u);
+    const missingCapability = yield* Effect.flip(deriveActiveApplicationCompositionSnapshot(input));
+    expect(missingCapability.reason).toBe('invalid_observation');
+    const missingCapabilityCause = yield* Schema.decodeUnknownEffect(Schema.Struct({ reason: Schema.String }))(
+      missingCapability.cause,
+    );
+    expect(missingCapabilityCause.reason).toMatch(/Core capability/u);
+  }),
+);

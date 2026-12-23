@@ -1,15 +1,24 @@
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Match, Option, Schema } from 'effect';
 import type { Duration } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
-import { SaveStorefrontSearchLexiconDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-lexicon-draft.ts';
+import { ActivateTenantSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-tenant-search-configuration.ts';
+import { ValidateTenantSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
+import { executeActivateTenantSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-tenant-search-configuration-action-client.ts';
+import { executeValidateTenantSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-tenant-search-configuration-action-client.ts';
+import { executeSaveTenantSearchLexiconDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-tenant-search-lexicon-draft-action-client.ts';
+import {
+  SaveStorefrontSearchLexiconDraftPayloadSchema,
+  SaveTenantSearchLexiconDraftPayloadSchema,
+} from '../../verticals/commerce-search/shared/actions/save-search-lexicon-draft.ts';
 import type { ConfigurationView } from '../../verticals/commerce-search/shared/configuration-contracts.ts';
 import { SearchOptionsSchema } from '../../verticals/commerce-search/shared/configuration/policy.ts';
 import { executeSaveStorefrontSearchLexiconDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-lexicon-draft-action-client.ts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import type { StaffSession } from '../search-local/session.mts';
+import { PEER_NEED } from './config.mts';
 import { layerFingerprint, liveConfigurationOwner, storefrontLayer } from './configuration.mts';
 import type { ConfigurationOwner } from './configuration.mts';
 import type { DrillProbe } from './drill.mts';
@@ -17,6 +26,8 @@ import { httpStatusField } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
 import { pollPage, questionFor, textMechanisms } from './product-hits.mts';
 import type { Judgement, ProductPage } from './product-hits.mts';
+import { languageSwitches } from './language.mts';
+import { blockSynonym, proveSynonymTier, synonymMarker } from './relevance.mts';
 import { check, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
 import { STOREFRONT_LOCALE, idempotencyKey, refusalFields } from './seed.mts';
@@ -35,6 +46,7 @@ import { STOREFRONT_LOCALE, idempotencyKey, refusalFields } from './seed.mts';
 
 const PHASE = 'configuration';
 const STOREFRONT = 'STOREFRONT' as const;
+const tenantTarget = { kind: 'TENANT' } as const;
 const LEXICON_STEP = 'lexicon';
 
 type OwnerCall<A> = Effect.Effect<A, HarnessStepError, HttpClient.HttpClient | SecureRandom.SecureRandom>;
@@ -46,7 +58,19 @@ export type SaveLexiconCandidate = typeof SaveStorefrontSearchLexiconDraftPayloa
 
 /** The Commerce Search owner as the Lexicon lifecycle uses it: the configuration reads and Actions, and the Lexicon save. */
 export interface LexiconOwner extends Pick<ConfigurationOwner, 'activate' | 'current' | 'revision' | 'validate'> {
+  readonly activateTenant: (
+    candidate: typeof ActivateTenantSearchConfigurationPayloadSchema.Encoded,
+    step: string,
+  ) => ReturnType<ConfigurationOwner['activate']>;
   readonly saveLexicon: (candidate: SaveLexiconCandidate, step: string) => OwnerCall<SaveResult>;
+  readonly saveTenant: (
+    candidate: typeof SaveTenantSearchLexiconDraftPayloadSchema.Encoded,
+    step: string,
+  ) => OwnerCall<SaveResult>;
+  readonly validateTenant: (
+    candidate: typeof ValidateTenantSearchConfigurationPayloadSchema.Encoded,
+    step: string,
+  ) => ReturnType<ConfigurationOwner['validate']>;
 }
 
 /** The run's own alias: a word no record of the Demo carries, and never the start of a run marker. */
@@ -54,6 +78,9 @@ export const synonymAlias = (token: string) => `sopka${token}`;
 export const synonymRuleId = (token: string) => `search-dev-proof-${token}`;
 
 export interface LexiconInput {
+  readonly ladder?: { readonly query: string; readonly served: ReadonlyMap<string, { readonly productId: string }> };
+  readonly other?: GuestRead | undefined;
+  readonly overrideTarget?: LexiconInput['target'] | undefined;
   readonly owner: LexiconOwner;
   /** demo-owner: the principal every Lexicon revision of the run must name. */
   readonly principalId: string;
@@ -68,10 +95,20 @@ export interface LexiconInput {
 const note = (step: string, verdict: ProofVerdict, expected: string, fields: ProofFields = {}) =>
   record(check(PHASE, `${LEXICON_STEP}: ${step}`, verdict, { expected, fields }));
 
-/** Runs an owner call; a refusal is recorded as the step's FAIL and answers none. */
-const attempt = <A,>(step: string, expected: string, call: OwnerCall<A>) =>
+/**
+ * Runs an owner call; a refusal is recorded as the step's FAIL and answers none. A Forbidden refusal is demo-owner's
+ * missing right (BLOCKED), except while undoing: the same Actions already succeeded, so there it FAILs.
+ */
+const attempt = <A,>(step: string, expected: string, call: OwnerCall<A>, undo = false) =>
   Effect.matchEffect(call, {
-    onFailure: (error) => note(step, 'FAIL', expected, refusalFields(error)).pipe(Effect.as(Option.none<A>())),
+    onFailure: (error) => {
+      const missing = Match.value(error.outcome).pipe(
+        Match.tag('CapabilityMissing', 'Blocked', () => true),
+        Match.tag('OwnerRefused', ({ reason }) => !undo && /^[A-Za-z]+ForbiddenProblem(?:$|:)/u.test(reason)),
+        Match.orElse(() => false),
+      );
+      return note(step, missing ? 'BLOCKED' : 'FAIL', expected, refusalFields(error)).pipe(Effect.as(Option.none<A>()));
+    },
     onSuccess: (value) => Effect.succeed(Option.some(value)),
   });
 
@@ -80,7 +117,7 @@ interface Baseline {
   readonly view: ActiveView;
 }
 
-const readBaseline = (input: LexiconInput) =>
+const readBaseline = (input: LexiconInput, ranking = false) =>
   Effect.gen(function* baseline() {
     const step = 'read the active storefront configuration with no Lexicon rule';
     const expected =
@@ -88,6 +125,9 @@ const readBaseline = (input: LexiconInput) =>
       'fingerprint its storefront options layer alone reproduces';
     const view = yield* attempt(step, expected, input.owner.current);
     if (Option.isNone(view)) {
+      if (ranking) {
+        yield* blockSynonym('demo-owner rights to read the current storefront configuration');
+      }
       return Option.none<Baseline>();
     }
     const active = view.value;
@@ -98,20 +138,32 @@ const readBaseline = (input: LexiconInput) =>
       active.scope.languageTag !== STOREFRONT_LOCALE
     ) {
       yield* note(step, 'FAIL', expected, { active: 'activationId' in active });
+      if (ranking) {
+        yield* blockSynonym('an active configuration for this storefront and language');
+      }
       return Option.none<Baseline>();
     }
     const fields = { draftVersion: active.draftVersion, generation: active.generation };
     if (!active.options.synonymsEnabled) {
       yield* note(step, 'BLOCKED', expected, { ...fields, synonymsEnabled: false });
+      if (ranking) {
+        yield* blockSynonym('storefront synonyms switched on');
+      }
       return Option.none<Baseline>();
     }
     const head = yield* attempt(step, expected, input.owner.revision(active.draftVersion));
     if (Option.isNone(head)) {
+      if (ranking) {
+        yield* blockSynonym('demo-owner rights to read the current revision');
+      }
       return Option.none<Baseline>();
     }
     if (Option.isNone(head.value) || head.value.value.revisionId !== active.revisionId) {
       // Someone's pending draft: saving over it would lose their work. Nothing is changed.
       yield* note(step, 'BLOCKED', expected, { ...fields, pendingDraft: true });
+      if (ranking) {
+        yield* blockSynonym('the active revision as draft head');
+      }
       return Option.none<Baseline>();
     }
     const layer = storefrontLayer(active, input.storefrontAppId);
@@ -121,6 +173,9 @@ const readBaseline = (input: LexiconInput) =>
     if (reproduced !== head.value.value.fingerprint) {
       // Other layers, Lexicon rules or Merchandising: an emptied storefront Lexicon could not restore them exactly.
       yield* note(step, 'BLOCKED', expected, { ...fields, reproduced: false });
+      if (ranking) {
+        yield* blockSynonym('a storefront options layer that reproduces the original fingerprint');
+      }
       return Option.none<Baseline>();
     }
     yield* note(step, 'PASS', expected, { ...fields, reproduced: true, synonymsEnabled: true });
@@ -198,6 +253,7 @@ const activateEdit = (
     readonly changes: SaveLexiconCandidate['changes'];
     readonly draftVersion: number;
     readonly generation: number;
+    readonly tenant?: boolean;
   },
   label: string,
 ) =>
@@ -206,10 +262,15 @@ const activateEdit = (
     const saved = yield* attempt(
       saveStep,
       'the next draft version as a new revision',
-      input.owner.saveLexicon(
-        { changes: edit.changes, expectedDraftVersion: edit.draftVersion, target: target(input) },
-        `${LEXICON_STEP} ${saveStep}`,
-      ),
+      edit.tenant === true
+        ? input.owner.saveTenant(
+            { changes: edit.changes, expectedDraftVersion: edit.draftVersion, target: tenantTarget },
+            `${LEXICON_STEP} ${saveStep}`,
+          )
+        : input.owner.saveLexicon(
+            { changes: edit.changes, expectedDraftVersion: edit.draftVersion, target: target(input) },
+            `${LEXICON_STEP} ${saveStep}`,
+          ),
     );
     if (Option.isNone(saved)) {
       return Option.none<{ readonly draftVersion: number; readonly generation: number }>();
@@ -240,10 +301,15 @@ const activateEdit = (
     const validated = yield* attempt(
       validateStep,
       'READY for exactly this draft at the active generation',
-      input.owner.validate(
-        { expectedGeneration: edit.generation, revisionId: saved.value.revisionId, target: target(input) },
-        `${LEXICON_STEP} ${validateStep}`,
-      ),
+      edit.tenant === true
+        ? input.owner.validateTenant(
+            { expectedGeneration: edit.generation, revisionId: saved.value.revisionId, target: tenantTarget },
+            `${LEXICON_STEP} ${validateStep}`,
+          )
+        : input.owner.validate(
+            { expectedGeneration: edit.generation, revisionId: saved.value.revisionId, target: target(input) },
+            `${LEXICON_STEP} ${validateStep}`,
+          ),
     );
     if (Option.isNone(validated)) {
       return Option.none();
@@ -260,21 +326,21 @@ const activateEdit = (
       return Option.none();
     }
     const activateStep = `activate the draft that ${label}`;
+    const candidate = {
+      expectedGeneration: edit.generation,
+      operation: {
+        kind: 'ACTIVATE' as const,
+        revisionId: saved.value.revisionId,
+        validationId: validated.value.validationId,
+      },
+    };
+    const actionStep = `${LEXICON_STEP} ${activateStep}`;
     const activated = yield* attempt(
       activateStep,
       'the draft active at the next generation',
-      input.owner.activate(
-        {
-          expectedGeneration: edit.generation,
-          operation: {
-            kind: 'ACTIVATE',
-            revisionId: saved.value.revisionId,
-            validationId: validated.value.validationId,
-          },
-          storefrontAppId: input.storefrontAppId,
-        },
-        `${LEXICON_STEP} ${activateStep}`,
-      ),
+      edit.tenant === true
+        ? input.owner.activateTenant(candidate, actionStep)
+        : input.owner.activate({ ...candidate, storefrontAppId: input.storefrontAppId }, actionStep),
     );
     if (Option.isNone(activated)) {
       return Option.none();
@@ -289,18 +355,84 @@ const activateEdit = (
       : Option.none();
   });
 
+const emptyAlias = (page: ProductPage): Judgement => ({
+  fields: { complete: page.complete, hits: page.hits.length },
+  passes: page.complete && page.hits.length === 0,
+});
+const secondNeed = `${PEER_NEED.storefront} serving the run Product in Czech`;
+const isolated = 'storefront alias does not expand on second storefront';
+const isolatedOverride = 'second storefront keeps the tenant synonym under Demo override';
+const overrideStep = 'Demo override replaces the inherited synonym';
+const checkIsolated = (input: LexiconInput) =>
+  Effect.gen(function* isolation() {
+    const { other } = input;
+    if (!other) {
+      yield* note(isolated, 'BLOCKED', secondNeed);
+      return;
+    }
+    const control = yield* pollPage(
+      other,
+      'listing',
+      questionFor('listing', input.target.marker),
+      (page) => ({
+        fields: { hits: page.hits.length },
+        passes: page.hits.some((hit) => hit.productId === input.target.productId),
+      }),
+      'once',
+    );
+    if (!control.passes) {
+      yield* note(isolated, 'BLOCKED', secondNeed);
+      return;
+    }
+    const result = yield* pollPage(
+      other,
+      'listing',
+      questionFor('listing', synonymAlias(input.token)),
+      emptyAlias,
+      'once',
+    );
+    yield* note(
+      isolated,
+      result.passes ? 'PASS' : 'FAIL',
+      'complete empty alias listing on second storefront',
+      result.fields,
+    );
+  });
 /** Add → (found by synonym) → retire → (not found). Stops at the first refusal or failed observation. */
 const change = (input: LexiconInput, { view }: Baseline) =>
   Effect.gen(function* changeLexicon() {
     const rule = ruleOf(input);
     const alias = rule.from;
+    const { ladder } = input;
+    const ranking = ladder
+      ? { ...ladder, read: input.read, switches: Option.some(languageSwitches(view.options)), timeout: input.timeout }
+      : undefined;
+    const rules = [rule];
+    if (ranking) {
+      yield* proveSynonymTier(ranking, false);
+      rules.push({
+        ...rule,
+        from: `rada${ranking.query}`,
+        ruleId: `${rule.ruleId}-tier`,
+        to: [synonymMarker(ranking.query)],
+      });
+    }
+    const additions = rules.map((item) => ({ kind: 'ADD' as const, rule: item }));
     const added = yield* activateEdit(
       input,
-      { changes: [{ kind: 'ADD', rule }], draftVersion: view.draftVersion, generation: view.generation },
+      { changes: additions, draftVersion: view.draftVersion, generation: view.generation },
       `adds the synonym "${alias}" → "${input.target.marker}"`,
     );
     if (Option.isNone(added)) {
+      if (ranking) {
+        yield* blockSynonym(
+          'demo-owner rights to save, validate and activate the storefront Lexicon and a successfully activated synonym',
+        );
+      }
       return;
+    }
+    if (ranking) {
+      yield* proveSynonymTier(ranking, true);
     }
     const synonym = judgeSynonymHit(input.target.productId);
     const expectedHit = `${input.target.productId} among the hits with a SYNONYM match`;
@@ -315,15 +447,13 @@ const change = (input: LexiconInput, { view }: Baseline) =>
     if (!served) {
       return;
     }
+    yield* checkIsolated(input);
     yield* observe(input, 'full', 'the active synonym finds the run Product', expectedHit, synonym, 'once');
     yield* observe(input, 'suggestions', 'the active synonym suggests the run Product', expectedHit, synonym, 'once');
     const retired = yield* activateEdit(
       input,
       {
-        changes: [
-          { kind: 'ADD', rule },
-          { kind: 'RETIRE', ruleId: rule.ruleId },
-        ],
+        changes: [...additions, ...rules.map(({ ruleId }) => ({ kind: 'RETIRE' as const, ruleId }))],
         draftVersion: added.value.draftVersion,
         generation: added.value.generation,
       },
@@ -354,17 +484,108 @@ const change = (input: LexiconInput, { view }: Baseline) =>
 
 const sameOptions = Schema.toEquivalence(SearchOptionsSchema);
 
+type Restored = SaveResult & { readonly activationId: string };
+// Activations may only change their own target. In particular a tenant rollback cannot name
+// the original storefront activation or remove an interrupted storefront suppression.
+const clearTenant = (input: LexiconInput, current: ActiveView, view: ActiveView) =>
+  Effect.gen(function* clearLayers() {
+    const { draftVersion, generation } = current;
+    // A failed tenant save/validation has no live storefront edit. Never activate that pending tenant draft.
+    const cleared =
+      generation === view.generation
+        ? Option.some({ draftVersion, generation })
+        : yield* activateEdit(
+            input,
+            { changes: [], draftVersion, generation },
+            'clears the Demo Lexicon after the tenant probe',
+          );
+    if (Option.isNone(cleared)) {
+      return Option.none<{ readonly draftVersion: number; readonly generation: number }>();
+    }
+    return yield* activateEdit(input, { ...cleared.value, changes: [], tenant: true }, 'clears the tenant Lexicon');
+  });
+const rollbackLexicon = (
+  input: LexiconInput,
+  view: ActiveView,
+  current: ActiveView,
+  tenant: boolean,
+  step: string,
+  expected: string,
+) =>
+  Effect.gen(function* rollbackDraft() {
+    const start = tenant ? yield* clearTenant(input, current, view) : Option.some(current);
+    if (Option.isNone(start)) {
+      return Option.none<Restored>();
+    }
+    const prefix = tenant ? 'tenant proof' : LEXICON_STEP;
+    const saved = yield* attempt(
+      step,
+      expected,
+      input.owner.saveLexicon(
+        { changes: [], expectedDraftVersion: start.value.draftVersion, target: target(input) },
+        `${prefix} restore: save the storefront Lexicon empty`,
+      ),
+      true,
+    );
+    if (Option.isNone(saved)) {
+      return Option.none<Restored>();
+    }
+    const { generation: expectedGeneration } = start.value;
+    const { revisionId } = saved.value;
+    const validated = yield* attempt(
+      step,
+      expected,
+      input.owner.validate(
+        { expectedGeneration, revisionId, target: target(input) },
+        `${prefix} restore: validate the empty Lexicon`,
+      ),
+      true,
+    );
+    if (Option.isNone(validated)) {
+      return Option.none<Restored>();
+    }
+    if (
+      validated.value.outcome !== 'READY' ||
+      validated.value.revisionId !== revisionId ||
+      validated.value.observedGeneration !== expectedGeneration
+    ) {
+      yield* note(step, 'FAIL', expected, { validated: false });
+      return Option.none<Restored>();
+    }
+    const { validationId } = validated.value;
+    const operation =
+      expectedGeneration === view.generation
+        ? { kind: 'ACTIVATE' as const, revisionId, validationId }
+        : { activationId: view.activationId, kind: 'ROLLBACK' as const, validationId };
+    const rolledBack = yield* attempt(
+      step,
+      expected,
+      input.owner.activate(
+        { expectedGeneration, operation, storefrontAppId: input.storefrontAppId },
+        `${prefix} restore: roll back to the original activation`,
+      ),
+      true,
+    );
+    if (Option.isNone(rolledBack)) {
+      return Option.none<Restored>();
+    }
+    return Option.some({ ...saved.value, activationId: rolledBack.value.activationId });
+  });
 /**
  * Leaves the configuration as found. Unchanged: nothing to do. Changed: the storefront's Lexicon is saved empty again,
  * validated and activated by a ROLLBACK to the original activation, so the draft head is the active revision again;
  * then the effective options, the revision fingerprint and the alias's empty answer must be those found.
  */
-const restore = (input: LexiconInput, { head, view }: Baseline) =>
+const restore = (input: LexiconInput, { head, view }: Baseline, tenant = false) =>
   Effect.gen(function* restoreLexicon() {
-    const step = 'configuration left exactly as found';
+    const step = tenant ? 'tenant and storefront Lexicon left exactly as found' : 'configuration left exactly as found';
     const expected = 'the original effective options and revision fingerprint, draft head active, alias unknown';
-    const now = yield* attempt(step, expected, input.owner.current);
-    if (Option.isNone(now) || !('activationId' in now.value)) {
+    const now = yield* attempt(step, expected, input.owner.current, true);
+    if (Option.isNone(now)) {
+      return;
+    }
+    if (!('activationId' in now.value)) {
+      yield* note(step, 'FAIL', expected, { active: false });
       return;
     }
     const current = now.value;
@@ -372,58 +593,25 @@ const restore = (input: LexiconInput, { head, view }: Baseline) =>
       yield* note(step, 'PASS', expected, { changed: false });
       return;
     }
-    const saved = yield* attempt(
-      step,
-      expected,
-      input.owner.saveLexicon(
-        { changes: [], expectedDraftVersion: current.draftVersion, target: target(input) },
-        `${LEXICON_STEP} restore: save the storefront Lexicon empty`,
-      ),
-    );
+    const saved = yield* rollbackLexicon(input, view, current, tenant, step, expected);
     if (Option.isNone(saved)) {
+      yield* note(step, 'FAIL', expected, { restored: false });
       return;
     }
-    const validated = yield* attempt(
-      step,
-      expected,
-      input.owner.validate(
-        { expectedGeneration: current.generation, revisionId: saved.value.revisionId, target: target(input) },
-        `${LEXICON_STEP} restore: validate the empty Lexicon`,
-      ),
-    );
-    if (Option.isNone(validated) || validated.value.outcome !== 'READY') {
-      yield* note(step, 'FAIL', expected, { restoredDraft: saved.value.revisionId, validated: false });
-      return;
-    }
-    const rolledBack = yield* attempt(
-      step,
-      expected,
-      input.owner.activate(
-        {
-          expectedGeneration: current.generation,
-          operation: { activationId: view.activationId, kind: 'ROLLBACK', validationId: validated.value.validationId },
-          storefrontAppId: input.storefrontAppId,
-        },
-        `${LEXICON_STEP} restore: roll back to the original activation`,
-      ),
-    );
-    if (Option.isNone(rolledBack)) {
-      return;
-    }
-    const after = yield* attempt(step, expected, input.owner.current);
-    const restoredHead = yield* attempt(step, expected, input.owner.revision(saved.value.draftVersion));
+    const after = yield* attempt(step, expected, input.owner.current, true);
+    const restoredHead = yield* attempt(step, expected, input.owner.revision(saved.value.draftVersion), true);
     const alias = yield* pollPage(
       input.read,
       'listing',
       questionFor('listing', synonymAlias(input.token)),
-      judgeAliasUnknown(input.target.productId),
+      tenant ? emptyAlias : judgeAliasUnknown(input.target.productId),
       input.timeout,
     );
     const exact =
       Option.isSome(after) &&
       'activationId' in after.value &&
       after.value.revisionId === saved.value.revisionId &&
-      after.value.activationId === rolledBack.value.activationId &&
+      after.value.activationId === saved.value.activationId &&
       after.value.draftVersion === saved.value.draftVersion &&
       after.value.businessDefaultsVersion === view.businessDefaultsVersion &&
       sameOptions(after.value.options, view.options) &&
@@ -441,7 +629,7 @@ const restore = (input: LexiconInput, { head, view }: Baseline) =>
 /** The baseline the proof may change, once the run's alias finds nothing before its rule; none otherwise. */
 const changeableBaseline = (input: LexiconInput) =>
   Effect.gen(function* changeable() {
-    const baseline = yield* readBaseline(input);
+    const baseline = yield* readBaseline(input, input.ladder !== undefined);
     if (Option.isNone(baseline)) {
       return baseline;
     }
@@ -453,6 +641,9 @@ const changeableBaseline = (input: LexiconInput) =>
       judgeAliasUnknown(input.target.productId),
       input.timeout,
     );
+    if (!unknown && input.ladder) {
+      yield* blockSynonym('an unused storefront alias');
+    }
     return unknown ? baseline : Option.none<Baseline>();
   });
 
@@ -460,7 +651,7 @@ const changeableBaseline = (input: LexiconInput) =>
  * The lifecycle. Before anything changes, the alias must find nothing; the restore then runs once anything may have
  * changed, also when a step failed, was refused or the run was interrupted; it cannot itself be interrupted.
  */
-export const runLexiconLifecycle = (input: LexiconInput) =>
+export const runStorefrontLifecycle = (input: LexiconInput) =>
   Effect.gen(function* lifecycle() {
     const baseline = yield* changeableBaseline(input);
     if (Option.isNone(baseline)) {
@@ -471,6 +662,197 @@ export const runLexiconLifecycle = (input: LexiconInput) =>
       (found) => change(input, found),
       (found) => restore(input, found),
     );
+  });
+
+// The control: in English the target's own word must find the run Product, else a leak could not show.
+const englishCheck = (input: LexiconInput) =>
+  Effect.gen(function* inEnglish() {
+    const step = 'Czech alias does not expand in English';
+    const english = (query: string, judge: (page: ProductPage) => Judgement) =>
+      pollPage(input.read, 'listing', { ...questionFor('listing', query), locale: 'en' }, judge, 'once');
+    const control = yield* english(input.target.marker, (page) => ({
+      fields: { hits: page.hits.length },
+      passes: page.hits.some((hit) => hit.productId === input.target.productId),
+    }));
+    if (control.status !== 200 || !control.passes) {
+      yield* note(step, 'BLOCKED', 'an English listing in which the target word finds the run Product', {
+        ...control.fields,
+        status: control.status ?? 'none',
+      });
+      return;
+    }
+    const result = yield* english(synonymAlias(input.token), emptyAlias);
+    yield* note(
+      step,
+      result.status === 200 && result.passes ? 'PASS' : 'FAIL',
+      'an English listing of the alias with zero hits',
+      result.fields,
+    );
+  });
+const onlySynonym = (input: LexiconInput) => (page: ProductPage) => {
+  const hit = judgeSynonymHit(input.target.productId)(page);
+  return { ...hit, passes: hit.passes && page.complete && page.hits.length === 1 };
+};
+const conflictCheck = (input: LexiconInput, active: { readonly draftVersion: number; readonly generation: number }) =>
+  Effect.gen(function* conflict() {
+    const step = 'conflicting alias is blocked';
+    const expected = 'BLOCKED with INVALID_LEXICON for the conflicting draft at the active generation';
+    const original = ruleOf(input);
+    const rule = { ...original, ruleId: `${original.ruleId}-conflict`, to: [`hora${input.token}`] as const };
+    const saved = yield* attempt(
+      step,
+      expected,
+      input.owner.saveLexicon(
+        { changes: [{ kind: 'ADD', rule }], expectedDraftVersion: active.draftVersion, target: target(input) },
+        'tenant proof: save conflicting alias',
+      ),
+    );
+    if (Option.isNone(saved)) {
+      return;
+    }
+    const { revisionId } = saved.value;
+    const validation = yield* attempt(
+      step,
+      expected,
+      input.owner.validate(
+        { expectedGeneration: active.generation, revisionId, target: target(input) },
+        'tenant proof: validate conflicting alias',
+      ),
+    );
+    if (Option.isNone(validation)) {
+      return;
+    }
+    const result = validation.value;
+    const blocked =
+      result.outcome === 'BLOCKED' &&
+      result.problems.includes('INVALID_LEXICON') &&
+      result.revisionId === revisionId &&
+      result.observedGeneration === active.generation;
+    yield* note(step, blocked ? 'PASS' : 'FAIL', expected, { outcome: result.outcome });
+    yield* observe(
+      input,
+      'listing',
+      'conflict leaves the live alias unchanged',
+      'only the inherited Product by SYNONYM',
+      onlySynonym(input),
+      'once',
+    );
+  });
+const overrideTenant = (input: LexiconInput, active: { readonly draftVersion: number; readonly generation: number }) =>
+  Effect.gen(function* override() {
+    const { other, overrideTarget } = input;
+    if (!overrideTarget || overrideTarget.productId === input.target.productId) {
+      const need = 'a second served text Product with its own marker';
+      yield* note(`listing: ${overrideStep}`, 'BLOCKED', need);
+      yield* note(isolatedOverride, 'BLOCKED', other ? need : secondNeed);
+      return Option.some(active);
+    }
+    const question = questionFor('listing', synonymAlias(input.token));
+    const control = other ? yield* pollPage(other, 'listing', question, onlySynonym(input), input.timeout) : undefined;
+    const rule = { ...ruleOf(input), revision: '2', to: [overrideTarget.marker] as const };
+    const changed = yield* activateEdit(
+      input,
+      { ...active, changes: [{ kind: 'OVERRIDE', rule }] },
+      'overrides the inherited alias on Demo',
+    );
+    if (Option.isNone(changed)) {
+      return changed;
+    }
+    yield* observe(
+      input,
+      'listing',
+      overrideStep,
+      'only the replacement Product by SYNONYM',
+      onlySynonym({ ...input, target: overrideTarget }),
+      input.timeout,
+    );
+    if (other && control?.passes === true) {
+      const result = yield* pollPage(other, 'listing', question, onlySynonym(input), 'once');
+      yield* note(
+        isolatedOverride,
+        result.passes ? 'PASS' : 'FAIL',
+        'only the tenant Product by SYNONYM on the other storefront',
+        result.fields,
+      );
+    } else {
+      yield* note(isolatedOverride, 'BLOCKED', `${secondNeed}, inheriting the tenant alias before the override`);
+    }
+    return changed;
+  });
+const changeTenant = (input: LexiconInput, { view }: Baseline) =>
+  Effect.gen(function* inherit() {
+    const rule = ruleOf(input);
+    const inherited = yield* activateEdit(
+      input,
+      { changes: [{ kind: 'ADD', rule }], draftVersion: view.draftVersion, generation: view.generation, tenant: true },
+      'adds a tenant synonym',
+    );
+    if (Option.isNone(inherited)) {
+      return;
+    }
+    const expected = 'only the inherited run Product with a SYNONYM match';
+    const hit = onlySynonym(input);
+    if (!(yield* observe(input, 'listing', 'inherits the tenant synonym', expected, hit, input.timeout))) {
+      return;
+    }
+    yield* englishCheck(input);
+    const overridden = yield* overrideTenant(input, inherited.value);
+    if (Option.isNone(overridden)) {
+      return;
+    }
+    const suppressed = yield* activateEdit(
+      input,
+      { ...overridden.value, changes: [{ kind: 'SUPPRESS', ruleId: rule.ruleId }] },
+      'suppresses the tenant synonym on Demo',
+    );
+    if (Option.isNone(suppressed)) {
+      return;
+    }
+    yield* observe(
+      input,
+      'listing',
+      'suppressed alias finds nothing',
+      'complete listing with no hits',
+      emptyAlias,
+      input.timeout,
+    );
+    const reset = yield* activateEdit(input, { ...suppressed.value, changes: [] }, 'removes Demo suppression');
+    if (Option.isNone(reset)) {
+      return;
+    }
+    if (yield* observe(input, 'listing', 'inherits again after reset', expected, hit, input.timeout)) {
+      yield* conflictCheck(input, reset.value);
+    }
+  });
+export const runTenantLifecycle = (input: LexiconInput) =>
+  Effect.gen(function* tenantLifecycle() {
+    const baseline = yield* readBaseline(input);
+    if (Option.isNone(baseline)) {
+      return;
+    }
+    if (
+      !(yield* observe(
+        input,
+        'listing',
+        'tenant alias starts empty',
+        'a complete empty listing',
+        emptyAlias,
+        input.timeout,
+      ))
+    ) {
+      return;
+    }
+    yield* Effect.acquireUseRelease(
+      Effect.succeed(baseline.value),
+      (found) => changeTenant(input, found),
+      (found) => restore(input, found, true),
+    );
+  });
+export const runLexiconLifecycle = (input: LexiconInput) =>
+  Effect.gen(function* bothScopes() {
+    yield* runStorefrontLifecycle(input);
+    // The first alias and rule id are retired; never reuse them in the tenant or the recovery drill.
+    yield* runTenantLifecycle({ ...input, token: `dedic${input.token}` });
   });
 
 /**
@@ -538,21 +920,45 @@ export const withRunSynonym = <A, E, R>(
 /** The live owner: demo-owner's configuration owner, plus the governed Lexicon save with run-stable idempotency keys. */
 export const liveLexiconOwner = (session: StaffSession, runId: string, storefrontAppId: string): LexiconOwner => {
   const configuration = liveConfigurationOwner(session, runId, storefrontAppId);
+  const action = (step: string) => ({
+    audience: 'commerce-search' as const,
+    idempotencyKey: idempotencyKey({ runId }, `configuration ${step}`),
+    phase: 'storefront' as const,
+    session,
+    step,
+  });
   return {
     activate: configuration.activate,
+    activateTenant: (candidate, step) =>
+      governedAction({
+        ...action(step),
+        candidate,
+        execute: executeActivateTenantSearchConfigurationWithAuthorization,
+        schema: ActivateTenantSearchConfigurationPayloadSchema,
+      }),
     current: configuration.current,
     revision: configuration.revision,
     saveLexicon: (candidate, step) =>
       governedAction({
-        audience: 'commerce-search',
+        ...action(step),
         candidate,
         execute: executeSaveStorefrontSearchLexiconDraftWithAuthorization,
-        idempotencyKey: idempotencyKey({ runId }, `configuration ${step}`),
-        phase: 'storefront',
         schema: SaveStorefrontSearchLexiconDraftPayloadSchema,
-        session,
-        step,
+      }),
+    saveTenant: (candidate, step) =>
+      governedAction({
+        ...action(step),
+        candidate,
+        execute: executeSaveTenantSearchLexiconDraftWithAuthorization,
+        schema: SaveTenantSearchLexiconDraftPayloadSchema,
       }),
     validate: configuration.validate,
+    validateTenant: (candidate, step) =>
+      governedAction({
+        ...action(step),
+        candidate,
+        execute: executeValidateTenantSearchConfigurationWithAuthorization,
+        schema: ValidateTenantSearchConfigurationPayloadSchema,
+      }),
   };
 };

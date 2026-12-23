@@ -1,3 +1,8 @@
+import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
+import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { makeCoreReadReceiverBindings, resolveCoreReadReceiverActor } from '../../src/reads/receiver-bindings.ts';
+import type { SpiceDbConfigValue } from '../../src/permissions/config.ts';
+import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Cause, Context, Deferred, DateTime, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from 'effect';
@@ -11,7 +16,10 @@ import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '../../src/acce
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
 import type { AccessChangesStoreService } from '../../src/access/changes/persistence/store.ts';
-import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
+import {
+  makeAccessProjectionCompiler,
+  makeAccessProjectionTransport,
+} from '../../src/access/compiler/spice-db-compiler.ts';
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
 import { makeSpiceDbDecisionCheckPort } from '../../src/access/decision/spicedb-check-port.ts';
@@ -25,6 +33,7 @@ import { LegalEntityIdSchema, ModuleKeySchema, RecordKeySchema, TenantIdSchema }
 import type { TenantId } from '../../src/access/ids.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
+import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
@@ -46,37 +55,45 @@ import type { ActionRuntimeService } from '../../src/actions/runtime.ts';
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
 import type { AccessCatalogModule } from '../../src/authorization/access-declaration.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
-import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
-import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
 import type { TrustedPrincipalContext } from '../../src/actions/principal-context.ts';
 import { trustVerifiedGatewayPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
 import { assetCurrentRead } from '../../src/generated-reads/asset-current.ts';
-import { makeCoreReadReceiverBindings, resolveCoreReadReceiverActor } from '../../src/reads/receiver-bindings.ts';
 import { assetDownloadRead } from '../../src/generated-reads/asset-download.ts';
 import { assetMetadataRead } from '../../src/generated-reads/asset-metadata.ts';
 import { streamMediaObject } from '../../src/media/byte-stream.ts';
 import { MediaDownloadSource } from '../../src/media/download-contract.ts';
 import { MediaDownloadAborted, streamConfirmedBytes } from '../../src/media/download.ts';
-import { MediaAssetNotFound, MediaIntegrityFailed, MediaNotReady, MediaUnavailable } from '../../src/media/errors.ts';
+import {
+  MediaAssetNotFound,
+  MediaContentErased,
+  MediaForbidden,
+  MediaIntegrityFailed,
+  MediaNotReady,
+  MediaUnavailable,
+} from '../../src/media/errors.ts';
 import { MediaIntegrityRecorder, integrityRecordRequest } from '../../src/media/integrity-recorder.ts';
 import { ProvenMediaIntegrityFinding } from '../../src/media/integrity-contract.ts';
+import { MediaRestoreHold, makeMediaRestoreHold, parseRestoreHold } from '../../src/media/restore-hold.ts';
+import { releasedMediaRestoreHold } from '../../src/testing/media-restore-hold.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { StoredMediaObjectVerification, verifyStoredMediaObject } from '../../src/media/verification.ts';
 import { MediaIntegrityFindingSchema } from '../../src/media/verified-read.ts';
 import type { MediaIntegrityFinding, MediaVerifiableAsset } from '../../src/media/verified-read.ts';
+import { changeDocumentLinkAction } from '../../src/modules/actions/change-document-link.action.ts';
 import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.action.ts';
 import { recordAssetIntegrityFailureAction } from '../../src/modules/actions/record-asset-integrity-failure.action.ts';
 import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
+import { recordAssetDisposalOutcomeAction } from '../../src/modules/actions/record-asset-disposal-outcome.action.ts';
+import { requestAssetDisposalAction } from '../../src/modules/actions/request-asset-disposal.action.ts';
 import { uploadAssetAction } from '../../src/modules/actions/upload-asset.action.ts';
 import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { bindLiveAccessGate, bindLiveActionAccessGate } from '../../src/operations/access-gate.ts';
 import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
-import { parseSpiceDbConfig, SpiceDbConfig } from '../../src/permissions/config.ts';
-import type { SpiceDbConfigValue } from '../../src/permissions/config.ts';
+import { SpiceDbConfig, parseSpiceDbConfig } from '../../src/permissions/config.ts';
 import { MediaAssetRefSchema } from '../../src/resources/media-asset.ts';
 import { ReadHandlerNotFound, ReadPermissionDenied, ReadPermissionUnavailable } from '../../src/reads/errors.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
@@ -84,7 +101,6 @@ import type { ReadRuntimeService } from '../../src/reads/runtime.ts';
 import { makeInMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
 import type { InMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
-import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import {
   insertAssignment,
   insertMembership,
@@ -130,6 +146,7 @@ const INTEGRITY_HOLDER = uid(15);
 const DOWNLOAD_HOLDER = uid(16);
 const OTHER_DOWNLOAD_HOLDER = uid(17);
 const CURRENT_HOLDER = uid(18);
+const DISPOSE_HOLDER = uid(19);
 const SYSTEM_MACHINE = uid(20);
 const INTEGRATION_MACHINE = uid(21);
 const IMPORT_MACHINE = uid(22);
@@ -146,8 +163,14 @@ const receiverBindings = makeCoreReadReceiverBindings([
 ]);
 const INGEST = 'core.media.ingest';
 const INTEGRITY_WORKLOAD = 'core.media.integrity';
+const DOCUMENT_OWNER_WORKLOAD = 'core.media.catalog-document-download';
+const LINK = 'core.media.document-link.change';
+const DISPOSE = 'core.media.asset.dispose';
+const RECORD_DISPOSAL = 'core.media.asset.disposal.record';
+/** What disposing takes: the request's capability and the one that records its outcome. */
+const DISPOSER = [DISPOSE, RECORD_DISPOSAL];
 
-/** The catalog a bootstrap releases: the seven real Core Media declarations, taken from the real descriptors. */
+/** The catalog a bootstrap releases: the real Core Media declarations, taken from the real descriptors. */
 const mediaModules: readonly AccessCatalogModule[] = [
   {
     descriptors: [
@@ -158,6 +181,9 @@ const mediaModules: readonly AccessCatalogModule[] = [
       assetMetadataRead.descriptor,
       assetDownloadRead.descriptor,
       assetCurrentRead.descriptor,
+      changeDocumentLinkAction.descriptor,
+      requestAssetDisposalAction.descriptor,
+      recordAssetDisposalOutcomeAction.descriptor,
     ].flatMap((descriptor) =>
       descriptor.accessDeclaration === undefined
         ? []
@@ -172,11 +198,17 @@ const content = encoder.encode('the bytes of one governed media asset');
 const digestOf = (bytes: Uint8Array) => Hex.encode(sha256(bytes));
 
 const failureOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>): Failure | undefined =>
-  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
 
 /** Whatever typed failure an effect ended with, or none when it succeeded. */
 const failedWith = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
   Effect.exit(effect).pipe(Effect.map(failureOf));
+
+/** Whether an effect ended as disposed content, and whether it ended as the answer of an asset that is not there. */
+const erased = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+  failedWith(effect).pipe(Effect.map(Schema.is(MediaContentErased)));
+const absent = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+  failedWith(effect).pipe(Effect.map(Schema.is(ReadHandlerNotFound)));
 
 /** The refusal an Action ended with, or none when it ran (or failed for another reason). */
 const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
@@ -254,6 +286,7 @@ const buildRuntime = (input: {
   Effect.gen(function* buildRuntimeEffect() {
     const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* SpiceDbConfig;
+    const compiler = makeAccessProjectionCompiler(makeAccessProjectionTransport(configuration));
     const ownerOverlayFacts = yield* Ref.make<readonly (OwnerAccessFacts | undefined)[]>([]);
     const overlay: (typeof OwnerAuthorizationOverlay)['Service'] = {
       authorize: (_transaction, authorizationInput) =>
@@ -267,7 +300,7 @@ const buildRuntime = (input: {
     );
     const platforms = Layer.mergeAll(
       core,
-      CoreAuthorizationProjectionCompilerLive,
+      Layer.succeed(AccessProjectionCompiler, compiler),
       Layer.succeed(OwnerAuthorizationOverlay, overlay),
       NodeServices.layer,
     );
@@ -448,6 +481,7 @@ const seedMediaTenant = Effect.fn('CoreMediaAuthorizationTest.seed')(function* s
       { kind: 'human', principalId: DOWNLOAD_HOLDER },
       { kind: 'human', principalId: OTHER_DOWNLOAD_HOLDER },
       { kind: 'human', principalId: CURRENT_HOLDER },
+      { kind: 'human', principalId: DISPOSE_HOLDER },
       { kind: 'system', principalId: SYSTEM_MACHINE },
       { kind: 'integration', principalId: INTEGRATION_MACHINE },
       { kind: 'service', principalId: IMPORT_MACHINE },
@@ -571,6 +605,11 @@ const carrierOf = (descriptor: {
     descriptor.accessActor,
   );
 
+const currentCarrier = carrierOf({
+  ...assetCurrentRead.descriptor,
+  accessActor: resolveCoreReadReceiverActor(assetCurrentRead, receiverBindings),
+});
+
 const targetOf = (recordKey: string) => ({
   moduleKey: ModuleKeySchema.make('core.media'),
   recordKey: RecordKeySchema.make(recordKey),
@@ -635,6 +674,7 @@ const renameAs = (
         transport: transport(key),
       }),
     ),
+    Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
   );
 
 const readAs = (
@@ -652,6 +692,7 @@ const readAs = (
         transport: { correlationId: `d20-read-${mediaAssetRef.resourceId}` },
       }),
     ),
+    Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
   );
 
 type MediaRef = typeof MediaAssetRefSchema.Type;
@@ -735,6 +776,7 @@ const storeAndVerify = Effect.fn('CoreMediaAuthorizationTest.storeAndVerify')(fu
   yield* streamMediaObject({
     asset: {
       byteSize: asset.byte_size,
+      contentDisposalRequestedAt: null,
       contentSha256: asset.content_sha256,
       ingestedByPrincipalId: asset.ingested_by_principal_id,
       mimeType: asset.mime_type,
@@ -825,7 +867,11 @@ const gatedStorage = (inner: ObjectStorageService, gate: Deferred.Deferred<true>
         ...opened,
         body: Stream.concat(
           Stream.fromIterable([content.slice(0, 12), content.slice(12, 24)]),
-          Stream.fromEffect(Deferred.await(gate)).pipe(Stream.map(() => content.slice(24))),
+          gate.pipe(
+            Deferred.await,
+            Stream.fromEffect,
+            Stream.map(() => content.slice(24)),
+          ),
         ),
       })),
     ),
@@ -834,6 +880,14 @@ const gatedStorage = (inner: ObjectStorageService, gate: Deferred.Deferred<true>
 /** What a transfer's consumer does with each chunk: keep it and signal that bytes are flowing. */
 const receiverOf = (received: Uint8Array[], flowing: Deferred.Deferred<true>) => (chunk: Uint8Array) =>
   Effect.sync(() => received.push(chunk)).pipe(Effect.andThen(Deferred.succeed(flowing, true)));
+
+const documentOf = (tenantId: string, resourceId = 'datasheet-1') =>
+  ({
+    moduleId: 'commerce.catalog',
+    resourceId,
+    resourceType: 'commerce.catalog.document-assignment',
+    tenantId,
+  }) as const;
 
 /**
  * One download request as the Shell edge runs it: the governed `download` Read first (a fresh decision), then, only
@@ -845,6 +899,8 @@ const downloadAs = (
   principalId: string,
   mediaAssetRef: MediaRef,
   options: {
+    /** The document a workload names; `null` names none. A person's download ignores it. */
+    readonly document?: string | null;
     readonly legalEntityId?: string;
     readonly recorder?: typeof MediaIntegrityRecorder.Service;
     readonly runtime?: 'dead' | 'live';
@@ -857,7 +913,10 @@ const downloadAs = (
     let offered = Option.none<MediaVerifiableAsset>();
     const authorization = yield* (options.runtime === 'dead' ? world.dead : world.live)
       .runRead({
-        input: { mediaAssetRef },
+        input:
+          options.document === null
+            ? { mediaAssetRef }
+            : { documentRef: documentOf(mediaAssetRef.tenantId, options.document), mediaAssetRef },
         principal,
         registration: assetDownloadRead,
         transport: { correlationId: `d20-download-${mediaAssetRef.resourceId}` },
@@ -869,6 +928,7 @@ const downloadAs = (
               offered = Option.some(asset);
             }),
         }),
+        Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
       );
     if (Option.isNone(offered)) {
       return yield* Effect.die('The download Read offered no stored object');
@@ -878,6 +938,80 @@ const downloadAs = (
       Effect.provideService(MediaIntegrityRecorder, options.recorder ?? noRecorder),
     );
   });
+
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** Which Catalog document one asset is, or no longer is: the real document link Action as one principal. */
+const linkAs = (
+  world: MediaWorld,
+  principalId: string,
+  mediaAssetRef: MediaRef,
+  change: 'END' | 'LINK' | 'RECOVER_RESTRICTION',
+  key: string,
+  document: { readonly resourceId?: string; readonly tenantId?: string } = {},
+  hold: typeof MediaRestoreHold.Service = releasedMediaRestoreHold,
+) =>
+  world.scenario.scopeFor(principalId).pipe(
+    Effect.flatMap((principal) =>
+      world.live.runAction({
+        payload: {
+          change,
+          documentRef: documentOf(document.tenantId ?? mediaAssetRef.tenantId, document.resourceId),
+          mediaAssetRef,
+        },
+        principal,
+        registration: changeDocumentLinkAction,
+        transport: transport(key),
+      }),
+    ),
+    Effect.provideService(MediaRestoreHold, hold),
+  );
+
+/** One disposal request through the real Action, with a decision that no blocker stands against. */
+const disposeAs = (
+  world: MediaWorld,
+  principalId: string,
+  mediaAssetRef: MediaRef,
+  key: string,
+  options: { readonly intent?: 'propose'; readonly legalEntityId?: string } = {},
+) =>
+  world.scenario.scopeFor(principalId, options.legalEntityId).pipe(
+    Effect.flatMap((principal) =>
+      world.live.runAction({
+        payload: {
+          decision: {
+            blockerAssessment: { assessedByRef: 'assessment-1', blockers: [] },
+            decisionRef: 'privacy-decision-1',
+            decisionRevision: 1,
+            disposition: 'DELETE',
+          },
+          mediaAssetRef,
+        },
+        principal,
+        registration: requestAssetDisposalAction,
+        transport: withOptional(transport(key), 'intent', options.intent),
+      }),
+    ),
+  );
+
+const disposalCount = (world: MediaWorld) =>
+  world.scenario.admin
+    .unsafe<{ count: string }>(
+      `select (select count(*) from core.media_asset_disposals where tenant_id = $1)
+            + (select count(*) from core.media_assets
+                where tenant_id = $1 and content_disposal_requested_at is not null) as count`,
+      [world.scenario.tenantId],
+    )
+    .pipe(Effect.map((rows) => Number(rows[0]?.count ?? '-1')));
+
+const activeLinkCount = (world: MediaWorld, ref: MediaRef) =>
+  world.scenario.admin
+    .unsafe<{ count: string }>(
+      `select count(*)::text as count from core.media_links
+       where tenant_id = $1 and media_asset_id = $2 and deleted_at is null`,
+      [world.scenario.tenantId, ref.resourceId],
+    )
+    .pipe(Effect.map((rows) => Number(rows[0]?.count ?? '0')));
 
 /**
  * The Current V1 owner read (#1443) through the real runtime as one principal: one governed call for a whole set of
@@ -911,11 +1045,14 @@ const currentAs = (
       }),
     ),
     Effect.provideService(ObjectStorage, options.storage ?? world.storage.service),
+    Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
   );
 
 /** The whole body of a download, collected, and whether it ended cleanly. */
 const bodyOf = (download: Effect.Success<ReturnType<typeof downloadAs>>) =>
-  Effect.exit(Stream.runCollect(download.body)).pipe(
+  download.body.pipe(
+    Stream.runCollect,
+    Effect.exit,
     Effect.map((exit) => (Exit.isSuccess(exit) ? Buffer.concat(exit.value) : exit)),
   );
 
@@ -985,7 +1122,7 @@ const attemptOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>): Effec
     }),
   );
 
-it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
+it.layer(suiteLayer, { excludeTestServices: true })(
   'core media authorization against SpiceDB and PostgreSQL',
   (suite) => {
     suite.effect(
@@ -1339,6 +1476,9 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
               expect(reasonsOfAction(rename)).toContain('deny.workload_forbidden');
               const read = yield* attemptOf(readAs(world, principalId, readyRef));
               expect(read).toMatchObject({ gateRefused: true, ran: false });
+              // The bytes are a person's declaration too: a bound machine gets none (#1791).
+              const bytes = yield* attemptOf(downloadAs(world, principalId, readyRef));
+              expect(bytes).toMatchObject({ gateRefused: true, ran: false });
               expect((yield* rowOf(world, readyRef.resourceId))?.display_filename).toBe('Brochure.pdf');
 
               // Revoking the binding ends the admission for the very next request.
@@ -1533,24 +1673,28 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
               tenantId: TenantIdSchema.make(foreignTenantId),
             });
             const read = yield* Effect.exit(
-              world.live.runRead({
-                input: { mediaAssetRef: own },
-                principal: foreignScope,
-                registration: assetMetadataRead,
-                transport: { correlationId: 'foreign-read' },
-              }),
+              world.live
+                .runRead({
+                  input: { mediaAssetRef: own },
+                  principal: foreignScope,
+                  registration: assetMetadataRead,
+                  transport: { correlationId: 'foreign-read' },
+                })
+                .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold)),
             );
             expect(Schema.is(ReadHandlerNotFound)(failureOf(read))).toBe(true);
             const rename = yield* Effect.exit(
-              world.live.runAction({
-                payload: {
-                  displayFilename: displayFilenameOf('Stolen.pdf'),
-                  mediaAssetRef: own,
-                },
-                principal: foreignScope,
-                registration: renameDisplayFilenameAction,
-                transport: transport('foreign-rename'),
-              }),
+              world.live
+                .runAction({
+                  payload: {
+                    displayFilename: displayFilenameOf('Stolen.pdf'),
+                    mediaAssetRef: own,
+                  },
+                  principal: foreignScope,
+                  registration: renameDisplayFilenameAction,
+                  transport: transport('foreign-rename'),
+                })
+                .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold)),
             );
             expect(Schema.is(MediaAssetNotFound)(failureOf(rename))).toBe(true);
             expect((yield* rowOf(world, own.resourceId))?.display_filename).toBe('Brochure.pdf');
@@ -1570,7 +1714,7 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
             // These capabilities declare an OPTIONAL legal entity, so the gate decides in the tenant context: a role held
             // only inside one company never authorizes them, whichever company the request names (or none).
             yield* grantOnly(world, seeded, {
-              keys: [UPLOAD, METADATA, RENAME],
+              keys: [UPLOAD, METADATA, RENAME, DOWNLOAD],
               legalEntityId: COMPANY_A,
               principalId: UPLOAD_HOLDER,
               slot: 1,
@@ -1587,6 +1731,11 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
               );
               expect(reasonsOfAction(renameRefused)).toContain('deny.insufficient_grant');
               expect(yield* attemptOf(readAs(world, UPLOAD_HOLDER, own, named))).toMatchObject({
+                gateRefused: true,
+                ran: false,
+              });
+              // No bytes either, in the asset's own company, another one or none (#1791).
+              expect(yield* attemptOf(downloadAs(world, UPLOAD_HOLDER, own, named))).toMatchObject({
                 gateRefused: true,
                 ran: false,
               });
@@ -1808,7 +1957,10 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
                   registration: assetDownloadRead,
                   transport: { correlationId: 'foreign-download' },
                 })
-                .pipe(Effect.provideService(MediaDownloadSource, { offer: () => Effect.die('must not be offered') })),
+                .pipe(
+                  Effect.provideService(MediaDownloadSource, { offer: () => Effect.die('must not be offered') }),
+                  Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
+                ),
             );
             expect(Schema.is(ReadHandlerNotFound)(failureOf(reverse))).toBe(true);
             expect(yield* providerCalls(world)).toBe(callsBefore);
@@ -1845,7 +1997,7 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
               scenario.scopeFor(OWNER).pipe(Effect.flatMap((scope) => scenario.writer.reconcileTenant({ scope }))),
             );
             expect(Exit.isFailure(projected)).toBe(true);
-            expect(failureOf(projected)).toMatchObject({ code: 'access_projection_write_plan_refused' });
+            expect(String(failureOf(projected)?.reason)).toContain('does not declare the propose mode');
             // UNAVAILABLE: an engine that cannot be reached is a retryable refusal, never an allow.
             const unavailable = yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, ref, { runtime: 'dead' }));
             expect(Schema.is(ReadPermissionUnavailable)(unavailable)).toBe(true);
@@ -1892,8 +2044,7 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
           });
           expect(decision.outcome).toBe('DENIED');
           expect(Schema.is(ReadPermissionDenied)(yield* failedWith(downloadAs(world, AGENT, ref)))).toBe(true);
-          // A sensitive assignment written past the grant rules is withheld from the agent's projection,
-          // without stopping the tenant's reconciliation.
+          // A role that would let an agent run the sensitive download is refused when the grant is written to the engine.
           yield* insertRoleWithCells(scenario.admin, scenario.tenantId, {
             capabilityKeys: [DOWNLOAD],
             catalogSnapshotId: seeded.bootstrapped.catalogSnapshotId,
@@ -1913,16 +2064,7 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
           const projected = yield* Effect.exit(
             scenario.scopeFor(OWNER).pipe(Effect.flatMap((scope) => scenario.writer.reconcileTenant({ scope }))),
           );
-          expect(Exit.isSuccess(projected)).toBe(true);
-          const afterProjection = yield* world.live.boundGate.decide({
-            carrier: carrierOf(assetDownloadRead.descriptor),
-            legalEntityScope: 'optional',
-            now: DECISION_AT,
-            scope: yield* scenario.scopeFor(AGENT),
-            target: targetOf(ref.resourceId),
-          });
-          expect(afterProjection.outcome).toBe('DENIED');
-          expect(Schema.is(ReadPermissionDenied)(yield* failedWith(downloadAs(world, AGENT, ref)))).toBe(true);
+          expect(Exit.isFailure(projected)).toBe(true);
           expect(yield* providerCalls(world)).toBe(callsBefore);
         }),
       ),
@@ -2033,7 +2175,7 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
             expect(tampered.byteLength).toBe(content.byteLength);
             yield* world.storage.service.put({ body: Stream.make(tampered), contentType: 'application/pdf', key });
             const download = yield* downloadAs(world, DOWNLOAD_HOLDER, ref, { recorder });
-            const exit = yield* Effect.exit(Stream.runCollect(download.body));
+            const exit = yield* download.body.pipe(Stream.runCollect, Effect.exit);
             expect(Exit.isFailure(exit)).toBe(true);
             expect(Schema.is(MediaDownloadAborted)(failureOf(exit))).toBe(true);
             // The finding went through the integrity Action under the bound workload: closed as failed, identity kept.
@@ -2318,10 +2460,7 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
             const relayedDecision = Effect.fn('CoreMediaAuthorizationTest.relayedCompanyDecision')(
               function* relayedCompanyDecision(principalId: string, legalEntityId: string) {
                 return yield* world.live.boundGate.decide({
-                  carrier: {
-                    ...carrierOf(assetCurrentRead.descriptor),
-                    accessActor: resolveCoreReadReceiverActor(assetCurrentRead, receiverBindings),
-                  },
+                  carrier: currentCarrier,
                   legalEntityScope: 'optional',
                   now: DECISION_AT,
                   scope: relayedBy(yield* scenario.scopeFor(principalId, legalEntityId), 'catalog'),
@@ -2377,13 +2516,9 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
                 target: targetOf(ref.resourceId),
               });
             });
-            const current = {
-              ...carrierOf(assetCurrentRead.descriptor),
-              accessActor: resolveCoreReadReceiverActor(assetCurrentRead, receiverBindings),
-            };
             // Catalog and Content relay a requester who holds Current: allowed, and that very read answers the call.
             for (const module of ['catalog', 'content']) {
-              expect((yield* decisionFor(current, CURRENT_HOLDER, module)).outcome).toBe('ALLOWED');
+              expect((yield* decisionFor(currentCarrier, CURRENT_HOLDER, module)).outcome).toBe('ALLOWED');
             }
             expect((yield* currentAs(world, CURRENT_HOLDER, [ref])).entries.map(({ kind }) => kind)).toEqual([
               'AVAILABLE',
@@ -2391,11 +2526,11 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
             // The module adds no permission: a requester without Current is refused, whoever relays them.
             for (const requester of [METADATA_HOLDER, PLAIN]) {
               for (const module of ['catalog', 'content']) {
-                expect((yield* decisionFor(current, requester, module)).outcome).toBe('DENIED');
+                expect((yield* decisionFor(currentCarrier, requester, module)).outcome).toBe('DENIED');
               }
             }
             // Only the allow-listed module may relay: another module, even for a holder, is refused by the gate.
-            const otherModule = yield* decisionFor(current, CURRENT_HOLDER, 'pricing');
+            const otherModule = yield* decisionFor(currentCarrier, CURRENT_HOLDER, 'pricing');
             expect(otherModule.outcome).toBe('DENIED');
             expect(otherModule.reasons.map(({ code }) => code)).toContain('deny.actor_unbound');
             // A relayed requester reaches no other Core Media capability: the carriers declare no module actor.
@@ -2409,6 +2544,508 @@ it.layer(suiteLayer, { concurrent: true, excludeTestServices: true })(
               .slice(callsBefore)
               .filter(({ operation }) => operation === 'stat');
             expect(stats).toHaveLength(1);
+          }),
+        ),
+    );
+    suite.effect(
+      'the document owner workload gets the bytes of exactly the linked asset: no other asset, tenant, company, workload or person gets them through it',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* ownerWorkloadExactAsset() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [METADATA], principalId: METADATA_HOLDER, slot: 3 });
+            yield* reconcile(scenario);
+            const linked = yield* readyWithBytes(world, 'owner-linked');
+            const unlinked = yield* readyWithBytes(world, 'owner-unlinked');
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            // The binding alone reaches nothing: without a link the asset is the answer a missing one gets.
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, linked)))).toBe(
+              true,
+            );
+            yield* linkAs(world, OWNER, linked, 'LINK', 'owner-link');
+            yield* linkAs(world, OWNER, linked, 'LINK', 'owner-link-again');
+            expect(yield* activeLinkCount(world, linked)).toBe(1);
+
+            const download = yield* downloadAs(world, SYSTEM_MACHINE, linked);
+            expect(yield* bodyOf(download)).toEqual(Buffer.from(content));
+            expect(yield* downloadEventCount(world, linked)).toBe(1);
+            const callsBefore = yield* providerCalls(world);
+
+            // Another asset of the same tenant, an id that does not exist and another tenant's ref.
+            for (const ref of [unlinked, refOf(scenario.tenantId, uid(999)), refOf(uid(998), linked.resourceId)]) {
+              expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, ref)))).toBe(
+                true,
+              );
+            }
+            // A company selected for a company-less asset, and none selected for a company's own asset.
+            expect(
+              Schema.is(ReadHandlerNotFound)(
+                yield* failedWith(downloadAs(world, SYSTEM_MACHINE, linked, { legalEntityId: COMPANY_A })),
+              ),
+            ).toBe(true);
+            const inCompanyA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
+            // The workload selects no company, so a company's own asset is never disclosed: the link is refused, not recorded.
+            expect(
+              Schema.is(MediaForbidden)(
+                yield* failedWith(linkAs(world, OWNER, inCompanyA, 'LINK', 'owner-link-company')),
+              ),
+            ).toBe(true);
+            expect(yield* activeLinkCount(world, inCompanyA)).toBe(0);
+            for (const company of [{}, { legalEntityId: COMPANY_B }]) {
+              expect(
+                Schema.is(ReadHandlerNotFound)(
+                  yield* failedWith(downloadAs(world, SYSTEM_MACHINE, inCompanyA, company)),
+                ),
+              ).toBe(true);
+            }
+            // No other machine, whatever else it is bound for, and no metadata-only person.
+            yield* scenario.bindWorkload({ principalId: INTEGRATION_MACHINE, workloadKey: INGEST });
+            yield* scenario.bindWorkload({ principalId: IMPORT_MACHINE, workloadKey: INTEGRITY_WORKLOAD });
+            for (const principalId of [INTEGRATION_MACHINE, IMPORT_MACHINE, METADATA_HOLDER, PLAIN]) {
+              expect(
+                Schema.is(ReadPermissionDenied)(yield* readRefusalOf(downloadAs(world, principalId, linked))),
+              ).toBe(true);
+            }
+            // The workload holds this one Read: not the metadata of the very asset it may download.
+            expect(Schema.is(ReadPermissionDenied)(yield* readRefusalOf(readAs(world, SYSTEM_MACHINE, linked)))).toBe(
+              true,
+            );
+            expect(yield* providerCalls(world)).toBe(callsBefore);
+          }),
+        ),
+    );
+
+    suite.effect(
+      'two documents of one asset share no grant: each is read only through its own link, and a link of another or made-up document opens nothing',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* ownerWorkloadPerDocument() {
+            yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* reconcile(scenario);
+            const shared = yield* readyWithBytes(world, 'two-documents');
+            const mislinked = yield* readyWithBytes(world, 'wrong-document');
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            const refused = (ref: MediaRef, document: string | null) =>
+              failedWith(downloadAs(world, SYSTEM_MACHINE, ref, { document })).pipe(
+                Effect.map(Schema.is(ReadHandlerNotFound)),
+              );
+            const bytes = (ref: MediaRef, document: string) =>
+              downloadAs(world, SYSTEM_MACHINE, ref, { document }).pipe(Effect.flatMap(bodyOf));
+
+            yield* linkAs(world, OWNER, shared, 'LINK', 'link-a', { resourceId: 'document-a' });
+            // The link of document A is no grant for document B of the same asset, nor for a caller naming none.
+            expect(yield* bytes(shared, 'document-a')).toEqual(Buffer.from(content));
+            expect(yield* refused(shared, 'document-b')).toBe(true);
+            expect(yield* refused(shared, null)).toBe(true);
+            yield* linkAs(world, OWNER, shared, 'LINK', 'link-b', { resourceId: 'document-b' });
+            yield* linkAs(world, OWNER, shared, 'END', 'end-a', { resourceId: 'document-a' });
+            expect(yield* refused(shared, 'document-a')).toBe(true);
+            expect(yield* bytes(shared, 'document-b')).toEqual(Buffer.from(content));
+
+            yield* linkAs(world, OWNER, mislinked, 'LINK', 'link-wrong', { resourceId: 'made-up-document' });
+            expect(yield* refused(mislinked, 'document-a')).toBe(true);
+            expect(yield* refused(mislinked, 'document-b')).toBe(true);
+          }),
+        ),
+    );
+
+    suite.effect(
+      'only a person with the link capability changes a document link; ending one link or the binding stops the next download and leaves the other assets',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* ownerWorkloadRevocation() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 13 });
+            yield* grantOnly(world, seeded, { keys: [LINK], mode: 'propose', principalId: PROPOSE_HOLDER, slot: 14 });
+            yield* reconcile(scenario);
+            const first = yield* readyWithBytes(world, 'revoke-first');
+            const second = yield* readyWithBytes(world, 'revoke-second');
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+
+            // The owner workload cannot widen what it reads, and neither downloading nor proposing links an asset.
+            const byWorkload = yield* refusalOf(linkAs(world, SYSTEM_MACHINE, first, 'LINK', 'by-workload'));
+            expect(reasonsOfAction(byWorkload)).toContain('deny.workload_forbidden');
+            for (const principalId of [DOWNLOAD_HOLDER, PROPOSE_HOLDER, PLAIN, AGENT]) {
+              expect(yield* failedWith(linkAs(world, principalId, first, 'LINK', `by-${principalId}`))).toBeDefined();
+            }
+            expect(yield* activeLinkCount(world, first)).toBe(0);
+            // A document of another tenant is not linked.
+            expect(
+              Schema.is(MediaAssetNotFound)(
+                yield* failedWith(linkAs(world, OWNER, first, 'LINK', 'foreign-document', { tenantId: uid(998) })),
+              ),
+            ).toBe(true);
+            expect(yield* activeLinkCount(world, first)).toBe(0);
+
+            yield* linkAs(world, OWNER, first, 'LINK', 'link-first');
+            yield* linkAs(world, OWNER, second, 'LINK', 'link-second');
+            // A transfer authorized at its start finishes after the link ended; the next request is refused.
+            const started = yield* downloadAs(world, SYSTEM_MACHINE, first);
+            yield* linkAs(world, OWNER, first, 'END', 'end-first');
+            expect(yield* bodyOf(started)).toEqual(Buffer.from(content));
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, first)))).toBe(
+              true,
+            );
+            expect(yield* bodyOf(yield* downloadAs(world, SYSTEM_MACHINE, second))).toEqual(Buffer.from(content));
+            // The same holds for the workload binding.
+            yield* scenario.revokeWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            expect(
+              Schema.is(ReadPermissionDenied)(yield* readRefusalOf(downloadAs(world, SYSTEM_MACHINE, second))),
+            ).toBe(true);
+            // Neither ending the last link nor naming a different document turns a Core grant into owner access.
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, first)))).toBe(
+              true,
+            );
+            expect(
+              Schema.is(ReadHandlerNotFound)(
+                yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, second, { document: 'other' })),
+              ),
+            ).toBe(true);
+          }),
+        ),
+    );
+    suite.effect(
+      'a new document link needs the download permission of the linking person on that asset; ending one does not',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* linkNeedsDownload() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [LINK], principalId: RENAME_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: [LINK, DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 2 });
+            yield* reconcile(scenario);
+            const asset = yield* seedAsset(world);
+
+            // An existing and a missing asset are refused alike, and nothing is recorded.
+            for (const [ref, key] of [
+              [asset, 'link-without-download'],
+              [refOf(scenario.tenantId, uid(999)), 'link-missing-without-download'],
+            ] as const) {
+              expect(Schema.is(MediaForbidden)(yield* failedWith(linkAs(world, RENAME_HOLDER, ref, 'LINK', key)))).toBe(
+                true,
+              );
+            }
+            expect(yield* activeLinkCount(world, asset)).toBe(0);
+
+            yield* linkAs(world, DOWNLOAD_HOLDER, asset, 'LINK', 'link-with-download');
+            expect(yield* activeLinkCount(world, asset)).toBe(1);
+            // Ending a link discloses nothing.
+            yield* linkAs(world, RENAME_HOLDER, asset, 'END', 'end-without-download');
+            expect(yield* activeLinkCount(world, asset)).toBe(0);
+          }),
+        ),
+    );
+    suite.effect(
+      'a restore hold blocks LINK but operator recovery restores protection even when the first link postdates the backup',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* heldTenantLinks() {
+            yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* reconcile(scenario);
+            const asset = yield* readyWithBytes(world, 'held-links');
+            const other = yield* readyWithBytes(world, 'held-links-other');
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            yield* linkAs(world, OWNER, asset, 'LINK', 'before-hold');
+            expect(yield* activeLinkCount(world, asset)).toBe(1);
+
+            const held = makeMediaRestoreHold(parseRestoreHold(jsonText([{ tenantId: scenario.tenantId }])));
+            // Outside reconciliation, END on a standalone asset is still a no-op.
+            yield* linkAs(world, OWNER, other, 'END', 'no-such-link');
+            expect(yield* bodyOf(yield* downloadAs(world, OWNER, other))).toEqual(Buffer.from(content));
+            // Held: no new link, and nothing is recorded.
+            expect(
+              Schema.is(MediaUnavailable)(
+                yield* failedWith(linkAs(world, OWNER, other, 'LINK', 'while-held', {}, held)),
+              ),
+            ).toBe(true);
+            expect(yield* activeLinkCount(world, other)).toBe(0);
+            // Held: the operator ends the link the restore brought back, and the workload then reads nothing.
+            yield* linkAs(world, OWNER, asset, 'END', 'end-while-held', {}, held);
+            expect(yield* activeLinkCount(world, asset)).toBe(0);
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, asset)))).toBe(
+              true,
+            );
+
+            // No row in the snapshot: reconstruct the missing restriction, never a live link. Read helpers
+            // use the released hold, so the restriction must survive the end of reconciliation.
+            yield* linkAs(world, OWNER, other, 'END', 'unmatched-held', {}, held);
+            expect(yield* bodyOf(yield* downloadAs(world, OWNER, other))).toEqual(Buffer.from(content));
+            expect(
+              Schema.is(MediaForbidden)(
+                yield* failedWith(linkAs(world, OWNER, other, 'RECOVER_RESTRICTION', 'not-approved', {}, held)),
+              ),
+            ).toBe(true);
+            const recovery = makeMediaRestoreHold(
+              parseRestoreHold(
+                jsonText([
+                  {
+                    restrictions: [
+                      {
+                        mediaAssetId: other.resourceId,
+                        principalId: OWNER,
+                        resourceId: 'datasheet-1',
+                        resourceType: 'commerce.catalog.document-assignment',
+                      },
+                    ],
+                    tenantId: scenario.tenantId,
+                  },
+                ]),
+              ),
+            );
+            yield* linkAs(world, OWNER, other, 'RECOVER_RESTRICTION', 'restore-missing', {}, recovery);
+            yield* linkAs(world, OWNER, other, 'RECOVER_RESTRICTION', 'restore-missing-again', {}, recovery);
+            const history = yield* scenario.admin.unsafe<{ ended: boolean }>(
+              `select deleted_at = created_at as ended from core.media_links
+               where tenant_id = $1 and media_asset_id = $2 and link_source = 'system'`,
+              [scenario.tenantId, other.resourceId],
+            );
+            expect(history).toEqual([{ ended: true }]);
+            expect(yield* activeLinkCount(world, other)).toBe(0);
+            const before = yield* providerCalls(world);
+            expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(readAs(world, OWNER, other)))).toBe(true);
+            for (const principal of [OWNER, SYSTEM_MACHINE]) {
+              expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, principal, other)))).toBe(true);
+            }
+            expect(yield* providerCalls(world)).toBe(before);
+            // Only a new authorized LINK after release can reopen the workload path.
+            yield* linkAs(world, OWNER, other, 'LINK', 'reconciled-link');
+            expect(yield* bodyOf(yield* downloadAs(world, SYSTEM_MACHINE, other))).toEqual(Buffer.from(content));
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a disposed asset answers every governed reader as erased or unverified, without the provider, and stays absent to whoever it was absent for',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* disposedReaders() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: [METADATA], principalId: METADATA_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: [CURRENT], principalId: CURRENT_HOLDER, slot: 3 });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 4 });
+            yield* reconcile(scenario);
+            const linked = yield* readyWithBytes(world, 'disposed-linked');
+            const standalone = yield* readyWithBytes(world, 'disposed-standalone');
+            yield* disposeAs(world, DISPOSE_HOLDER, standalone, 'dispose-standalone');
+            const inCompanyA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            yield* linkAs(world, OWNER, linked, 'LINK', 'link-before');
+            yield* disposeAs(world, DISPOSE_HOLDER, linked, 'dispose-linked');
+            yield* disposeAs(world, DISPOSE_HOLDER, inCompanyA, 'dispose-company');
+            const callsBefore = yield* providerCalls(world);
+
+            // Core-only readers cannot learn that a linked document was disposed of.
+            expect(yield* absent(downloadAs(world, DOWNLOAD_HOLDER, linked))).toBe(true);
+            expect(yield* absent(readAs(world, METADATA_HOLDER, linked))).toBe(true);
+            expect(yield* erased(downloadAs(world, SYSTEM_MACHINE, linked))).toBe(true);
+            expect(yield* absent(downloadAs(world, SYSTEM_MACHINE, linked, { document: 'another' }))).toBe(true);
+            expect(yield* erased(downloadAs(world, OWNER, inCompanyA, { legalEntityId: COMPANY_A }))).toBe(true);
+            for (const ref of [inCompanyA, refOf(uid(998), linked.resourceId), refOf(scenario.tenantId, uid(999))]) {
+              expect(yield* absent(downloadAs(world, OWNER, ref, { legalEntityId: COMPANY_B }))).toBe(true);
+            }
+
+            expect(yield* erased(downloadAs(world, DOWNLOAD_HOLDER, standalone))).toBe(true);
+            const metadata = yield* readAs(world, METADATA_HOLDER, standalone);
+            expect(metadata).toMatchObject({
+              contentDisposal: { copies: 'not_covered', status: 'requested' },
+              contentVerified: false,
+              displayFilename: 'erased',
+              processingStatus: 'ready',
+            });
+            expect(metadata).not.toHaveProperty('byteSize');
+            expect(metadata).not.toHaveProperty('contentSha256');
+            expect(yield* absent(readAs(world, OWNER, inCompanyA, { legalEntityId: COMPANY_B }))).toBe(true);
+
+            expect((yield* currentAs(world, CURRENT_HOLDER, [linked])).entries).toEqual([
+              { kind: 'CURRENT_UNVERIFIED', resourceRef: linked },
+            ]);
+            expect((yield* currentAs(world, OWNER, [inCompanyA], { legalEntityId: COMPANY_B })).entries).toEqual([
+              { kind: 'ABSENT', resourceRef: inCompanyA },
+            ]);
+
+            // No new link; the link that was there before can still be ended.
+            const relink = linkAs(world, OWNER, linked, 'LINK', 'link-after', { resourceId: 'another' });
+            expect(yield* erased(relink)).toBe(true);
+            expect(yield* activeLinkCount(world, linked)).toBe(1);
+            yield* linkAs(world, OWNER, linked, 'END', 'end-after');
+            expect(yield* absent(downloadAs(world, SYSTEM_MACHINE, linked))).toBe(true);
+            expect(yield* activeLinkCount(world, linked)).toBe(0);
+            expect(yield* providerCalls(world)).toBe(callsBefore);
+          }),
+        ),
+    );
+
+    suite.effect(
+      'disposal is its own critical permission: every other media grant, a member, an admin and an owner without a role are refused and nothing is written, while its holder disposes',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* disposalPermission() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            const others = [UPLOAD, CONFIRM, METADATA, RENAME, DOWNLOAD, CURRENT, LINK];
+            yield* grantOnly(world, seeded, { keys: others, principalId: RENAME_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: [DISPOSE], principalId: CONFIRM_HOLDER, slot: 3 });
+            yield* memberWithoutRole(world, seeded, PLAIN, 'member');
+            yield* memberWithoutRole(world, seeded, ADMIN_ONLY, 'member');
+            yield* memberWithoutRole(world, seeded, ADMIN_ONLY, 'owner');
+            yield* reconcile(scenario);
+            const asset = yield* seedAsset(world);
+
+            for (const principalId of [RENAME_HOLDER, PLAIN, ADMIN_ONLY]) {
+              const refusal = yield* refusalOf(
+                disposeAs(world, principalId, asset, `dispose-${principalId.slice(-2)}`),
+              );
+              expect(reasonsOfAction(refusal), principalId.slice(-2)).toContain('deny.insufficient_grant');
+            }
+            // Who may request but not record is told so by the gate before anything is withheld or cleared.
+            const unrecordable = yield* failedWith(disposeAs(world, CONFIRM_HOLDER, asset, 'dispose-unrecordable'));
+            expect(Schema.is(MediaForbidden)(unrecordable)).toBe(true);
+            expect(yield* disposalCount(world)).toBe(0);
+            expect((yield* rowOf(world, asset.resourceId))?.display_filename).toBe('Brochure.pdf');
+
+            expect(yield* disposeAs(world, DISPOSE_HOLDER, asset, 'dispose-holder')).toMatchObject({
+              status: 'requested',
+            });
+            expect((yield* rowOf(world, asset.resourceId))?.display_filename).toBe('erased');
+            // The disposal grant reads and renames nothing.
+            expect(yield* attemptOf(readAs(world, DISPOSE_HOLDER, asset))).toMatchObject({ gateRefused: true });
+            expect(yield* attemptOf(renameAs(world, DISPOSE_HOLDER, asset, 'dispose-rename'))).toMatchObject({
+              gateRefused: true,
+            });
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a proposal-only holder, an agent and every machine are stopped before the disposal handler, a bound workload included',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* notRunnable() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [DISPOSE], mode: 'propose', principalId: PROPOSE_HOLDER, slot: 1 });
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: INGEST });
+            yield* reconcile(scenario);
+            const asset = yield* seedAsset(world);
+
+            const proposal = yield* refusalOf(disposeAs(world, PROPOSE_HOLDER, asset, 'propose-holder'));
+            expect(Schema.is(ActionPermissionDenied)(proposal) ? proposal.code : undefined).toBe(
+              'action_approval_required',
+            );
+            // This host parks no proposal for a Core Action, so asking for one fails closed too.
+            expect(
+              Exit.isFailure(
+                yield* disposeAs(world, PROPOSE_HOLDER, asset, 'propose-intent', { intent: 'propose' }).pipe(
+                  Effect.exit,
+                ),
+              ),
+            ).toBe(true);
+            // An agent holds no Assignment of its own, and no machine carrier admits disposal.
+            for (const principalId of [AGENT, SYSTEM_MACHINE, INTEGRATION_MACHINE, IMPORT_MACHINE]) {
+              const exit = yield* disposeAs(world, principalId, asset, `machine-${principalId.slice(-2)}`).pipe(
+                Effect.exit,
+              );
+              expect(Exit.isFailure(exit), principalId.slice(-2)).toBe(true);
+              const failure = failureOf(exit);
+              expect(Schema.is(ActionPermissionDenied)(failure), principalId.slice(-2)).toBe(true);
+            }
+            expect(yield* disposalCount(world)).toBe(0);
+            expect((yield* rowOf(world, asset.resourceId))?.display_filename).toBe('Brochure.pdf');
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a disposal grant reaches no other tenant, a company role none at all, and a selected company only its own and company-less assets',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* disposalScope() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            const foreignTenantId = uid(90);
+            yield* world.bootstrapForeign({
+              legalEntityIds: [uid(91)],
+              principalId: FOREIGN_OWNER,
+              tenantId: foreignTenantId,
+            });
+            yield* grantOnly(world, seeded, {
+              keys: [DISPOSE],
+              legalEntityId: COMPANY_A,
+              principalId: UPLOAD_HOLDER,
+              slot: 1,
+            });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 2 });
+            yield* reconcile(scenario);
+            const inA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
+            const inB = yield* seedAsset(world, { legalEntityId: COMPANY_B });
+            const foreign = yield* seedAsset(world, { tenantId: foreignTenantId });
+
+            for (const legalEntityId of [COMPANY_A, undefined]) {
+              const refusal = yield* refusalOf(
+                disposeAs(world, UPLOAD_HOLDER, inA, `company-role-${legalEntityId ?? 'none'}`, {
+                  ...withOptional({}, 'legalEntityId', legalEntityId),
+                }),
+              );
+              expect(reasonsOfAction(refusal)).toContain('deny.insufficient_grant');
+            }
+            for (const [key, ref] of [
+              ['other-company', inB],
+              ['foreign-ref', foreign],
+              ['foreign-id', refOf(scenario.tenantId, foreign.resourceId)],
+              ['unknown-id', refOf(scenario.tenantId, uid(92))],
+            ] as const) {
+              const failure = yield* failedWith(
+                disposeAs(world, DISPOSE_HOLDER, ref, key, { legalEntityId: COMPANY_A }),
+              );
+              expect(Schema.is(MediaAssetNotFound)(failure), key).toBe(true);
+            }
+            expect(yield* disposalCount(world)).toBe(0);
+
+            yield* disposeAs(world, DISPOSE_HOLDER, inA, 'own-company', { legalEntityId: COMPANY_A });
+            // With no company selected the tenant-wide grant reaches every company's asset.
+            yield* disposeAs(world, DISPOSE_HOLDER, inB, 'tenant-wide');
+            expect((yield* rowOf(world, inB.resourceId))?.display_filename).toBe('erased');
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a disposal grant revoked before the request runs stops it, and a committed reply is not replayed to the former holder',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* revokedBeforeRun() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            const granted = yield* grantOnly(world, seeded, {
+              keys: DISPOSER,
+              principalId: DISPOSE_HOLDER,
+              slot: 1,
+            });
+            yield* reconcile(scenario);
+            const first = yield* seedAsset(world);
+            const second = yield* seedAsset(world);
+            yield* disposeAs(world, DISPOSE_HOLDER, first, 'while-granted');
+            const written = yield* disposalCount(world);
+
+            yield* scenario.admin.unsafe(
+              `update core.access_assignments set status = 'revoked' where tenant_id = $1 and incarnation_id = $2`,
+              [scenario.tenantId, granted.assignmentId],
+            );
+            yield* reconcile(scenario);
+
+            const refusal = yield* refusalOf(disposeAs(world, DISPOSE_HOLDER, second, 'after-revocation'));
+            expect(reasonsOfAction(refusal)).toContain('deny.insufficient_grant');
+            expect(
+              Exit.isFailure(yield* disposeAs(world, DISPOSE_HOLDER, first, 'while-granted').pipe(Effect.exit)),
+            ).toBe(true);
+            expect(yield* disposalCount(world)).toBe(written);
           }),
         ),
     );

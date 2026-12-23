@@ -783,6 +783,7 @@ const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
     '/api/customer-price-group-assignment-receipt/client',
     '/api/add-saved-address-action/client',
     '/api/update-saved-address-action/client',
+    '/api/set-customer-profile-note-action/client',
     '/api/remove-saved-address-action/client',
     '/api/saved-address-source-receipt/client',
   ].map((suffix) => ({

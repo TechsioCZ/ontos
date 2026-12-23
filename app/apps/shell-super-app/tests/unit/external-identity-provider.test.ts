@@ -1,3 +1,4 @@
+import { SessionSubjectVerifier } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { AuthenticationAdmissionRequest } from '@app/core-runtime/auth/external-identity-admission';
 import {
@@ -48,15 +49,23 @@ import {
   ExternalIdentityVerificationClient,
 } from '../../api/auth/external-identity/provider-verification-client.ts';
 import type { ExternalIdentityVerificationClientService } from '../../api/auth/external-identity/provider-verification-client.ts';
-import { ExternalIdentityWorkloadAuthorization } from '../../api/auth/external-identity/workload-authorization.ts';
+import { SessionSubjectInstallation } from '../../api/auth/external-identity-runtime.ts';
+import { enrolledModuleCredentials } from '../support/module-credential-enrolment.ts';
+import {
+  ExternalIdentityWorkloadAuthorization,
+  externalIdentityWorkloadAuthorizationLive,
+  resolveWorkloadFor,
+} from '../../api/auth/external-identity/workload-authorization.ts';
 import type { ExternalIdentityWorkloadAuthorizationService } from '../../api/auth/external-identity/workload-authorization.ts';
 import {
   ExternalIdentityHttpWorkloadContext,
   provideExternalIdentityHttpWorkload,
+  SessionSubjectRevision,
 } from '../../api/auth/external-identity/request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from '../../api/auth/external-identity/request-context.ts';
 import { GatewayIssuer, GatewayIssuerError, ShellCryptoLive } from '../../api/auth/gateway-issuer.ts';
 import {
+  InstalledModuleCatalogUnavailableError,
   makeInstalledModuleCatalogLoader,
   ShellInstalledModuleCatalog,
 } from '../../api/modules/installed-module-catalog.ts';
@@ -812,4 +821,156 @@ it.effect(
       expect(Option.getOrUndefined(registration)?.requiresOperationAdmission).toBe(false);
       expect(Option.isNone(refused)).toBe(true);
     }),
+);
+
+const resolverGrant = { ...rawConfiguration.grants[0], resolveWorkload: 'core.identity-resolver' };
+const resolverConfiguration = decode(ExternalIdentityProviderConfigurationSchema, {
+  ...rawConfiguration,
+  grants: [resolverGrant],
+});
+
+it.effect('selects only the exact resolver grant, refusing missing, conflicting and mismatched grants', () =>
+  Effect.sync(() => {
+    expect(resolveWorkloadFor(workloadPrincipal, namespaceId, configuration)).toBe('core.identity-provider');
+    expect(resolveWorkloadFor(workloadPrincipal, namespaceId, resolverConfiguration)).toBe('core.identity-resolver');
+    expect(resolveWorkloadFor(workloadPrincipal, namespaceId, { ...configuration, grants: [] })).toBeUndefined();
+    expect(
+      resolveWorkloadFor(workloadPrincipal, namespaceId, {
+        ...configuration,
+        grants: [...configuration.grants, ...resolverConfiguration.grants],
+      }),
+    ).toBeUndefined();
+    expect(resolveWorkloadFor(workloadPrincipal, workloadNamespaceId, resolverConfiguration)).toBeUndefined();
+    expect(
+      resolveWorkloadFor({ ...workloadPrincipal, principalId: boundPrincipalId }, namespaceId, resolverConfiguration),
+    ).toBeUndefined();
+    expect(
+      Schema.is(ExternalIdentityProviderConfigurationSchema)({
+        ...configuration,
+        grants: [{ ...resolverGrant, operation: 'reserve' }],
+      }),
+    ).toBe(false);
+  }),
+);
+
+it.effect(
+  'revalidates each exact session with the installed client, never accepting a stale or cross-subject answer',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* verifySessionSubject() {
+        const current = yield* catalog.load;
+        const { revision } = current.composition;
+        let release: 'current' | 'changed' | 'unavailable' = 'current';
+        const requests: ExternalIdentityVerificationRequest[] = [];
+        const fakeFetch: typeof fetch = (input, init) => {
+          const outbound = new Request(input, init);
+          expect(outbound.headers.get('authorization')).toBe('Bearer installed-issuer');
+          const request = Schema.decodeUnknownSync(Schema.fromJsonString(ExternalIdentityVerificationRequestSchema))(
+            new TextDecoder().decode(Schema.decodeUnknownSync(Schema.Uint8Array)(init?.body)),
+          );
+          requests.push(request);
+          const answer = makeAllowedResult(request);
+          if (requests.length === 3) {
+            return Promise.resolve(Response.json({ ...answer, providerSubjectId: 'another-subject' }));
+          }
+          if (requests.length === 4) {
+            return Promise.resolve(Response.json({ ...answer, observedAt: DateTime.makeUnsafe(nowMillis - 60_000) }));
+          }
+          if (requests.length === 5) {
+            release = 'changed';
+          }
+          if (requests.length === 6) {
+            release = 'unavailable';
+          }
+          return Promise.resolve(Response.json(answer));
+        };
+        const activeCatalog: ShellInstalledModuleCatalogService = {
+          load: Effect.gen(function* loadCatalog() {
+            if (release === 'unavailable') {
+              return yield* new InstalledModuleCatalogUnavailableError({ reason: 'Catalog reload failed' });
+            }
+            return release === 'changed'
+              ? { ...current, composition: { ...current.composition, revision: compositionRevision } }
+              : current;
+          }),
+        };
+        const installation = yield* SessionSubjectInstallation.pipe(
+          Effect.provide(makeExternalIdentityProviderDeployment(resolverConfiguration).externalIdentityDeploymentLayer),
+          Effect.provideService(ShellInstalledModuleCatalog, activeCatalog),
+        );
+        const services = yield* Layer.build(installation.layer).pipe(
+          Effect.provide(externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(enrolledModuleCredentials([])))),
+          Effect.provideService(ShellInstalledModuleCatalog, activeCatalog),
+          Effect.provideService(GatewayIssuer, {
+            issue: ({ audience, compositionRevision: issued, principal }) => {
+              expect(audience).toBe(PROVIDER_APP_ID);
+              expect(issued).toBe(revision);
+              expect(principal).toBe(workloadPrincipal);
+              return Effect.succeed({
+                apiBaseUrl: '/example-portal-api',
+                compositionRevision: issued,
+                expiresAt: nowMillis + 30_000,
+                token: 'installed-issuer',
+              });
+            },
+            issueDocument: () => Effect.die('Unexpected document issuance in the provider fixture'),
+            issueSymmy: () => Effect.die('Unexpected Symmy issuance in the provider fixture'),
+          }),
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+        );
+        const verifier = Option.getOrThrow(Context.getOption(services, SessionSubjectVerifier));
+        const question = {
+          principal: workloadPrincipal,
+          sessionRef,
+          subject: {
+            authenticationNamespaceId: namespaceId,
+            providerSubjectId: decode(ProviderSubjectIdSchema, providerSubjectId),
+            subjectType: 'user' as const,
+          },
+          tenantId,
+        };
+        const run = verifier.verify(question).pipe(Effect.provideService(SessionSubjectRevision, revision));
+        expect((yield* Effect.flip(verifier.verify(question))).code).toBe('identity_unavailable');
+        expect(
+          (yield* Effect.flip(verifier.verify(question).pipe(Effect.provideService(SessionSubjectRevision, 'stale'))))
+            .code,
+        ).toBe('identity_unavailable');
+        expect(
+          (yield* Effect.flip(
+            verifier
+              .verify({ ...question, principal: { ...workloadPrincipal, principalId: boundPrincipalId } })
+              .pipe(Effect.provideService(SessionSubjectRevision, revision)),
+          )).code,
+        ).toBe('identity_forbidden');
+        expect(requests).toHaveLength(0);
+        const first = yield* run;
+        expect(first.match).toMatchObject({
+          expected: {
+            authContextRef: sessionRef,
+            operationRef: 'core.identity.resolve-session-subject',
+            providerSubjectId,
+            tenantId,
+          },
+          kind: 'subject',
+        });
+        yield* run;
+        expect(requests[0]?.nonce).not.toBe(requests[1]?.nonce);
+        expect(requests[0]).toMatchObject({
+          authenticationOperation: 'resolve',
+          operation: declaration.verification.operation,
+          operationRef: 'core.identity.resolve-session-subject',
+          providerSubjectId,
+          sessionRef,
+          tenantId,
+        });
+        expect(requests[0]).not.toHaveProperty('authBindingId');
+        expect((yield* Effect.flip(run)).code).toBe('identity_invalid');
+        yield* Effect.flip(run);
+        expect(requests).toHaveLength(4);
+        expect((yield* Effect.flip(run)).code).toBe('identity_unavailable');
+        release = 'current';
+        expect((yield* Effect.flip(run)).code).toBe('identity_unavailable');
+        expect(requests).toHaveLength(6);
+      }).pipe(Effect.provideService(Clock.Clock, fixedClock)),
+    ),
 );

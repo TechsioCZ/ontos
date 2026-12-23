@@ -1,4 +1,4 @@
-import { Duration, Effect, Option, Schema } from 'effect';
+import { Duration, Effect, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -18,9 +18,9 @@ import {
   discoveryDefaultsV1,
 } from '../../verticals/commerce-search/src/configuration/policy/defaults.ts';
 import { ownerRefused } from '../search-local/outcomes.mts';
-import { layerFingerprint, runConfigurationLifecycle } from './configuration.mts';
+import { layerFingerprint, runConfigurationLifecycle, withBuyerDraft } from './configuration.mts';
 import type { ConfigurationOwner } from './configuration.mts';
-import type { Exchange } from './http.mts';
+import type { Exchange, JsonBody } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
@@ -32,6 +32,7 @@ import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
 const tenantId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
 const storefrontAppId = 'ontos-demo-search';
+const sellingLegalEntityId = '70000000-0000-4000-8000-000000000001';
 const layerKey = optionsLayerKey({ kind: 'STOREFRONT', storefrontAppId });
 let ids = 0;
 const nextId = () => {
@@ -49,9 +50,19 @@ interface StoredRevision {
   readonly revisionId: string;
 }
 
+const COMPARE_STEP = 'compare the draft with live in a Guest preview';
+const PREVIEW_LIVE_STEP = 'the live side of the Guest preview is the live answer';
+const PREVIEW_ACTIVE_STEP = 'the activated live answer is the draft the Guest preview showed';
 const Scenario = {
+  DuringRestore: 'later draft during restore',
+  LaterActivation: 'later activation',
+  LaterDraft: 'later draft',
   NotServed: 'activation not served',
   Pending: 'pending draft',
+  PreviewNoToken: 'no preview token',
+  PreviewRefused: 'preview refused',
+  PreviewShowsLive: 'preview shows live',
+  RefusedAfterEdit: 'refused after edit',
   RollbackRefused: 'rollback refused',
   UnitsBuilding: 'units building',
   UnitsNeverServe: 'units never serve',
@@ -163,9 +174,22 @@ const scriptedSearch = (scenario: ScenarioName) =>
           if (scenario !== Scenario.NotServed || operation.kind === 'ROLLBACK') {
             state.served = activated;
           }
-          return { activationId: state.activationId, generation: state.generation, revisionId };
+          const receipt = { activationId: state.activationId, generation: state.generation, revisionId };
+          if (operation.kind === 'ACTIVATE' && scenario === Scenario.LaterActivation) {
+            state.activationId = nextId();
+            state.generation += 1;
+          }
+          if (operation.kind === 'ACTIVATE' && scenario === Scenario.LaterDraft) {
+            state.draftVersion += 1;
+            revisions.set(state.draftVersion, { ...activated, revisionId: nextId() });
+          }
+          return receipt;
         }),
-      authorizePreview: () => Effect.sync(() => calls.push('preview')).pipe(Effect.as(true)),
+      authorizePreview: (_candidate, legalEntityId) =>
+        Effect.sync(() => {
+          calls.push(`preview for ${legalEntityId}`);
+          return Redacted.make('receipt-1');
+        }),
       current: Effect.sync(view),
       revision: (revisionNumber) =>
         Effect.sync(() => {
@@ -188,12 +212,19 @@ const scriptedSearch = (scenario: ScenarioName) =>
           };
           state.draftVersion += 1;
           revisions.set(state.draftVersion, stored);
+          if (scenario === Scenario.RefusedAfterEdit && step === SAVE_STEP) {
+            return yield* refuse(step);
+          }
           return { draftVersion: state.draftVersion, revisionId: stored.revisionId };
         }),
       validate: (candidate, step) =>
         Effect.sync(() => {
           const { revisionId } = candidate;
           calls.push(`validate ${step}`);
+          if (scenario === Scenario.DuringRestore && step.startsWith('restore')) {
+            state.draftVersion += 1;
+            revisions.set(state.draftVersion, { ...firstRevision, revisionId: nextId() });
+          }
           const validationId = nextId();
           validations.set(validationId, revisionId);
           const blocked = scenario === Scenario.ValidationBlocked && !step.startsWith('restore');
@@ -225,7 +256,7 @@ const scriptedSearch = (scenario: ScenarioName) =>
           body: JSON.stringify({
             categories,
             content: { items: [], state: 'ready' },
-            groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+            groupOrder: state.served.layer.groupOrder ?? discoveryDefaultsV1.options.groupOrder,
             products: { items: [], total: 0 },
             state: 'results',
           }),
@@ -233,18 +264,49 @@ const scriptedSearch = (scenario: ScenarioName) =>
           status: 200,
         };
       });
-    return { calls, firstRevision, owner, read, revisions, state, view };
+    const previewCalls: string[] = [];
+    const decodeAsked = Schema.decodeUnknownSync(
+      Schema.Struct({ receipt: Schema.String, revisionId: Schema.String.pipe(Schema.brand('RevisionId')) }),
+    );
+    const answerPreview = (body: JsonBody) =>
+      Effect.sync((): Exchange => {
+        const asked = decodeAsked(body);
+        const live = view().options.groupOrder;
+        const drafted = findRevision(revisions, asked.revisionId)?.layer.groupOrder ?? live;
+        previewCalls.push(asked.revisionId);
+        if (scenario === Scenario.PreviewRefused || asked.receipt !== 'receipt-1') {
+          return { body: JSON.stringify({ code: 'STOREFRONT_NOT_PERMITTED', status: 403 }), elapsedMs: 1, status: 403 };
+        }
+        const proposed = scenario === Scenario.PreviewShowsLive ? live : drafted;
+        return {
+          body: JSON.stringify({
+            live: { groupOrder: live, productIds: [], total: 0 },
+            proposed: { groupOrder: proposed, productIds: [], total: 0 },
+            state: 'comparison',
+          }),
+          elapsedMs: 1,
+          status: 200,
+        };
+      });
+    // Without a Storefront Client token the proof never reaches the preview route.
+    const preview = (body: JsonBody) =>
+      scenario === Scenario.PreviewNoToken
+        ? Effect.succeed(Option.none<Exchange>())
+        : answerPreview(body).pipe(Effect.map((answer) => Option.some(answer)));
+    return { calls, firstRevision, owner, preview, previewCalls, read, revisions, state, view };
   });
 
-const lifecycle = (scenario: ScenarioName) =>
+const lifecycle = (scenario: ScenarioName, compares = true) =>
   Effect.gen(function* run() {
     const search = yield* scriptedSearch(scenario);
     const before = search.view();
     // The live clock: fingerprints are Web Crypto digests, which a test clock would time out.
     yield* runConfigurationLifecycle({
       owner: search.owner,
+      preview: compares ? Option.some(search.preview) : Option.none(),
       query: 'nulazkabcdefghij',
       read: search.read,
+      sellingLegalEntityId,
       storefrontAppId,
       tenantId,
       timeout: Duration.seconds(2),
@@ -269,22 +331,25 @@ const leftAsFound = (result: Effect.Success<ReturnType<typeof lifecycle>>) => {
 it.live('changes Category results, sees the change live, rolls back and leaves the configuration as found', () =>
   Effect.gen(function* wellBehaved() {
     const result = yield* lifecycle(Scenario.WellBehaved);
+    expect(result.previewCalls).toHaveLength(1);
     expect(result.steps).toEqual([
       [READ_STEP, 'PASS'],
       ['the live answer matches the active configuration', 'PASS'],
       [SAVE_STEP, 'PASS'],
       [VALIDATE_STEP, 'PASS'],
       ['authorize a Guest preview of the draft', 'PASS'],
-      ['compare the draft with live in a Guest preview', 'BLOCKED'],
+      [COMPARE_STEP, 'PASS'],
       ['save, validation and preview leave the live answer as it was', 'PASS'],
+      [PREVIEW_LIVE_STEP, 'PASS'],
       ['activate the validated draft', 'PASS'],
       ['the live answer shows the activated change', 'PASS'],
+      [PREVIEW_ACTIVE_STEP, 'PASS'],
       [LEFT_STEP, 'PASS'],
     ]);
     expect(result.calls).toEqual([
       'save save a draft that turns Category results disabled',
       'validate validate the draft',
-      'preview',
+      `preview for ${sellingLegalEntityId}`,
       'ACTIVATE activate the validated draft',
       'save restore: save the original storefront layer',
       'validate restore: validate the original layer',
@@ -339,11 +404,60 @@ it.live('reports a Category unit that does not serve in time as BLOCKED, and sti
   }),
 );
 
+for (const scenario of [Scenario.PreviewShowsLive, Scenario.PreviewRefused]) {
+  it.live(`fails the comparison and restores when ${scenario}`, () =>
+    Effect.gen(function* failedPreview() {
+      const result = yield* lifecycle(scenario);
+      expect(result.previewCalls).toHaveLength(1);
+      expect(result.steps).toContainEqual([COMPARE_STEP, 'FAIL']);
+      expect(result.steps.at(-1)).toEqual([LEFT_STEP, 'PASS']);
+      expect(leftAsFound(result)).toBe(true);
+    }),
+  );
+}
+
+it.live('fails the activated answer against a preview that showed live instead of the draft', () =>
+  Effect.gen(function* previewShowsLive() {
+    const result = yield* lifecycle(Scenario.PreviewShowsLive);
+    expect(result.steps).toContainEqual([PREVIEW_LIVE_STEP, 'PASS']);
+    expect(result.steps).toContainEqual([PREVIEW_ACTIVE_STEP, 'FAIL']);
+  }),
+);
+
+it.live('compares nothing with the live answer after a refused preview', () =>
+  Effect.gen(function* previewRefused() {
+    const result = yield* lifecycle(Scenario.PreviewRefused);
+    expect(result.steps.some(([step]) => step === PREVIEW_LIVE_STEP || step === PREVIEW_ACTIVE_STEP)).toBe(false);
+  }),
+);
+
+it.live('blocks the comparison without a Storefront Client token, and still restores', () =>
+  Effect.gen(function* noToken() {
+    const result = yield* lifecycle(Scenario.PreviewNoToken);
+    expect(result.previewCalls).toHaveLength(0);
+    expect(result.steps).toContainEqual([COMPARE_STEP, 'BLOCKED']);
+    expect(result.steps.some(([step]) => step === PREVIEW_LIVE_STEP || step === PREVIEW_ACTIVE_STEP)).toBe(false);
+    expect(result.steps.at(-1)).toEqual([LEFT_STEP, 'PASS']);
+    expect(leftAsFound(result)).toBe(true);
+  }),
+);
+
+it.live('records no comparison where the lifecycle compares nothing', () =>
+  Effect.gen(function* noPreview() {
+    const result = yield* lifecycle(Scenario.WellBehaved, false);
+    expect(result.previewCalls).toHaveLength(0);
+    expect(result.steps.some(([step]) => step === COMPARE_STEP)).toBe(false);
+    expect(result.steps).toContainEqual(['authorize a Guest preview of the draft', 'PASS']);
+    expect(result.steps.at(-1)).toEqual([LEFT_STEP, 'PASS']);
+  }),
+);
+
 it.live('fails when the activated change never reaches the live answer, and still restores', () =>
   Effect.gen(function* notServed() {
     const result = yield* lifecycle(Scenario.NotServed);
-    expect(result.steps.slice(-2)).toEqual([
+    expect(result.steps.slice(-3)).toEqual([
       ['the live answer shows the activated change', 'FAIL'],
+      [PREVIEW_ACTIVE_STEP, 'FAIL'],
       [LEFT_STEP, 'PASS'],
     ]);
     expect(leftAsFound(result)).toBe(true);
@@ -367,3 +481,81 @@ it.live('reports a refused rollback as a configuration not left as found', () =>
     expect(leftAsFound(result)).toBe(false);
   }),
 );
+
+for (const broken of [false, true]) {
+  it.live(`reverts the B2B layer after a failed comparison and detects a retained draft: ${broken}`, () =>
+    Effect.gen(function* restored() {
+      const { firstRevision, owner, revisions, state } = yield* scriptedSearch(Scenario.WellBehaved);
+      const save: ConfigurationOwner['save'] = (candidate, step) =>
+        broken && step.startsWith('restore') ? refuse(step) : owner.save(candidate, step);
+      const draft = yield* withBuyerDraft(
+        { owner: { ...owner, save }, sellingLegalEntityId, storefrontAppId, tenantId, timeout: Duration.seconds(2) },
+        Effect.succeed(true),
+        (candidate) =>
+          Effect.sync(() => {
+            expect(candidate.proposed).toEqual(candidate.live.toReversed());
+            expect(revisions.get(state.draftVersion)?.revisionId).toBe(candidate.revisionId);
+            return false;
+          }),
+      );
+      expect(Option.isNone(draft)).toBe(true);
+      expect(state.generation).toBe(5);
+      expect(revisions.get(state.draftVersion)?.fingerprint === firstRevision.fingerprint).toBe(!broken);
+      const checks = yield* (yield* ProofRecorder).checks;
+      expect(checks.at(-1)).toMatchObject({
+        step: 'preview: B2B draft reverted and live answer unchanged',
+        verdict: broken ? 'FAIL' : 'PASS',
+      });
+    }).pipe(
+      Effect.provide(ProofRecorderLive),
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provide(SecureRandom.layerWebCrypto),
+    ),
+  );
+}
+
+for (const scenario of [
+  Scenario.LaterDraft,
+  Scenario.LaterActivation,
+  Scenario.RefusedAfterEdit,
+  Scenario.DuringRestore,
+]) {
+  it.live(`does not overwrite an unacknowledged head: ${scenario}`, () =>
+    Effect.gen(function* conflict() {
+      const result = yield* lifecycle(scenario);
+      expect(result.steps).toContainEqual([LEFT_STEP, 'FAIL']);
+      expect(result.calls.filter((call) => call.startsWith('save '))).toHaveLength(
+        scenario === Scenario.DuringRestore ? 2 : 1,
+      );
+      expect(result.calls.some((call) => call.startsWith('ROLLBACK'))).toBe(false);
+    }),
+  );
+}
+
+for (const committed of [false, true]) {
+  it.live(`never infers B2B ownership from a lost save response, committed: ${committed}`, () =>
+    Effect.gen(function* ambiguous() {
+      const { owner, state } = yield* scriptedSearch(Scenario.WellBehaved);
+      let saves = 0;
+      const save: ConfigurationOwner['save'] = (candidate, step) => {
+        saves += 1;
+        return committed ? owner.save(candidate, step).pipe(Effect.andThen(refuse(step))) : refuse(step);
+      };
+      const draft = yield* withBuyerDraft(
+        { owner: { ...owner, save }, sellingLegalEntityId, storefrontAppId, tenantId, timeout: Duration.seconds(2) },
+        Effect.succeed(true),
+        () => Effect.die('unexpected comparison'),
+      );
+      expect(Option.isNone(draft)).toBe(true);
+      expect(saves).toBe(1);
+      expect(state.draftVersion).toBe(committed ? 4 : 3);
+      const checks = yield* (yield* ProofRecorder).checks;
+      expect(checks.at(-2)?.verdict).toBe('FAIL');
+      expect(checks.at(-1)?.verdict).toBe(committed ? 'FAIL' : 'PASS');
+    }).pipe(
+      Effect.provide(ProofRecorderLive),
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provide(SecureRandom.layerWebCrypto),
+    ),
+  );
+}

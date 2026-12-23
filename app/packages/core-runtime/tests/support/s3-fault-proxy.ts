@@ -17,6 +17,8 @@ type Socket = IncomingMessage['socket'];
 type S3FaultKind =
   /** Let the provider handle the request, then close the connection without delivering its answer. */
   | { readonly kind: 'drop-answer-after-commit' }
+  /** Keep the request from the provider until the test calls `forward`: a request still on its way. */
+  | { readonly held: (forward: () => void) => void; readonly kind: 'hold' }
   /** Never answer (a hung provider, for the adapter's timeout). */
   | { readonly kind: 'hang' }
   /** Close the connection before the request reaches the provider (network reset). */
@@ -63,6 +65,7 @@ const describeFault = (fault: S3FaultKind): string =>
     Match.discriminatorsExhaustive('kind')({
       'drop-answer-after-commit': () => 'drop-answer-after-commit',
       hang: () => 'hang',
+      hold: () => 'hold',
       'reset-before': () => 'reset-before',
       status: ({ code, status }) => `status-${status}-${code}`,
       'truncate-body': ({ after }) => `truncate-body-after-${after}`,
@@ -126,6 +129,9 @@ const relayTruncated = (
 const forward = (upstream: URL, request: IncomingMessage, response: ServerResponse, fault: S3FaultKind | undefined) => {
   const upstreamRequest = http.request(
     {
+      // One upstream connection per request: a pooled one the provider closed after a refused write would fail a later,
+      // unrelated request as a network fault nobody injected.
+      agent: false,
       headers: request.headers,
       host: upstream.hostname,
       method: request.method,
@@ -160,6 +166,10 @@ const handle = (script: FaultScript, upstream: URL) => (request: IncomingMessage
     request.socket.destroy();
   } else if (fault?.kind === 'hang') {
     request.resume();
+  } else if (fault?.kind === 'hold') {
+    fault.held(() => {
+      forward(upstream, request, response, fault);
+    });
   } else if (fault?.kind === 'status') {
     request.resume();
     response.writeHead(fault.status, { 'content-type': 'application/xml' });

@@ -18,7 +18,11 @@ import {
   trustVerifiedGatewayPrincipalContext,
   ReadPermissionDenied,
 } from '@app/core-runtime';
-import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
+import type {
+  CoreSearchProjectionRegistration,
+  CoreSearchProjectionStoreService,
+  CoreSearchStructuredStoreService,
+} from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
@@ -69,18 +73,23 @@ import {
   StorefrontAddressesLookupServiceLive,
 } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 import { registryNetwork } from '../support/fake-network.ts';
+import { contentGroupUnit, publishedContentHit } from '../support/content-group-unit.ts';
+import type { PublishedPage } from '../support/content-group-unit.ts';
 import {
   categoryIndexHit,
+  CONTENT_UNIT_ID,
   contentIndexHit,
   groupPointersOf,
   ownerGroupChecks,
+  TEST_STOREFRONT_REGISTRATION,
+  withCategoryPages,
   withGroupPages,
 } from '../support/group-page-fakes.ts';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { withPreviousClassificationLayout } from '../support/classification-layouts.ts';
-import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
+import { discoveryMemberKey, discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
 import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
@@ -90,6 +99,7 @@ import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/qu
 import { runFullSearch } from '../../src/query/full-search.ts';
 import { unavailableCoreQuery } from '../../src/query/order.ts';
 import { withGuestTiming } from '../../src/query/guest-timing.ts';
+import { LIVE_REFILL_READS } from '../../src/query/group-readers.ts';
 import type { GroupHitChecks, GroupHitQuestion } from '../../src/query/group-readers.ts';
 import {
   assembleProducts,
@@ -106,7 +116,7 @@ import { discoveryRefKey } from '../../src/query/j-consumer/evidence.ts';
 import { traverseCommerceClassification } from '../../src/query/j-consumer/relations.ts';
 import { decodeListing } from '../../src/query/request.ts';
 import { DiscoveryResponseSchema, QueryUnavailable } from '../../src/query/outcome.ts';
-import type { SliceDirectory, StorefrontFenceReads } from '../../src/query/slice-directory.ts';
+import type { DiscoveryGroupPointers, SliceDirectory, StorefrontFenceReads } from '../../src/query/slice-directory.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import type { CatalogStockRosterRead } from '../../src/services/stock-roster.ts';
 import { detectCodes } from '../../src/query/codes.ts';
@@ -114,13 +124,16 @@ import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
-  `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+  digit.length > 1
+    ? `eeeeeeee-eeee-4eee-8eee-${digit.padStart(12, '0')}`
+    : `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
 const tenantId = id('a');
 const legalEntityId = id('b');
 const principalId = id('c');
 const laneId = id('d');
 const storefrontAppId = 'shop-test';
-const storefrontApplicationId = id('0');
+/** The registration the Shell verified the test storefront's client for: its Content unit holds its pages. */
+const storefrontApplicationId = TEST_STOREFRONT_REGISTRATION;
 const languageTag = 'en';
 const categoryKind = 'category';
 const encodeFacet = facetKeyOf({ kind: categoryKind });
@@ -142,7 +155,7 @@ const admitScope = (trustedStorefrontId: string, registration?: string) =>
     undefined,
     { appId: 'commerce-storefront-api', buildMarker: 'pipeline-test', principalId },
   );
-const scope = admitScope(storefrontAppId);
+const scope = admitScope(storefrontAppId, storefrontApplicationId);
 const tuple = {
   channel: 'B2C',
   languageTag,
@@ -304,7 +317,7 @@ const pageLimitsOf = (pages: readonly CoreSearchStructuredGroupPageRequestInput[
   }));
 
 /** The slice's serving group pointers, or none for a slice that serves no group units. */
-const groupUnitsFor = (pointers: ReturnType<typeof groupPointersOf>, missing: boolean) => (missing ? {} : pointers);
+const groupUnitsFor = (pointers: DiscoveryGroupPointers, missing: boolean) => (missing ? {} : pointers);
 
 interface CatalogState {
   catchUp: readonly string[] | undefined;
@@ -325,18 +338,79 @@ interface CatalogState {
   withdrawProductDuringVerification?: string;
 }
 
+const articleHit = (title: string, index: number) =>
+  Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+    identity: {
+      contentRef: {
+        moduleId: 'commerce.content',
+        resourceId: id(String(index + 1)),
+        resourceType: 'commerce.content.content',
+        tenantId,
+      },
+      kind: 'content',
+      language: languageTag,
+      pageUse: `discovery-${index + 1}`,
+      publicationRevision: '1',
+      publicationScope: { kind: 'TENANT' },
+      representationId: 'page',
+    },
+    title,
+  });
+
 const categoryHit = (digit: string) =>
   Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
     identity: { categoryRef: catalogRef('product-category', digit), kind: categoryKind },
     title: `Table category ${digit}`,
   });
 
+const categoryPagesOf = (catalogState: CatalogState) => catalogState.categories.map((hit) => categoryIndexHit(hit));
+
+/**
+ * The Content of a fixture: a real Content unit beside the lane built from `pages`, read by Core and confirmed by the
+ * owner for exactly those pages; without pages, the test's own Content hits and owner state.
+ */
+const contentUnitFor = Effect.fnUntraced(function* contentUnitFor(pages: readonly PublishedPage[] | undefined) {
+  if (pages === undefined) {
+    return {
+      owned: () => Option.none<readonly (typeof CommerceSearchContentHitSchema.Type)[]>(),
+      publish: () => Effect.void,
+      registrations: [],
+      store: (
+        store: CoreSearchStructuredStoreService,
+        catalogState: CatalogState,
+        seen: CoreSearchStructuredGroupPageRequestInput[],
+      ) =>
+        withGroupPages(
+          store,
+          (group) =>
+            group === 'CATEGORIES' ? categoryPagesOf(catalogState) : (catalogState.content ?? []).map(contentIndexHit),
+          seen,
+        ),
+    };
+  }
+  const unit = yield* contentGroupUnit({
+    languageTag,
+    options: discoveryDefaultsV1.options,
+    storefrontAppId,
+    tenantId,
+    unitId: CONTENT_UNIT_ID,
+  });
+  return {
+    owned: () => Option.some(pages.map((page) => publishedContentHit(tenantId, languageTag, page))),
+    publish: (projection: CoreSearchProjectionStoreService) => unit.publish(projection, pages),
+    registrations: [unit.registration],
+    store: (store: CoreSearchStructuredStoreService, catalogState: CatalogState) =>
+      withCategoryPages(store, () => categoryPagesOf(catalogState)),
+  };
+});
+
 const fixture = Effect.fnUntraced(function* fixture({
   ambiguousCategory = false,
-  ambiguousMember = false,
+  ambiguousMember,
   attributeScenario,
   catchUp,
   codeScenario,
+  contentPages,
   guestDurationMs = 60_000,
   liveDecision = 'admits-all',
   matchOnly = false,
@@ -345,6 +419,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   patch,
   policyEpoch = '1',
   previousLayoutDocuments,
+  productIndexes,
   releaseDeadlineMs,
   resealDuringCoverage = false,
   sealDurationMs = 60_000,
@@ -355,12 +430,16 @@ const fixture = Effect.fnUntraced(function* fixture({
   withVariants = false,
 }: {
   readonly ambiguousCategory?: boolean;
-  readonly ambiguousMember?: boolean;
-  readonly attributeScenario?: 'product' | 'distinct' | 'competing' | 'saturated';
+  /** The Variant (by member index) whose axis also says `red oak`, granted MATCH only: a second reason on one Variant. */
+  readonly ambiguousMember?: number;
+  /** `crowded`: one displayable red Variant and eight red Variants whose identity is not displayable. */
+  readonly attributeScenario?: 'product' | 'distinct' | 'competing' | 'saturated' | 'visible-pair' | 'crowded';
   /** Catalog moved past the seal by a keyed suffix touching these Products: coverage and fence both catch up. */
   readonly catchUp?: readonly string[];
   /** `lookup`: the Variant's codes are granted LOOKUP and DISPLAY but not MATCH; `hidden-target`: the Variant's identity is not displayable; `ambiguous`: a second, undisplayable Variant has a SKU spelled like the package GTIN. */
   readonly codeScenario?: CodeScenario;
+  /** What Content publishes, built into a real Content unit beside the lane; absent, the test's own Content hits. */
+  readonly contentPages?: readonly PublishedPage[];
   readonly guestDurationMs?: number;
   /**
    * Assortment's live decision for a page whose seal its policy moved past: every presented Product admitted, these
@@ -377,6 +456,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   readonly policyEpoch?: string;
   /** Positions of the generation's documents still stamped as the previous release projected them (`v2`). */
   readonly previousLayoutDocuments?: readonly number[];
+  readonly productIndexes?: readonly number[];
   readonly releaseDeadlineMs?: number;
   readonly resealDuringCoverage?: boolean;
   readonly sealDurationMs?: number;
@@ -434,11 +514,12 @@ const fixture = Effect.fnUntraced(function* fixture({
       subject: { kind: 'GUEST', subjectRef: guestAnswer.basisKey },
     });
   const variantRefs = [redVariant, catalogRef('variant', '7')];
+  const extraMembers = { crowded: 7, saturated: 49 } as const;
   const memberRefs =
-    attributeScenario === 'saturated'
+    attributeScenario === 'saturated' || attributeScenario === 'crowded'
       ? [
           ...variantRefs,
-          ...Array.from({ length: 49 }, (_, offset) => ({
+          ...Array.from({ length: extraMembers[attributeScenario] }, (_, offset) => ({
             ...redVariant,
             resourceId: `ffffffff-ffff-4fff-8fff-${String(offset).padStart(12, '0')}`,
           })),
@@ -485,7 +566,8 @@ const fixture = Effect.fnUntraced(function* fixture({
     workers: [{ producerModuleKey: moduleId, topic, workerKey }],
     writerModuleKey,
   };
-  const registrations = [registration];
+  const content = yield* contentUnitFor(contentPages);
+  const registrations = [registration, ...content.registrations];
   const memory = yield* makeInMemoryCoreSearchStructuredSearch(registrations).pipe(
     Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
   );
@@ -513,7 +595,9 @@ const fixture = Effect.fnUntraced(function* fixture({
   };
   const codeUses = codeScenario === 'lookup' ? ['DISPLAY', 'LOOKUP'] : ['DISPLAY', 'MATCH', 'LOOKUP'];
   const identityUses = (memberIndex: number) =>
-    memberIndex === 0 && codeScenario !== 'hidden-target' ? ['DISPLAY', 'MATCH'] : ['MATCH'];
+    (memberIndex === 0 || attributeScenario === 'visible-pair') && codeScenario !== 'hidden-target'
+      ? ['DISPLAY', 'MATCH']
+      : ['MATCH'];
   const facetValues = ['2', '3'].map((digit) => ({
     key: categoryKey,
     value: {
@@ -562,7 +646,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                           text: memberIndex === 0 || attributeScenario !== undefined ? 'red' : 'blue',
                         },
                       },
-                      ...(ambiguousMember && memberIndex === 0
+                      ...(ambiguousMember === memberIndex
                         ? [
                             {
                               uses: ['MATCH'],
@@ -711,9 +795,9 @@ const fixture = Effect.fnUntraced(function* fixture({
     const fence = { expectedActiveRevision: activeRevision, expectedInvalidationRevision: invalidationRevision };
     yield* memory.projectionStore.rebuildGeneration({ ...generation, ...fence, kind: 'begin', rebuildVersion }, worker);
     const documents = yield* Effect.forEach(
-      facetValues,
-      (facet, position) =>
-        buildDocument(facet, position + offset).pipe(
+      productIndexes ?? [0, 1],
+      (index, position) =>
+        buildDocument(Option.getOrThrow(Option.fromUndefinedOr(facetValues[index % 2])), index + offset).pipe(
           Effect.map((document) =>
             previousLayoutDocuments?.includes(position) === true
               ? withPreviousClassificationLayout(document)
@@ -746,6 +830,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     return yield* memory.projectionStore.readGeneration(unit, scope);
   });
   let publication = yield* publish('1', 0, '0', '0');
+  yield* content.publish(memory.projectionStore);
   let unsealedCore: typeof publication | undefined;
   const moveCoreBeforeReseal = Effect.gen(function* moveCoreBeforeReseal() {
     unsealedCore = yield* publish('2', 2, publication.activeRevision, publication.invalidationRevision).pipe(
@@ -784,7 +869,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   /** Runs once, inside the next Guest call before it answers. */
   const nextGuest: PauseGate = {};
   const nextGenerationRead: PauseGate & { delayMs: number; missing: boolean } = { delayMs: 0, missing: false };
-  const pointers = groupPointersOf(profile);
+  const pointers = yield* groupPointersOf(languageTag);
   const groupQuestions: GroupHitQuestion[] = [];
   const groupRequests: CoreSearchStructuredGroupPageRequestInput[] = [];
   const laneEntry = () =>
@@ -948,7 +1033,11 @@ const fixture = Effect.fnUntraced(function* fixture({
       configuration: {
         loadActive: () =>
           Effect.sync(() => Option.some({ generation: configuration.generation, revisionId: 'options' })),
-        loadHead: () => Effect.sync(() => ({ activeGeneration: configuration.generation })),
+        loadHead: () =>
+          Effect.sync(() => ({
+            activeGeneration: configuration.generation,
+            initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+          })),
         loadRetirements: () => Effect.succeed([]),
         loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadSections: () =>
@@ -976,7 +1065,8 @@ const fixture = Effect.fnUntraced(function* fixture({
       groupHits: ownerGroupChecks(
         {
           categories: () => catalogState.ownerCategories ?? catalogState.categories,
-          content: () => catalogState.ownerContent ?? catalogState.content ?? [],
+          content: () =>
+            Option.getOrElse(content.owned(), () => catalogState.ownerContent ?? catalogState.content ?? []),
           observed: (question) =>
             Effect.gen(function* observeGroups() {
               groupQuestions.push(question);
@@ -1070,38 +1160,30 @@ const fixture = Effect.fnUntraced(function* fixture({
   };
   const standIn = makeExecutionStandIn(calls, script);
   const noteCoreMoved = Effect.sync(() => events.push('core-moved'));
-  const store = CoreSearchStructuredStore.of(
-    withGroupPages(
-      CoreSearchStructuredStore.of({
-        ...memory.structuredStore,
-        queryPage: (request, readScope) =>
-          Effect.suspend(() => {
-            requests.push(request);
-            events.push('page');
-            // Occurrence evidence is read for page rows only.
-            const result = memory.structuredStore.queryPage(request, readScope).pipe(
-              Effect.tap(reportEvidenceRows),
-              Effect.tap((page) => {
-                pageBases.push(page.basis);
-                return pageBases.length === moveCoreAfterPage
-                  ? moveCoreBeforeReseal.pipe(Effect.tap(noteCoreMoved))
-                  : Effect.void;
-              }),
-            );
-            if (topK === undefined) {
-              return result;
-            }
-            // Model a bounded candidate provider: the ranked prefix has neither an exact total nor a continuation.
-            return result.pipe(Effect.map(({ basis, counts, hits }) => ({ basis, counts, hits: hits.slice(0, topK) })));
+  const coreStore = CoreSearchStructuredStore.of({
+    ...memory.structuredStore,
+    queryPage: (request, readScope, _constraint, groups) =>
+      Effect.suspend(() => {
+        requests.push(request);
+        events.push('page');
+        // Occurrence evidence is read for page rows only.
+        const result = memory.structuredStore.queryPage(request, readScope, undefined, groups).pipe(
+          Effect.tap(reportEvidenceRows),
+          Effect.tap((page) => {
+            pageBases.push(page.basis);
+            return pageBases.length === moveCoreAfterPage
+              ? moveCoreBeforeReseal.pipe(Effect.tap(noteCoreMoved))
+              : Effect.void;
           }),
+        );
+        if (topK === undefined) {
+          return result;
+        }
+        // Model a bounded candidate provider: the ranked prefix has neither an exact total nor a continuation.
+        return result.pipe(Effect.map(({ basis, counts, hits }) => ({ basis, counts, hits: hits.slice(0, topK) })));
       }),
-      (group) =>
-        group === 'CATEGORIES'
-          ? catalogState.categories.map((hit) => categoryIndexHit(hit))
-          : (catalogState.content ?? []).map(contentIndexHit),
-      groupRequests,
-    ),
-  );
+  });
+  const store = CoreSearchStructuredStore.of(content.store(coreStore, catalogState, groupRequests));
   const context = { call: standIn.call, scope, transaction: standIn.transaction };
   const terms = {
     analyzer: { capability: { kind: 'not_installed' } },
@@ -1910,7 +1992,7 @@ describe('commerce discovery groups', () => {
 
   it.effect('does not disclose the better-disclosed source for an ambiguous matched Variant role', () =>
     Effect.gen(function* checkAmbiguousMember() {
-      const { context, listingOptions, provide } = yield* fixture({ ambiguousMember: true, withVariants: true });
+      const { context, listingOptions, provide } = yield* fixture({ ambiguousMember: 0, withVariants: true });
       const result = yield* provide(runProductListing({ ...query, query: 'red' }, listingOptions, context));
       expect(result.state === 'results' && 'appliedSort' in result && result.products.hits).toEqual([
         {
@@ -1946,6 +2028,34 @@ describe('commerce discovery groups', () => {
     }),
   );
 
+  // A red Variant the shopper may not see changes nothing in the answer: not the named Variants,
+  // their number or order, however many of them there are or however many sources they match by.
+  it.effect.each([
+    ['visible-pair', { attributeScenario: 'visible-pair', withVariants: true }],
+    ['competing', { attributeScenario: 'competing', withVariants: true }],
+    ['crowded', { attributeScenario: 'crowded', withVariants: true }],
+    ['competing by two sources', { ambiguousMember: 1, attributeScenario: 'competing', withVariants: true }],
+  ] as const)('names only displayable matching red Variants without preselection (%s)', ([, input]) =>
+    Effect.gen(function* matchingVariants() {
+      const { attributeScenario } = input;
+      const { context, listingOptions, provide } = yield* fixture(input);
+      const result = yield* provide(runProductListing(redQuery, listingOptions, context));
+      const refs = attributeScenario === 'visible-pair' ? [redVariant, catalogRef('variant', '7')] : [redVariant];
+      expect(result.state === 'results' && 'appliedSort' in result && result.products.hits).toStrictEqual([
+        {
+          identity: { kind: 'product', productRef: catalogRef('product', '4') },
+          matchReasons: refs.map((variantRef) => ({
+            field: 'VARIANT_AXIS_VALUE',
+            kind: 'text',
+            mechanism: 'direct',
+            variantRef,
+          })),
+          title: 'Table 0',
+        },
+      ]);
+    }),
+  );
+
   it.effect.each(['distinct', 'competing', 'saturated'] as const)(
     'resolves a reported axis role across qualifying members (%s)',
     (attributeScenario) =>
@@ -1971,14 +2081,14 @@ describe('commerce discovery groups', () => {
         expect(response.state === 'results' && 'appliedSort' in response && response.products.hits).toEqual([
           {
             identity: { kind: 'product', productRef: catalogRef('product', '4') },
-            matchReasons: unique ? [{ field, kind: 'text', mechanism: 'direct', variantRef: redVariant }] : [],
+            matchReasons: [{ field, kind: 'text', mechanism: 'direct', variantRef: redVariant }],
             title: 'Table 0',
           },
         ]);
         expect(
           (yield* readListingClassificationRoot(page, claimDefinition(complete, field, redVariant, definitionRef)))
             .kind,
-        ).toBe(unique ? 'ready' : 'unavailable');
+        ).toBe('ready');
       }),
   );
 
@@ -2007,17 +2117,21 @@ describe('commerce discovery groups', () => {
       expect(hit.matchedMembers).toHaveLength(1);
       expect(hit.slots?.map(({ roles }) => roles)).toEqual([[discoveryFieldRole({ kind: field })]]);
       // The capped member list is not evidence: the competing Variant still makes the role ambiguous.
-      expect(hit.slots?.map(({ occurrences }) => occurrences)).toEqual([[{ kind: 'ambiguous', reasons: 2 }]]);
+      expect(hit.slots?.map(({ occurrences }) => occurrences)).toEqual([
+        [{ kind: 'ambiguous', occurrences: [expect.any(Object), expect.any(Object)] }],
+      ]);
       expect(yield* assembleProducts(observation)).toEqual([
-        { identity: { kind: 'product', productRef: catalogRef('product', '4') }, matchReasons: [], title: 'Table 0' },
+        {
+          identity: { kind: 'product', productRef: catalogRef('product', '4') },
+          matchReasons: [{ field, kind: 'text', mechanism: 'direct', variantRef: redVariant }],
+          title: 'Table 0',
+        },
       ]);
       expect(() => Reflect.construct(completePage.constructor, [capped.verifiedPage, 50])).toThrow();
-      expect(
-        yield* readListingClassificationRoot(
-          capped.verifiedPage,
-          claimDefinition(complete, field, redVariant, definitionRef),
-        ),
-      ).toEqual({ kind: 'unavailable' });
+      const classify = (variant: typeof redVariant) =>
+        readListingClassificationRoot(capped.verifiedPage, claimDefinition(complete, field, variant, definitionRef));
+      expect((yield* classify(redVariant)).kind).toBe('ready');
+      expect(yield* classify(catalogRef('variant', '7'))).toEqual({ kind: 'unavailable' });
     }),
   );
 
@@ -2098,7 +2212,12 @@ describe('commerce discovery groups', () => {
     // Two title sources of one role are ambiguous: no reason, and the hit stays undisclosed.
     const ambiguous = {
       ...hit,
-      slots: [{ ...hit.slots[0], occurrences: [{ kind: 'ambiguous', reasons: 2 }] }],
+      slots: [
+        {
+          ...hit.slots[0],
+          occurrences: [{ kind: 'ambiguous', occurrences: [occurrence, { ...occurrence, revision: '2' }] }],
+        },
+      ],
     } as const;
     expect(publicReasons(ambiguous, ['slot-0'])).toEqual({ reasons: [], undisclosed: true });
     // A title without its own DISPLAY grant (the publisher's gate) is a witness that is never shown.
@@ -2108,6 +2227,51 @@ describe('commerce discovery groups', () => {
       slots: [{ ...hit.slots[0], occurrences: [{ kind: 'unique', occurrence: { ...occurrence, ...gated } }] }],
     } as const;
     expect(publicReasons(hidden, ['slot-0'])).toEqual({ reasons: [], undisclosed: true });
+  });
+
+  it('sets aside every Variant the shopper may not see before it decides which Variants to name', () => {
+    const field = { kind: 'VARIANT_AXIS_VALUE' } as const;
+    const role = discoveryFieldRole(field);
+    const ref = Schema.decodeUnknownSync(CoreSearchResourceRefSchema)(catalogRef('product', '4'));
+    const red = (variantRef: typeof redVariant, ordinal: number, identityUses: readonly ('DISPLAY' | 'MATCH')[]) =>
+      ({
+        ...discoveryTextFactSource({
+          definition: definitionRef,
+          field: field.kind,
+          grants: [['DISPLAY', 'MATCH']],
+          member: discoveryMemberKey(variantRef, identityUses),
+          owner: variantRef,
+          revision: 1,
+        }),
+        members: { from: ordinal, to: ordinal },
+        target: { from: 0, kind: 'field', level: 'member', role, to: 0, value: 0 },
+      }) as const;
+    const hit = (decision: NonNullable<CoreSearchStructuredHit['codeOccurrence']>) => ({
+      codeMatches: [],
+      document: { archived: false, facets: [], metadata: [], ref, sourceRevision: 'c'.repeat(64), title: 'Table 0' },
+      key: { rowId: id('7') },
+      matchedMembers: [],
+      pinned: false,
+      protected: false,
+      slots: [{ mechanism: 'direct' as const, occurrences: [decision], roles: [role] }],
+      tier: 'direct' as const,
+    });
+    // Nine red Variants the shopper may not see come first in document order, one of them by two sources.
+    const hiddenRed = (ordinal: number) =>
+      red({ ...redVariant, resourceId: `ffffffff-ffff-4fff-8fff-${String(ordinal).padStart(12, '0')}` }, ordinal, [
+        'MATCH',
+      ]);
+    const hidden = Array.from({ length: 9 }, (_, ordinal) => hiddenRed(ordinal));
+    const twice = { ...hiddenRed(0), grants: { display: false, match: true } };
+    const shown = red(redVariant, 9, ['DISPLAY', 'MATCH']);
+    const alone = publicReasons(hit({ kind: 'unique', occurrence: shown }), ['slot-0']);
+    expect(alone).toEqual({
+      reasons: [{ field: field.kind, kind: 'text', mechanism: 'direct', variantRef: redVariant }],
+      undisclosed: false,
+    });
+    expect(publicReasons(hit({ kind: 'ambiguous', occurrences: [...hidden, twice, shown] }), ['slot-0'])).toEqual(
+      alone,
+    );
   });
 
   it.effect('does not read cursor credentials on a nonterminal suggestions page', () =>
@@ -2323,25 +2487,7 @@ describe('commerce discovery groups', () => {
         },
         title: 'Furniture',
       });
-      const texts = ['First', 'Second', 'Third'].map((title, index) =>
-        Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
-          identity: {
-            contentRef: {
-              moduleId: 'commerce.content',
-              resourceId: id(String(index + 1)),
-              resourceType: 'commerce.content.content',
-              tenantId,
-            },
-            kind: 'content',
-            language: languageTag,
-            pageUse: `discovery-${index + 1}`,
-            publicationRevision: '1',
-            publicationScope: 'TENANT',
-            representationId: 'page',
-          },
-          title,
-        }),
-      );
+      const texts = ['First', 'Second', 'Third'].map(articleHit);
       const first = texts.slice(0, 1);
       catalogState.categories = [category];
       catalogState.content = texts;
@@ -2358,8 +2504,8 @@ describe('commerce discovery groups', () => {
         state: 'suggestions',
       });
       expect(pageLimitsOf(groupRequests)).toEqual([
-        { group: 'CATEGORIES', limit: 2 },
-        { group: 'CONTENT', limit: 2 },
+        { group: 'CATEGORIES', limit: 4 },
+        { group: 'CONTENT', limit: 4 },
       ]);
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ counts: [], include: { total: false }, pageSize: 5 });
@@ -2380,12 +2526,12 @@ describe('commerce discovery groups', () => {
         {
           expected: ['CONTENT'],
           limits: { categories: 0, content: 1, products: 0 },
-          seen: [{ group: 'CONTENT', limit: 1 }],
+          seen: [{ group: 'CONTENT', limit: 2 }],
         },
         {
           expected: ['CATEGORIES'],
           limits: { categories: 1, content: 0, products: 0 },
-          seen: [{ group: 'CATEGORIES', limit: 1 }],
+          seen: [{ group: 'CATEGORIES', limit: 2 }],
         },
         { expected: [], limits: { categories: 0, content: 0, products: 0 }, seen: [] },
       ];
@@ -3028,6 +3174,19 @@ const captureTiming = () => {
   return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
 };
 
+/** `count` public pages titled `Table guide NN` from `first` on; none names a Product. */
+const tableGuides = (first: number, count: number): readonly PublishedPage[] =>
+  Array.from({ length: count }, (_, index) => {
+    const number = String(first + index).padStart(2, '0');
+    return { title: `Table guide ${number}`, useKey: `guide-${number}` };
+  });
+/** A published page whose title unit names one Product. */
+const naming = (title: string, useKey: string, productId: string): PublishedPage => ({
+  productIds: [productId],
+  title,
+  useKey,
+});
+
 describe('storefront fast path', () => {
   const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
   const groupStates = {
@@ -3105,6 +3264,124 @@ describe('storefront fast path', () => {
     ).pipe(Effect.provide(keyring)),
   );
 
+  /** The Guest's answer over a real Content unit of `pages`, its events and how many Core reads it made. */
+  const answerOver = Effect.fnUntraced(function* answerOver(
+    pages: readonly PublishedPage[],
+    operation: Operation,
+    fast: boolean,
+    scenario: Omit<NonNullable<Parameters<typeof fixture>[0]>, 'contentPages' | 'states'> = {},
+  ) {
+    const selected = yield* fixture({ ...scenario, contentPages: pages, states: groupStates });
+    const exit = yield* answer(selected, operation, fast ? yield* makeMemo : undefined);
+    return { events: selected.events, exit, reads: selected.requests.length };
+  });
+
+  it.effect('a Content page naming a Product outside the Guest lane leaves no gap on the fast and the full path', () =>
+    Effect.gen(function* guestContent() {
+      // More public pages than Full Search's 24 Content hits, so a page that took a slot would push one out.
+      const publicPages = tableGuides(1, 25);
+      // `id('9')` is in no generation this Guest is served; `id('4')` is the lane's `Table 0`.
+      const hidden = naming('Table', 'hidden-table', id('9'));
+      const shown = naming('Table', 'shown-table', id('4'));
+      for (const operation of [operations.full, operations.suggestions]) {
+        for (const fast of [false, true]) {
+          const withPage = yield* answerOver([hidden, ...publicPages], operation, fast);
+          const without = yield* answerOver(publicPages, operation, fast);
+          expect(Exit.isSuccess(withPage.exit)).toBe(true);
+          expect(withPage.exit).toStrictEqual(without.exit);
+          // The memoized read took the fast path: it fenced the lane in one statement.
+          expect(withPage.events.includes('fence')).toBe(fast);
+          // Core withheld the page inside its one read: nothing was dropped after it, so nothing was read again.
+          expect([withPage.reads, without.reads]).toEqual([1, 1]);
+          // A page naming a Product the Guest is served is the first Content hit on either path.
+          const allowed = yield* answerOver([shown, ...publicPages], operation, fast);
+          expect(JSON.stringify(allowed.exit)).toContain('shown-table');
+        }
+      }
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('a page naming a Product withdrawn live leaves no gap: the group is read again without it', () =>
+    Effect.gen(function* liveWithdrawal() {
+      // `id('4')` is the lane's `Table 0`, so Core's sealed read keeps the page and the live release check drops it
+      // after the read: Assortment's moved policy withholds it from the Guest now, or Catalog withdrew it and the lane
+      // has not caught up. Full Search reads 24 Content rows, so the dropped page left no spare row behind it.
+      const withdrawn = naming('Table', 'withdrawn-table', id('4'));
+      const publicPages = tableGuides(1, 25);
+      const live = [{ liveDecision: { withholds: [id('4')] }, policyEpoch: '2' }, { catchUp: [id('4')] }] as const;
+      for (const scenario of live) {
+        for (const operation of [operations.full, operations.suggestions]) {
+          for (const fast of [false, true]) {
+            const withPage = yield* answerOver([withdrawn, ...publicPages], operation, fast, scenario);
+            const without = yield* answerOver(publicPages, operation, fast, scenario);
+            expect(Exit.isSuccess(withPage.exit)).toBe(true);
+            expect(withPage.exit).toStrictEqual(without.exit);
+            expect(JSON.stringify(withPage.exit)).not.toContain('withdrawn-table');
+            expect(withPage.events.includes('fence')).toBe(fast);
+            // The drop emptied a slot of a full read: one more read beside the same publication withheld the Product.
+            expect([withPage.reads, without.reads]).toEqual([2, 1]);
+          }
+        }
+      }
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('a third withdrawn page after two refills answers the catch-up outcome, never a complete group', () =>
+    Effect.gen(function* refillBound() {
+      // Each withdrawn page surfaces only once the one before it is withheld: the first read meets `Table` (Table 0),
+      // the first refill `Table guide 24` (Table 1), the second `Table guide 25` (Table 2). No third refill runs.
+      const withdrawn = [
+        naming('Table', 'withdrawn-0', id('4')),
+        naming('Table guide 24', 'withdrawn-1', id('5')),
+        naming('Table guide 25', 'withdrawn-2', id('6')),
+      ];
+      const publicPages = [...tableGuides(1, 23), ...tableGuides(26, 2)];
+      const scenario = {
+        liveDecision: { withholds: [id('4'), id('5'), id('6')] },
+        policyEpoch: '2',
+        productIndexes: [0, 1, 2, 3],
+      } as const;
+      for (const fast of [false, true]) {
+        const withPage = yield* answerOver([...withdrawn, ...publicPages], operations.full, fast, scenario);
+        const without = yield* answerOver(publicPages, operations.full, fast, scenario);
+        const answered = yield* withPage.exit;
+        const complete = yield* without.exit;
+        expect(withPage.reads).toBe(1 + LIVE_REFILL_READS);
+        // The answer says it is catching up: no total and no next page. Its Content hits are the verified prefix of
+        // the answer without the withdrawn pages, one short of it, and name none of them.
+        expect(answered).toMatchObject({ products: { hits: [{ title: 'Table 3' }] }, state: 'results' });
+        expect(answered).not.toHaveProperty('products.total');
+        expect(answered).not.toHaveProperty('products.next');
+        const [shortHits, completeHits] = [answered, complete].map((result) =>
+          result.state === 'results' && 'content' in result && result.content.state === 'ready'
+            ? result.content.hits
+            : [],
+        );
+        expect(completeHits).toHaveLength(24);
+        expect(shortHits).toStrictEqual(completeHits?.slice(0, 23));
+        expect(JSON.stringify(answered)).not.toContain('withdrawn-');
+      }
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('a query with nothing withdrawn reads Core once and asks the owners what it asked before', () =>
+    Effect.gen(function* plainCost() {
+      for (const operation of [operations.full, operations.suggestions]) {
+        for (const fast of [false, true]) {
+          const plain = yield* answerOver(tableGuides(1, 25), operation, fast);
+          expect(Exit.isSuccess(plain.exit)).toBe(true);
+          expect(plain.reads).toBe(1);
+          // One coverage check on the full path; the fast path admits its fresh memo and fences once. No named Product
+          // is checked and no group is read again.
+          const owners = plain.events.filter(
+            (event) => event === 'page' || event === 'fence' || event.startsWith('call:'),
+          );
+          expect(owners).toEqual(fast ? ['call:guest', 'page', 'fence'] : ['page', 'call:coverage']);
+        }
+      }
+    }).pipe(Effect.provide(keyring)),
+  );
+
   it.effect('names an implicitly disabled Full Search group and disabled Products on the Guest timing record', () =>
     Effect.gen(function* implicitGroupRefusals() {
       const cases = [
@@ -3132,6 +3409,149 @@ describe('storefront fast path', () => {
         expect(observed.refusal).toBe(tag);
         expect(observed.failure).toEqual(unavailableCoreQuery());
       }
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('a revoked first Product takes no slot on any one-hit surface', () =>
+    Effect.gen(function* compareFirstPages() {
+      const read = Effect.fnUntraced(function* read(productIndexes: readonly number[]) {
+        const { context, listingOptions, options, provide } = yield* fixture({
+          catchUp: [id('4')],
+          patch: { autocompleteLimits: { categories: 0, content: 0, products: 1 } },
+          productIndexes,
+        });
+        return [
+          yield* provide(runProductListing(listing, listingOptions, context)),
+          yield* provide(runFullSearch({ ...query, pageSize: 1 }, options, context)),
+          yield* provide(runSuggestions(query, options, context)),
+        ];
+      });
+      const visible = yield* read([1]);
+      const hits = [expect.objectContaining({ title: 'Table 1' })];
+      expect(visible).toMatchObject([
+        { products: { hits } },
+        { products: { hits } },
+        { groups: [{ group: 'PRODUCTS', hits }] },
+      ]);
+      expect(yield* read([0, 1])).toEqual(visible);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('stops after two rejected refills without claiming completeness or an outage', () =>
+    Effect.gen(function* boundedRefill() {
+      const { context, listingOptions, provide, requests } = yield* fixture({
+        catchUp: [id('4'), id('5'), id('6')],
+        productIndexes: [0, 1, 2, 3],
+      });
+      const result = yield* provide(runProductListing(listing, listingOptions, context));
+      expect(requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
+      expect(result).toHaveProperty('products', { hits: [] });
+      expect(result).toHaveProperty('facets', { state: 'unavailable' });
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('fences the kept hits again with their refill, so a Product withdrawn in between is not served', () =>
+    Effect.gen(function* withdrawBeforeRefill() {
+      const selected = yield* fixture({ catchUp: [id('4')], productIndexes: [0, 1, 2] });
+      selected.nextFence.pause = Effect.sync(() => {
+        selected.catalogState.catchUp = [id('4'), id('5')];
+      });
+      const full = () => runFullSearch({ ...query, pageSize: 2 }, selected.options, selected.context);
+      const result = yield* yield* answer(selected, full, yield* makeMemo);
+      expect(result).toMatchObject({ products: { hits: [{ title: 'Table 2' }] }, state: 'results' });
+      expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([2, 1]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('restarts, never answering an invalid query, when Core moves between a first page and its refill', () =>
+    Effect.gen(function* moveBeforeRefill() {
+      const selected = yield* fixture({ catchUp: [id('4')] });
+      selected.nextFence.pause = Effect.gen(function* catchUpCommits() {
+        yield* selected.replaceGeneration;
+        selected.serving.sealRevision = 2n;
+      }).pipe(Effect.orDie);
+      const listed = () => runProductListing(listing, selected.listingOptions, selected.context);
+      const result = yield* yield* answer(selected, listed, yield* makeMemo);
+      expect(result).toMatchObject({ products: { hits: [{ title: 'Table 2' }] }, state: 'results' });
+      expect(selected.requests.map(({ after }) => after === undefined)).toEqual([true, false, true]);
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('refills all three suggestion groups in released order on both serving paths', () =>
+    Effect.forEach(
+      ['fast', 'coverage'],
+      (path) =>
+        Effect.gen(function* refillGroups() {
+          const selected = yield* fixture({
+            patch: { autocompleteLimits: { categories: 2, content: 2, products: 2 } },
+            productIndexes: [0, 1, 2],
+            states: groupStates,
+          });
+          const memo = path === 'fast' ? yield* makeMemo : undefined;
+          const { catalogState } = selected;
+          catalogState.categories = ['2', '3', '4'].map(categoryHit);
+          catalogState.content = ['First', 'Second', 'Third'].map(articleHit);
+          catalogState.ownerCategories = catalogState.categories.slice(1);
+          catalogState.ownerContent = catalogState.content.slice(1);
+          catalogState.catchUp = [id('4')];
+          const hits = [expect.objectContaining({ title: 'Table 1' }), expect.objectContaining({ title: 'Table 2' })];
+          expect(yield* yield* answer(selected, operations.full, memo)).toMatchObject({ products: { hits } });
+          expect(yield* yield* answer(selected, operations.suggestions, memo)).toEqual({
+            groups: [
+              { group: 'PRODUCTS', hits },
+              { group: 'CATEGORIES', hits: catalogState.ownerCategories },
+              { group: 'CONTENT', hits: catalogState.ownerContent },
+            ],
+            state: 'suggestions',
+          });
+        }),
+      { discard: true },
+    ).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('answers an undisclosed SKU or package GTIN exactly like an unknown code', () =>
+    Effect.gen(function* hiddenCodes() {
+      const { context, listingOptions, options, provide } = yield* fixture({
+        liveDecision: { withholds: [id('4')] },
+        policyEpoch: '2',
+        withVariants: true,
+      });
+      const read = Effect.fnUntraced(function* read(code: string) {
+        const request = { languageTag, query: code };
+        return [
+          yield* provide(runProductListing({ ...listing, ...request }, listingOptions, context)),
+          yield* provide(runFullSearch(request, options, context)),
+          yield* provide(runSuggestions(request, options, context)),
+        ];
+      });
+      const unknown = yield* read('NOPE-99');
+      const sku = 'RED-01';
+      const hidden = [yield* read(sku), yield* read(packageGtin)];
+      expect(hidden).toEqual([unknown, unknown]);
+      const payload = JSON.stringify(hidden);
+      expect(payload).not.toContain(id('4'));
+      expect(payload).not.toContain(sku);
+      expect(payload).not.toContain(packageGtin);
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('serves all three maximum suggestion quotas together in configured order', () =>
+    Effect.gen(function* maximumSuggestions() {
+      const productIndexes = Array.from({ length: 25 }, (_, index) => index);
+      const { catalogState, context, options, provide } = yield* fixture({
+        patch: { autocompleteLimits: SUGGESTION_LIMIT_MAXIMA, groupOrder: ['CONTENT', 'CATEGORIES', 'PRODUCTS'] },
+        productIndexes,
+        states: groupStates,
+      });
+      catalogState.categories = productIndexes.map((index) => categoryHit(String(index + 1)));
+      catalogState.content = productIndexes.map((index) => articleHit(`Article ${index}`, index));
+      const result = yield* provide(runSuggestions(query, options, context));
+      expect(result).toEqual({
+        groups: [
+          { group: 'CONTENT', hits: catalogState.content.slice(0, 24) },
+          { group: 'CATEGORIES', hits: catalogState.categories.slice(0, 24) },
+          { group: 'PRODUCTS', hits: expect.any(Array) },
+        ],
+        state: 'suggestions',
+      });
+      expect(result.state === 'suggestions' && result.groups.map(({ hits }) => hits.length)).toEqual([24, 24, 24]);
     }).pipe(Effect.provide(keyring)),
   );
 
@@ -3257,7 +3677,7 @@ describe('storefront fast path', () => {
           language: languageTag,
           pageUse: 'about',
           publicationRevision: '1',
-          publicationScope: 'TENANT',
+          publicationScope: { kind: 'TENANT' },
           representationId: 'page',
         },
         title: 'Table guide',
@@ -3924,7 +4344,7 @@ describe('storefront fast path', () => {
             language: languageTag,
             pageUse: 'about',
             publicationRevision,
-            publicationScope: 'TENANT',
+            publicationScope: { kind: 'TENANT' },
             representationId: 'page',
           },
           title: 'Table guide',

@@ -38,6 +38,10 @@ const draftActions = [
   'activate-storefront-search-configuration',
 ];
 const target = { kind: 'STOREFRONT', storefrontAppId };
+const metricOptions = {
+  allowedSorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC', 'PRICE_ASC', 'PRICE_DESC'],
+  facetSelections: [{ enabled: true, key: { kind: 'PRICE' } }],
+} as const;
 describe('Maximum query policy and default restoration', () => {
   it.effect('publishes two fresh query-only drafts before products-only', () =>
     Effect.gen(function* verifyMaximum() {
@@ -73,6 +77,7 @@ describe('Maximum query policy and default restoration', () => {
           restoredValidationId,
           {
             ...common,
+            ...metricOptions,
             autocompleteLimits: { categories: 2, content: 2, products: 5 },
             classWeights: { A: 1000, B: 400, C: 200, D: 100 },
             priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
@@ -157,6 +162,7 @@ describe('Products-only discovery configuration', () => {
             {
               ...target,
               options: {
+                ...metricOptions,
                 autocompleteLimits: { categories: 0, content: 0, products: 1 },
                 fullSearch: { categories: false, content: false },
                 priceAvailabilityPolicy: 'PRODUCT_LEVEL',
@@ -409,7 +415,13 @@ describe('Content title discovery configuration', () => {
           expect(request.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
         }
         const bodies = yield* Effect.promise(() => Promise.all(calls.map((request) => request.json())));
-        const titleOff = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] };
+        // A new Tenant's current defaults search the Content title and text: only both off leave the group unmatchable.
+        const titleOff = {
+          fields: [
+            { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+            { enabled: false, key: { kind: 'CONTENT_TEXT' } },
+          ],
+        };
         expect(bodies).toStrictEqual([
           { expectedDraftVersion: 0, options: [{ ...target, options: titleOff }], target },
           { expectedGeneration: 0, revisionId: refusedRevisionId, target },

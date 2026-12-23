@@ -151,6 +151,67 @@ it.effect('Core READ mode composes another read without disturbing the first', (
   ),
 );
 
+const PRINCIPAL_RESOLVER = '--principal-resolver';
+const RESOLVER = 'resolveCoreMediaIngressPrincipal';
+
+it.effect('Core READ authentication resolver is opt-in, idempotent and keeps the governed runtime', () =>
+  fixture((root) =>
+    Effect.gen(function* customAuthentication() {
+      yield* run(root, [...coreFlags, PRINCIPAL_RESOLVER, RESOLVER]);
+      const server = yield* read(root, SHELL_SERVER_PATH);
+      const entry = server.slice(server.indexOf('// @ontos-core-read fixture-read\nconst '));
+      const group = entry.slice(0, entry.indexOf('// @ontos-codesmith-core-read-server-groups:end'));
+      expect(group).toContain(`const resolved = yield* ${RESOLVER}(request);`);
+      expect(group).not.toContain('AuthenticationService');
+      expect(group).toContain('principal: resolved.principal,');
+      expect(group).toContain('registration: fixtureReadRead');
+      const files = [...roots, CORE_READ_PATH, SHELL_CONTRACT_PATH];
+      const before = yield* Effect.all(files.map((relative) => read(root, relative)));
+      yield* run(root, [...coreFlags, PRINCIPAL_RESOLVER, RESOLVER]);
+      expect(yield* Effect.all(files.map((relative) => read(root, relative)))).toEqual(before);
+    }),
+  ),
+);
+
+// The one hand composition over the generated entry: the restore hold wraps the group in the layers slot (#1792).
+it.effect('Core READ mode accepts the committed asset-metadata route as what it generates', () =>
+  fixture((root) =>
+    Effect.gen(function* regenerateAssetMetadata() {
+      const serverPath = path.join(root, SHELL_SERVER_PATH);
+      const committed = yield* read(root, SHELL_SERVER_PATH);
+      const generated = committed.replace(
+        '    coreReadAssetMetadataHeldGroupLive,',
+        '    coreReadAssetMetadataGroupLive,',
+      );
+      yield* Effect.promise(() => writeFile(serverPath, generated));
+      const flags = ['--core', '--module', 'core.media', '--name', 'asset-metadata', AUTHORIZATION_FLAG, 'protected'];
+      // With the default session resolver the committed handler is a hand edit.
+      expect(Exit.isFailure(yield* Effect.exit(run(root, flags)))).toBe(true);
+      const before = yield* Effect.all(roots.map((relative) => read(root, relative)));
+      yield* run(root, [...flags, PRINCIPAL_RESOLVER, RESOLVER]);
+      expect(yield* Effect.all(roots.map((relative) => read(root, relative)))).toEqual(before);
+    }),
+  ),
+);
+
+it.effect('Core READ authentication resolver refuses missing, injected and shadowing names before writing', () =>
+  fixture((root) =>
+    Effect.gen(function* invalidAuthentication() {
+      const before = yield* Effect.all(roots.map((relative) => read(root, relative)));
+      for (const flags of [
+        [...coreFlags, PRINCIPAL_RESOLVER, 'missingResolver'],
+        [...coreFlags, PRINCIPAL_RESOLVER, '../escape'],
+        [...coreFlags, PRINCIPAL_RESOLVER, 'runtime'],
+        [...coreFlags, PRINCIPAL_RESOLVER, 'coreReadFixtureReadGroupLive'],
+        ['--vertical', 'catalog', '--name', CORE_NAME, AUTHORIZATION_FLAG, 'protected', PRINCIPAL_RESOLVER, RESOLVER],
+      ]) {
+        expect(Exit.isFailure(yield* Effect.exit(run(root, flags)))).toBe(true);
+      }
+      expect(yield* Effect.all(roots.map((relative) => read(root, relative)))).toEqual(before);
+    }),
+  ),
+);
+
 it.effect('Core READ mode rejects a missing Shell registration slot before any write', () =>
   fixture((root) =>
     Effect.gen(function* rejectMissingSlot() {

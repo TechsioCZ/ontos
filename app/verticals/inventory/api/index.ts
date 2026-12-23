@@ -90,6 +90,7 @@ import { inventoryReservationDetailReadApiLive } from './inventory-reservation-d
 import { inventorySourceConflictDetailReadApiLive } from './inventory-source-conflict-detail-read-server.ts';
 import { inventorySourceImportReceiptReadApiLive } from './inventory-source-import-receipt-read-server.ts';
 import { provisionSourceStockItemActionApiLive } from './provision-source-stock-item-action-server.ts';
+import { recordOpeningCountActionApiLive } from './record-opening-count-action-server.ts';
 import { recoverInventoryEffectActionApiLive } from './recover-inventory-effect-action-server.ts';
 import { registerStockItemActionApiLive } from './register-stock-item-action-server.ts';
 import { releaseInventoryReservationActionApiLive } from './release-inventory-reservation-action-server.ts';
@@ -310,6 +311,7 @@ export const makeInventoryApiRuntime = (
     inventorySourceConflictDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     inventorySourceImportReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     provisionSourceStockItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    recordOpeningCountActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     recoverInventoryEffectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     registerStockItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     releaseInventoryReservationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

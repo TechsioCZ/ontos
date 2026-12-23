@@ -38,6 +38,7 @@ const PROVIDER = 'in-memory-test-double';
 
 const readyAsset = (overrides: Partial<MediaVerifiableAsset> = {}): MediaVerifiableAsset => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
@@ -210,5 +211,17 @@ it.effect('cannot tell a same-length substitution when the recorded identity has
     const storage = yield* withStored(content);
     yield* storage.service.put({ body: Stream.make(substitute), contentType: 'application/octet-stream', key });
     expect(yield* stat(storage.service)).toEqual({ byteSize: content.byteLength, outcome: 'present' });
+  }),
+);
+
+it.effect('answers a disposed asset as unverified without asking the provider', () =>
+  Effect.gen(function* disposed() {
+    const storage = yield* withStored(content);
+    const contentDisposalRequestedAt = DateTime.toDateUtc(DateTime.makeUnsafe(0));
+    expect(yield* stat(storage.service, readyAsset({ contentDisposalRequestedAt }))).toEqual({
+      outcome: 'inconsistent_metadata',
+      reason: 'content_disposed',
+    });
+    expect((yield* storage.calls).map(({ operation }) => operation)).toEqual(['put']);
   }),
 );

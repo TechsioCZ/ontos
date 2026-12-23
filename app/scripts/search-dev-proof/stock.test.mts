@@ -192,3 +192,75 @@ it.effect('blocks the stock checks without a served run Product and asks nothing
     expect(asked).toEqual([]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
+
+/** A target whose Variant the operator put a known amount on hand for. */
+const expecting = (amount: string) => Option.some({ expected: { amount, variantId }, marketId, productId, query });
+
+it.effect('passes the amount set on hand on both routes, the in-stock filter and the minimum filter at it', () =>
+  Effect.gen(function* setAmount() {
+    const seven = listing([stocked(IN_STOCK, [provenVariant(IN_STOCK, '7')])]);
+    const { asked, read } = scriptedReader([
+      seven,
+      full([stocked(IN_STOCK, [provenVariant(IN_STOCK, '7')])]),
+      seven,
+      seven,
+      listing([]),
+      listing([product]),
+    ]);
+    yield* runStockChecks(Option.some(read), expecting('7')).pipe(offline);
+    const recorder = yield* ProofRecorder;
+    const checks = yield* recorder.checks;
+    expect(checks.map(({ verdict }) => verdict)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
+    expect(checks.map(({ step }) => step).slice(3, 5)).toEqual([
+      'stock minimum 7 keeps the run Product',
+      'stock minimum 8 drops the run Product',
+    ]);
+    expect(asked.map(({ body }) => body).slice(3, 5)).toEqual([
+      { filters: { stock: { minimum: '7' } }, limit: 24, locale, query, stock: { marketId } },
+      { filters: { stock: { minimum: '8' } }, limit: 24, locale, query, stock: { marketId } },
+    ]);
+    expect(yield* recorder.needsOnDev).toEqual([]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('fails a stated amount other than the one set on hand, and a minimum above it that keeps the Product', () =>
+  Effect.gen(function* otherAmount() {
+    const twelve = listing([stocked(IN_STOCK, [provenVariant(IN_STOCK, '12')])]);
+    const { read } = scriptedReader([
+      twelve,
+      full([stocked(IN_STOCK, [provenVariant(IN_STOCK, '12')])]),
+      twelve,
+      twelve,
+      twelve,
+      listing([product]),
+    ]);
+    yield* runStockChecks(Option.some(read), expecting('7')).pipe(offline);
+    const checks = yield* (yield* ProofRecorder).checks;
+    expect(checks.map(({ verdict }) => verdict)).toEqual(['FAIL', 'FAIL', 'PASS', 'PASS', 'FAIL', 'PASS']);
+    expect(checks[0]?.expected).toBe(`IN_STOCK with 7 on hand for Variant ${variantId}`);
+    expect(checks[0]?.fields).toMatchObject({ variants: `${variantId} IN_STOCK 12 ${unitId}` });
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('passes nothing on hand as out of stock 0, dropped by the in-stock filter and by minimum 1', () =>
+  Effect.gen(function* takenBack() {
+    const { asked, read } = scriptedReader([
+      listing([stocked(OUT_OF_STOCK, [provenVariant(OUT_OF_STOCK, '0')])]),
+      full([stocked(OUT_OF_STOCK, [provenVariant(OUT_OF_STOCK, '0')])]),
+      listing([]),
+      listing([]),
+      listing([product]),
+    ]);
+    yield* runStockChecks(Option.some(read), expecting('0')).pipe(offline);
+    const checks = yield* (yield* ProofRecorder).checks;
+    expect(checks.map(({ verdict }) => verdict)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
+    expect(checks[3]?.step).toBe('stock minimum 1 drops the run Product');
+    expect(asked[3]?.body).toEqual({
+      filters: { stock: { minimum: '1' } },
+      limit: 24,
+      locale,
+      query,
+      stock: { marketId },
+    });
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);

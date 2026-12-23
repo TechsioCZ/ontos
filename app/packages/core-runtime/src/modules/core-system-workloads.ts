@@ -77,7 +77,10 @@ export const defineCoreSystemModules = (
 };
 
 export const coreSystemModuleDeclarations = defineCoreSystemModules([
-  { moduleId: 'core.media', systemWorkloads: ['core.media.integrity'] },
+  {
+    moduleId: 'core.media',
+    systemWorkloads: ['core.media.catalog-document-download', 'core.media.integrity', 'core.media.module-ingest'],
+  },
 ]);
 
 export const isCoreSystemModule = (moduleId: string): boolean =>

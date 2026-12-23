@@ -4,6 +4,7 @@ import { Effect, Match, Schema } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
+import { discoveryOfferedSorts } from '../../integration/support/commerce-search-discovery-expected.mts';
 import { discoveryOwnerActionLayer } from '../../integration/support/commerce-search-discovery-owner-facts.mts';
 import { verifyDiscoveryRanking } from '../../integration/support/commerce-search-discovery-ranking.mts';
 import { offlineLink } from './commerce-search-discovery-retail.spec.mts';
@@ -27,7 +28,7 @@ const typo = hit(rankingProductIds[5], 'Potah stoku', 'DIRECT', 'TYPO');
 export const relevance = [exact, first, second, morphology, synonym, typo] as const;
 const query = { locale: 'cs-CZ', query: 'Potah stolu' };
 const products = (items: readonly (typeof exact)[], sort?: string) => ({
-  body: { items: [...items], sort: sort ?? 'RELEVANCE', state: 'results', total: 6 },
+  body: { items: [...items], sort: sort ?? 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 6 },
   payload: sort === undefined ? query : { ...query, sort },
   route: 'product-searches',
 });

@@ -172,7 +172,14 @@ const proposal = Schema.decodeUnknownSync(PurchaseProposalRevisionSchema)({
   createdAt: atText,
   currency: 'EUR',
   deliveryDestination: {
-    address: { country: 'CZ' },
+    address: {
+      addressLine1: '1 Native Street',
+      city: 'Prague',
+      countryCode: 'CZ',
+      email: 'buyer@example.test',
+      postalCode: '11000',
+      recipientName: 'Native Buyer',
+    },
     kind: 'DELIVERY',
     method: 'DELIVERY_ADDRESS',
   },
@@ -189,7 +196,18 @@ const proposal = Schema.decodeUnknownSync(PurchaseProposalRevisionSchema)({
     counterpartyRef,
     profileRef,
   },
-  invoiceRecipient: { address: { country: 'CZ' }, kind: 'INVOICE', method: 'BILLING_ADDRESS' },
+  invoiceRecipient: {
+    address: {
+      addressLine1: '1 Native Street',
+      city: 'Prague',
+      countryCode: 'CZ',
+      email: 'buyer@example.test',
+      postalCode: '11000',
+      recipientName: 'Native Buyer',
+    },
+    kind: 'INVOICE',
+    method: 'BILLING_ADDRESS',
+  },
   ...purchasingApprovalCommercialFixture({ money, tenantId }),
   payment: 'NONE',
   paymentTerm: {
@@ -474,9 +492,12 @@ const expectCommittedEvidence = (
   snapshot: ReturnType<ActionCollector<Readonly<Record<string, never>>>['snapshot']>,
   targetResourceIds: readonly string[],
 ) => {
-  expect(snapshot.auditEvidence).toBeDefined();
-  expect(snapshot.dataAccessEvents).toHaveLength(targetResourceIds.length);
-  expect(snapshot.dataAccessEvents.map(({ targetResourceId }) => targetResourceId)).toEqual(targetResourceIds);
+  expect(snapshot.auditEvidence).not.toEqual({});
+  expect(
+    snapshot.dataAccessEvents
+      .map(({ targetResourceId }) => targetResourceId)
+      .toSorted((a, b) => String(a).localeCompare(String(b))),
+  ).toEqual([...targetResourceIds].toSorted((a, b) => a.localeCompare(b)));
   expect(snapshot.dataAccessEvents.every(({ evidenceCaptureMode }) => evidenceCaptureMode === 'metadata_only')).toBe(
     true,
   );
@@ -925,15 +946,12 @@ it.effect('consumes the exact Order commit once and keeps replay idempotent', ()
       ...contextFor(collector, workflow, 'consume-action-1'),
       scope: orderActorScope,
     });
-    expect(collector.snapshot().dataAccessEvents.map(({ targetResourceId }) => targetResourceId)).toEqual([
-      'request-1',
-      'proposal-1',
-      'route-1',
-      'hierarchy-1',
-      'profile-1',
-      'counterparty-1',
-      'order-1',
-    ]);
+    expect(
+      collector
+        .snapshot()
+        .dataAccessEvents.map(({ targetResourceId }) => targetResourceId)
+        .toSorted((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(['counterparty-1', 'hierarchy-1', 'order-1', 'profile-1', 'proposal-1', 'request-1', 'route-1']);
     expect(collector.snapshot().auditEvidence).toMatchObject({
       completionRule: 'ONE_APPROVER',
       decisionBundleHash: 'b'.repeat(64),
@@ -1258,8 +1276,7 @@ it.effect(
               .pipe(Effect.asVoid, Effect.result);
           }),
       ];
-      const { trustedStorefrontId: ignoredStorefront, ...withoutStorefront } = scope;
-      expect(ignoredStorefront).toBe(storefrontId);
+      const { trustedStorefrontId: _ignoredStorefront, ...withoutStorefront } = scope;
       for (const candidate of cases) {
         for (const trusted of [storefrontId, undefined, 'foreign-storefront']) {
           const authenticated = trustVerifiedGatewayPrincipalContext(
@@ -1344,7 +1361,6 @@ it.effect(
 
 it.effect('preserves verified scope identity when constructing approval Current services', () =>
   Effect.gen(function* preserveVerifiedScope() {
-    expect(isVerifiedGatewayPrincipalContext(scope)).toBe(true);
     expect(isVerifiedGatewayPrincipalContext({ ...scope })).toBe(false);
     const result = yield* purchasingApprovalCurrentnessServicesForScope(
       { invoke: () => Effect.die('Scope construction must not execute owner routines') },

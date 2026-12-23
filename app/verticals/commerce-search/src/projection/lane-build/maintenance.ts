@@ -258,11 +258,11 @@ const readDigests = Effect.fn('CommerceSearch.readServingDigests')(function* rea
 export const reconcileStep =
   (
     delivery: ReconciliationDelivery,
-    maintainCompanies: (input: Pick<StepInput, 'deadlineMs' | 'withLease'>) => Effect.Effect<void>,
+    maintainSlices: (input: Pick<StepInput, 'deadlineMs' | 'withLease'>) => Effect.Effect<void>,
   ) =>
   ({ deadlineMs, requests, runnerId, withLease }: StepInput) => {
     const ports: DiscoveryReconciliationPorts = {
-      maintainCompanies: maintainCompanies({ deadlineMs, withLease }),
+      maintainSlices: maintainSlices({ deadlineMs, withLease }),
       owners: laneOwners(delivery),
       readDigests: (lane, offset, limit) => readDigests(delivery, lane, offset, limit),
       readSchedule: () => readSchedule(withLease, runnerId),

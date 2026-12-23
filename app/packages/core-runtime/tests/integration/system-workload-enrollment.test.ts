@@ -28,10 +28,14 @@ import {
   tenantModuleStates,
   tenants,
 } from '../../src/db/schema.ts';
+import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
+import { stageScopeOf } from '../../src/install/stage-context-bootstrap.ts';
 import { changeSystemWorkloadEnrollmentAction } from '../../src/modules/actions/change-system-workload-enrollment.action.ts';
 import { InstalledModuleCatalogService, buildInstalledModuleCatalog } from '../../src/modules/catalog.ts';
 import { decodeOntosModuleDeploymentContract } from '../../src/modules/manifest.ts';
+import { makeTenantWorkloadBindingStatus } from '../../src/modules/tenant-workload-binding-status.ts';
 import { makeOperationalScopeRepository, makeOperationalScopeResolver } from '../../src/operations/context.ts';
+import { readWorkerWorkloadPrincipalEligibility } from '../../src/outbox/workload-principal-eligibility.ts';
 import { SPICEDB_CHECK_TIMEOUT_MS, createSpiceDbPermissionClient } from '../../src/permissions/client.ts';
 import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
 import { makeContextAccess } from '../../src/permissions/context-access.ts';
@@ -243,11 +247,6 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrol
             and(eq(accessWorkloadBindings.tenantId, tenantId), eq(accessWorkloadBindings.principalId, principalId)),
           )
           .orderBy(accessWorkloadBindings.workloadKey);
-      const principalStatus = (principalId: string) =>
-        admin
-          .select({ status: principals.status })
-          .from(principals)
-          .where(and(eq(principals.tenantId, tenantId), eq(principals.principalId, principalId)));
       // A binding written past the enrollment, as Symmy's route enabling, a bootstrap or an earlier composition left it.
       const leftBinding = Effect.fn('SystemWorkloadEnrollmentTest.leftBinding')(function* insertBinding(
         principalId: string,
@@ -497,6 +496,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrol
           tenantId,
         });
       });
+      const scope = yield* stageScopeOf({ principalId: borrower, tenantId });
+      const eligible = (principalId: string) =>
+        runtimeDatabase.transaction(
+          Effect.fn('SystemWorkloadEnrollmentTest.eligibility')(function* eligibility(transaction) {
+            return yield* readWorkerWorkloadPrincipalEligibility(
+              yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+              tenantId,
+              { kind: 'system', principalId, workloadKey: dormantKey },
+            );
+          }),
+        );
+      const bound = makeTenantWorkloadBindingStatus({ executor: runtimeDatabase });
+      const jobBound = () => bound.allBound(tenantId, [{ principalKind: 'system', workloadKey: dormantKey }]);
+      expect(yield* eligible(borrower)).toBe(false);
+      expect(yield* jobBound()).toBe(false);
       const unresolved = yield* Effect.flip(ownerIdentity());
       expect(Predicate.isTagged(unresolved, 'SystemPrincipalContextDeniedError')).toBe(true);
       const nothingToEnd = yield* change(yield* sessionOf(administrator), { ...owner, _tag: 'END' });
@@ -505,6 +519,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrol
       expect(Predicate.isTagged(ownAnswer, 'ENROLLED')).toBe(true);
       const own = yield* enrollmentOf(ownAnswer);
       expect(own.principalId).not.toBe(borrower);
+      expect(yield* eligible(own.principalId)).toBe(true);
+      expect(yield* jobBound()).toBe(true);
       expect((yield* ownerIdentity()).principalId).toBe(own.principalId);
       expect(yield* principalBindings(borrower)).toEqual([
         { status: 'active', workloadKey: dormantKey },
@@ -518,34 +534,17 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrol
         evidence: expect.objectContaining({ reclaimedFrom: [borrower] }),
       });
 
-      // A system Principal with no recorded workload, as one made before the record existed: END never ends it and
-      // ENROLL never adopts it, but ENROLL takes the key from it and leaves its other bindings.
-      const ownEnded = yield* change(yield* sessionOf(administrator), { ...owner, _tag: 'END' });
-      expect(Predicate.isTagged(ownEnded, 'ENDED')).toBe(true);
-      const unrecorded = yield* nextUuid;
-      yield* admin.insert(principals).values({
-        displayName: 'Unrecorded system principal',
-        kind: 'system',
-        principalId: unrecorded,
-        status: 'active',
-        tenantId,
-      });
-      yield* leftBinding(unrecorded, dormantKey);
-      yield* leftBinding(unrecorded, ownerWorkload);
-      expect((yield* ownerIdentity()).principalId).toBe(unrecorded);
-      const notEnded = yield* change(yield* sessionOf(administrator), { ...owner, _tag: 'END' });
-      expect(Predicate.isTagged(notEnded, 'NOT_ENROLLED')).toBe(true);
-      expect(yield* principalStatus(unrecorded)).toEqual([{ status: 'active' }]);
-      const replacing = yield* change(yield* sessionOf(administrator), { ...owner, _tag: 'ENROLL' });
-      expect(Predicate.isTagged(replacing, 'ENROLLED')).toBe(true);
-      const replacement = yield* enrollmentOf(replacing);
-      expect(replacement.principalId).not.toBe(unrecorded);
-      expect((yield* ownerIdentity()).principalId).toBe(replacement.principalId);
-      expect(yield* principalBindings(unrecorded)).toEqual([
-        { status: 'revoked', workloadKey: dormantKey },
-        { status: 'active', workloadKey: ownerWorkload },
-      ]);
-      expect(yield* principalStatus(unrecorded)).toEqual([{ status: 'active' }]);
+      // A principal without a recorded system key is no longer a valid enrollment at all.
+      const unrecorded = yield* Effect.flip(
+        admin.insert(principals).values({
+          displayName: 'Unrecorded system principal',
+          kind: 'system',
+          principalId: yield* nextUuid,
+          status: 'active',
+          tenantId,
+        }),
+      );
+      expect(Predicate.isTagged(unrecorded, 'EffectDrizzleQueryError')).toBe(true);
 
       // A core system module needs no installed contract and no Tenant module state; only a key Core declares for it
       // is enrolled, and the key always starts with the module's own id.

@@ -90,6 +90,13 @@ export const SearchEvidenceObservedSafeFieldsSchema = Schema.Struct({
   recovery: Schema.optionalKey(Recovery),
   sampleCount: Schema.optionalKey(Count),
   total: Schema.optionalKey(Count),
+  withdrawal: Schema.optionalKey(
+    Schema.Struct({
+      answerKind: Schema.Literals(['listing', 'full', 'suggestions']),
+      requestRoute: Schema.Literals(['product-searches', 'searches', 'search-suggestions']),
+      titleLocale: Schema.Literals(['cs-CZ', 'en-US']),
+    }).annotate(strict),
+  ),
 }).annotate(strict);
 
 /** The row identity. */

@@ -29,10 +29,11 @@ import { InstalledExternalIdentityProviderResolverLive } from './external-identi
 import type { ExternalIdentityHttpConfigurationService } from './external-identity/configuration.ts';
 import {
   ProviderAdmissionObservationLive,
+  ProviderSessionSubjectLive,
   ProviderDelegatedSessionAuthorityLive,
 } from './external-identity/provider-admission-observation.ts';
 import { ExternalIdentityVerificationClientLive } from './external-identity/provider-verification-client.ts';
-import { ExternalIdentityNotInstalledLive } from './external-identity-runtime.ts';
+import { ExternalIdentityNotInstalledLive, SessionSubjectInstallation } from './external-identity-runtime.ts';
 import { ShellCryptoLive } from './gateway-issuer.ts';
 
 /* oxlint-disable effect-native/no-layer-provide-in-library -- This deployment factory is the composition seam that binds validated provider data to its owner layers before the application root provides the installed module catalog. */
@@ -66,8 +67,13 @@ const providerDeploymentLive = (
 ) => {
   const base = providerBaseLive(input);
   const client = ExternalIdentityVerificationClientLive.pipe(Layer.provide(Layer.merge(base, FetchHttpClient.layer)));
+  const sessionSubjectLayer = ProviderSessionSubjectLive.pipe(
+    Layer.provide(Layer.mergeAll(client, ShellCryptoLive, ExternalIdentityProviderNamespaceRegistryLive)),
+    Layer.provide(base),
+  );
   return Layer.mergeAll(
     ExternalIdentityProviderAdmissionLive,
+    Layer.succeed(SessionSubjectInstallation, { layer: sessionSubjectLayer }),
     ProviderAdmissionObservationLive.pipe(Layer.provide(client)),
     // Asked only by the delegation issuer, before it delegates a session the provider owns.
     ProviderDelegatedSessionAuthorityLive.pipe(Layer.provide(Layer.merge(client, ShellCryptoLive))),
@@ -92,6 +98,7 @@ export interface ExternalIdentityProviderDeployment {
    * delegated session authority, which the delegation issuer reads as an optional service.
    */
   readonly externalIdentityDeploymentLayer: Layer.Layer<
+    | SessionSubjectInstallation
     | ExternalIdentityHttpConfigurationService
     | TrustedAuthenticationAdmissionService
     | TrustedExternalSubjectAdmissionService,

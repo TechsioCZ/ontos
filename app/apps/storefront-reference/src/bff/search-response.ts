@@ -1,7 +1,14 @@
-import { answer, applySafeHeaders, sessionOfCookie } from '@app/storefront-foundation/bff';
+import { searchSubjects } from './search-subjects.ts';
+import {
+  answer,
+  applySafeHeaders,
+  CUSTOMER_SESSION_COOKIE,
+  readCookie,
+  sessionOfCookie,
+} from '@app/storefront-foundation/bff';
 import { D24Reader } from '@app/storefront-foundation/d24';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
-import { Effect, Match, Option, Schema } from 'effect';
+import { Effect, Match, Option, Predicate, Schema } from 'effect';
 import { SEARCH_MEDIA_TYPE, SEARCH_PATH, SearchAnswerSchema, SearchQuestionSchema } from '../search/search-wire.ts';
 import type { SearchAnswer, SearchIdentity, SearchRefusal } from '../search/search-wire.ts';
 import { audienceOf } from './search-audience.ts';
@@ -34,16 +41,37 @@ const resolveSearch = Effect.fn('StorefrontBff.resolveSearch')(function* resolve
   if (!profile.languages.some(({ language }) => language === question.language)) {
     return refused('REQUEST_INVALID');
   }
-  const seat = seatOf(profile.d24.channel, audience, sessionOfCookie(cookie), profile.d24.marketId);
+  const reader = yield* D24Reader;
+  const context = { application: profile.application, channel: profile.d24.channel };
+  const session = sessionOfCookie(cookie);
+  if (Option.isNone(session) && readCookie(cookie, CUSTOMER_SESSION_COOKIE).outcome !== 'ABSENT') {
+    return refused('SIGN_IN_REQUIRED');
+  }
+  let retailProfileId: string | undefined;
+  if (Option.isSome(session)) {
+    const subjects = yield* searchSubjects(profile, session.value);
+    if (Predicate.isString(subjects)) {
+      return refused(subjects);
+    }
+    if (
+      context.channel === 'B2B' &&
+      Option.isSome(audience.company) &&
+      !subjects.companies.includes(audience.company.value)
+    ) {
+      return refused('ACCESS_DENIED');
+    }
+    if ('retailProfileId' in subjects) {
+      ({ retailProfileId } = subjects);
+    }
+  }
+  const seat = seatOf(profile.d24.channel, audience, session, profile.d24.marketId, retailProfileId);
   if (seat.outcome === 'REFUSED') {
     return refused(seat.reason);
   }
   if (question.kind === 'list' && forbiddenListQuestion(seat, question)) {
     return refused('REQUEST_INVALID');
   }
-  const reader = yield* D24Reader;
-  const context = { application: profile.application, channel: profile.d24.channel };
-  const common = seat.outcome === 'COMPANY' ? { context, customerSession: seat.session } : { context };
+  const common = seat.outcome === 'GUEST' ? { context } : { context, customerSession: seat.session };
   return yield* Match.value(question).pipe(
     Match.discriminatorsExhaustive('kind')({
       full: (asked) =>
@@ -73,12 +101,19 @@ const resolveSearch = Effect.fn('StorefrontBff.resolveSearch')(function* resolve
     }),
     Effect.catch((error) => {
       const reason = refusalOfFailure(`search.${question.kind}` as const, error);
-      return Effect.succeed(refused(reason));
+      // The operator sees why, a misconfigured shop included; the browser gets the reason alone.
+      return Effect.logWarning('A search was not answered', {
+        correlationId: error.correlationId,
+        failure: error._tag,
+        ownerCode: error.ownerCode,
+        reason,
+        status: error.status,
+      }).pipe(Effect.as(refused(reason)));
     }),
   );
 });
 
-const readBody = Effect.fn('StorefrontBff.readSearchBody')(function* read(request: Request) {
+export const readBody = Effect.fn('StorefrontBff.readSearchBody')(function* read(request: Request) {
   const { body } = request;
   if (body === null) {
     return new Uint8Array(0);

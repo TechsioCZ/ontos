@@ -24,7 +24,7 @@ import type { CatalogActionRecovery } from '../api/catalog-action-result-recover
 import type { VariantUseChangeConflict } from '../../shared/domain/variant-use-change.ts';
 import type { VariantUseChangePersistence } from './variant-use-change-persistence.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
-import { axisFreeCombinationKey } from './variant-current-basis.ts';
+import { variantAxisFreeCombinationKey } from './variant-current-basis.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
 import {
   VariantAxisBasisUnavailable,
@@ -654,7 +654,7 @@ export const variantPersistenceForScope = (
 
     let combinationKey: string;
     if (current.axes.length === 0) {
-      combinationKey = axisFreeCombinationKey();
+      combinationKey = yield* variantAxisFreeCombinationKey(transaction, tenantId, row.variantId);
     } else {
       const allowed = yield* axisBasis(axisReader.readCurrentAllowedValues(input.productRef, current));
       const allowedByAxis = new Map(allowed.map((item) => [item.attributeDefinitionId, new Set(item.valueKeys)]));

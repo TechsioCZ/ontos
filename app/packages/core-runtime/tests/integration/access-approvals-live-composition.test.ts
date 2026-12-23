@@ -1,7 +1,8 @@
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Context, Effect, Exit, FileSystem, Layer, Option, Result, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -82,19 +83,9 @@ import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identi
  * - the live mandate adapter composes over these ports. Binding it to the Action runner, enabling
  *   production execution, the owner handler, crash recovery and HTTP belong to the Action lane.
  */
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
-const authorityV2MigrationPath = new URL(
-  '../../drizzle/20261107110051_full-target-action-authority-v2/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 /** The release's retirement column (`retired_json`), which the access store reads with every release. */
-const retirementMigrationPath = new URL(
-  '../../drizzle/20261212150000_access-capability-retirement/migration.sql',
-  import.meta.url,
-).pathname;
+const retirementMigrationName = '20261212150000_access-capability-retirement';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const TENANT = TenantIdSchema.make(uid(1));
@@ -262,12 +253,11 @@ const replaceDatabase = (configuration: DatabaseConfigValue, database: string): 
 /** Applies the committed access migration unchanged, over the identity stubs it expects to find. */
 const applyAccessMigration = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyAccessMigrationEffect() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const migration = yield* fileSystem.readFileString(migrationPath);
-    const authorityV2Migration = yield* fileSystem.readFileString(authorityV2MigrationPath);
+    const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
     // Only the column: the rest of that migration extends the release actor's trigger, which this schema lacks.
-    const [retirementColumn = ''] = (yield* fileSystem.readFileString(retirementMigrationPath)).split(
-      '--> statement-breakpoint',
+    const [retirementColumn = ''] = readMigrationStatements(
+      new URL('../../drizzle/', import.meta.url),
+      retirementMigrationName,
     );
     const statements = [
       'create schema core',
@@ -310,8 +300,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
          end if;
        end
        $$`,
-      ...migration.split('--> statement-breakpoint'),
-      ...authorityV2Migration.split('--> statement-breakpoint'),
+      ...migration,
       retirementColumn,
       ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',

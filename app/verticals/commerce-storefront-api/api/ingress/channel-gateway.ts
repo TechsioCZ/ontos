@@ -498,8 +498,21 @@ const discoveryOf = (
   request: HttpServerRequest.HttpServerRequest,
   refuse: Refuse,
 ): Effect.Effect<DelegationInput['discovery'], StorefrontProblem> => {
-  if (routeKey !== 'search.list' && routeKey !== 'search.full' && routeKey !== 'search.suggestions') {
+  if (
+    routeKey !== 'search.list' &&
+    routeKey !== 'search.full' &&
+    routeKey !== 'search.suggestions' &&
+    routeKey !== 'search.preview'
+  ) {
     return Effect.undefined;
+  }
+  if (routeKey === 'search.preview') {
+    // Guest previews must never share a search read. A channel header alone cannot select a buyer.
+    const selector = request.headers['ontos-channel'] === 'B2B' ? 'b2b' : 'retail';
+    return request.json.pipe(
+      Effect.map((body) => (Predicate.isObject(body) && Object.hasOwn(body, selector) ? selector : undefined)),
+      Effect.catchTag('HttpServerError', () => Effect.undefined),
+    );
   }
   if (request.headers['ontos-channel'] === 'B2B') {
     return Effect.succeed('b2b');

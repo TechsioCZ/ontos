@@ -10,10 +10,7 @@ import { FetchHttpClient } from 'effect/http';
 
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/communications-core-message-intent-prepared-v1.ts';
-import {
-  communicationsProductionOwnerPortsLive,
-  communicationsWorkerOwnerPortsLive,
-} from '../../src/composition/owner-ports.ts';
+import { communicationsWorkerOwnerPortsLive } from '../../src/composition/owner-ports.ts';
 import { CommunicationDecisionService } from '../../src/domain/catalog/decision-service.ts';
 import {
   AudienceSlotKeySchema,
@@ -281,10 +278,6 @@ describe('The production composition fails closed (#1401)', () => {
         Effect.provide(FetchHttpClient.layer),
       ),
   );
-
-  it('composes the production ports without a provider adapter, an EmailDeliveryService or a real recipient owner', () => {
-    expect(communicationsProductionOwnerPortsLive).toBeDefined();
-  });
 });
 
 const queryOf = (scope: ProcessingEligibilityQuery['scope']): ProcessingEligibilityQuery => ({

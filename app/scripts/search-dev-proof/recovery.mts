@@ -5,7 +5,7 @@ import { askProbe, driveWork, recordProbes, snapshot } from './drill.mts';
 import type { DrillProbe, DrillProduct, ProbeAnswer } from './drill.mts';
 import type { GuestRead } from './outcomes.mts';
 import type { ProjectionOperator } from './projection.mts';
-import { check, needOnDev, record } from './report.mts';
+import { check, record } from './report.mts';
 import type { ProofVerdict } from './report.mts';
 
 /*
@@ -18,16 +18,11 @@ import type { ProofVerdict } from './report.mts';
  * complete answer without the published Product, never an undeclared 5xx, never a problem with results. Afterwards
  * every slice of the seller serves again from a run begun after the loss, and every probe answers as before: the
  * synonyms come back from Search's own Lexicon, a retired synonym does not come back, and nothing withdrawn returns.
- * The owner outage of H4 cannot be brought about through the product's own API on DEV, so it is BLOCKED and listed.
+ * Independent operator windows in owner-drill.mts cover the H4 owner outages.
  */
 
 export const RECOVERY = 'G6 recovery after a lost index';
 export const LOST_INDEX = 'H4 lost index';
-
-export const OWNER_OUTAGE_NEED =
-  'A way to take one mandatory Search owner (Catalog, Assortment or Content) out of service for the OntOS Demo tenant ' +
-  'on DEV and back, through a governed operation the proof may run, so H4 can record the Guest answers during a real ' +
-  'owner outage; today only stopping a DEV service would do it, which the proof never does.';
 
 /** A complete HTTP 200 answer with no Product, Category or Content. */
 const completeEmpty = (answer: Option.Option<ProbeAnswer>) =>
@@ -44,6 +39,10 @@ const emptyVerdict = (before: Option.Option<ProbeAnswer>, after: Option.Option<P
   return completeEmpty(after) ? 'PASS' : 'FAIL';
 };
 
+export interface RetiredWords {
+  readonly alias: string | undefined;
+  readonly word: string | undefined;
+}
 export interface RecoveryInput {
   readonly articles: readonly DrillProbe[];
   readonly category: Option.Option<DrillProbe>;
@@ -52,8 +51,10 @@ export interface RecoveryInput {
   readonly operator: ProjectionOperator;
   readonly product: DrillProduct;
   readonly read: GuestRead;
+  readonly retired: RetiredWords;
   readonly synonyms: readonly DrillProbe[];
   readonly timeout: Duration.Duration;
+  readonly wordForm: DrillProbe;
 }
 
 export const runRecoveryDrill = (input: RecoveryInput) =>
@@ -63,9 +64,22 @@ export const runRecoveryDrill = (input: RecoveryInput) =>
       query: input.product.query,
       target: { id: input.product.productId, kind: 'product' },
     };
-    const probes = [productProbe, ...Option.toArray(input.category), ...input.articles, ...input.synonyms];
+    const probes = [
+      productProbe,
+      input.wordForm,
+      ...Option.toArray(input.category),
+      ...input.articles,
+      ...input.synonyms,
+    ];
     const before = yield* snapshot(input.read, probes, input.timeout);
     const emptyBefore = yield* askProbe(input.read, input.noResults, input.timeout);
+    const retired = [
+      { label: 'retired synonym', query: input.retired.alias },
+      { label: 'retired text Product', query: input.retired.word },
+    ];
+    const observe = (query: string | undefined) =>
+      query === undefined ? Effect.succeed(Option.none<ProbeAnswer>()) : askProbe(input.read, query, input.timeout);
+    const originals = yield* Effect.forEach(retired, ({ query }) => observe(query), { concurrency: 1 });
     const driven = yield* driveWork({
       kind: 'RECOVER',
       label: LOST_INDEX,
@@ -76,6 +90,17 @@ export const runRecoveryDrill = (input: RecoveryInput) =>
       settles: 'every slice of the Demo seller serves again from a generation built after the loss',
       timeout: input.timeout,
     });
+    for (const [index, { label, query }] of retired.entries()) {
+      const answer = Option.isSome(driven) ? yield* observe(query) : Option.none<ProbeAnswer>();
+      yield* record(
+        check(
+          'storefront',
+          `${RECOVERY}: ${label} stays absent`,
+          Option.isSome(driven) ? emptyVerdict(originals[index] ?? Option.none(), answer) : 'BLOCKED',
+          { expected: `Successful ${label} retirement, complete empty answers before and after a RECOVER request` },
+        ),
+      );
+    }
     if (Option.isSome(driven)) {
       const after = yield* snapshot(input.read, probes, input.timeout);
       yield* recordProbes(RECOVERY, probes, before, after);
@@ -99,10 +124,4 @@ export const runRecoveryDrill = (input: RecoveryInput) =>
         );
       }
     }
-    yield* record(
-      check('storefront', 'H4 owner outage: Guest answers while a mandatory owner is out', 'BLOCKED', {
-        expected: 'a governed way to take one Search owner out of service on DEV and back',
-      }),
-    );
-    yield* needOnDev(OWNER_OUTAGE_NEED);
   });

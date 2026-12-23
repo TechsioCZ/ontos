@@ -12,8 +12,8 @@ import { previewQueryServiceFactory, runGuestPreview } from '../../api/preview-l
 import type { PreviewQueryServices } from '../../api/preview-live.ts';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import { Effect, Schema } from 'effect';
-import type { GuestPreviewRequest } from '../../shared/apis/guest-preview.ts';
-import { GuestPreviewRequestSchema, GuestPreviewResponseSchema } from '../../shared/apis/guest-preview.ts';
+import type { GuestPreviewRequest } from '@app/commerce-search-contracts/guest-preview';
+import { GuestPreviewRequestSchema, GuestPreviewResponseSchema } from '@app/commerce-search-contracts/guest-preview';
 
 const guestPreviewCalls = {
   companyCoverage: declaredCall(

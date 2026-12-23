@@ -1,4 +1,4 @@
-import { and, eq, exists, sql } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { WorkloadKeySchema } from '../../authorization/access-declaration.ts';
@@ -23,6 +23,8 @@ export const readScopedWorkloadEnrollment = Effect.fn('Workload.readScopedEnroll
   transaction: ScopedTransactionExecutor,
   declaration: {
     readonly enrollmentMode: 'system' | 'system-or-canonical-company-service';
+    /** A job may hold an owner workload alongside other jobs. Only its recorded identity is eligible. */
+    readonly executorJobKey?: string;
     /** A company-bound native Read requires the selected binding's own registration, including SYSTEM holders. */
     readonly requireCompanyRegistration?: true;
     readonly workloadKey: string;
@@ -31,6 +33,12 @@ export const readScopedWorkloadEnrollment = Effect.fn('Workload.readScopedEnroll
   const key = yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(declaration.workloadKey).pipe(
     Effect.mapError((cause) => accessDecisionUnavailable('The exact system workload key is invalid', cause)),
   );
+  const jobKey =
+    declaration.executorJobKey === undefined
+      ? undefined
+      : yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(declaration.executorJobKey).pipe(
+          Effect.mapError((cause) => accessDecisionUnavailable('The executor job key is invalid', cause)),
+        );
   const company = transaction.scope.legalEntityId;
   if (declaration.requireCompanyRegistration === true && company === undefined) {
     return Option.none();
@@ -80,6 +88,7 @@ export const readScopedWorkloadEnrollment = Effect.fn('Workload.readScopedEnroll
         eq(accessWorkloadBindings.workloadKey, key),
         eq(accessWorkloadBindings.status, 'active'),
         eq(principals.kind, 'system'),
+        jobKey === undefined ? isNotNull(principals.systemWorkloadKey) : eq(principals.systemWorkloadKey, jobKey),
         eq(principals.status, 'active'),
         eq(tenants.status, 'active'),
       ),

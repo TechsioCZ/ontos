@@ -134,6 +134,9 @@ const sourceEffectiveFromFor = (
   if (payload.intent === 'SCHEDULE_REVISION') {
     return payload.effectivePeriod.effectiveFrom;
   }
+  if (payload.intent === 'OPEN_PERIOD') {
+    return payload.effectiveFrom;
+  }
   if (payload.intent === 'VALUE_ONLY_CURRENT') {
     return (
       payload.acknowledgement?.intendedEffectivePeriod.effectiveFrom ??
@@ -212,7 +215,7 @@ const resolveRevisionSourceTarget = Effect.fn('RevisePriceAction.resolveSourceTa
     } as const;
   }
   return {
-    effectiveFrom: payload.effectivePeriod.effectiveFrom,
+    effectiveFrom: payload.intent === 'OPEN_PERIOD' ? payload.effectiveFrom : payload.effectivePeriod.effectiveFrom,
     identityKey: firstRevision.definition.identityKey,
   } as const;
 });
@@ -459,7 +462,13 @@ export const revisePriceAction = defineAction(
     accessWorkload: { reason: 'Native Price source writes', workloads: ['commerce.pricing.source-write'] },
     actionKey: 'commerce.pricing.revise-price',
     auditEvidenceSchema: Schema.Struct({
-      intent: Schema.Literals(['CORRECT_REVISION', 'RETIRE_CURRENT', 'SCHEDULE_REVISION', 'VALUE_ONLY_CURRENT']),
+      intent: Schema.Literals([
+        'CORRECT_REVISION',
+        'OPEN_PERIOD',
+        'RETIRE_CURRENT',
+        'SCHEDULE_REVISION',
+        'VALUE_ONLY_CURRENT',
+      ]),
       priceRef: PriceRefSchema,
       reason: RevisePriceReasonSchema,
     }),

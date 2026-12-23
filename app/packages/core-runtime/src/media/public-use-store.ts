@@ -77,8 +77,9 @@ export const mediaPublicUseStoreFromTransaction = (transaction: ScopedTransactio
   });
 
   /**
-   * The public id of each of these assets that is ready and granted, for the named application its own grant before one
-   * for every application. A grant of another application never answers. No company narrows what anyone may read.
+   * The public id of each of these assets that is ready, not disposed and granted, for the named application its own
+   * grant before one for every application. A grant of another application never answers. No company narrows what
+   * anyone may read.
    */
   const publicIds = Effect.fn('MediaPublicUseStore.publicIds')(function* publicIds(
     mediaAssetIds: readonly MediaAssetId[],
@@ -110,6 +111,7 @@ export const mediaPublicUseStoreFromTransaction = (transaction: ScopedTransactio
             ? isNull(mediaPublicGrants.storefrontApplicationId)
             : or(isNull(mediaPublicGrants.storefrontApplicationId), forApplication(storefrontApplicationId)),
           eq(mediaAssets.processingStatus, 'ready'),
+          isNull(mediaAssets.contentDisposalRequestedAt),
         ),
       )
       .pipe(Effect.mapError(persistenceUnavailable));
@@ -127,7 +129,7 @@ export const mediaPublicUseStoreFromTransaction = (transaction: ScopedTransactio
       .select({
         granted: sql<string>`count(*)::text`,
         revoked: sql<string>`count(${mediaPublicGrants.revokedAt})::text`,
-        served: sql<string>`(count(*) filter (where ${mediaPublicGrants.revokedAt} is null and ${mediaAssets.processingStatus} = 'ready'))::text`,
+        served: sql<string>`(count(*) filter (where ${mediaPublicGrants.revokedAt} is null and ${mediaAssets.processingStatus} = 'ready' and ${mediaAssets.contentDisposalRequestedAt} is null))::text`,
       })
       .from(mediaPublicGrants)
       .innerJoin(

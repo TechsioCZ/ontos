@@ -1,3 +1,4 @@
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -83,15 +84,9 @@ import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identi
  * intent written into a shared test database could never be cleaned up afterwards.
  */
 const databasePrefix = 'ontos_test_access_changes_';
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 /** The release's retirement column (`retired_json`), which the store reads and writes with every release. */
-const retirementMigrationPath = new URL(
-  '../../drizzle/20261212150000_access-capability-retirement/migration.sql',
-  import.meta.url,
-).pathname;
+const retirementMigrationName = '20261212150000_access-capability-retirement';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantA = uid(1);
@@ -366,15 +361,16 @@ const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
   for (const statement of REQUIRED_IDENTITY_TABLES) {
     yield* admin.unsafe(statement);
   }
-  const migration = yield* fileSystem.readFileString(migrationPath);
-  for (const statement of migration.split('--> statement-breakpoint')) {
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
+  for (const statement of migration) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }
   }
   // Only the column: the rest of that migration extends the release actor's trigger, which this database lacks.
-  const [retirementColumn] = (yield* fileSystem.readFileString(retirementMigrationPath)).split(
-    '--> statement-breakpoint',
+  const [retirementColumn] = readMigrationStatements(
+    new URL('../../drizzle/', import.meta.url),
+    retirementMigrationName,
   );
   if (retirementColumn !== undefined) {
     yield* admin.unsafe(retirementColumn);

@@ -125,6 +125,30 @@ export const inventorySourceImportLedgerPersistenceForScope = (
     return yield* Effect.forEach((row: (typeof rows)[number]) => decodeEntry(row), { concurrency: 1 })(rows);
   });
 
+  const readUnresolvedHistory: InventorySourceImportLedgerPersistence['readUnresolvedHistory'] = Effect.fn(
+    'InventorySourceImportLedger.readUnresolvedHistory',
+  )(function* readUnresolvedHistory(proposal) {
+    if (proposal.positionRef.tenantId !== scope.tenantId) {
+      return [];
+    }
+    const rows = yield* transaction
+      .select()
+      .from(inventorySourceImportLedger)
+      .where(
+        and(
+          eq(inventorySourceImportLedger.tenantId, scope.tenantId),
+          eq(inventorySourceImportLedger.customerConfigurationId, proposal.customerConfigurationId),
+          eq(inventorySourceImportLedger.issuerBackendKind, proposal.issuer.backendKind),
+          eq(inventorySourceImportLedger.issuerBackendId, proposal.issuer.backendId),
+          eq(inventorySourceImportLedger.factMeaning, proposal.factMeaning),
+          eq(inventorySourceImportLedger.positionId, proposal.positionRef.resourceId),
+          eq(inventorySourceImportLedger.status, 'INDETERMINATE'),
+        ),
+      )
+      .pipe(Effect.mapError(unavailable));
+    return yield* Effect.all(rows.map(decodeEntry), { concurrency: 1 });
+  });
+
   const findPersistedSourceHistory: InventorySourceImportLedgerPersistence['findPersistedSourceHistory'] = Effect.fn(
     'InventorySourceImportLedger.findPersistedSourceHistory',
   )(function* findPersistedSourceHistory(proposal) {
@@ -196,5 +220,11 @@ export const inventorySourceImportLedgerPersistenceForScope = (
     },
   );
 
-  return Object.freeze({ append, findByInvocationItem, findPersistedSourceHistory, lockAndReadAcceptedHistory });
+  return Object.freeze({
+    append,
+    findByInvocationItem,
+    findPersistedSourceHistory,
+    lockAndReadAcceptedHistory,
+    readUnresolvedHistory,
+  });
 };

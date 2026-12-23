@@ -1,7 +1,9 @@
+import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { randomUUID } from 'node:crypto';
 
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ContentIdSchema } from '@app/content-contracts/identity';
+import { namedCatalog } from '@app/content-contracts/published-projection';
 import {
   publishedContentSearchArguments,
   publishedContentSearchRoutine,
@@ -11,6 +13,9 @@ import {
   PublishedSearchChangesRowSchema,
   PublishedSearchDocumentRowSchema,
   publishedSearchDocumentsRoutine,
+  PublishedStorefrontChangesRowSchema,
+  PublishedStorefrontDocumentRowSchema,
+  PublishedStorefrontHitsRowSchema,
 } from '@app/content-contracts/published-search-documents';
 import { ReadHandlerNotFound, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
@@ -86,6 +91,10 @@ const queriedBy =
         return { statements: statements(), value };
       }),
     );
+
+const searchTarget = (id: string) =>
+  ({ channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: StorefrontApplicationIdSchema.make(id) }) as const;
+const channelTarget = (channel: 'B2B' | 'B2C') => ({ channel, kind: 'CHANNEL' }) as const;
 
 const newModel = Effect.fnUntraced(function* newModel() {
   const database = yield* makeContentDatabase();
@@ -233,6 +242,60 @@ const searchSeo = {
   ],
 };
 
+/** One statement in the model's Tenant answering one row with one column, `value`, decoded with `schema`. */
+const oneValue = <Value, Encoded>(
+  model: Model,
+  schema: Schema.Codec<Value, Encoded>,
+  statement: ReturnType<typeof sql>,
+) =>
+  model.database
+    .inTenant(model.tenantId, (_scoped, raw) => raw.execute<{ value: unknown }>(statement, 'objects'))
+    .pipe(Effect.flatMap(([row]) => Schema.decodeUnknownEffect(schema)(row?.value)));
+
+/** A page as the storefront overloads hand it over: its target, title and use. */
+const storefrontRow = (publicationScope: string, title: string, useKey: string) => ({
+  publicationScope,
+  title: Option.some(title),
+  useKey,
+});
+
+/** A page presented back to the storefront hit check: its target, use and the publication Search indexed. */
+interface PresentedPage {
+  readonly page: { readonly revisionId: string; readonly variantId: string };
+  readonly scope: string;
+  readonly useKey: string;
+}
+
+/** The three storefront overloads, read for one B2C storefront application and one registration of it. */
+const storefrontReads = (model: Model, id: string, registration: string = STOREFRONT_REGISTRATION) => ({
+  changes: (position: string) =>
+    oneValue(
+      model,
+      PublishedStorefrontChangesRowSchema,
+      sql`select content.published_search_changes(${model.tenantId}::uuid, ${position}::bigint, 1000,
+        ${id}, 'B2C', ${registration}::uuid) as value`,
+    ),
+  documents: (after: string | null, useKeys: readonly string[] | null, limit: number) =>
+    oneValue(
+      model,
+      Schema.Array(PublishedStorefrontDocumentRowSchema),
+      sql`select coalesce(jsonb_agg(to_jsonb(d)), '[]'::jsonb) as value
+        from content.published_search_documents(${model.tenantId}::uuid, 'cs', ${after}::text,
+          ${textArray(useKeys)}, ${limit}::integer, ${id}, 'B2C', ${registration}::uuid) d`,
+    ).pipe(
+      Effect.map((rows) => rows.map(({ publicationScope, title, useKey }) => ({ publicationScope, title, useKey }))),
+    ),
+  hits: (presented: readonly PresentedPage[]) =>
+    oneValue(
+      model,
+      PublishedStorefrontHitsRowSchema,
+      sql`select content.published_page_hits('cs', ${textArray(presented.map(({ scope }) => scope))},
+        ${textArray(presented.map(({ useKey }) => useKey))},
+        ${uuidArray(presented.map(({ page }) => page.variantId))},
+        ${uuidArray(presented.map(({ page }) => page.revisionId))}, 0, ${id}, 'B2C', ${registration}::uuid) as value`,
+    ).pipe(Effect.map(({ hits }) => hits)),
+});
+
 describe('the statements of the published reads', () => {
   it.live(
     'the published_content_search routine matches and limits only current tenant page titles',
@@ -339,6 +402,7 @@ describe('the statements of the published reads', () => {
         expect(rows).toEqual([
           {
             contentId: page.contentId,
+            namedCatalog: { productIds: [], variantIds: [] },
             revisionId: page.revisionId,
             texts: ['Popis', 'Shrnutí'],
             title: Option.some('Stůl'),
@@ -352,6 +416,140 @@ describe('the statements of the published reads', () => {
         expect(handedOver).not.toContain(asset.resourceId);
         expect(handedOver).not.toContain('productRef');
         expect(handedOver).not.toContain('assetRef');
+
+        // An seo entry naming a Product is no search text, and, as at the storefront, no part of the title unit: the
+        // page stays findable by its other words. The title's subjects are the title unit and are reported.
+        const variant = { ...product, resourceId: randomUUID(), resourceType: 'commerce.catalog.variant' as const };
+        const seoNamed = yield* model.publishing({
+          ...text('Zima'),
+          seo: {
+            entries: [
+              { field: 'summary', subjects: [product], text: 'Tajnost' },
+              { field: 'description', text: 'Veřejné' },
+            ],
+          },
+        });
+        const titleNamed = yield* model.publishing({ ...text('Léto'), titleSubjects: [product, variant] });
+        // The same holds for the description, and for a Variant named there: a v2 Tenant searches both fields.
+        const descriptionNamed = yield* model.publishing({
+          ...text('Podzim'),
+          seo: {
+            entries: [
+              { field: 'summary', text: 'Veřejný' },
+              { field: 'description', subjects: [variant], text: 'Skryté' },
+            ],
+          },
+        });
+        yield* model.select({ choice: 'VARIANT', useKey: 'named-description', variantId: descriptionNamed.variantId });
+        yield* model.select({ choice: 'VARIANT', useKey: 'named-seo', variantId: seoNamed.variantId });
+        yield* model.select({ choice: 'VARIANT', useKey: 'named-title', variantId: titleNamed.variantId });
+        const keyed = yield* model.inTenant((transaction) =>
+          transaction.invoke(publishedSearchDocumentsRoutine, [
+            'cs',
+            null,
+            ['named-description', 'named-seo', 'named-title'],
+            3,
+          ]),
+        );
+        expect(keyed).toMatchObject([
+          { namedCatalog: { productIds: [], variantIds: [] }, texts: ['Veřejný'], useKey: 'named-description' },
+          { namedCatalog: { productIds: [], variantIds: [] }, texts: ['Veřejné'], useKey: 'named-seo' },
+          {
+            namedCatalog: { productIds: [product.resourceId], variantIds: [variant.resourceId] },
+            texts: [],
+            useKey: 'named-title',
+          },
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    "a page's legal context and banners name in its title unit exactly what the storefront's withholding reads there",
+    () =>
+      Effect.gen(function* legalAndBanners() {
+        const model = yield* newModel();
+        const product = {
+          moduleId: 'commerce.catalog' as const,
+          resourceId: randomUUID(),
+          resourceType: 'commerce.catalog.product' as const,
+          tenantId: model.tenantId,
+        };
+        const variant = { ...product, resourceId: randomUUID(), resourceType: 'commerce.catalog.variant' as const };
+        // A legal context is plain text: it names a Product only as a stored subject key, which the storefront's
+        // withholding reads as a name as well; other legal words name nothing.
+        const keyedLegal = {
+          ...text('Reklamace'),
+          legal: { context: `commerce.catalog.product|${product.resourceId}`, purpose: 'Reklamační řád' },
+        };
+        const plainLegal = { ...text('Servis'), legal: { context: 'Záruka dva roky', purpose: 'Servisní podmínky' } };
+        const keyed = yield* model.publishing(keyedLegal, { kind: 'LEGAL_PAGE' });
+        const plain = yield* model.publishing(plainLegal, { kind: 'SERVICE_PAGE' });
+        // A banner is a block only a BANNER text holds, and a page places nothing but a named block (Content's
+        // `isPlaceableBlock`). Neither text is a Search document, even selected for a use, and the Products and Variants
+        // a placed block links are no part of the placing page's title unit.
+        const promotion = {
+          blocks: [
+            {
+              blockId: 'promo',
+              headline: 'Akce',
+              link: { target: { productRef: product, type: 'product' }, text: 'Koupit' },
+              text: [words('Jen dnes '), linkTo({ type: 'variant', variantRef: variant })],
+              type: 'banner',
+            },
+          ],
+          title: 'Akce',
+        };
+        const banner = yield* model.publishing(promotion, { kind: 'BANNER' });
+        const offer = {
+          blocks: [
+            paragraph(
+              'offer',
+              words('Jen dnes '),
+              linkTo({ productRef: product, type: 'product' }),
+              linkTo({ type: 'variant', variantRef: variant }),
+            ),
+          ],
+          title: 'Nabídka',
+        };
+        const block = yield* model.publishing(offer, { kind: 'NAMED_BLOCK' });
+        const placing = yield* model.publishing({
+          blocks: [place(model, 'offer', block.variantId)],
+          title: 'Novinky',
+        });
+        const selected = [
+          ['banner', banner],
+          ['legal-keyed', keyed],
+          ['named-block', block],
+          ['placing-block', placing],
+          ['service-plain', plain],
+        ] as const;
+        for (const [useKey, page] of selected) {
+          yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
+        }
+        const rows = yield* model.inTenant((transaction) =>
+          transaction.invoke(publishedSearchDocumentsRoutine, [
+            'cs',
+            null,
+            selected.map(([useKey]) => useKey),
+            selected.length,
+          ]),
+        );
+        expect(rows).toMatchObject([
+          { namedCatalog: { productIds: [product.resourceId], variantIds: [] }, useKey: 'legal-keyed' },
+          { namedCatalog: { productIds: [], variantIds: [] }, useKey: 'placing-block' },
+          { namedCatalog: { productIds: [], variantIds: [] }, useKey: 'service-plain' },
+        ]);
+        // The storefront reads the same title unit (`projectContent` in its Content withholding) to the same name.
+        const { productIds, variantIds } = namedCatalog({
+          banners: [],
+          legal: keyedLegal.legal,
+          title: keyedLegal.title,
+        });
+        expect({ productIds: [...productIds], variantIds: [...variantIds] }).toEqual({
+          productIds: [product.resourceId],
+          variantIds: [],
+        });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
@@ -363,9 +561,7 @@ describe('the statements of the published reads', () => {
         const model = yield* newModel();
         /** One statement answering one row with one column, `value`, decoded with `schema`. */
         const read = <Value, Encoded>(schema: Schema.Codec<Value, Encoded>, statement: ReturnType<typeof sql>) =>
-          model.database
-            .inTenant(model.tenantId, (_scoped, raw) => raw.execute<{ value: unknown }>(statement, 'objects'))
-            .pipe(Effect.flatMap(([row]) => Schema.decodeUnknownEffect(schema)(row?.value)));
+          oneValue(model, schema, statement);
         const documents = (after: string | null, useKeys: readonly string[] | null, limit: number) =>
           read(
             Schema.Array(PublishedSearchDocumentRowSchema),
@@ -417,6 +613,7 @@ describe('the statements of the published reads', () => {
 
         const articleRow = {
           contentId: article.contentId,
+          namedCatalog: { productIds: [], variantIds: [] },
           revisionId: article.revisionId,
           texts: ['Popis', 'Shrnutí'],
           title: Option.some('Židle'),
@@ -425,6 +622,7 @@ describe('the statements of the published reads', () => {
         };
         const plainRow = {
           contentId: plain.contentId,
+          namedCatalog: { productIds: [], variantIds: [] },
           revisionId: plain.revisionId,
           texts: [],
           title: Option.some('Stůl'),
@@ -477,6 +675,121 @@ describe('the statements of the published reads', () => {
         const hits = yield* hitsOf(presented, changed.position);
         expect(hits.useKeys).toEqual(['plain']);
         expect(Option.isSome(hits.oldestChangeAt)).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    'a storefront is handed the pages of exactly its three targets, each named, for its own registration only',
+    () =>
+      Effect.gen(function* storefrontSearch() {
+        const model = yield* newModel();
+        const shared = yield* model.publishing(text('Shared'));
+        const local = yield* model.publishing(text('Local'));
+        const deals = yield* model.publishing(text('Deals'));
+        const trade = yield* model.publishing(text('Trade'));
+        yield* model.select({ choice: 'VARIANT', useKey: 'news', variantId: shared.variantId });
+        yield* model.select({
+          choice: 'VARIANT',
+          target: channelTarget('B2C'),
+          useKey: 'deals',
+          variantId: deals.variantId,
+        });
+        yield* model.select({
+          choice: 'VARIANT',
+          target: channelTarget('B2B'),
+          useKey: 'deals',
+          variantId: trade.variantId,
+        });
+        const pages = {
+          deals: { page: deals, scope: 'CHANNEL', useKey: 'deals' },
+          local: { page: local, scope: 'STOREFRONT', useKey: 'news' },
+          shared: { page: shared, scope: 'TENANT', useKey: 'news' },
+        } as const;
+        const verifier = storefrontAnswers('ELIGIBLE');
+        const east = storefrontReads(model, 'shop-east');
+        const west = storefrontReads(model, 'shop-west');
+        const initial = yield* east.changes('0');
+        const sharedUses = [
+          { language: 'cs', publicationScope: 'CHANNEL', useKey: 'deals' },
+          { language: 'cs', publicationScope: 'TENANT', useKey: 'news' },
+        ];
+        expect(initial.uses).toEqual(sharedUses);
+        expect((yield* west.changes('0')).uses).toEqual(sharedUses);
+        const start = initial.watermark;
+        yield* model.select({
+          choice: 'VARIANT',
+          target: searchTarget('shop-east'),
+          useKey: 'news',
+          variantId: local.variantId,
+          verifier,
+        });
+        // The Tenant's, the B2C channel's and shop-east's own page, ordered by use and target; never the B2B channel's.
+        const eastPages = [
+          storefrontRow('CHANNEL', 'Deals', 'deals'),
+          storefrontRow('STOREFRONT', 'Local', 'news'),
+          storefrontRow('TENANT', 'Shared', 'news'),
+        ];
+        expect(yield* east.documents(null, null, 100)).toEqual(eastPages);
+        // A page of the inventory is whole uses, so a use's targets are never split between two pages.
+        expect(yield* east.documents(null, null, 1)).toEqual([storefrontRow('CHANNEL', 'Deals', 'deals')]);
+        expect(yield* east.documents('deals', null, 1)).toEqual(eastPages.slice(1));
+        expect(yield* east.documents(null, ['news'], 1000)).toEqual(eastPages.slice(1));
+        expect(yield* west.documents(null, null, 100)).toEqual([
+          storefrontRow('CHANNEL', 'Deals', 'deals'),
+          storefrontRow('TENANT', 'Shared', 'news'),
+        ]);
+        // Another registration of the same application id reads none of shop-east's own determinations.
+        expect(yield* storefrontReads(model, 'shop-east', model.tenantId).documents(null, null, 100)).toEqual([
+          storefrontRow('CHANNEL', 'Deals', 'deals'),
+          storefrontRow('TENANT', 'Shared', 'news'),
+        ]);
+        const all = [pages.deals, pages.local, pages.shared];
+        expect(yield* east.hits(all)).toEqual([
+          { publicationScope: 'CHANNEL', useKey: 'deals' },
+          { publicationScope: 'STOREFRONT', useKey: 'news' },
+          { publicationScope: 'TENANT', useKey: 'news' },
+        ]);
+        expect(yield* west.hits(all)).toEqual([
+          { publicationScope: 'CHANNEL', useKey: 'deals' },
+          { publicationScope: 'TENANT', useKey: 'news' },
+        ]);
+        // Only east changed after the cut. West advances through the same feed without replaying prior uses.
+        const changed = yield* east.changes(start);
+        const moved = [{ language: 'cs', publicationScope: 'STOREFRONT', useKey: 'news' }];
+        expect(changed.uses).toEqual(moved);
+        expect(BigInt(changed.watermark)).toBeGreaterThan(BigInt(start));
+        expect(yield* west.changes(start)).toMatchObject({ uses: [], watermark: changed.watermark });
+        expect((yield* east.changes(changed.watermark)).uses).toEqual([]);
+
+        // The page moves from shop-east to shop-west: each is told of its own target, and only that one shows it.
+        yield* model.select({
+          choice: 'UNSET',
+          expectedVersion: 1,
+          target: searchTarget('shop-east'),
+          useKey: 'news',
+          verifier,
+        });
+        yield* model.select({
+          choice: 'VARIANT',
+          target: searchTarget('shop-west'),
+          useKey: 'news',
+          variantId: local.variantId,
+          verifier,
+        });
+        expect((yield* east.changes(changed.position)).uses).toEqual(moved);
+        expect((yield* west.changes(changed.position)).uses).toEqual(moved);
+        expect(yield* east.documents(null, ['news'], 1000)).toEqual([storefrontRow('TENANT', 'Shared', 'news')]);
+        expect(yield* west.documents(null, ['news'], 1000)).toEqual([
+          storefrontRow('STOREFRONT', 'Local', 'news'),
+          storefrontRow('TENANT', 'Shared', 'news'),
+        ]);
+        expect(yield* east.hits([pages.local])).toEqual([]);
+        expect(yield* east.hits([pages.shared, pages.deals])).toEqual([
+          { publicationScope: 'TENANT', useKey: 'news' },
+          { publicationScope: 'CHANNEL', useKey: 'deals' },
+        ]);
+        expect(yield* west.hits([pages.local])).toEqual([{ publicationScope: 'STOREFRONT', useKey: 'news' }]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

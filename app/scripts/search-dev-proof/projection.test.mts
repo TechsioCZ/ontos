@@ -80,7 +80,7 @@ it('serves again only from a new run that activated the serving lane, with nothi
     scope,
     before,
   );
-  expect(open).toEqual({ abandoned: 0, running: true, served: 0, slices: 1 });
+  expect(open).toEqual({ abandoned: 0, running: true, runningOwners: [], served: 0, slices: 1 });
   const otherLane = statusOf({
     runs: [
       [1, 'ACTIVATED', 1],
@@ -104,7 +104,13 @@ it('serves again only from a new run that activated the serving lane, with nothi
       [2, 'ABANDONED', 1],
     ],
   });
-  expect(readSettle(lost, scope, before)).toEqual({ abandoned: 1, running: false, served: 0, slices: 1 });
+  expect(readSettle(lost, scope, before)).toEqual({
+    abandoned: 1,
+    running: false,
+    runningOwners: [],
+    served: 0,
+    slices: 1,
+  });
 });
 
 it('waits for the tuple slices only, but for every slice of the seller after a RECOVER', () => {

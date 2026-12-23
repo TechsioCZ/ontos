@@ -1,5 +1,5 @@
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
-import { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import { StaffPreviewAuthorizeRequestSchema } from '@app/commerce-search-contracts/domain/preview';
 import { NodeCrypto } from '@effect/platform-node';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
@@ -395,7 +395,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             configurationReads.push('active');
             return Option.some({ generation: 1, revisionId: liveRevisionId });
           }),
-        loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+        loadHead: () => Effect.succeed({ activeGeneration: 1, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadRetirements: () => Effect.succeed([]),
         loadRevision: (selected) =>
           selected === revisionId && settings.draft === 'missing'

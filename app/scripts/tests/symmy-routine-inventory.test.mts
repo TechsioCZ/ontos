@@ -15,6 +15,7 @@ const privateRoutines = new Set([
   'publish_route_execution_gate',
   'require_membership_order_binding',
   'require_membership_order_reservation',
+  'restore_symmy_job_plan',
   'restrict_membership_pin_retirement',
   'settle_fenced_membership_orders',
   'symmy_membership_ledger_namespace',
@@ -23,18 +24,21 @@ const privateRoutines = new Set([
 ]);
 // The route and membership triggers run as the table owner so the runtime role can write their rows.
 const invokerRoutines = new Set([
+  'compact_symmy_job_plan',
   'erase_symmy_effect_payload',
   'erase_symmy_plan_payload',
   'guard_route_enrollment_record',
   'pin_symmy_fixture_plan',
+  'restore_symmy_job_plan',
   'settle_fenced_membership_orders',
+  'symmy_job_effect_pin',
   'symmy_membership_ledger_namespace',
   'symmy_membership_lineage',
   'symmy_original_route_active',
   'symmy_source_selector_code',
 ]);
 
-// Actual migrated catalog observed on stage: no connection or credentials are needed for this regression.
+// Demo's deployed catalog plus main's plan pins, effect read and media routines.
 const routines: readonly SymmyExecutionRoutineFacts[] = `
 advance_route_change_token can_execute_symmy_job_effect claim_symmy_job_effect claim_symmy_job_notification
 erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record lock_symmy_enrollment_snapshot
@@ -49,6 +53,8 @@ symmy_original_route_active symmy_source_selector_code guard_symmy_membership_ro
 record_symmy_membership_orders require_membership_order_binding require_membership_order_reservation
 reserve_symmy_membership_order restrict_membership_pin_retirement settle_fenced_membership_orders
 symmy_membership_ledger_namespace symmy_membership_lineage
+compact_symmy_job_plan restore_symmy_job_plan symmy_job_effect_pin read_symmy_job_effect
+find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
 `
   .trim()
   .split(/\s+/u)
@@ -57,13 +63,25 @@ symmy_membership_ledger_namespace symmy_membership_lineage
     definer: !invokerRoutines.has(name),
     name,
     public_execute: false,
+    result_type: name === 'read_symmy_job_staff_facts' ? 'TABLE(facts jsonb, state text)' : '',
     runtime_execute: !privateRoutines.has(name),
     safe_settings: true,
   }));
 
-it('accepts the real 45-routine migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(45);
+it('accepts the joined migration inventory including the private definer materialization trigger', () => {
+  expect(routines).toHaveLength(52);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
+});
+
+it('rejects the five-column staff reader even when its name and grants match', () => {
+  const result =
+    'TABLE("legalEntityId" uuid, "partnerPrincipalId" uuid, "routeKey" text, status text, version double precision)';
+  const main = routines.map((routine) =>
+    routine.name === 'read_symmy_job_staff_facts' ? { ...routine, result_type: result } : routine,
+  );
+  expect(symmyExecutionRoutineMismatches(main)).toEqual([
+    `routine read_symmy_job_staff_facts: expected TABLE(facts jsonb, state text), got ${result}`,
+  ]);
 });
 
 it('names broadened execution, unsafe settings or altered security mode on the definer triggers', () => {
@@ -94,6 +112,7 @@ it('still rejects missing routines, extra routines and duplicate overloads', () 
         definer: true,
         name: 'unexpected',
         public_execute: false,
+        result_type: 'void',
         runtime_execute: false,
         safe_settings: true,
       },

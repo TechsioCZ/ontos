@@ -25,6 +25,8 @@ import {
 } from './product-action-support.ts';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
+import { untypedDecisionRestatementForScope } from '../persistence/product-type-untyped-decision-restatement.ts';
+import type { UntypedDecisionRestatement } from '../persistence/product-type-untyped-decision-restatement.ts';
 import { createReactivateProductCommerceCatalogProductLifecycleChangedV1OutboxMessage } from './reactivate-product-commerce-catalog-product-lifecycle-changed-v1.outbox-message.ts';
 
 type ReactivateProductServices = CatalogPersistence & {
@@ -32,6 +34,7 @@ type ReactivateProductServices = CatalogPersistence & {
     actionInvocationId: string,
     result: ReactivateProductResult,
   ) => ReturnType<typeof captureCatalogActionResult<ReactivateProductResult>>;
+  readonly restateUntypedDecision: UntypedDecisionRestatement;
 };
 
 export { ReactivateProductPayloadSchema } from '../../shared/actions/reactivate-product.ts';
@@ -46,7 +49,10 @@ const domainEvents = {
 
 export const handleReactivateProduct = Effect.fn('ReactivateProductAction.execute')(function* execute(
   payload: ReactivateProductPayload,
-  context: ActionHandlerContext<typeof domainEvents, CatalogPersistence>,
+  context: ActionHandlerContext<
+    typeof domainEvents,
+    CatalogPersistence & { readonly restateUntypedDecision?: UntypedDecisionRestatement }
+  >,
 ) {
   if (payload.productRef.tenantId !== context.scope.tenantId) {
     return yield* invalidCrossTenantProduct(payload.productRef);
@@ -57,6 +63,15 @@ export const handleReactivateProduct = Effect.fn('ReactivateProductAction.execut
     principalId: context.scope.principalId,
     productId: payload.productRef.resourceId,
     reason: payload.reason,
+    restateReadiness:
+      payload.untypedEvidenceRefs === undefined
+        ? undefined
+        : context.services.restateUntypedDecision?.({
+            actionInvocationId: context.actionInvocationId,
+            evidenceRefs: payload.untypedEvidenceRefs,
+            productRef: payload.productRef,
+            reason: payload.reason,
+          }),
     tenantId: context.scope.tenantId,
   });
   const result = yield* Match.value(outcome).pipe(
@@ -115,6 +130,10 @@ export const reactivateProductAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.reactivate-product.access.v1',
     },
+    accessWorkload: {
+      reason: 'Bring back a retired Product the Product source states again',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',
@@ -137,8 +156,11 @@ export const reactivateProductAction = defineAction(
   },
   handleReactivateProduct,
   (transaction, scope) =>
-    catalogPersistenceServiceFactory(transaction, scope).pipe(
-      Effect.map((services): ReactivateProductServices => ({
+    Effect.all(
+      [catalogPersistenceServiceFactory(transaction, scope), untypedDecisionRestatementForScope(transaction, scope)],
+      { concurrency: 1 },
+    ).pipe(
+      Effect.map(([services, restateUntypedDecision]): ReactivateProductServices => ({
         ...services,
         captureResult: (actionInvocationId: string, result: ReactivateProductResult) =>
           captureCatalogActionResult(
@@ -151,6 +173,7 @@ export const reactivateProductAction = defineAction(
             },
             result,
           ),
+        restateUntypedDecision,
       })),
     ),
   ({ actionInvocationId, result, services }) => services.captureResult(actionInvocationId, result),

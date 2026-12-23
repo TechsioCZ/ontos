@@ -4,11 +4,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
+import { discoveryAnswerDifference } from './commerce-search-discovery-answers.mts';
 import {
   discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryInventory,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryRankingCorpus,
   discoveryUnavailableLink,
@@ -40,7 +42,7 @@ const ready = (catalog: LossInput['catalog']) => {
     },
   ];
   return {
-    'product-searches': { items, sort: 'RELEVANCE', state: 'results', total: 1 },
+    'product-searches': { items, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 1 },
     'search-suggestions': {
       groups: [
         { group: 'PRODUCTS', items },
@@ -108,8 +110,11 @@ const exchange = Effect.fnUntraced(function* exchange(
     Effect.mapError(() => new Error(`D24 ${route}: transport failure`)),
   );
   const { headers, status } = response;
-  const failure = () => new Error(`D24 ${route}: HTTP ${status}`);
-  const text = yield* response.text.pipe(Effect.withTracerEnabled(false), Effect.mapError(failure));
+  const failure = (why = '') => new Error(`D24 ${route}: HTTP ${status}${why}`);
+  const text = yield* response.text.pipe(
+    Effect.withTracerEnabled(false),
+    Effect.mapError(() => failure()),
+  );
   const received = headers['x-correlation-id'];
   const fields = [...Object.keys(headers), ...Object.values(headers)].map(normalize);
   if (
@@ -122,11 +127,18 @@ const exchange = Effect.fnUntraced(function* exchange(
     !isCorrelation(received) ||
     received === sent ||
     correlations.has(received) ||
-    headerSecrets.some((value) => fields.some((field) => field.includes(normalize(value)))) ||
-    (expected === 503 ? headerSecrets : privateValues).some((value) => normalize(text).includes(normalize(value))) ||
-    !isDeepStrictEqual(Option.getOrUndefined(decode(text)), answer ?? discoveryUnavailable(received))
+    headerSecrets.some((value) => fields.some((field) => field.includes(normalize(value))))
   ) {
-    return yield* Effect.fail(failure());
+    return yield* Effect.fail(failure(` (expected ${expected}) or its headers are not the private answer's`));
+  }
+  const secrets = expected === 503 ? headerSecrets : privateValues;
+  if (secrets.some((value) => normalize(text).includes(normalize(value)))) {
+    return yield* Effect.fail(failure(': the answer names a private value'));
+  }
+  const body = Option.getOrUndefined(decode(text));
+  const wanted = answer ?? discoveryUnavailable(received);
+  if (!isDeepStrictEqual(body, wanted)) {
+    return yield* Effect.fail(failure(`: unexpected answer: ${discoveryAnswerDifference(wanted, body, secrets)}`));
   }
   correlations.add(received);
   return yield* Effect.void;
@@ -171,10 +183,11 @@ const currentSku = (productId: string, variantId: string, name: string) => ({
     },
   ],
   sort: 'RELEVANCE',
+  sorts: discoveryOfferedSorts,
   state: 'results',
   total: 1,
 });
-const empty = { items: [], sort: 'RELEVANCE', state: 'results', total: 0 };
+const empty = { items: [], sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results', total: 0 };
 
 export const verifyDiscoveryInventoryWire = Effect.fnUntraced(function* verifyDiscoveryInventoryWire(
   input: InventoryInput,

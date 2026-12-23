@@ -351,6 +351,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
       kind: 'system',
       principalId,
       status: 'active',
+      systemWorkloadKey: `commerce.customer-context.fixture-relay-${principalId}`,
       tenantId,
     });
     yield* coreAdmin.insert(principalAuthBindings).values({

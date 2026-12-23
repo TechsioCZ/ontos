@@ -435,6 +435,8 @@ const makeBetterAuthFramework = Effect.fn('BetterAuthFramework.make')(function* 
           activeContextKind: 'company' as const,
           activeLegalEntityId: null,
           activeTenantId: principal.tenantId,
+          // Never persist an untrusted forwarded address. Disabling IP tracking globally also disables OAuth limits.
+          ipAddress: '',
         },
       })),
       observeSignInPhase('session-principal-resolution'),

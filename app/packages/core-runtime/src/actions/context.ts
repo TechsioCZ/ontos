@@ -1,6 +1,8 @@
 import { Schema } from 'effect';
 import type { Effect } from 'effect';
 
+import type { AccessDecision } from '../access/decision/contract.ts';
+import type { GateInput } from '../access/enforcement/contract.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { ActionCollectorError, ActionTransactionError } from './errors.ts';
 import type { OperationContextUnavailable } from '../operations/errors.ts';
@@ -102,6 +104,15 @@ export interface ActionCollectorMethods<DomainEvents extends DomainEventContract
   readonly recordDataAccess: (event: DataAccessEventInput) => Effect.Effect<void, ActionCollectorError>;
 }
 
+/**
+ * The access gate as an owner may ask it about its own request from inside its own transaction (O75). The runtime
+ * supplies the request's scope and transaction instant: a handler names only the capability and the record, so it can
+ * neither ask for another principal nor move its transaction to another scope.
+ */
+export type ActionOwnAccessQuestion = (
+  question: Pick<GateInput, 'carrier' | 'legalEntityScope' | 'target'>,
+) => Effect.Effect<AccessDecision>;
+
 export interface ActionHandlerContext<
   DomainEvents extends DomainEventContractMap,
   Services = Readonly<Record<string, never>>,
@@ -109,6 +120,8 @@ export interface ActionHandlerContext<
   readonly actionInvocationId: string;
   /** The exact approved release rechecked by this owner's transaction before handler entry. */
   readonly compositionRevision: string;
+  /** Absent where the runtime binds no gate; an owner that needs the gate fails closed. */
+  readonly decideOwnAccess?: ActionOwnAccessQuestion;
   readonly scope: OperationalScope;
   readonly services: Services;
 }

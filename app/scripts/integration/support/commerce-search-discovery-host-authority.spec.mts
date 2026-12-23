@@ -1,3 +1,4 @@
+import { seedPrivateShopper } from './commerce-search-discovery-private-price.mts';
 import { randomUUID } from 'node:crypto';
 
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
@@ -10,7 +11,10 @@ import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { STOREFRONT_CLIENT_WORKLOAD_KEY, issueGatewayContext } from '@app/shared-contracts';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
-import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
+import {
+  makeApiKeyGatewayNativeFixture,
+  ShellNativeModuleAppIdSchema,
+} from '@app/shell-super-app/testing/api-key-gateway-native';
 import { PgClient } from '@effect/sql-pg';
 import { Config, DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { Cookies, HttpClient, HttpClientRequest } from 'effect/http';
@@ -172,10 +176,11 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   snapshot: ActiveApplicationCompositionSnapshot,
   providerOrigin: string,
   /** Further owners started in this host, each with its own relay credential. */
-  extraOwners: readonly 'party-registry'[] = [],
+  extraOwners: readonly ('party-registry' | 'pricing' | 'availability' | 'inventory' | 'price-group-catalog')[] = [],
   /** Install Search's address consumer identity and the Registry administration capabilities a link proof needs. */
   options: { readonly links?: boolean } = {},
 ) {
+  const metrics = extraOwners.includes('pricing');
   const capabilityKeys =
     options.links === true
       ? [
@@ -187,6 +192,17 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
           'commerce.storefront-registry.storefront-reader.manage',
         ]
       : grantedCapabilityKeys;
+  const operatorCapabilities = metrics
+    ? [
+        ...capabilityKeys,
+        'commerce.catalog.selection-evidence.read',
+        'commerce.pricing.currency-support.read-current',
+        'commerce.pricing.currency-support.set',
+        'commerce.pricing.price.define',
+        'commerce.pricing.price.revise',
+      ]
+    : capabilityKeys;
+  // The schema-only clone includes every migrated owner and its runtime grants, but no journal rows.
   const database = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
     // Enroll what the deployed bootstrap enrolls: the Shell registers Party Registry gateway scope grants here.
@@ -204,6 +220,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   // Use only the disposable tenancy of this fixture. No Action or Read runs through its in-process gate.
   const tenancy = Effect.acquireRelease(
     makeLiveOperationFixture({
+      additionalLegalEntity: 'same-tenant',
       adminConnectionString,
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       compositionRevision,
@@ -268,14 +285,19 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     commerceExternalIdentityDeployment,
     portalEnvironment,
     retail,
+    revalidatorId,
   } = yield* prepareDiscoveryRetail({
     admin,
     connections: database.connections,
     executor,
     legalEntityId: first.legalEntityId,
+    metrics,
     providerOrigin,
     tenantId: first.tenantId,
   });
+  const relayOwners = yield* Schema.decodeUnknownEffect(Schema.Array(ShellNativeModuleAppIdSchema))(
+    extraOwners.filter((owner) => owner !== 'inventory'),
+  );
   const moduleSources = [
     { sourceAppId: 'commerce-market-catalog' },
     { sourceAppId: 'catalog' },
@@ -283,7 +305,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     { sourceAppId: 'assortment' },
     { sourceAppId: searchAudience },
     { sourceAppId: 'commerce-storefront-api' },
-    ...extraOwners.map((sourceAppId) => ({ sourceAppId })),
+    ...relayOwners.map((sourceAppId) => ({ sourceAppId })),
   ] as const;
   const shell = yield* makeApiKeyGatewayNativeFixture({
     additionalRelaySources: moduleSources,
@@ -311,8 +333,13 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     }
     return credentials;
   });
+  const issueRequesterFor = (apiKey: Redacted.Redacted) => (legalEntityId: string, requestCorrelation: string) =>
+    issueApiKeyGatewayContext(
+      { audience: searchAudience, compositionRevision, legalEntityId },
+      { apiKey, baseUrl: shellApi, requestCorrelation },
+    );
   const provision = Effect.fn('Discovery.provision')(function* provision(
-    { legalEntityId, tenantId }: typeof first,
+    { legalEntityId, secondaryLegalEntity, tenantId }: typeof first,
     clientId: typeof retailClientId,
     providerUserId: string,
     primary: boolean,
@@ -329,7 +356,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     } as const;
     yield* grantTestTenantRoleAccess({
       ...roleTarget,
-      holders: [{ capabilityKeys: primary ? capabilityKeys : sharedStaffCapabilities, principalId }],
+      holders: [{ capabilityKeys: primary ? operatorCapabilities : sharedStaffCapabilities, principalId }],
     });
     if (primary) {
       yield* grantTestTenantRoleAccess({
@@ -345,7 +372,16 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
             principalId,
           },
           {
-            capabilityKeys: ['commerce.customer-context.issue-storefront-discovery-proof.read'],
+            capabilityKeys: [
+              'commerce.customer-context.issue-storefront-discovery-proof.read',
+              ...(metrics
+                ? [
+                    'commerce.customer-context.customer-purchasing-context.read',
+                    'commerce.pricing.alternatives.read',
+                    'commerce.customer-context.customer-price-group.resolve',
+                  ]
+                : []),
+            ],
             principalId: retail.principalId,
           },
         ],
@@ -422,6 +458,24 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
             'secret' in issued ? Effect.succeed(issued) : Effect.fail(unavailable(`${name} key secret`)),
           ),
         );
+    // A workload binding names exactly one company. Only the rebuild isolation proof needs an independent
+    // integration and managed key for the other company of this Tenant.
+    const secondarySeller = yield* Effect.cached(
+      Effect.gen(function* secondarySeller() {
+        if (secondaryLegalEntity === undefined) {
+          return yield* Effect.fail(unavailable('secondary seller'));
+        }
+        const seller = secondaryLegalEntity.legalEntityId;
+        const requesterId = PrincipalIdSchema.make(randomUUID());
+        yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+          values (${requesterId}, ${tenantId}, 'integration', 'D26 secondary seller requester', 'active')`;
+        const bindings = [binding(requesterId, 'commerce.search.discovery-projection')];
+        yield* writeWorkloadBindings(bindingDatabase, scope, { bindings });
+        yield* registerCompany(scope, seller, bindings);
+        const key = yield* managedKey('D26 secondary seller requester', requesterId);
+        return { issueRequesterFor: issueRequesterFor(key.secret), legalEntityId: seller, requesterId };
+      }),
+    );
     const storefrontKey = yield* managedKey('D26 discovery storefront', clientId);
     const requesterSecret =
       initial === undefined
@@ -485,6 +539,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
         }),
         legalEntityId,
         scope,
+        secondarySeller,
         // Tenant actions use the operator’s self-key. Only Assortment bindings need the seller’s staff session.
         requesterId: requester.principalId,
         signBuyer: (audience: string, company: boolean) => {
@@ -511,6 +566,9 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   }
   const { credentials } = initial;
   const bindingReaderKey = yield* managedKey('D26 CCC binding reader', bindingReaderId);
+  if (revalidatorId !== undefined) {
+    yield* managedKey('D26 customer session revalidator', revalidatorId);
+  }
   // A dedicated service Principal with its own managed key and address-reader workload, as Search uses on a deployment.
   const searchAddressReader =
     options.links === true
@@ -617,9 +675,18 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     },
     executor,
     extraStorefront,
+    seedPrivateShopper: seedPrivateShopper(
+      admin,
+      { adminConnectionString, writerConnectionString: runtimeConnectionString },
+      {
+        legalEntityId: first.legalEntityId,
+        tenantId: first.tenantId,
+      },
+    ),
     /** What the Shell gateway recorded: why it refused a request names its cause only here. */
     gatewayDiagnostics: shell.gatewayDiagnostics,
     ...authority,
+    issueRequesterFor: issueRequesterFor(initial.secret),
     // Core binds preview correlation from the governed Read header, not the Shell session assertion.
     // Commerce acts for each Tenant with that Tenant's own keys; only the identity-provider Tenant has a portal realm.
     portalEnvironment: {

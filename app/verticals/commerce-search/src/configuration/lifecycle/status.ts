@@ -9,6 +9,7 @@ import {
   discoverySlices,
   projectionRunners,
   sliceLanes,
+  sliceRunPages,
   sliceRuns,
 } from '../../database/schema.ts';
 import { ConfigurationPersistenceUnavailable } from './errors.ts';
@@ -55,12 +56,39 @@ interface SliceStatusRow {
 }
 interface RunStatusRow {
   readonly laneId: string;
+  /** The durable pages of a stalled run; null when it is not stalled. */
+  readonly pagesStaged: number | null;
   readonly runId: string;
   readonly sliceId: string;
+  readonly stallAttempts: number | null;
+  readonly stallCode: string | null;
+  readonly stalledAt: SqlInstant | null;
+  readonly stallOwner: string | null;
   readonly startedAt: SqlInstant;
   readonly status: string;
   readonly updatedAt: SqlInstant;
 }
+/** A run reports its current stall as stored; a run that staged a page since, or ended, has none stored. */
+const runStatusOf = (run: RunStatusRow) => {
+  const { laneId, pagesStaged, runId, stallAttempts, stallCode, stalledAt, stallOwner, startedAt, status } = run;
+  return withoutNulls({
+    failure:
+      stallAttempts === null
+        ? null
+        : withoutNulls({
+            code: stallCode,
+            failedAttempts: stallAttempts,
+            lastAttemptAt: stalledAt,
+            owner: stallOwner,
+            pagesStaged,
+          }),
+    finishedAt: status === RUNNING ? null : run.updatedAt,
+    laneId,
+    runId,
+    startedAt,
+    status,
+  });
+};
 interface GroupUnitStatusRow {
   readonly coveredAt: SqlInstant | null;
   readonly groupKind: string;
@@ -119,8 +147,13 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
         ),
       runId: sliceRuns.runId,
       sliceId: sliceLanes.sliceId,
+      stallAttempts: sliceRuns.stallAttempts,
+      stallCode: sliceRuns.stallCode,
+      stalledAt: utcInstantText(sliceRuns.stalledAt).as('stalled_at_text'),
+      stallOwner: sliceRuns.stallOwner,
       startedAt: utcInstantText(sliceRuns.startedAt).as('started_at_text'),
       status: sliceRuns.status,
+      tenantId: sliceRuns.tenantId,
       updatedAt: utcInstantText(sliceRuns.updatedAt).as('updated_at_text'),
     })
     .from(sliceRuns)
@@ -167,8 +200,13 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
     .select({
       entry: jsonObject({
         laneId: ranked.laneId,
+        pagesStaged: sql`case when ${ranked.stallAttempts} is not null then (select count(*) from ${sliceRunPages} where ${sliceRunPages.tenantId} = ${ranked.tenantId} and ${sliceRunPages.runId} = ${ranked.runId}) end`,
         runId: ranked.runId,
         sliceId: ranked.sliceId,
+        stallAttempts: ranked.stallAttempts,
+        stallCode: ranked.stallCode,
+        stalledAt: ranked.stalledAt,
+        stallOwner: ranked.stallOwner,
         startedAt: ranked.startedAt,
         status: ranked.status,
         updatedAt: ranked.updatedAt,
@@ -241,11 +279,7 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
           ...slice,
           ...freshnessOf(sliceLanesOf.find(({ laneId }) => laneId === servingLaneId)),
           lanes: sliceLanesOf.map((lane) => laneStatusOf(lane, slice.state === RETIRED)),
-          runs: runs.flatMap(({ laneId, runId, sliceId: runSliceId, startedAt, status, updatedAt }) =>
-            runSliceId === sliceId
-              ? [withoutNulls({ finishedAt: status === RUNNING ? null : updatedAt, laneId, runId, startedAt, status })]
-              : [],
-          ),
+          runs: runs.flatMap((row) => (row.sliceId === sliceId ? [runStatusOf(row)] : [])),
           servingLaneId,
           sliceId,
         });

@@ -89,11 +89,14 @@ export interface ReactivateProductPersistenceInput {
   readonly principalId: string;
   readonly productId: string;
   readonly reason: string;
+  /** Runs on the reactivated revision before readiness is assessed. */
+  readonly restateReadiness?: Effect.Effect<void, CatalogPersistenceUnavailable> | undefined;
   readonly tenantId: string;
 }
 
 export interface CorrectProductPersistenceInput {
   readonly actionInvocationId: string;
+  readonly clearDescription?: true | undefined;
   readonly description: string | undefined;
   readonly evidenceRefs: readonly string[];
   readonly expectedRevision: number;
@@ -894,6 +897,10 @@ export const catalogPersistenceForScope = (
       if (localBlockers.length > 0) {
         return { _tag: 'not_catalog_ready' as const, product: existing, reasons: localBlockers };
       }
+      const [retiredRow] = yield* getProductRow(transaction, tenantId, input.productId);
+      if (retiredRow === undefined) {
+        return { _tag: 'not_found' as const };
+      }
       const revision = existing.revision + 1;
       const now = DateTime.toDateUtc(yield* DateTime.now);
       const [updated] = yield* transaction
@@ -920,6 +927,33 @@ export const catalogPersistenceForScope = (
           _tag: 'revision_conflict' as const,
           actualRevision: latest?.currentRevision ?? input.expectedRevision,
         };
+      }
+      yield* input.restateReadiness ?? Effect.void;
+      const currentEvidence = yield* readProductSelectionEvidence(candidate, selectionEvidence);
+      const readiness = catalogReadiness(candidate, localizedNames, currentEvidence);
+      if (!readiness.catalogReady) {
+        const [restored] = yield* transaction
+          .update(products)
+          .set({
+            currentRevision: input.expectedRevision,
+            lifecycleState: retiredRow.lifecycleState,
+            retiredEffectiveAt: retiredRow.retiredEffectiveAt,
+            retiredReason: retiredRow.retiredReason,
+            updatedAt: retiredRow.updatedAt,
+          })
+          .where(
+            and(
+              eq(products.productId, input.productId),
+              eq(products.tenantId, tenantId),
+              eq(products.currentRevision, revision),
+            ),
+          )
+          .returning()
+          .pipe(Effect.mapError(unavailable));
+        if (restored === undefined) {
+          return yield* unavailable();
+        }
+        return { _tag: 'not_catalog_ready' as const, product: existing, reasons: readiness.reasons };
       }
       yield* insertRevision(transaction, {
         actionInvocationId: input.actionInvocationId,
@@ -967,7 +1001,8 @@ export const catalogPersistenceForScope = (
     if (input.variantId !== undefined && !existing.variants.some((variant) => variant.variantId === input.variantId)) {
       return { _tag: 'variant_conflict' as const };
     }
-    const changed = input.name !== undefined || input.description !== undefined;
+    const cleared = input.clearDescription === true && existing.description !== undefined;
+    const changed = input.name !== undefined || input.description !== undefined || cleared;
     if (!changed) {
       return { _tag: 'corrected' as const, changed: false, product: existing };
     }
@@ -977,6 +1012,7 @@ export const catalogPersistenceForScope = (
       .update(products)
       .set({
         ...(input.description === undefined ? {} : { description: input.description }),
+        ...(cleared ? { description: null } : {}),
         currentRevision: revision,
         ...(input.name === undefined ? {} : { name: input.name }),
         updatedAt: now,
@@ -1001,7 +1037,7 @@ export const catalogPersistenceForScope = (
       actionInvocationId: input.actionInvocationId,
       actingPrincipalId: input.principalId,
       changeKind: 'COSMETIC_CORRECTION',
-      description: input.description ?? existing.description,
+      description: cleared ? undefined : (input.description ?? existing.description),
       evidenceRefs: input.evidenceRefs,
       lifecycle: existing.lifecycle,
       name: input.name ?? existing.name,

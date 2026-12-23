@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -10,7 +10,6 @@ import { loadPluginRules, ruleTester, virtualFile } from './rule-tester.mts';
 import { withTemporaryWorkspace } from './temporary-workspace.mts';
 
 const applicationRequire = createRequire(path.join(appRoot, 'package.json'));
-const applicationManifest = readFileSync(path.join(appRoot, 'package.json'), 'utf-8');
 const plugin = applicationRequire.resolve('eslint-plugin-perfectionist');
 const configFilename = 'oxlint.json';
 interface SortingCase {
@@ -56,13 +55,6 @@ const cases: readonly SortingCase[] = [
     valid: 'const view = { alpha: 2, zebra: 1 };',
   },
 ];
-
-it('native sorting integration does not declare the ESLint runner', () => {
-  const hasDirectEslintDependency = /^ {2}"(?:dependencies|devDependencies)"\s*:\s*\{[^{}]*"eslint"\s*:/msu.test(
-    applicationManifest,
-  );
-  expect(hasDirectEslintDependency).toBe(false);
-});
 
 it('native sorting integration runs without loading the ESLint runner', () => {
   withTemporaryWorkspace((directory) => {

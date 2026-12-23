@@ -127,6 +127,7 @@ export const seedCommercePortalCoreRealm = Effect.fnUntraced(function* seedComme
       kind: 'system',
       principalId: realm.storefront.principalId,
       status: 'active',
+      systemWorkloadKey: 'commerce.customer-context.fixture-storefront-client',
       tenantId: realm.tenantId,
     },
     ...realm.people.map((person) => ({

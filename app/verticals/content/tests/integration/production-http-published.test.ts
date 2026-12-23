@@ -10,6 +10,7 @@ import {
 } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
 import { nativeServices, relayedClient } from '../support/production-http.fixture.ts';
+import { publicMedia } from '../support/public-media.fixture.ts';
 import type { ContentResponse } from '../support/production-http.fixture.ts';
 import { asJson, publishedTenant } from '../support/published.fixture.ts';
 import type { PublishedTenant } from '../support/published.fixture.ts';
@@ -29,6 +30,14 @@ const text = (title: string, ...blocks: readonly object[]) => ({
   blocks: blocks.length === 0 ? [paragraph('p', words(title))] : blocks,
   title,
 });
+
+/** A page whose own placement and the one inside its named block carry `publicId`, and the ungranted one none. */
+const markedPage = (publicId: string) => ({
+  blocks: [{ publicId }, {}, { content: { blocks: [{ publicId }] } }],
+  mediaPublicUse: 'ANSWERED',
+  outcome: 'PUBLISHED',
+});
+const expectNoPublicId = <Answer>(answer: Answer) => expect(JSON.stringify(answer)).not.toContain('publicId');
 
 const place = (content: PublishedTenant, blockId: string, variantId: string) => ({
   blockId,
@@ -161,6 +170,52 @@ describe('the published read over the production HTTP assembly', () => {
         expect(Object.keys(after).filter((name) => /url|slug|canonical|permalink|path|redirect/iu.test(name))).toEqual(
           [],
         );
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '2293 states public ids only when asked, on every place of a published image, and none after revocation',
+    () =>
+      Effect.gen(function* publicUse() {
+        const content = yield* publishedTenant(makeContentApiRuntime);
+        const { published, publishedVariant, select, shown, tenantId } = content;
+        const media = yield* publicMedia(content.administrator, tenantId);
+        const [image, ungranted] = [yield* media.readyImage(), yield* media.readyImage()];
+        const placed = (blockId: string, assetRef: typeof image) => ({ assetRef, blockId, type: 'mediaPlacement' });
+        const named = yield* publishedVariant('NAMED_BLOCK', text('Shared', placed('inner', image)));
+        const page = yield* publishedVariant(
+          'PAGE',
+          text('Page', placed('photo', image), placed('other', ungranted), place(content, 'slot', named.variantId)),
+        );
+        yield* select(page);
+        const asking = (storefrontApplicationId?: string) =>
+          published({
+            ...asked('about-us'),
+            mediaPublicUse: storefrontApplicationId === undefined ? {} : { storefrontApplicationId },
+          });
+        const before = yield* asking();
+        expect(before).toMatchObject({ mediaPublicUse: 'ANSWERED', outcome: 'PUBLISHED' });
+        expectNoPublicId(before);
+
+        const everyone = yield* media.grant(image);
+        const unasked = yield* shown();
+        expectNoPublicId(unasked);
+        expect(unasked).not.toHaveProperty('mediaPublicUse');
+        const answer = yield* asking();
+        expect(answer).toMatchObject(markedPage(everyone));
+        expect(JSON.stringify(answer).match(/"publicId"/gu)).toHaveLength(2);
+
+        // An application with its own grant is answered that one, any other the grant for every application.
+        const application = randomUUID();
+        const own = yield* media.grant(image, application);
+        expect(yield* asking(application)).toMatchObject(markedPage(own));
+        expect(yield* asking(randomUUID())).toMatchObject(markedPage(everyone));
+
+        yield* media.revokeAll(image);
+        const after = yield* asking(application);
+        expect(after).toMatchObject({ mediaPublicUse: 'ANSWERED', outcome: 'PUBLISHED' });
+        expectNoPublicId(after);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

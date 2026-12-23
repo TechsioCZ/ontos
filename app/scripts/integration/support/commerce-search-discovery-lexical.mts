@@ -4,11 +4,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
+import { discoveryAnswerDifference } from './commerce-search-discovery-answers.mts';
 import {
   discoveryDefaultGroupOrder,
   discoveryEnglish,
   discoveryExpectedFacts,
   discoveryLimitCorpus,
+  discoveryOfferedSorts,
   discoveryPrivateFacts,
   discoveryUnavailableLink,
 } from './commerce-search-discovery-expected.mts';
@@ -116,7 +118,7 @@ const expected = (
     groups.push({ group: 'CATEGORIES', items: [] }, { group: 'CONTENT', items: [] });
   }
   return {
-    'product-searches': { ...products, sort: 'RELEVANCE', state: 'results' },
+    'product-searches': { ...products, sort: 'RELEVANCE', sorts: discoveryOfferedSorts, state: 'results' },
     'search-suggestions': { groups, state: 'suggestions' },
     searches: {
       categories: section,
@@ -194,11 +196,14 @@ const observe = Effect.fnUntraced(function* observe(
       correlations.add(received.toLowerCase());
       const text = yield* response.text.pipe(Effect.withTracerEnabled(false), Effect.mapError(invalid));
       const normalized = normalize(text);
-      if (
-        secrets.some((secret) => normalized.includes(secret)) ||
-        !isDeepStrictEqual(Option.getOrUndefined(decode(text)), answers[route])
-      ) {
-        return yield* Effect.fail(failure('unexpected public answer'));
+      if (secrets.some((secret) => normalized.includes(secret))) {
+        return yield* Effect.fail(failure('the public answer names a private value'));
+      }
+      const answer = Option.getOrUndefined(decode(text));
+      if (!isDeepStrictEqual(answer, answers[route])) {
+        return yield* Effect.fail(
+          failure(`unexpected public answer: ${discoveryAnswerDifference(answers[route], answer, secrets)}`),
+        );
       }
     }
   }

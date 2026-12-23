@@ -10,6 +10,7 @@ import { Effect, Schema } from 'effect';
 
 import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
 import {
+  gatewayExecutorJobKey,
   gatewayPublishedOperationAccess,
   gatewayRegisteredOperationContractAllows,
 } from './gateway-delegation-policy.ts';
@@ -224,9 +225,11 @@ export const admitRegisteredAssertionWorkload = Effect.fn('GatewayDelegation.adm
     const admitted = yield* (yield* GatewayNativeEvidence).admitAssertion({
       binding,
       destination,
+      executorJobKey: gatewayExecutorJobKey(installed, rule.jobKey),
       rule,
       source,
       sourceAccess,
+      sourceJobKey: gatewayExecutorJobKey(installed, workload.jobKey),
       sourcePrincipal,
       subject,
       workload,

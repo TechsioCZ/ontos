@@ -35,7 +35,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0028](0028-stage-accounts-from-operator-data.md) | Stage accounts and their rights come from operator data | Accepted |
 | [0029](0029-tax-launch-seller-regime-and-shipping-basis.md) | TAX Launch seller regime and shipping basis | Accepted |
 | [0030](0030-granular-authorization.md) | Granular authorization behind simple product layers | Accepted |
-| [0031](0031-core-media-launch-single-version-current.md) | Core Media Launch: one Current V1 per Media Asset | Accepted |
+| [0031](0031-core-media-launch-single-version-current.md) | Core Media Launch: one Current V1 per Media Asset | Partially superseded by 0042 |
 | [0032](0032-one-coresdk-for-platform-and-tenant-modules.md) | One CoreSDK for Platform and Tenant Modules | Accepted |
 | [0033](0033-release-channels-and-version-transitions.md) | Release Channels and version transitions | Accepted |
 | [0034](0034-commerce-storefront-api-edge.md) | Commerce Storefront API is a stateless channel ingress | Partially superseded by 0037 |
@@ -47,6 +47,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0040](0040-staff-search-covers-every-record.md) | Staff search covers every record a staff member may open | Accepted |
 | [0040](0040-storefront-applications-are-separate-delivery-units.md) | Storefront Applications are a separate delivery unit | Proposed |
 | [0041](0041-storefront-principle-of-one-endpoint.md) | Principle of One Endpoint for the Storefront API | Accepted |
+| [0042](0042-core-media-content-disposal.md) | Core Media executes content disposal and keeps a tombstone | Accepted |
 
 ## Status meanings
 

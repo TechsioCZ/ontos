@@ -1,12 +1,13 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, DateTime, Effect, Exit, Layer, Option, Ref, Schema, Stream } from 'effect';
+import { Cause, DateTime, Effect, Exit, Layer, Option, Predicate, Ref, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { Scope } from 'effect';
 import { Hex } from 'effect/encoding';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { TenantMediaAssetKeySchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { ObjectStorage } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
@@ -23,6 +24,7 @@ import { startS3FaultProxy } from '../support/s3-fault-proxy.ts';
 import {
   pointAt,
   recordKey,
+  s3EvidenceName,
   s3FaultInjectableConfig,
   s3ProviderConfig,
   s3Providers,
@@ -91,6 +93,7 @@ const readyRow = (
   content: { readonly byteSize: number; readonly contentSha256: string },
 ): MediaVerifiableAsset => ({
   byteSize: BigInt(content.byteSize),
+  contentDisposalRequestedAt: null,
   contentSha256: content.contentSha256,
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
@@ -104,6 +107,22 @@ const verify = (storage: ObjectStorageService, row: MediaVerifiableAsset) =>
 
 const SIZE = 3 * MIB;
 
+const observeVerified = (
+  ctx: Parameters<typeof observeOutcome>[0],
+  label: string,
+  found: Effect.Success<ReturnType<typeof verify>>,
+  contentSha256: string,
+) => {
+  observeOutcome(ctx, label, 'verified', found.outcome);
+  expect(found).toMatchObject({ contentSha256, outcome: 'verified' });
+};
+
+/** A finding's identity of some content, as an evidence fingerprint. */
+const sealedContent = (identity: { readonly byteSize: number | bigint; readonly contentSha256: string }) => ({
+  byteSize: Number(identity.byteSize),
+  sha256: identity.contentSha256,
+});
+
 for (const provider of s3Providers) {
   it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer, provider.layer), { excludeTestServices: true })(
     `core media verified read through the S3 adapter [${provider.label}]`,
@@ -114,10 +133,9 @@ for (const provider of s3Providers) {
           Effect.scoped(
             withProxy(ctx, (proxy, base) =>
               Effect.gen(function* outages() {
-                const config = pointAt(base, proxy.origin);
-                const storage = yield* makeS3ObjectStorage(config);
-                const hangStorage = yield* makeS3ObjectStorage({
-                  ...config,
+                const on = yield* s3EvidenceName;
+                const storage = yield* makeS3ObjectStorage({
+                  ...pointAt(base, proxy.origin),
                   requestTimeoutMillis: Option.some(400),
                 });
                 const key = yield* freshKey;
@@ -130,7 +148,7 @@ for (const provider of s3Providers) {
                   key,
                 });
                 const row = readyRow(storage, key, { byteSize: SIZE, contentSha256 });
-                expect(yield* verify(storage, row)).toMatchObject({ contentSha256, outcome: 'verified' });
+                observeVerified(ctx, `before any fault, ${on}`, yield* verify(storage, row), contentSha256);
                 // CONTROLLED FAULT: a provider 503, a reset, a hang and a connection cut mid-body, each on its own request.
                 const faults = [
                   [{ code: 'ServiceUnavailable', kind: 'status', status: 503 }, 'GET'],
@@ -140,15 +158,18 @@ for (const provider of s3Providers) {
                   [{ kind: 'reset-before' }, 'HEAD'],
                 ] as const;
                 for (const [fault, method] of faults) {
-                  const before = proxy.injected().length;
                   proxy.setRules([{ fault, method }]);
-                  const outcome = yield* verify(fault.kind === 'hang' ? hangStorage : storage, row);
-                  expect(proxy.injected().slice(before)).toMatchObject([{ method }]);
-                  expect(outcome.outcome, `${fault.kind} on ${method}`).toBe('unavailable');
+                  const outcome = yield* verify(storage, row);
+                  observeOutcome(ctx, `${fault.kind} on ${method}, ${on}`, 'unavailable', outcome.outcome);
                   // A spent fault leaves the same bytes verified: the outage promoted nothing and changed nothing.
-                  expect(yield* verify(storage, row)).toMatchObject({ contentSha256, outcome: 'verified' });
+                  observeVerified(
+                    ctx,
+                    `after ${fault.kind} on ${method}, ${on}`,
+                    yield* verify(storage, row),
+                    contentSha256,
+                  );
                 }
-                expect(proxy.injected().length).toBeGreaterThanOrEqual(faults.length);
+                observeOutcome(ctx, `every fault was injected, ${on}`, true, proxy.injected().length >= faults.length);
               }),
             ),
           ),
@@ -160,42 +181,44 @@ for (const provider of s3Providers) {
           Effect.scoped(
             withProxy(ctx, (proxy, base) =>
               Effect.gen(function* currentStat() {
-                const config = pointAt(base, proxy.origin);
-                const storage = yield* makeS3ObjectStorage(config);
-                const hangStorage = yield* makeS3ObjectStorage({
-                  ...config,
+                const on = yield* s3EvidenceName;
+                const storage = yield* makeS3ObjectStorage({
+                  ...pointAt(base, proxy.origin),
                   requestTimeoutMillis: Option.some(400),
                 });
-                const stat = (row: MediaVerifiableAsset, client = storage) =>
-                  statReadyMediaAsset(row).pipe(Effect.provideService(ObjectStorage, client));
+                const stat = (row: MediaVerifiableAsset) =>
+                  statReadyMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
                 const key = yield* freshKey;
                 const content = encoder.encode('the confirmed bytes');
                 const row = readyRow(storage, key, { byteSize: content.byteLength, contentSha256: digestOf(content) });
                 // Nothing stored yet: the provider's 404 is a missing object, never absence of the asset.
-                expect(yield* stat(row)).toEqual({ outcome: 'missing_object' });
+                observeOutcome(ctx, `stat with nothing stored, ${on}`, 'missing_object', (yield* stat(row)).outcome);
                 yield* storage.put({ body: Stream.make(content), contentType: 'text/plain', key });
                 const requestsBefore = proxy.requests();
-                expect(yield* stat(row)).toEqual({ byteSize: content.byteLength, outcome: 'present' });
+                const present = yield* stat(row);
+                observeOutcome(ctx, `stat of the stored object, ${on}`, 'present', present.outcome);
+                expect(present).toEqual({ byteSize: content.byteLength, outcome: 'present' });
                 // One exchange (a HEAD): no object body was requested for the answer.
-                expect(proxy.requests() - requestsBefore).toBe(1);
+                observeOutcome(ctx, `provider requests of one stat, ${on}`, 1, proxy.requests() - requestsBefore);
                 // CONTROLLED FAULT: a provider 503, a reset and a hang on the HEAD are each unavailable, then the same answer.
                 for (const fault of [
                   { code: 'ServiceUnavailable', kind: 'status', status: 503 },
                   { kind: 'reset-before' },
                   { kind: 'hang' },
                 ] as const) {
-                  const before = proxy.injected().length;
                   proxy.setRules([{ fault, method: 'HEAD' }]);
-                  const outcome = yield* stat(row, fault.kind === 'hang' ? hangStorage : storage);
-                  expect(proxy.injected().slice(before)).toMatchObject([{ method: 'HEAD' }]);
-                  expect(outcome.outcome, fault.kind).toBe('unavailable');
-                  expect((yield* stat(row)).outcome, `${fault.kind} spent`).toBe('present');
+                  observeOutcome(ctx, `stat under ${fault.kind}, ${on}`, 'unavailable', (yield* stat(row)).outcome);
+                  observeOutcome(ctx, `stat after ${fault.kind}, ${on}`, 'present', (yield* stat(row)).outcome);
                 }
                 // Another recorded length: inconsistent with the stored object, and nothing claims corruption.
-                expect(yield* stat({ ...row, byteSize: BigInt(content.byteLength + 1) })).toEqual({
-                  outcome: 'inconsistent_metadata',
-                  reason: 'declared_size_differs',
-                });
+                const inconsistent = yield* stat({ ...row, byteSize: BigInt(content.byteLength + 1) });
+                observeOutcome(
+                  ctx,
+                  `stat of another recorded length, ${on}`,
+                  'inconsistent_metadata',
+                  inconsistent.outcome,
+                );
+                expect(inconsistent).toEqual({ outcome: 'inconsistent_metadata', reason: 'declared_size_differs' });
               }),
             ),
           ),
@@ -206,15 +229,16 @@ for (const provider of s3Providers) {
         (ctx) =>
           Effect.gen(function* missingAndLength() {
             const base = yield* s3ProviderConfig(ctx);
+            const on = yield* s3EvidenceName;
             const storage = yield* makeS3ObjectStorage(base);
             const key = yield* freshKey;
             const content = encoder.encode('the confirmed bytes');
             const contentSha256 = digestOf(content);
-            expect(
-              yield* verify(storage, readyRow(storage, key, { byteSize: content.byteLength, contentSha256 })),
-            ).toEqual({
-              outcome: 'missing_object',
-            });
+            const missing = yield* verify(
+              storage,
+              readyRow(storage, key, { byteSize: content.byteLength, contentSha256 }),
+            );
+            observeOutcome(ctx, `verified read with a provider 404, ${on}`, 'missing_object', missing.outcome);
             yield* storage.put({
               body: Stream.make(encoder.encode('another, longer object body')),
               contentType: 'text/plain',
@@ -225,9 +249,14 @@ for (const provider of s3Providers) {
               storage,
               readyRow(storage, key, { byteSize: content.byteLength, contentSha256 }),
             );
-            expect(outcome.outcome).toBe('integrity_failed');
+            observeOutcome(ctx, `object of another length, ${on}`, 'integrity_failed', outcome.outcome);
             if (outcome.outcome === 'integrity_failed') {
-              expect(outcome.finding.observed).toEqual({ byteSize: other.byteLength, contentSha256: digestOf(other) });
+              observeContent(
+                ctx,
+                `object of another length as read, ${on}`,
+                other,
+                sealedContent(outcome.finding.observed),
+              );
             }
           }),
       );
@@ -235,6 +264,7 @@ for (const provider of s3Providers) {
       suite.effect('proves corruption only from a complete read of the recorded length whose digest differs', (ctx) =>
         Effect.gen(function* corruption() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const key = yield* freshKey;
           const original = encoder.encode('the confirmed bytes of one asset!');
           const tampered = encoder.encode('THE CONFIRMED BYTES OF ONE ASSET!');
@@ -244,14 +274,19 @@ for (const provider of s3Providers) {
           const overwriting = yield* makeS3ObjectStorage({ ...base, conditionalCreate: 'unsupported' });
           yield* createOnly.put({ body: Stream.make(original), contentType: 'text/plain', key });
           const row = readyRow(createOnly, key, { byteSize: original.byteLength, contentSha256: digestOf(original) });
-          expect((yield* verify(createOnly, row)).outcome).toBe('verified');
+          observeOutcome(ctx, `sealed object, ${on}`, 'verified', (yield* verify(createOnly, row)).outcome);
           yield* spaceSameKeyWrites;
           yield* overwriting.put({ body: Stream.make(tampered), contentType: 'text/plain', key });
           const outcome = yield* verify(createOnly, row);
-          expect(outcome.outcome).toBe('integrity_failed');
+          observeOutcome(ctx, `same length SHA-256 mismatch, ${on}`, 'integrity_failed', outcome.outcome);
           if (outcome.outcome === 'integrity_failed') {
-            expect(outcome.finding.observed.contentSha256).toBe(digestOf(tampered));
-            expect(outcome.finding.recorded.contentSha256).toBe(digestOf(original));
+            observeContent(ctx, `tampered bytes as read, ${on}`, tampered, sealedContent(outcome.finding.observed));
+            observeContent(
+              ctx,
+              `identity the finding names as sealed, ${on}`,
+              original,
+              sealedContent(outcome.finding.recorded),
+            );
           }
         }),
       );
@@ -272,7 +307,10 @@ const countingRecorder = (count: Ref.Ref<number>): typeof MediaIntegrityRecorder
 });
 
 const failureOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>) =>
-  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+
+const reasonOf = <Failure>(failure: Failure) =>
+  Predicate.hasProperty(failure, 'reason') ? String(failure.reason) : 'MISSING';
 
 /** The download of a stored object through the REAL S3 adapter: the byte half of the governed download. */
 for (const provider of s3Providers) {
@@ -285,6 +323,7 @@ for (const provider of s3Providers) {
           Effect.scoped(
             withProxy(ctx, (proxy, base) =>
               Effect.gen(function* downloadThroughS3() {
+                const on = yield* s3EvidenceName;
                 // No adapter timeout: this suite injects resets and cuts, never a hang, and a loaded machine must not flake.
                 const storage = yield* makeS3ObjectStorage(pointAt(base, proxy.origin));
                 const overwriting = yield* makeS3ObjectStorage({ ...base, conditionalCreate: 'unsupported' });
@@ -313,23 +352,30 @@ for (const provider of s3Providers) {
                 // The confirmed bytes, in full, with a clean end.
                 const delivered = yield* download();
                 const chunks = yield* Stream.runCollect(delivered.body);
-                expect(digestOf(Buffer.concat(chunks))).toBe(contentSha256);
-                expect(Buffer.concat(chunks).byteLength).toBe(SIZE);
+                const sent = Buffer.concat(yield* Stream.runCollect(original));
+                observeContent(ctx, `download of the confirmed bytes, ${on}`, sent, Buffer.concat(chunks));
 
                 // CONTROLLED FAULT: a connection cut mid-body is an aborted body and proves nothing.
                 proxy.setRules([{ fault: { after: MIB, kind: 'truncate-body' }, method: 'GET' }]);
                 const cut = yield* download();
-                const cutExit = yield* Effect.exit(Stream.runDrain(cut.body));
-                expect(Schema.is(MediaDownloadAborted)(failureOf(cutExit))).toBe(true);
-                expect(failureOf(cutExit)).toMatchObject({ reason: 'unavailable' });
+                const cutExit = yield* cut.body.pipe(Stream.runDrain, Effect.exit);
+                observeOutcome(
+                  ctx,
+                  `cut body aborts, ${on}`,
+                  true,
+                  cutExit.pipe(failureOf, Schema.is(MediaDownloadAborted)),
+                );
+                observeOutcome(ctx, `cut body reason, ${on}`, 'unavailable', cutExit.pipe(failureOf, reasonOf));
                 // CONTROLLED FAULT: the provider is unreachable before the first byte: an unavailable request.
                 proxy.setRules([{ fault: { kind: 'reset-before' }, method: 'GET' }]);
-                expect(Schema.is(MediaUnavailable)(failureOf(yield* Effect.exit(download())))).toBe(true);
-                expect(yield* Ref.get(recorded)).toBe(0);
+                const unreachable = (yield* Effect.exit(download())).pipe(failureOf, Schema.is(MediaUnavailable));
+                observeOutcome(ctx, `unreachable provider is unavailable, ${on}`, true, unreachable);
+                observeOutcome(ctx, `findings recorded by the faults, ${on}`, 0, yield* Ref.get(recorded));
 
                 // The same bytes still verify after the faults: nothing was promoted or changed.
                 const again = yield* download();
-                expect(digestOf(Buffer.concat(yield* Stream.runCollect(again.body)))).toBe(contentSha256);
+                const afterFaults = Buffer.concat(yield* Stream.runCollect(again.body));
+                observeContent(ctx, `download after the faults, ${on}`, sent, afterFaults);
 
                 // Out-of-band replacement with same-size bytes: the body aborts, never ending cleanly, and it is recorded.
                 const tampered = patterned(SIZE, MIB, 12);
@@ -341,10 +387,20 @@ for (const provider of s3Providers) {
                   key,
                 });
                 const corrupt = yield* download();
-                const corruptExit = yield* Effect.exit(Stream.runDrain(corrupt.body));
-                expect(Schema.is(MediaDownloadAborted)(failureOf(corruptExit))).toBe(true);
-                expect(failureOf(corruptExit)).toMatchObject({ reason: 'integrity_failed' });
-                expect(yield* Ref.get(recorded)).toBe(1);
+                const corruptExit = yield* corrupt.body.pipe(Stream.runDrain, Effect.exit);
+                observeOutcome(
+                  ctx,
+                  `replaced body aborts, ${on}`,
+                  true,
+                  corruptExit.pipe(failureOf, Schema.is(MediaDownloadAborted)),
+                );
+                observeOutcome(
+                  ctx,
+                  `replaced body reason, ${on}`,
+                  'integrity_failed',
+                  corruptExit.pipe(failureOf, reasonOf),
+                );
+                observeOutcome(ctx, `findings recorded after the mismatch, ${on}`, 1, yield* Ref.get(recorded));
 
                 // Another size of a completely read object is proven corruption too: refused before any byte.
                 yield* spaceSameKeyWrites;
@@ -353,8 +409,9 @@ for (const provider of s3Providers) {
                   contentType: 'text/plain',
                   key,
                 });
-                expect(Schema.is(MediaIntegrityFailed)(failureOf(yield* Effect.exit(download())))).toBe(true);
-                expect(yield* Ref.get(recorded)).toBe(2);
+                const otherSize = (yield* Effect.exit(download())).pipe(failureOf, Schema.is(MediaIntegrityFailed));
+                observeOutcome(ctx, `another size is refused as integrity failed, ${on}`, true, otherSize);
+                observeOutcome(ctx, `findings recorded after another size, ${on}`, 2, yield* Ref.get(recorded));
               }),
             ),
           ),

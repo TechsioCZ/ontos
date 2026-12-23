@@ -18,6 +18,8 @@ import { getCookies } from 'better-auth/cookies';
 import { Cause, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
+import { reserveStaffSignIn } from './db/staff-sign-in-throttle.ts';
+import { AuthDatabase } from './db/client.ts';
 import { AuthConfig } from './config.ts';
 import {
   AUTH_OPERATION_TIMEOUT_MS,
@@ -43,6 +45,7 @@ import type {
   AuthenticationUnavailableFailure,
   AuthenticationUnavailableReason,
   OntosIdentityForbiddenFailure,
+  StaffSignInThrottled,
   SwitchTenantRuntimeError,
   TenantAccessForbiddenFailure,
 } from './errors.ts';
@@ -279,7 +282,7 @@ export interface AuthenticationServiceContract {
     email: string,
     authenticationSecret: AuthenticationSecretInput,
     requestHeaders: Headers,
-  ) => Effect.Effect<AuthenticationResult, AuthenticationRuntimeError>;
+  ) => Effect.Effect<AuthenticationResult, AuthenticationRuntimeError | StaffSignInThrottled>;
   readonly signOut: (requestHeaders: Headers) => Effect.Effect<SignOutResult, AuthenticationRuntimeError>;
   readonly switchLegalEntity: (
     legalEntityId: string,
@@ -467,6 +470,7 @@ const fallbackClearingCookies = (configuration: AuthConfigValue): readonly strin
 export const makeAuthenticationService = Effect.fn('AuthenticationService.make')(
   function* makeAuthenticationServiceEffect() {
     const configuration = yield* AuthConfig;
+    const database = yield* AuthDatabase;
     const resolver = yield* PrincipalResolver;
     const framework = yield* BetterAuthFramework;
     const oauthGuards = yield* OAuthEndpointGuards;
@@ -982,19 +986,23 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
           ),
         ),
       signIn: (email, authenticationSecret, requestHeaders) =>
-        callAuth((provider) =>
-          Effect.tryPromise({
-            catch: mapRuntimeError,
-            try: provider.api.signInEmail.bind(provider.api, {
-              body: {
-                email,
-                password: revealAuthenticationSecret(authenticationSecret),
-              },
-              headers: requestHeaders,
-              returnHeaders: true,
-            }),
-          }).pipe(withAuthenticationTimeout('sign-in.credentials', requestHeaders)),
-        ).pipe(
+        reserveStaffSignIn(database.executor, email, Redacted.make(configuration.secret)).pipe(
+          withAuthenticationTimeout('sign-in.throttle', requestHeaders),
+          Effect.flatMap(({ release }) =>
+            callAuth((provider) =>
+              Effect.tryPromise({
+                catch: mapRuntimeError,
+                try: provider.api.signInEmail.bind(provider.api, {
+                  body: {
+                    email,
+                    password: revealAuthenticationSecret(authenticationSecret),
+                  },
+                  headers: requestHeaders,
+                  returnHeaders: true,
+                }),
+              }).pipe(withAuthenticationTimeout('sign-in.credentials', requestHeaders)),
+            ).pipe(Effect.tap(() => release)),
+          ),
           Effect.flatMap((result) =>
             resolver.resolveDefaultBetterAuthUser(result.response.user.id).pipe(
               Effect.mapError(mapResolverError),

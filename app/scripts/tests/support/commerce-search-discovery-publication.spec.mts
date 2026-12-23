@@ -33,6 +33,7 @@ export const detail = {
   dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
   kind: 'PAGE',
   language,
+  mediaPublicUse: 'ANSWERED',
   title,
 };
 export const full = (items: readonly Schema.JsonObject[]) => ({

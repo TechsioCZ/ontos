@@ -73,6 +73,15 @@
     "legend": "Trh"
   },
   "search": {
+    "account": {
+      "login": "Přihlásit se",
+      "logout": "Odhlásit se",
+      "company": "Firma",
+      "select": "Vybrat firmu",
+      "email": "E-mail",
+      "password": "Heslo",
+      "failed": "Změnu účtu nelze potvrdit."
+    },
     "contextChanged": "Změnilo se přihlášení nebo firma. Načtěte stránku znovu.",
     "box": {
       "label": "Vyhledávání v obchodě",
@@ -106,6 +115,8 @@
       "none": "Nic nebylo nalezeno",
       "emptyQuery": "Napište, co hledáte",
       "pending": "Načítání výsledků",
+      "fromPrice": "Cena produktu od {price}",
+      "productPrices": "Ceny jednotlivých variant a balení",
       "noPrice": "Pro vás není stanovena cena",
       "pricingUnavailable": "Ceny nyní nelze zobrazit",
       "packagePrice": "Cena balení",
@@ -114,6 +125,7 @@
       "historicalCode": "Shoda podle dřívějšího kódu {code}"
     },
     "stock": {
+      "wholeProduct": "Dostupnost celého produktu: {state}",
       "IN_STOCK": "Skladem",
       "OUT_OF_STOCK": "Není skladem",
       "UNKNOWN": "Dostupnost není známa",
@@ -126,11 +138,13 @@
       "MARKET_REQUIRED": "Vyberte trh pro vyhledávání.",
       "PRODUCT_DATA_UNAVAILABLE": "Údaje o produktech nejsou dostupné.",
       "REQUEST_INVALID": "Požadavek na vyhledávání není platný.",
+      "SEARCH_REFUSED": "Na tento dotaz nelze odpovědět.",
       "SEARCH_RESTART_REQUIRED": "Spusťte vyhledávání znovu.",
       "SEARCH_UNAVAILABLE": "Vyhledávání nyní není dostupné.",
       "SIGN_IN_REQUIRED": "Pro vyhledávání se přihlaste."
     },
     "facets": {
+      "uncounted": "Počty produktů nejsou k dispozici",
       "inStock": "Skladem",
       "heading": "Filtry",
       "category": "Kategorie",
@@ -146,6 +160,8 @@
     "sort": {
       "label": "Řadit podle",
       "RELEVANCE": "Relevance",
+      "PRICE_ASC": "Od nejlevnějšího",
+      "PRICE_DESC": "Od nejdražšího",
       "TITLE_ASC": "Název A–Z",
       "TITLE_DESC": "Název Z–A"
     },

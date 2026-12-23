@@ -140,11 +140,10 @@ const sameSubject = (proof: DiscoveryProof, subject: IdentifiedSubject) =>
       proof.grantRevision === subject.grantRevision &&
       proof.profileRevision === subject.profileRevision;
 
-const checkCurrentSubject = Effect.fn('SignedInStorefrontDiscoveryContext.checkCurrentSubject')(function* check(
+const checkIdentity = Effect.fn('SignedInStorefrontDiscoveryContext.checkIdentity')(function* check(
   scope: DiscoveryScope,
   proof: DiscoveryProof,
   auth: StorefrontDiscoveryAuth['Service'],
-  { transaction }: SignedInStorefrontDiscoveryContextRunContext,
 ) {
   const session = yield* auth.session(scope, proof.sessionRef);
   if (session.outcome !== 'CURRENT') {
@@ -157,6 +156,18 @@ const checkCurrentSubject = Effect.fn('SignedInStorefrontDiscoveryContext.checkC
   if (binding.outcome !== 'CURRENT') {
     return binding;
   }
+  return {
+    expiresAt: Math.min(proof.expiresAt, session.expiresAt),
+    outcome: 'CURRENT',
+    revision: binding.revision,
+  } as const;
+});
+
+const checkCurrentGrant = Effect.fn('SignedInStorefrontDiscoveryContext.checkCurrentGrant')(function* checkGrant(
+  scope: DiscoveryScope,
+  proof: DiscoveryProof,
+  { transaction }: SignedInStorefrontDiscoveryContextRunContext,
+) {
   const identified = yield* transaction((services) => {
     const { storefrontClientAdmission } = services;
     if (Option.isNone(storefrontClientAdmission)) {
@@ -173,11 +184,7 @@ const checkCurrentSubject = Effect.fn('SignedInStorefrontDiscoveryContext.checkC
   if (!sameSubject(proof, identified.subject)) {
     return { outcome: 'DENIED' } as const;
   }
-  return {
-    expiresAt: Math.min(proof.expiresAt, session.expiresAt),
-    outcome: 'CURRENT',
-    revision: binding.revision,
-  } as const;
+  return { outcome: 'CURRENT' } as const;
 });
 
 const openForManagedClient = Effect.fn('SignedInStorefrontDiscoveryContext.openForManagedClient')(function* open(
@@ -328,7 +335,12 @@ export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefro
   if (!marketSnapshotsAgree(selected.value, input, sellerId, evaluatedAt)) {
     return unavailable();
   }
-  const current = yield* readCurrentStorefront(input, context, yield* DateTime.now);
+  // Session and Core binding need only the opened proof. Keep the final local grant transaction
+  // after both remote checks, so a revocation during the Registry round trip still wins.
+  const [current, subject] = yield* Effect.all(
+    [readCurrentStorefront(input, context, yield* DateTime.now), checkIdentity(proofScope, proof, auth)],
+    { concurrency: 2 },
+  );
   if (current.kind !== 'CURRENT') {
     return refused(current.kind);
   }
@@ -339,9 +351,12 @@ export const runSignedInStorefrontDiscoveryContext = Effect.fn('SignedInStorefro
   if (company.kind === 'REFUSED') {
     return company.response;
   }
-  const subject = yield* checkCurrentSubject(proofScope, proof, auth, context);
   if (subject.outcome !== 'CURRENT') {
     return refused(subject.outcome);
+  }
+  const grant = yield* checkCurrentGrant(proofScope, proof, context);
+  if (grant.outcome !== 'CURRENT') {
+    return refused(grant.outcome);
   }
   const ownerBoundary = earlierExpiry(
     earlierExpiry(registryAdmissionExpiry(storefront.fact), registryAdmissionExpiry(current.fact)),

@@ -164,6 +164,27 @@ const lifecyclePolicies = (
   }
   return [insert, pgPolicy(`${prefix}_lifecycle_select`, { for: 'select', to: 'public', using: predicate })];
 };
+/** The reserved names of the rules a source owns, written under a company by the source visibility Action. */
+export const SOURCE_VISIBILITY_CODE_PREFIX = 'source-visibility.';
+export const SOURCE_VISIBILITY_PROVENANCE_PREFIX = 'source-visibility:';
+
+/**
+ * Rules are Tenant facts and ordinary writers hold no company scope. The source visibility Action writes the rule and
+ * its company Binding in one transaction, so it may also add its own reserved rules while a company scope is installed.
+ */
+const sourceVisibilityInsert = (
+  prefix: string,
+  table: Readonly<Record<'tenantId' | 'provenanceRef', AnyPgColumn>>,
+  reservedRow: ReturnType<typeof trustedTenant>,
+) =>
+  pgPolicy(`${prefix}_source_visibility_insert`, {
+    for: 'insert',
+    to: ASSORTMENT_REQUEST_IDENTITY.role,
+    withCheck: sql`${trustedTenant(table)}
+      and (select trust.current_legal_entity_id()) is not null
+      and starts_with(${table.provenanceRef}, 'source-visibility:')
+      and ${reservedRow}`,
+  });
 
 const nonFixtureProvenance = (column: AnyPgColumn) => sql`not starts_with(${column}, 'internal-c14-assortment:')`;
 
@@ -245,6 +266,11 @@ export const stableRules = assortmentSchema.table.withRLS(
       withCheck: sql`false`,
     }),
     fixtureRoutineInsert('assortment_stable_rules', table),
+    sourceVisibilityInsert(
+      'assortment_stable_rules',
+      table,
+      sql`starts_with(${table.stableCode}, 'source-visibility.')`,
+    ),
   ],
 );
 
@@ -290,6 +316,16 @@ export const ruleRevisions = assortmentSchema.table.withRLS(
     trimmed('assortment_rule_revisions_provenance_ck', table.provenanceRef),
     ...tenantPolicies('assortment_rule_revisions_scope', table, nonFixtureProvenance(table.provenanceRef)),
     fixtureRoutineInsert('assortment_rule_revisions', table),
+    sourceVisibilityInsert(
+      'assortment_rule_revisions',
+      table,
+      // The source creates a rule with its only revision; it never adds meaning to a rule somebody else holds.
+      sql`${table.purpose} = 'VISIBILITY' and ${table.selectorKind} = 'PRODUCT' and ${table.revisionNumber} = 1
+        and exists (select 1 from ${stableRules}
+          where ${stableRules.tenantId} = ${table.tenantId}
+            and ${stableRules.stableRuleId} = ${table.stableRuleId}
+            and starts_with(${stableRules.stableCode}, 'source-visibility.'))`,
+    ),
   ],
 );
 

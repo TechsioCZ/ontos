@@ -34,6 +34,7 @@ const key = deriveMediaStorageKey(keyIdentity);
 
 const asset: MediaVerifiableAsset = {
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),

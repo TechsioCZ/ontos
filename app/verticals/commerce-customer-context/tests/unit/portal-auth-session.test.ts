@@ -1,8 +1,8 @@
 import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../../api/portal-auth/provider/config.ts';
+import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import type { CommercePortalAuthAuditEvent } from '../../src/portal-auth/audit/audit-contracts.ts';
 import type {
   CommercePortalAuthProviderSignInResult,
@@ -235,6 +235,33 @@ it('keeps the Commerce policy explicit and provider signup outside the public se
   });
   expect(COMMERCE_PORTAL_AUTH_POLICY.session.absoluteLifetimeSeconds).toBe(86_400);
 });
+it.effect('rejects the sixth active session without evicting an existing device', () =>
+  Effect.gen(function* sessionLimit() {
+    const devices = Array.from({ length: 5 }, (_, index) => record(`device-${index}`, `token-${index}`));
+    const store = memoryStore(devices);
+    const fifth = yield* makeCommercePortalAuthSessionLifecycle(
+      store,
+      providerFor('token-4'),
+      unauditedCommercePortalAuthRecorder,
+      { now: () => now },
+    ).signIn({ email: 'buyer@example.test', password: Redacted.make('P'.repeat(24)) });
+    expect(fifth.outcome.outcome).toBe('SESSION_CREATED');
+    const fullStore = memoryStore([...devices, record('new-device', tokenA)]);
+    const service = makeCommercePortalAuthSessionLifecycle(
+      fullStore,
+      providerFor(tokenA),
+      unauditedCommercePortalAuthRecorder,
+      { now: () => now },
+    );
+    const result = yield* service.signIn({ email: 'buyer@example.test', password: Redacted.make('P'.repeat(24)) });
+    expect(result.outcome.outcome).toBe('SESSION_LIMIT_REACHED');
+    expect(result.setCookieHeaders).toEqual([]);
+    expect(Option.isNone(yield* fullStore.findByToken(tokenA))).toBe(true);
+    for (const device of devices) {
+      expect(Option.isSome(yield* fullStore.findById(device.id))).toBe(true);
+    }
+  }),
+);
 
 it.effect('creates safe session evidence and never returns the provider token', () => {
   const service = makeCommercePortalAuthSessionLifecycle(
@@ -336,23 +363,14 @@ it.effect('withholds the provider cookie when admission rejects a session the pr
     ).signIn({ email: 'buyer@example.test', password: Redacted.make('P'.repeat(24)) });
     expect(pending.outcome.outcome).toBe('VERIFICATION_REQUIRED');
     expect(pending.setCookieHeaders).toEqual([]);
-
-    // The admitted path still hands the provider cookie to the transport.
-    const admitted = yield* makeCommercePortalAuthSessionLifecycle(
-      memoryStore([record('session-c', tokenA)]),
-      providerFor(tokenA),
-      unauditedCommercePortalAuthRecorder,
-      { now: () => now },
-    ).signIn({ email: 'buyer@example.test', password: Redacted.make('P'.repeat(24)) });
-    expect(admitted.outcome.outcome).toBe('SESSION_CREATED');
-    expect(admitted.setCookieHeaders).toEqual([signInCookie]);
   }),
 );
 
 it.effect('refreshes inactivity only inside the absolute lifetime and rejects expired sessions', () => {
   let clockNow = new Date(now);
+  const createdAt = new Date(now.getTime() - 86_400_000 + 60_000);
   const service = makeCommercePortalAuthSessionLifecycle(
-    memoryStore([record('session-a', tokenA)]),
+    memoryStore([record('session-a', tokenA, { createdAt })]),
     providerFor(tokenA),
     unauditedCommercePortalAuthRecorder,
     { now: () => clockNow },
@@ -361,7 +379,10 @@ it.effect('refreshes inactivity only inside the absolute lifetime and rejects ex
     Effect.flatMap((refreshed) =>
       Effect.gen(function* refreshThenExpire() {
         expect(refreshed.outcome).toBe('SESSION_REFRESHED');
-        clockNow = new Date(now.getTime() + COMMERCE_PORTAL_AUTH_POLICY.session.absoluteLifetimeSeconds * 1000 + 1);
+        clockNow = new Date(now.getTime() + 60_000);
+        if (refreshed.outcome === 'SESSION_REFRESHED') {
+          expect(refreshed.session.expiresAt).toStrictEqual(clockNow);
+        }
         const expired = yield* service.refresh({ expectedProviderSubjectId: userId, sessionRef: ref('session-a') });
         expect(expired.outcome).toBe('SESSION_EXPIRED');
       }),
@@ -414,28 +435,36 @@ it.effect('contains account disable to the Commerce provider realm', () => {
   );
 });
 
-it.effect('does not blind retry a concurrent refresh after the compare-and-set loses', () => {
-  const initial = record('session-a', tokenA);
-  const service = makeCommercePortalAuthSessionLifecycle(
-    memoryStore([initial]),
-    providerFor(tokenA),
-    unauditedCommercePortalAuthRecorder,
-    {
-      now: () => now,
-    },
-  );
-  return Effect.all([
-    service.refresh({ expectedProviderSubjectId: userId, sessionRef: ref('session-a') }),
-    service.refresh({ expectedProviderSubjectId: userId, sessionRef: ref('session-a') }),
-  ]).pipe(
-    Effect.tap((outcomes) =>
-      Effect.sync(() => {
-        expect(outcomes.every((outcome) => outcome.outcome === 'SESSION_REFRESHED')).toBe(true);
-        expect(outcomes.every((outcome) => outcome.outcome !== 'SESSION_IDENTIFIER_ROTATED')).toBe(true);
-      }),
-    ),
-  );
-});
+it.effect('observes a concurrent renewal or sign-out instead of overwriting it on refresh', () =>
+  Effect.gen(function* concurrentSignOut() {
+    const store = memoryStore([record('session-a', tokenA)]);
+    let signOut = false;
+    const winnerExpiry = new Date(now.getTime() + 120_000);
+    const service = makeCommercePortalAuthSessionLifecycle(
+      {
+        ...store,
+        touchWithAudit: (input) =>
+          Effect.gen(function* race() {
+            yield* signOut
+              ? store.revoke({ sessionId: input.sessionId })
+              : store.touch({ ...input, expiresAt: winnerExpiry });
+            return yield* store.touchWithAudit(input);
+          }),
+      },
+      providerFor(tokenA),
+      unauditedCommercePortalAuthRecorder,
+      { now: () => now },
+    );
+    const request = { expectedProviderSubjectId: userId, sessionRef: ref('session-a') };
+    const renewed = yield* service.refresh(request);
+    expect(renewed.outcome).toBe('SESSION_REFRESHED');
+    if (renewed.outcome === 'SESSION_REFRESHED') {
+      expect(renewed.session.expiresAt).toStrictEqual(winnerExpiry);
+    }
+    signOut = true;
+    expect((yield* service.refresh(request)).outcome).toBe('SESSION_REVOKED');
+  }),
+);
 
 it.effect('never commits a state change whose audit row was refused', () =>
   Effect.gen(function* strictAuditPath() {

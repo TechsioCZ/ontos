@@ -3,7 +3,7 @@ import { GatewayNativeEvidence } from './gateway-native-evidence.ts';
 import { Effect, Match } from 'effect';
 
 import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
-import { gatewayRegisteredOperationContractAllows } from './gateway-delegation-policy.ts';
+import { gatewayExecutorJobKey, gatewayRegisteredOperationContractAllows } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding, GatewayRegisteredWorkloadRule } from './gateway-delegation-policy.ts';
 import type { GatewayDelegationRequestPayload } from './gateway-delegation-issuer.ts';
 import { delegationForbidden } from './gateway-delegation-errors.ts';
@@ -60,6 +60,13 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
     ) {
       return yield* delegationForbidden('registered_operation_refused')();
     }
-    return yield* (yield* GatewayNativeEvidence).admitWorkload({ binding, destination, rule, source, subject });
+    return yield* (yield* GatewayNativeEvidence).admitWorkload({
+      binding,
+      destination,
+      executorJobKey: gatewayExecutorJobKey(installed, rule.jobKey),
+      rule,
+      source,
+      subject,
+    });
   },
 );

@@ -8,6 +8,7 @@ import { customerAction, customerRead, publicRead } from '../../api/ingress/chan
 import {
   requestOwnerAttempts,
   CONTENT_VISIBILITY_BATCH_BUDGET,
+  LISTING_STOCK_OWNER_ATTEMPTS,
   PRODUCT_SCAN_PAGE_BUDGET,
   STOREFRONT_MARKETS_BUDGET,
   channelRouteKeys,
@@ -49,7 +50,7 @@ describe('the route table the edge reads from the definition', () => {
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(76);
+    expect(endpoints).toHaveLength(77);
     expect([...routeKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -88,6 +89,7 @@ describe('the route table the edge reads from the definition', () => {
       'products.price',
       'search.full',
       'search.list',
+      'search.preview',
       'search.suggestions',
     ]);
     for (const { method, operationId } of endpoints) {
@@ -113,7 +115,7 @@ describe('the route table the edge reads from the definition', () => {
       'portal-account-changes.sign-out',
     ]);
     expect(keysOfForm('customerAction')).toHaveLength(23);
-    expect(keysOfForm('customerRead')).toHaveLength(15);
+    expect(keysOfForm('customerRead')).toHaveLength(16);
   });
 
   it('keeps the owner attempt budgets it states: one per owner call, except the routes that ask an owner again', () => {
@@ -123,7 +125,8 @@ describe('the route table the edge reads from the definition', () => {
       'commerce.search.api.storefront-product-search',
     ];
     expect(listingCalls.filter((call) => pricedListingRepeats.includes(call))).toStrictEqual(pricedListingRepeats);
-    // Only a stocked listing asks Availability; a priced listing never does, so it is not part of the priced budget.
+    // A priced and stocked listing asks every owner once, Availability included, and the proof and Search again; a
+    // priced listing that asks no stock needs no Availability.
     const stockOnly = 'commerce.availability.api.current-availability-set';
     expect(listingCalls).toContain(stockOnly);
     const budgeted = new Map<string, number>([
@@ -137,7 +140,7 @@ describe('the route table the edge reads from the definition', () => {
       ['me.read', 2],
       ['products.detail', 12],
       ['products.list', 2 + PRODUCT_SCAN_PAGE_BUDGET * 12],
-      ['search.list', listingCalls.filter((call) => call !== stockOnly).length + pricedListingRepeats.length],
+      ['search.list', listingCalls.length + pricedListingRepeats.length],
     ]);
     for (const routeKey of channelRouteKeys) {
       expect(channelRouteOwnerAttempts(routeKey), routeKey).toBe(
@@ -145,7 +148,10 @@ describe('the route table the edge reads from the definition', () => {
       );
     }
     expect(channelRouteOwnerAttempts('products.list')).toBe(50);
-    expect(channelRouteOwnerAttempts('search.list')).toBe(8);
+    expect(channelRouteOwnerAttempts('search.list')).toBe(9);
+    expect(channelRouteOwnerAttempts('search.list') - LISTING_STOCK_OWNER_ATTEMPTS).toBe(
+      listingCalls.filter((call) => call !== stockOnly).length + pricedListingRepeats.length,
+    );
   });
 });
 
