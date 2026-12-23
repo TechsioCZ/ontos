@@ -264,6 +264,7 @@ export class Shop {
         const amounts = Array.from(aside.querySelectorAll('dl dd'), (value) => value.textContent?.trim() ?? '');
         if (amounts.length !== 5) return null;
         const [goods, , vat, net, total] = amounts;
+        if (goods === undefined || net === undefined || vat === undefined || total === undefined) return null;
         return { goods, vat, net, total };
       }, SUMMARY)) as Record<'goods' | 'vat' | 'net' | 'total', string> | null;
     await expect
@@ -374,6 +375,7 @@ export class Shop {
         const values = Array.from(list.querySelectorAll('dd'), (value) => value.textContent?.trim() ?? '');
         if (values.length !== 5) return null;
         const [shipping, , net, vat, total] = values;
+        if (shipping === undefined || net === undefined || vat === undefined || total === undefined) return null;
         const quantities = [...review.querySelectorAll('[data-sf-cart-line-quantity] input[role="spinbutton"]')].map(
           (input) => (input as HTMLInputElement).value.replace(/\s/gu, ''),
         );

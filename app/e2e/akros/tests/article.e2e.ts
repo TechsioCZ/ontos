@@ -17,8 +17,8 @@ async function checkFormatting({ browser }: StaffCtx) {
         const body = document.querySelector('[contenteditable="true"], main article.sf-article');
         if (!body) return null;
         return {
-          heading: body.querySelector('h2')?.textContent,
-          bold: body.querySelector('strong')?.textContent,
+          heading: body.querySelector('h2')?.textContent ?? null,
+          bold: body.querySelector('strong')?.textContent ?? null,
           items: Array.from(body.querySelectorAll('ul li'), (item) => item.textContent),
         };
       }),
@@ -98,7 +98,7 @@ test(
         await checkFormatting(guest);
         expect(
           await guest.browser.evaluate(
-            (value: string) => document.querySelector('main article.sf-article')?.textContent?.includes(value),
+            (value: string) => document.querySelector('main article.sf-article')?.textContent?.includes(value) ?? null,
             draft,
           ),
         ).toBe(false);

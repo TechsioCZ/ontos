@@ -2,7 +2,7 @@ import { launch } from '@e2e-dev/core';
 import { type Browser, web } from '@e2e-dev/web';
 
 import { CATALOG, CZ_MARKET } from '../lib/data.ts';
-import { required, shopUrl } from '../lib/env.ts';
+import { required, shopUrl, STABLE_SHOP_URL } from '../lib/env.ts';
 import { expect, test } from '../lib/fixtures.ts';
 import { netFirstTotals } from '../lib/money.ts';
 import { Shop } from '../lib/shop.ts';
@@ -78,12 +78,36 @@ async function withDraft(shop: Shop, browser: Browser, token: string, run: (name
   }
 }
 
-async function signInVerified(shop: Shop, options?: { afterHeaderRead?: boolean }) {
+async function createVerifiedSession(shop: Shop, options?: { afterHeaderRead?: boolean }) {
   const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'), options);
   expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
     status: 200,
     outcome: 'SESSION_CREATED',
   });
+}
+
+// The stage-edge fixture is email-verified, but an earlier portal key could have left its admission FAILED.
+// Only this fixture can exercise the explicit restart. Returning-account and cart tests never perform a repair.
+if (process.env.STAGE_DELIVERY_SCOPE && process.env.AKROS_URL === STABLE_SHOP_URL) {
+  test('the verified STABLE shopper can finish enrollment and read the account', async ({ shop, browser }) => {
+    await createVerifiedSession(shop);
+    const restart = browser.locator('[data-sf-enrollment-restart]');
+    await browser.locator('[data-sf-account-body], [data-sf-enrollment-restart]').first().waitFor({ timeout: 30_000 });
+    // Both targets share one account. One explicit restart on desktop, never a second write on mobile.
+    if ((await restart.count()) === 1 && (await browser.evaluate(() => innerWidth >= 768))) {
+      const response = browser.waitForResponse(
+        { method: 'PUT', url: /\/api\/ontos\/enrollment$/u },
+        { timeout: 30_000 },
+      );
+      await restart.click();
+      expect((await response).status, 'the shop accepts a new admission for the verified fixture').toBe(200);
+    }
+    await shop.waitForReturningAccount();
+  });
+}
+
+async function signInVerified(shop: Shop, options?: { afterHeaderRead?: boolean }) {
+  await createVerifiedSession(shop, options);
   await shop.waitForReturningAccount();
 }
 

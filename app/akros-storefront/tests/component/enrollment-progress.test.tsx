@@ -237,6 +237,22 @@ it("starts a new enrollment only on explicit FAILED restart, never repeating sig
   expect(replaceAccount).not.toHaveBeenCalled();
 });
 
+it("follows an accepted restart to admission without another click or another write", async () => {
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  answers.push(
+    Response.json({ revision: 6, state: "FAILED" }),
+    Response.json({ revision: 1, state: "IN_PROGRESS" }),
+    Response.json({ revision: 2, state: "COMPLETE" }),
+    Response.json({ state: "ADMITTED" }),
+  );
+  render(<EnrollmentProgress />);
+  await settle();
+  fireEvent.click(recoveryButton());
+  await advance(2000);
+  expect(progressRequests().map((request) => request.method)).toEqual(["GET", "PUT", "GET", "GET"]);
+  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
+});
+
 it.each(["IN_PROGRESS", "VERIFICATION_REQUIRED"])(
   "automatically resumes %s once after login and checks real account admission before routing",
   async (state) => {

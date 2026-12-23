@@ -191,19 +191,19 @@ class EnrollmentCheck {
         check.setProgress(result);
         resumed = true;
       }
-      // An accepted resume may leave the hosted worker in charge. Observe, never replay.
-      // Enter this phase only here, not after a later COMPLETE regresses to IN_PROGRESS.
-      if (operation === "resume" || resumed) {
+      // Either an explicit restart or a resume can hand work to the hosted worker.
+      // Observe the accepted attempt; never send the write again.
+      if (operation !== "read" || resumed) {
         result = await observeProgress(
           result,
           { delays: pendingRecheckDelays, state: "IN_PROGRESS" },
           observer,
         );
         signal.throwIfAborted();
-      }
-      if ((operation !== "read" || resumed) && result.state === "COMPLETE") {
-        result = await loadProgress("read", check.copy, signal);
-        signal.throwIfAborted();
+        if (result.state === "COMPLETE") {
+          result = await loadProgress("read", check.copy, signal);
+          signal.throwIfAborted();
+        }
       }
       check.setProgress(result);
       // COMPLETE does not distinguish pending admission from denial. Only bounded real GETs
@@ -342,6 +342,7 @@ export const EnrollmentProgress = () => {
       )}
       {progress.state === "FAILED" && (
         <Button
+          data-sf-enrollment-restart=""
           disabled={busy}
           onClick={() => {
             refresh("restart");
