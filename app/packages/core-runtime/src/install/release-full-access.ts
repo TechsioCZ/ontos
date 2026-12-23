@@ -102,7 +102,9 @@ export const ensureReleaseActor = Effect.fn('ReleaseFullAccess.actor')(function*
             systemWorkloadKey: RELEASE_ACTOR_WORKLOAD_KEY,
             tenantId,
           })
-          .onConflictDoNothing({ target: principals.principalId })
+          // Concurrent sweepers may collide on the tenant, workload or actor index before the
+          // primary key. Only the exact active actor read back in this scope can authorize a follow.
+          .onConflictDoNothing()
           .pipe(
             Effect.andThen(
               scoped

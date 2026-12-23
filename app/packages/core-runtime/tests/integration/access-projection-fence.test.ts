@@ -15,6 +15,11 @@ import { makeAccessFenceSweepBackoffs, sweepLapsedAccessFences } from '../../src
 import type { AccessFenceSweepBackoffs, AccessFenceSweepReport } from '../../src/access/lifecycle/fence-sweeper.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { AccessCatalogModule } from '../../src/authorization/access-declaration.ts';
+import {
+  ensureReleaseActor,
+  RELEASE_ACTOR_WORKLOAD_KEY,
+  ReleaseFullAccessError,
+} from '../../src/install/release-full-access.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { CoreWorkerFenceWait, reconcileLifecycleTenant } from '../../src/outbox/core-system-worker-entry.ts';
 import {
@@ -933,6 +938,23 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
             }),
         );
       }),
+  );
+
+  suite.effect('a conflicting release actor with a different id is neither adopted nor replaced', () =>
+    withProjectionTenant({}, (tenantId, admin) =>
+      Effect.gen(function* conflictingActor() {
+        const other = scenarioUid(702);
+        yield* admin`insert into core.principals
+          (tenant_id, principal_id, kind, display_name, status, platform_role, system_workload_key)
+          values (${tenantId}, ${other}, 'system', 'other actor', 'active', 'access_release_actor', ${RELEASE_ACTOR_WORKLOAD_KEY})`;
+        const failure = yield* Effect.flip(ensureReleaseActor(tenantId));
+        expect(Schema.is(ReleaseFullAccessError)(failure)).toBe(true);
+        expect(
+          yield* admin`select principal_id from core.principals
+            where tenant_id = ${tenantId} and platform_role = 'access_release_actor'`,
+        ).toEqual([{ principal_id: other }]);
+      }),
+    ),
   );
 
   suite.effect('two sweeps at once heal a lapsed tenant once, and neither reports a failure', () =>
