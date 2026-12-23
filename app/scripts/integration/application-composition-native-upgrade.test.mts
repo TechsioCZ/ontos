@@ -51,6 +51,7 @@ const fixture = Effect.gen(function* baseCoreFixture() {
       name === completionMigration ||
       name === resolutionMigration ||
       name === '20261217230000_outbox-completion-carry-over' ||
+      name === '20261223001604_outbox-completion-indexed-handover' ||
       name === '20261019193926_retained-owner-change-history' ||
       demoLineage.has(name)
     ) {

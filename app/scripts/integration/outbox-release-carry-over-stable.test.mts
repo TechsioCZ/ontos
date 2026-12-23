@@ -21,6 +21,7 @@ import { DateTime, Deferred, Duration, Effect, Layer, Option, Schema } from 'eff
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
+import { findPostgresFailure } from '../../packages/core-runtime/src/database/postgres-failure.ts';
 import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import type { CoreDbExecutor } from '../../packages/core-runtime/src/db/types.ts';
 import {
@@ -36,6 +37,7 @@ import {
 import {
   ApplicationCompositionAuthorityError,
   countDrainBlockers,
+  lockApplicationCompositionPublication,
   releaseOutboxSubscriptions,
 } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
@@ -358,6 +360,76 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       ]);
       const blockers = yield* f.admin.executor.transaction((transaction) => countDrainBlockers(transaction, successor));
       expect(blockers).toEqual({ deliveries: 0, durable: 2, unmatched: 0 });
+    }),
+  );
+
+  suite.effect('the database refuses unrelated work even when its ID contains a real message UUID', () =>
+    Effect.gen(function* rejectStrayWork() {
+      const f = yield* fixture('due');
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-stray`, symmyWorker(Effect.void), 7200);
+      const originalRevision = f.retiring.snapshot.composition.revision;
+      const refusedMove = yield* f.admin.executor
+        .transaction((tx) =>
+          Effect.gen(function* tryMove() {
+            yield* lockApplicationCompositionPublication(tx);
+            yield* tx.insert(applicationCompositionDurableWork).values({
+              originalRevision,
+              ownerModuleKey: SYMMY,
+              workId: `outbox:${f.messageIds[0]}:another.consumer`,
+            });
+            yield* tx.update(applicationCompositionAuthority).set({ revision: next.snapshot.composition.revision });
+            yield* tx.execute(sql`select core.carry_over_outbox_completion_debt(${originalRevision})`, 'objects');
+          }),
+        )
+        .pipe(Effect.flip);
+      expect(Option.getOrUndefined(findPostgresFailure(refusedMove))?.code).toBe('55000');
+      expect((yield* f.durableWork).map(({ revision }) => revision)).toEqual(f.messageIds.map(() => originalRevision));
+    }),
+  );
+
+  suite.effect('moves the STABLE backlog by identity and leaves historical messages alone', () =>
+    Effect.gen(function* moveBacklog() {
+      const f = yield* fixture('due');
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-backlog`, symmyWorker(Effect.void), 7200);
+      // A freshly promoted revision has no work in planner statistics. Populate history and ANALYZE
+      // before publishing, as on STABLE when the old nested loop exhausted statement_timeout.
+      const pending = 434;
+      const history = 12_000;
+      yield* f.admin.executor.execute(
+        sql`
+        with added as (
+          insert into core.outbox_messages (tenant_id, domain_event_id, producer_module_key, topic,
+            matched_at, completion_consumer_module_key, completion_original_revision)
+          select tenant_id, domain_event_id, producer_module_key, topic, matched_at,
+            case when n <= ${pending - f.messageIds.length} then completion_consumer_module_key end,
+            case when n <= ${pending - f.messageIds.length} then completion_original_revision end
+          from core.outbox_messages cross join generate_series(1, ${history + pending - f.messageIds.length}::int) n
+          where outbox_message_id = ${f.messageIds[0]}
+          returning outbox_message_id, completion_consumer_module_key
+        )
+        insert into core.outbox_deliveries (outbox_message_id, worker_key, consumer_module_key)
+        select outbox_message_id, ${SYMMY_JOB_WORKER}, completion_consumer_module_key from added
+        where completion_consumer_module_key is not null`,
+        'objects',
+      );
+      yield* f.admin.executor.execute(
+        sql`analyze core.application_composition_durable_work, core.outbox_messages`,
+        'objects',
+      );
+      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
+        Effect.provide(f.layer),
+      );
+      const [counts] = yield* f.admin.executor.execute<{ readonly moved: number; readonly untouched: number }>(
+        sql`
+        select count(*) filter (where completion_original_revision = ${next.snapshot.composition.revision})::int as moved,
+               count(*) filter (where completion_original_revision is null)::int as untouched
+        from core.outbox_messages`,
+        'objects',
+      );
+      expect(counts).toEqual({ moved: pending, untouched: history });
+      const work = yield* f.durableWork;
+      expect(work).toHaveLength(pending);
+      expect(work.every(({ revision }) => revision === next.snapshot.composition.revision)).toBe(true);
     }),
   );
 
