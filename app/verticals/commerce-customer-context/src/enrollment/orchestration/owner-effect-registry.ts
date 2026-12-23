@@ -1374,9 +1374,9 @@ const coreIdentityEffect = (
   transition: JourneyTransitionSpec,
   makeDispatchRequest: Parameters<typeof commerceEnrollmentCoreIdentityOwnerEffectFor>[0]['makeDispatchRequest'],
   readRequest: ReadPrincipalBindingRequest,
-  readResultIsOriginal?: Parameters<typeof commerceEnrollmentCoreIdentityOwnerEffectFor>[0]['readResultIsOriginal'],
-): CommerceEnrollmentOwnerEffect => {
-  const base: CommerceEnrollmentCoreIdentityOwnerEffectOptions = {
+  readResultIsOriginal: NonNullable<CommerceEnrollmentCoreIdentityOwnerEffectOptions['readResultIsOriginal']>,
+): CommerceEnrollmentOwnerEffect =>
+  commerceEnrollmentCoreIdentityOwnerEffectFor({
     client: seam.client,
     clientOptions: () =>
       seam.clientOptions(context).pipe(
@@ -1394,7 +1394,10 @@ const coreIdentityEffect = (
       decodeOwnerResolution(
         {
           actorPrincipalId: input.actorPrincipalId,
-          outcomeCode: result.bindingStatus === 'active' ? 'core_binding_activated' : 'core_binding_reserved',
+          outcomeCode:
+            transition.transitionKey === RESERVE_PRINCIPAL_BINDING_TRANSITION_KEY
+              ? 'core_binding_existing'
+              : 'core_binding_activated',
           reconciliationRef: retailSelfEnrollmentEvidenceReference([
             CORE_BINDING_RECONCILIATION_PURPOSE,
             context.attempt.tenantId,
@@ -1409,11 +1412,8 @@ const coreIdentityEffect = (
       ),
     makeDispatchRequest,
     makeReconciliationRequest: () => readRequest,
-  };
-  return commerceEnrollmentCoreIdentityOwnerEffectFor(
-    readResultIsOriginal === undefined ? base : { ...base, readResultIsOriginal },
-  );
-};
+    readResultIsOriginal,
+  });
 
 /**
  * Activation's proof is the binding's own activation provenance, not an invocation id: Core
@@ -1473,8 +1473,32 @@ const coreReserveEntry = (seam: CoreIdentitySeam): RegistryEntry =>
       },
       { concurrency: 3 },
     );
+    // Preparation already established the verified account's binding. Core's creator invocation
+    // therefore cannot identify the later, idempotent EXISTING response. The driver checks the
+    // journal identity; reproduce its intent and confirm the same active Principal by exact subject.
+    const { attempt, subject } = context;
     return registered(
-      coreIdentityEffect(seam, context, transition, () => ({ operation: 'reserve', payload: request }), readRequest),
+      coreIdentityEffect(
+        seam,
+        context,
+        transition,
+        () => ({ operation: 'reserve', payload: request }),
+        readRequest,
+        (input, result) =>
+          attempt.journey === 'EXISTING_ACCOUNT' &&
+          input.requestDigest === requestDigest &&
+          input.actorPrincipalId === attempt.createdByPrincipalId &&
+          input.portalEnrollmentAttemptId === attempt.portalEnrollmentAttemptId &&
+          subject.portalEnrollmentAttemptId === attempt.portalEnrollmentAttemptId &&
+          input.tenantId === attempt.tenantId &&
+          subject.principalRef.tenantId === attempt.tenantId &&
+          result.bindingStatus === 'active' &&
+          result.principalStatus === 'active' &&
+          result.tenantStatus === 'active' &&
+          result.principalId === subject.principalRef.resourceId &&
+          String(result.authenticationNamespaceId) === String(accountSubject.authenticationNamespaceId) &&
+          (input.ownerResultReference === undefined || result.authBindingId === String(input.ownerResultReference)),
+      ),
       requestDigest,
     );
   });

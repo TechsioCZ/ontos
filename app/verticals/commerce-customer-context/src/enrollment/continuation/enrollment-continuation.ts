@@ -568,10 +568,10 @@ const advancePass = Effect.fn('CommerceEnrollmentContinuation.pass')(function* a
   const owner = yield* isProviderCreation
     ? seams.registry.resolve(next, ownerContext)
     : seams
-        .resolveSubject({
-          portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-          tenantId: attempt.tenantId,
-        })
+        .resolveSubject(
+          { portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId, tenantId: attempt.tenantId },
+          Option.match(operation, { onNone: () => 'establish' as const, onSome: () => 'observe' as const }),
+        )
         .pipe(
           Effect.flatMap((subject) => seams.registry.resolve(next, { ...ownerContext, subject })),
           Effect.catchTag('CommerceEnrollmentAttemptRejected', (refusal) =>

@@ -331,6 +331,9 @@ export const EnrollmentProgress = () => {
       </Button>
       {!terminal(progress.state) && Boolean(progress.state) && progress.state !== "ADMITTED" && (
         <Button
+          data-sf-enrollment-reconcile={
+            progress.state === "RECONCILIATION_REQUIRED" ? "" : undefined
+          }
           disabled={busy}
           onClick={() => {
             refresh("resume");

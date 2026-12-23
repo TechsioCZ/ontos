@@ -78,6 +78,7 @@ export interface CommerceEnrollmentPreparationSubjectResolverService {
  */
 export type CommerceEnrollmentPreparationSubjectResolve = (
   input: ReadEnrollmentAttemptInput,
+  mode?: 'establish' | 'observe',
 ) => Effect.Effect<RetailSelfEnrollmentPreparationSubject, CommerceEnrollmentAttemptError>;
 
 export class CommerceEnrollmentPreparationSubjectResolver extends Context.Service<
@@ -236,6 +237,7 @@ interface CoreCall {
   readonly attempt: EnrollmentAttemptSnapshot;
   readonly authenticationRef: string;
   readonly client: ExternalIdentityClientPort;
+  readonly mode: 'establish' | 'observe';
   readonly options: ExternalIdentityClientOptions;
 }
 
@@ -357,6 +359,11 @@ const principalIdFor = Effect.fn('CommerceEnrollmentPreparationSubjectResolver.p
           coreFailure(call.attempt, 'The Core Principal Auth Binding for this Attempt subject could not be read'),
         ),
       );
+    // A claimed transition must be reconciled from evidence that already exists. Never make
+    // the very reservation or activation whose missing response we are about to investigate.
+    if (call.mode === 'observe' && (read.outcome === 'NOT_FOUND' || read.bindingStatus === 'pending')) {
+      return yield* unavailable(call.attempt, 'The original Core Principal Auth Binding is not established');
+    }
     return read.outcome === 'NOT_FOUND'
       ? yield* reserveBinding(call, accountSubject)
       : yield* principalFromBinding(call, read);
@@ -403,6 +410,7 @@ const resolveSubject = Effect.fn('CommerceEnrollmentPreparationSubjectResolver.r
     attempt: EnrollmentAttemptSnapshot,
   ) => Effect.Effect<ExternalIdentityClientOptions, CommerceTenantWorkloadCredentialUnavailable>,
   input: ReadEnrollmentAttemptInput,
+  mode: 'establish' | 'observe' = 'establish',
 ): Effect.fn.Return<RetailSelfEnrollmentPreparationSubject, CommerceEnrollmentAttemptError> {
   const attempt = yield* store.read(input);
   if (isEnrollmentAttemptTerminal(attempt.state)) {
@@ -432,6 +440,7 @@ const resolveSubject = Effect.fn('CommerceEnrollmentPreparationSubjectResolver.r
     attempt,
     authenticationRef,
     client,
+    mode,
     options: yield* clientOptions(attempt).pipe(
       Effect.mapError((cause) =>
         unavailable(attempt, 'No Core identity credential is configured for this Tenant', cause),
@@ -476,12 +485,13 @@ export const CommerceEnrollmentPreparationSubjectResolverLive = Layer.effect(
         `commerce-enrollment-subject:${attempt.portalEnrollmentAttemptId}`,
       );
     return {
-      resolve: (input: ReadEnrollmentAttemptInput) =>
+      resolve: (input: ReadEnrollmentAttemptInput, mode?: 'establish' | 'observe') =>
         commerceEnrollmentPreparationSubjectForPorts(
           commerceEnrollmentOwnerAttemptStoreForRun({ tenantId: input.tenantId }, runner.run),
           client,
           clientOptions,
           input,
+          mode,
         ),
     };
   }),

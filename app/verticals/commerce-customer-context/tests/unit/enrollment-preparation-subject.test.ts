@@ -118,7 +118,7 @@ const partyOperationFor = (overrides: {
 
 const storeFor = (
   attempt: EnrollmentAttemptSnapshot,
-  operation: ReturnType<typeof partyOperationFor> | undefined,
+  operation?: ReturnType<typeof partyOperationFor>,
 ): CommerceEnrollmentOwnerAttemptStore => ({
   claimTransition: () => Effect.die('The resolver must never claim a transition'),
   read: () => Effect.succeed(attempt),
@@ -277,6 +277,24 @@ it.effect('binds the Principal Core already retains for the Attempt subject', ()
 
     expect(subject.principalRef.resourceId).toBe(PRINCIPAL_ID);
     expect(subject.principalRef.tenantId).toBe(TENANT_ID);
+  }),
+);
+
+it.effect('a reconciliation cannot manufacture its own evidence by reserving or activating a binding', () =>
+  Effect.gen(function* observeOnly() {
+    const attempt = attemptFor({ withAccountSubject: true });
+    for (const binding of [missingBinding, foundBinding('pending')]) {
+      const error = yield* Effect.flip(
+        commerceEnrollmentPreparationSubjectForPorts(
+          storeFor(attempt),
+          readingClient(binding),
+          clientOptions,
+          { portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId, tenantId: attempt.tenantId },
+          'observe',
+        ),
+      );
+      expect(Schema.is(CommerceEnrollmentAttemptUnavailable)(error)).toBe(true);
+    }
   }),
 );
 

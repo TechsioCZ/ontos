@@ -164,6 +164,7 @@ it("recovers pending registration after a reload and resumes only on explicit re
   answer = () => Response.json({ revision: 10, state: "RECONCILIATION_REQUIRED" });
   const view = render(<EnrollmentProgress />);
   const resume = await waitFor(recoveryButton);
+  expect(resume.matches("[data-sf-enrollment-reconcile]")).toBe(true);
   await settle();
   expect(progressRequests()).toHaveLength(1);
   await settle();
@@ -567,6 +568,7 @@ it.each(["IN_PROGRESS", "VERIFICATION_REQUIRED"])(
     expect(replaceAccount).not.toHaveBeenCalled();
     const resume = await waitFor(recoveryButton);
     await waitFor(() => expect(resume.hasAttribute("disabled")).toBe(false));
+    expect(resume.matches("[data-sf-enrollment-reconcile]")).toBe(false);
     fireEvent.click(resume);
     await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
     await settle();

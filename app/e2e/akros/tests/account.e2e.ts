@@ -86,21 +86,21 @@ async function createVerifiedSession(shop: Shop, options?: { afterHeaderRead?: b
   });
 }
 
-// The stage-edge fixture is email-verified, but an earlier portal key could have left its admission FAILED.
-// Only this fixture can exercise the explicit restart. Returning-account and cart tests never perform a repair.
+// Only the verified stage-edge fixture exercises explicit recovery. Returning-account and cart tests never repair.
 if (process.env.STAGE_DELIVERY_SCOPE && process.env.AKROS_URL === STABLE_SHOP_URL) {
   test('the verified STABLE shopper can finish enrollment and read the account', async ({ shop, browser }) => {
     await createVerifiedSession(shop);
-    const restart = browser.locator('[data-sf-enrollment-restart]');
-    await browser.locator('[data-sf-account-body], [data-sf-enrollment-restart]').first().waitFor({ timeout: 30_000 });
-    // Both targets share one account. One explicit restart on desktop, never a second write on mobile.
-    if ((await restart.count()) === 1 && (await browser.evaluate(() => innerWidth >= 768))) {
+    const recovery = '[data-sf-enrollment-restart], [data-sf-enrollment-reconcile]';
+    await browser.locator(`[data-sf-account-body], ${recovery}`).first().waitFor({ timeout: 30_000 });
+    // Both targets share one account. Resume an uncertain attempt; only a terminal refusal can start a new one.
+    if ((await browser.locator(recovery).count()) === 1 && (await browser.evaluate(() => innerWidth >= 768))) {
+      const restart = (await browser.locator('[data-sf-enrollment-restart]').count()) === 1;
       const response = browser.waitForResponse(
-        { method: 'PUT', url: /\/api\/ontos\/enrollment$/u },
+        { method: restart ? 'PUT' : 'POST', url: /\/api\/ontos\/enrollment$/u },
         { timeout: 30_000 },
       );
-      await restart.click();
-      expect((await response).status, 'the shop accepts a new admission for the verified fixture').toBe(200);
+      await browser.locator(restart ? '[data-sf-enrollment-restart]' : '[data-sf-enrollment-reconcile]').click();
+      expect((await response).status, 'the shop accepts explicit recovery for the verified fixture').toBe(200);
     }
     await shop.waitForReturningAccount();
   });
