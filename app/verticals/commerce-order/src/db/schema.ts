@@ -96,12 +96,9 @@ const commitmentTables = {
         .on(table.tenantId, table.legalEntityId, table.submissionId)
         .where(sql`${table.status} <> 'CANCELLED'`),
       unique('order_attempts_scope_id_uk').on(table.tenantId, table.legalEntityId, table.attemptId),
-      unique('order_attempts_correlation_uk').on(
-        table.tenantId,
-        table.legalEntityId,
-        table.buyerPrincipalId,
-        table.commitmentCorrelationId,
-      ),
+      uniqueIndex('order_attempts_correlation_uk')
+        .on(table.tenantId, table.legalEntityId, table.buyerPrincipalId, table.commitmentCorrelationId)
+        .where(sql`${table.submissionId} is null`),
       foreignKey({
         columns: [table.tenantId, table.legalEntityId, table.bundleId, table.bundleHash],
         foreignColumns: [
