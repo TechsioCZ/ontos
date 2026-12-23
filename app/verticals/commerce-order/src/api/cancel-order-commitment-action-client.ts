@@ -4,13 +4,11 @@
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { Effect, Redacted, Schema } from 'effect';
 import type { HttpApiClient } from 'effect/http-api';
-import type { ActionProposalAccepted } from '@app/core-runtime/http/action-proposal';
 import {
   CancelOrderCommitmentActionApi,
   CancelOrderCommitmentPayloadSchema,
 } from '../../shared/apis/cancel-order-commitment-action.ts';
 import type { CancelOrderCommitmentPayload } from '../../shared/actions/cancel-order-commitment.ts';
-import type { OrderCommitmentState } from '../../shared/domain/order-commitment.ts';
 import { operationGateway } from './action-gateway.ts';
 
 const traceIdOption = 'traceId' as const;
@@ -57,7 +55,7 @@ const makeClient = ({ credential, options, requestCorrelation }: MakeClientOptio
 type EndpointResult = ReturnType<
   HttpApiClient.ForApi<typeof CancelOrderCommitmentActionApi>['cancelOrderCommitmentAction']['execute']
 >;
-type ClientResult = OrderCommitmentState | ActionProposalAccepted;
+type ClientResult = Effect.Success<EndpointResult>;
 type AuthorizedResult = Effect.Effect<ClientResult, Effect.Error<EndpointResult> | Schema.SchemaError>;
 
 export const executeCancelOrderCommitmentWithAuthorization = (

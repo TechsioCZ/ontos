@@ -6,7 +6,6 @@ import { Effect, Redacted, Schema } from 'effect';
 import type { HttpApiClient } from 'effect/http-api';
 import { CommitOrderActionApi, CommitOrderPayloadSchema } from '../../shared/apis/commit-order-action.ts';
 import type { CommitOrderPayload } from '../../shared/actions/commit-order.ts';
-import type { OrderCommitmentState } from '../../shared/domain/order-commitment.ts';
 import { operationGateway } from './action-gateway.ts';
 
 const traceIdOption = 'traceId' as const;
@@ -45,7 +44,10 @@ const makeClient = ({ credential, options, requestCorrelation }: MakeClientOptio
   );
 
 type EndpointResult = ReturnType<HttpApiClient.ForApi<typeof CommitOrderActionApi>['commitOrderAction']['execute']>;
-type AuthorizedResult = Effect.Effect<OrderCommitmentState, Effect.Error<EndpointResult> | Schema.SchemaError>;
+type AuthorizedResult = Effect.Effect<
+  Effect.Success<EndpointResult>,
+  Effect.Error<EndpointResult> | Schema.SchemaError
+>;
 
 export const executeCommitOrderWithAuthorization = (
   payload: CommitOrderPayload,
@@ -62,7 +64,7 @@ export const executeCommitOrderWithAuthorization = (
 export const executeCommitOrder = (
   payload: CommitOrderPayload,
   ...[requestCorrelation, options]: OperationInvocation
-): ReturnType<typeof operationGateway.invoke<OrderCommitmentState, Effect.Error<AuthorizedResult>>> =>
+): ReturnType<typeof operationGateway.invoke<Effect.Success<EndpointResult>, Effect.Error<AuthorizedResult>>> =>
   operationGateway.invoke(
     (credential, { apiBaseUrl, compositionRevision }) =>
       executeCommitOrderWithAuthorization(payload, credential, requestCorrelation, {

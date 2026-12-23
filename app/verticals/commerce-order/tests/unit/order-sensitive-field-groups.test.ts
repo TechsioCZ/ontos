@@ -63,6 +63,7 @@ describe('commerce.order field groups', () => {
     expect(written).toEqual([
       ['taxCandidate', 'pricing', 'publishedLines'],
       ['taxCandidate', 'shipping'],
+      ['bundle', 'commercial'],
     ]);
 
     // Negative control: a payload that names no governed path asks for no field authority, so a
@@ -78,6 +79,9 @@ describe('commerce.order field groups', () => {
       throw new Error('The preparation Action declares its commercial-amounts field group');
     }
     const encoded = Schema.encodeSync(PrepareOrderCommitmentPayloadSchema)(orderPreparationInput());
+    if (!('taxCandidate' in encoded)) {
+      throw new Error('Expected approved preparation');
+    }
     const { shipping: _shipping, ...taxCandidate } = encoded.taxCandidate;
     const { publishedLines: _publishedLines, ...pricing } = taxCandidate.pricing;
     const decode = Schema.decodeUnknownResult(PrepareOrderCommitmentPayloadSchema);
