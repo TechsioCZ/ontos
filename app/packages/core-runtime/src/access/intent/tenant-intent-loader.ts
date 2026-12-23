@@ -415,7 +415,7 @@ interface ConnectionRow {
 
 interface EntryRow {
   readonly capabilityKey: string;
-  readonly catalogSnapshotId: string;
+  readonly catalogSnapshotIds: readonly string[];
   readonly entryJson: unknown;
 }
 
@@ -792,19 +792,19 @@ const cellCandidates = (input: CandidateInput): readonly AuthorityCellCandidate[
 const newestEntryByKey = (
   entries: readonly EntryRow[],
   releases: readonly { readonly catalogSnapshotId: string; readonly publishedAt: Date | string }[],
-): readonly EntryRow[] => {
+): ReadonlySet<EntryRow> => {
   const rankOf = new Map(releases.map((release, index) => [release.catalogSnapshotId, index]));
-  const newest = new Map<string, EntryRow>();
-  for (const entry of entries.toSorted(
-    (left, right) =>
-      (rankOf.get(right.catalogSnapshotId) ?? -1) - (rankOf.get(left.catalogSnapshotId) ?? -1) ||
-      left.capabilityKey.localeCompare(right.capabilityKey),
-  )) {
-    if (!newest.has(entry.capabilityKey)) {
-      newest.set(entry.capabilityKey, entry);
+  const newest = new Map<string, { readonly entry: EntryRow; readonly rank: number }>();
+  for (const entry of entries) {
+    for (const id of entry.catalogSnapshotIds) {
+      const rank = rankOf.get(id) ?? -1;
+      const previous = newest.get(entry.capabilityKey);
+      if (previous === undefined || previous.rank < rank) {
+        newest.set(entry.capabilityKey, { entry, rank });
+      }
     }
   }
-  return [...newest.values()];
+  return new Set([...newest.values()].map(({ entry }) => entry));
 };
 
 const decodeCatalogRows = (rows: readonly EntryRow[]) =>
@@ -989,14 +989,17 @@ const makeIntentLoaderOver = (
           .from(accessCatalogSnapshots)
           .where(inArray(accessCatalogSnapshots.catalogSnapshotId, [...ids]))
           .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId)),
+        // Most entries repeat across every release. Group the exact reviewed JSON (including
+        // operator-recorded fields), not just the key or its current meaning. Keep every pin.
         transaction
           .select({
             capabilityKey: accessCatalogEntries.capabilityKey,
-            catalogSnapshotId: accessCatalogEntries.catalogSnapshotId,
-            entryJson: reviewedEntryJson,
+            catalogSnapshotIds: sql<readonly string[]>`jsonb_agg(${accessCatalogEntries.catalogSnapshotId})`,
+            entryJson: reviewedEntryJson.as('reviewed_entry'),
           })
           .from(accessCatalogEntries)
-          .where(inArray(accessCatalogEntries.catalogSnapshotId, [...ids])),
+          .where(inArray(accessCatalogEntries.catalogSnapshotId, [...ids]))
+          .groupBy(({ capabilityKey, entryJson }) => [capabilityKey, entryJson]),
       ],
       { concurrency: 1 },
     );
@@ -1027,17 +1030,27 @@ const makeIntentLoaderOver = (
       const entry = decoded[index];
       return entry === undefined ? [] : [{ entry, row }];
     });
-    const newest = new Set(newestEntryByKey(rows, releases));
+    const newest = newestEntryByKey(rows, releases);
     const catalogEntries: (typeof decoded)[number][] = [];
     const retainedCatalogEntries: (typeof decoded)[number][] = [];
     const byRelease = new Map<string, (typeof decoded)[number][]>();
     // The same declaration repeats across releases; one copy of each distinct meaning is enough.
     const seen = new Set<string>();
     for (const { entry, row } of paired) {
-      byRelease.set(row.catalogSnapshotId, [...(byRelease.get(row.catalogSnapshotId) ?? []), entry]);
+      for (const id of row.catalogSnapshotIds) {
+        const entries = byRelease.get(id);
+        if (entries === undefined) {
+          byRelease.set(id, [entry]);
+        } else {
+          entries.push(entry);
+        }
+      }
       if (newest.has(row)) {
         catalogEntries.push(entry);
-        continue;
+        // A current meaning repeated on an older pin belongs in both collections.
+        if (row.catalogSnapshotIds.length === 1) {
+          continue;
+        }
       }
       const [line] = catalogReleaseLines([entry]);
       if (line !== undefined && !seen.has(line)) {

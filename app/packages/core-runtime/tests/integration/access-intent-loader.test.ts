@@ -270,6 +270,30 @@ const meaningOf = (capabilityKey: string): NonNullable<AuthorityCell['meaning']>
   return { continuousFields: [], current: declaration, pinned: declaration };
 };
 
+const assertReleasePins = (projection: TenantProjectionIntent): void => {
+  // Two releases are pinned at once, and a key resolves to the current release's meaning (O1).
+  expect(projection.catalogEntries.map(({ key }) => key).toSorted()).toEqual(
+    [payKey, readKey, teamKey, voidKey].toSorted(),
+  );
+  expect(projection.catalogEntries.find(({ key }) => key === payKey)?.risk).toBe('sensitive');
+  // Three declarations are identical across releases. Each pin must still contain all four,
+  // and a repeated current declaration must also survive as a retained meaning.
+  const releases = projection.releaseCatalogEntries ?? [];
+  expect(releases.map(({ catalogSnapshotId }) => catalogSnapshotId).toSorted()).toEqual(
+    [snapshot1, snapshot2].toSorted(),
+  );
+  for (const { catalogSnapshotId, entries } of releases) {
+    expect(entries.map(({ key }) => key).toSorted()).toEqual([payKey, readKey, teamKey, voidKey].toSorted());
+    expect(entries.find(({ key }) => key === payKey)?.risk).toBe(
+      catalogSnapshotId === snapshot1 ? 'routine' : 'sensitive',
+    );
+  }
+  expect(projection.retainedCatalogEntries?.map(({ key }) => key).toSorted()).toEqual(
+    [payKey, readKey, teamKey, voidKey].toSorted(),
+  );
+  expect(projection.retainedCatalogEntries?.find(({ key }) => key === payKey)?.risk).toBe('routine');
+};
+
 /** What one complete, consistent tenant picture states: members, owners, installations, releases. */
 const assertProjection = (projection: TenantProjectionIntent): void => {
   // ---- the projection is complete and consistent for one whole tenant (D13) -----------------
@@ -327,11 +351,7 @@ const assertProjection = (projection: TenantProjectionIntent): void => {
   expect(akrosScope?.connections.map(({ id }) => id).toSorted()).toEqual(
     [AgentConnectionIdSchema.make(connectionCurrent), AgentConnectionIdSchema.make(connectionNoConsent)].toSorted(),
   );
-  // Two releases are pinned at once, and a key resolves to the current release's meaning (O1).
-  expect(projection.catalogEntries.map(({ key }) => key).toSorted()).toEqual(
-    [payKey, readKey, teamKey, voidKey].toSorted(),
-  );
-  expect(projection.catalogEntries.find(({ key }) => key === payKey)?.risk).toBe('sensitive');
+  assertReleasePins(projection);
   // The other tenant's intent never enters this one's picture.
   expect(projection.scopes.some(({ scope }) => scope.id === AccessScopeIdSchema.make(scopeTenantB))).toBe(false);
 };
