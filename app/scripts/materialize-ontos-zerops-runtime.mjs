@@ -29,10 +29,14 @@ const materializeCommand = Command.make(
     appId: Flag.String('app'),
     packageDir: Flag.String('package-dir'),
     packageName: Flag.String('package'),
+    sharedInstall: Flag.Boolean('shared-install').pipe(Flag.withDefault(false)),
     worker: Flag.Boolean('worker').pipe(Flag.withDefault(false)),
   },
-  ({ appId, packageDir, packageName, worker }) =>
+  ({ appId, packageDir, packageName, sharedInstall, worker }) =>
     Effect.gen(function* materializeRuntime() {
+      if (sharedInstall && !worker) {
+        return yield* Effect.fail(failure('Only a worker hosted inside the installed app can use --shared-install'));
+      }
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -112,10 +116,16 @@ const materializeCommand = Command.make(
               ...options,
               ownerRevisions: Option.getOrUndefined(ownerRevisions),
               runtimeDir,
+              sharedInstall,
             }),
         });
         const runtimePackageJson = yield* Schema.encodeEffect(RuntimePackageJsonSchema)(runtimePackage);
         yield* fs.writeFileString(path.join(runtimeDir, 'package.json'), `${runtimePackageJson}\n`);
+        // The app packs its frozen workspace installation alongside this bundle. The bundler has already
+        // included owner-only dependencies. Never resolve a second tree from the network on this path.
+        if (sharedInstall) {
+          return yield* Effect.void;
+        }
       } else {
         relativeRuntime = yield* stageNodeOutput({ appId, packageDir, packageName, workspaceRoot });
       }

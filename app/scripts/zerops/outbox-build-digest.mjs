@@ -10,7 +10,7 @@
 //   with its unit identity and the build identity (dist/ultramodern-build.json) it was built under;
 // - every served unit's identity and build identity, so a host is rebuilt whenever any unit is (unit identities
 //   carry the declared build variables, so a changed build environment rebuilds it too);
-// - the platform the runtime's dependencies were installed and rebuilt on (`npm rebuild` compiles native addons):
+// - the platform the runtime's workspace dependencies were installed on:
 //   OS, CPU, Node version, libc and the pnpm and npm versions;
 // - every byte of the runtime itself except the record, so a half-copied or altered cache never matches.
 import { createHash } from 'node:crypto';
@@ -20,7 +20,7 @@ import { Array as EffectArray, Console, Data, Effect, FileSystem, Order, Path, S
 import { Argument, Command } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
-export const MATERIALIZE_FLAGS = '--app outbox-worker-host --package app --package-dir . --worker';
+export const MATERIALIZE_FLAGS = '--app outbox-worker-host --package app --package-dir . --worker --shared-install';
 export const OUTBOX_BUILD_TOOLS = [
   'scripts/zerops/build-app.sh',
   'scripts/zerops/outbox-build-digest.mjs',

@@ -342,14 +342,14 @@ const resolveOwnerReleaseIdentity = ({ declared, keptRevision, ownerId, sourceRe
 
 /**
  * @param {{
- *   nodeWorkspaceBuilds?: boolean,
  *   packages: Map<string, { manifest: Schema.Schema.Type<typeof PackageManifestSchema> }>,
  *   path: import('effect/Path').Path,
+ *   sharedInstall?: boolean,
  *   workspaceRoot: string,
  * }} context Plugin dependencies.
  * @returns {import('esbuild').Plugin} Production dependency externalization plugin.
  */
-export const makeProductionDependenciesPlugin = ({ nodeWorkspaceBuilds = false, packages, path, workspaceRoot }) => ({
+export const makeProductionDependenciesPlugin = ({ packages, path, sharedInstall = false, workspaceRoot }) => ({
   name: 'worker-production-dependencies',
   setup(builder) {
     builder.onResolve({ filter: esbuildFilter(/^@effect\/platform-node$/u) }, () => ({
@@ -389,9 +389,15 @@ export const makeProductionDependenciesPlugin = ({ nodeWorkspaceBuilds = false, 
       if (name !== undefined && packages.has(name)) {
         return null;
       }
-      if (nodeWorkspaceBuilds) {
+      if (sharedInstall) {
         try {
-          workspaceRequire.resolve(args.path);
+          // A package can be installed at both levels with different versions or peers.
+          // Only defer to the app when it will load the exact module the owner would.
+          if (
+            workspaceRequire.resolve(args.path) !== workspaceRequire.resolve(args.path, { paths: [args.resolveDir] })
+          ) {
+            return null;
+          }
         } catch {
           // Workspace package dependencies not installed at the root must resolve from their owner at bundle time.
           return null;
@@ -447,6 +453,7 @@ const collectProductionDependency = (importedPath, packages, dependencies, defau
  *   packageName: string,
  *   runtimeDir: string,
  *   servedUnits?: readonly string[] | undefined,
+ *   sharedInstall?: boolean,
  *   workspaceRoot: string,
  * }} MaterializeOptions
  */
@@ -532,6 +539,7 @@ const materializeOutboxWorkerEffect = ({
   packageName,
   runtimeDir,
   servedUnits,
+  sharedInstall = false,
   workspaceRoot,
 }) =>
   Effect.gen(function* materializeWorker() {
@@ -658,9 +666,10 @@ const materializeOutboxWorkerEffect = ({
             plugins: [
               makeOwnerBuildIdentityPlugin({ compiledMarkers, markers, path }),
               makeProductionDependenciesPlugin({
-                nodeWorkspaceBuilds,
                 packages,
                 path,
+                // A co-hosted worker can use the deployed workspace without assuming every owner was rebuilt.
+                sharedInstall: nodeWorkspaceBuilds || sharedInstall,
                 workspaceRoot,
               }),
             ],

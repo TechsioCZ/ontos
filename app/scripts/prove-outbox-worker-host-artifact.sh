@@ -4,12 +4,12 @@
 # whose layer cannot start, a runtime dependency the bundle does not ship, or a shutdown that hangs fails here
 # instead of after Zerops deploys it.
 #
-# Usage: sh scripts/prove-outbox-worker-host-artifact.sh <empty-artifact-directory>
+# Usage: sh scripts/prove-outbox-worker-host-artifact.sh <assembled-app-artifact-directory>
 # The host runs on the workspace Node, so the proof needs no Zerops build.
 # The caller supplies the migrated database and SpiceDB environment (see the service-integration job).
 set -eu
 
-usage='usage: prove-outbox-worker-host-artifact.sh <empty-artifact-directory>'
+usage='usage: prove-outbox-worker-host-artifact.sh <assembled-app-artifact-directory>'
 artifact="${1:?$usage}"
 app_directory="$(cd "$(dirname "$0")/.." && pwd)"
 timeout_seconds="${OUTBOX_WORKER_HOST_READY_TIMEOUT_SECONDS:-120}"
@@ -27,9 +27,8 @@ if ! [ "$timeout_seconds" -ge 1 ] 2>/dev/null; then
   exit 1
 fi
 
-mkdir -p "$artifact"
-if [ -n "$(ls -A "$artifact")" ]; then
-  echo "Outbox Worker host artifact directory $artifact must be empty" >&2
+if [ ! -d "$artifact/app/node_modules" ] || [ -e "$artifact/$runtime/node_modules" ]; then
+  echo 'The Outbox Worker proof requires the assembled app installation and no private worker installation' >&2
   exit 1
 fi
 artifact="$(cd "$artifact" && pwd)"
@@ -38,14 +37,7 @@ artifact="$(cd "$artifact" && pwd)"
 port="${OUTBOX_WORKER_HEALTH_PORT:-4100}"
 start="node $runtime/worker.mjs"
 
-# Materialize the host as scripts/zerops/build-app.sh does, with every hosted owner built from this checkout.
-(
-  cd "$app_directory"
-  ULTRAMODERN_SOURCE_REVISION="$(git rev-parse HEAD)" \
-    pnpm run zerops:materialize --app "$setup" --package 'app' --package-dir '.' --worker
-)
-mkdir -p "$artifact/$(dirname "$runtime")"
-cp -Rp "$app_directory/../$runtime" "$artifact/$runtime"
+# prove-zerops-migrator-artifact.sh assembled the app with its worker and the release exclusions applied.
 if [ ! -f "$artifact/$runtime/worker.mjs" ]; then
   echo "The Outbox Worker host artifact has no $runtime/worker.mjs" >&2
   exit 1

@@ -184,7 +184,7 @@ if [ -n "$host_only" ]; then
   if worker_clean="$(git status --porcelain --untracked-files=all)" && [ -z "$worker_clean" ] &&
      [ "${ZEROPS_FORCE_BUILD:-false}" != true ] &&
      [ -f "$worker_cache/worker.mjs" ] && [ -f "$worker_cache/package.json" ] &&
-     [ -d "$worker_cache/node_modules" ] &&
+     [ ! -e "$worker_cache/node_modules" ] &&
      worker_digest="$(node scripts/zerops/outbox-build-digest.mjs "$worker_cache" "$ZEROPS_UNIT_DIGESTS")" &&
      [ "$worker_digest" = "$(cat "$worker_cache/.zerops-build-digest" 2>/dev/null || true)" ]; then
     mkdir -p .zerops/runtime
@@ -210,7 +210,7 @@ if [ -n "$host_only" ]; then
   # shellcheck disable=SC2086 # all_units is a list of unit ids.
   ONTOS_OUTBOX_HOST_OWNER_REVISIONS="$revisions" ONTOS_OUTBOX_HOST_SERVED_UNITS="$(echo $all_units)" \
     ULTRAMODERN_SOURCE_REVISION="$(git rev-parse HEAD)" \
-    pnpm run zerops:materialize --app outbox-worker-host --package app --package-dir . --worker >"$log_dir/outbox-worker-host.log" 2>&1 ||
+    pnpm run zerops:materialize --app outbox-worker-host --package app --package-dir . --worker --shared-install >"$log_dir/outbox-worker-host.log" 2>&1 ||
     { tail -60 "$log_dir/outbox-worker-host.log" >&2; echo 'outbox worker host build failed' >&2; exit 1; }
   # Cache only when the complete materialized input/identity proof can be reproduced.
   if worker_digest="$(node scripts/zerops/outbox-build-digest.mjs "$worker_runtime" "$ZEROPS_UNIT_DIGESTS")"; then

@@ -1269,9 +1269,8 @@ jobs:
         env:
           APP_ENV_PATH: /dev/null
         run: |
-          if [ ! -f .zerops/runtime/outbox-worker-host/worker.mjs ]; then
-            mise exec -- pnpm zerops:materialize --app outbox-worker-host --package app --package-dir . --worker
-          fi
+          ULTRAMODERN_SOURCE_REVISION="$(git rev-parse HEAD)" \
+            mise exec -- pnpm zerops:materialize --app outbox-worker-host --package app --package-dir . --worker --shared-install
           sh scripts/install-zerops-bun.sh 1.4.4 glibc
           mkdir -p .zerops/bun && cp -a "$HOME/.local/bun-1.4.4/bin" .zerops/bun/
           mkdir -p .zerops/state && printf '[]' >.zerops/state/module-credential-boots.json
@@ -1341,15 +1340,15 @@ jobs:
           overwrite: true
           retention-days: 1
 
-      # Stage-shaped: the host is materialized as the app build does, ships only its runtime, polls every hosted
-      # owner's outbox against the freshly migrated database until /ready, then drains on SIGTERM.
-      - name: Build and run the Outbox Worker host artifact against the fresh database
+      # Start the worker from the same stripped app tree as the migrator, not a second independent npm install.
+      # Poll every hosted owner's outbox against the freshly migrated database until /ready, then drain on SIGTERM.
+      - name: Run the assembled Outbox Worker host artifact against the fresh database
         if: matrix.suite == 'bootstrap'
         working-directory: app
         env:
           APP_ENV_PATH: /dev/null
           SPICEDB_DATABASE_PASSWORD: spicedb
-        run: mise exec -- sh scripts/prove-outbox-worker-host-artifact.sh "$RUNNER_TEMP/outbox-worker-host-artifact"
+        run: mise exec -- sh scripts/prove-outbox-worker-host-artifact.sh "$RUNNER_TEMP/zerops-migrator-artifact"
 
       # Migration equivalence creates its own databases and fixture roles on a disposable PostgreSQL 18 cluster that
       # its job owns: this row's, which no other job or lane shares (the owned-cluster project of rstest.config.ts).

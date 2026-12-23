@@ -827,7 +827,7 @@ const makeDependencyWorkerFixture = (declaredVersion: string = REGISTRY_DEPENDEN
     return root;
   });
 
-const materializeDependencyWorker = (root: string) =>
+const materializeDependencyWorker = (root: string, sharedInstall = false) =>
   Effect.gen(function* runDependencyMaterializer() {
     const child = yield* scopedChild(() =>
       spawn(
@@ -838,6 +838,7 @@ const materializeDependencyWorker = (root: string) =>
           new URL('../materialize-ontos-zerops-runtime.mjs', import.meta.url).pathname,
           ...HOST_MATERIALIZE_ARGS,
           '--worker',
+          ...(sharedInstall ? ['--shared-install'] : []),
         ],
         {
           cwd: root,
@@ -855,6 +856,57 @@ const materializeDependencyWorker = (root: string) =>
     yield* Effect.tryPromise((signal) => once(child, 'exit', { signal }));
     return { diagnostics, status: child.exitCode };
   });
+
+for (const placement of ['root', 'owner', 'different versions']) {
+  it.live(`runs the co-hosted worker without a second install: ${placement}`, () =>
+    Effect.gen(function* sharedDependencyWorker() {
+      const root = yield* makeDependencyWorkerFixture();
+      const owner = path.join(root, LEDGER_PATH);
+      const conflicting = placement === 'different versions';
+      for (const directory of conflicting ? [root, owner] : [placement === 'root' ? root : owner]) {
+        const dependency = path.join(directory, 'node_modules', REGISTRY_DEPENDENCY);
+        const wrongVersion = conflicting && directory === root;
+        yield* Effect.tryPromise(() => mkdir(dependency, { recursive: true }));
+        yield* Effect.tryPromise(() =>
+          writeFile(
+            path.join(dependency, PACKAGE_MANIFEST),
+            JSON.stringify({
+              main: './index.js',
+              name: REGISTRY_DEPENDENCY,
+              type: 'module',
+              version: wrongVersion ? '6.0.0' : REGISTRY_DEPENDENCY_VERSION,
+            }),
+          ),
+        );
+        yield* Effect.tryPromise(() =>
+          writeFile(
+            path.join(dependency, 'index.js'),
+            `export default { valid: value => ${wrongVersion ? 'null' : 'value'} };\n`,
+          ),
+        );
+      }
+      const result = yield* materializeDependencyWorker(root, true);
+      expect(result.status, result.diagnostics).toBe(0);
+      const runtimeDir = path.join(root, HOST_RUNTIME_DIR);
+      expect(existsSync(path.join(runtimeDir, 'node_modules'))).toBe(false);
+      const manifest = yield* Schema.decodeUnknownEffect(RuntimeManifestSchema)(
+        yield* Effect.tryPromise(() => readFile(path.join(runtimeDir, PACKAGE_MANIFEST), 'utf-8')),
+      );
+      expect(manifest.dependencies).toEqual(
+        placement === 'root' ? { [REGISTRY_DEPENDENCY]: REGISTRY_DEPENDENCY_VERSION } : {},
+      );
+      // The runtime has only the app's installation; every owner-only dependency must already be bundled.
+      yield* Effect.tryPromise(() => rm(path.join(owner, 'node_modules'), { force: true, recursive: true }));
+      const runtime = yield* scopedChild(() =>
+        spawn(process.execPath, [WORKER_BUNDLE], {
+          cwd: runtimeDir,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      );
+      expect(yield* readWorkerOutput(runtime)).toBe('{"valid":true}');
+    }),
+  );
+}
 
 for (const worker of [false, true]) {
   it.live(`delegates ${worker ? 'prepared Outbox' : 'HTTP'} runtime materialization to the published command`, () =>
