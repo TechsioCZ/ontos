@@ -10,6 +10,7 @@ import {
   bootstrapStageSymmyDemo,
   demoFixtureCustomerSource,
   processEnvironment,
+  settleStartupDemoImports,
 } from '../zerops/app-host.mts';
 
 import { workspaceRoot } from '../zerops/hosted-units.mts';
@@ -122,14 +123,26 @@ const fixture = (failAt = 0, exitCode = 7) =>
         Match.exhaustive,
       ),
     );
-    const run = (environment: Readonly<Record<string, string>>) =>
-      bootstrapStageSymmyDemo.pipe(
+    const run = (environment: Readonly<Record<string, string>>, bootstrap = bootstrapStageSymmyDemo) =>
+      bootstrap.pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
         Effect.provideService(Console.Console, output),
       );
     return { calls, output, run };
   });
+
+it.live('preflight executes only the audited dead-job settlement on an opted-in demo', () =>
+  Effect.gen(function* earlyDemoSettlement() {
+    const { calls, run } = yield* fixture();
+    yield* run(FRESH_STAGE, settleStartupDemoImports);
+    yield* run({ ...STAGE, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' }, settleStartupDemoImports);
+    expect(calls).toHaveLength(0);
+    yield* run(STAGE, settleStartupDemoImports);
+    expect(calls.map(({ args }) => args)).toEqual([[DEAD_JOB_SCRIPT]]);
+    expect(calls[0]?.options.extendEnv).toBe(false);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.live('enrolls the native receiver before all source bootstraps with only supervisor bootstrap settings', () =>
   Effect.gen(function* repeatedStageBoots() {

@@ -1,5 +1,6 @@
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import type { DeadOutboxDelivery } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import {
   startupDeadOutboxInventory,
   OutboxDeadStartupBlocked,
@@ -93,4 +94,61 @@ it.effect('permits only proven first Core install, never an inventory or catalog
     expect(problem).toBe(unavailable);
     expect(reads).toBe(1);
   }),
+);
+
+const refuse = <E,>(inventory: Effect.Effect<readonly DeadOutboxDelivery[], E>) =>
+  withOutboxDeadStartupGate(inventory, Effect.die('unexpected DDL')).pipe(Effect.flip);
+
+const deadImport = {
+  ...dead,
+  consumerModuleKey: 'integration.symmy',
+  workerKey: 'integration.symmy.execute-symmy-job',
+};
+
+it.effect('settles only a demo import before the gate, then proves the entire inventory empty before DDL', () =>
+  Effect.gen(function* demoSettlement() {
+    const calls: string[] = [];
+    const list = Effect.sync(() => {
+      calls.push('list');
+      return calls.includes('settle') ? [] : [deadImport];
+    });
+    const settle = Effect.sync(() => {
+      calls.push('settle');
+    });
+    yield* withOutboxDeadStartupGate(
+      startupDeadOutboxInventory(Effect.succeed(true), list, settle),
+      Effect.sync(() => calls.push('DDL')),
+    );
+    expect(calls).toEqual(['list', 'settle', 'list', 'DDL']);
+  }),
+);
+
+it.effect(
+  'does not waive a refused import, a different consumer, a new blocker or an unreadable second inventory',
+  () =>
+    Effect.gen(function* demoSettlementRefused() {
+      let attempts = 0;
+      const settle = Effect.sync(() => {
+        attempts += 1;
+      });
+      const exists = Effect.succeed(true);
+      yield* refuse(startupDeadOutboxInventory(exists, Effect.succeed([deadImport])));
+      for (const other of [
+        dead,
+        { ...dead, workerKey: deadImport.workerKey },
+        { ...dead, consumerModuleKey: deadImport.consumerModuleKey },
+      ]) {
+        yield* refuse(startupDeadOutboxInventory(exists, Effect.succeed([other]), settle));
+      }
+      expect(attempts).toBe(0);
+      yield* refuse(startupDeadOutboxInventory(exists, Effect.succeed([deadImport]), settle));
+      const next = Effect.sync(() => (attempts === 1 ? [deadImport] : [dead]));
+      yield* refuse(startupDeadOutboxInventory(exists, next, settle));
+      const unreadable = Effect.suspend(() =>
+        attempts === 2 ? Effect.succeed([deadImport]) : Effect.fail('unavailable'),
+      );
+      const failed = yield* refuse(startupDeadOutboxInventory(exists, unreadable, settle));
+      expect(failed.inventoryUnavailable).toBe(true);
+      expect(attempts).toBe(3);
+    }),
 );

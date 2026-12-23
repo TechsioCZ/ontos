@@ -23,16 +23,38 @@ export const deadOutboxSummary = (dead: readonly Pick<DeadOutboxDelivery, 'tenan
   return `${String(dead.length)} dead Outbox deliver${dead.length === 1 ? 'y' : 'ies'} listed in Tenant${tenants.length === 1 ? '' : 's'} ${tenants.join(', ')}`;
 };
 
-/** Only explicit catalog absence permits a first install. An inventory error never means absence. */
-export const startupDeadOutboxInventory = <CatalogError, CatalogRequirements, ListError, ListRequirements>(
+/** Only a missing Core catalog means first install. On the opted-in demo, the existing owner settlement must
+ * run before a dead import can hold the boot. Always use a fresh, unfiltered inventory for the final verdict:
+ * a refused settlement, an unrelated worker or a row beyond the initial limit must still block startup. */
+export const startupDeadOutboxInventory = <
+  CatalogError,
+  CatalogRequirements,
+  ListError,
+  ListRequirements,
+  SettlementError = never,
+  SettlementRequirements = never,
+>(
   coreSchemaExists: Effect.Effect<boolean, CatalogError, CatalogRequirements>,
   list: Effect.Effect<readonly DeadOutboxDelivery[], ListError, ListRequirements>,
-): Effect.Effect<readonly DeadOutboxDelivery[], CatalogError | ListError, CatalogRequirements | ListRequirements> =>
-  coreSchemaExists.pipe(
-    Effect.flatMap((exists): Effect.Effect<readonly DeadOutboxDelivery[], ListError, ListRequirements> =>
-      exists ? list : Effect.succeed([]),
-    ),
-  );
+  settleDemoImports?: Effect.Effect<void, SettlementError, SettlementRequirements>,
+) =>
+  Effect.gen(function* readStartupInventory() {
+    if (!(yield* coreSchemaExists)) {
+      return [];
+    }
+    const dead = yield* list;
+    if (
+      settleDemoImports !== undefined &&
+      dead.some(
+        ({ consumerModuleKey, workerKey }) =>
+          consumerModuleKey === 'integration.symmy' && workerKey === 'integration.symmy.execute-symmy-job',
+      )
+    ) {
+      yield* settleDemoImports;
+      return yield* list;
+    }
+    return dead;
+  });
 
 /** Fail before owner DDL or authority mutation. Never resolves, ignores, or redrives existing work. */
 export const withOutboxDeadStartupGate = <Value, StartupError, Requirements, ListError, ListRequirements>(
