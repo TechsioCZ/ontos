@@ -52,7 +52,6 @@ import {
   platformDrainPeers,
   publicationAllowed,
   renewWhileHolding,
-  reportReadyOnceSettled,
   restartMayPublish,
   SupersedeDrains,
   SupersedeDrainsLive,
@@ -2158,8 +2157,6 @@ export const hostApplication = <Failure, Requirements>(
             : { cut: Deferred.await(drain.stopping) },
         Deferred.await(drain.stopping),
       ).pipe(
-        // Counted while its unit owes the answer: a container that took over reports ready once none waits long.
-        drain.waits.track,
         Effect.catchTag('RelayFailure', (problem) =>
           problem.code === 'HOST_STOPPING' || !CONNECT_FAILURES.has(problem.code)
             ? report(port, problem, problem.code === 'UND_ERR_HEADERS_TIMEOUT' ? 504 : 502).pipe(
@@ -2448,7 +2445,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const node = process.execPath;
   const runtime = yield* shellRuntime;
   const memoryBytes = yield* readContainerMemoryBytes;
-  // Whether this host reports ready to Zerops: once published (after a takeover: once settled, reportReadyOnceSettled).
+  // The host can report ready only after publication and opening the public listener.
   const ready = yield* Ref.make(false);
   const database = yield* CoreDatabase;
   // The restart check compares `activatedAtMillis` with the container clock; the pointer compares the exact text.
@@ -2934,11 +2931,6 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ],
       { concurrency: 3, discard: true },
     );
-    // Whether this publication takes the authority from a running release, whose host then relays its traffic here.
-    const takesOver = Option.exists(
-      yield* activeRevision.pipe(Effect.option, Effect.map(Option.flatten)),
-      (active) => active !== releaseSnapshot.composition.revision,
-    );
     // A refusal before the drain started leaves the running release serving with nothing changed, so this boot tries
     // the same publication again in place, from a fresh observation, until the retiring release's work can drain.
     // Exiting instead re-ran the whole two-minute boot (migrator and access catalog check against the live
@@ -2981,19 +2973,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ),
       timedBootStage('host.publish'),
     );
-    // From this commit on Core refuses the old release's governed requests, and the old host relays its public
-    // traffic here until the balancer moved (supersede-drain.mts); this one serves at once. It reports ready at once
-    // too, unless it took over from a running release: then once it settled, so that Zerops stops the old container
-    // (cutting what it still relays) while this one answers fast.
+    // The old host needs this container in service DNS to relay. Do not delay readiness after the listener opens;
+    // hostControlResponse still checks the committed, currently admitted snapshot on every probe.
     yield* openPublicPort.pipe(timedBootStage('host.open-public-port'));
-    const reportReady = takesOver
-      ? reportReadyOnceSettled(drain.waits, ready).pipe(
-          Effect.flatMap((held) => Console.log(bootTimingLine('host.takeover-ready-hold', held, 'ok'))),
-          Effect.forkChild,
-          Effect.asVoid,
-        )
-      : Ref.set(ready, true);
-    yield* reportReady;
+    yield* Ref.set(ready, true);
     const servingAt = yield* Clock.monotonicTimeNanos;
     yield* Console.log(
       bootTimingLine('host.start-to-serving', Duration.toMillis(Duration.nanos(servingAt - hostStarted)), 'ok'),

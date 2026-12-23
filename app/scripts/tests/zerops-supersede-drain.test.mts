@@ -41,7 +41,6 @@ import {
   platformDrainPeers,
   publicationAllowed,
   renewWhileHolding,
-  reportReadyOnceSettled,
   restartMayPublish,
 } from '../zerops/supersede-drain.mts';
 import type { DrainPeer, SupersedeDrain } from '../zerops/supersede-drain.mts';
@@ -423,12 +422,66 @@ it.live('a unit cannot speak for its host: its drain headers never leave the hos
   }),
 );
 
-it.live('with no other app container, after 5 s of asking the DNS again, the old host closes its public port', () =>
+it.live('an empty DNS answer never closes the listener early or sends an upload to a superseded unit', () =>
   Effect.gen(function* noPeer() {
-    const console = yield* TestConsole.make;
     const hosts = yield* twoHosts();
-    yield* hosts.supersede([]).pipe(Effect.provideService(Console.Console, console));
+    const drain = yield* startDrain(hosts.supersede([]), hosts.drain);
+    const answer = yield* send(hosts.oldPort, UPLOAD, { body: new Uint8Array(16), method: 'POST' });
+    expect(answer.status).toBe(503);
+    expect(answer.headers['retry-after']).toBe('1');
+    expect(yield* Ref.get(hosts.oldUnitSeen)).toBe(0);
+    yield* Fiber.join(drain);
     expect((yield* send(hosts.oldPort, ECHO)).error).toBe('ECONNREFUSED');
+  }),
+);
+
+it.live('concurrent requests wait for one discovery, then reach only the new host, once each', () =>
+  Effect.gen(function* latePeer() {
+    const [old, current] = yield* Effect.all([standingHost('old'), standingHost('new')]);
+    const lookups = yield* Ref.make(0);
+    const resolve = Ref.updateAndGet(lookups, (calls) => calls + 1).pipe(
+      Effect.map((calls) => (calls === 1 ? [] : [peerAt(current.port)])),
+    );
+    yield* startDrain(old.supersede(resolve), old.drain);
+    const [read, upload] = yield* Effect.all(
+      [send(old.port, ECHO), send(old.port, UPLOAD, { body: new Uint8Array(32), method: 'POST' })],
+      { concurrency: 2 },
+    );
+    expect(releaseOf(read)).toBe('new');
+    expect(Option.map(decodeEcho(upload.body), ({ bytes, release }) => ({ bytes, release }))).toEqual(
+      Option.some({ bytes: 32, release: 'new' }),
+    );
+    expect(yield* Ref.get(old.seen)).toBe(0);
+    expect(yield* Ref.get(current.seen)).toBe(2);
+    expect(yield* Ref.get(lookups)).toBe(2);
+  }),
+);
+
+it.effect('discovery spans a probe plus DNS TTL, then remains recoverable even after the initial timeout', () =>
+  Effect.gen(function* delayedDns() {
+    for (const delay of [15, 22]) {
+      const drain = makeSupersedeDrain();
+      const peer = peerAt(3000);
+      const published = yield* Ref.make(false);
+      const closed = yield* Ref.make(false);
+      yield* drainSupersededHost({
+        drain,
+        duration: Duration.seconds(90),
+        peers: Ref.get(published).pipe(Effect.map((ready) => (ready ? [peer] : []))),
+        publicPort: 3000,
+        revision: 'new',
+        stopAccepting: Ref.set(closed, true),
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(drain.superseded);
+      const waiting = yield* Effect.forkChild(drain.livePeers);
+      yield* TestClock.adjust(Duration.seconds(delay));
+      expect(yield* Ref.get(closed)).toBe(false);
+      expect(yield* drain.active).toBe(true);
+      yield* Ref.set(published, true);
+      yield* TestClock.adjust('500 millis');
+      expect(yield* Fiber.join(waiting)).toEqual(delay === 15 ? [peer] : []);
+      expect(yield* drain.refresh).toEqual([peer]);
+    }
   }),
 );
 
@@ -506,44 +559,6 @@ it.live('a relay that cannot reach its peer answers the retryable 503 and logs o
 it.live('the platform resolver never returns this container itself', () =>
   Effect.gen(function* ownAddress() {
     expect(yield* platformDrainPeers('localhost', 3000)).toEqual([]);
-  }),
-);
-
-it.effect('a container that took over reports ready once no unit answer was awaited long, within its bounds', () =>
-  Effect.gen(function* takeoverReadiness() {
-    const console = yield* TestConsole.make;
-    const { waits } = makeSupersedeDrain();
-    const hold = (ready: Ref.Ref<boolean>) =>
-      reportReadyOnceSettled(waits, ready).pipe(Effect.provideService(Console.Console, console), Effect.forkChild);
-    // Nothing waits: ready at the minimum, not before.
-    const quiet = yield* Ref.make(false);
-    const quietHold = yield* hold(quiet);
-    yield* TestClock.adjust('9 seconds');
-    expect(yield* Ref.get(quiet)).toBe(false);
-    yield* TestClock.adjust('2 seconds');
-    expect(yield* Ref.get(quiet)).toBe(true);
-    expect(yield* Fiber.join(quietHold)).toBe(10_000);
-    // A request waiting for its unit keeps it unready; once answered, ready after the settled period.
-    const answer = yield* Deferred.make<true>();
-    const waiting = yield* waits.track(Deferred.await(answer)).pipe(Effect.forkChild);
-    const busy = yield* Ref.make(false);
-    yield* hold(busy);
-    yield* TestClock.adjust('20 seconds');
-    expect(yield* Ref.get(busy)).toBe(false);
-    yield* Deferred.succeed(answer, true);
-    yield* Fiber.join(waiting);
-    yield* TestClock.adjust('4 seconds');
-    expect(yield* Ref.get(busy)).toBe(false);
-    yield* TestClock.adjust('2 seconds');
-    expect(yield* Ref.get(busy)).toBe(true);
-    // A request that never gets its answer: ready at the latest at the maximum.
-    yield* waits.track(Effect.never).pipe(Effect.forkChild);
-    const stuck = yield* Ref.make(false);
-    yield* hold(stuck);
-    yield* TestClock.adjust('44 seconds');
-    expect(yield* Ref.get(stuck)).toBe(false);
-    yield* TestClock.adjust('2 seconds');
-    expect(yield* Ref.get(stuck)).toBe(true);
   }),
 );
 
@@ -899,7 +914,7 @@ it.effect('a failed lease renewal retries promptly, resets its cadence on succes
     expect(yield* Ref.get(attempts)).toBe(2);
     yield* TestClock.adjust('1 minute');
     expect(yield* Ref.get(attempts)).toBe(3);
-    yield* drain.begin([], Effect.succeed([]));
+    yield* Deferred.succeed(drain.superseded, true);
     yield* TestClock.adjust('1 day');
     expect(yield* Ref.get(attempts)).toBe(3);
   }),
@@ -920,7 +935,7 @@ it.effect('a superseded host never writes the authority again, however long it l
     yield* TestClock.adjust('6 hours');
     yield* TestClock.adjust('6 hours');
     expect(yield* Ref.get(writes)).toBe(2);
-    yield* drain.begin([], Effect.succeed([]));
+    yield* Deferred.succeed(drain.superseded, true);
     yield* TestClock.adjust('365 days');
     expect(yield* Ref.get(writes)).toBe(2);
     // It idles: the host neither exits (an exit would let the platform restart this old release) nor publishes.
@@ -1003,7 +1018,7 @@ it.effect('a host publishes first freely, then only while the authority still na
     expect(yield* allowed(Option.some('own'), Effect.succeed(Option.some('newer')))).toBe(false);
     expect(yield* allowed(Option.some('own'), Effect.succeed(Option.none()))).toBe(false);
     expect(yield* allowed(Option.some('own'), Effect.fail('database unavailable'))).toBe(false);
-    yield* drain.begin([], Effect.succeed([]));
+    yield* Deferred.succeed(drain.superseded, true);
     expect(yield* allowed(Option.some('own'), Effect.succeed(Option.some('own')))).toBe(false);
     expect(yield* allowed(Option.none(), Effect.succeed(Option.none()))).toBe(false);
   }),

@@ -7,7 +7,7 @@
  * container(s) of the same service that hold the new release, found through the platform's internal DNS name of
  * the app service with this container's own addresses excluded, on the fixed public port. The relay never serves
  * the old release: Core refuses an old release's governed reads and writes once the new one published, and the old
- * owners are bypassed entirely. When no other container resolves, the port closes at once, as before.
+ * owners are bypassed entirely. While the successor is not yet in DNS, requests share a bounded discovery wait.
  *
  * Internal callers (`http://app:3000`) reach either container during the drain, and both answer with the new
  * release: the new one directly, the old one by relaying to it.
@@ -21,12 +21,9 @@
  * The old host's control port stops reporting ready once it loses authority. The public port still relays requests:
  * `deploy.readinessCheck` decides when the NEW container takes traffic, not when the old one leaves.
  *
- * The NEW container uses exactly that: once it took the authority from a running release, it reports ready only when
- * it settled (`reportReadyOnceSettled`). From its publication on it already serves all traffic, cold, through the old
- * host's relay. Zerops stopped the old container 15-16 s after the new one reported ready (at its publication, then)
- * and killed it 5.0 s after the stop signal (`=> 9 (killed)`, stage 2026-11-27 02:44:52 and 02:52:29), cutting what it
- * still relayed: that cut landed in the new container's first, slowest seconds (02:52: relayed reads waited 5-16 s,
- * one Symmy read answered 502).
+ * The successor must report ready as soon as its public listener and committed composition are available:
+ * Zerops only publishes ready containers in service DNS. Waiting for relayed traffic to settle first delays the
+ * very discovery the relay needs.
  */
 import { promises as dns } from 'node:dns';
 import { networkInterfaces } from 'node:os';
@@ -46,12 +43,7 @@ import {
   Schema,
 } from 'effect';
 
-/**
- * How long a superseded host relays: the new container's readiness hold (at most `TAKEOVER_READY_MAX`), the readiness
- * probe period (`zerops.yaml` app `retryPeriod: 10s`) and the balancer's reconfiguration (measured: about 8 s), with
- * room to spare. A stop signal ends it earlier: the platform stops the old container only once traffic moved to the new
- * one.
- */
+/** Covers DNS discovery, the readiness probe and balancer reconfiguration. A stop signal ends it earlier. */
 export const SUPERSEDED_DRAIN = Duration.seconds(90);
 
 /** Marks a request relayed by a draining host; a draining host never relays it again. Never reaches a unit. */
@@ -66,9 +58,9 @@ export const DRAIN_REFUSED_HEADER = 'x-ontos-drain-refused';
 /** Peers are resolved again only when every known one failed, and then at most once per second. */
 export const DRAIN_PEER_RESOLVE_INTERVAL = Duration.seconds(1);
 
-/** At supersede, an empty DNS answer is asked again every 500 ms for 5 s before the port closes. */
-export const DRAIN_PEER_FIRST_RESOLVE_RETRY = Duration.millis(500);
-export const DRAIN_PEER_FIRST_RESOLVE_ATTEMPTS = 10;
+/** Allow a readiness probe (10 s) and the internal DNS TTL (5 s), plus one slow lookup. */
+const DISCOVERY_BUDGET = Duration.seconds(20);
+const DISCOVERY_RETRY = Duration.millis(500);
 
 /** The app service's hostname on the project's internal network (`zerops-import.yaml`). */
 export const APP_SERVICE_HOSTNAME = 'app';
@@ -107,43 +99,6 @@ const NEXT_READING_WAIT = Duration.seconds(1);
 const peerKey = ({ address, port }: DrainPeer) => `${address}:${String(port)}`;
 
 /**
- * Public requests waiting for their unit's answer (its status line and headers), each by when it was sent. A streamed
- * body (an event stream, a download) no longer counts once its headers arrived.
- */
-export interface UnitWaits {
-  /** How long the request waiting longest has waited, in milliseconds; 0 when none waits. */
-  readonly longest: (now: number) => number;
-  readonly track: <A, E, R>(waiting: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-}
-
-const makeUnitWaits = (): UnitWaits => {
-  const sent = new Set<{ readonly at: number }>();
-  return {
-    longest: (now) => {
-      let longest = 0;
-      for (const { at } of sent) {
-        longest = Math.max(longest, now - at);
-      }
-      return longest;
-    },
-    track: (waiting) =>
-      Clock.currentTimeMillis.pipe(
-        Effect.flatMap((at) => {
-          const entry = { at };
-          sent.add(entry);
-          return waiting.pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                sent.delete(entry);
-              }),
-            ),
-          );
-        }),
-      ),
-  };
-};
-
-/**
  * Whether this host relays, and to whom. `superseded` completes when the drain starts (relayed event streams of the
  * old release end then, so a browser reconnects to the new one); `ended` completes when it ends (in-flight relays
  * are cut then, before the port closes). A peer that refused as draining itself, or refused the connection, is
@@ -151,13 +106,14 @@ const makeUnitWaits = (): UnitWaits => {
  */
 export interface SupersedeDrain {
   readonly active: Effect.Effect<boolean>;
-  readonly begin: (peers: readonly DrainPeer[], resolve: Effect.Effect<readonly DrainPeer[]>) => Effect.Effect<void>;
   /**
    * Completes first when the public port closes (a stop): the listener closes and event streams end, while finite
    * requests already dispatched keep their answers until `stopping`.
    */
   readonly closing: Deferred.Deferred<true>;
   readonly count: (outcome: keyof DrainCounts) => Effect.Effect<void>;
+  /** One lookup sequence per hand-over. A timeout releases callers without shutting down the listener. */
+  readonly discover: (resolve: Effect.Effect<readonly DrainPeer[]>) => Effect.Effect<readonly DrainPeer[]>;
   /**
    * `draining`: the peer refused as a draining host itself, and stays dropped for the rest of the drain. `refused`: it
    * refused the connection (a new host's listener a few milliseconds late), and is tried again after the next
@@ -189,12 +145,9 @@ export interface SupersedeDrain {
    */
   readonly stopping: Deferred.Deferred<true>;
   readonly superseded: Deferred.Deferred<true>;
-  /** The public requests this host's units still owe an answer: after a takeover, the readiness hold reads them. */
-  readonly waits: UnitWaits;
 }
 
 interface DrainState {
-  readonly active: boolean;
   readonly dropped: ReadonlySet<string>;
   readonly peers: readonly DrainPeer[];
   readonly refused: ReadonlySet<string>;
@@ -204,7 +157,6 @@ interface DrainState {
 
 export const makeSupersedeDrain = (): SupersedeDrain => {
   const state = Ref.makeUnsafe<DrainState>({
-    active: false,
     dropped: new Set(),
     peers: [],
     refused: new Set(),
@@ -213,6 +165,7 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
   });
   const counts = Ref.makeUnsafe<DrainCounts>({ dropped: 0, failed: 0, forwarded: 0, held: 0, looped: 0, retried: 0 });
   const superseded = Deferred.makeUnsafe<true>();
+  const discovered = Deferred.makeUnsafe<true>();
   const ended = Deferred.makeUnsafe<true>();
   const closing = Deferred.makeUnsafe<true>();
   const stopping = Deferred.makeUnsafe<true>();
@@ -229,17 +182,20 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
   const count = (outcome: keyof DrainCounts) =>
     Ref.update(counts, (current) => ({ ...current, [outcome]: current[outcome] + 1 }));
   return {
-    active: Ref.get(state).pipe(Effect.map(({ active }) => active)),
-    begin: (peers, resolve) =>
-      Clock.currentTimeMillis.pipe(
-        Effect.flatMap((now) =>
-          Ref.update(state, (current) => ({ ...current, active: peers.length > 0, peers, resolve, resolvedAt: now })),
-        ),
-        Effect.andThen(Deferred.succeed(superseded, true)),
-        Effect.asVoid,
-      ),
+    active: Deferred.isDone(superseded),
     closing,
     count,
+    discover: (resolve) =>
+      Effect.gen(function* discoverSuccessor() {
+        const peers = yield* resolve.pipe(
+          Effect.repeat({ schedule: Schedule.spaced(DISCOVERY_RETRY), until: (found) => found.length > 0 }),
+          Effect.timeoutOrElse({ duration: DISCOVERY_BUDGET, orElse: () => Effect.succeed([]) }),
+        );
+        const resolvedAt = yield* Clock.currentTimeMillis;
+        yield* Ref.update(state, (current) => ({ ...current, peers, resolve, resolvedAt }));
+        yield* Deferred.succeed(discovered, true);
+        return peers;
+      }),
     drop: (peer, reason) =>
       Ref.modify(state, (current) => {
         const key = peerKey(peer);
@@ -253,7 +209,10 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
     ended,
     // The drain stays active after its end: a request still arriving on a connection that was open when the listener
     // closed is relayed too, never served by this superseded release.
-    finish: Deferred.succeed(ended, true).pipe(Effect.andThen(Ref.get(counts))),
+    finish: Deferred.succeed(ended, true).pipe(
+      Effect.andThen(Deferred.succeed(discovered, true)),
+      Effect.andThen(Ref.get(counts)),
+    ),
     hold: Effect.gen(function* holdWhileRefused() {
       if (yield* settled) {
         return;
@@ -265,7 +224,13 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
         }
       }).pipe(Effect.timeout(REFUSED_RELEASE_HOLD), Effect.ignore);
     }),
-    livePeers: Ref.get(state).pipe(Effect.map(live)),
+    livePeers: Effect.gen(function* awaitPeers() {
+      if ((yield* Deferred.isDone(superseded)) && !(yield* Deferred.isDone(discovered))) {
+        yield* count('held');
+        yield* Effect.raceFirst(Deferred.await(discovered), Deferred.await(closing));
+      }
+      return live(yield* Ref.get(state));
+    }),
     observe: (next) =>
       Ref.getAndSet(refusedReading, next).pipe(
         Effect.tap(() => Ref.update(readings, (seen) => seen + 1)),
@@ -282,7 +247,11 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
     refresh: Effect.gen(function* refreshPeers() {
       const now = yield* Clock.currentTimeMillis;
       const current = yield* Ref.get(state);
-      if (now - current.resolvedAt < Duration.toMillis(DRAIN_PEER_RESOLVE_INTERVAL)) {
+      if (
+        (yield* Deferred.isDone(ended)) ||
+        (yield* Deferred.isDone(closing)) ||
+        now - current.resolvedAt < Duration.toMillis(DRAIN_PEER_RESOLVE_INTERVAL)
+      ) {
         return live(current);
       }
       const peers = yield* current.resolve;
@@ -298,7 +267,7 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
     refusedNow: Effect.gen(function* refusedAfterNextReading() {
       // Superseded, the watch has ended: Core refuses this release for good, and only a relay can answer instead.
       if (yield* Deferred.isDone(superseded)) {
-        return (yield* Ref.get(state)).active;
+        return true;
       }
       const seen = yield* Ref.get(readings);
       if (seen === 0) {
@@ -313,7 +282,6 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
     }),
     stopping,
     superseded,
-    waits: makeUnitWaits(),
   };
 };
 
@@ -365,7 +333,7 @@ const describePeers = (peers: readonly DrainPeer[]) =>
   peers.map(({ address, port }) => `${hostLiteral(address)}:${String(port)}`).join(',');
 
 /**
- * Once superseded: relay to the peers for `duration`, or close at once when there is none. A stop signal
+ * Once superseded: keep the port for `duration`, including discovery of the new release. A stop signal
  * (interruption) ends the drain early; either way the end is logged with its counts and the port closes.
  */
 export const drainSupersededHost = (input: {
@@ -378,28 +346,22 @@ export const drainSupersededHost = (input: {
   readonly stopAccepting: Effect.Effect<void>;
 }) =>
   Effect.gen(function* drainSuperseded() {
-    // The new container's address may reach the internal DNS a moment after its publication: ask again for a while
-    // before concluding that there is no other container.
-    const peers = yield* input.peers.pipe(
-      Effect.repeat({
-        schedule: Schedule.spaced(DRAIN_PEER_FIRST_RESOLVE_RETRY),
-        times: DRAIN_PEER_FIRST_RESOLVE_ATTEMPTS - 1,
-        until: (resolved) => resolved.length > 0,
-      }),
-    );
+    // Stop local dispatch, renewals and old streams before the very first lookup. The old host may still be the
+    // only DNS answer until after the next readiness probe; that is not permission to serve stale owners or close.
+    yield* Deferred.succeed(input.drain.superseded, true);
     const port = String(input.publicPort);
-    if (peers.length === 0) {
-      yield* input.drain.begin([], input.peers);
-      yield* Console.log(
-        `[app-host] superseded by composition ${input.revision}; no other app container resolves; closing public port ${port} now`,
-      );
-      yield* input.drain.finish;
-      return yield* input.stopAccepting;
-    }
-    const seconds = String(Duration.toSeconds(input.duration));
-    yield* input.drain.begin(peers, input.peers);
-    yield* Console.log(
-      `[app-host] superseded by composition ${input.revision}; drain started: public port ${port} relays to ${String(peers.length)} peer(s) ${describePeers(peers)} for up to ${seconds}s`,
+    const started = yield* Clock.currentTimeMillis;
+    yield* input.drain.discover(input.peers).pipe(
+      Effect.flatMap((peers) =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) =>
+            Console.log(
+              `[app-host] superseded by composition ${input.revision}; drain started: public port ${port} found ${String(peers.length)} peer(s) ${describePeers(peers)} after ${String(now - started)} ms`,
+            ),
+          ),
+        ),
+      ),
+      Effect.forkChild,
     );
     const end = (reason: string) =>
       input.drain.finish.pipe(
@@ -534,54 +496,4 @@ export const renewWhileHolding = <E, R>(input: {
         }),
       );
     }
-  });
-
-/**
- * Bounds of the readiness hold of a container that took the authority from a running release. It reports ready once
- * no request has waited longer than `TAKEOVER_SETTLED_WAIT` for its unit during the last `TAKEOVER_SETTLED_FOR`, but
- * not before `TAKEOVER_READY_MIN` and at the latest at `TAKEOVER_READY_MAX`, both counted from its public port's
- * opening. At 02:52 on 2026-11-27 the stage container's burst (every open browser reloading onto the new release, the
- * Shell's event loop at 94 %, 31 requests queued for 6 pooled connections) lasted about 22 s; in steady state 87 % of
- * the slowest stage read (Symmy `catalog/revision`) answer within 3 s.
- */
-export const TAKEOVER_READY_MIN = Duration.seconds(10);
-export const TAKEOVER_READY_MAX = Duration.seconds(45);
-export const TAKEOVER_SETTLED_WAIT = Duration.seconds(3);
-export const TAKEOVER_SETTLED_FOR = Duration.seconds(5);
-const TAKEOVER_READY_POLL = Duration.millis(250);
-
-/**
- * Sets `ready` once this container settled after taking over (bounds above), logs when and why, and returns how long
- * the hold took. The old host relays to it meanwhile, so nothing waits for the hold but the old container's stop.
- */
-export const reportReadyOnceSettled = (waits: UnitWaits, ready: Ref.Ref<boolean>) =>
-  Effect.gen(function* holdReadiness() {
-    const opened = yield* Clock.currentTimeMillis;
-    const settledWait = Duration.toMillis(TAKEOVER_SETTLED_WAIT);
-    let lastLongWait = opened;
-    let longestSeen = 0;
-    const outcome = yield* Clock.currentTimeMillis.pipe(
-      Effect.map((now) => {
-        const longest = waits.longest(now);
-        longestSeen = Math.max(longestSeen, longest);
-        if (longest >= settledWait) {
-          lastLongWait = now;
-        }
-        if (now - opened >= Duration.toMillis(TAKEOVER_READY_MAX)) {
-          return 'deadline';
-        }
-        const settled =
-          now - opened >= Duration.toMillis(TAKEOVER_READY_MIN) &&
-          now - lastLongWait >= Duration.toMillis(TAKEOVER_SETTLED_FOR);
-        return settled ? 'settled' : undefined;
-      }),
-      Effect.delay(TAKEOVER_READY_POLL),
-      Effect.repeat({ until: (reached) => reached !== undefined }),
-    );
-    yield* Ref.set(ready, true);
-    const held = (yield* Clock.currentTimeMillis) - opened;
-    yield* Console.log(
-      `[app-host] took over from a running release; reporting ready after ${String(held)} ms (${outcome ?? 'deadline'}, longest unit wait ${String(longestSeen)} ms)`,
-    );
-    return held;
   });
