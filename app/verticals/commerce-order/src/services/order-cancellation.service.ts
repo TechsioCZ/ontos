@@ -27,7 +27,7 @@ const denied = (cause?: unknown) =>
 const valid = Schema.is(balanceQuantity);
 
 // Decimal.format switches to exponent notation for large scales. Order quantities are plain decimals.
-const quantityText = (amount: Decimal.BigDecimal) => {
+export const quantityText = (amount: Decimal.BigDecimal) => {
   const { scale, value } = Decimal.normalize(amount);
   const digits = String(value);
   if (scale <= 0) {

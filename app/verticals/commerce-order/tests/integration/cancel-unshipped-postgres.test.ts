@@ -55,7 +55,10 @@ const tenUnits = Effect.fn('CancellationTest.tenUnits')(function* tenUnits(owner
     payment: { ...commit.proofs.payment, bundleHash },
     pricing: acceptedPricing(bundle, binding),
   };
-  return { commit: { ...commit, binding, proofs }, prepare: { binding, bundle } };
+  return {
+    commit: { ...commit, authority: { ...commit.authority, bundleHash }, binding, proofs },
+    prepare: { binding, bundle },
+  };
 });
 
 const confirmation =

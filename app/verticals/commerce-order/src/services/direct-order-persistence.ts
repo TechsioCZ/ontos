@@ -11,6 +11,7 @@ import {
   DirectBundleSchema,
   DirectOrderSchema,
   DirectProofsSchema,
+  validCommitAuthority,
   validDirectProofs,
   validDirectPurchase,
 } from '../../shared/domain/direct-order.ts';
@@ -249,11 +250,11 @@ export const directOrderPersistence = (
       attempt.bundleId !== binding.bundleId ||
       attempt.bundleHash !== binding.bundleHash
     ) {
-      return yield* denied();
+      return lock ? yield* denied() : Option.none<Loaded>();
     }
     const bundle = yield* decodeDirectBundle(source.snapshot, source.bundleHash);
     if (bundle.purchase.authority.proof.id !== binding.continuityId) {
-      return yield* denied();
+      return lock ? yield* denied() : Option.none<Loaded>();
     }
     if (
       source.bundleHash !== binding.bundleHash ||
@@ -424,7 +425,11 @@ export const directOrderPersistence = (
     const orderNumber = yield* allocateOrderNumber(transaction, owner).pipe(Effect.mapError(writeFailure));
     const now = yield* DateTime.now;
     const committedAt = DateTime.formatIso(now);
-    if (orderNumber === undefined || !validDirectProofs(input, bundle, committedAt)) {
+    if (
+      orderNumber === undefined ||
+      !validCommitAuthority(input, bundle, committedAt) ||
+      !validDirectProofs(input, bundle, committedAt)
+    ) {
       return yield* new OrderCommitmentRejected({
         code: 'order_commitment_ineligible',
         reason: 'The purchase guarantees are not current',
@@ -432,6 +437,7 @@ export const directOrderPersistence = (
     }
     const accepted: typeof DirectOrderSchema.Type = {
       acceptedAt: DateTime.makeUnsafe(bundle.orderCommitmentTime),
+      authority: input.authority,
       binding,
       committedAt: now,
       expectedRevision,

@@ -126,7 +126,17 @@ export const DirectProofsSchema = Schema.Struct({
   status: Schema.Literal('COMPLETE'),
   version: Schema.Literal('order-commitment-proof-set.v2'),
 });
+// The verified Gate obtains a fresh decision for this exact revision, covering the write even after a lock wait.
+const CommitAuthoritySchema = Schema.Struct({
+  ...proof,
+  decision: Schema.Literals(['GRANTED', 'REVOKED']),
+  expectedRevision: revision,
+  issuer: Schema.Literal('commerce.customer-context'),
+  protectedThroughCommit: Schema.Boolean,
+  submissionProof: AcceptedPurchaseSchema.fields.authority.fields.proof,
+});
 export const CommitDirectSchema = Schema.Struct({
+  authority: CommitAuthoritySchema,
   ...MutateDirectSchema.fields,
   proofs: DirectProofsSchema,
   purchaseValue: AcceptedCommercialSchema.fields.purchaseValue,
@@ -148,6 +158,7 @@ export const DirectOrderSchema = Schema.Struct({
   ...DirectReceiptSchema.fields,
   ...MutateDirectSchema.fields,
   acceptedAt: Schema.DateTimeUtcFromString,
+  authority: CommitAuthoritySchema,
   committedAt: Schema.DateTimeUtcFromString,
   paymentAuthorizationId: DirectProofsSchema.fields.payment.fields.authorizationId,
   proofSetId: DirectProofsSchema.fields.proofSetId,
@@ -181,6 +192,7 @@ export const validDirectPurchase = (bundle: DirectBundle, binding: DirectBinding
 };
 
 type Evidence =
+  | CommitDirect['authority']
   | NonNullable<CommitDirect['proofs']['promotion']>
   | CommitDirect['proofs']['payment']
   | CommitDirect['proofs']['items'][number]['assortment']
@@ -255,7 +267,19 @@ const coverageMatches = (proofs: CommitDirect['proofs'], bundle: DirectBundle, n
   );
 };
 
-export const validDirectProofs = (input: CommitDirect, bundle: DirectBundle, now: string) => {
+const sameSubmission = Schema.toEquivalence(CommitAuthoritySchema.fields.submissionProof);
+export const validCommitAuthority = (
+  { authority, binding, expectedRevision }: CommitDirect,
+  bundle: DirectBundle,
+  now: string,
+) =>
+  authority.decision === 'GRANTED' &&
+  authority.protectedThroughCommit &&
+  authority.expectedRevision === expectedRevision &&
+  sameSubmission(authority.submissionProof, bundle.purchase.authority.proof) &&
+  DateTime.isGreaterThanOrEqualTo(authority.issuedAt, bundle.purchase.authority.checkedAt) &&
+  current(authority, binding, now);
+export const validDirectProofs = (input: Omit<CommitDirect, 'authority'>, bundle: DirectBundle, now: string) => {
   const { binding, expectedRevision, proofs } = input;
   const {
     purchase: { authority, lines },
