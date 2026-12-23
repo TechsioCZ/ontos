@@ -47,6 +47,57 @@ afterEach(async () => {
   network = null;
   localStorage.clear();
 });
+
+it("keeps the account revision on a reordered quote, but persists a real stock change", async () => {
+  const saved = { ...cart.lines[0], unitWeightKg: 0.1, vatRate: 21 };
+  const writes: number[] = [];
+  let { stockCount } = saved;
+  network = await serveHttp(async (request) => {
+    if (new URL(request.url).pathname === "/api/ontos/carts") {
+      if (request.method === "POST") {
+        const { expectedRevision } = await request.json();
+        writes.push(expectedRevision);
+        return Response.json({ revision: expectedRevision + 1 });
+      }
+      return Response.json({
+        collection: {
+          activeCartId: "default",
+          carts: [{ cart: { lines: [saved], version: 3 }, id: "default", name: "Test" }],
+        },
+        customerAccountId: "customer",
+        marketId: "50000000-0000-4000-8000-000000000001",
+        revision: 7,
+      });
+    }
+    // The quote refreshes weight last. The persisted line orders it before VAT.
+    const { unitWeightKg, ...line } = saved;
+    return Response.json({
+      canCheckout: true,
+      cart: { lines: [{ ...line, stockCount, unitWeightKg }], version: 3 },
+      issues: [],
+      priceChanged: false,
+      totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
+    });
+  });
+  browserAt(network.origin);
+  render(
+    <CartProvider accountBacked>
+      <CartQuoteProvider>
+        <Probe />
+      </CartQuoteProvider>
+    </CartProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121"));
+  await network.idle();
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
+  expect(writes).toEqual([]);
+  stockCount -= 1;
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitFor(() => expect(writes).toEqual([7]));
+});
+
 // STABLE answers a quote in 0.3–4.2 s. The old 9.75 s verification lifetime, refreshed every 7 s, blanked the shown
 // totals to "—" whenever a refresh took longer than 2.75 s; a refresh must only ever replace them with newer ones.
 it("keeps the verified amount on screen through a slow and a failed refresh, offering a retry instead of dashes", async () => {

@@ -1,6 +1,7 @@
 "use client";
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { Equal } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { useCart } from "@/features/cart/cart-provider";
 import {
@@ -61,7 +62,10 @@ const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
       const current = quote.cart.lines.find(
         (candidate) => cartLineKey(candidate) === cartLineKey(line),
       );
-      return current
+      return current &&
+        (line.minimumQuantity !== current.minimumQuantity ||
+          line.quantityStep !== current.quantityStep ||
+          line.stockCount !== current.stockCount)
         ? {
             ...line,
             minimumQuantity: current.minimumQuantity,
@@ -128,10 +132,13 @@ const applyQuote = (
   { dispatch, handOver, update }: QuoteSink,
 ) => {
   // A rejected quote refreshes limits, never quantities or unaccepted prices.
-  const nextCart = refreshSalesLimits(cart, quote);
+  // The account schema and the quote can serialize identical lines in different key orders.
+  // Keep the cart and its fingerprint in that case: a read must not advance the account revision.
+  const refreshed = refreshSalesLimits(cart, quote);
+  const nextCart = Equal.equals(cart, refreshed) ? cart : refreshed;
   const fingerprint = scopeFingerprint({ cart: nextCart, deliveryId, paymentMethodId });
   update({ error: "", verified: { fingerprint, quote } });
-  if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
+  if (nextCart !== cart) {
     // The updated cart starts its own subscription.
     handOver(fingerprint);
     dispatch({ cart: nextCart, type: "revalidate" });
