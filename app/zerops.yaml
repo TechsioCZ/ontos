@@ -168,6 +168,7 @@ zerops:
         - sudo chown -R "$(id -u):$(id -g)" . && git config --global --add safe.directory /build/source
         # The transport carries only this commit's Git objects. Omitted paths are marked skip-worktree in the
         # package index; the materialized setup stays in place. No network fetch, hooks or repository token.
+        - tar --extract --zstd --file app/.zerops-source.tar.zst && rm app/.zerops-source.tar.zst
         - git checkout-index --all && git diff --quiet HEAD --
         # Units the CI prebuilt arrive as one archive (zerops-stage.yml); build-app.sh keeps each unit whose digest matches.
         - if [ -f app/.zerops-prebuilt.tar.zst ]; then zstd -dc app/.zerops-prebuilt.tar.zst | tar -x -C app && rm app/.zerops-prebuilt.tar.zst; fi

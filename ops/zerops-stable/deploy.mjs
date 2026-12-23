@@ -322,7 +322,7 @@ export function verifyArtifacts(directory, { release, configDigest, projectId, y
   return { manifest, manifestDigest: sha256File(join(directory, 'manifest.json')) };
 }
 
-/** push-service.sh needs bash 5, GNU find and tar, jq, curl and git; a missing one fails here, before any change. */
+/** push-service.sh needs bash 5, GNU find and tar, zstd, jq, curl and git; a missing one fails here, before any change. */
 export function assertPushTools(run = spawnSync) {
   const ok = (command, args) => run(command, args, { encoding: 'utf8' });
   const bash = ok('bash', ['-c', 'printf %s "${BASH_VERSINFO[0]}"']);
@@ -330,9 +330,9 @@ export function assertPushTools(run = spawnSync) {
   if (bash.status !== 0 || Number(bash.stdout) < 5) missing.push('bash 5 or later');
   if (ok('find', ['.', '-maxdepth', '0', '-printf', '']).status !== 0) missing.push('GNU find');
   if (!String(ok('tar', ['--version']).stdout).includes('GNU tar')) missing.push('GNU tar');
-  for (const tool of ['jq', 'curl', 'git']) if (ok(tool, ['--version']).status !== 0) missing.push(tool);
+  for (const tool of ['jq', 'curl', 'git', 'zstd']) if (ok(tool, ['--version']).status !== 0) missing.push(tool);
   if (missing.length > 0) {
-    fail(`the push needs ${missing.join(', ')} first on PATH (macOS: brew install bash findutils gnu-tar jq, then put their gnubin directories first)`);
+    fail(`the push needs ${missing.join(', ')} first on PATH (macOS: brew install bash findutils gnu-tar zstd jq, then put their gnubin directories first)`);
   }
 }
 

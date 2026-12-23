@@ -95,12 +95,12 @@ case "$setup" in
       log_error 'the app source commit differs from the requested release'
       exit 1
     fi
-    source_dir="$work/source"
+    source_dir="$work/snapshot"
     git init --quiet --template= --object-format=sha1 "$source_dir"
     {
       git rev-parse "$revision" "$revision^{tree}"
       git ls-tree -rt --full-tree --format='%(objectname)' "$revision"
-    } | git pack-objects --quiet --threads=2 "$source_dir/.git/objects/pack/pack" >/dev/null
+    } | git pack-objects --quiet --window=0 --compression=0 --no-reuse-object "$source_dir/.git/objects/pack/pack" >/dev/null
     printf '%s\n' "$revision" >"$source_dir/.git/HEAD"
     printf '%s\n' "$revision" >"$source_dir/.git/shallow"
     git -C "$source_dir" read-tree "$revision"
@@ -111,9 +111,12 @@ case "$setup" in
       ':(glob)**/.codex/**' ':(glob)**/.next/**' ':(glob)**/.cache/**' \
       app/akros-storefront/src app/akros-storefront/public app/n1-storefront/src app/n1-storefront/public \
       ':(exclude)app/akros-storefront/src/catalog-import' | git -C "$source_dir" update-index --skip-worktree -z --stdin
-    mkdir -p "$source_dir/app/scripts"
-    git show "$revision:app/scripts/install-zerops-bun.sh" >"$source_dir/app/scripts/install-zerops-bun.sh"
-    cp app/zerops.yaml app/.zerops-prebuilt.tar.zst "$source_dir/app/"
+    # Compress across the whole snapshot, rather than resetting deflate for each of the 25k+ source files.
+    # The long window decodes with stock zstd. The outer pax package is the format required by Zerops.
+    mkdir -p "$work/source/app/scripts"
+    tar -C "$source_dir" -cf - .git | zstd -q --long=27 -8 -T2 -o "$work/source/app/.zerops-source.tar.zst"
+    git show "$revision:app/scripts/install-zerops-bun.sh" >"$work/source/app/scripts/install-zerops-bun.sh"
+    cp app/zerops.yaml app/.zerops-prebuilt.tar.zst "$work/source/app/"
     ;;
   *)
     log_error "unknown zerops.yaml setup: $setup"

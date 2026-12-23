@@ -86,6 +86,7 @@ fi
 ls -A1 | sort
 `,
   tar: `#!/usr/bin/env bash
+if [ "$1" = -C ]; then exec /usr/bin/tar "$@"; fi
 previous=''
 directory=''
 for arg in "$@"; do
@@ -93,8 +94,9 @@ for arg in "$@"; do
   if [ "$previous" = -czf ]; then
     printf 'package' >"$arg"
     [ -z "$directory" ] || (cd "$directory" && command -p find . -type f) >"$RUNNER_TEMP/package-files"
-    if [ -d "$directory/.git" ]; then
-      (cd "$directory" && git checkout-index --all && git diff --quiet HEAD -- &&
+    if [ -f "$directory/app/.zerops-source.tar.zst" ]; then
+      (cd "$directory" && /usr/bin/tar --extract --zstd --file app/.zerops-source.tar.zst && rm app/.zerops-source.tar.zst &&
+        git checkout-index --all && git diff --quiet HEAD -- &&
         git rev-parse HEAD && cat app/zerops.yaml && cat app/scripts/install-zerops-bun.sh &&
         command -p find app -type f | sort) >"$RUNNER_TEMP/restored" || exit 1
     fi
@@ -672,8 +674,9 @@ it.live('ships one committed snapshot and restores only build inputs, including 
       },
     );
     expect(result.status, result.stderr).toBe(0);
-    expect(result.packageFiles.filter((file) => !file.startsWith('.git/'))).toEqual([
+    expect(result.packageFiles).toEqual([
       PREBUILT_UNITS,
+      'app/.zerops-source.tar.zst',
       'app/scripts/install-zerops-bun.sh',
       SETUP_PATH,
     ]);
