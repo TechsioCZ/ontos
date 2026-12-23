@@ -77,11 +77,11 @@ start() {
     echo "$code" >"$status.next"
     mv "$status.next" "$status"
   ) </dev/null >>"$log" 2>&1 &
-  until grep -q 'build and deploy process' "$log" || [ -e "$status" ]; do sleep 1; done
+  until grep -q 'deploy process' "$log" || [ -e "$status" ]; do sleep 1; done
   cat "$log"
-  # Once Zerops builds, the push's end is the wait's to report; before that, a push that ended failed.
-  if ! grep -q 'build and deploy process' "$log" && [ "$(cat "$status")" != 0 ]; then
-    echo "::error::the $service push failed before Zerops started building"
+  # Once Zerops accepted the deployment, the push's end is the wait's to report.
+  if ! grep -q 'deploy process' "$log" && [ "$(cat "$status")" != 0 ]; then
+    echo "::error::the $service push failed before Zerops accepted the deployment"
     return 1
   fi
 }

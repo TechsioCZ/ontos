@@ -5,7 +5,7 @@
 #
 #   ZEROPS_TOKEN=… push-service.sh <service-id> <setup> <version-name> [deployed-id-file]
 #
-# The `storefront`, `shop` and `n1` setups ship only app/zerops.yaml and the storefront the runner built
+# The `storefront`, `shop` and `n1` setups ship only the storefront the runner built
 # (scripts/zerops/build-storefront.sh): app/.zerops-storefront.tar.gz and its manifest app/.zerops-storefront.json, run
 # from the directory that build staged. Zerops unpacks it.
 #
@@ -69,8 +69,9 @@ log_error() { log "$@" >&2; }
 mkdir -p "$work/source"
 case "$setup" in
   storefront | shop | n1)
-    # A storefront setup builds nothing on Zerops: the package is its zerops.yaml and the runner's archive. No source,
-    # no Git history and no other service's files travel with it.
+    # The deploy-only endpoint takes the setup in the request, not in the web root. No build container
+    # or second packaging step between the verified Next archive and the container that will run it.
+    operation=deploy
     for file in app/zerops.yaml app/.zerops-storefront.tar.gz app/.zerops-storefront.json; do
       if [ ! -f "$file" ]; then
         log_error "the $setup push needs $file (staged by scripts/zerops/build-storefront.sh)"
@@ -78,9 +79,10 @@ case "$setup" in
       fi
     done
     mkdir -p "$work/source/app"
-    cp app/zerops.yaml app/.zerops-storefront.tar.gz app/.zerops-storefront.json "$work/source/app/"
+    cp app/.zerops-storefront.tar.gz app/.zerops-storefront.json "$work/source/app/"
     ;;
   app)
+    operation=build-and-deploy
     # The runner-built units (scripts/zerops/pack-prebuilt-units.sh). Without them the Zerops build would rebuild all
     # served units in its slow build container, so an app push without them fails here, before any Zerops call.
     if [ ! -s app/.zerops-prebuilt.tar.zst ]; then
@@ -382,12 +384,13 @@ cancel_and_fail() {
   exit 1
 }
 
-log "build and deploy request started"
+label="${operation//-/ }"
+log "$label request started"
 process="$(jq -n --rawfile yaml app/zerops.yaml --arg setup "$setup" '{zeropsYaml: $yaml, zeropsYamlSetup: $setup}' |
-  zerops_api PUT "/app-version/$version_id/build-and-deploy" -H 'content-type: application/json' -d @-)"
+  zerops_api PUT "/app-version/$version_id/$operation" -H 'content-type: application/json' -d @-)"
 process_id="$(jq -er '.id' <<<"$process")"
-log "build and deploy request ended"
-log "build and deploy process $process_id for app version $version_id"
+log "$label request ended"
+log "$label process $process_id for app version $version_id"
 # Polling only reads, so a transient answer (408, 429, 5xx, a timeout) is asked again with back-off. The deadline bounds
 # the whole wait (deploy_limit_seconds). A 5 s period lets the job end within seconds of the deploy (15 s added up to
 # 12 s per push, runs of 2026-11-15); it changes no upload rule.
@@ -438,14 +441,14 @@ while true; do
       exit 0
       ;;
     FAILED | CANCELED)
-      log_error "$setup build and deploy $status"
+      log_error "$setup $label $status"
       # The Actions log is public: print the failure fields and key names only, never the user who started it.
       jq -c '{keys: keys, actionName, finished, failReason, error, publicMeta}' <<<"$state" >&2 || true
       exit 1
       ;;
   esac
   if ((SECONDS >= deadline)); then
-    cancel_and_fail "service $service_id ($setup): build and deploy process $process_id still $status after ${deploy_limit_seconds}s (DEPLOY_LIMIT_SECONDS)"
+    cancel_and_fail "service $service_id ($setup): $label process $process_id still $status after ${deploy_limit_seconds}s (DEPLOY_LIMIT_SECONDS)"
   fi
   sleep "${DEPLOY_POLL_SECONDS:-5}"
 done

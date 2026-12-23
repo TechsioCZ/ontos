@@ -16,6 +16,7 @@ const SERVICE_ID = 'service-under-test';
 const PUSH_SERVICE_SCRIPT = 'push-service.sh';
 const TOKEN = 'test-token';
 const UPLOAD_ROUTE = 'PUT /upload';
+const DEPLOY_ONLY = 'PUT /api/rest/public/app-version/version-1/deploy';
 
 /**
  * The real `curl` against a local stand-in for the Zerops API: the shim only points the script's fixed API origin at
@@ -188,7 +189,7 @@ const runPush = (
           }
           return HttpServerResponse.empty({ status: upload.status ?? 200 });
         }
-        if (route === 'PUT /api/rest/public/app-version/version-1/build-and-deploy') {
+        if (route === DEPLOY_ONLY || route === 'PUT /api/rest/public/app-version/version-1/build-and-deploy') {
           return upload.buildAndDeploy === undefined
             ? json({ id: 'process-1' })
             : HttpServerResponse.text(upload.buildAndDeploy.body, {
@@ -625,7 +626,7 @@ const STOREFRONT_ARCHIVE = {
   'app/.zerops-storefront.tar.gz': 'archive',
 };
 
-it.live('a storefront push ships only zerops.yaml and the runner-built archive with its manifest', () =>
+it.live('deploys each storefront archive with its manifest directly, without a build or YAML in the web root', () =>
   Effect.gen(function* storefrontPackage() {
     for (const setup of ['storefront', 'shop', 'n1']) {
       const result = yield* runPush(
@@ -644,7 +645,8 @@ it.live('a storefront push ships only zerops.yaml and the runner-built archive w
         },
       );
       expect(result.status, result.stderr).toBe(0);
-      expect(result.packageFiles).toEqual(['app/.zerops-storefront.json', 'app/.zerops-storefront.tar.gz', SETUP_PATH]);
+      expect(writes(result.calls)).toEqual([ONE_EACH[0], UPLOAD_ROUTE, DEPLOY_ONLY]);
+      expect(result.packageFiles).toEqual(['app/.zerops-storefront.json', 'app/.zerops-storefront.tar.gz']);
     }
   }),
 );

@@ -17,7 +17,7 @@ const SHOP_GROUP = '::group::push shop';
 const fakePush = `#!/usr/bin/env bash
 printf '%s|%s|%s|%s|%s\\n' "$PUSH_SERVICE_NAME" "$1" "$2" "$3" "$PWD" >>"$RUNNER_TEMP/calls"
 [ "\${EARLY_FAIL_SERVICE:-}" != "$PUSH_SERVICE_NAME" ] || { echo 'upload refused'; exit 7; }
-echo 'build and deploy process test-process'
+if [ "$2" = app ]; then echo 'build and deploy process test-process'; else echo 'deploy process test-process'; fi
 sleep "\${PUSH_SECONDS:-0}"
 [ "\${FAIL_SERVICE:-}" != "$PUSH_SERVICE_NAME" ] || exit 1
 echo 'submitted-version' >"$4"
@@ -99,7 +99,7 @@ it.effect('pushes the app first and each storefront only once the app is ACTIVE 
     for (const service of ['storefront', 'shop', 'n1']) {
       const started = yield* stagePush(['start', service]);
       expect(started.status, started.stderr).toBe(0);
-      expect(started.stdout).toContain('build and deploy process');
+      expect(started.stdout).toContain('deploy process test-process');
     }
     const waited = yield* stagePush(['wait', 'storefront', 'shop', 'n1']);
     expect(waited.status, waited.stderr).toBe(0);

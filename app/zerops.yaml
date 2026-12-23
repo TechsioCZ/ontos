@@ -34,23 +34,6 @@ zerops:
           command: docker exec spicedb /usr/local/bin/grpc_health_probe -addr=localhost:50051 -tls -tls-ca-cert=/tls/grpc-cert.pem
       start: sh app/scripts/run-zerops-spicedb.sh
   - setup: storefront
-    build:
-      base: alpine/nodejs@26
-      # Built once on the GitHub runner (scripts/zerops/build-storefront.sh): tsrs typecheck, then `next build`
-      # with NEXT_TELEMETRY_DISABLED=1 and STOREFRONT_IMAGE_HOSTS empty. `storefront` and `shop` deploy the same
-      # archive: brand, key and app id are runtime service variables read per request (src/brand/index.ts; the root
-      # layout renders dynamically).
-      # The push carries the finished standalone server with its static assets and public files as
-      # app/.zerops-storefront.tar.gz, and its manifest app/.zerops-storefront.json. Zerops only checks and unpacks it:
-      # this setup, the archive digest, the Node major and CPU architecture, and no native addons (the runner is glibc,
-      # this image musl). No archive, or one that does not fit, fails the build; nothing falls back to a stale bundle.
-      buildCommands:
-        - test -f app/.zerops-storefront.tar.gz && test -f app/.zerops-storefront.json || { echo 'this push carries no prebuilt akros-storefront' >&2; exit 1; }
-        - node -e 'const m = require("./app/.zerops-storefront.json"); const digest = require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("app/.zerops-storefront.tar.gz")).digest("hex"); const major = (v) => v.split(".")[0]; if (m.setup !== "storefront" || m.package !== "akros-storefront" || m.archiveSha256 !== digest || major(m.node) !== major(process.versions.node) || m.arch !== process.arch || m.nativeAddons !== 0) { console.error("prebuilt archive does not fit this setup:", JSON.stringify(m)); process.exit(1); } console.log("prebuilt", m.package, "from", m.sourceRevision, "inputs", m.inputDigest);'
-        - mkdir -p app/.zerops/runtime && tar -xzf app/.zerops-storefront.tar.gz -C app/.zerops/runtime
-        - test -f 'app/.zerops/runtime/akros-storefront/akros-storefront/server.js'
-      deployFiles:
-        - app/.zerops/runtime/akros-storefront
     deploy:
       temporaryShutdown: false
       # A new container takes traffic once its landing answered the boot warm-up
@@ -65,6 +48,14 @@ zerops:
         retryPeriod: 10s
     run:
       base: alpine/nodejs@26
+      # The deploy-only API delivers the CI-proven standalone server directly to /var/www. Keep the
+      # archive across restarts. Verify its digest and runtime ABI before installing or serving it.
+      initCommands:
+        - test -f app/.zerops-storefront.tar.gz && test -f app/.zerops-storefront.json || { echo 'this push carries no prebuilt akros-storefront' >&2; exit 1; }
+        - node -e 'const m = require("./app/.zerops-storefront.json"); const digest = require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("app/.zerops-storefront.tar.gz")).digest("hex"); const major = (v) => v.split(".")[0]; if (m.setup !== "storefront" || m.package !== "akros-storefront" || m.archiveSha256 !== digest || major(m.node) !== major(process.versions.node) || m.arch !== process.arch || m.nativeAddons !== 0) { console.error("prebuilt archive does not fit this setup"); process.exit(1); } console.log("prebuilt", m.package, "from", m.sourceRevision, "inputs", m.inputDigest);'
+        - rm -rf app/.zerops/runtime.next && mkdir -p app/.zerops/runtime.next && tar -xzf app/.zerops-storefront.tar.gz -C app/.zerops/runtime.next
+        - test -s 'app/.zerops/runtime.next/akros-storefront/akros-storefront/server.js'
+        - rm -rf app/.zerops/runtime && mv app/.zerops/runtime.next app/.zerops/runtime
       ports:
         - port: 3070
           protocol: tcp
@@ -88,21 +79,6 @@ zerops:
   # http://app:3000, like the AKROS storefront and the shop; its config reader accepts plain http only for loopback
   # and for exactly that origin.
   - setup: n1
-    build:
-      base: alpine/nodejs@26
-      # Built once on the GitHub runner (scripts/zerops/build-storefront.sh): tsrs typecheck, then `next build`
-      # with NEXT_TELEMETRY_DISABLED=1; every other N1 setting is a runtime variable read per request.
-      # The push carries the finished standalone server with its static assets and public files as
-      # app/.zerops-storefront.tar.gz, and its manifest app/.zerops-storefront.json. Zerops only checks and unpacks it:
-      # this setup, the archive digest, the Node major and CPU architecture, and no native addons (the runner is glibc,
-      # this image musl). No archive, or one that does not fit, fails the build; nothing falls back to a stale bundle.
-      buildCommands:
-        - test -f app/.zerops-storefront.tar.gz && test -f app/.zerops-storefront.json || { echo 'this push carries no prebuilt n1-storefront' >&2; exit 1; }
-        - node -e 'const m = require("./app/.zerops-storefront.json"); const digest = require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("app/.zerops-storefront.tar.gz")).digest("hex"); const major = (v) => v.split(".")[0]; if (m.setup !== "n1" || m.package !== "n1-storefront" || m.archiveSha256 !== digest || major(m.node) !== major(process.versions.node) || m.arch !== process.arch || m.nativeAddons !== 0) { console.error("prebuilt archive does not fit this setup:", JSON.stringify(m)); process.exit(1); } console.log("prebuilt", m.package, "from", m.sourceRevision, "inputs", m.inputDigest);'
-        - mkdir -p app/.zerops/runtime && tar -xzf app/.zerops-storefront.tar.gz -C app/.zerops/runtime
-        - test -f 'app/.zerops/runtime/n1-storefront/n1-storefront/server.js'
-      deployFiles:
-        - app/.zerops/runtime/n1-storefront
     deploy:
       temporaryShutdown: false
       # A new container takes traffic once its landing answered the boot warm-up
@@ -116,6 +92,14 @@ zerops:
         retryPeriod: 10s
     run:
       base: alpine/nodejs@26
+      # The deploy-only API delivers the CI-proven standalone server directly to /var/www. Keep the
+      # archive across restarts. Verify its digest and runtime ABI before installing or serving it.
+      initCommands:
+        - test -f app/.zerops-storefront.tar.gz && test -f app/.zerops-storefront.json || { echo 'this push carries no prebuilt n1-storefront' >&2; exit 1; }
+        - node -e 'const m = require("./app/.zerops-storefront.json"); const digest = require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("app/.zerops-storefront.tar.gz")).digest("hex"); const major = (v) => v.split(".")[0]; if (m.setup !== "n1" || m.package !== "n1-storefront" || m.archiveSha256 !== digest || major(m.node) !== major(process.versions.node) || m.arch !== process.arch || m.nativeAddons !== 0) { console.error("prebuilt archive does not fit this setup"); process.exit(1); } console.log("prebuilt", m.package, "from", m.sourceRevision, "inputs", m.inputDigest);'
+        - rm -rf app/.zerops/runtime.next && mkdir -p app/.zerops/runtime.next && tar -xzf app/.zerops-storefront.tar.gz -C app/.zerops/runtime.next
+        - test -s 'app/.zerops/runtime.next/n1-storefront/n1-storefront/server.js'
+        - rm -rf app/.zerops/runtime && mv app/.zerops/runtime.next app/.zerops/runtime
       ports:
         - port: 3071
           protocol: tcp

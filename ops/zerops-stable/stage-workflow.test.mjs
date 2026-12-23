@@ -13,6 +13,43 @@ const { parse } = createRequire(new URL('../../app/package.json', import.meta.ur
 const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-stage.yml', import.meta.url), 'utf8'));
 const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
 
+test('deploy-only containers install the right standalone server, never a partial or mismatched one', (t) => {
+  const { zerops } = parse(readFileSync(new URL('../../app/zerops.yaml', import.meta.url), 'utf8'));
+  for (const [setup, name] of [['storefront', 'akros-storefront'], ['n1', 'n1-storefront']]) {
+    const root = mkdtempSync(join(tmpdir(), 'ontos-direct-deploy-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const commands = zerops.find((entry) => entry.setup === setup).run.initCommands;
+    const init = () => spawnSync('sh', ['-ec', commands.join('\n')], { cwd: root, encoding: 'utf8' });
+    const app = join(root, 'app');
+    const archive = join(app, '.zerops-storefront.tar.gz');
+    const manifest = join(app, '.zerops-storefront.json');
+    const server = join(name, name, 'server.js');
+    const live = join(app, '.zerops/runtime', server);
+    mkdirSync(app);
+    mkdirSync(join(root, name, name), { recursive: true });
+    writeFileSync(join(root, server), 'tested');
+    execFileSync('tar', ['-czf', archive, name], { cwd: root });
+    const record = (overrides = {}) => writeFileSync(manifest, JSON.stringify({
+      setup, package: name, arch: process.arch, node: process.versions.node, nativeAddons: 0,
+      archiveSha256: createHash('sha256').update(readFileSync(archive)).digest('hex'), ...overrides,
+    }));
+    for (const wrong of [{ setup: 'wrong' }, { node: '0.0.0' }, { arch: 'wrong' }, { nativeAddons: 1 }]) {
+      record(wrong);
+      assert.notEqual(init().status, 0);
+      assert.ok(!existsSync(live));
+    }
+    record();
+    const installed = init();
+    assert.equal(installed.status, 0, installed.stderr);
+    writeFileSync(live, 'interrupted');
+    assert.equal(init().status, 0);
+    assert.equal(readFileSync(live, 'utf8'), 'tested');
+    writeFileSync(archive, 'truncated');
+    assert.notEqual(init().status, 0);
+    assert.equal(readFileSync(live, 'utf8'), 'tested');
+  }
+});
+
 test('stage takes only the selected proven Next server, with its own build id and the checkout configuration', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'ontos-proven-front-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
