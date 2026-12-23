@@ -9,6 +9,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 
 // <generated-governed-http-api-imports>
 import { AcceptedOrdersApi } from './apis/accepted-orders.ts';
+import { OrderSummariesApi } from './apis/order-summaries.ts';
 import { BuyerInvoicesApi } from '@app/commerce-order-contracts/buyer-invoices';
 import { CancelOrderCommitmentActionApi } from './apis/cancel-order-commitment-action.ts';
 import { CommitOrderActionApi } from './apis/commit-order-action.ts';
@@ -55,6 +56,7 @@ export const commerceOrderApi = HttpApi.make('CommerceOrderApi')
   .addHttpApi(commerceOrderFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(AcceptedOrdersApi)
+  .addHttpApi(OrderSummariesApi)
   .addHttpApi(BuyerInvoicesApi)
   .addHttpApi(CancelOrderCommitmentActionApi)
   .addHttpApi(CommitOrderActionApi)

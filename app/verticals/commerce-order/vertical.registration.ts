@@ -5,8 +5,10 @@ import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceOrderManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { acceptedOrdersRead } from './src/api/accepted-orders.read.ts';
+import { orderSummariesRead } from './src/api/order-summaries.read.ts';
 import { buyerInvoicesRead } from './src/api/buyer-invoices.read.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
+import { cancelUnshippedAction } from './src/actions/cancel-unshipped.action.ts';
 import { commitOrderAction } from './src/actions/commit-order.action.ts';
 import { completeOrderApprovalConsumptionAction } from './src/actions/complete-order-approval-consumption.action.ts';
 import { completeOrderPreparationAction } from './src/actions/complete-order-preparation.action.ts';
@@ -25,6 +27,7 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
     cancelOrderCommitmentAction,
+    cancelUnshippedAction,
     commitOrderAction,
     completeOrderApprovalConsumptionAction,
     completeOrderPreparationAction,
@@ -47,6 +50,7 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
       'order-commitment-state': () => import('./src/api/order-commitment-state-client.ts'),
       'order-detail': () => import('./src/api/order-detail-client.ts'),
       'order-finalization-work': () => import('./src/api/order-finalization-work-client.ts'),
+      'order-summaries': () => import('./src/api/order-summaries-client.ts'),
       'prepared-order-approval-binding': () =>
         import('@app/commerce-order-contracts/prepared-order-approval-binding/client'),
       'prepared-order-pricing-binding': () =>
@@ -81,6 +85,7 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
   reads: [
     // <generated-module-registration-reads>
     acceptedOrdersRead,
+    orderSummariesRead,
     buyerInvoicesRead,
     marketAffectedUseRead,
     orderDetailRead,
