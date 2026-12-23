@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
+import { Config, ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { parse } from 'yaml';
 
@@ -11,7 +11,7 @@ import {
   localStorefrontValues,
 } from './local-environment-values.mts';
 import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
-import { ChannelRouteLimitsSchema } from '@app/commerce-storefront-api-contracts/deployment';
+import { channelRouteOwnerAttempts, ChannelRouteLimitsSchema } from '@app/commerce-storefront-api-contracts/deployment';
 
 const spiceDbGrpcPort = '50052';
 const spiceDbHttpPort = '8444';
@@ -183,6 +183,14 @@ it.effect('derives no identity URL from a remote, malformed or missing runtime U
   }),
 );
 
+const decodeRouteLimits = Schema.decodeUnknownSync(Schema.fromJsonString(ChannelRouteLimitsSchema));
+const checkListingBudget = (limits: typeof ChannelRouteLimitsSchema.Type) => {
+  expect(limits['search.list'].deadlineMillis).toBeGreaterThanOrEqual(
+    limits['retail-product-price.read'].deadlineMillis,
+  );
+  expect(limits['search.list'].maxOwnerAttempts).toBeGreaterThanOrEqual(channelRouteOwnerAttempts('search.list'));
+};
+
 it.effect('writes storefront defaults the Shell reads back from dotenv, and keeps configured values', () =>
   Effect.gen(function* storefrontDefaults() {
     const values = localStorefrontValues([]);
@@ -202,6 +210,7 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
       Schema.fromJsonString(ChannelRouteLimitsSchema),
       'ONTOS_STOREFRONT_ROUTE_LIMITS',
     ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
+    checkListingBudget(routeLimits);
     expect(routeLimits['context.read'].maxOwnerAttempts).toBe(2);
     for (const key of ['products.detail', 'contents.read', 'contents.list'] as const) {
       expect(routeLimits[key].maxOwnerAttempts).toBe(51);
@@ -232,7 +241,7 @@ it('keeps the route limits of the environment template complete, because a missi
     .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
   expect(line).toBeDefined();
   const value = line?.slice('ONTOS_STOREFRONT_ROUTE_LIMITS='.length) ?? '';
-  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
+  checkListingBudget(decodeRouteLimits(value));
 });
 
 it('keeps the deployed Zerops app route limits sufficient for every storefront route', () => {
@@ -248,5 +257,5 @@ it('keeps the deployed Zerops app route limits sufficient for every storefront r
   const { zerops } = Schema.decodeUnknownSync(deployment)(parse(contents));
   const app = zerops.find(({ setup }) => setup === 'app');
   const value = app?.run.envVariables['ONTOS_STOREFRONT_ROUTE_LIMITS'];
-  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
+  checkListingBudget(decodeRouteLimits(value));
 });
