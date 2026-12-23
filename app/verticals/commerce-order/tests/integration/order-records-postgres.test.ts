@@ -22,6 +22,7 @@ import { readAcceptedOrderPage, readAcceptedOrders } from '../../src/services/ac
 import { makeOrderInvoiceImport, readBuyerInvoices } from '../../src/services/order-invoice-persistence.ts';
 import {
   computeOrderBundleHash,
+  hashOrderIdentity,
   makeOrderCommitmentPersistence,
 } from '../../src/services/order-commitment-persistence.ts';
 import { allocateOrderNumber } from '../../src/services/order-number.ts';
@@ -57,6 +58,10 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
   snapshot: Partial<typeof OrderAcceptanceBundleSchema.Encoded> = {},
 ) {
   const scope = [tenantId, order.legalEntityId];
+  const { bundleHash: _originalHash, ...identity } = snapshot;
+  const bundleHash = yield* hashOrderIdentity(
+    yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(JSON.stringify(identity)),
+  );
   yield* admin.unsafe(
     'insert into commerce_order.acceptance_bundles(tenant_id,legal_entity_id,bundle_id,buyer_principal_id,approval_request_id,bundle_hash,snapshot) values($1,$2,$3,$4,$5,$6,$7::jsonb)',
     [
@@ -64,13 +69,13 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
       `bundle-${order.key}`,
       order.buyerPrincipalId,
       `request-${order.key}`,
-      'a'.repeat(64),
-      JSON.stringify(snapshot),
+      bundleHash,
+      JSON.stringify({ ...identity, bundleHash }),
     ],
   );
   yield* admin.unsafe(
     "insert into commerce_order.commitment_attempts(tenant_id,legal_entity_id,attempt_id,bundle_id,bundle_hash,buyer_principal_id,commitment_correlation_id,created_at,updated_at,revision,status) values($1,$2,$3,$4,$5,$6,$3,now(),now(),1,'READY')",
-    [...scope, `attempt-${order.key}`, `bundle-${order.key}`, 'a'.repeat(64), order.buyerPrincipalId],
+    [...scope, `attempt-${order.key}`, `bundle-${order.key}`, bundleHash, order.buyerPrincipalId],
   );
   const columns = order.orderNumber === undefined ? '' : ',order_number,committed_at';
   const parameters = order.orderNumber === undefined ? '' : ',$7,$8';

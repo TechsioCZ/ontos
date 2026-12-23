@@ -4,6 +4,7 @@ import { DirectBindingSchema } from '../../shared/domain/direct-order.ts';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 import { OrderRefSchema } from '../../shared/resources/order.ts';
 import { acceptanceBundles, committedOrders } from '../db/schema.ts';
+import { hashOrderIdentity } from './order-commitment-persistence.ts';
 import { decodeDirectBundle } from './direct-order-persistence.ts';
 
 export const acceptedOrderColumns = {
@@ -34,9 +35,14 @@ export interface StoredAcceptedOrder {
   readonly tenantId: string;
 }
 
+const legacyVersion = 'order-acceptance-bundle.v1';
 const VersionSchema = Schema.Struct({
-  bundleVersion: Schema.Literals(['order-acceptance-bundle.v1', 'order-acceptance-bundle.v2']),
+  bundleVersion: Schema.Literals([legacyVersion, 'order-acceptance-bundle.v2']),
 });
+const LegacyIdentitySchema = Schema.StructWithRest(
+  Schema.Struct({ bundleHash: Schema.String, bundleVersion: Schema.Literal(legacyVersion) }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
 const TimesSchema = Schema.Struct({
   acceptedAt: Schema.DateTimeUtcFromString,
   committedAt: Schema.DateTimeUtcFromString,
@@ -67,8 +73,14 @@ export const acceptedOrderOf = Effect.fn('AcceptedOrder.read')(function* accepte
     return yield* invalid();
   }
   const common = { ...times, orderNumber: row.orderNumber, orderRef };
-  if (bundleVersion === 'order-acceptance-bundle.v1') {
-    if (row.submissionId !== null) {
+  if (bundleVersion === legacyVersion) {
+    // Hash the original JSON without imposing today's projection shape on historical optional fields.
+    const { bundleHash, ...identity } = yield* Schema.decodeUnknownEffect(LegacyIdentitySchema)(row.bundle);
+    if (
+      row.submissionId !== null ||
+      bundleHash !== row.bundleHash ||
+      (yield* hashOrderIdentity(identity)) !== row.bundleHash
+    ) {
       return yield* invalid();
     }
     return { ...common, bundle: row.bundle, bundleVersion } as const;

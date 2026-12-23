@@ -2,6 +2,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { DirectBundleSchema } from '../../shared/domain/direct-order.ts';
 import { OrderAcceptanceBundleSchema } from '../../shared/domain/order-commitment.ts';
+import { computeOrderBundleHash } from '../../src/services/order-commitment-persistence.ts';
 import { acceptedOrderExport } from '../../src/services/accepted-order-export.ts';
 import { orderStaffIndexEntry } from '../../src/services/order-staff-index.service.ts';
 import { staffRow } from '../../src/services/order-staff-records.ts';
@@ -64,7 +65,8 @@ it.effect('reads a Guest by its persisted number and rejects detached or tampere
 
 it.effect('reads a v1 proposal and keeps its approval state separate from the assigned number', () =>
   Effect.gen(function* legacy() {
-    const { bundle } = makeGatewayConsumptionState(gatewayQuotation, gatewayConfirmation);
+    const { bundle: source } = makeGatewayConsumptionState(gatewayQuotation, gatewayConfirmation);
+    const bundle = { ...source, bundleHash: yield* computeOrderBundleHash(source) };
     const acceptedAt = DateTime.formatIso(bundle.orderCommitmentTime);
     const row = {
       attemptId: 'legacy',
@@ -82,6 +84,7 @@ it.effect('reads a v1 proposal and keeps its approval state separate from the as
     };
     const staff = yield* staffRow(row);
     const exported = yield* acceptedOrderExport(row);
+    expect(yield* Effect.isFailure(staffRow({ ...row, bundleHash: 'f'.repeat(64) }))).toBe(true);
     expect(staff.record).toMatchObject({
       number: orderNumber,
       orderRef,

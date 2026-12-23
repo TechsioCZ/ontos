@@ -213,6 +213,7 @@ const storedPage = Effect.fn('AcceptedOrders.read')(function* readAcceptedOrders
             eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
             eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
             eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
+            eq(acceptanceBundles.bundleHash, commitmentAttempts.bundleHash),
           ),
         )
         .where(selected)

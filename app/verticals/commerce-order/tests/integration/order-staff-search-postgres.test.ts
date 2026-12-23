@@ -1,3 +1,4 @@
+import { hashOrderIdentity } from '../../src/services/order-commitment-persistence.ts';
 import { DATABASE_POOLS, loadDatabaseConnectionPair, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
@@ -206,17 +207,19 @@ describe('Order staff search entries on native PostgreSQL', () => {
         database.inScope(company, (transaction, raw) =>
           Effect.gen(function* prepareAttempt() {
             const bundleId = `bundle-${attemptId}`;
+            const identity = bundleSnapshot(tenantId);
+            const bundleHash = yield* hashOrderIdentity(identity);
             const requestId = `request-${attemptId}`;
             yield* raw.execute(
               sql`insert into commerce_order.acceptance_bundles
                     (tenant_id, legal_entity_id, bundle_id, buyer_principal_id, approval_request_id, bundle_hash, snapshot)
                   values (${tenantId}::uuid, ${legalEntityId}::uuid, ${bundleId}, ${principalId}::uuid,
-                          ${requestId}, ${'a'.repeat(64)}, ${JSON.stringify(bundleSnapshot(tenantId))}::jsonb)`,
+                          ${requestId}, ${bundleHash}, ${JSON.stringify({ ...identity, bundleHash })}::jsonb)`,
             );
             yield* transaction.insert(commitmentAttempts).values({
               ...ownerScope,
               attemptId,
-              bundleHash: 'a'.repeat(64),
+              bundleHash,
               bundleId,
               buyerPrincipalId: principalId,
               commitmentCorrelationId: `correlation-${attemptId}`,
