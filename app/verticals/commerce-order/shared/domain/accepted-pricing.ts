@@ -59,13 +59,36 @@ const timely = (issued: string, verified: string, expires: string, time: string,
   millis(now) < millis(expires) &&
   millis(expires) - millis(issued) <= 30_000;
 
+const matchesConfiguration = (
+  configuration: (typeof PricingQuotationBindingSchema.Type)['lines'][number]['selection']['configuration'],
+  choices: DirectBundle['purchase']['lines'][number]['configuration'],
+) => {
+  if (configuration === undefined) {
+    return choices.length === 0;
+  }
+  const { definition } = configuration;
+  return (
+    choices.length > 0 &&
+    choices.length === configuration.choices.length &&
+    choices.every(
+      (choice) =>
+        choice.definition.id === definition.resourceRef.resourceId &&
+        choice.definition.revision === definition.revision &&
+        configuration.choices.some(
+          ({ choiceKey, unit, value }) =>
+            choiceKey === choice.choiceKey && value === choice.value && unit?.resourceRef.resourceId === choice.unit,
+        ),
+    )
+  );
+};
+
 export const preparedPricingOf = (bundle: DirectBundle): typeof PreparedPricingSchema.Type | undefined => {
   if (bundle.preparedPricing === undefined) {
     return bundle.preparedPricing;
   }
   const {
     preparedPricing: frozen,
-    purchase: { buyer, currency, legalEntityId, lines, tenantId },
+    purchase: { buyer, channel, currency, legalEntityId, lines, market, tenantId },
   } = bundle;
   const { purchase } = frozen;
   const { subject } = purchase;
@@ -80,6 +103,8 @@ export const preparedPricingOf = (bundle: DirectBundle): typeof PreparedPricingS
     subjectMatches &&
     purchase.tenantId === tenantId &&
     purchase.commercialScope.sellingLegalEntityId === legalEntityId &&
+    purchase.commercialScope.marketId === market.id &&
+    purchase.commercialScope.channelId === channel.id &&
     purchase.currencyCode === currency &&
     currency === 'CZK' &&
     purchase.lines.length === lines.length &&
@@ -93,7 +118,7 @@ export const preparedPricingOf = (bundle: DirectBundle): typeof PreparedPricingS
           selection.packageOption?.contentRevision.revision === line.packageOption?.content.revision &&
           selection.setComposition?.revision === line.set?.composition.revision &&
           selection.setComposition?.resourceRef.resourceId === line.set?.composition.id &&
-          Boolean(selection.configuration) === Boolean(line.configuration.length) &&
+          matchesConfiguration(selection.configuration, line.configuration) &&
           quantity.amount === line.quantity &&
           quantity.unitRef.resourceId === line.unit,
       ),

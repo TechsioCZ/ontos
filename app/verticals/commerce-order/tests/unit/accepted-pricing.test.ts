@@ -4,6 +4,7 @@ import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/do
 import { Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
+  preparedPricingOf,
   PreparedPricingSchema,
   AcceptedPricingSchema,
   isAcceptedPricingValid,
@@ -50,6 +51,7 @@ const quotedOrder = () => {
       principalId: terms.decision.purchasingContext.actor.principalId,
       profileId: candidate.subject.subjectRef.resourceId,
     },
+    channel: { ...base.channel, id: candidate.commercialScope.channelId },
     legalEntityId: candidate.commercialScope.sellingLegalEntityId,
     lines: [
       {
@@ -60,6 +62,7 @@ const quotedOrder = () => {
         variant: { ...line.variant, id: item.selection.variantRef.resourceId },
       },
     ],
+    market: { ...base.market, id: candidate.commercialScope.marketId },
     tenantId: candidate.tenantId,
   });
   const original = acceptedCommercial(purchase);
@@ -232,4 +235,67 @@ it('keeps v1 buyer identity mandatory and allows a Guest only on the direct bind
   };
   expect(Option.isNone(decode(approved))).toBe(true);
   expect(Option.isSome(decode({ ...approved, buyerPrincipalId }))).toBe(true);
+});
+
+it('binds prepared pricing to the exact market, channel and configured choices', () => {
+  const { bundle } = quotedOrder();
+  const { preparedPricing, purchase } = bundle;
+  for (const key of ['market', 'channel'] as const) {
+    expect(
+      preparedPricingOf({ ...bundle, purchase: { ...purchase, [key]: { ...purchase[key], id: 'other' } } }),
+    ).toBeUndefined();
+  }
+  const [line] = purchase.lines;
+  const definition = { ...line.product, kind: 'ConfigurationDefinition' as const, revision: 3 };
+  const length = { choiceKey: 'length', definition, unit: line.unit, value: '30' };
+  const finish = { choiceKey: 'finish', definition, value: 'red' };
+  const frozen = Schema.decodeUnknownSync(PreparedPricingSchema)({
+    ...preparedPricing,
+    purchase: {
+      ...preparedPricing.purchase,
+      lines: preparedPricing.purchase.lines.map((item) => ({
+        ...item,
+        selection: {
+          ...item.selection,
+          configuration: {
+            choices: [
+              { choiceKey: 'finish', value: 'red' },
+              {
+                choiceKey: 'length',
+                unit: { resourceRef: { ...item.quantity.unitRef, resourceType: 'commerce.catalog.unit' }, revision: 1 },
+                value: '30',
+              },
+            ],
+            definition: {
+              resourceRef: { ...item.selection.productRef, resourceType: 'commerce.catalog.configuration-definition' },
+              revision: 3,
+            },
+            productRef: item.selection.productRef,
+            variantRef: item.selection.variantRef,
+          },
+        },
+      })),
+    },
+  });
+  const match = (configuration: readonly (typeof length | typeof finish)[]) =>
+    preparedPricingOf({
+      ...bundle,
+      preparedPricing: frozen,
+      purchase: Schema.decodeUnknownSync(Schema.toType(AcceptedPurchaseSchema))({
+        ...purchase,
+        lines: [{ ...line, configuration }],
+      }),
+    });
+  expect(match([length, finish])).toBe(frozen);
+  expect(match([length])).toBeUndefined();
+  for (const change of [
+    { choiceKey: 'width' },
+    { unit: 'other' },
+    { value: '50' },
+    { definition: { ...definition, id: 'other' } },
+    { definition: { ...definition, revision: 4 } },
+  ]) {
+    const changed = { ...length, ...change };
+    expect(match([changed, { ...finish, definition: changed.definition }])).toBeUndefined();
+  }
 });

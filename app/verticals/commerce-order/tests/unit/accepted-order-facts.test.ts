@@ -62,6 +62,7 @@ it.effect('keeps cuts of the same variant distinct when price rows arrive in rev
       ...raw.lines[0],
       configuration: [
         {
+          choiceKey: 'length',
           definition: { id: 'cut', kind: 'ConfigurationDefinition', owner: 'catalog', revision: 1, tenantId },
           unit: 'cm',
           value,

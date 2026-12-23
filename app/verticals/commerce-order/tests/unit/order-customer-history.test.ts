@@ -1,4 +1,5 @@
-import { Data, DateTime, Effect } from 'effect';
+import { Data, DateTime, Effect, Schema } from 'effect';
+import { AcceptedPurchaseSchema } from '../../shared/domain/accepted-purchase.ts';
 import { expect, it } from 'effect-rstest';
 import { orderCustomerHistory } from '../../src/services/order-customer-history.ts';
 import { acceptedPurchase } from '../support/accepted-purchase.ts';
@@ -98,6 +99,13 @@ it.effect('propagates unavailable owner reads', () =>
   }),
 );
 
+const catalogRef = (type: string, resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: `commerce.catalog.${type}`,
+  tenantId: subject.tenantId,
+});
+
 it.effect('releases only the historical selection and requested measure for Cart', () =>
   Effect.gen(function* repeat() {
     const history = orderCustomerHistory([retail], subject, principal, () => Effect.succeed(grant));
@@ -112,8 +120,13 @@ it.effect('releases only the historical selection and requested measure for Cart
         freshness: { observedAt: grant.observedAt, sourceRevision: grant.sourceRevision, status: 'CURRENT' },
         lines: [
           {
-            catalogSelection: { configuration: [], product: line.product, variant: line.variant },
-            requestedQuantity: { unit: 'pcs', value: '1' },
+            catalogSelection: {
+              configuration: { kind: 'NONE' },
+              productRef: catalogRef('product', line.product.id),
+              variantKind: 'ATOMIC',
+              variantRef: catalogRef('variant', line.variant.id),
+            },
+            requestedQuantity: { unitRef: catalogRef('unit', 'pcs'), value: '1' },
             sourceLineRef: 'line-1',
           },
         ],
@@ -134,5 +147,68 @@ it.effect('stops before protected detail when the owner cannot establish visibil
     });
     expect(yield* history.getCustomerFacingDetail(retail.orderRef)).toEqual(missing);
     expect(views).toEqual(['DETAIL_AUTHORIZATION']);
+  }),
+);
+
+it.effect('preserves configured packaged set intent and its pinned revisions', () =>
+  Effect.gen(function* configured() {
+    const { purchase } = retail.bundle;
+    const [line] = purchase.lines;
+    const source = <K extends string>(kind: K, revision: number) => ({ ...line.product, id: kind, kind, revision });
+    const definition = source('ConfigurationDefinition', 3);
+    const configuredLine = {
+      ...line,
+      configuration: [
+        { choiceKey: 'finish', definition, value: 'red' },
+        { choiceKey: 'length', definition, unit: 'cm', value: '30' },
+      ],
+      packageOption: {
+        content: source('PackageContent', 4),
+        option: source('PackageOption', 2),
+        quantity: '5',
+        unit: 'pcs',
+      },
+      set: { components: [line], composition: source('SetComposition', 7) },
+    } as const;
+    const history = orderCustomerHistory(
+      [
+        {
+          ...retail,
+          bundle: {
+            purchase: Schema.decodeUnknownSync(Schema.toType(AcceptedPurchaseSchema))({
+              ...purchase,
+              lines: [configuredLine],
+            }),
+          },
+        },
+      ],
+      subject,
+      principal,
+      () => Effect.succeed(grant),
+    );
+    const contentRevision = { revision: '4', sourceRef: catalogRef('package-definition', 'PackageContent') };
+    expect(yield* history.getForRepeat(retail.orderRef)).toMatchObject({
+      outcome: 'FOUND',
+      value: {
+        lines: [
+          {
+            catalogSelection: {
+              configuration: {
+                definitionRevision: {
+                  revision: '3',
+                  sourceRef: catalogRef('configuration-definition', 'ConfigurationDefinition'),
+                },
+                kind: 'CONFIGURED',
+                value: { finish: 'red', length: { unit: 'cm', value: '30' } },
+              },
+              packageOption: { contentRevision, packageOptionRef: catalogRef('package-option', 'PackageOption') },
+              setCompositionRevision: { revision: '7', sourceRef: catalogRef('set-composition', 'SetComposition') },
+              variantKind: 'SET',
+            },
+            requestedQuantity: { packageContentBasis: contentRevision, unitRef: catalogRef('unit', 'pcs'), value: '1' },
+          },
+        ],
+      },
+    });
   }),
 );
