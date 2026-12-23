@@ -422,7 +422,11 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                     ) {
                       expect(value.A_Expr).toMatchObject({
                         name: [{ String: { sval: '->>' } }],
-                        rexpr: { A_Const: { sval: { sval: 'sourceInputFingerprint' } } },
+                        rexpr: {
+                          A_Const: {
+                            sval: { sval: expect.stringMatching(/^(?:sourceInputFingerprint|suppliedFactsDiffer)$/u) },
+                          },
+                        },
                       });
                     }
                   }

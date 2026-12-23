@@ -157,8 +157,8 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       shell.providerUserId,
     );
     const systemId = randomUUID();
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-      values(${systemId},${tenantId},'system','active','INTERNAL_C14 actual Pricing route worker')`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+      values(${systemId},${tenantId},'system','active','INTERNAL_C14 actual Pricing route worker', ${workerKey})`;
     yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
       select ${tenantId}, module_key, 'active'
       from unnest(${snapshot.composition.modules.map((module) => module.moduleId)}::text[]) as active(module_key)`;

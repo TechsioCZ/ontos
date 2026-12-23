@@ -25,11 +25,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-import {
-  makeSystemPrincipalContextResolver,
-  parseDatabaseConnectionPair,
-  registerSystemWorkload,
-} from '@app/core-runtime';
+import { parseDatabaseConnectionPair } from '@app/core-runtime';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
@@ -329,7 +325,7 @@ const readSymmyDemoSourceWriterCandidates = (workloadKey: string) =>
     return yield* Schema.decodeUnknownEffect(SymmyDemoSourceWriterCandidatesSchema)(candidates);
   });
 
-/** Active native bindings establish the candidate set; Core revalidates the selected identity as a trusted worker. */
+/** Discover IDs only. A company receiver binding is not authority to assume the worker’s identity. */
 export const resolveSymmyDemoSourceWriter = (workloadKey: string, excludedBindingIds: readonly string[] = []) =>
   Effect.gen(function* resolveWriter() {
     const candidates = yield* readSymmyDemoSourceWriterCandidates(workloadKey);
@@ -337,13 +333,7 @@ export const resolveSymmyDemoSourceWriter = (workloadKey: string, excludedBindin
       workloadKey,
       filterReceiverCandidates(candidates, excludedBindingIds),
     );
-    const executor = yield* makeWithDefaults({ relations: coreRelations });
-    return yield* makeSystemPrincipalContextResolver({ executor }).resolve({
-      principalId,
-      registration: registerSystemWorkload({ allowServicePrincipal: true, jobKey: workloadKey }),
-      runReference: 'akros-demo-company-source-writer',
-      tenantId,
-    });
+    return { principalId };
   });
 
 export const symmyDemoObsoleteReceiverBindingIds = (partyId: string, commerceId: string, key: string) =>

@@ -362,3 +362,48 @@ it.effect('lets a handler ask the gate about its own request only, never about a
     expect(transaction).toBeDefined();
   }),
 );
+
+it.effect('prepares the companion grant outside SQL and uses only its transaction recheck in the handler', () =>
+  Effect.gen(function* companionGrant() {
+    const bound = boundGate();
+    const companion = { carrier: recordScopedAction.descriptor, legalEntityScope: 'optional' as const };
+    const stages: string[] = [];
+    const asking = defineAction(
+      { ...fixtureDescriptor(DECLARED), accessCompanion: () => companion, accessDeclaration: declarationOf(DECLARED) },
+      Effect.fn('CompanionGrant.handle')(function* handle(payload, context) {
+        const answer = yield* context.decideOwnAccess?.(companion) ?? Effect.die('Missing companion gate');
+        expect(answer.outcome).toBe('DENIED');
+        return { total: payload.amount };
+      }),
+      noServices,
+    );
+    const { exit } = yield* runFixture({
+      accessDecision: {
+        ...bound,
+        decide: () => Effect.die('Unprepared remote check'),
+        prepare: (question) =>
+          Effect.gen(function* prepare() {
+            const secondary = question.carrier === companion.carrier;
+            if (secondary) {
+              stages.push('prepare');
+            }
+            const decision = yield* bound.decide({ ...question, carrier: declaredAction.descriptor });
+            expect(decision.outcome).toBe('ALLOWED');
+            return {
+              decision,
+              recheck: (now, transaction) => {
+                if (secondary) {
+                  stages.push('recheck');
+                  expect(transaction).toBeDefined();
+                }
+                return bound.decide({ ...question, now }, transaction);
+              },
+            };
+          }),
+      },
+      registration: asking,
+    });
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(stages).toEqual(['prepare', 'recheck']);
+  }),
+);

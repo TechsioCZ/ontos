@@ -496,9 +496,21 @@ it.live(
         expect(audit).toHaveLength(4);
         expect(audit).toEqual(
           expect.arrayContaining([
-            { ...refused, evidence: { actionKey: storefrontActionKey }, target: 'shop-b' },
-            { ...refused, evidence: { actionKey: storefrontActionKey }, target: 'shop-missing' },
-            { ...refused, evidence: { actionKey: tenantActionKey }, target: null },
+            {
+              ...refused,
+              evidence: { actionKey: storefrontActionKey, reasonCodes: ['deny.insufficient_grant'] },
+              target: 'shop-b',
+            },
+            {
+              ...refused,
+              evidence: { actionKey: storefrontActionKey, reasonCodes: ['deny.insufficient_grant'] },
+              target: 'shop-missing',
+            },
+            {
+              ...refused,
+              evidence: { actionKey: tenantActionKey, reasonCodes: ['deny.insufficient_grant'] },
+              target: null,
+            },
             {
               eventType: 'action.executed',
               evidence: {

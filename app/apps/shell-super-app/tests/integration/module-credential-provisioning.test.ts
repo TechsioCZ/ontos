@@ -1349,6 +1349,7 @@ it.live('refuses any change to a principal platform role in the database, even b
           platformRole: 'access_release_actor',
           principalId: releaseActor,
           status: 'active' as const,
+          systemWorkloadKey: 'core.access-release',
           tenantId,
         },
         {

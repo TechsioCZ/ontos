@@ -9,7 +9,7 @@ import {
 } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { and, eq, like } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 
 import { SetSourceProductVisibilityPayloadSchema } from '../../shared/domain/source-product-visibility.ts';
 import {
@@ -27,7 +27,6 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 
 const enrollment = defineDatabaseIdentityEnrollment([]);
@@ -90,20 +89,25 @@ const rulesOf = (fixture: GuestVisibilityFixture, productId: string) =>
 /** Retires one rule of the fixture's Tenant, as the administration routine of the owner would. */
 const retire = (sealed: GuestVisibilityDatabases, fixture: GuestVisibilityFixture, stableRuleId: string) =>
   sealed.admin.transaction((transaction) =>
-    installOperationalScope(transaction, fixture.scope, enrollment).pipe(
-      Effect.flatMap((scoped) =>
-        scoped.insert(ruleRetirementFacts).values({
-          actionInvocationId: randomUUID(),
-          actorPrincipalId: fixture.scope.principalId,
-          effectiveAt: DateTime.toDateUtc(DateTime.makeUnsafe('2020-01-01T00:00:00.000Z')),
-          idempotencyKey: randomUUID(),
-          provenanceRef: 'acceptance:retire',
-          reason: 'Retire the source rule',
-          stableRuleId,
-          tenantId: fixture.tenantId,
-        }),
+    transaction
+      .execute(
+        sql`select set_config('ontos.tenant_id', ${fixture.tenantId}, true), set_config('ontos.legal_entity_id', ${fixture.legalEntityId}, true)`,
+        'objects',
+      )
+      .pipe(
+        Effect.andThen(
+          transaction.insert(ruleRetirementFacts).values({
+            actionInvocationId: randomUUID(),
+            actorPrincipalId: fixture.scope.principalId,
+            effectiveAt: DateTime.toDateUtc(DateTime.makeUnsafe('2020-01-01T00:00:00.000Z')),
+            idempotencyKey: randomUUID(),
+            provenanceRef: 'acceptance:retire',
+            reason: 'Retire the source rule',
+            stableRuleId,
+            tenantId: fixture.tenantId,
+          }),
+        ),
       ),
-    ),
   );
 
 it.live('writes the source rules of a Product once, changes only what differs and keeps other rules', () =>

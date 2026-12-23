@@ -247,8 +247,8 @@ const seedDeployment = Effect.fn('SymmyCustomerImport.seedDeployment')(function*
     'pricing.price-group-catalog.source-read',
   ]) {
     const holder = yield* uuid;
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-      values(${holder},${tenantId},'system','active',${workloadKey})`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+      values(${holder},${tenantId},'system','active',${workloadKey}, ${workloadKey})`;
     yield* bind(holder, workloadKey);
   }
   yield* provisionFixtureStaffSearch({

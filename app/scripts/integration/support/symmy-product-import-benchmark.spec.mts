@@ -77,8 +77,8 @@ const seedMachine = Effect.fn('SymmyProductImport.seedMachine')(function* seedMa
   displayName: string,
 ) {
   const principalId = randomUUID();
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-    values(${principalId},${tenantId},${kind},'active',${displayName})`;
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+    values(${principalId},${tenantId},${kind},'active',${displayName}, ${kind === 'system' ? workerKey : null})`;
   return { principalId, tenantId };
 });
 

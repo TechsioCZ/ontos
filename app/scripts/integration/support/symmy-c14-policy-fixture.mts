@@ -65,8 +65,8 @@ const addPrincipal = Effect.fn('SymmyC14Policy.addPrincipal')(function* addPrinc
   kind: 'human' | 'integration' | 'system',
 ) {
   const principalId = randomUUID();
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-    values(${principalId},${tenantId},${kind},'active','INTERNAL_C14 policy actor')`;
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+    values(${principalId},${tenantId},${kind},'active','INTERNAL_C14 policy actor', ${kind === 'system' ? workerKey : null})`;
   return { principalId, tenantId };
 });
 

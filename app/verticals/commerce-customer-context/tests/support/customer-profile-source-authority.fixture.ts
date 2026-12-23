@@ -3,6 +3,7 @@ import { makeSystemPrincipalContextResolver } from '@app/core-runtime';
 import type { SystemWorkloadRegistration } from '@app/core-runtime';
 import { makeDrizzleAccessWorkloadBindings } from '@app/core-runtime/access/enforcement';
 import { PrincipalIdSchema, TenantIdSchema, LegalEntityIdSchema } from '@app/core-runtime/access/ids';
+import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
@@ -42,7 +43,7 @@ export const seedCustomerProfileSourceAuthorityNativeFixture = Effect.fn('Custom
     return yield* withVerifiedCustomerContextFixture(
       input,
       Effect.fn('CustomerProfileSourceAuthorityFixture.configure')(
-        function* configureSourceRoute(transaction, database) {
+        function* configureSourceRoute(transaction, database, operatorScope, inspection) {
           const actual = yield* makeSystemPrincipalContextResolver({ executor: database }).resolveEnrolled({
             registration: input.worker,
             runReference: 'customer-profile-source-authority-fixture',
@@ -66,8 +67,9 @@ export const seedCustomerProfileSourceAuthorityNativeFixture = Effect.fn('Custom
               scope: target,
               tenantId: yield* Schema.decodeUnknownEffect(TenantIdSchema)(route.tenantId),
             },
-            transaction,
+            inspection,
           );
+          yield* installOperationalScope(inspection, operatorScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
           if (!workloads.workloadKeys.has('commerce.customer-context.source-write')) {
             return yield* unavailable();
           }

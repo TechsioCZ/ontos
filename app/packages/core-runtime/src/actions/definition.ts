@@ -15,6 +15,7 @@ import type {
   AccessWorkload,
   AccessWorkloadInput,
 } from '../authorization/access-declaration.ts';
+import type { GateInput } from '../access/enforcement/contract.ts';
 import type { OwnerAccessFacts } from '../access/enforcement/owner-overlay.ts';
 import type {
   ActionHandlerContext,
@@ -299,6 +300,10 @@ export interface ActionDescriptor<
    * server-derived total, e.g. `derived.purchaseValue` (O18).
    */
   readonly accessAmount?: ActionAccessAmountResolver<PayloadSchema['Type']>;
+  /** A second permission the handler checks on the same record. Prepare its engine evidence before SQL. */
+  readonly accessCompanion?: (
+    payload: PayloadSchema['Type'],
+  ) => Pick<GateInput, 'carrier' | 'legalEntityScope'> | undefined;
   /** Optional report-only catalog metadata; never grants Action execution. Authoring shape. */
   readonly accessDeclaration?: Carriers['accessDeclaration'];
   readonly accessEvidencePolicy: ActionAccessEvidencePolicy;

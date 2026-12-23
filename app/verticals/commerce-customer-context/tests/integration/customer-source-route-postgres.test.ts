@@ -193,9 +193,14 @@ const setup = Effect.fn('CustomerSourceRouteTest.setup')(function* setup() {
     company: string | null,
   ) {
     const principalId = randomUUID();
-    yield* core
-      .insert(principals)
-      .values({ displayName: 'Commerce source workload', kind, principalId, status: 'active', tenantId: tenant });
+    yield* core.insert(principals).values({
+      displayName: 'Commerce source workload',
+      kind,
+      principalId,
+      status: 'active',
+      systemWorkloadKey: kind === 'system' ? workloadKey : null,
+      tenantId: tenant,
+    });
     yield* bindWorkload(tenant, principalId, workloadKey, company);
     return principalId;
   });

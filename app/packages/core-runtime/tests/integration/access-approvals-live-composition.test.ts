@@ -301,6 +301,10 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
        end
        $$`,
       ...migration,
+      ...readMigrationStatements(
+        new URL('../../drizzle/', import.meta.url),
+        '20261107110051_full-target-action-authority-v2',
+      ),
       retirementColumn,
       ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',

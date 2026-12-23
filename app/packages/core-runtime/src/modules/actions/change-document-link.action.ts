@@ -19,7 +19,7 @@ import { resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts'
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { MediaRestoreHold } from '../../media/restore-hold.ts';
 import type { MediaRestoreHoldService } from '../../media/restore-hold.ts';
-import { requireLinkDownload } from '../core-media-link-disclosure.ts';
+import { linkDownloadAccess, requireLinkDownload } from '../core-media-link-disclosure.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
 /*
@@ -105,6 +105,7 @@ const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(fu
 
 export const changeDocumentLinkAction = defineAction(
   {
+    accessCompanion: (input) => (input.change === 'LINK' ? linkDownloadAccess : undefined),
     accessDeclaration: {
       key: 'core.media.document-link.change',
       kind: 'action',

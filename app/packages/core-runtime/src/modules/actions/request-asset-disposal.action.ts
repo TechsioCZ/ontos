@@ -24,7 +24,7 @@ import {
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { mediaPublicUseStoreFromTransaction } from '../../media/public-use-store.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
-import { requireDisposalRecording } from '../core-media-disposal-admission.ts';
+import { disposalRecordingAccess, requireDisposalRecording } from '../core-media-disposal-admission.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
 /*
@@ -129,6 +129,8 @@ export const requestAssetDisposalAction = defineAction(
   {
     // Its own capability: erasing content is implied by no other media permission. Critical, because nothing brings an
     // erased object back, and held by people and agents only: no bound machine disposes of content.
+    accessCompanion: (input) =>
+      input.decision.blockerAssessment.blockers.length === 0 ? disposalRecordingAccess : undefined,
     accessDeclaration: {
       key: 'core.media.asset.dispose',
       kind: 'action',

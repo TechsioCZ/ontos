@@ -7,6 +7,11 @@ import { CORE_MEDIA_MODULE_ID } from '../media/identity.ts';
 import type { MediaAssetId } from '../media/identity.ts';
 import { recordAssetDisposalOutcomeAction } from './actions/record-asset-disposal-outcome.action.ts';
 
+export const disposalRecordingAccess = {
+  carrier: recordAssetDisposalOutcomeAction.descriptor,
+  legalEntityScope: recordAssetDisposalOutcomeAction.descriptor.legalEntityScope,
+};
+
 /*
  * A disposal clears names, revokes public grants and withholds content for good before anything is erased, and the
  * erasure is recorded by a second Action with its own capability. An Action declares one capability; this asks the same
@@ -20,8 +25,7 @@ export const requireDisposalRecording = Effect.fn('CoreMediaDisposalAdmission.re
       return yield* mediaUnavailable('The permission to record the disposal could not be decided');
     }
     const { outcome } = yield* decideOwnAccess({
-      carrier: recordAssetDisposalOutcomeAction.descriptor,
-      legalEntityScope: recordAssetDisposalOutcomeAction.descriptor.legalEntityScope,
+      ...disposalRecordingAccess,
       target: {
         moduleKey: ModuleKeySchema.make(CORE_MEDIA_MODULE_ID),
         recordKey: RecordKeySchema.make(mediaAssetId),

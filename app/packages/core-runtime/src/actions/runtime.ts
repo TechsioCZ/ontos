@@ -244,12 +244,12 @@ const withOptionalProperty = <Base extends object, Key extends PropertyKey, Valu
 /** The gate an owner may ask from inside its own transaction, about this request's own scope and instant only. */
 const ownAccessQuestion =
   (
-    gate: BoundAccessGate,
+    decide: BoundAccessGate['decide'],
     request: Pick<GateInput, 'now' | 'scope'>,
-    transaction: CoreTransaction,
+    transaction?: CoreTransaction,
   ): ActionOwnAccessQuestion =>
   ({ carrier, legalEntityScope, target }) =>
-    gate.decide(
+    decide(
       withOptionalProperty(
         { carrier, legalEntityScope, now: request.now, scope: request.scope },
         target !== undefined,
@@ -3421,6 +3421,23 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             Effect.catchIf(Schema.is(ActionAlreadyCommitted), (committed) => decideReplay(committed.invocationId)),
           );
 
+      // Live handlers recheck the exact companion question under the same fence as the primary grant.
+      // Never use the preflight answer as authority, or call the remote engine from the owner transaction.
+      if (!proposeIntent && accessDecision?.prepare !== undefined) {
+        const companion = input.registration.descriptor.accessCompanion?.(payload);
+        if (companion !== undefined) {
+          yield* ownAccessQuestion(decideInvocationAccess, { now: yield* DateTime.nowAsDate, scope })(
+            withOptionalProperty(
+              companion,
+              Option.isSome(accessTarget),
+              'target',
+              Option.getOrUndefined(accessTarget),
+              {},
+            ),
+          );
+        }
+      }
+
       /** The same gate under the shared writer fence: the answer this transaction acts on (R5a-2). */
       const decideAccessInTransaction = Effect.fn('ActionRuntime.decideAccessInTransaction')(
         function* decideAccessInTransactionEffect(transaction: CoreTransaction, now: Date) {
@@ -3828,7 +3845,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 : {
                     ...baseContext,
                     decideOwnAccess: ownAccessQuestion(
-                      accessDecision,
+                      decideInvocationAccess,
                       { now: operationDate, scope },
                       drizzleTransaction,
                     ),

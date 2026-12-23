@@ -760,8 +760,8 @@ const organizationNameParentReceipt = (
   );
 };
 
-it.live('pins only the exact source-company name transition on its acknowledged Party dependency', () =>
-  Effect.gen(function* nativeOrganizationNameResolution() {
+const makeResolutionFixture = (correlationId: string) =>
+  Effect.gen(function* resolutionFixture() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const admin = yield* openDatabase(connections.admin.connectionString);
     const owner = makeTestOperationOwner({ actions: [gtinAdmissionProbe], moduleId: 'integration.symmy' });
@@ -788,11 +788,10 @@ it.live('pins only the exact source-company name transition on its acknowledged 
     const scope: OperationalScope = {
       ...fixture.manager,
       audience: 'symmy-integration',
-      correlationId: 'native-name-resolution',
+      correlationId,
     };
-    const authContextRef = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(scope.authContextRef);
     const routeId = crypto.randomUUID();
-    const lifecyclePolicy = { policyId: 'native-name-resolution-retention', revision: 'v1' };
+    const lifecyclePolicy = { policyId: `${correlationId}-retention`, revision: 'v1' };
     const retentionPolicy = yield* Schema.decodeUnknownEffect(SymmyJobRetentionPolicySchema)({
       ...lifecyclePolicy,
       governanceLegalEntityId: fixture.legalEntityId,
@@ -817,6 +816,34 @@ it.live('pins only the exact source-company name transition on its acknowledged 
           Effect.orDie,
         ),
     );
+    const installRetention = runtime.transaction((transaction) =>
+      Effect.gen(function* storeRetention() {
+        const executor = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+        expect(yield* writeSymmyRetentionPolicy(executor, retentionPolicy)).toBe(true);
+      }),
+    );
+    const admit = (fixtureId: string) =>
+      Effect.gen(function* admitFixture() {
+        yield* installRetention;
+        return yield* runAction({
+          payload: { fixtureId, idempotencyKey: fixtureId, routeKey: 'productsBatch' },
+          principal: fixture.manager,
+          registration: gtinAdmissionProbe,
+          transport: {
+            correlationId: crypto.randomUUID(),
+            idempotencyKey: fixtureId,
+            targetModuleKey: 'integration.symmy',
+          },
+        }).pipe(Effect.provide(fixture.layer));
+      });
+    return { admin, admit, lifecyclePolicy, routeId, runtime, scope, scoped, tenantId };
+  });
+
+it.live('pins only the exact source-company name transition on its acknowledged Party dependency', () =>
+  Effect.gen(function* nativeOrganizationNameResolution() {
+    const { admin, admit, lifecyclePolicy, routeId, runtime, scope, scoped, tenantId } =
+      yield* makeResolutionFixture('native-name-resolution');
+    const authContextRef = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(scope.authContextRef);
     const { partyRef, selector } = organizationNameReferences(tenantId);
     for (const mode of [
       'created',
@@ -858,23 +885,7 @@ it.live('pins only the exact source-company name transition on its acknowledged 
           set: { fixtureIds: [fixtureId], fixturePlan },
           target: [symmyJobRoutes.tenantId, symmyJobRoutes.routeId],
         });
-      yield* runtime.transaction((transaction) =>
-        Effect.gen(function* nameRetention() {
-          const executor = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-          expect(yield* writeSymmyRetentionPolicy(executor, retentionPolicy)).toBe(true);
-        }),
-      );
-      // Reuse the existing governed fixture admission action; no Party owner write or customer replay is performed.
-      const admitted = yield* runAction({
-        payload: { fixtureId, idempotencyKey: fixtureId, routeKey: 'productsBatch' },
-        principal: fixture.manager,
-        registration: gtinAdmissionProbe,
-        transport: {
-          correlationId: crypto.randomUUID(),
-          idempotencyKey: fixtureId,
-          targetModuleKey: 'integration.symmy',
-        },
-      }).pipe(Effect.provide(fixture.layer));
+      const admitted = yield* admit(fixtureId);
       const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(admitted.jobId)));
       const parent = job.plan.items
         .flatMap((item) => item.effects)
@@ -1797,15 +1808,12 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );
 
-it.effect(
+it.live(
   'pins a product-dependent Inventory provisioning command once and resumes its exact target after interruption',
   () =>
     Effect.gen(function* provisionResolution() {
-      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-      const admin = yield* openDatabase(connections.admin.connectionString);
-      const runtime = yield* openDatabase(connections.runtime.connectionString);
-      const tenantId = crypto.randomUUID();
-      const scope = makeScope(tenantId, crypto.randomUUID());
+      const { admin, admit, lifecyclePolicy, routeId, scope, scoped, tenantId } =
+        yield* makeResolutionFixture('provisioning-resolution');
       const inventoryRef = inventoryRefFor(tenantId);
       const policyRef = inventoryRef('source-provisioning-policy');
       const source = {
@@ -1837,16 +1845,6 @@ it.effect(
         resourceType: 'commerce.catalog.variant',
         tenantId,
       };
-      yield* Effect.addFinalizer(() =>
-        admin
-          .delete(symmyJobEffects)
-          .where(eq(symmyJobEffects.tenantId, tenantId))
-          .pipe(
-            Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
-            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
-            Effect.orDie,
-          ),
-      );
       const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
         items: [
           {
@@ -1862,6 +1860,11 @@ it.effect(
               {
                 dependsOn: ['product-create'],
                 effectKey: 'inventory-provision',
+                intent: {
+                  _tag: 'CatalogProductDependentEffect',
+                  parent: { effectKey: 'product-create', itemKey: 'product-0' },
+                  request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
+                },
                 operation: {
                   entrypointKey: 'commerce.inventory.provision-source-stock-item',
                   moduleId: 'commerce.inventory',
@@ -1878,22 +1881,15 @@ it.effect(
         active: true,
         fixtureIds: ['provisioning-resolution'],
         fixturePlan,
+        lifecyclePolicy,
         mappingVersion: 'mapping-1',
         principalId: scope.principalId,
-        routeId: crypto.randomUUID(),
+        routeId,
         routeKey: 'productsBatch',
         routeRevision: 'r1',
         tenantId,
       });
-      const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-        withScopedStores(runtime, scope, run);
-      const admitted = yield* scoped((admission) =>
-        admission.admit({
-          fixtureId: 'provisioning-resolution',
-          idempotencyKey: 'provisioning-resolution',
-          routeKey: 'productsBatch',
-        }),
-      );
+      const admitted = yield* admit('provisioning-resolution');
       const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(admitted.jobId)));
       const [parent, provision] = job.plan.items[0]?.effects ?? [];
       assert.isDefined(parent);
@@ -1917,15 +1913,6 @@ it.effect(
       );
       const token = crypto.randomUUID();
       const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, provision.ref.effectId, token));
-      const dependent = {
-        _tag: 'CatalogProductDependentEffect',
-        parent: { effectKey: 'product-create', itemKey: 'product-0' },
-        request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
-      };
-      yield* admin
-        .update(symmyJobEffects)
-        .set({ effect: pinnedWith(provision, dependent, null) })
-        .where(eq(symmyJobEffects.effectId, provision.ref.effectId));
       const native = {
         _tag: 'InventoryProvision',
         payload: Schema.encodeSync(ProvisionSourceStockItemPayloadSchema)(
@@ -2015,10 +2002,10 @@ it.effect(
         intent: native,
         ref: { originalTarget: policyRef },
       });
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
 );
 
-it.effect(
+it.live(
   'prioritizes retained stock keys on configured routes while preserving conflict, retention and caller scope',
   () =>
     Effect.gen(function* stockReplayContext() {

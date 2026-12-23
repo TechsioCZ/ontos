@@ -7,6 +7,11 @@ import { MediaForbidden, mediaUnavailable } from '../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID } from '../media/identity.ts';
 import type { MediaAssetId } from '../media/identity.ts';
 
+export const linkDownloadAccess = {
+  carrier: assetDownloadRead.descriptor,
+  legalEntityScope: assetDownloadRead.descriptor.legalEntityScope,
+};
+
 /*
  * Linking an asset to a document discloses its bytes to the document owner, so the person who links must also be
  * allowed to download that asset. An Action declares one capability; this asks the same Core gate for the second one,
@@ -24,8 +29,7 @@ export const requireLinkDownload = Effect.fn('CoreMediaLinkDisclosure.requireDow
     return yield* mediaUnavailable('The download permission could not be decided');
   }
   const { outcome } = yield* decideOwnAccess({
-    carrier: assetDownloadRead.descriptor,
-    legalEntityScope: assetDownloadRead.descriptor.legalEntityScope,
+    ...linkDownloadAccess,
     target: {
       moduleKey: ModuleKeySchema.make(CORE_MEDIA_MODULE_ID),
       recordKey: RecordKeySchema.make(mediaAssetId),

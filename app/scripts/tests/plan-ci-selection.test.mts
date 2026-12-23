@@ -301,7 +301,7 @@ it('selects the whole Shell replay exactly once whenever Shell is affected, and 
     ).toEqual([task]);
     expect(
       ownerTasks(selected.integration).filter((candidate) => candidate.startsWith('./apps/shell-super-app#')),
-    ).toHaveLength(30);
+    ).toHaveLength(33);
   }
   expect(ownerTasks(plan(`app/${FINANCE_DIRECTORY}/src/internal.ts`).integration)).not.toContain(task);
   const full = planCiChecks({

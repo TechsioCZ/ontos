@@ -292,8 +292,8 @@ it.live(
           and action_key=${priceGroupCreateAction}`;
         expect(producer?.count).toBe(1);
         const recoveryReaderId = yield* uuid;
-        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-          values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 independent assignment recovery actor')`;
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+          values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 independent assignment recovery actor', 'commerce.customer-context.source-read')`;
         const occurrenceId = yield* uuid;
         const source = { ...fixture.flatSource, occurrenceId };
         const target = {
