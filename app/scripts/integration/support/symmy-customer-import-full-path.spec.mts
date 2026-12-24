@@ -414,6 +414,8 @@ const seedStuckJob = Effect.fn('SymmyCustomerImport.seedStuckJob')(function* see
       (outbox_message_id, worker_key, consumer_module_key, status, attempts_count)
     select m.outbox_message_id, ${workerKey}, 'integration.symmy', 'pending', 17 from core.outbox_messages m
     where m.topic='integration.symmy.job-admitted.v1' and m.payload_json->>'jobId'=${jobId}
+    on conflict (outbox_message_id, worker_key) do update set status='pending', attempts_count=17,
+      claimed_by=null, claimed_at=null, claim_expires_at=null
     returning outbox_delivery_id`;
   expect(pending).toHaveLength(1);
 });
