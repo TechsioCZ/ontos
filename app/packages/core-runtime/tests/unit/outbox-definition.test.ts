@@ -113,6 +113,14 @@ it('allows an owner to opt into an explicit tenant-only worker scope', () => {
   expect(required.descriptor.legalEntityScope).toBe('required');
   expect(tenantOnly.descriptor.legalEntityScope).toBe('forbidden');
 });
+it('keeps the bound of a worker that opts into claim renewal, and gives none to one that does not', () => {
+  const worker = makeWorker();
+  expect('maxClaimDurationMs' in worker.descriptor).toBe(false);
+  for (const maxClaimDurationMs of [30_001, 3_600_000]) {
+    const renewed = defineOutboxWorker({ ...worker.descriptor, maxClaimDurationMs }, () => Effect.void);
+    expect(renewed.descriptor.maxClaimDurationMs).toBe(maxClaimDurationMs);
+  }
+});
 it('rejects invalid identities, retry policies, and lease policies', () => {
   const valid = makeWorker().descriptor;
   const invalidLegalEntityScope = { ...valid };
@@ -131,6 +139,10 @@ it('rejects invalid identities, retry policies, and lease policies', () => {
     },
     { ...valid, topic: 'Invalid' },
     { ...valid, leaseDurationMs: 999 },
+    { ...valid, maxClaimDurationMs: valid.leaseDurationMs },
+    { ...valid, maxClaimDurationMs: 60_000.5 },
+    { ...valid, maxClaimDurationMs: 3_600_001 },
+    { ...valid, maxClaimDurationMs: Infinity },
     invalidLegalEntityScope,
     { ...valid, retryPolicy: { ...valid.retryPolicy, maxAttempts: 0 } },
     {

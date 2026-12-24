@@ -1,8 +1,11 @@
 /**
- * Keeps a delivery's claim alive for as long as its handler runs.
+ * Keeps the claim of a worker that declares `maxClaimDurationMs` while its handler runs, and never past that bound.
  *
- * A lease therefore says how long the delivery of a **crashed** worker waits before another worker takes it, never how
- * long a handler may run. The renewal is a fiber beside the handler: it ends when the handler ends, however it ends,
+ * The runtime cannot tell a handler that hangs from one that works, so renewal is the owner's choice and always ends.
+ * A worker that declares no bound is not renewed: its claim lasts one lease, and a stalled handler loses it then. For
+ * one that does, the lease says how long the delivery of a **crashed** worker waits and the bound how long a **hung**
+ * handler can hold it: no renewal is written past the bound, so the database hands the delivery on even if this
+ * process never runs again. The renewal is a fiber beside the handler: it ends when the handler ends, however it ends,
  * and is interrupted with it, so a claim is never extended for work that no longer runs.
  *
  * A handler whose claim is gone is interrupted. Settlement already treats a lost claim as "nothing this runtime did
@@ -28,8 +31,13 @@ export interface ClaimRenewal {
   /** When the claim was taken, on the Effect clock. */
   readonly claimedAtMs: number;
   readonly leaseDurationMs: number;
-  /** Extends the claim by a whole lease from now, and only while this runtime still owns it. */
-  readonly renew: Effect.Effect<void, OutboxClaimLostError | PersistenceFailure>;
+  /** The claim ends this long after it was taken, whatever its handler does. */
+  readonly maxClaimDurationMs: number;
+  /** Moves the end of the claim to `extensionMs` after `nowMs`, and only while this runtime still owns it. */
+  readonly renew: (
+    nowMs: number,
+    extensionMs: number,
+  ) => Effect.Effect<void, OutboxClaimLostError | PersistenceFailure>;
 }
 
 interface HeldClaim {
@@ -38,48 +46,53 @@ interface HeldClaim {
   readonly nextRenewalInMs: number;
 }
 
+const claimLost = (reason: string) => new OutboxClaimLostError({ code: 'outbox_claim_lost', reason });
+
 const renewalIntervalMs = (leaseDurationMs: number) => Math.floor(leaseDurationMs / RENEWALS_PER_LEASE);
 
 const renewOnce = Effect.fnUntraced(function* renewOnce(
-  { annotations, leaseDurationMs, renew }: ClaimRenewal,
+  { annotations, claimedAtMs, leaseDurationMs, maxClaimDurationMs, renew }: ClaimRenewal,
   { heldUntilMs, nextRenewalInMs }: HeldClaim,
 ): Effect.fn.Return<HeldClaim, OutboxClaimLostError> {
   const renewEveryMs = renewalIntervalMs(leaseDurationMs);
   const retryAfterMs = Math.floor(renewEveryMs / RETRIES_PER_RENEWAL);
   yield* Effect.sleep(Duration.millis(nextRenewalInMs));
   const startedAtMs = yield* Clock.currentTimeMillis;
+  const endsAtMs = claimedAtMs + maxClaimDurationMs;
+  if (startedAtMs >= endsAtMs) {
+    return yield* claimLost('The Outbox Worker handler ran for the longest time its worker may hold a claim');
+  }
+  const extensionMs = Math.min(leaseDurationMs, endsAtMs - startedAtMs);
   // A process that was suspended past its lease still asks once: only the database knows whether the claim is gone.
   const patienceMs = Math.max(retryAfterMs, Math.min(renewEveryMs, heldUntilMs - startedAtMs));
-  const renewed = yield* renew.pipe(
+  const renewed = yield* renew(startedAtMs, extensionMs).pipe(
     Effect.as(true),
     Effect.catchTag('PersistenceFailure', () => Effect.succeed(false)),
     Effect.timeoutOrElse({ duration: Duration.millis(patienceMs), orElse: () => Effect.succeed(false) }),
   );
   const nowMs = yield* Clock.currentTimeMillis;
   if (renewed) {
-    return {
-      heldUntilMs: startedAtMs + leaseDurationMs,
-      nextRenewalInMs: Math.max(0, startedAtMs + renewEveryMs - nowMs),
-    };
+    const renewedUntilMs = startedAtMs + extensionMs;
+    // A claim that reaches its bound has nothing left to renew: the next step is the end of it.
+    const nextAtMs = renewedUntilMs === endsAtMs ? endsAtMs : startedAtMs + renewEveryMs;
+    return { heldUntilMs: renewedUntilMs, nextRenewalInMs: Math.max(0, nextAtMs - nowMs) };
   }
   yield* Effect.annotateLogs(Effect.logWarning('Outbox claim renewal was not confirmed'), annotations);
   // Without another try inside the lease the claim cannot be proven any more, and another worker may take the delivery.
   if (nowMs + retryAfterMs >= heldUntilMs) {
-    return yield* new OutboxClaimLostError({
-      code: 'outbox_claim_lost',
-      reason: 'The Outbox delivery claim could not be renewed within its lease',
-    });
+    return yield* claimLost('The Outbox delivery claim could not be renewed within its lease');
   }
   return { heldUntilMs, nextRenewalInMs: retryAfterMs };
 });
 
-/** Renews until the claim is lost; it never succeeds. */
+/** Renews until the claim is lost or its bound is reached; it never succeeds. */
 const renewUntilLost = (renewal: ClaimRenewal, held: HeldClaim): Effect.Effect<never, OutboxClaimLostError> =>
   renewOnce(renewal, held).pipe(Effect.flatMap((next) => renewUntilLost(renewal, next)));
 
 /**
- * Runs a handler while its claim is renewed and answers how the handler ended, or fails with the lost claim. Either way
- * it returns only after the handler and the renewal have both stopped, finalizers and uninterruptible writes included.
+ * Runs a handler while its claim is renewed and answers how the handler ended, or fails with the lost claim, which is
+ * also how it ends at the bound. Either way it returns only after the handler and the renewal have both stopped,
+ * finalizers and uninterruptible writes included.
  */
 export const withRenewedClaim = Effect.fnUntraced(function* withRenewedClaim<Value, Failure, Requirements>(
   handler: Effect.Effect<Value, Failure, Requirements>,

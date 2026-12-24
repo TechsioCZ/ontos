@@ -47,7 +47,7 @@ import {
 } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyEffectAdapterInput } from '../../src/services/symmy-effect-adapters.service.ts';
 import type { SymmyOwnerReceipt, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
-import { symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
+import { isRetryableOwnerFailure, symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
 import {
   makeSymmyCatalogPricingInventoryAdapters,
   materializeSymmyCatalogPricingInventorySourceOccurrence,
@@ -5310,10 +5310,17 @@ const runCounted = Effect.fn('CpiAdapterFixture.runCounted')(function* runCounte
   return {
     assertions: new Set(calls.map((request) => request.headers.get('authorization'))).size,
     calls: calls.map((request) => new URL(request.url).pathname.split('/').at(-1)),
+    failure: Exit.isSuccess(exit) ? Option.none() : Cause.findErrorOption(exit.cause),
     h,
     requests: requests.length,
     status: Exit.isSuccess(exit) ? exit.value.status : 'failed',
   };
+});
+/** What a card costs: the requests of each of its steps, times the effects of that step in the card. */
+const cardTotals = (card: readonly { readonly before: number; readonly count: number; readonly now: number }[]) => ({
+  before: card.reduce((sum, { before, count }) => sum + count * before, 0),
+  effects: card.reduce((sum, { count }) => sum + count, 0),
+  now: card.reduce((sum, { count, now }) => sum + count * now, 0),
 });
 const problemAnswer = (_tag: string, status: number, code?: string, reason?: string) => () => {
   const problem = { _tag, detail: 'Refused', status, title: 'Refused', type: 'https://ontos.dev/problems/refused' };
@@ -5418,116 +5425,121 @@ const cardAnswers = {
 
 const sameText = () => Response.json({ changed: false, revision: 3 });
 
+// Each step of a card is a whole delivery, so each is a test of its own with a time budget of its own.
 describe('Owner requests one product card costs', () => {
-  it.effect('halves the requests of a new card of 3 variants, 2 languages, 2 categories and prices in 2 lists', () =>
-    Effect.gen(function* newCard() {
-      const stock = stockEffectForBackend('native-backend-A');
-      const further = [variantParent];
-      // [effect, effects of the card, requests before, requests now]
-      const card = [
-        ['create product', effect, 1, 2, 2],
-        ['product text', cardEffect(productFactsEffectOf()), 2, 4, 2],
-        ['lifecycle update', cardEffect(updateEffectOf()), 1, 4, 2],
-        ['category assignment', cardEffect(cardCategory), 2, 4, 2],
-        ['variant create', dependentVariantEffect, 2, 4, 2],
-        ['initial variant text', cardEffect(factsEffectOf()), 2, 4, 2],
-        ['further variant text', cardEffect(factsEffectOf(further)), 4, 4, 2],
-        ['initial variant SKU', cardEffect(skuEffectOf('DIN933-A2')), 1, 2, 2],
-        ['further variant SKU', cardEffect(skuEffectOf('DIN933-A4', further)), 2, 2, 2],
-        ['initial variant GTIN', cardEffect(cardGtin()), 1, 6, 2],
-        ['further variant GTIN', cardEffect(cardGtin(further)), 2, 6, 2],
-        ['price define', cardEffect(priceEffectOf()), 6, 4, 2],
-        ['stock provisioning', provisionEffectOf(), 3, 2, 2],
-        ['stock observation', stock, 3, 2, 2],
-      ] as const;
-      const totals = { before: 0, effects: 0, now: 0 };
-      for (const [label, selected, count, before, now] of card) {
-        const run = yield* runCounted(
-          selected,
-          { dependencies: cardParents.fresh, inventoryBackendId: 'native-backend-A', legalEntityId },
-          cardAnswers,
-        );
-        expect(run.status, label).toBe('accepted_change');
-        expect(run.requests, label).toBe(now);
-        // Each owner call redeems its own single-use assertion, so one exchange and one call is the least an effect costs.
-        expect(run.assertions, label).toBe(now / 2);
-        totals.effects += count;
-        totals.before += count * before;
-        totals.now += count * now;
-      }
-      expect(totals).toEqual({ before: 114, effects: 32, now: 64 });
+  const further = [variantParent];
+  const stock = stockEffectForBackend('native-backend-A');
+  // [effect, effects of the card, requests before, requests now]
+  const newCard = (
+    [
+      ['create product', effect, 1, 2, 2],
+      ['product text', cardEffect(productFactsEffectOf()), 2, 4, 2],
+      ['lifecycle update', cardEffect(updateEffectOf()), 1, 4, 2],
+      ['category assignment', cardEffect(cardCategory), 2, 4, 2],
+      ['variant create', dependentVariantEffect, 2, 4, 2],
+      ['initial variant text', cardEffect(factsEffectOf()), 2, 4, 2],
+      ['further variant text', cardEffect(factsEffectOf(further)), 4, 4, 2],
+      ['initial variant SKU', cardEffect(skuEffectOf('DIN933-A2')), 1, 2, 2],
+      ['further variant SKU', cardEffect(skuEffectOf('DIN933-A4', further)), 2, 2, 2],
+      ['initial variant GTIN', cardEffect(cardGtin()), 1, 6, 2],
+      ['further variant GTIN', cardEffect(cardGtin(further)), 2, 6, 2],
+      ['price define', cardEffect(priceEffectOf()), 6, 4, 2],
+      ['stock provisioning', provisionEffectOf(), 3, 2, 2],
+      ['stock observation', stock, 3, 2, 2],
+    ] as const
+  ).map(([label, selected, count, before, now]) => ({ before, count, label, now, selected }));
+  it.effect.each(newCard)('sends a step of a new card in two requests: $label', ({ now, selected }) =>
+    Effect.gen(function* newCardStep() {
+      const run = yield* runCounted(
+        selected,
+        { dependencies: cardParents.fresh, inventoryBackendId: 'native-backend-A', legalEntityId },
+        cardAnswers,
+      );
+      expect(run.status).toBe('accepted_change');
+      expect(run.requests).toBe(now);
+      // Each owner call redeems its own single-use assertion, so one exchange and one call is the least an effect costs.
+      expect(run.assertions).toBe(now / 2);
     }),
   );
+  it('halves the requests of a new card of 3 variants, 2 languages, 2 categories and prices in 2 lists', () => {
+    expect(cardTotals(newCard)).toEqual({ before: 114, effects: 32, now: 64 });
+  });
 
-  it.effect('re-imports a card with a changed name and a changed price for two requests per effect', () =>
-    Effect.gen(function* reimportedCard() {
-      const further = [variantParent];
-      const stock = stockEffectForBackend('native-backend-A');
-      const unchanged = {
-        ...cardAnswers,
-        '/actions/add-product-category-assignment': () =>
-          Response.json({ assignmentRevision: 1, categoryRef: cardCategoryRef, changed: false, productRef }),
-        '/actions/define-price': () => Response.json(definedPriceAssessment('REUSED')),
-        '/actions/set-product-localized-facts': sameText,
-        '/actions/set-variant-localized-facts': sameText,
-        '/actions/update-product': () => Response.json({ ...result, changed: false }),
-      };
-      const changed = {
-        '/actions/define-price': () => Response.json(definedPriceAssessment('REVISED')),
-      };
-      const none = 'accepted_no_change';
-      // The new card above sent again. [effect, effects of the card, requests before, requests now]
-      const card = [
-        ['create product', effect, 1, 2, 2, unchanged, 'accepted_change'],
-        ['changed product text', cardEffect(productFactsEffectOf()), 1, 4, 2, changed, 'accepted_change'],
-        ['unchanged product text', cardEffect(productFactsEffectOf()), 1, 2, 2, unchanged, none],
-        ['lifecycle update', cardEffect(updateEffectOf()), 1, 4, 2, unchanged, none],
-        ['category assignment', cardEffect(cardCategory), 2, 2, 2, unchanged, none],
-        ['variant create', dependentVariantEffect, 2, 2, 2, unchanged, 'accepted_change'],
-        ['initial variant text', cardEffect(factsEffectOf()), 2, 2, 2, unchanged, none],
-        ['further variant text', cardEffect(factsEffectOf(further)), 4, 2, 2, unchanged, none],
-        ['initial variant SKU', cardEffect(skuEffectOf(heldSku)), 1, 2, 2, unchanged, none],
-        ['further variant SKU', cardEffect(skuEffectOf(heldSku, further)), 2, 2, 2, unchanged, none],
-        [
-          'initial variant GTIN',
-          cardEffect(cardGtin()),
-          1,
-          2,
-          2,
-          { ...unchanged, '/actions/confirm-gtin': heldGtin(variantId) },
-          none,
-        ],
-        [
-          'further variant GTIN',
-          cardEffect(cardGtin(further)),
-          2,
-          2,
-          2,
-          { ...unchanged, '/actions/confirm-gtin': heldGtin(furtherVariantRef.resourceId) },
-          none,
-        ],
-        ['changed price', cardEffect(priceEffectOf()), 1, 4, 2, changed, 'accepted_change'],
-        ['unchanged price', cardEffect(priceEffectOf()), 5, 2, 2, unchanged, none],
-        ['stock provisioning', provisionEffectOf(), 3, 2, 2, unchanged, 'accepted_change'],
-        ['stock observation', stock, 3, 2, 2, unchanged, 'accepted_change'],
-      ] as const;
-      const totals = { before: 0, effects: 0, now: 0 };
-      for (const [label, selected, count, before, now, answers, status] of card) {
+  const unchanged = {
+    ...cardAnswers,
+    '/actions/add-product-category-assignment': () =>
+      Response.json({ assignmentRevision: 1, categoryRef: cardCategoryRef, changed: false, productRef }),
+    '/actions/define-price': () => Response.json(definedPriceAssessment('REUSED')),
+    '/actions/set-product-localized-facts': sameText,
+    '/actions/set-variant-localized-facts': sameText,
+    '/actions/update-product': () => Response.json({ ...result, changed: false }),
+  };
+  const changed = {
+    '/actions/define-price': () => Response.json(definedPriceAssessment('REVISED')),
+  };
+  const none = 'accepted_no_change';
+  // The new card above sent again. [effect, effects of the card, requests before, requests now]
+  const reimportedCard = (
+    [
+      ['create product', effect, 1, 2, 2, unchanged, 'accepted_change'],
+      ['changed product text', cardEffect(productFactsEffectOf()), 1, 4, 2, changed, 'accepted_change'],
+      ['unchanged product text', cardEffect(productFactsEffectOf()), 1, 2, 2, unchanged, none],
+      ['lifecycle update', cardEffect(updateEffectOf()), 1, 4, 2, unchanged, none],
+      ['category assignment', cardEffect(cardCategory), 2, 2, 2, unchanged, none],
+      ['variant create', dependentVariantEffect, 2, 2, 2, unchanged, 'accepted_change'],
+      ['initial variant text', cardEffect(factsEffectOf()), 2, 2, 2, unchanged, none],
+      ['further variant text', cardEffect(factsEffectOf(further)), 4, 2, 2, unchanged, none],
+      ['initial variant SKU', cardEffect(skuEffectOf(heldSku)), 1, 2, 2, unchanged, none],
+      ['further variant SKU', cardEffect(skuEffectOf(heldSku, further)), 2, 2, 2, unchanged, none],
+      [
+        'initial variant GTIN',
+        cardEffect(cardGtin()),
+        1,
+        2,
+        2,
+        { ...unchanged, '/actions/confirm-gtin': heldGtin(variantId) },
+        none,
+      ],
+      [
+        'further variant GTIN',
+        cardEffect(cardGtin(further)),
+        2,
+        2,
+        2,
+        { ...unchanged, '/actions/confirm-gtin': heldGtin(furtherVariantRef.resourceId) },
+        none,
+      ],
+      ['changed price', cardEffect(priceEffectOf()), 1, 4, 2, changed, 'accepted_change'],
+      ['unchanged price', cardEffect(priceEffectOf()), 5, 2, 2, unchanged, none],
+      ['stock provisioning', provisionEffectOf(), 3, 2, 2, unchanged, 'accepted_change'],
+      ['stock observation', stock, 3, 2, 2, unchanged, 'accepted_change'],
+    ] as const
+  ).map(([label, selected, count, before, now, answers, status]) => ({
+    answers,
+    before,
+    count,
+    label,
+    now,
+    selected,
+    status,
+  }));
+  it.effect.each(reimportedCard)(
+    'sends a step of a re-imported card in two requests: $label',
+    ({ answers, now, selected, status }) =>
+      Effect.gen(function* reimportedCardStep() {
         const run = yield* runCounted(
           selected,
           { dependencies: cardParents.reimport, inventoryBackendId: 'native-backend-A', legalEntityId },
           answers,
         );
-        expect(run.status, label).toBe(status);
-        expect(run.requests, label).toBe(now);
-        expect(run.assertions, label).toBe(now / 2);
-        totals.effects += count;
-        totals.before += count * before;
-        totals.now += count * now;
-      }
-      expect(totals).toEqual({ before: 70, effects: 32, now: 64 });
-    }),
+        expect(run.status).toBe(status);
+        expect(run.requests).toBe(now);
+        expect(run.assertions).toBe(now / 2);
+      }),
   );
+  it('re-imports a card with a changed name and a changed price for two requests per effect', () => {
+    expect(cardTotals(reimportedCard)).toEqual({ before: 70, effects: 32, now: 64 });
+  });
 
   it.effect('leaves a text somebody else wrote alone, for a Product just created and for one imported before', () =>
     Effect.gen(function* staffText() {
@@ -5556,72 +5568,67 @@ describe('Owner requests one product card costs', () => {
     }),
   );
 
-  it.effect('reads the source binding when no create receipt proves it for the record of the effect', () =>
-    Effect.gen(function* unprovenBinding() {
-      const category = cardEffect(cardCategory);
-      const { mappingVersion, occurrence } = cardCreate.ref;
-      const createOf = (
-        record: ResolutionFields,
-        named: { readonly mapping?: string; readonly status?: string } = {},
-      ) => ({
-        ...Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
-          effect: {
-            ...cardCreate,
-            ref: {
-              ...cardCreate.ref,
-              mappingVersion: named.mapping ?? mappingVersion,
-              occurrence: { ...occurrence, record: { ...occurrence.record, ...record } },
-            },
-          },
-          outcome: { effectId, owner: 'commerce.catalog', status: named.status ?? 'accepted_change' },
-          ownerInvocationId: invocationId,
-          ownerReceipt: {
-            _tag: 'ProductCreated',
-            actionInvocationId: invocationId,
-            initialVariantRef: variantRef,
-            productRef,
-          },
-          state: 'settled',
-          version: 1,
-        }),
-        itemKey: 'product-item',
-      });
-      const cases: readonly (readonly [string, SymmyPinnedEffect, readonly (typeof parentState)[]])[] = [
-        ['another Product record', category, [createOf({ sourceRecordId: 'another-product' })]],
-        ['another issuer', category, [createOf({ issuerId: 'another-issuer' })]],
-        ['another namespace', category, [createOf({ sourceNamespace: 'another-namespace' })]],
-        ['another route', category, [createOf({ route: { integrationRouteId: 'another-route', tenantId } })]],
-        ['another mapping', category, [createOf({}, { mapping: 'internal-2' })]],
-        ['an outcome that names no creation', category, [createOf({}, { status: 'accepted_no_change' })]],
-        ['no initial Variant record', cardEffect(cardGtin()), [parentState]],
-        ['another Variant record', cardEffect(cardGtin([variantParent])), [parentState, variantParentState]],
-      ];
-      for (const [label, selected, dependencies] of cases) {
-        const run = yield* runCounted(selected, { dependencies, legalEntityId }, cardAnswers);
-        expect(run.calls[0], label).toBe('catalog-source-products');
-      }
+  const category = cardEffect(cardCategory);
+  const { mappingVersion, occurrence } = cardCreate.ref;
+  const createOf = (record: ResolutionFields, named: { readonly mapping?: string; readonly status?: string } = {}) => ({
+    ...Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
+      effect: {
+        ...cardCreate,
+        ref: {
+          ...cardCreate.ref,
+          mappingVersion: named.mapping ?? mappingVersion,
+          occurrence: { ...occurrence, record: { ...occurrence.record, ...record } },
+        },
+      },
+      outcome: { effectId, owner: 'commerce.catalog', status: named.status ?? 'accepted_change' },
+      ownerInvocationId: invocationId,
+      ownerReceipt: {
+        _tag: 'ProductCreated',
+        actionInvocationId: invocationId,
+        initialVariantRef: variantRef,
+        productRef,
+      },
+      state: 'settled',
+      version: 1,
     }),
+    itemKey: 'product-item',
+  });
+  const unprovenBindings: readonly (readonly [string, SymmyPinnedEffect, readonly (typeof parentState)[]])[] = [
+    ['another Product record', category, [createOf({ sourceRecordId: 'another-product' })]],
+    ['another issuer', category, [createOf({ issuerId: 'another-issuer' })]],
+    ['another namespace', category, [createOf({ sourceNamespace: 'another-namespace' })]],
+    ['another route', category, [createOf({ route: { integrationRouteId: 'another-route', tenantId } })]],
+    ['another mapping', category, [createOf({}, { mapping: 'internal-2' })]],
+    ['an outcome that names no creation', category, [createOf({}, { status: 'accepted_no_change' })]],
+    ['no initial Variant record', cardEffect(cardGtin()), [parentState]],
+    ['another Variant record', cardEffect(cardGtin([variantParent])), [parentState, variantParentState]],
+  ];
+  it.effect.each(unprovenBindings.map(([label, selected, dependencies]) => ({ dependencies, label, selected })))(
+    'reads the source binding when no create receipt proves it for the record of the effect: $label',
+    ({ dependencies, selected }) =>
+      Effect.gen(function* unprovenBinding() {
+        const run = yield* runCounted(selected, { dependencies, legalEntityId }, cardAnswers);
+        expect(run.calls[0]).toBe('catalog-source-products');
+      }),
   );
 
-  it.effect('settles a code Catalog holds from the holder its refusal names, without a read', () =>
+  it.effect.each([
+    { answer: heldGtin(variantId), holder: 'this Variant', status: 'accepted_no_change' },
+    { answer: heldGtin(variantId, false), holder: 'this Variant, no longer eligible', status: 'unresolved' },
+    { answer: heldGtin(productId), holder: 'another Variant', status: 'conflict' },
+    { answer: heldGtin(variantId, false, 'RETIRED'), holder: 'this Variant, retired', status: 'conflict' },
+    { answer: heldGtin(variantId, false, 'UNRESOLVED'), holder: 'this Variant, unresolved', status: 'conflict' },
+    { answer: cardAnswers['/actions/confirm-gtin'], holder: 'nobody', status: 'accepted_change' },
+  ])('settles a code from the holder Catalog names, without a read: $holder', ({ answer, status }) =>
     Effect.gen(function* refusedCode() {
-      for (const [answer, status] of [
-        [heldGtin(variantId), 'accepted_no_change'],
-        [heldGtin(variantId, false), 'unresolved'],
-        [heldGtin(productId), 'conflict'],
-        [heldGtin(variantId, false, 'RETIRED'), 'conflict'],
-        [heldGtin(variantId, false, 'UNRESOLVED'), 'conflict'],
-        [cardAnswers['/actions/confirm-gtin'], 'accepted_change'],
-      ] as const) {
-        for (const dependencies of [cardParents.fresh, cardParents.reimport]) {
-          const run = yield* runCounted(
-            cardEffect(cardGtin()),
-            { dependencies, legalEntityId },
-            { '/actions/confirm-gtin': answer },
-          );
-          expect(run.status).toBe(status);
-          expect(run.calls).toEqual(['confirm-gtin']);
-        }
+      for (const dependencies of [cardParents.fresh, cardParents.reimport]) {
+        const run = yield* runCounted(
+          cardEffect(cardGtin()),
+          { dependencies, legalEntityId },
+          { '/actions/confirm-gtin': answer },
+        );
+        expect(run.status).toBe(status);
+        expect(run.calls).toEqual(['confirm-gtin']);
       }
     }),
   );
@@ -5858,80 +5865,177 @@ describe('Price list requests', () => {
   });
 });
 
+const priceAssessment = (assessment: Readonly<Record<string, string>>) => () =>
+  Response.json({ ...assessment, sourceAssertionId: definePriceIntent.payload.sourceAssertion.sourceAssertionId });
+
 describe('Owner refusals settle instead of being retried as an outage', () => {
-  it.effect('settles each refusal an owner declares and keeps retrying what it calls unavailable', () =>
-    Effect.gen(function* refusals() {
-      const text = cardEffect(productFactsEffectOf());
-      const update = cardEffect(updateEffectOf());
-      const price = cardEffect(priceEffectOf());
-      const stock = stockEffectForBackend('native-backend-A');
-      for (const [selected, action, answer, expected] of [
-        [effect, 'create-product', problemAnswer('CreateProductActionInvalidProblem', 400), 'invalid'],
-        [
-          effect,
-          'create-product',
-          problemAnswer('CreateProductActionIneligibleProblem', 422, 'action_policy_denied'),
-          'denied',
-        ],
-        [
-          dependentVariantEffect,
-          'create-variant',
-          problemAnswer('CreateVariantActionNotFoundProblem', 404, 'variant_action_not_found'),
-          'unresolved',
-        ],
-        [
-          text,
-          'set-product-localized-facts',
-          problemAnswer('SetProductLocalizedFactsActionNotFoundProblem', 404, 'localized_facts_not_found'),
-          'unresolved',
-        ],
-        [update, 'update-product', problemAnswer('UpdateProductActionInvalidProblem', 400), 'invalid'],
-        [
-          price,
-          'define-price',
-          problemAnswer('DefinePriceActionIneligibleProblem', 422, 'define_price_effective_time_invalid'),
-          'invalid',
-        ],
-        [
-          provisionEffectOf(),
-          'provision-source-stock-item',
-          problemAnswer(
-            'ProvisionSourceStockItemActionIneligibleProblem',
-            422,
-            'source_stock_item_provisioning_rejected',
-            'ITEM_CORRELATION_CONFLICT',
-          ),
-          'invalid',
-        ],
-        [
-          stock,
-          'import-source-assertion',
-          problemAnswer(
-            'ImportSourceAssertionActionIneligibleProblem',
-            422,
-            'inventory_source_import_request_rejected',
-          ),
-          'invalid',
-        ],
-        // An outage, a refusal that is not the owner's, and an invocation Core lost stay with the retry.
-        [effect, 'create-product', () => new Response('Bad gateway', { status: 502 }), 'failed'],
-        [effect, 'create-product', () => new Response('Not found', { status: 404 }), 'failed'],
-        [
-          effect,
-          'create-product',
-          problemAnswer('CreateProductActionNotFoundProblem', 404, 'action_invocation_not_found'),
-          'failed',
-        ],
-        [effect, 'create-product', problemAnswer('CreateProductActionPreconditionProblem', 428), 'failed'],
-      ] as const) {
-        const run = yield* runCounted(
-          selected,
-          { dependencies: cardParents.fresh, inventoryBackendId: 'native-backend-A', legalEntityId },
-          { [`/actions/${action}`]: answer },
-        );
-        expect(run.status, `${action} ${expected}`).toBe(expected);
-        expect(run.calls, `${action} ${expected}`).toEqual([action]);
-      }
+  const price = cardEffect(priceEffectOf());
+  // Each answer is a whole delivery, so each is a test of its own with a time budget of its own.
+  it.effect.each([
+    {
+      action: 'create-product',
+      answer: problemAnswer('CreateProductActionInvalidProblem', 400),
+      expected: 'invalid',
+      label: 'a refused payload',
+      selected: effect,
+    },
+    {
+      action: 'create-product',
+      answer: problemAnswer('CreateProductActionIneligibleProblem', 422, 'action_policy_denied'),
+      expected: 'denied',
+      label: 'a policy denial',
+      selected: effect,
+    },
+    {
+      action: 'create-variant',
+      answer: problemAnswer('CreateVariantActionNotFoundProblem', 404, 'variant_action_not_found'),
+      expected: 'unresolved',
+      label: 'a missing Product',
+      selected: dependentVariantEffect,
+    },
+    {
+      action: 'set-product-localized-facts',
+      answer: problemAnswer('SetProductLocalizedFactsActionNotFoundProblem', 404, 'localized_facts_not_found'),
+      expected: 'unresolved',
+      label: 'a missing text target',
+      selected: cardEffect(productFactsEffectOf()),
+    },
+    {
+      action: 'update-product',
+      answer: problemAnswer('UpdateProductActionInvalidProblem', 400),
+      expected: 'invalid',
+      label: 'a refused lifecycle',
+      selected: cardEffect(updateEffectOf()),
+    },
+    {
+      action: 'define-price',
+      answer: problemAnswer('DefinePriceActionIneligibleProblem', 422, 'define_price_effective_time_invalid'),
+      expected: 'invalid',
+      label: 'a refused effective time',
+      selected: price,
+    },
+    {
+      action: 'define-price',
+      answer: priceAssessment({ outcome: 'PRICE_SOURCE_ASSERTION_KNOWN_INVALID', reason: 'MAPPING_REJECTED' }),
+      expected: 'invalid',
+      label: 'a Price known to be invalid',
+      selected: price,
+    },
+    // Pricing answered these two as a 503 outage before; it holds them now, so they settle instead of being retried.
+    {
+      action: 'define-price',
+      answer: priceAssessment({
+        outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD',
+        reason: 'CURRENCY_NOT_SUPPORTED_FOR_TENANT',
+      }),
+      expected: 'unresolved',
+      label: 'a Price held for its currency',
+      selected: price,
+    },
+    {
+      action: 'define-price',
+      answer: priceAssessment({ outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD', reason: 'TARGET_UNRESOLVED' }),
+      expected: 'unresolved',
+      label: 'a Price held for its Catalog target',
+      selected: price,
+    },
+    {
+      action: 'provision-source-stock-item',
+      answer: problemAnswer(
+        'ProvisionSourceStockItemActionIneligibleProblem',
+        422,
+        'source_stock_item_provisioning_rejected',
+        'ITEM_CORRELATION_CONFLICT',
+      ),
+      expected: 'invalid',
+      label: 'a rejected stock item',
+      selected: provisionEffectOf(),
+    },
+    {
+      action: 'import-source-assertion',
+      answer: problemAnswer(
+        'ImportSourceAssertionActionIneligibleProblem',
+        422,
+        'inventory_source_import_request_rejected',
+      ),
+      expected: 'invalid',
+      label: 'a rejected stock observation',
+      selected: stockEffectForBackend('native-backend-A'),
+    },
+  ])('settles a refusal an owner declares: $label ($action)', ({ action, answer, expected, selected }) =>
+    Effect.gen(function* refusal() {
+      const run = yield* runCounted(
+        selected,
+        { dependencies: cardParents.fresh, inventoryBackendId: 'native-backend-A', legalEntityId },
+        { [`/actions/${action}`]: answer },
+      );
+      expect(run.status).toBe(expected);
+      expect(run.calls).toEqual([action]);
+    }),
+  );
+
+  // An outage, a refusal that is not the owner's, and an invocation Core lost stay with the retry. Only an outage the
+  // owner or the way to it states is sent again within the delivery; the others wait for the next one.
+  it.effect.each([
+    {
+      action: 'create-product',
+      answer: () => new Response('Bad gateway', { status: 502 }),
+      label: 'an unreachable owner',
+      selected: effect,
+      withinDelivery: true,
+    },
+    {
+      action: 'define-price',
+      answer: () =>
+        Response.json(
+          {
+            _tag: 'DefinePriceActionUnavailableProblem',
+            code: 'pricing_catalog_selection_unavailable',
+            detail: 'Unavailable',
+            retryable: true,
+            status: 503,
+            title: 'Unavailable',
+            type: 'https://ontos.dev/problems/unavailable',
+          },
+          { headers: { 'content-type': 'application/problem+json' }, status: 503 },
+        ),
+      label: 'an outage behind Pricing',
+      selected: price,
+      withinDelivery: true,
+    },
+    {
+      action: 'create-product',
+      answer: () => new Response('Not found', { status: 404 }),
+      label: 'a 404 no owner declared',
+      selected: effect,
+      withinDelivery: false,
+    },
+    {
+      action: 'create-product',
+      answer: problemAnswer('CreateProductActionNotFoundProblem', 404, 'action_invocation_not_found'),
+      label: 'an invocation Core lost',
+      selected: effect,
+      withinDelivery: false,
+    },
+    {
+      action: 'create-product',
+      answer: problemAnswer('CreateProductActionPreconditionProblem', 428),
+      label: 'a missing precondition',
+      selected: effect,
+      withinDelivery: false,
+    },
+  ])('keeps retrying what is no refusal: $label ($action)', ({ action, answer, selected, withinDelivery }) =>
+    Effect.gen(function* outage() {
+      const run = yield* runCounted(
+        selected,
+        { dependencies: cardParents.fresh, inventoryBackendId: 'native-backend-A', legalEntityId },
+        { [`/actions/${action}`]: answer },
+      );
+      const failure = Option.getOrUndefined(run.failure);
+      assert.isDefined(failure);
+      expect(failure).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+      expect(isRetryableOwnerFailure(failure)).toBe(withinDelivery);
+      expect(run.calls).toEqual([action]);
     }),
   );
 

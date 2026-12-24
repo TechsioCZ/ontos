@@ -139,7 +139,7 @@ const repository = (
           probe.matchedRevisions.push(revision);
           return options.match ?? { deliveriesCreated: 0, messagesMatched: 0 };
         }),
-      renew: () => Effect.die(new Error('A handler shorter than a third of its lease needs no renewal')),
+      renew: () => Effect.die(new Error('A worker that declares no maxClaimDurationMs is never renewed')),
     },
   };
 };

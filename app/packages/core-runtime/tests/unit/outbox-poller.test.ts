@@ -286,7 +286,7 @@ it.effect('the default poller preserves operation time across a slow sequential 
         ),
       fail: () => Effect.die(new Error('Unexpected failure in successful polling test')),
       matchUnmatched: () => Effect.die(new Error('Owner polling must not match global messages')),
-      renew: () => Effect.die(new Error('A handler shorter than a third of its lease needs no renewal')),
+      renew: () => Effect.die(new Error('A worker that declares no maxClaimDurationMs is never renewed')),
     };
     const running = yield* runOutboxPollingLoop({
       admitComposition: Effect.succeed('a'.repeat(64)),

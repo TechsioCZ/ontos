@@ -27,11 +27,16 @@ export const executeSymmyJobWorker = defineOutboxWorker(
       moduleKey: 'integration.symmy',
       role: 'worker',
     }),
-    // How long a crashed worker's job waits, not how long a job may run: Core renews it every third of the lease.
+    // How long a crashed worker's job waits, not how long a job may run: Core renews it up to `maxClaimDurationMs`.
     // An effect claimed just before the crash holds its own 2 minute lease, so 3 minutes is the shortest lease whose
     // next attempt finds every effect free, and it leaves 2 of the 5 minutes a release drain waits.
     leaseDurationMs: 180_000,
     legalEntityScope: 'forbidden',
+    // How long one delivery of a job may run, and a hung one keep its job. A job of 128 plan items is some hundreds of
+    // effects, four at a time, so even 500 of them have over 5 seconds each. A later membership order is refused once
+    // it has waited 15 minutes for an earlier one: 12 minutes and the 2 minute lease of an effect cut off here end
+    // before that. The next delivery skips settled effects and recovers the ones cut off, so a longer job continues.
+    maxClaimDurationMs: 720_000,
     // The pinned notification policy permits up to 24 hours, with one minute for clock skew.
     maxDeferralMs: 86_460_000,
     payloadSchema: OutboxPayloadSchema,

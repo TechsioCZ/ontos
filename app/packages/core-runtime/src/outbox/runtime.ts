@@ -323,6 +323,8 @@ const failOutboxDelivery = Effect.fn('OutboxRuntime.failDelivery')(function* fai
   };
 });
 
+const dateAt = (epochMs: number): Date => DateTime.toDateUtc(DateTime.makeUnsafe(epochMs));
+
 const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelivery')(
   function* processNextOutboxDeliveryEffect<Registration extends AnyOutboxWorkerRegistration>(
     repository: OutboxRepositoryPort,
@@ -333,7 +335,7 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
     // expired by the time the claim reached the handler, so a second runtime could reclaim and execute the
     // same delivery concurrently.
     const claimedAtMs = yield* Clock.currentTimeMillis;
-    const deliveryNow = execution.clockOverride ?? (yield* DateTime.nowAsDate);
+    const deliveryNow = execution.clockOverride ?? dateAt(claimedAtMs);
     const claimOption = yield* repository
       .claimNext(execution.registrations, execution.claimOwner, deliveryNow, execution.compositionRevision)
       .pipe(Effect.tapError(() => logUnexpectedPersistence()));
@@ -372,53 +374,54 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
       nativeOutboxClaimRevision(claim, registration) ?? execution.compositionRevision,
     );
     const handler = getOutboxWorkerHandler(registration);
-    const { leaseDurationMs } = registration.descriptor;
-    const handlerExit = yield* withRenewedClaim(
-      withNativeOutboxClaimExecution(
-        claim,
-        registration,
-        context,
-        Effect.suspend(() => handler(decoded.value, context)),
-      ).pipe(
-        Effect.matchEffect({
-          onFailure: (error): Effect.Effect<'declared_failure' | OutboxWorkerDeferred> =>
-            Schema.is(OutboxWorkerDeferred)(error)
-              ? Effect.succeed(error)
-              : Effect.annotateLogs(Effect.logWarning('Outbox Worker handler returned a declared failure'), {
-                  ...claimAnnotations(claim, 'declared_failure'),
-                  ...outboxDeclaredFailureDiagnostics(
-                    Schema.decodeUnknownResult(OutboxDeclaredFailureIdentitySchema)(error),
-                  ),
-                }).pipe(Effect.as('declared_failure' as const)),
-          onSuccess: (): Effect.Effect<'success'> => Effect.succeed('success' as const),
-        }),
-        Effect.withSpan('OutboxWorker.handle', {
-          attributes: claimAnnotations(claim),
-        }),
-      ),
-      {
-        annotations: claimAnnotations(claim, 'claim_renewal_unconfirmed'),
-        claimedAtMs,
-        leaseDurationMs,
-        renew: DateTime.nowAsDate.pipe(
-          Effect.flatMap((now) => repository.renew(claim, leaseDurationMs, execution.clockOverride ?? now)),
-        ),
-      },
+    const { leaseDurationMs, maxClaimDurationMs } = registration.descriptor;
+    const handling = withNativeOutboxClaimExecution(
+      claim,
+      registration,
+      context,
+      Effect.suspend(() => handler(decoded.value, context)),
     ).pipe(
-      Effect.tapErrorTag('OutboxClaimLostError', () =>
-        Effect.annotateLogs(
-          Effect.logWarning('Outbox Worker handler was stopped because its claim is lost'),
-          claimAnnotations(claim, 'claim_lost'),
-        ),
-      ),
+      Effect.matchEffect({
+        onFailure: (error): Effect.Effect<'declared_failure' | OutboxWorkerDeferred> =>
+          Schema.is(OutboxWorkerDeferred)(error)
+            ? Effect.succeed(error)
+            : Effect.annotateLogs(Effect.logWarning('Outbox Worker handler returned a declared failure'), {
+                ...claimAnnotations(claim, 'declared_failure'),
+                ...outboxDeclaredFailureDiagnostics(
+                  Schema.decodeUnknownResult(OutboxDeclaredFailureIdentitySchema)(error),
+                ),
+              }).pipe(Effect.as('declared_failure' as const)),
+        onSuccess: (): Effect.Effect<'success'> => Effect.succeed('success' as const),
+      }),
+      Effect.withSpan('OutboxWorker.handle', {
+        attributes: claimAnnotations(claim),
+      }),
     );
+    const handlerExit =
+      maxClaimDurationMs === undefined
+        ? yield* Effect.exit(handling)
+        : yield* withRenewedClaim(handling, {
+            annotations: claimAnnotations(claim, 'claim_renewal_unconfirmed'),
+            claimedAtMs,
+            leaseDurationMs,
+            maxClaimDurationMs,
+            renew: (nowMs, extensionMs) =>
+              repository.renew(claim, extensionMs, execution.clockOverride ?? dateAt(nowMs)),
+          }).pipe(
+            Effect.tapErrorTag('OutboxClaimLostError', ({ reason }) =>
+              Effect.annotateLogs(Effect.logWarning('Outbox Worker handler was stopped because its claim is lost'), {
+                ...claimAnnotations(claim, 'claim_lost'),
+                reason,
+              }),
+            ),
+          );
     if (Exit.isFailure(handlerExit)) {
       yield* Effect.annotateLogs(
         Effect.logError('Unexpected Outbox Worker handler defect'),
         claimAnnotations(claim, 'handler_defect'),
       );
     }
-    // Read settlement time again. A handler may have run for longer than its first lease.
+    // Read settlement time again. A handler may have used most of its lease or have run past its first one.
     const settledAt = execution.clockOverride ?? (yield* DateTime.nowAsDate);
     if (Exit.isSuccess(handlerExit) && Schema.is(OutboxWorkerDeferred)(handlerExit.value)) {
       const delay = handlerExit.value.wakeAtMs - settledAt.getTime();

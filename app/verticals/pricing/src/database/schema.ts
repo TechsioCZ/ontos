@@ -1451,11 +1451,13 @@ export const priceSourceAssertions = pricingSchema.table.withRLS(
       foreignColumns: [table.tenantId, table.legalEntityId, table.sourceAssertionId],
       name: 'pricing_price_source_assertions_superseded_fk',
     }).onDelete('restrict'),
+    // The Revision leads. With the Price first, this index costs PostgreSQL the same as a unique key for the
+    // foreign-key check of a delivery, and that check then reads the Price's earlier assertions too.
     index('pricing_price_source_assertions_revision_idx').on(
       table.tenantId,
       table.legalEntityId,
-      table.priceId,
       table.priceRevisionId,
+      table.priceId,
     ),
     check(
       'pricing_price_source_assertions_source_identity_ck',

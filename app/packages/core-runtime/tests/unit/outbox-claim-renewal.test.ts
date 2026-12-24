@@ -10,12 +10,15 @@ import type { OutboxClaim, OutboxRepositoryService } from '../../src/outbox/repo
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 
 const LEASE_MS = 30_000;
+/** Longer than three leases, and no whole number of renewals, so the last renewal is cut to it. */
+const MAX_CLAIM_MS = 95_000;
+const renewed = { maxClaimDurationMs: MAX_CLAIM_MS } as const;
 const revision = 'a'.repeat(64);
 const retryPolicy = { initialBackoffMs: 0, maxAttempts: 5, maxBackoffMs: 0, multiplier: 1 } as const;
 
 class HandlerFailure extends Schema.TaggedError<HandlerFailure>()('HandlerFailure', {}) {}
 
-const worker = (handler: Effect.Effect<void, HandlerFailure>) =>
+const worker = (handler: Effect.Effect<void, HandlerFailure>, renewal: { readonly maxClaimDurationMs?: number }) =>
   defineOutboxWorker(
     {
       consumerModuleKey: 'consumer',
@@ -27,6 +30,7 @@ const worker = (handler: Effect.Effect<void, HandlerFailure>) =>
         role: 'worker',
       }),
       leaseDurationMs: LEASE_MS,
+      ...renewal,
       payloadSchema: Schema.Struct({}),
       producerModuleKey: 'producer',
       retryPolicy,
@@ -122,8 +126,9 @@ const cycle = (
   repository: OutboxRepositoryService,
   claimOwner: string,
   handler: Effect.Effect<void, HandlerFailure>,
+  renewal: { readonly maxClaimDurationMs?: number } = renewed,
 ) => {
-  const registration = worker(handler);
+  const registration = worker(handler, renewal);
   return makeOutboxRuntime(repository).runCycle({
     claimOwner,
     compositionRevision: revision,
@@ -143,6 +148,63 @@ const endlessHandler = Effect.fnUntraced(function* endlessHandler() {
   return { handler: Effect.never.pipe(Effect.onInterrupt(() => Ref.set(stopped, true))), stopped };
 });
 
+it.effect('never renews a worker that declares no bound: its stalled handler loses the claim after one lease', () =>
+  Effect.gen(function* stalledHandler() {
+    const { delivery, renewals, repository, settlements } = yield* oneDelivery();
+    const woken = yield* Deferred.make<null>();
+    const running = yield* cycle(repository, 'worker', Deferred.await(woken).pipe(Effect.asVoid), {}).pipe(
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust('29999 millis');
+    expect(yield* competitorClaims(repository)).toBe(0);
+    yield* TestClock.adjust('1 millis');
+    expect(yield* competitorClaims(repository)).toBe(1);
+    expect(renewals).toEqual([]);
+    expect((yield* Ref.get(delivery)).attempts).toBe(2);
+
+    // The late handler is not stopped, and what it did settles nothing: the delivery is no longer its own.
+    expect(running.pollUnsafe()).toBeUndefined();
+    yield* Deferred.succeed(woken, null);
+    expect(Schema.is(OutboxClaimLostError)(yield* Effect.flip(Fiber.join(running)))).toBe(true);
+    expect(settlements).toEqual(['complete']);
+  }),
+);
+
+it.effect('stops a hung handler at its bound, when another worker can take the delivery, and settles nothing', () =>
+  Effect.gen(function* hungHandler() {
+    const { delivery, renewals, repository, settlements } = yield* oneDelivery();
+    const { handler, stopped } = yield* endlessHandler();
+    const running = yield* cycle(repository, 'worker', handler).pipe(Effect.forkChild);
+    yield* TestClock.adjust(MAX_CLAIM_MS - 1);
+    expect(yield* competitorClaims(repository)).toBe(0);
+    expect(yield* Ref.get(stopped)).toBe(false);
+    expect((yield* Ref.get(delivery)).expiresAtMs).toBe(MAX_CLAIM_MS);
+    yield* TestClock.adjust('1 millis');
+
+    expect(Schema.is(OutboxClaimLostError)(yield* Effect.flip(Fiber.join(running)))).toBe(true);
+    expect(yield* Ref.get(stopped)).toBe(true);
+    expect(settlements).toEqual([]);
+    expect(yield* competitorClaims(repository)).toBe(1);
+    expect(renewals).toEqual([10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000]);
+  }),
+);
+
+it.effect('takes the delivery from a handler that cannot even be stopped at its bound', () =>
+  Effect.gen(function* unstoppableHandler() {
+    const { repository, settlements } = yield* oneDelivery();
+    const woken = yield* Deferred.make<null>();
+    const handler = Deferred.await(woken).pipe(Effect.asVoid, Effect.uninterruptible);
+    const running = yield* cycle(repository, 'worker', handler).pipe(Effect.exit, Effect.forkChild);
+    yield* TestClock.adjust(MAX_CLAIM_MS);
+    expect(running.pollUnsafe()).toBeUndefined();
+    expect(yield* competitorClaims(repository)).toBe(1);
+    yield* Deferred.succeed(woken, null);
+
+    expect(Exit.isFailure(yield* Fiber.join(running))).toBe(true);
+    expect(settlements).toEqual(['complete']);
+  }),
+);
+
 it.effect('renews a handler that runs for three leases, so no other worker ever takes its delivery', () =>
   Effect.gen(function* longHandler() {
     const { delivery, renewals, repository, settlements } = yield* oneDelivery();
@@ -156,7 +218,7 @@ it.effect('renews a handler that runs for three leases, so no other worker ever 
     yield* TestClock.adjust('1 second');
 
     expect((yield* Fiber.join(running)).succeeded).toBe(1);
-    expect(renewals.slice(0, 8)).toEqual([10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000]);
+    expect(renewals).toEqual([10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000]);
     expect(settlements).toEqual(['complete']);
     expect((yield* Ref.get(delivery)).attempts).toBe(1);
   }),

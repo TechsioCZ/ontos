@@ -47,9 +47,16 @@ export interface OutboxWorkerDescriptor<
   readonly entrypoint:
     | SystemModuleEntrypoint<'worker', 'background', Consumer, OwnerLocalBackgroundAuthorization>
     | TenantModuleEntrypoint<'worker', 'background', Consumer, OwnerLocalBackgroundAuthorization>;
+  /** How long a claim lasts. A handler still running then loses its delivery, unless `maxClaimDurationMs` is declared. */
   readonly leaseDurationMs: number;
   /** Defaults to required so existing Legal Entity workers cannot silently broaden their scope. */
   readonly legalEntityScope?: 'forbidden' | 'required';
+  /**
+   * Opts a worker whose handler may outlive its lease into renewing the claim while the handler runs, at most until
+   * this long after it was claimed. Then the handler is stopped and another delivery takes over, so the bound must
+   * cover the longest healthy run and is also how long a hung one keeps its delivery.
+   */
+  readonly maxClaimDurationMs?: number;
   /** Opts into rescheduling a persisted continuation independently of the failure budget. */
   readonly maxDeferralMs?: number;
   readonly payloadSchema: PayloadSchema;
@@ -168,6 +175,9 @@ const moduleKeyPattern = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u;
 const workerSlugPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 const topicPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/u;
 
+/** No worker holds a delivery longer than an hour, by one lease or by renewing it. */
+const MAX_CLAIM_MS = 3_600_000;
+
 const descriptorError = (reason: string): OutboxWorkerDescriptorError =>
   new OutboxWorkerDescriptorError({
     code: 'outbox_worker_descriptor_invalid',
@@ -238,7 +248,16 @@ export const defineOutboxWorker = <
   if (descriptor.entrypoint.scope === 'system' && descriptor.legalEntityScope !== 'forbidden') {
     throw descriptorError('Core system workers must explicitly use tenant-wide owner database scope');
   }
-  assertFiniteInteger(descriptor.leaseDurationMs, 1000, 3_600_000, 'leaseDurationMs');
+  assertFiniteInteger(descriptor.leaseDurationMs, 1000, MAX_CLAIM_MS, 'leaseDurationMs');
+  if (descriptor.maxClaimDurationMs !== undefined) {
+    // A bound within the first lease would renew nothing.
+    assertFiniteInteger(
+      descriptor.maxClaimDurationMs,
+      descriptor.leaseDurationMs + 1,
+      MAX_CLAIM_MS,
+      'maxClaimDurationMs',
+    );
+  }
   if (descriptor.maxDeferralMs !== undefined) {
     assertFiniteInteger(descriptor.maxDeferralMs, 1, 90_000_000, 'maxDeferralMs');
   }

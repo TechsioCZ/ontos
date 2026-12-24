@@ -260,6 +260,7 @@ const plainKeyRead = (admin: PricingTestDatabase, variant: number) =>
     }),
   );
 
+/** The bound holds once the tables have statistics. Until their first ANALYZE, PostgreSQL still reads the whole Tenant. */
 const analyzePrices = (admin: PricingTestDatabase) =>
   admin.execute(
     sql`analyze pricing.prices, pricing.price_candidate_set_roots, pricing.price_source_assertions,
@@ -302,6 +303,8 @@ it.live('reads the same few rows for an imported Price however many Prices the T
       const large = yield* costOf(2);
 
       expect([small.count, large.count]).toEqual([301, 602]);
+      // Equal to the row: each lookup names a Price, a Revision or a unique key. A changed Price has two assertions, and
+      // no lookup of one may walk both: which it met first would hang on the random id of the new Revision.
       expect([large.created, large.changed, large.resent]).toEqual([small.created, small.changed, small.resent]);
       expect(Math.max(large.created, large.changed, large.resent)).toBeLessThan(30);
       // Two documents of two reads each, plus the superseded Revision a changed Price keeps.
