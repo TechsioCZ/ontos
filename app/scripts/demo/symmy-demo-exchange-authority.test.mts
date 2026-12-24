@@ -22,6 +22,8 @@ import {
 } from './symmy-demo-exchange-authority.mts';
 import { stageWorkloadBindingIds, stageWorkloadCompanyIds } from './register-stage-workloads.mts';
 
+const provisionWorkload = 'commerce.inventory.source-provision';
+const workerId = 'b0000000-0000-4000-8000-000000000009';
 const demoModuleId = 'demo.merchandise';
 const catalogRevisionEntrypoint = 'demo.merchandise.api.demo-catalog-revision';
 const demoWorkloads = [
@@ -222,11 +224,35 @@ it.effect('refuses conflicting versions and effect keys rather than replacing ex
 const fixture = (
   options: {
     readonly outstanding?: boolean;
+    readonly provision?: 'active' | 'missing' | 'revoked';
     readonly revoked?: boolean;
     readonly tenantReader?: boolean;
   } = {},
 ) => {
   const routes = [route('productsBatch'), route('adminProducts')].map((row) => ({ ...row }));
+  if (options.provision !== undefined) {
+    const products = routes.find(({ routeKey }) => routeKey === 'productsBatch');
+    const original = originalConfiguration();
+    if (products !== undefined) {
+      products.configuration = {
+        ...original,
+        items: original.items.map((item) => ({
+          ...item,
+          effects: [
+            ...item.effects,
+            {
+              effectKey: 'source-stock-provision',
+              operation: {
+                entrypointKey: 'commerce.inventory.provision-source-stock-item',
+                moduleId: 'commerce.inventory',
+                schemaVersion: '1',
+              },
+            },
+          ],
+        })),
+      };
+    }
+  }
   if (options.tenantReader === true) {
     const reader = routes.find(({ routeKey }) => routeKey === 'adminProducts');
     if (reader !== undefined) {
@@ -240,8 +266,27 @@ const fixture = (
   let scoped = false;
   const { legalEntityId, principalId, tenantId } = symmyDemoExchangeScope;
   const bindingId = (key: string) => stageWorkloadBindingIds(tenantId, principalId, key).bindingId;
+  const workerSelection = (parameters: readonly unknown[]) => {
+    expect(parameters).toContain('integration.symmy.execute-symmy-job');
+    if (
+      options.provision === 'missing' ||
+      (parameters.includes(provisionWorkload) && !bindings.has(provisionWorkload))
+    ) {
+      return [];
+    }
+    return [{ bindingIncarnation: bindingId(provisionWorkload), principalId: workerId }];
+  };
   const coreStatement = (sql: string, parameters: readonly unknown[]) => {
+    if (sql.includes('p.system_workload_key =')) {
+      return workerSelection(parameters);
+    }
     if (sql.includes('from core.access_workload_bindings')) {
+      if (parameters.includes(provisionWorkload)) {
+        expect(parameters).toContain(workerId);
+        if (options.provision === 'revoked') {
+          return [{ bindingId: bindingId(provisionWorkload), status: 'revoked' }];
+        }
+      }
       expect(scoped).toBe(true);
       const key = String(parameters[2]);
       return bindings.has(key) || options.revoked === true
@@ -261,6 +306,12 @@ const fixture = (
         : [];
     }
     if (sql.includes('insert into "core"."access_workload_bindings"')) {
+      if (parameters.includes(provisionWorkload)) {
+        expect(parameters).toContain(workerId);
+        expect(bindings.has(provisionWorkload)).toBe(false);
+        bindings.add(provisionWorkload);
+        return [];
+      }
       const key = demoWorkloads.find((candidate) => parameters.includes(candidate));
       if (key === undefined) {
         throw new Error('The Core writer must bind a declared demo workload');
@@ -446,5 +497,21 @@ it.effect('rejects production before issuing any database statement', () =>
     expect(JSON.stringify(outcome)).toContain('restricted to stage');
     expect(JSON.stringify(outcome)).not.toContain('Service not found');
     expect(state.statements).toHaveLength(0);
+  }),
+);
+
+it.effect('binds only the job worker for enrolled stock provisioning and refuses missing or revoked authority', () =>
+  Effect.gen(function* provisionWorker() {
+    const active = fixture({ provision: 'active' });
+    yield* active.run('apply');
+    expect(active.bindings.has(provisionWorkload)).toBe(true);
+    expect(active.companies.has(provisionWorkload)).toBe(false);
+    yield* active.run('apply');
+    yield* active.run('verify');
+    for (const provision of ['missing', 'revoked'] as const) {
+      const invalid = fixture({ provision });
+      expect(Exit.isFailure(yield* Effect.exit(invalid.run('apply')))).toBe(true);
+      expect(invalid.bindings.size).toBe(0);
+    }
   }),
 );

@@ -727,6 +727,23 @@ describe('Symmy route bindings', () => {
       },
     ]);
 
+    const independent = {
+      apiKey: false,
+      kind: 'system' as const,
+      principalId: otherSystemId,
+      systemWorkloadKey: productImport,
+    };
+    const withReceiver = new Map<string, readonly WorkloadBindingHolder[]>([
+      ...holders,
+      [productImport, [independent]],
+    ]);
+    const check = () =>
+      checkSymmyRouteBindings({ bindings, holders: withReceiver, legalEntityId: company, principalId: integrationId });
+    expect(check().refusals).toMatchObject([{ code: 'executor_binding_missing', workloads: [productImport] }]);
+    withReceiver.set(productImport, [...both, independent]);
+    expect(check().refusals).toEqual([]);
+    expect(check().executors.get(productImport)).toBe(systemId);
+
     const shared = new Map<string, readonly WorkloadBindingHolder[]>([
       ...holders,
       [

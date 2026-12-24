@@ -667,8 +667,8 @@ export const symmyBindingWorkloads = (bindings: readonly SymmyRequiredBinding[])
 /**
  * Checks each required binding by name against Core's holders: the integration principal (of kind integration, holding
  * an active, unrevoked API-key binding) holds one workload of each of its bindings, and exactly one active system
- * principal holds each receiving workload. The gateway independently selects that workload's SYSTEM actor; the
- * worker's own job enrollment is a separate binding, not a requirement that every receiver share its actor.
+ * principal holds each receiving workload for the selected job. A receiver enrolled for a different job is not
+ * eligible for the Symmy worker's calls, even if it holds the same workload.
  * A company-scoped binding of a company route also needs the registration the company gate admits it by, as Core
  * reports it for the holders read with that company: the integration principal, which calls directly, any of its active
  * bindings registered for the company; the executor, which calls as a verified gateway workload, that very binding. An
@@ -698,6 +698,9 @@ export const checkSymmyRouteBindings = (input: {
         'No active, unrevoked API-key binding of the staff namespace authenticates as the route principal, so the Shell resolves no x-api-key to it',
     });
   }
+  const jobRoute = input.bindings.some(
+    ({ identity, workloads }) => identity === 'executor' && workloads.includes(SYMMY_JOB_KEY),
+  );
   const executors = new Map<string, string>();
   for (const binding of input.bindings) {
     const [workloadKey] = binding.workloads;
@@ -731,7 +734,9 @@ export const checkSymmyRouteBindings = (input: {
       }
       continue;
     }
-    const systems = holdersOf(workloadKey).filter(({ kind }) => kind === 'system');
+    const systems = holdersOf(workloadKey).filter(
+      ({ kind, systemWorkloadKey }) => kind === 'system' && (!jobRoute || systemWorkloadKey === SYMMY_JOB_KEY),
+    );
     const [system] = systems;
     if (system === undefined) {
       refusals.push({

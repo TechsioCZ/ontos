@@ -18,6 +18,7 @@ import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
 
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
+import { selectWorkloadExecutors } from '../../packages/core-runtime/src/access/workloads/workload-executors.ts';
 import { writeWorkloadBindings } from '../../packages/core-runtime/src/access/workloads/binding-store.ts';
 import { AccessWorkloadBindingSourceLive } from '../../packages/core-runtime/src/access/workloads/bindings.ts';
 import { AccessWorkloadBindingSource } from '../../packages/core-runtime/src/access/enforcement/workload-port.ts';
@@ -39,6 +40,8 @@ import {
 } from '../../verticals/merchandise/shared/apis/demo-catalog-revision.ts';
 import { SYMMY_DEMO_ORDER_IMPORT_RESULT_WORKLOAD } from '../../verticals/merchandise/shared/actions/record-order-erp-import.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
+import { symmyJobWorkerKey } from '../../verticals/symmy-integration/src/services/symmy-worker-identity.service.ts';
+import { provisionStockItemOperation } from '../../verticals/symmy-integration/src/persistence/symmy-product-plan.ts';
 import { stageWorkloadBindingIds, stageWorkloadCompanyIds } from './register-stage-workloads.mts';
 
 export const symmyDemoExchangeScope = {
@@ -253,6 +256,16 @@ export const planSymmyDemoExchangeRoutes = Effect.fn('SymmyDemoExchange.plan')(f
   ) {
     return yield* fail('The product reader and company writer do not share the same enrolled logical source');
   }
+  const provisionsStock = productPlan.items.some(
+    ({ effects, source }) =>
+      source.entityKind === 'PRODUCT' &&
+      effects.some(
+        ({ operation }) =>
+          operation.moduleId === provisionStockItemOperation.moduleId &&
+          operation.entrypointKey === provisionStockItemOperation.entrypointKey &&
+          operation.schemaVersion === provisionStockItemOperation.schemaVersion,
+      ),
+  );
   return yield* Effect.forEach(
     rows,
     (route) =>
@@ -263,6 +276,7 @@ export const planSymmyDemoExchangeRoutes = Effect.fn('SymmyDemoExchange.plan')(f
           changed: change.changed || route.legalEntityId === null,
           legalEntityId: symmyDemoExchangeScope.legalEntityId,
           previousLegalEntityId: route.legalEntityId,
+          provisionsStock: route.routeKey === 'productsBatch' && provisionsStock,
         })),
       ),
     { concurrency: 1 },
@@ -291,6 +305,9 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
   const { legalEntityId, principalId, tenantId } = symmyDemoExchangeScope;
   return yield* sql.withTransaction(
     Effect.gen(function* exchangeTransaction() {
+      // Match the native route writer's lock order before binding the job executor.
+      const executorLock = `integration.symmy.executor-workloads:${tenantId}`;
+      yield* sql`select pg_advisory_xact_lock(hashtextextended(${executorLock},0))`;
       // symmyRouteEnrollmentLockKey groups both productsBatch and adminProducts in the products source family.
       const lock = ['symmy-route-enrollment', tenantId, principalId, 'products'].join(':');
       yield* sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`;
@@ -368,12 +385,10 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
       const authoritySource = Context.get(authorityContext, AccessWorkloadBindingSource);
       yield* sql`set local role ontos_runtime`;
       yield* installOperationalScope(executor, scope, enrollment);
-      const grantWorkload = Effect.fn('SymmyDemoExchange.grant')(function* grant(addition: {
-        readonly workloadKey: string;
-      }) {
-        const workloadKey = yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(addition.workloadKey);
+      const bind = Effect.fn('SymmyDemoExchange.bind')(function* bind(holderId: typeof principalId, key: string) {
+        const workloadKey = yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(key);
         const current = yield* sql`select binding_id as "bindingId", status from core.access_workload_bindings
-          where tenant_id=${tenantId} and principal_id=${principalId} and workload_key=${workloadKey} for update`;
+          where tenant_id=${tenantId} and principal_id=${holderId} and workload_key=${workloadKey} for update`;
         const bindings = yield* Schema.decodeUnknownEffect(
           Schema.Array(
             Schema.Struct({
@@ -386,8 +401,33 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
         if (active.length > 1 || (active.length === 0 && bindings.length > 0)) {
           return yield* fail(`Workload ${workloadKey} is revoked or ambiguous; bootstrap never revives revoked policy`);
         }
-        const ids = stageWorkloadBindingIds(tenantId, principalId, workloadKey);
+        const ids = stageWorkloadBindingIds(tenantId, holderId, workloadKey);
         const bindingId = active[0]?.bindingId ?? AccessWorkloadBindingIdSchema.make(ids.bindingId);
+        // Existing grants need verification, not a second acquisition of the tenant's write fence.
+        // Missing bindings still go through Core's writers and the same authority check below.
+        if (mode === 'apply' && active.length === 0) {
+          yield* writeWorkloadBindings(database, scope, {
+            bindings: [
+              {
+                bindingId,
+                createdAt: yield* DateTime.nowAsDate,
+                incarnation: AccessWorkloadBindingIdSchema.make(ids.bindingIncarnation),
+                principalId: holderId,
+                tenantId,
+                workloadKey,
+              },
+            ],
+          });
+        }
+        if (mode === 'verify' && active.length !== 1) {
+          return yield* fail(`Missing active binding of ${workloadKey}`);
+        }
+        return { bindingId, workloadKey };
+      });
+      const grantWorkload = Effect.fn('SymmyDemoExchange.grant')(function* grant(addition: {
+        readonly workloadKey: string;
+      }) {
+        const { bindingId, workloadKey } = yield* bind(principalId, addition.workloadKey);
         const registrations = yield* sql`select company_binding_id as "companyBindingId",
           legal_entity_id as "legalEntityId", status from core.access_workload_company_bindings
           where tenant_id=${tenantId} and workload_binding_id=${bindingId} for update`;
@@ -407,22 +447,6 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
           company.some((row) => row.legalEntityId !== legalEntityId)
         ) {
           return yield* fail(`Workload ${workloadKey} has a revoked or different company registration`);
-        }
-        // Existing grants need verification, not a second acquisition of the tenant's write fence.
-        // Missing bindings still go through Core's writers and the same authority check below.
-        if (mode === 'apply' && active.length === 0) {
-          yield* writeWorkloadBindings(database, scope, {
-            bindings: [
-              {
-                bindingId,
-                createdAt: yield* DateTime.nowAsDate,
-                incarnation: AccessWorkloadBindingIdSchema.make(ids.bindingIncarnation),
-                principalId,
-                tenantId,
-                workloadKey,
-              },
-            ],
-          });
         }
         if (mode === 'apply' && company.length === 0) {
           const companyIds = stageWorkloadCompanyIds(tenantId, bindingId, legalEntityId);
@@ -447,12 +471,36 @@ export const bootstrapSymmyDemoExchangeAuthority = Effect.fn('SymmyDemoExchange.
         if (
           !authority.workloadKeys.has(workloadKey) ||
           !authority.activeCompanyIds.has(legalEntityId) ||
-          (mode === 'verify' && (active.length !== 1 || company.length !== 1))
+          (mode === 'verify' && company.length !== 1)
         ) {
           return yield* fail(`Core did not admit workload ${workloadKey} in the AKROS company`);
         }
         return { bindingId, legalEntityId, workloadKey };
       });
+      // Provisioning and its receipt run tenant-only under the Symmy job. The independently
+      // enrolled Inventory receiver is not an executor of that job, nor is the API key.
+      const jobExecutors = (workloadKey: string) =>
+        executor.transaction((transaction) =>
+          selectWorkloadExecutors(transaction, {
+            enrollmentMode: 'system',
+            executorJobKey: symmyJobWorkerKey,
+            legalEntityId: scope.legalEntityId,
+            tenantId,
+            workloadKey,
+          }),
+        );
+      if (planned.some(({ provisionsStock }) => provisionsStock)) {
+        const workers = yield* jobExecutors(symmyJobWorkerKey);
+        const [worker] = workers;
+        if (worker === undefined || workers.length !== 1) {
+          return yield* fail('Stock provisioning requires exactly one active Symmy job executor');
+        }
+        const { workloadKey } = yield* bind(worker.principalId, 'commerce.inventory.source-provision');
+        const selected = yield* jobExecutors(workloadKey);
+        if (selected.length !== 1 || selected[0]?.principalId !== worker.principalId) {
+          return yield* fail('The gateway cannot select the Symmy worker for stock provisioning');
+        }
+      }
       const grants = [];
       for (const addition of [
         symmyDemoExchangeOperations.productsBatch,

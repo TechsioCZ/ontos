@@ -10,6 +10,7 @@ import { AccessWorkloadBindingSourceLive } from '../../packages/core-runtime/src
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../packages/core-runtime/src/testing/isolated-native-database.ts';
+import { provisionStockItemOperation } from '../../verticals/symmy-integration/src/persistence/symmy-product-plan.ts';
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
 import { stageWorkloadBindingIds } from '../demo/register-stage-workloads.mts';
 import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
@@ -131,7 +132,12 @@ const seedRoutes = Effect.fn('SymmyDemoBootstrap.seedRoutes')(function* seedRout
     const plan = {
       items: [
         {
-          effects: [{ effectKey: 'original', operation: { entrypointKey, moduleId, schemaVersion: '1' } }],
+          effects: [
+            { effectKey: 'original', operation: { entrypointKey, moduleId, schemaVersion: '1' } },
+            ...(routeKey === 'productsBatch'
+              ? [{ effectKey: 'source-stock-provision', operation: provisionStockItemOperation }]
+              : []),
+          ],
           itemKey: 'source-template',
           source: { entityKind, issuerId: 'symmy-akros', sourceNamespace: 'akros-erp', sourceRecordId: 'fixture' },
         },
@@ -249,6 +255,16 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
       const firstExchange = yield* exchangeBoot;
       const firstState = yield* stableAuthority(admin);
       expect(firstInventory.outcome).toBe('ENROLLED');
+      expect(
+        yield* admin`select p.system_workload_key as job, cb.legal_entity_id as company
+        from core.access_workload_bindings b join core.principals p using (tenant_id,principal_id)
+        left join core.access_workload_company_bindings cb on cb.tenant_id=b.tenant_id and cb.workload_binding_id=b.binding_id
+        where b.tenant_id=${tenantId} and b.workload_key='commerce.inventory.source-provision' and b.status='active'
+        order by p.system_workload_key`,
+      ).toEqual([
+        { company: null, job: 'commerce.inventory.source-provision' },
+        { company: null, job: 'integration.symmy.execute-symmy-job' },
+      ]);
       expect(firstExchange.routes.map(({ outcome }) => outcome)).toEqual(['replaced', 'replaced']);
       expect(firstCustomer.receipts).toHaveLength(2);
       // The customers route an earlier release enrolled is brought to the operations its organization plan needs.

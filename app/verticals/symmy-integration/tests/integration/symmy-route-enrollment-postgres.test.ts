@@ -1185,16 +1185,15 @@ it.live(
 );
 
 it.effect(
-  'appends GTIN with independent receiver SYSTEM actors and no delegated integration alias, preserves rows and makes no-op passive',
+  'appends GTIN alongside independent receiver SYSTEM actors and no delegated integration alias, preserves rows and makes no-op passive',
   () =>
     Effect.gen(function* appendOnlyNativeFeature() {
       const fixture = yield* makeFeatureFixture({ compatiblePeer: true });
       const receiverId = crypto.randomUUID();
       yield* fixture.admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
         values(${receiverId},${fixture.tenantId},'system','active','Independent Catalog receiver','commerce.catalog.symmy-product-read')`;
-      yield* fixture.admin`update core.access_workload_bindings set principal_id=${receiverId}
-        where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId}
-          and workload_key='commerce.catalog.symmy-product-read' and status='active'`;
+      yield* fixture.admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+        values(gen_random_uuid(),gen_random_uuid(),${fixture.tenantId},${receiverId},'commerce.catalog.symmy-product-read','active')`;
       yield* fixture.revokeBinding(yield* fixture.bindingOf(fixture.integrationId, importWorkload));
       const before = yield* fixture.facts;
       const receipt = yield* fixture.applyFeature();
