@@ -104,8 +104,12 @@ export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
         if (onSignedIn) {
           onSignedIn();
         } else {
-          router.push(storeHref("/dokonceni-registrace"));
-          router.refresh();
+          // A fresh header read and cart read are already in flight. Do not start two more
+          // enrollment renders (push + refresh) competing with them for the same session.
+          const accountId = await admission.accountId;
+          if (!admission.signal.aborted) {
+            router.push(storeHref(accountId === null ? "/dokonceni-registrace" : "/muj-ucet"));
+          }
         }
       } else {
         setErrorMessage(copy.loginNotConfirmed);

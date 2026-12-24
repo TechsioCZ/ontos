@@ -92,7 +92,10 @@ beforeEach(async () => {
       });
     }
     if (request.method === "GET" && pathname === "/api/ontos/account") {
-      return Response.json({ account: signedIn ? { email: "customer@example.test" } : null });
+      return Response.json({
+        account: signedIn ? { email: "customer@example.test", id: "customer" } : null,
+        state: signedIn ? "authenticated" : "anonymous",
+      });
     }
     if (
       request.method === "GET" &&

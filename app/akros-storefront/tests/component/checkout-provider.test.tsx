@@ -96,7 +96,10 @@ beforeEach(async () => {
       });
     }
     if (request.method === "GET" && pathname === "/api/ontos/account") {
-      return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
+      return Response.json({
+        account: { email: "verified@example.test", id: "customer", name: "Customer" },
+        state: "authenticated",
+      });
     }
     return Response.json({}, { status: 503 });
   });

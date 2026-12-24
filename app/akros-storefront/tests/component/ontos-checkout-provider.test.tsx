@@ -187,7 +187,10 @@ describe("OntOS submission recovery", () => {
           });
         }
         if (url.endsWith("/account")) {
-          return Response.json({ account: { email: "verified@example.test" } });
+          return Response.json({
+            account: { email: "verified@example.test", id: "customer" },
+            state: "authenticated",
+          });
         }
         if (url.endsWith("/checkout")) {
           return Response.json({
@@ -371,7 +374,10 @@ describe("OntOS submission recovery", () => {
           });
         }
         if (url.endsWith("/account")) {
-          return Response.json({ account: { email: "verified@example.test" } });
+          return Response.json({
+            account: { email: "verified@example.test", id: "customer" },
+            state: "authenticated",
+          });
         }
         if (url.endsWith("/cart")) {
           quoteChecks += 1;
@@ -451,7 +457,10 @@ describe("OntOS submission recovery", () => {
         });
       }
       if (url.endsWith("/account")) {
-        return Response.json({ account: { email: "verified@example.test" } });
+        return Response.json({
+          account: { email: "verified@example.test", id: "customer" },
+          state: "authenticated",
+        });
       }
       if (url.endsWith("/cart")) {
         quoteChecks += 1;
@@ -623,7 +632,10 @@ describe("OntOS submission recovery", () => {
         });
       }
       if (url.endsWith("/account")) {
-        return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
+        return Response.json({
+          account: { email: "verified@example.test", id: "customer", name: "Customer" },
+          state: "authenticated",
+        });
       }
       if (url.endsWith("/cart")) {
         return Response.json({ canCheckout: true, issues: [], priceChanged: false });
@@ -708,7 +720,10 @@ describe("OntOS submission recovery", () => {
           });
         }
         if (url.endsWith("/account")) {
-          return Response.json({ account: { email: "verified@example.test", name: "Customer" } });
+          return Response.json({
+            account: { email: "verified@example.test", id: "customer", name: "Customer" },
+            state: "authenticated",
+          });
         }
         if (url.endsWith("/cart")) {
           quoteChecks += 1;

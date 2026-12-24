@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { prepareAccountCarts } from "@/features/cart/account-carts";
-import { CartProvider, useCart } from "@/features/cart/cart-provider";
+import { CartProvider, SessionCartProvider, useCart } from "@/features/cart/cart-provider";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
 import type { CartCollection } from "@/features/cart/cart-collection";
 import { browserAt, serveHttp } from "../support/http";
@@ -117,7 +117,9 @@ const renderCarts = async () => {
 };
 let persisted: CartCollection | null = null;
 let revision = 0;
+let admissionResponse: Promise<Response> | null = null;
 let network: Awaited<ReturnType<typeof serveHttp>>;
+const calls = (path: string) => network.requests.filter((r) => new URL(r.url).pathname === path);
 afterEach(async () => {
   cleanup();
   await network.idle();
@@ -126,6 +128,7 @@ afterEach(async () => {
 beforeEach(async () => {
   persisted = null;
   revision = 0;
+  admissionResponse = null;
   // Checkout reads are incidental here; storage and cart selection remain the tested boundary.
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
@@ -160,7 +163,9 @@ beforeEach(async () => {
       });
     }
     if (request.method === "GET" && path === "/api/ontos/account") {
-      return Response.json({ account: null });
+      return admissionResponse
+        ? await admissionResponse
+        : Response.json({ account: null, state: "anonymous" });
     }
     return new Response("Unknown endpoint", { status: 404 });
   });
@@ -174,6 +179,35 @@ beforeEach(async () => {
 });
 
 describe("named demo carts", () => {
+  it("overlaps cart hydration with one admission shared by checkout and the header", async () => {
+    const admission = Promise.withResolvers<Response>();
+    admissionResponse = admission.promise;
+    renderStorefront(
+      <SessionCartProvider hasPortalCookie storageScope="">
+        <CheckoutProvider>
+          <Probe />
+        </CheckoutProvider>
+      </SessionCartProvider>,
+    );
+    try {
+      await waitFor(() => expect(calls("/api/ontos/carts")).toHaveLength(1));
+      expect(revision).toBe(0);
+    } finally {
+      admission.resolve(
+        Response.json({
+          account: { email: "verified@example.test", id: "customer" },
+          state: "authenticated",
+        }),
+      );
+    }
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>("Email").value).toBe("verified@example.test"),
+    );
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5"));
+    expect(calls("/api/ontos/account")).toHaveLength(1);
+    expect(calls("/api/ontos/carts").map(({ method }) => method)).toEqual(["GET", "POST"]);
+  });
+
   it("reads carts during admission, then merges only after the same account is proved", async () => {
     const admission = Promise.withResolvers<string | null>();
     const controller = new AbortController();

@@ -121,7 +121,10 @@ beforeEach(async () => {
   network = await serveHttp(async (request) => {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/ontos/account") {
-      return Response.json({ account: { email: "verified@example.test" } });
+      return Response.json({
+        account: { email: "verified@example.test", id: "customer" },
+        state: "authenticated",
+      });
     }
     if (pathname === "/api/ontos/checkout") {
       return await shipping.serve();

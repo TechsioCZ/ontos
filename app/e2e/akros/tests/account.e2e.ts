@@ -34,14 +34,16 @@ test('an unknown customer is refused at sign-in', async ({ shop, me }) => {
 /** Only touch our own draft. The active choice is shared by all sessions of the test account. */
 async function withDraft(shop: Shop, browser: Browser, token: string, run: (name: string) => Promise<void>) {
   const name = `AKROS-E2E-${token}`;
-  await shop.open('/cs/kosik');
+  // Observe the actual snapshot used to hydrate the selector, not a second, possibly newer revision.
+  const [snapshot] = await Promise.all([
+    browser.waitForResponse({ method: 'GET', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 }),
+    shop.open('/cs/kosik'),
+  ]);
+  expect(snapshot.status, 'read the original account cart').toBe(200);
+  const { collection } = JSON.parse(await snapshot.text()) as { collection?: { activeCartId: string } };
+  const original = collection?.activeCartId ?? 'default';
   const selector = browser.locator('body').getByRole('region', 'Vaše košíky');
   await selector.waitFor({ timeout: 30_000 });
-  const original = await browser.evaluate(async () => {
-    const response = await fetch('/api/ontos/carts', { headers: { 'x-akros-market-locale': 'cs' } });
-    if (!response.ok) throw new Error('Cannot read the original cart');
-    return (await response.json()).collection?.activeCartId ?? 'default';
-  });
   await selector.getByRole('button', 'Přidat košík').click();
   const field = browser.locator('#new-cart-name');
   await field.fill(name);

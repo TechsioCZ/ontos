@@ -27,6 +27,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useCheckoutAccount } from "@/features/account/header-session";
 import { useCart } from "@/features/cart/cart-provider";
 import {
   createCheckoutDraft,
@@ -76,11 +77,6 @@ const methodsSchema = Schema.fromJsonString(
   }),
 );
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
-const accountSchema = Schema.fromJsonString(
-  Schema.Struct({
-    account: Schema.NullOr(Schema.Struct({ email: Schema.optionalKey(Schema.String) })),
-  }),
-);
 const pendingSchema = Schema.fromJsonString(
   Schema.NullOr(
     Schema.Struct({
@@ -260,29 +256,6 @@ const sameTerms = (left: CheckoutTerms, right: CheckoutTerms) =>
   left.shippingMinor === right.shippingMinor &&
   left.paymentMinor === right.paymentMinor;
 
-const requestAccountEmail = async (signal: AbortSignal): Promise<string | null> => {
-  try {
-    const response = await fetch("/api/ontos/account", {
-      cache: "no-store",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-    });
-    if (!response.ok) {
-      return null;
-    }
-    const decoded = Schema.decodeUnknownResult(accountSchema)(await response.text());
-    return Result.isSuccess(decoded) ? (decoded.success.account?.email ?? null) : null;
-  } catch {
-    return null;
-  }
-};
-
-const loadAccountEmail = async (signal: AbortSignal, receive: (email: string | null) => void) => {
-  const email = await requestAccountEmail(signal);
-  if (!signal.aborted) {
-    receive(email);
-  }
-};
-
 /** The latest options request: "loading" while one is in flight, "failed" when it returned no list. */
 export type MethodsStatus = "loading" | "ready" | "failed";
 
@@ -296,7 +269,7 @@ const initialReads: CheckoutReads = { methodsStatus: "loading", options: null };
 
 // The subscription owns browser requests and listeners. Rendering, including SSR, starts no I/O. Options are read on
 // entry, when the shopper returns to the tab, on retry and right before an order is sent.
-const createCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
+const createCheckoutReads = () => {
   let snapshot = initialReads;
   const listeners = new Set<() => void>();
   let stop: (() => void) | null = null;
@@ -348,9 +321,6 @@ const createCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
       void refresh();
       window.addEventListener("focus", visible);
       document.addEventListener("visibilitychange", visible);
-      void loadAccountEmail(controller.signal, (email) => {
-        dispatch({ email: email === "" ? null : email, type: "account" });
-      });
       stop = () => {
         controller.abort();
         lifetime = null;
@@ -377,7 +347,13 @@ const createCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
 const retainCheckoutReads = (reads: ReturnType<typeof createCheckoutReads>) => reads;
 
 const useCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
-  const [reads] = useReducer(retainCheckoutReads, dispatch, createCheckoutReads);
+  const account = useCheckoutAccount();
+  useEffect(() => {
+    if (account !== null) {
+      dispatch({ email: account.email, type: "account" });
+    }
+  }, [dispatch, account]);
+  const [reads] = useReducer(retainCheckoutReads, undefined, createCheckoutReads);
   const snapshot = useSyncExternalStore(
     reads.subscribe,
     reads.getSnapshot,

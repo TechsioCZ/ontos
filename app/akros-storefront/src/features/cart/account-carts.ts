@@ -108,9 +108,9 @@ const readSnapshot = async (signal: AbortSignal) => {
   return decoded.value;
 };
 
-// One document has one market. Overlap the two independently authorized reads after sign-in,
+// One document has one market. Overlap the two independently authorized reads on document load and sign-in,
 // but never merge, show or write a draft before the header proves the same customer.
-let signInRead: ReturnType<typeof readSnapshot> | null = null;
+let preparedRead: ReturnType<typeof readSnapshot> | null = null;
 export const prepareAccountCarts = ({
   accountId,
   signal,
@@ -127,12 +127,12 @@ export const prepareAccountCarts = ({
     }
   };
   const pending = read();
-  signInRead = pending;
+  preparedRead = pending;
   signal.addEventListener(
     "abort",
     () => {
-      if (signInRead === pending) {
-        signInRead = null;
+      if (preparedRead === pending) {
+        preparedRead = null;
       }
     },
     { once: true },
@@ -147,8 +147,8 @@ export const loadAccountCarts = async (
   local: Storage | null,
   key: string,
 ) => {
-  const pending = signInRead;
-  signInRead = null;
+  const pending = preparedRead;
+  preparedRead = null;
   const snapshot = await (pending ?? readSnapshot(signal));
   if (!snapshot || signal.aborted) {
     return null;

@@ -27,16 +27,17 @@ const isRefresh = (request: Request) =>
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let responses: (Response | Promise<Response>)[];
 let arrived: ReturnType<typeof Promise.withResolvers<null>>;
-let refreshArrived: ReturnType<typeof Promise.withResolvers<null>>;
+let admission: Response;
 beforeEach(async () => {
   responses = [];
   arrived = Promise.withResolvers<null>();
-  refreshArrived = Promise.withResolvers<null>();
+  admission = Response.json({ account: null, state: "enrollment" });
   network = await serveHttp((request) => {
-    if (request.method === "GET" && new URL(request.url).pathname === "/dokonceni-registrace") {
-      if (isRefresh(request)) {
-        refreshArrived.resolve(null);
-      }
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/api/ontos/account") {
+      return admission;
+    }
+    if (request.method === "GET" && ["/dokonceni-registrace", "/muj-ucet"].includes(path)) {
       return admissionReply.clone();
     }
     if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/account") {
@@ -151,7 +152,7 @@ describe("real customer forms", () => {
     sessionStorage.setItem("sf-checkout-v2:AKROS-CZ:default", "{}");
     render(<LoginForm />);
     login();
-    await refreshArrived.promise;
+    await arrived.promise;
     await settleBrowser();
     await waitFor(() =>
       expect(getCurrentAppRouterState()?.canonicalUrl).toBe("/dokonceni-registrace"),
@@ -160,14 +161,30 @@ describe("real customer forms", () => {
       (request) =>
         request.method === "GET" && new URL(request.url).pathname === "/dokonceni-registrace",
     );
-    expect(destinationRequests).toHaveLength(2);
-    expect(destinationRequests.filter(isRefresh)).toHaveLength(1);
+    expect(destinationRequests).toHaveLength(1);
+    expect(destinationRequests.filter(isRefresh)).toHaveLength(0);
     expect(destinationRequests.filter((request) => !isRefresh(request))).toHaveLength(1);
     for (const request of destinationRequests) {
       expect(request.headers.get("rsc")).toBe("1");
     }
     expect(localStorage).toHaveLength(0);
     expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBeNull();
+  });
+  it("sends an admitted customer directly to one fresh account render", async () => {
+    admission = Response.json({ account: { id: "customer" }, state: "authenticated" });
+    responses.push(Response.json({ outcome: "SESSION_CREATED" }));
+    publishHeaderSession(null);
+    render(<LoginForm />);
+    login();
+    await waitFor(() => expect(getCurrentAppRouterState()?.canonicalUrl).toBe("/muj-ucet"));
+    await network.idle();
+    expect(
+      network.requests.map((request) => [request.method, new URL(request.url).pathname]),
+    ).toEqual([
+      ["POST", "/api/ontos/account"],
+      ["GET", "/api/ontos/account"],
+      ["GET", "/muj-ucet"],
+    ]);
   });
   it("keeps a guest's cart and checkout when the guest signs in", async () => {
     responses.push(Response.json({ outcome: "SESSION_CREATED" }));
@@ -178,7 +195,7 @@ describe("real customer forms", () => {
     try {
       render(<LoginForm />);
       login();
-      await refreshArrived.promise;
+      await arrived.promise;
       await settleBrowser();
       await waitFor(() =>
         expect(getCurrentAppRouterState()?.canonicalUrl).toBe("/dokonceni-registrace"),

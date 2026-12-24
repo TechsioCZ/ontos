@@ -1,3 +1,5 @@
+import { headers } from "next/headers";
+import { portalCookie } from "@/ontos/account";
 import { requestChannel } from "@/ontos/channel";
 import { isCompanyInfoPage } from "@/ontos/public-company-pages";
 import { getShellSnapshot } from "@/ontos/catalog-server";
@@ -101,6 +103,8 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
     );
   }
   const snapshot = await getShellSnapshot();
+  const requestHeaders = await headers();
+  const hasPortalCookie = portalCookie(requestHeaders.get("cookie")) !== "";
   return (
     <html
       className={`${inter.variable} light ${pageBackground}`}
@@ -114,7 +118,10 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
           <MarketProvider market={market}>
             <CatalogProvider snapshot={snapshot}>
               {/* Each market keeps its own carts: prices and currency differ between markets. */}
-              <SessionCartProvider storageScope={market.marketCode}>
+              <SessionCartProvider
+                hasPortalCookie={hasPortalCookie}
+                storageScope={market.marketCode}
+              >
                 {children}
                 <CartNotifications />
                 <Suspense fallback={null}>

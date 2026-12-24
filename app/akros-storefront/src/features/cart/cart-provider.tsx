@@ -1,8 +1,8 @@
 "use client";
 
 import { CartDraftLineSchema } from "@app/merchandise-storefront-contracts/storefront-order";
-import { useHeaderSession } from "@/features/account/header-session";
-import { loadAccountCarts } from "./account-carts";
+import { pendingInitialAdmission, useHeaderSession } from "@/features/account/header-session";
+import { loadAccountCarts, prepareAccountCarts } from "./account-carts";
 
 import { Result, Schema } from "effect";
 
@@ -675,12 +675,21 @@ export const useCart = () => {
 
 export const SessionCartProvider = ({
   children,
+  hasPortalCookie,
   storageScope,
 }: {
   children: ReactNode;
+  hasPortalCookie: boolean;
   storageScope: string;
 }) => {
   const session = useHeaderSession();
+  useEffect(() => {
+    // The cookie is only a hint to start the read. The two owners still have to agree on the customer.
+    const admission = pendingInitialAdmission();
+    if (hasPortalCookie && admission) {
+      prepareAccountCarts(admission);
+    }
+  }, [hasPortalCookie]);
   const accountBacked = session === null ? null : session === "authenticated";
   return (
     <CartProvider

@@ -9,7 +9,14 @@ export type Session = "anonymous" | "enrollment" | "authenticated";
 const decodeSession = Schema.decodeUnknownResult(
   Schema.fromJsonString(
     Schema.Struct({
-      account: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Schema.String }))),
+      account: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            email: Schema.optionalKey(Schema.String),
+            id: Schema.String.check(Schema.isMinLength(1)),
+          }),
+        ),
+      ),
       state: Schema.Literals(["anonymous", "enrollment", "authenticated"]),
     }),
   ),
@@ -33,8 +40,16 @@ const readSession = async (signal: AbortSignal) => {
 const listeners = new Set<() => void>();
 let current: Session | null = null;
 let reading: AbortController | null = null;
+let checkoutAccount: { email: string | null } | null = null;
+let initialRead: ReturnType<typeof refreshHeaderSession> | null = null;
 
-const notify = (session: Session | null) => {
+export const pendingInitialAdmission = () => initialRead;
+
+const notify = (session: Session | null, accountEmail?: string) => {
+  initialRead = null;
+  checkoutAccount = {
+    email: session === "authenticated" && accountEmail !== "" ? (accountEmail ?? null) : null,
+  };
   current = session;
   for (const listener of listeners) {
     listener();
@@ -50,6 +65,7 @@ export const publishHeaderSession = (session: Session | null) => {
 /** Reads who is signed in again, for every mounted header entry. */
 export const refreshHeaderSession = () => {
   reading?.abort();
+  initialRead = null;
   reading = new AbortController();
   const { signal } = reading;
   const load = async () => {
@@ -62,7 +78,7 @@ export const refreshHeaderSession = () => {
     if (signal.aborted) {
       return null;
     }
-    notify(session?.state ?? null);
+    notify(session?.state ?? null, session?.account?.email);
     return session?.state === "authenticated" ? (session.account?.id ?? null) : null;
   };
   return { accountId: load(), signal };
@@ -71,7 +87,7 @@ export const refreshHeaderSession = () => {
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   if (listeners.size === 1) {
-    refreshHeaderSession();
+    initialRead = refreshHeaderSession();
   }
   return () => {
     listeners.delete(listener);
@@ -79,6 +95,8 @@ const subscribe = (listener: () => void) => {
       reading?.abort();
       reading = null;
       current = null;
+      initialRead = null;
+      checkoutAccount = null;
     }
   };
 };
@@ -94,5 +112,13 @@ export const useHeaderSession = (): Session | null =>
   useSyncExternalStore(
     subscribe,
     () => current,
+    () => null,
+  );
+
+/** The checkout and header observe the same admission, including changes on login/logout. */
+export const useCheckoutAccount = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => checkoutAccount,
     () => null,
   );

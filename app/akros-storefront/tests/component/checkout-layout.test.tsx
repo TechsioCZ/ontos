@@ -60,7 +60,11 @@ beforeEach(async () => {
     if (pathname === "/api/ontos/account") {
       account.resolve(null);
       return Response.json({
-        account: accountEmail !== null && accountEmail !== "" ? { email: accountEmail } : null,
+        account:
+          accountEmail !== null && accountEmail !== ""
+            ? { email: accountEmail, id: "customer" }
+            : null,
+        state: accountEmail !== null && accountEmail !== "" ? "authenticated" : "anonymous",
       });
     }
     if (pathname === "/api/ontos/checkout") {
