@@ -21,7 +21,8 @@ import {
 } from '../../src/access/ids.ts';
 import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
 import type { TenantProjectionWrite } from '../../src/access/intent/projection-writer.ts';
-import { projectionWriteRefusal } from '../../src/access/intent/projection-write-error.ts';
+import { AccessProjectionError } from '../../src/access/compiler/projection-error.ts';
+import { projectionWriteRefusal, projectionWriteViolation } from '../../src/access/intent/projection-write-error.ts';
 import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { CatalogSnapshot, CatalogSnapshotEntry } from '../../src/access/model.ts';
@@ -276,6 +277,18 @@ it.effect('follows two distinct tenants at a time and reports failures in tenant
             if (tenantId === second) {
               return yield* projectionWriteRefusal('access_projection_write_fence_refused', 'busy');
             }
+            if (tenantId === third) {
+              return yield* projectionWriteViolation(
+                'access_projection_write_unavailable',
+                ['private detail'],
+                new AccessProjectionError({
+                  code: 'access_projection_unavailable',
+                  grpcStatus: 'DEADLINE_EXCEEDED',
+                  operation: 'ReadRelationships',
+                  reason: 'internal details',
+                }),
+              );
+            }
             return projected;
           }),
       }),
@@ -291,8 +304,19 @@ it.effect('follows two distinct tenants at a time and reports failures in tenant
     expect(completed).toEqual([second, third, TENANT]);
     expect(report).toEqual([
       { followed: 0, retired: 0, tenantId: TENANT },
-      { failure: 'AccessProjectionWriteError', followed: 0, retired: 0, tenantId: second },
-      { followed: 0, retired: 0, tenantId: third },
+      {
+        failure: 'AccessProjectionWriteError: access_projection_write_fence_refused',
+        followed: 0,
+        retired: 0,
+        tenantId: second,
+      },
+      {
+        failure:
+          'AccessProjectionWriteError: access_projection_write_unavailable access_projection_unavailable ReadRelationships DEADLINE_EXCEEDED',
+        followed: 0,
+        retired: 0,
+        tenantId: third,
+      },
     ]);
   }),
 );

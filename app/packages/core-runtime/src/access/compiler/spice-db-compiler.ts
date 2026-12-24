@@ -1,5 +1,5 @@
 import { v1 } from '@authzed/authzed-node';
-import { Effect, Layer, Option, Result } from 'effect';
+import { Effect, Layer, Option, Result, Stream } from 'effect';
 
 import { fullyConsistent } from '../../permissions/client.ts';
 import { openSpiceDbRpc } from '../../permissions/spicedb-transaction-guard.ts';
@@ -30,6 +30,8 @@ import { fromSpiceDbRelationship, toSpiceDbRelationship } from './spicedb-relati
  */
 export const ACCESS_PROJECTION_RPC_TIMEOUT_MS = 15_000;
 const READ_CONCURRENCY = 4;
+// SpiceDB accepts at most 1,000 per limited read. Keep each stream inside the existing RPC deadline.
+const READ_PAGE_SIZE = 1000;
 /** gRPC INVALID_ARGUMENT: the engine read the request and refused it, so a retry cannot succeed. */
 const GRPC_INVALID_ARGUMENT = 3;
 /**
@@ -226,6 +228,9 @@ export interface AccessProjectionCompiler {
 
 const asFailures = (error: AccessProjectionError): readonly AccessProjectionError[] => [error];
 
+const incompleteRead = (reason: string) =>
+  Effect.fail(asFailures(new AccessProjectionError({ code: 'access_projection_unavailable', reason })));
+
 const relationshipsOf = (responses: readonly v1.ReadRelationshipsResponse[]): readonly AccessRelationship[] => {
   const relationships: AccessRelationship[] = [];
   for (const response of responses) {
@@ -297,28 +302,52 @@ export const makeDeferredAccessProjectionTransport = Effect.fn('AccessProjection
 );
 
 export const makeAccessProjectionCompiler = (transport: AccessProjectionTransport): AccessProjectionCompiler => {
-  const readRelationships = (
+  const readRelationships = Effect.fn('AccessProjectionCompiler.readRelationships')(function* readRelation(
     managed: (typeof MANAGED_RELATIONS)[number],
     tenantId: string,
-  ): Effect.Effect<readonly AccessRelationship[], readonly AccessProjectionError[]> =>
-    transport
-      .readRelationships(
-        v1.ReadRelationshipsRequest.create({
-          consistency: fullyConsistent,
-          optionalLimit: 0,
-          relationshipFilter: v1.RelationshipFilter.create({
-            optionalRelation: managed.relation,
-            optionalResourceIdPrefix: Option.getOrElse(tenantObjectIdPrefix(managed.type, tenantId), () => ''),
-            resourceType: managed.type,
-          }),
-        }),
-      )
-      .pipe(
-        Effect.mapError(asFailures),
-        Effect.map((responses) =>
-          relationshipsOf(responses).filter((relationship) => tenantOf(relationship) === tenantId),
-        ),
-      );
+  ) {
+    const request = v1.ReadRelationshipsRequest.create({
+      consistency: fullyConsistent,
+      optionalLimit: READ_PAGE_SIZE,
+      relationshipFilter: v1.RelationshipFilter.create({
+        optionalRelation: managed.relation,
+        optionalResourceIdPrefix: Option.getOrElse(tenantObjectIdPrefix(managed.type, tenantId), () => ''),
+        resourceType: managed.type,
+      }),
+    });
+    // SpiceDB binds the cursor to both the original request and the snapshot. Changing even the
+    // consistency mode invalidates it. Never diff an incomplete stream against the desired graph.
+    const seen = new Set<string>();
+    interface Page {
+      readonly query: v1.ReadRelationshipsRequest;
+      readonly snapshot?: string;
+    }
+    const first: Page = { query: request };
+    const readPage = Effect.fnUntraced(function* readPage(state: Page) {
+      const page = yield* transport.readRelationships(state.query).pipe(Effect.mapError(asFailures));
+      const snapshot = state.snapshot ?? page[0]?.readAt?.token;
+      if (page.some((row) => row.readAt?.token !== snapshot)) {
+        return yield* incompleteRead('SpiceDB changed snapshot during a relationship read');
+      }
+      const rows = relationshipsOf(page).filter((relationship) => tenantOf(relationship) === tenantId);
+      if (page.length < READ_PAGE_SIZE) {
+        return [rows, Option.none<Page>()] as const;
+      }
+      const cursor = page.at(-1)?.afterResultCursor;
+      if (
+        snapshot === undefined ||
+        snapshot.length === 0 ||
+        cursor === undefined ||
+        cursor.token.length === 0 ||
+        seen.has(cursor.token)
+      ) {
+        return yield* incompleteRead('SpiceDB returned a full relationship page without an advancing snapshot cursor');
+      }
+      seen.add(cursor.token);
+      return [rows, Option.some<Page>({ query: { ...request, optionalCursor: cursor }, snapshot })] as const;
+    });
+    return yield* Stream.runCollect(Stream.paginate(first, readPage));
+  });
 
   // A reconcile reads only the tenants it writes, so its cost never grows with the rest of the engine.
   const readProjection: AccessProjectionCompiler['readProjection'] = Effect.fn(

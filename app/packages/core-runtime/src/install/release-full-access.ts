@@ -5,6 +5,7 @@ import { planReleaseRoles } from '../access/changes/release-roles.ts';
 import { stableUuid } from '../access/catalog/stable-id.ts';
 import { AccessChangesStore } from '../access/changes/persistence/store.ts';
 import type { CatalogSnapshotId } from '../access/ids.ts';
+import { AccessProjectionWriteError } from '../access/intent/projection-write-error.ts';
 import { AccessProjectionWriter } from '../access/intent/projection-writer.ts';
 import { TenantIntentLoader } from '../access/intent/tenant-intent-loader.ts';
 import type { CatalogSnapshot } from '../access/model.ts';
@@ -176,9 +177,16 @@ const followTenant = Effect.fn('ReleaseFullAccess.tenant')(function* followTenan
   return { followed: follows.length, retired: retirements.length };
 });
 
-/** What a failed follow reports: the failure's tag, and its reason when it is one of this step's own. */
-const failureOf = (error: { readonly _tag: string }): string =>
-  Schema.is(ReleaseFullAccessError)(error) ? `${error._tag}: ${error.reason}` : error._tag;
+/** Expose the failed phase and RPC status, never transport messages, tuple contents or credentials. */
+const failureOf = (error: { readonly _tag: string }): string => {
+  if (Schema.is(ReleaseFullAccessError)(error)) {
+    return `${error._tag}: ${error.reason}`;
+  }
+  if (!Schema.is(AccessProjectionWriteError)(error)) {
+    return error._tag;
+  }
+  return `${error._tag}: ${[error.code, error.projectionDiagnostic].filter(Boolean).join(' ')}`;
+};
 
 /** Every active Tenant's full-access roles followed to `release`, one report per Tenant. */
 export const followReleaseFullAccess = Effect.fn('ReleaseFullAccess.follow')(function* followReleaseFullAccess(

@@ -1,5 +1,7 @@
 import { Schema } from 'effect';
 
+import type { AccessProjectionError } from '../compiler/projection-error.ts';
+
 /**
  * Why a tenant's projection could not be reconciled. Every code names a phase of the one write path, so
  * a caller (and "Proč?") can tell a retryable engine failure from an intent Core refuses to project.
@@ -28,6 +30,8 @@ export class AccessProjectionWriteError extends Schema.TaggedError<AccessProject
   {
     cause: Schema.optionalKey(Schema.Unknown),
     code: AccessProjectionWriteErrorCodeSchema,
+    /** Only classification codes from the compiler, never raw engine errors or tuple data. */
+    projectionDiagnostic: Schema.optionalKey(Schema.String),
     reason: Schema.String,
     /** The compiler's own refusals, in its order; absent when the failure is not a plan violation. */
     violations: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -52,10 +56,17 @@ export const projectionWriteRefusal = (
 export const projectionWriteViolation = (
   code: AccessProjectionWriteErrorCode,
   reasons: readonly string[],
-  cause?: unknown,
+  failure?: AccessProjectionError,
 ): AccessProjectionWriteError => {
   const [first] = reasons;
   const reason = { code, reason: first ?? 'The projection of this tenant was refused' };
-  const base = cause === undefined ? reason : { ...reason, cause };
+  const base =
+    failure === undefined
+      ? reason
+      : {
+          ...reason,
+          cause: failure,
+          projectionDiagnostic: [failure.code, failure.operation, failure.grpcStatus].filter(Boolean).join(' '),
+        };
   return new AccessProjectionWriteError(reasons.length > 1 ? { ...base, violations: [...reasons] } : base);
 };
