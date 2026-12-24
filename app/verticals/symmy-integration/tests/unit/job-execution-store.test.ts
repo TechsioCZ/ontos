@@ -1,4 +1,4 @@
-import { summarizeSymmyItemOutcome } from '@app/shared-contracts/symmy';
+import { summarizeSymmyItemOutcome, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -7,7 +7,11 @@ import {
   SymmyFixtureExecutionPlanSchema,
   symmyPlanDependenciesValid,
 } from '../../shared/domain/symmy-job-execution.ts';
-import { projectSymmyExecutionJob, symmyRequestItemKey } from '../../src/persistence/symmy-job-execution-store.ts';
+import {
+  projectSymmyExecutionJob,
+  symmyRequestItemKey,
+  symmyJobExecutionStore,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 
 const id = (suffix: string) => `00000000-0000-4000-8000-${suffix.padStart(12, '0')}`;
 const pinnedEffect = (suffix: string) => ({
@@ -63,6 +67,34 @@ const execution = (secondState: 'planned' | 'attempting' | 'indeterminate' | 'bl
   });
 
 describe('durable job execution projection', () => {
+  it.effect('persists exhausted unavailability but never settles a pending or uncertain step', () =>
+    Effect.gen(function* settleExhausted() {
+      const calls: string[] = [];
+      const store = symmyJobExecutionStore({
+        invoke: (routine) => {
+          calls.push(routine.routineKey);
+          return Schema.decodeUnknownEffect(routine.resultSchema)({ applied: true }).pipe(
+            Effect.map((row) => [row]),
+            Effect.orDie,
+          );
+        },
+      });
+      const settle = (status: string) =>
+        store.settle(
+          id('1'),
+          first.ref.effectId,
+          id('9'),
+          2,
+          Schema.decodeUnknownSync(SymmyEffectOutcomeSchema)({ ...outcome, status }),
+        );
+      for (const pending of ['waiting', 'executing', 'indeterminate']) {
+        expect((yield* settle(pending).pipe(Effect.flip)).code).toBe('invalid_outcome');
+      }
+      expect(yield* settle('unavailable')).toBe(true);
+      expect(calls).toEqual(['symmy-job.settle-effect']);
+    }),
+  );
+
   it.effect('retains a settled sibling while reporting original uncertain work without private references', () =>
     Effect.gen(function* verifyUncertainty() {
       const result = yield* projectSymmyExecutionJob(execution('indeterminate'));

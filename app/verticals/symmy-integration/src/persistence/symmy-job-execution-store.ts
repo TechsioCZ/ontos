@@ -566,7 +566,6 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       outcome,
     ).pipe(Effect.mapError((cause) => storeFailure('invalid_outcome', cause)));
     if (
-      safeOutcome.status === 'unavailable' ||
       safeOutcome.status === 'indeterminate' ||
       safeOutcome.status === 'waiting' ||
       safeOutcome.status === 'executing'

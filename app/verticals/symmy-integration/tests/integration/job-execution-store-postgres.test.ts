@@ -1573,7 +1573,7 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
       ['waiting', 'waiting'],
       ['waiting'],
     ]);
-    const settle = (effectId: string, status: 'accepted_change' | 'denied') =>
+    const settle = (effectId: string, status: 'accepted_change' | 'denied' | 'unavailable') =>
       Effect.gen(function* settleEffect() {
         const token = crypto.randomUUID();
         const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, effectId, token));
@@ -1596,13 +1596,14 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
     }
     yield* settle(customerEffect.ref.effectId, 'accepted_change');
     yield* settle(contactEffect.ref.effectId, 'denied');
-    yield* settle(secondEffect.ref.effectId, 'accepted_change');
+    // The last attempt must persist an unavailable owner without leaving this job running.
+    yield* settle(secondEffect.ref.effectId, 'unavailable');
     const settled = Option.getOrThrow(yield* scoped((admission) => admission.poll(admitted.jobId)));
     expect(settled.phase).toBe('completed_partial');
     expect(settled.items.map(({ itemId }) => itemId)).toEqual([customer.itemId, second.itemId]);
     expect(settled.items.map(({ effects }) => effects.map(({ status }) => status))).toEqual([
       ['accepted_change', 'denied'],
-      ['accepted_change'],
+      ['unavailable'],
     ]);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
