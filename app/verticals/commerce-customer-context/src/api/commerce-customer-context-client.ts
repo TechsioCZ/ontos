@@ -52,6 +52,7 @@ export * from './decide-purchase-approval-request-action-client.ts';
 export * from './end-reconciliation-address-facts-action-client.ts';
 export * from './end-reconciliation-payment-term-action-client.ts';
 export * from './ensure-retail-customer-profile-action-client.ts';
+export * from './ensure-retail-customer-profiles-bulk-action-client.ts';
 export * from './execute-privacy-measure-action-client.ts';
 export * from './grant-counterparty-commerce-access-action-client.ts';
 export * from './grant-retail-portal-permission-action-client.ts';

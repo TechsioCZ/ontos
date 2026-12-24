@@ -1246,7 +1246,7 @@ The wait ends at the database time the attempt was prepared plus the worker leas
 **Docker clock skew breaks the real-time call-window suites.** The Communications call-boundary and redelivery integration suites (for example `call-boundary-redelivery`, `call-boundary-visibility`, `message-history`) run real-time windows against the database clock. A Docker Desktop VM clock that has drifted from the host (269 s and 436 s were measured during the remediation runs) makes them fail with timeouts or windows that never close, and a failure then says nothing about the code. Before every DB-backed suite compare the two clocks and resync (restart Docker Desktop) when they differ by more than a second or two:
 
 ```sh
-date -u; docker run --rm alpine date -u
+date -u; docker run --rm public.ecr.aws/docker/library/alpine date -u
 ```
 
 Rerun a real-time failure only after the clocks agree. Under load the same files can also miss their windows: run them one at a time.

@@ -67,7 +67,7 @@ it.live('recovers only one exact scoped intent on PostgreSQL, without row or pri
         '--env',
         'POSTGRES_DB=postgres',
         // Match the digest-qualified image cached by docker-compose.yml; --pull=never needs that exact reference.
-        'postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5',
+        'public.ecr.aws/docker/library/postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5',
       ]);
       if (started.status !== 0) {
         return yield* fixtureFailure(`Owned PostgreSQL startup failed: ${started.stderr}`);

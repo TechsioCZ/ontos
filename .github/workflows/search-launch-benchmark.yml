@@ -105,6 +105,7 @@ jobs:
       # On the runner's disk, not tmpfs: the corpus outgrows a RAM disk, and a cold read must come from disk.
       - name: Start PostgreSQL and SpiceDB and apply every migration
         run: |
+          bash scripts/ci/pull-images.sh
           docker compose up --detach --wait --wait-timeout 120
           mise exec -- pnpm db:migrate
 

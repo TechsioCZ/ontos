@@ -45,6 +45,8 @@ import { counterpartyCreateAction } from './src/actions/counterparty-create.acti
 import { CounterpartyCurrentApi } from '@app/party-registry-currentness-contracts/counterparty-current';
 import { counterpartyCurrentRead } from './src/api/counterparty-current.read.ts';
 import { counterpartyCustomerOnboardAction } from './src/actions/counterparty-customer-onboard.action.ts';
+import { createPartiesBulkAction } from './src/actions/create-parties-bulk.action.ts';
+import { onboardCounterpartyCustomersBulkAction } from './src/actions/onboard-counterparty-customers-bulk.action.ts';
 import { CounterpartyIdentitiesApi } from './shared/apis/counterparty-identities.ts';
 import { counterpartyIdentitiesRead } from './src/api/counterparty-identities.read.ts';
 import { CounterpartyMigrationCorrelationApi } from './shared/apis/counterparty-migration-correlation.ts';
@@ -221,6 +223,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       counterpartyRoleAddAction,
       counterpartyRoleEndAction,
       createCrmClientPartyAction,
+      createPartiesBulkAction,
       createPartyAction,
       createPartyRelationshipAction,
       dismissDuplicateCandidateAction,
@@ -232,6 +235,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       fenceLegacyIcoAuthorityAction,
       markDuplicateCandidateNeedsEvidenceAction,
       matchPartyAction,
+      onboardCounterpartyCustomersBulkAction,
       replacePartyOfficialIdentifierAction,
       requestSearchRebuildAction,
       resolveDuplicateCandidateCreateAction,
@@ -322,6 +326,16 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         apiKey: 'party-commands',
         operationKey: 'partyCommands.counterpartyCustomerOnboard',
         registration: counterpartyCustomerOnboardAction,
+      },
+      {
+        apiKey: 'party-commands',
+        operationKey: 'partyCommands.createPartiesBulk',
+        registration: createPartiesBulkAction,
+      },
+      {
+        apiKey: 'party-commands',
+        operationKey: 'partyCommands.onboardCounterpartyCustomersBulk',
+        registration: onboardCounterpartyCustomersBulkAction,
       },
       { apiKey: 'party-commands', operationKey: 'partyCommands.addContactPoint', registration: addContactPointAction },
       {
@@ -767,7 +781,14 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
           schemaVersion: '1',
         },
       },
-      ...[createPartyAction, matchPartyAction, counterpartyCustomerOnboardAction].map(({ descriptor }) => ({
+      ...[
+        createPartyAction,
+        matchPartyAction,
+        counterpartyCustomerOnboardAction,
+        // An item of a bulk Action asks what its single Action asks; the bulk entrypoint is the one that calls.
+        createPartiesBulkAction,
+        onboardCounterpartyCustomersBulkAction,
+      ].map(({ descriptor }) => ({
         condition: 'party.registry.condition.governed-organization-source-processing',
         entrypointKey: descriptor.entrypoint.entrypointKey,
         evidence: [
@@ -819,6 +840,8 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         updatePartyAction,
         correctPartyFactAction,
         counterpartyCustomerOnboardAction,
+        createPartiesBulkAction,
+        onboardCounterpartyCustomersBulkAction,
         addContactPointAction,
         updateContactPointAction,
         endContactPointAction,
@@ -857,8 +880,14 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
           schemaVersion: '2',
         },
       })),
-      // A whole source page asks Privacy once per phase: one set decision for all of its source references.
-      ...[sourceAdmissionSetRead, sourceProfileExportRead].map(({ descriptor }) => ({
+      // A whole source page asks Privacy once per phase, and a bulk Action once before its transaction: one set decision
+      // for all of their source references.
+      ...[
+        sourceAdmissionSetRead,
+        sourceProfileExportRead,
+        createPartiesBulkAction,
+        onboardCounterpartyCustomersBulkAction,
+      ].map(({ descriptor }) => ({
         condition: 'party.registry.condition.client-source-processing',
         entrypointKey: descriptor.entrypoint.entrypointKey,
         evidence: [

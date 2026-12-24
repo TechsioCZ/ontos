@@ -217,6 +217,7 @@ import { commerceSourceProcessingEligibilityLive } from '../src/integrations/sou
 import { commerceOrganizationProfileIcoEligibilityLive } from '../src/integrations/organization-profile-ico-eligibility.ts';
 import { commerceOrganizationBusinessEligibilityLive } from '../src/integrations/organization-business-eligibility.ts';
 import { commerceSourceProfileOwnerProofLive } from '../src/integrations/source-profile-owner-proof.ts';
+import { sourceProfileItemSavepointsLive } from '../src/services/source-profile-item-savepoints.service.ts';
 import { commerceLegacyIcoInventoryLive } from '../src/integrations/party-legacy-ico-inventory.ts';
 import { FetchHttpClient } from 'effect/http';
 import {
@@ -340,6 +341,7 @@ import { effectiveCustomerGroupMembershipsReadApiLive } from './effective-custom
 import { endReconciliationAddressFactsActionApiLive } from './end-reconciliation-address-facts-action-server.ts';
 import { endReconciliationPaymentTermActionApiLive } from './end-reconciliation-payment-term-action-server.ts';
 import { ensureRetailCustomerProfileActionApiLive } from './ensure-retail-customer-profile-action-server.ts';
+import { ensureRetailCustomerProfilesBulkActionApiLive } from './ensure-retail-customer-profiles-bulk-action-server.ts';
 import { executePrivacyMeasureActionApiLive } from './execute-privacy-measure-action-server.ts';
 import { grantCounterpartyCommerceAccessActionApiLive } from './grant-counterparty-commerce-access-action-server.ts';
 import { grantRetailPortalPermissionActionApiLive } from './grant-retail-portal-permission-action-server.ts';
@@ -1324,6 +1326,13 @@ const actionRuntimeAwaitingOwnerPreparation = actionRuntimeAwaitingOwnerPrefligh
 );
 /** Deployment composition seam. External owner ports remain visible requirements here. */
 const commerceCustomerContextActionRuntime = actionRuntimeAwaitingOwnerPreparation.pipe(
+  // The savepoints of a bulk Action's items, on the Core pool this runtime holds the transaction on.
+  Layer.provideMerge(
+    sourceProfileItemSavepointsLive.pipe(
+      Layer.provide(actionAuthorizationPreflightDatabaseWithCoreLive),
+      Layer.provide(DatabaseConfigLive),
+    ),
+  ),
   Layer.provideMerge(
     commerceSourceProfileOwnerProofLive.pipe(
       Layer.provide(commercePortalAuthPlatformCryptoLive),
@@ -1730,6 +1739,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     endReconciliationAddressFactsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     endReconciliationPaymentTermActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     ensureRetailCustomerProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    ensureRetailCustomerProfilesBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     executePrivacyMeasureActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     grantCounterpartyCommerceAccessActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     grantRetailPortalPermissionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

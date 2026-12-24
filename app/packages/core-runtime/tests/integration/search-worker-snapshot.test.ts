@@ -59,17 +59,6 @@ const readSnapshotPosition = (source: CoreSearchWorkerSnapshotService, context: 
     }),
   );
 
-const insertPendingEvent = (
-  client: PgClient.PgClient,
-  pendingEventId: string,
-  tenantId: string,
-  pendingSubjectId: string,
-) =>
-  client.unsafe(
-    `insert into core.domain_events (domain_event_id, tenant_id, producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id) values ($1, $2, 'party.registry', 'party.registry.party-updated.v1', 'party.registry', 'party.registry.party', $3)`,
-    [pendingEventId, tenantId, pendingSubjectId],
-  );
-
 const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
   const crypto = yield* SecureRandom.SecureRandom;
   // Party search generations are visible only to the Party worker login, never the shared runtime.
@@ -189,16 +178,16 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
     expect(firstResult).toEqual({ eventWatermark: latestEvent, generation: '5' });
     expect(firstReads).toBe(2);
 
-    // Business transactions may commit event allocation sequences out of order.
+    // Events commit in sequence order, but owner facts can still commit behind the event max a snapshot saw.
     // Both snapshots below have the same event max but must get new generations.
-    const [pendingEventId, pendingSubjectId, higherEventId] = yield* Effect.all(
-      [crypto.uuidV4(), crypto.uuidV4(), crypto.uuidV4()],
-      { concurrency: 'unbounded' },
-    );
+    const higherEventId = yield* crypto.uuidV4();
     const lateCommitSnapshot = (pending: PgClient.PgClient) =>
       Effect.gen(function* lateCommitSnapshotEffect() {
         yield* pending.unsafe('begin');
-        yield* insertPendingEvent(pending, pendingEventId, tenantId, pendingSubjectId);
+        yield* pending.unsafe(
+          `update core.legal_entities set legal_name = 'Renamed snapshot LE' where legal_entity_id = $1`,
+          [legalEntityId],
+        );
         const higherEvent = yield* insertEvent(higherEventId);
         const beforeLateCommit = yield* readSnapshotPosition(source, context);
         yield* pending.unsafe('commit');

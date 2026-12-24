@@ -230,6 +230,24 @@ it.layer(nativeServices, { excludeTestServices: true })('message-bound compositi
       }),
   );
 
+  suite.effect('settles the debt of one message whose two Workers finish side by side', () =>
+    Effect.gen(function* concurrentSettlement() {
+      const f = yield* fixture;
+      for (let round = 0; round < 10; round += 1) {
+        yield* f.insert();
+        yield* f.repository.matchUnmatched(f.revision, yield* DateTime.nowAsDate);
+        const claims = [yield* f.claim(0), yield* f.claim(1)];
+        const finishedAt = yield* DateTime.nowAsDate;
+        // The two streams have their own locks; the message row alone orders the two acknowledgements.
+        yield* Effect.forEach(claims, (claim) => f.repository.complete(claim, finishedAt), {
+          concurrency: 'unbounded',
+          discard: true,
+        });
+        expect(yield* f.debt()).toEqual([]);
+      }
+    }),
+  );
+
   suite.effect('retains debt for unmatched, pending, dead, or missing intended deliveries', () =>
     Effect.gen(function* unresolvedCompletion() {
       const f = yield* fixture;

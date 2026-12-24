@@ -7,14 +7,7 @@ import { isSqlError } from 'effect/sql/SqlError';
 import type { SqlError } from 'effect/sql/SqlError';
 
 import type { ActionInvocationStatus } from '../db/schema.ts';
-import {
-  actionInvocations,
-  auditEvents,
-  dataAccessEvents,
-  domainEvents,
-  outboxMessages,
-  tenants,
-} from '../db/schema.ts';
+import { actionInvocations, auditEvents, dataAccessEvents, domainEvents, outboxMessages } from '../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import { notifyLiveChange } from '../live/change-notification.ts';
 import type { ActionTransportMetadata, TrustedPrincipalContext } from './context.ts';
@@ -975,27 +968,6 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
           .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
       }
 
-      if (input.evidence.domainEvents.length > 0) {
-        // The tenant row is the existing, typed per-tenant serialization
-        // anchor. Holding this lock until commit ensures sequence allocation
-        // order cannot overtake commit order for one tenant's event stream.
-        const lockedTenant = yield* transaction
-          .select({ tenantId: tenants.tenantId })
-          .from(tenants)
-          .where(eq(tenants.tenantId, input.principal.tenantId))
-          .for('update')
-          .limit(1)
-          .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
-        if (lockedTenant.length !== 1) {
-          return yield* transactionFailure(
-            failureReason,
-            new RepositoryInvariantError({
-              reason: 'The Domain Event tenant does not exist',
-            }),
-          );
-        }
-      }
-
       const persistedDomainEvents = yield* Effect.forEach(
         input.evidence.domainEvents,
         (event) =>
@@ -1018,6 +990,8 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
       );
 
       if (persistedDomainEvents.length > 0) {
+        // The insert takes the Tenant's event order lock (trigger core_domain_events_order) until COMMIT. Take no
+        // lock after it that another event writer can hold while it waits for this one.
         yield* transaction
           .insert(domainEvents)
           .values(persistedDomainEvents)

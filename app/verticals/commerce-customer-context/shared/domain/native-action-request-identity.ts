@@ -7,6 +7,7 @@ import { RemoveSavedAddressPayloadSchema } from '../actions/remove-saved-address
 import { CreateCustomerGroupPayloadSchema } from '../actions/create-customer-group.ts';
 import { UpdateCustomerGroupPayloadSchema } from '../actions/update-customer-group.ts';
 import { EnsureRetailCustomerProfilePayloadSchema } from '../actions/ensure-retail-customer-profile.ts';
+import { EnsureRetailCustomerProfilesBulkPayloadSchema } from '../actions/ensure-retail-customer-profiles-bulk.ts';
 import { CreateCounterpartyPurchasingProfilePayloadSchema } from '../actions/create-counterparty-purchasing-profile.ts';
 import { ApplyCustomerGroupMembershipSourcePayloadSchema } from '../actions/apply-customer-group-membership-source.ts';
 import { ChangeOrganizationCustomerProfileIcoPayloadSchema } from './organization-profile-ico.ts';
@@ -72,6 +73,16 @@ export const ensureRetailCustomerProfileRequestIdentity = (
     EnsureRetailCustomerProfilePayloadSchema,
     payload,
     'commerce.customer-context.ensure-retail-customer-profile',
+    () => ({}),
+  );
+
+export const ensureRetailCustomerProfilesBulkRequestIdentity = (
+  payload: Schema.Json | typeof EnsureRetailCustomerProfilesBulkPayloadSchema.Encoded,
+) =>
+  requestIdentity(
+    EnsureRetailCustomerProfilesBulkPayloadSchema,
+    payload,
+    'commerce.customer-context.ensure-retail-customer-profiles-bulk',
     () => ({}),
   );
 

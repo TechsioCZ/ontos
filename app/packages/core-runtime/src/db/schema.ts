@@ -924,7 +924,9 @@ export const domainEvents = enableCoreGovernedRls(
         .default(sql`'{}'::jsonb`),
       // PostgreSQL owns sequence allocation. A global sequence is monotonic for
       // every tenant stream, permits gaps, and is safe across concurrent
-      // transactions without application-side max + 1 allocation.
+      // transactions without application-side max + 1 allocation. The trigger
+      // core_domain_events_order replaces this default with a number drawn under
+      // the tenant's event order lock, so numbers follow commit order.
       tenantSequenceNo: bigint('tenant_sequence_no', { mode: 'bigint' })
         .default(sql`nextval('core.domain_event_tenant_sequence_no_seq'::regclass)`)
         .notNull(),
@@ -2100,7 +2102,7 @@ export const searchDerivedRepairJobs = enableCoreGovernedRls(
   ),
 );
 
-/** Core-only snapshot ordering; event sequence allocation is not commit ordering. */
+/** Core-only snapshot ordering; an owner fact can commit behind the last event a snapshot saw, so no event sequence orders snapshots. */
 export const searchProjectionGenerations = enableCoreGovernedRls(
   coreSchema.table(
     'search_projection_generations',

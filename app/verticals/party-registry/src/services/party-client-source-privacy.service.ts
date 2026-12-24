@@ -58,10 +58,27 @@ const PartyPrivacyRequirement = Context.Reference<string | null>('@app/party-reg
 const PartySourceRequest = Context.Reference<Schema.Json | null>('@app/party-registry/PartySourceRequest', {
   defaultValue: () => null,
 });
-const PartySourceInvocation = Context.Reference<ScopedCurrentActionInvocationFact | null>(
+type PartySourceInvocationFact = Pick<ScopedCurrentActionInvocationFact, 'actionKey' | 'idempotencyKey'>;
+const PartySourceInvocation = Context.Reference<PartySourceInvocationFact | null>(
   '@app/party-registry/PartySourceInvocation',
   { defaultValue: () => null },
 );
+
+/** The item of a bulk Action whose source command this fiber runs, and the bulk Action that carries it. */
+export interface PartyBulkItem {
+  /** The bulk Action's own entrypoint: its registration declares the Privacy calls the item makes. */
+  readonly entrypointKey: string;
+  /** The effect id a single call would have as its idempotency key. */
+  readonly itemKey: string;
+}
+const CurrentPartyBulkItem = Context.Reference<PartyBulkItem | null>('@app/party-registry/CurrentPartyBulkItem', {
+  defaultValue: () => null,
+});
+/** Only a bulk Action's own service names its item: the single Action's checks then run for that item unchanged. */
+export const withPartyBulkItem =
+  (item: PartyBulkItem) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    effect.pipe(Effect.updateService(CurrentPartyBulkItem, () => item));
 const SourceOrganizationActionInputSchema = Schema.Union([
   OrganizationBusinessSourceInputSchema,
   Schema.Struct({
@@ -92,7 +109,13 @@ export const partyOrganizationPrivacyRequirementKey = (entrypointKey: string) =>
 export const withPartyClientSourcePrivacyRequirement =
   (entrypointKey: string) =>
   <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-    effect.pipe(Effect.updateService(PartyPrivacyRequirement, () => partySourcePrivacyRequirementKey(entrypointKey)));
+    Effect.flatMap(Effect.service(CurrentPartyBulkItem), (item) =>
+      effect.pipe(
+        Effect.updateService(PartyPrivacyRequirement, () =>
+          partySourcePrivacyRequirementKey(item?.entrypointKey ?? entrypointKey),
+        ),
+      ),
+    );
 
 const unavailable = (cause?: unknown) =>
   Object.assign(
@@ -160,8 +183,13 @@ export const withPartyClientSourceActionRequest = (
     if (Option.isNone(source)) {
       return yield* effect;
     }
-    const fact = yield* readScopedCurrentActionInvocation(transaction, scope).pipe(Effect.mapError(unavailable));
     const expectedActionKey = sourceOrganizationActionKeys[source.value.operation];
+    const item = yield* CurrentPartyBulkItem;
+    // The items of a bulk Action share its invocation, so an item's effect is the key it was sent under.
+    const fact: PartySourceInvocationFact =
+      item === null
+        ? yield* readScopedCurrentActionInvocation(transaction, scope).pipe(Effect.mapError(unavailable))
+        : { actionKey: expectedActionKey, idempotencyKey: Option.some(item.itemKey) };
     if (fact.actionKey !== expectedActionKey || Option.isNone(fact.idempotencyKey)) {
       return yield* unavailable();
     }
@@ -945,6 +973,46 @@ export const checkPartyClientSourcePrivacy = Effect.fn('PartyClientSourcePrivacy
   return (yield* readPartySourceProcessing(input, crypto.value, operationRequirementKey)).result.outcome;
 });
 
+/** The source command an item of a bulk Action runs: what its single Action would bind around its own checks. */
+export interface PartyBulkSourceCommand {
+  readonly itemKey: string;
+  readonly request: Schema.Json;
+}
+export const partyBulkSourceCommand = <Decoded, Encoded extends Schema.Json>(
+  itemKey: string,
+  operation: 'CREATE' | 'ONBOARD_COUNTERPARTY_CUSTOMER',
+  schema: Schema.Codec<Decoded, Encoded>,
+  payload: Decoded,
+) =>
+  Schema.encodeEffect(schema)(payload).pipe(
+    Effect.mapError(unavailable),
+    Effect.map((encoded): PartyBulkSourceCommand => ({ itemKey, request: { operation, payload: encoded } })),
+  );
+/** Binds one item's command around its check, as `withPartyClientSourceActionRequest` does for a running command. */
+const withBulkSourceCommand =
+  (command: PartyBulkSourceCommand | undefined) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) => {
+    if (command === undefined) {
+      return effect;
+    }
+    return Schema.decodeUnknownEffect(SourceOrganizationActionInputSchema, { onExcessProperty: 'error' })(
+      command.request,
+    ).pipe(
+      Effect.option,
+      Effect.flatMap((source) =>
+        Option.isNone(source)
+          ? effect
+          : effect.pipe(
+              withPartyClientSourceRequest(command.request),
+              Effect.updateService(PartySourceInvocation, () => ({
+                actionKey: sourceOrganizationActionKeys[source.value.operation],
+                idempotencyKey: Option.some(command.itemKey),
+              })),
+            ),
+      ),
+    );
+  };
+
 /** One Privacy set call for the exact requests of several source references, answered in their order. */
 const readPartySourceProcessingSet = Effect.fn('PartyClientSourcePrivacy.readSourceProcessingSet')(function* readSet(
   inputs: readonly PartySourcePrivacyInput[],
@@ -1005,7 +1073,7 @@ const readPartySourceProcessingSet = Effect.fn('PartyClientSourcePrivacy.readSou
  */
 export const checkPartyClientSourcePrivacySet = Effect.fn('PartyClientSourcePrivacy.checkSet')(function* checkSet(
   scope: PartyClientSourceScope,
-  inputs: readonly Omit<PartySourcePrivacyInput, 'scope'>[],
+  inputs: readonly (Omit<PartySourcePrivacyInput, 'scope'> & { readonly command?: PartyBulkSourceCommand })[],
 ) {
   if (inputs.length === 0) {
     return [];
@@ -1036,11 +1104,19 @@ export const checkPartyClientSourcePrivacySet = Effect.fn('PartyClientSourcePriv
       );
       return answers.map(({ result }) => result.outcome);
     }
-    return yield* Effect.forEach(scoped, (input) => checkPartyClientSourcePrivacy(input), { concurrency: 6 });
+    return yield* Effect.forEach(
+      scoped,
+      (input) => checkPartyClientSourcePrivacy(input).pipe(withBulkSourceCommand(input.command)),
+      { concurrency: 6 },
+    );
   }
   const witnessed = yield* Effect.forEach(
     scoped,
-    (input) => sourceSyncOrganizationWitnessMatches(input).pipe(Effect.mapError(unavailable)),
+    (input) =>
+      sourceSyncOrganizationWitnessMatches(input).pipe(
+        withBulkSourceCommand(input.command),
+        Effect.mapError(unavailable),
+      ),
     { concurrency: 1 },
   );
   const asked = scoped.filter((_, index) => witnessed[index] === true);

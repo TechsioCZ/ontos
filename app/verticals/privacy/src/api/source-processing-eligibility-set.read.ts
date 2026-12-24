@@ -22,7 +22,7 @@ const sourceProcessingEligibilitySetEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
-/** A page shares one authorized caller and transaction. Standing target proofs remain individual reads. */
+/** A set shares one authorized caller and transaction. Standing target proofs remain individual reads. */
 export const sourceProcessingEligibilitySetRead = defineRead(
   {
     accessActor: {
@@ -74,7 +74,7 @@ export const sourceProcessingEligibilitySetRead = defineRead(
         reason: 'Current source processing authority is unavailable',
       });
     }
-    const services = { ...context.services, customerPageSetHash: computeCanonicalValueHash(input) };
+    const services = { ...context.services, requestSetHash: computeCanonicalValueHash(input) };
     const decisions = yield* Effect.forEach(
       input.requests,
       (request) =>

@@ -28,6 +28,7 @@ import { FetchHttpClient } from 'effect/http';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { makePartyRegistryApiRuntime, partyRegistryFoundationLive } from '../../api/index.ts';
+import { PartyItemSavepoints } from '../../src/services/party-item-savepoints.service.ts';
 import { partyRegistryCorsAllowedHeaders, partyRegistryCorsAllowedMethods } from '../../api/read-server-support.ts';
 import { partyRegistryApi, partyRegistryReadinessSchema } from '../../shared/api.ts';
 import { RetailEnrollmentSubjectSchema } from '../../shared/actions/accept-retail-enrollment-evidence.ts';
@@ -308,6 +309,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const actionRuntimeLayer = Layer.mergeAll(
           Layer.succeedContext(ownerApprovals),
           Layer.succeed(ActionRuntime, actionRuntime),
+          Layer.succeed(PartyItemSavepoints, { attemptEach: () => Effect.die('Unexpected bulk Party item') }),
           assertionConfigurationLive,
           Layer.succeed(
             ActiveApplicationCompositionSource,
@@ -510,6 +512,12 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             },
           ],
         });
+        const onboarding = {
+          counterpartyProvenance: { ...provenance, reason: 'Runtime assembly proof' },
+          customerEvidence: provenance,
+          partyRef,
+          validFrom: '2026-09-07T00:00:00.000Z',
+        };
         const manualPayloads = {
           '/reads/customer-profile-export': customerExportRequest,
           '/reads/owned-retail-party-result': ownedRetailRequest,
@@ -552,11 +560,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             provenanceSource: 'runtime-assembly-proof',
             validFrom: '2026-09-07T00:00:00.000Z',
           },
-          '/party-registry/actions/counterparty-customer-onboard': {
-            counterpartyProvenance: { ...provenance, reason: 'Runtime assembly proof' },
-            customerEvidence: provenance,
-            partyRef,
-            validFrom: '2026-09-07T00:00:00.000Z',
+          '/party-registry/actions/counterparty-customer-onboard': onboarding,
+          '/party-registry/actions/onboard-counterparty-customers-bulk': {
+            items: [{ itemKey: 'runtime-assembly', payload: onboarding }],
           },
           '/party-registry/actions/counterparty-role-add': {
             counterpartyRef,
@@ -576,6 +582,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             validTo: '2026-09-07T00:00:00.000Z',
           },
           '/party-registry/actions/create-party': { candidate },
+          '/party-registry/actions/create-parties-bulk': {
+            items: [{ itemKey: 'runtime-assembly', payload: { candidate } }],
+          },
           '/party-registry/actions/create-crm-client-party': {
             candidate,
             clientId: 'runtime-client',

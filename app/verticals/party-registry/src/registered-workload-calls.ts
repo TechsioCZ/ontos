@@ -60,8 +60,32 @@ export const partyRegistryRegisteredWorkloadCalls = [
     sourceWorkloadKey: partyRegistrySourceRead,
     workloadKey: privacyCoreSourceProcessingCheck,
   },
+  // A bulk Party Action asks Privacy about all of its items once, before its transaction and its tenant lock.
+  {
+    audience: 'privacy',
+    declarationKey: privacyCoreSourceProcessingEligibilitySetRead,
+    entrypointKey: privacyCoreApiSourceProcessingEligibilitySet,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: partyRegistrySourceWrite,
+    workloadKey: privacyCoreSourceProcessingCheck,
+  },
   // symmy-customers-under-3s: a source page's admission set and profile export set ask Privacy once per phase
   {
+    audience: 'privacy',
+    declarationKey: privacyCoreSourceProcessingEligibilitySetRead,
+    entrypointKey: privacyCoreApiSourceProcessingEligibilitySet,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: partyRegistrySourceRead,
+    workloadKey: privacyCoreSourceProcessingCheck,
+  },
+  // symmy-route-bindings-main-contracts.test.ts — a customer read that recovers a Symmy job asks the admission set, which
+  // reaches party.registry.requirement.api.source-admission-set-source-privacy-set
+  {
+    allowRecoverySource: true,
     audience: 'privacy',
     declarationKey: privacyCoreSourceProcessingEligibilitySetRead,
     entrypointKey: privacyCoreApiSourceProcessingEligibilitySet,

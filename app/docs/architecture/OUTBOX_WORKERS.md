@@ -121,6 +121,11 @@ durably succeeded in the same Tenant and Legal Entity. It persists the terminal 
 Outbox Message in the same transaction as the owner routine. It cannot publish as another module,
 choose an arbitrary topic, receive a raw database executor, or broaden system-principal scope.
 
+The completion event joins the Tenant's one event order like any other Domain Event
+([Events and Transactions](./ACTIONS.md#events-and-transactions)): inserting it takes the Tenant's event order lock
+until COMMIT. Publish last. An owner write after the publication would wait for row locks while it holds that lock,
+and an Action that holds those rows and flushes its own event would deadlock with it.
+
 The mutation UUID is the idempotent completion Domain Event identity. After an ambiguous external
 acknowledgement the Worker repeats only the same exact idempotent mutation. If the process stops
 after the external mutation but before transaction commit, the durable pending intent remains. If
@@ -133,6 +138,8 @@ durably requested external projection.
 ## Checkpoints
 
 `worker_checkpoints` is mutable cursor state, not audit evidence. Its identity is tenant plus `consumer_name = workerKey` plus a stable producer/topic stream key. The cursor stores the linked Domain Event's `tenant_sequence_no` and advances only after successful delivery finalization.
+
+Completions of one Tenant, Worker and stream run one at a time. Each takes, in this order and to COMMIT, the Tenant row `FOR KEY SHARE` and the transaction advisory lock `core.outbox-checkpoint:<tenantId>:<workerKey>:<producerModuleKey>:<topic>`, before it reads or changes the delivery. It therefore reads what the completion before it committed, and the cursor never moves back. Completions of other Workers or streams, owner writes and inserts that reference the Tenant do not wait for it. A module state change still excludes it, and so does a completion of the previous release, because both hold the Tenant row `FOR UPDATE`.
 
 Checkpoint advancement must not skip an earlier matching delivery in `pending`, `processing`, `dead`, or `released` state. Matching, claiming, decoding failure, handler failure, lease expiry, and dead-lettering never create or advance a checkpoint. Delivery finalization and checkpoint advancement are one transaction so neither can be observed without the other.
 

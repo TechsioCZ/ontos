@@ -66,6 +66,27 @@ const action = defineAction(
   (payload) => Effect.succeed({ total: payload.amount }),
 );
 
+/** The same call for an Action that announces its change: one Domain Event and one Outbox Message. */
+const announcingAction = defineAction(
+  { ...action.descriptor, domainEvents: { 'fixed-cost.changed': PayloadSchema } },
+  Effect.fn(function* announceChange(payload, context) {
+    const changed = yield* context.addDomainEvent({
+      eventType: 'fixed-cost.changed',
+      payloadJson: { amount: payload.amount },
+      producerModuleKey: 'core.shell',
+      subjectModuleKey: 'core.shell',
+      subjectResourceId: 'fixed-cost',
+      subjectResourceType: 'fixed-cost',
+    });
+    yield* context.addOutboxMessage(changed, {
+      payloadJson: { amount: payload.amount },
+      producerModuleKey: 'core.shell',
+      topic: 'fixed-cost.project',
+    });
+    return { total: payload.amount };
+  }),
+);
+
 const ownerRegistration = () => {
   const base = makeModuleContractFixture({ appId: 'core-shell', moduleId: 'core.shell' }).manifest;
   return defineVerticalRuntimeRegistration({
@@ -109,6 +130,8 @@ const workloadPrincipal = Effect.gen(function* makeWorkloadPrincipal() {
 });
 
 interface CallOptions {
+  /** The Action announces its change with one Domain Event and one Outbox Message. */
+  readonly announces?: boolean;
   /** The scripted answer of the source admission fence. */
   readonly fenceOpen?: boolean;
   /** The database refuses to insert the invocation. */
@@ -215,13 +238,15 @@ const runCall = Effect.fn(function* runCall(options: CallOptions = {}) {
       resolveCompositionRevision: () => Effect.succeed(compositionRevision),
     },
   );
+  const call = {
+    payload: { amount: 2 },
+    principal,
+    transport: { correlationId: 'fixed-cost', idempotencyKey: 'fixed-cost-1' },
+  };
   const exit = yield* Effect.exit(
-    runtime.runAction({
-      payload: { amount: 2 },
-      principal,
-      registration: action,
-      transport: { correlationId: 'fixed-cost', idempotencyKey: 'fixed-cost-1' },
-    }),
+    options.announces === true
+      ? runtime.runAction({ ...call, registration: announcingAction })
+      : runtime.runAction({ ...call, registration: action }),
   );
   return { exit, installedScopes, statements };
 });
@@ -260,6 +285,20 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one governed Action call', (su
         [tenantId, company],
         [tenantId, company],
       ]);
+    }),
+  );
+
+  suite.effect('an announced change adds exactly its two inserts and locks no Tenant row for them', () =>
+    Effect.gen(function* fixedCostOfAnEvent() {
+      const { exit, statements } = yield* runCall({ announces: true });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      // The event insert itself takes the Tenant's event order lock in the database. Before, a third statement locked
+      // the Tenant row FOR UPDATE ahead of the inserts: 24 statements in all.
+      expect(statements).toHaveLength(23);
+      const event = statements.findIndex((statement) => statement.startsWith('insert into "core"."domain_events"'));
+      expect(event).toBeGreaterThan(0);
+      expect(statements[event + 1]).toMatch(/^insert into "core"\."outbox_messages"/u);
+      expect(statements.filter((statement) => statement.includes('"core"."tenants"'))).toEqual([]);
     }),
   );
 

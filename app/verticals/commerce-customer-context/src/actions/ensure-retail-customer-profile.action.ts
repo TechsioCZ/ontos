@@ -6,6 +6,7 @@ import type {
   ActionServiceFactory,
   ActionServicePreflight,
   ActionServicePreparationContext,
+  OperationalScope,
 } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
 import { Effect, Option } from 'effect';
@@ -34,16 +35,17 @@ import { createEnsureRetailCustomerProfileCommerceCustomerContextRetailCustomerP
 import { recordProfileResourceLookup } from './profile-action-data-access.ts';
 
 const MODULE_KEY = 'commerce.customer-context';
-type DomainEvents = Readonly<{
-  'commerce.customer-context.retail-customer-profile-created.v1': typeof EnsureRetailCustomerProfileResultSchema;
-}>;
+export const ensureRetailCustomerProfileDomainEvents = {
+  'commerce.customer-context.retail-customer-profile-created.v1': EnsureRetailCustomerProfileResultSchema,
+} as const;
+type DomainEvents = typeof ensureRetailCustomerProfileDomainEvents;
 export interface EnsureRetailCustomerProfileServices {
   readonly ensure: (
     payload: EnsureRetailCustomerProfilePayload,
     context: ActionHandlerContext<DomainEvents, EnsureRetailCustomerProfileServices>,
   ) => Effect.Effect<EnsureRetailCustomerProfileResult, EnsureRetailCustomerProfileRejected>;
 }
-const handleEnsureRetailCustomerProfile = Effect.fn('EnsureRetailCustomerProfileAction.handle')(
+export const handleEnsureRetailCustomerProfile = Effect.fn('EnsureRetailCustomerProfileAction.handle')(
   function* handleEnsureRetailCustomerProfileEffect(
     payload: EnsureRetailCustomerProfilePayload,
     context: ActionHandlerContext<DomainEvents, EnsureRetailCustomerProfileServices>,
@@ -114,6 +116,20 @@ const handleEnsureRetailCustomerProfile = Effect.fn('EnsureRetailCustomerProfile
     return result;
   },
 );
+
+/** Prepared owner answers belong to one verified caller and composition; the transaction must run as exactly that one. */
+export const runsAsPrepared = (
+  { compositionRevision, scope }: Pick<ActionServicePreparationContext, 'compositionRevision' | 'scope'>,
+  current: OperationalScope,
+  revision: string,
+): boolean =>
+  current.tenantId === scope.tenantId &&
+  current.legalEntityId === scope.legalEntityId &&
+  current.principalId === scope.principalId &&
+  current.authBindingId === scope.authBindingId &&
+  current.correlationId === scope.correlationId &&
+  revision === compositionRevision;
+
 type RetailPartyResolver = NonNullable<ProfilePersistenceDependencies['resolveRetailParty']>;
 
 export const bindPreparedRetailParty = (
@@ -212,14 +228,7 @@ export const prepareRetailProfileServices: ActionServicePreflight<
     sourceProof: yield* Effect.serviceOption(CommerceSourceProfileOwnerProof),
   };
   const factory: ActionServiceFactory<EnsureRetailCustomerProfileServices> = (transaction, current, revision) => {
-    if (
-      current.tenantId !== scope.tenantId ||
-      current.legalEntityId !== legalEntityId ||
-      current.principalId !== scope.principalId ||
-      current.authBindingId !== scope.authBindingId ||
-      current.correlationId !== scope.correlationId ||
-      revision !== context.compositionRevision
-    ) {
+    if (!runsAsPrepared(context, current, revision)) {
       return Effect.fail(
         new OperationContextUnavailable({
           code: 'operation_context_unavailable',
@@ -287,9 +296,7 @@ export const ensureRetailCustomerProfileAction = defineAction(
     actionKey: 'commerce.customer-context.ensure-retail-customer-profile',
     auditProfile: 'standard',
     domainErrorSchema: EnsureRetailCustomerProfileRejected,
-    domainEvents: {
-      'commerce.customer-context.retail-customer-profile-created.v1': EnsureRetailCustomerProfileResultSchema,
-    },
+    domainEvents: ensureRetailCustomerProfileDomainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

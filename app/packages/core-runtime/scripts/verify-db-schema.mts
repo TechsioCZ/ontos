@@ -409,6 +409,38 @@ const verifyDurableWorkRoutine = Effect.gen(function* verifyDurableWorkRoutineEf
   return yield* Effect.void;
 });
 
+/** The database orders one Tenant's Domain Events for every writer; without this trigger nothing does. */
+const verifyDomainEventOrder = Effect.gen(function* verifyDomainEventOrderEffect() {
+  const database = yield* CoreDatabase;
+  const rows = yield* database.executor
+    .execute<{ readonly ordered: boolean }>(
+      sql`
+    select trigger.tgenabled = 'O'
+        -- BEFORE INSERT FOR EACH ROW, unconditional.
+        and trigger.tgtype = 7 and trigger.tgqual is null
+        and routine.prosecdef and routine.proconfig = array['search_path=pg_catalog, pg_temp']::text[]
+        and not has_function_privilege(current_user, routine.oid, 'EXECUTE') as ordered
+    from pg_catalog.pg_trigger as trigger
+    join pg_catalog.pg_proc as routine on routine.oid = trigger.tgfoid
+    where trigger.tgrelid = to_regclass('core.domain_events') and trigger.tgname = 'core_domain_events_order'
+      and routine.oid = to_regprocedure('core.order_domain_event()')
+  `,
+      'objects',
+    )
+    .pipe(
+      Effect.mapError(
+        () => new DatabaseVerificationError({ reason: 'Unable to verify the Domain Event order trigger' }),
+      ),
+    );
+  if (rows[0]?.ordered !== true) {
+    return yield* new DatabaseVerificationError({
+      reason:
+        'core.domain_events must order every insert through the administrator-owned trigger core_domain_events_order',
+    });
+  }
+  return yield* Effect.void;
+});
+
 const hasEntityOrGlobalPredicate = (expression: string | null): boolean =>
   expression === null ||
   (expression.includes('trust.current_legal_entity_id()') &&
@@ -1022,6 +1054,7 @@ export const verifyCoreDatabaseSchema = (enrollment: DatabaseIdentityEnrollment)
     yield* verifyApplicationCompositionAuthority(applicationCompositionAuthority, compositionAuthorityRoles);
     yield* verifyApplicationCompositionAuthority(applicationCompositionDurableWork, [SHARED_ROLE]);
     yield* verifyDurableWorkRoutine;
+    yield* verifyDomainEventOrder;
     yield* verifySearchIsolation(expectedCorePolicies);
     yield* verifyDedicatedIdentityPolicies(expectedCorePolicies, requestRoles);
     yield* verifyTrustCatalog(enrollment);

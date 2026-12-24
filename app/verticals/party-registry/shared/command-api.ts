@@ -26,6 +26,7 @@ import {
 import { CounterpartyCreatePayloadSchema, CounterpartyCreateResultSchema } from './actions/counterparty-create.ts';
 import { CounterpartyRoleAddPayloadSchema, CounterpartyRoleAddResultSchema } from './actions/counterparty-role-add.ts';
 import { CounterpartyRoleEndPayloadSchema, CounterpartyRoleEndResultSchema } from './actions/counterparty-role-end.ts';
+import { CreatePartiesBulkPayloadJsonSchema, CreatePartiesBulkResultSchema } from './actions/create-parties-bulk.ts';
 import { CreatePartyPayloadJsonSchema, CreatePartyResultSchema } from './actions/create-party.ts';
 import type { CreatePartyPayloadSchema } from './actions/create-party.ts';
 import {
@@ -42,6 +43,10 @@ import {
   MarkDuplicateCandidateNeedsEvidenceResultSchema,
 } from './actions/mark-duplicate-candidate-needs-evidence.ts';
 import { MatchPartyPayloadSchema, MatchPartyResultSchema } from './actions/match-party.ts';
+import {
+  OnboardCounterpartyCustomersBulkPayloadSchema,
+  OnboardCounterpartyCustomersBulkResultSchema,
+} from './actions/onboard-counterparty-customers-bulk.ts';
 import {
   ReplacePartyOfficialIdentifierPayloadSchema,
   ReplacePartyOfficialIdentifierResultSchema,
@@ -469,6 +474,13 @@ export const partyRegistryCommandsApi = HttpApi.make('PartyRegistryCommandsApi')
       }),
     )
     .add(
+      HttpApiEndpoint.post('createPartiesBulk', '/party-registry/actions/create-parties-bulk', {
+        error: commandErrors,
+        payload: CreatePartiesBulkPayloadJsonSchema,
+        success: CreatePartiesBulkResultSchema,
+      }),
+    )
+    .add(
       HttpApiEndpoint.post('createParty', '/party-registry/actions/create-party', {
         error: commandErrors,
         payload: CreatePartyPayloadJsonSchema,
@@ -520,6 +532,17 @@ export const partyRegistryCommandsApi = HttpApi.make('PartyRegistryCommandsApi')
         payload: MatchPartyPayloadSchema,
         success: MatchPartyResultSchema,
       }),
+    )
+    .add(
+      HttpApiEndpoint.post(
+        'onboardCounterpartyCustomersBulk',
+        '/party-registry/actions/onboard-counterparty-customers-bulk',
+        {
+          error: commandErrors,
+          payload: OnboardCounterpartyCustomersBulkPayloadSchema,
+          success: OnboardCounterpartyCustomersBulkResultSchema,
+        },
+      ),
     )
     .add(
       HttpApiEndpoint.post(

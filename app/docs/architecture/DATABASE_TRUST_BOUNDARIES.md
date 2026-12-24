@@ -162,7 +162,7 @@ and only without a selected company. It writes through Core's five staff routine
 | `core.application_composition_authority`                                                                                                                                                              | SELECT                                            | `true`                                                         |
 | schemas `party`, `core`                                                                                                                                                                               | USAGE                                             |                                                                |
 
-Why lock-only privileges exist: PostgreSQL requires UPDATE privilege on every table that `SELECT ... FOR UPDATE` locks (VERIFIED lock sites: `outbox/repository.ts` claim joins `outbox_deliveries`, `outbox_messages`, `domain_events` and `tenant_module_states` without `OF`; `complete` locks `core.tenants`). A row passes `FOR UPDATE` when it satisfies the UPDATE policy's `USING`. `WITH CHECK (false)` makes every real `UPDATE` fail with 42501.
+Why lock-only privileges exist: PostgreSQL requires UPDATE privilege on every table that `SELECT ... FOR UPDATE` or `FOR KEY SHARE` locks (VERIFIED lock sites: `outbox/repository.ts` claim joins `outbox_deliveries`, `outbox_messages`, `domain_events` and `tenant_module_states` without `OF`; `complete` locks `core.tenants` `FOR KEY SHARE`). A row passes `FOR UPDATE` when it satisfies the UPDATE policy's `USING`. `WITH CHECK (false)` makes every real `UPDATE` fail with 42501.
 
 ### `shell_gateway_issuer`
 
@@ -184,6 +184,10 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
   ([ADR-0040](../../../docs/adr/0040-staff-search-covers-every-record.md)).
 - It writes `core.access_intent_generations` only through the statement triggers on the access intent tables
   (`core.advance_access_intent_generation()`, invoker rights), in the access writer's own transaction.
+- Every insert into `core.domain_events`, by any runtime role, runs the trigger function `core.order_domain_event()`
+  (`SECURITY DEFINER`, `search_path` pinned to `pg_catalog, pg_temp`, executable by no runtime role). It locks the
+  event's Tenant row `FOR KEY SHARE`, takes that Tenant's event order lock and draws `tenant_sequence_no`; it returns
+  nothing else and grants nothing. `db:verify` checks it. See [Actions](./ACTIONS.md#events-and-transactions).
 - The new Core RLS gives it one `FOR ALL ... USING (true) WITH CHECK (true)` policy per table, so its behaviour does not change.
 - `auth.staff_sign_in_limits` is a Shell Auth table used before tenant selection. The existing `auth` bootstrap covers it. It stores a keyed login digest, count and expiry only; it contains no password, plaintext login, client IP or tenant data. See [staff sign-in](DEPLOYMENT.md#shell-staff-sign-in-upgrade).
 - `auth.gateway_assertion_redemptions` (migration `20261120130017`, approved during the D20 implementation, see [Core Media, Recorded decisions](CORE_MEDIA.md#recorded-decisions)) is a Shell-private table of the `auth` schema: one row per redeemed gateway assertion `(issuer, audience, jti)`, kept until it expires. It holds no tenant data and no secret, has no RLS, and is covered by the existing `auth` blanket bootstrap of `ontos_runtime`; no grant, role or manifest entry was added and no other deployment can read it. It is the Shell's own sibling of the per-vertical `gateway_assertion_redemptions` tables.

@@ -38,7 +38,7 @@ From the operator ledger (not re-run for this report):
 
 **Clock skew.** Several early DB failures were not code. The Docker Desktop VM clock was 269 s behind the host at 03:29Z
 (436 s at the end of another run) and broke real-time call-window suites. Before a DB suite run
-`docker run --rm alpine date -u` and compare with `date -u` on the host; resync the VM if they differ by more than about 2 s.
+`docker run --rm public.ecr.aws/docker/library/alpine date -u` and compare with `date -u` on the host; resync the VM if they differ by more than about 2 s.
 
 ## Summary by status
 

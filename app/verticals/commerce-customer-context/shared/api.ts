@@ -101,6 +101,7 @@ import { EffectiveCustomerGroupMembershipSetV1Api } from './apis/effective-custo
 import { EndReconciliationAddressFactsActionApi } from './apis/end-reconciliation-address-facts-action.ts';
 import { EndReconciliationPaymentTermActionApi } from './apis/end-reconciliation-payment-term-action.ts';
 import { EnsureRetailCustomerProfileActionApi } from './apis/ensure-retail-customer-profile-action.ts';
+import { EnsureRetailCustomerProfilesBulkActionApi } from './apis/ensure-retail-customer-profiles-bulk-action.ts';
 import { ExecutePrivacyMeasureActionApi } from './apis/execute-privacy-measure-action.ts';
 import { GrantCounterpartyCommerceAccessActionApi } from './apis/grant-counterparty-commerce-access-action.ts';
 import { GrantRetailPortalPermissionActionApi } from './apis/grant-retail-portal-permission-action.ts';
@@ -417,6 +418,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof EndReconciliationAddressFactsActionApi
   | typeof EndReconciliationPaymentTermActionApi
   | typeof EnsureRetailCustomerProfileActionApi
+  | typeof EnsureRetailCustomerProfilesBulkActionApi
   | typeof ExecutePrivacyMeasureActionApi
   | typeof GrantCounterpartyCommerceAccessActionApi
   | typeof GrantRetailPortalPermissionActionApi
@@ -626,6 +628,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(EndReconciliationAddressFactsActionApi)
   .addHttpApi(EndReconciliationPaymentTermActionApi)
   .addHttpApi(EnsureRetailCustomerProfileActionApi)
+  .addHttpApi(EnsureRetailCustomerProfilesBulkActionApi)
   .addHttpApi(ExecutePrivacyMeasureActionApi)
   .addHttpApi(GrantCounterpartyCommerceAccessActionApi)
   .addHttpApi(GrantRetailPortalPermissionActionApi)

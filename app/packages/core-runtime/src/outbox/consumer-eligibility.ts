@@ -50,8 +50,8 @@ export interface OutboxConsumerKey {
 }
 
 // A tenant that is no longer active must not have background work claimed at all. This is a predicate rather than a
-// join on purpose: `.for('update')` in the claim locks every row named in the FROM list, and `core.tenants` is the
-// per-tenant serialization anchor held FOR UPDATE by every event-emitting action, so joining it would make claim
+// join on purpose: `.for('update')` in the claim locks every row named in the FROM list, and every owner write holds its
+// `core.tenants` row to commit while every insert that references the tenant shares it, so joining it would make claim
 // transactions contend with ordinary writes. Keeping ineligible deliveries pending means resuming the work resumes with
 // the tenant; for an archived tenant, which is terminal, they stay pending rather than being retried, and cancelling
 // them belongs with the archive procedure that changes the status.

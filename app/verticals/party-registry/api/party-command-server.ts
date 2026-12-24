@@ -170,6 +170,9 @@ export const partyRegistryCommandsLive = HttpApiBuilder.group(partyRegistryApi, 
     .handle('counterpartyRoleEnd', ({ payload, request }) =>
       runPartyCommand(partyCommandRegistrations.counterpartyRoleEnd, payload, request),
     )
+    .handle('createPartiesBulk', ({ payload, request }) =>
+      runWirePayloadPartyCommand(partyCommandRegistrations.createPartiesBulk, payload, request),
+    )
     .handle('createParty', ({ payload, request }) =>
       runWirePayloadPartyCommand(partyCommandRegistrations.createParty, payload, request),
     )
@@ -193,6 +196,9 @@ export const partyRegistryCommandsLive = HttpApiBuilder.group(partyRegistryApi, 
     )
     .handle('matchParty', ({ payload, request }) =>
       runPartyCommand(partyCommandRegistrations.matchParty, payload, request),
+    )
+    .handle('onboardCounterpartyCustomersBulk', ({ payload, request }) =>
+      runPartyCommand(partyCommandRegistrations.onboardCounterpartyCustomersBulk, payload, request),
     )
     .handle('replacePartyOfficialIdentifier', ({ payload, request }) =>
       runPartyCommand(partyCommandRegistrations.replacePartyOfficialIdentifier, payload, request),

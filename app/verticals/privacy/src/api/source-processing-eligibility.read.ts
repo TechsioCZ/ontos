@@ -172,8 +172,6 @@ export interface SourceProcessingEligibilityServices {
     source: NonNullable<SourceProcessingEligibilityRequest['source']>,
   ) => Effect.Effect<readonly SourceProcessingAuthorization[], ReadHandlerUnavailable>;
   readonly contexts: readonly SourceProcessingContext[];
-  /** Computed once by the set handler from the complete ordered envelope, never from an individual item. */
-  readonly customerPageSetHash?: string;
   readonly nativeOrganizationExport?: (
     request: SourceProcessingEligibilityRequest,
     originalPrincipalId: string,
@@ -201,6 +199,8 @@ export interface SourceProcessingEligibilityServices {
     PrivacyOperationRepositoryService,
     'listApplicabilityDecisions' | 'listApplicabilityPolicies' | 'resolveEligibilityInputs' | 'listResponsibilities'
   >;
+  /** Computed once by the set handler from the complete ordered envelope, never from an individual item. */
+  readonly requestSetHash?: string;
   readonly resolveSubject: (
     request: SourceProcessingEligibilityRequest,
     targetAdmission: TargetAdmission,
@@ -410,11 +410,11 @@ const nativeSourceReadMatches = (
   route: RegisteredGatewayRouteScope,
   request: SourceProcessingEligibilityRequest,
   scope: OperationalScope,
-  pageSetHash?: string,
+  requestSetHash?: string,
 ): boolean => {
   const native = route.nativeReadReceiver;
   const provider =
-    pageSetHash === undefined
+    requestSetHash === undefined
       ? sourceProcessingEligibilityOperation.provider
       : sourceProcessingEligibilitySetOperation.provider;
   return (
@@ -431,7 +431,7 @@ const nativeSourceReadMatches = (
     route.operations.length === 1 &&
     route.operations[0]?.entrypointKey === provider.entrypointKey &&
     route.operations[0].schemaVersion === provider.schemaVersion &&
-    native.requestHash === (pageSetHash ?? computeCanonicalValueHash(request))
+    native.requestHash === (requestSetHash ?? computeCanonicalValueHash(request))
   );
 };
 
@@ -526,7 +526,7 @@ const customerPageReadMatches = (
   route: RegisteredGatewayRouteScope,
   request: SourceProcessingEligibilityRequest,
   scope: OperationalScope,
-  pageSetHash: string | undefined,
+  requestSetHash: string | undefined,
 ): boolean => {
   if (
     route.routeCode !== undefined ||
@@ -534,7 +534,7 @@ const customerPageReadMatches = (
     request.source.routeRef !== route.sourceRouteId ||
     request.describedSubjectSource !== undefined ||
     readVerifiedOriginalAdmissionCustody(scope) !== 'native_tenant' ||
-    !nativeSourceReadMatches(route, request, scope, pageSetHash)
+    !nativeSourceReadMatches(route, request, scope, requestSetHash)
   ) {
     return false;
   }
@@ -551,16 +551,23 @@ const customerPageReadMatches = (
   );
 };
 
-/** The original integration is the intake policy subject, not the native receiver or the distinct module actor. */
-const nativeIntakePrincipal = (scope: OperationalScope, request: SourceProcessingEligibilityRequest) => {
+/**
+ * The original integration is the intake policy subject, not the native receiver or the distinct module actor. A set
+ * carries only the two customer prerequisites, each judged as its single check is; Symmy's own intake is never one.
+ */
+const nativeIntakePrincipal = (
+  scope: OperationalScope,
+  request: SourceProcessingEligibilityRequest,
+  requestSetHash: string | undefined,
+) => {
   const route = readVerifiedGatewayRouteScope(scope);
   const actor = readVerifiedGatewayActor(scope)?.appId;
   return route?.nativeReadReceiver?.originalWorkloadKey === 'integration.symmy-admit' &&
     readVerifiedOriginalAdmissionCustody(scope) === 'native_tenant' &&
     (actor === symmyIntegrationAppId
-      ? nativeIntakeRequestMatches(route, request)
+      ? requestSetHash === undefined && nativeIntakeRequestMatches(route, request)
       : nativeCustomerProofMatches(route, request, actor)) &&
-    nativeSourceReadMatches(route, request, scope)
+    nativeSourceReadMatches(route, request, scope, requestSetHash)
     ? route.nativeReadReceiver.originalPrincipalId
     : null;
 };
@@ -1049,7 +1056,7 @@ const resolveSourceUse = Effect.fn('Privacy.resolveSourceUse')(function* resolve
     const active = yield* services.authorizations(request.source);
     const route = readVerifiedGatewayRouteScope(scope);
     if (route?.routeKey === 'adminCustomers' && route.nativeReadReceiver !== undefined) {
-      if (!customerPageReadMatches(route, request, scope, services.customerPageSetHash)) {
+      if (!customerPageReadMatches(route, request, scope, services.requestSetHash)) {
         return missing('NO_CONTEXT');
       }
       return yield* resolveStandingUse(
@@ -1122,6 +1129,7 @@ const resolveSourcePrincipals = Effect.fn('Privacy.resolveSourcePrincipals')(fun
   request: SourceProcessingEligibilityRequest,
   scope: OperationalScope,
   evaluatedAt: string,
+  requestSetHash: string | undefined,
 ) {
   yield* assertNativeOrganizationPublication(request, scope, evaluatedAt);
   const route = readVerifiedGatewayRouteScope(scope);
@@ -1129,7 +1137,7 @@ const resolveSourcePrincipals = Effect.fn('Privacy.resolveSourcePrincipals')(fun
   if (route?.routeKey === 'adminCustomerExport' && nativeExportPrincipal === null) {
     return yield* unavailable();
   }
-  const original = nativeExportPrincipal ?? nativeIntakePrincipal(scope, request);
+  const original = nativeExportPrincipal ?? nativeIntakePrincipal(scope, request, requestSetHash);
   if (
     route?.nativeReadReceiver !== undefined &&
     (request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule ||
@@ -1188,7 +1196,7 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
     ReadHandlerUnavailable | StandingProofRequired,
     SecureRandom.SecureRandom
   > {
-    const principals = yield* resolveSourcePrincipals(request, scope, evaluatedAt);
+    const principals = yield* resolveSourcePrincipals(request, scope, evaluatedAt, services.requestSetHash);
     if (principals === null) {
       return denySourceProcessing(evaluatedAt, 'AUTHORITY_NOT_CURRENT');
     }

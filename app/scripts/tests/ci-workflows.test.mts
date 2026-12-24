@@ -856,9 +856,6 @@ it('fails a background integration preparation when its download, image pull or 
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-integration-preparation-'));
   try {
-    const dockerCommand = path.join(directory, 'docker');
-    writeFileSync(dockerCommand, '#!/bin/sh\ntouch "$RUNNER_TEMP/docker.called"\nexit "$PREP_docker"\n');
-    chmodSync(dockerCommand, 0o755);
     const bashCommand = path.join(directory, 'bash');
     writeFileSync(
       bashCommand,
@@ -866,19 +863,20 @@ it('fails a background integration preparation when its download, image pull or 
 case "$1" in
   scripts/ci/restore-node-unit-artifacts.sh) touch "$RUNNER_TEMP/restore.called"; exit "$PREP_restore" ;;
   scripts/unpack-unit-build-outputs.sh) touch "$RUNNER_TEMP/unpack.called"; exit "$PREP_unpack" ;;
+  scripts/ci/pull-images.sh) touch "$RUNNER_TEMP/pull.called"; exit "$PREP_pull" ;;
   *) exit 99 ;;
 esac
 `,
     );
     chmodSync(bashCommand, 0o755);
-    // Outer step bodies still fail closed before unpack; the restore's real retry loop has a separate fixture.
-    for (const [id, restore, docker, unpack, status, invoked] of [
+    // Outer step bodies still fail closed before unpack; the retry loops of restore and pull have their own fixtures.
+    for (const [id, restore, pull, unpack, status, invoked] of [
       [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'restore'],
       [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, 'unpack'],
-      ['integration-images', '0', '29', '0', 29, 'docker'],
+      ['integration-images', '0', '29', '0', 29, 'pull'],
       [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, 'unpack'],
     ] as const) {
-      for (const tool of ['restore', 'docker', 'unpack']) {
+      for (const tool of ['restore', 'pull', 'unpack']) {
         rmSync(path.join(directory, `${tool}.called`), { force: true });
       }
       const step = steps.find((candidate) => candidate.id === id);
@@ -889,7 +887,7 @@ esac
           GITHUB_REPOSITORY: GATE_REPOSITORY,
           GITHUB_RUN_ID: '123',
           PATH: `${directory}:${STEP_PATH}`,
-          PREP_docker: docker,
+          PREP_pull: pull,
           PREP_restore: restore,
           PREP_unpack: unpack,
           RUNNER_TEMP: directory,

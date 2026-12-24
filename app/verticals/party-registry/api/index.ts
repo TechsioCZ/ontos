@@ -7,6 +7,7 @@ import {
 import { DatabaseIdentityEnrollmentContext, makeDatabaseConfigLive } from '@app/core-runtime';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import type { ActionRuntime, ReadRuntime, GatewayAssertionRedemptionService } from '@app/core-runtime';
+import type { PartyItemSavepoints } from '../src/services/party-item-savepoints.service.ts';
 import type { OwnerActionApprovals } from '@app/core-runtime/access/approvals/owner-runtime';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -93,6 +94,7 @@ import {
   partyRegistryOwnerActionApprovalsLive,
   partyRegistryAresSubjectServiceLive,
   partyRegistryCorePersistenceLive,
+  partyRegistryItemSavepointsLive,
   partyRegistryReadRuntimeLive,
   partyRegistrySearchProjectionGatewayLive,
   partyRegistryStaffWritersLive,
@@ -168,6 +170,7 @@ const productionSearchProjectionGatewayLive = partyRegistrySearchProjectionGatew
 );
 const productionActionRuntimeLive = partyRegistryActionRuntimeLive.pipe(
   Layer.provideMerge(partyRegistryOwnerActionApprovalsLive),
+  Layer.provideMerge(partyRegistryItemSavepointsLive),
   Layer.provide(
     Layer.mergeAll(
       partyRegistryDatabaseConfigLive,
@@ -185,7 +188,10 @@ type PartyRegistryApiRuntimeArguments = readonly [
     PartySearchProjectionGateway,
     Layer.Error<typeof productionSearchProjectionGatewayLive>
   >,
-  actionRuntime: Layer.Layer<ActionRuntime | OwnerActionApprovals, Layer.Error<typeof productionActionRuntimeLive>>,
+  actionRuntime: Layer.Layer<
+    ActionRuntime | OwnerActionApprovals | PartyItemSavepoints,
+    Layer.Error<typeof productionActionRuntimeLive>
+  >,
   gatewayAssertionRedemption: Layer.Layer<
     GatewayAssertionRedemptionService,
     Layer.Error<typeof gatewayAssertionRedemptionLive>

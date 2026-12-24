@@ -787,6 +787,38 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
         'DENIED',
       );
       expect((yield* check(intake, 'symmy-integration', intakeAuthorization)).outcome).toBe('DENIED');
+      // As a set, Party's evidence before a target is granted as each is alone; a target needs its individual proof.
+      const checkSet = (
+        carrier: typeof membership | { readonly routeKey: string },
+        actor: string,
+        bodies: unknown[],
+      ) => {
+        const requests = bodies.map((body) => Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)(body));
+        return getReadHandler(sourceProcessingEligibilitySetRead)(
+          { requests },
+          {
+            readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
+            scope: nativeIntakeScope({ requests }, carrier, actor),
+            services: services([customerGrant]),
+          },
+        ).pipe(Effect.map(({ result }) => result.decisions.map(outcomeOf)));
+      };
+      const unknownCustomer = { ...evidence, source: { ...evidence.source, recordId: 'client:unknown' } };
+      const second = { ...evidence, source: { ...evidence.source, recordId: 'client:two' } };
+      for (const carrier of [membership, { routeKey: 'customersBatch' }]) {
+        expect(yield* checkSet(carrier, 'party-registry', [evidence, unknownCustomer, second])).toEqual([
+          'ALLOWED',
+          'DENIED',
+          'ALLOWED',
+        ]);
+        expect(yield* checkSet(carrier, 'commerce-customer-context', [evidence])).toEqual(['DENIED']);
+        for (const [actor, body] of [
+          ['party-registry', { ...evidence, target: { kind: 'PARTY', resourceId: 'party:one' } }],
+          ['commerce-customer-context', profile],
+        ] as const) {
+          expect((yield* checkSet(carrier, actor, [body]).pipe(Effect.flip)).code).toBe('read_handler_unavailable');
+        }
+      }
     }),
   );
   suite.effect(

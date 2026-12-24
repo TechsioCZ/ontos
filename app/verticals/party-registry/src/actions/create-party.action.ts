@@ -56,59 +56,65 @@ export interface Services {
   ) => ReturnType<typeof createOrMatchParty>;
 }
 
-export const handleCreateParty = Effect.fn('CreatePartyAction.handleCreateParty')(
-  function* createParty(
-    payload: CreatePartyPayload,
-    context: ActionHandlerContext<typeof createPartyDomainEvents, Services>,
-  ) {
-    const {
-      addedOfficialIdentifierRefs = [],
-      replayed = false,
-      ...result
-    } = yield* context.services.createOrMatch(payload.candidate, context.actionInvocationId);
-    const target = result.outcome === 'AMBIGUOUS' ? result.caseRef : result.partyRef;
-    yield* context.recordDataAccess({
-      accessKind: 'read',
-      queryHash: candidateFingerprint(payload.candidate),
-      resultCount: result.outcome === 'CREATED' && !replayed ? 0 : 1,
-      servingModuleKey: PARTY_REGISTRY_MODULE_ID,
-      targetModuleKey: PARTY_REGISTRY_MODULE_ID,
-      targetResourceId: target.resourceId,
-      targetResourceType: target.resourceType,
+/** One create command inside an open transaction: every refusal fails, and a failure recorded and published nothing. */
+export const createPartyInTransaction = Effect.fn('CreatePartyAction.createPartyInTransaction')(function* createParty(
+  payload: CreatePartyPayload,
+  context: ActionHandlerContext<typeof createPartyDomainEvents, Services>,
+) {
+  const {
+    addedOfficialIdentifierRefs = [],
+    replayed = false,
+    ...result
+  } = yield* context.services.createOrMatch(payload.candidate, context.actionInvocationId);
+  const target = result.outcome === 'AMBIGUOUS' ? result.caseRef : result.partyRef;
+  yield* context.recordDataAccess({
+    accessKind: 'read',
+    queryHash: candidateFingerprint(payload.candidate),
+    resultCount: result.outcome === 'CREATED' && !replayed ? 0 : 1,
+    servingModuleKey: PARTY_REGISTRY_MODULE_ID,
+    targetModuleKey: PARTY_REGISTRY_MODULE_ID,
+    targetResourceId: target.resourceId,
+    targetResourceType: target.resourceType,
+  });
+  if (result.outcome === 'CREATED' && !replayed) {
+    const event = yield* context.addDomainEvent({
+      eventType: 'party.registry.party-created.v1',
+      payloadJson: { partyRef: result.partyRef },
+      producerModuleKey: PARTY_REGISTRY_MODULE_ID,
+      subjectModuleKey: PARTY_REGISTRY_MODULE_ID,
+      subjectResourceId: result.partyRef.resourceId,
+      subjectResourceType: result.partyRef.resourceType,
     });
-    if (result.outcome === 'CREATED' && !replayed) {
-      const event = yield* context.addDomainEvent({
-        eventType: 'party.registry.party-created.v1',
-        payloadJson: { partyRef: result.partyRef },
-        producerModuleKey: PARTY_REGISTRY_MODULE_ID,
-        subjectModuleKey: PARTY_REGISTRY_MODULE_ID,
-        subjectResourceId: result.partyRef.resourceId,
-        subjectResourceType: result.partyRef.resourceType,
-      });
-      yield* context.addOutboxMessage(
-        event,
-        createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage({
-          partyRef: result.partyRef,
-        }),
-      );
-    }
-    if (result.outcome === 'MATCHED_EXISTING') {
-      yield* publishAttachedOfficialIdentifiers(context, result.partyRef, addedOfficialIdentifierRefs);
-    }
-    return result;
-  },
-  Effect.catchTag('PartyEvidenceInsufficient', (refusal) =>
-    // Nothing was written yet and the same command can never pass: Core completes the invocation with this rejection,
-    // so a retry with the same key gets it back instead of running again and the caller sees a final refusal.
-    isOrganizationSourceContractViolation(refusal)
-      ? Effect.succeed(commitActionThenReject(refusal))
-      : Effect.fail(refusal),
-  ),
-);
+    yield* context.addOutboxMessage(
+      event,
+      createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage({
+        partyRef: result.partyRef,
+      }),
+    );
+  }
+  if (result.outcome === 'MATCHED_EXISTING') {
+    yield* publishAttachedOfficialIdentifiers(context, result.partyRef, addedOfficialIdentifierRefs);
+  }
+  return result;
+});
+
+export const handleCreateParty = (
+  payload: CreatePartyPayload,
+  context: ActionHandlerContext<typeof createPartyDomainEvents, Services>,
+) =>
+  createPartyInTransaction(payload, context).pipe(
+    Effect.catchTag('PartyEvidenceInsufficient', (refusal) =>
+      // Nothing was written yet and the same command can never pass: Core completes the invocation with this rejection,
+      // so a retry with the same key gets it back instead of running again and the caller sees a final refusal.
+      isOrganizationSourceContractViolation(refusal)
+        ? Effect.succeed(commitActionThenReject(refusal))
+        : Effect.fail(refusal),
+    ),
+  );
 
 type StaffIndexRequirements = Effect.Services<ReturnType<typeof partyStaffIndexForTransaction>>;
 
-const servicesWithVies =
+export const createPartyServicesWithVies =
   (vies?: ViesObservations): ActionServiceFactory<Services, StaffIndexRequirements> =>
   (transaction, scope) =>
     Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
@@ -146,7 +152,7 @@ const servicesWithVies =
       },
     }));
 
-export const createPartyServices = servicesWithVies();
+export const createPartyServices = createPartyServicesWithVies();
 export const createPartyAction = defineAction(
   {
     accessActor: {
@@ -197,6 +203,7 @@ export const createPartyAction = defineAction(
   handleCreateParty,
   createPartyServices,
   {
-    prepareServices: (payload) => prepareVies(payload.candidate.officialIdentifiers).pipe(Effect.map(servicesWithVies)),
+    prepareServices: (payload) =>
+      prepareVies(payload.candidate.officialIdentifiers).pipe(Effect.map(createPartyServicesWithVies)),
   },
 );

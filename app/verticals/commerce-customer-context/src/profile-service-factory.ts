@@ -84,6 +84,34 @@ const COMMERCE_MODULE_KEY = 'commerce.customer-context';
 const PROFILE_SOURCE_WRITE_OPERATION = 'customer-profile-source.write';
 const ENROLLMENT_CONTINUATION_APP_ID = 'commerce-customer-context';
 
+/** The declared owner calls of one entrypoint that ensures source Profiles. */
+export interface SourceProfileEnsureRequirements {
+  readonly person: string;
+  readonly privacy: string;
+}
+const ensureRequirements: SourceProfileEnsureRequirements = {
+  person: 'commerce.customer-context.requirement.ensure-retail-profile-source-person',
+  privacy: 'commerce.customer-context.requirement.ensure-retail-profile-source-privacy',
+};
+
+/** The exact Privacy request of one source Profile effect on its Party or on the Profile it already has. */
+export const sourceProfileEffectPrivacyRequest = (
+  source: CustomerProfileSourceAssertion,
+  target: CommerceSourceProcessingRequest['target'],
+  operation: 'PROFILE_CREATE' | typeof PROFILE_SOURCE_WRITE_OPERATION,
+): CommerceSourceProcessingRequest => ({
+  operation,
+  source: {
+    issuer: source.issuer,
+    namespace: source.namespace,
+    occurrenceId: source.occurrenceId,
+    recordId: source.recordId,
+    recordType: source.recordType,
+    routeRef: source.route.id,
+  },
+  target,
+});
+
 /**
  * The source-Profile owner dependencies: current source Privacy and the source Party admission, both read in the
  * owner transaction through their declared evidence calls. The prepared Ensure factory builds them too, so a source
@@ -93,6 +121,7 @@ const sourceProfileDependencies = (
   scope: OperationalScope,
   sourcePrivacy: Option.Option<typeof CommerceSourceProcessingEligibility.Service>,
   sourceProof: Option.Option<typeof CommerceSourceProfileOwnerProof.Service>,
+  retailRequirements: SourceProfileEnsureRequirements = ensureRequirements,
 ): Pick<ProfilePersistenceDependencies, 'checkSourceProfile' | 'resolveSourceRetailParty'> => ({
   checkSourceProfile: (
     source: CustomerProfileSourceAssertion,
@@ -110,21 +139,14 @@ const sourceProfileDependencies = (
     }
     const requirement =
       profileKind === 'RETAIL'
-        ? 'commerce.customer-context.requirement.ensure-retail-profile-source-privacy'
+        ? retailRequirements.privacy
         : 'commerce.customer-context.requirement.create-counterparty-profile-source-privacy';
     const profileCreate = profileKind === 'RETAIL' && target.kind === 'PARTY';
-    const baseRequest: CommerceSourceProcessingRequest = {
-      operation: profileCreate ? 'PROFILE_CREATE' : PROFILE_SOURCE_WRITE_OPERATION,
-      source: {
-        issuer: source.issuer,
-        namespace: source.namespace,
-        occurrenceId: source.occurrenceId,
-        recordId: source.recordId,
-        recordType: source.recordType,
-        routeRef: source.route.id,
-      },
+    const baseRequest = sourceProfileEffectPrivacyRequest(
+      source,
       target,
-    };
+      profileCreate ? 'PROFILE_CREATE' : PROFILE_SOURCE_WRITE_OPERATION,
+    );
     let request = baseRequest;
     if (profileCreate) {
       if (partySourceReference === undefined) {
@@ -150,7 +172,7 @@ const sourceProfileDependencies = (
         new ProfilePersistenceDependencyFailure({ reason: 'Current source Party admission is unavailable' }),
       );
     }
-    return requireModuleOperation('commerce.customer-context.requirement.ensure-retail-profile-source-person').pipe(
+    return requireModuleOperation(retailRequirements.person).pipe(
       Effect.mapError(sourceDependencyFailure),
       Effect.flatMap(() =>
         sourceProof.value.retail(
@@ -163,7 +185,7 @@ const sourceProfileDependencies = (
           },
           source,
           partySourceReference,
-          'commerce.customer-context.requirement.ensure-retail-profile-source-person',
+          retailRequirements.person,
         ),
       ),
     );
@@ -270,6 +292,45 @@ export const preparedRetailProfileEnsureServices = (
       { ...sourceProfileDependencies(scope, sourceOwners.sourcePrivacy, sourceOwners.sourceProof), resolveRetailParty },
     ).ensureRetailCustomerProfile,
   );
+
+/** The owners' answers for one item of a bulk source command, given before its transaction opened. */
+export interface PreparedSourceProfileAnswers {
+  readonly party: ReturnType<NonNullable<ProfilePersistenceDependencies['resolveSourceRetailParty']>>;
+  readonly privacy: Effect.Effect<void, ProfilePersistenceDependencyFailure>;
+}
+
+/**
+ * The Ensure services of one item of a bulk source command: the single command's own, except that the Party admission
+ * and the Privacy decision every item needs are the prepared ones. Only a Profile that already existed makes the item
+ * ask Privacy again in the transaction, about that Profile, as the single command does.
+ */
+export const sourceProfileItemEnsureServices = (
+  transaction: ProfileScopedRoutineInvoker,
+  scope: OperationalScope & { readonly legalEntityId: string },
+  prepared: PreparedSourceProfileAnswers,
+  owners: Readonly<{
+    requirements: SourceProfileEnsureRequirements;
+    sourcePrivacy: Option.Option<typeof CommerceSourceProcessingEligibility.Service>;
+  }>,
+): ProfilePersistenceServices['ensureRetailCustomerProfile'] => {
+  const { checkSourceProfile } = sourceProfileDependencies(
+    scope,
+    owners.sourcePrivacy,
+    Option.none(),
+    owners.requirements,
+  );
+  return profilePersistenceServicesForTransaction(
+    transaction,
+    { legalEntityId: scope.legalEntityId, principalId: scope.principalId, tenantId: scope.tenantId },
+    {
+      checkSourceProfile: (source, target, ...rest) =>
+        target.kind === 'PARTY' || checkSourceProfile === undefined
+          ? prepared.privacy
+          : checkSourceProfile(source, target, ...rest),
+      resolveSourceRetailParty: () => prepared.party,
+    },
+  ).ensureRetailCustomerProfile;
+};
 
 const profileServicesFor = (
   transaction: ProfileScopedRoutineInvoker,

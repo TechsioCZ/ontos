@@ -352,6 +352,7 @@ const network = browserNetwork(
         .handle('counterpartyRoleAdd', () => Effect.die('Unexpected counterpartyRoleAdd'))
         .handle('counterpartyRoleEnd', () => Effect.die('Unexpected counterpartyRoleEnd'))
         .handle('createPartyRelationship', () => Effect.die('Unexpected createPartyRelationship'))
+        .handle('createPartiesBulk', () => Effect.die('Unexpected createPartiesBulk'))
         .handle('createParty', () => Effect.die('Unexpected createParty'))
         .handle('dismissDuplicateCandidate', ({ payload }) =>
           Effect.gen(function* receive() {
@@ -383,6 +384,7 @@ const network = browserNetwork(
           }),
         )
         .handle('matchParty', () => Effect.die('Unexpected matchParty'))
+        .handle('onboardCounterpartyCustomersBulk', () => Effect.die('Unexpected onboardCounterpartyCustomersBulk'))
         .handle('requestSearchRebuild', () => Effect.die('Unexpected requestSearchRebuild'))
         .handle('resolveDuplicateCandidateCreate', ({ payload }) =>
           Effect.gen(function* receive() {

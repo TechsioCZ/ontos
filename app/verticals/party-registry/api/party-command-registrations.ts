@@ -9,6 +9,7 @@ import { counterpartyCreateAction } from '../src/actions/counterparty-create.act
 import { counterpartyRoleAddAction } from '../src/actions/counterparty-role-add.action.ts';
 import { counterpartyRoleEndAction } from '../src/actions/counterparty-role-end.action.ts';
 import { createPartyRelationshipAction } from '../src/actions/create-party-relationship.action.ts';
+import { createPartiesBulkAction } from '../src/actions/create-parties-bulk.action.ts';
 import { createPartyAction } from '../src/actions/create-party.action.ts';
 import { dismissDuplicateCandidateAction } from '../src/actions/dismiss-duplicate-candidate.action.ts';
 import { endContactPointAction } from '../src/actions/end-contact-point.action.ts';
@@ -16,6 +17,7 @@ import { endPartyOfficialIdentifierAction } from '../src/actions/end-party-offic
 import { endPartyRelationshipAction } from '../src/actions/end-party-relationship.action.ts';
 import { markDuplicateCandidateNeedsEvidenceAction } from '../src/actions/mark-duplicate-candidate-needs-evidence.action.ts';
 import { matchPartyAction } from '../src/actions/match-party.action.ts';
+import { onboardCounterpartyCustomersBulkAction } from '../src/actions/onboard-counterparty-customers-bulk.action.ts';
 import { replacePartyOfficialIdentifierAction } from '../src/actions/replace-party-official-identifier.action.ts';
 import { requestSearchRebuildAction } from '../src/actions/request-search-rebuild.action.ts';
 import { resolveDuplicateCandidateCreateAction } from '../src/actions/resolve-duplicate-candidate-create.action.ts';
@@ -39,6 +41,7 @@ export const partyCommandRegistrations = {
   counterpartyCreate: counterpartyCreateAction,
   counterpartyRoleAdd: counterpartyRoleAddAction,
   counterpartyRoleEnd: counterpartyRoleEndAction,
+  createPartiesBulk: createPartiesBulkAction,
   createParty: createPartyAction,
   createPartyRelationship: createPartyRelationshipAction,
   dismissDuplicateCandidate: dismissDuplicateCandidateAction,
@@ -47,6 +50,7 @@ export const partyCommandRegistrations = {
   endPartyRelationship: endPartyRelationshipAction,
   markDuplicateCandidateNeedsEvidence: markDuplicateCandidateNeedsEvidenceAction,
   matchParty: matchPartyAction,
+  onboardCounterpartyCustomersBulk: onboardCounterpartyCustomersBulkAction,
   replacePartyOfficialIdentifier: replacePartyOfficialIdentifierAction,
   requestSearchRebuild: requestSearchRebuildAction,
   resolveDuplicateCandidateCreate: resolveDuplicateCandidateCreateAction,

@@ -3,6 +3,7 @@ import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-cal
 import { partyRegistryBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import {
+  ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive,
   CoreDatabasePool,
   DATABASE_POOLS,
@@ -44,6 +45,7 @@ import { FetchHttpClient } from 'effect/http';
 
 import { AresSubjectServiceLive } from '../src/integrations/ares/ares-subject.service.ts';
 import { PartySearchProjectionGatewayLive } from '../src/search/parties.provider.ts';
+import { PartyItemSavepointsLive } from '../src/services/party-item-savepoints.service.ts';
 import { partyStaffIndexUnit } from '../src/search/party.staff-index.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { partyRegistryStaffSearchDeployment } from '../src/staff-search.registrations.ts';
@@ -126,6 +128,12 @@ export const partyRegistryStaffWritersLive = CoreSearchStaffWritersLive({
   registrations: partyRegistryStaffSearchDeployment,
   writerModuleKey: partyStaffIndexUnit.writerModuleKey,
 });
+
+/** The savepoints of a bulk Action's items, on the Core pool its Action runtime holds the transaction on. */
+export const partyRegistryItemSavepointsLive = PartyItemSavepointsLive.pipe(
+  Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+  Layer.provide(partyRegistryCorePersistenceLive),
+);
 
 export const partyRegistryAresSubjectServiceLive = AresSubjectServiceLive.pipe(Layer.provide(FetchHttpClient.layer));
 

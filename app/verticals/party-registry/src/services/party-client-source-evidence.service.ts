@@ -1,4 +1,5 @@
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { OperationalScope, ScopedTransactionExecutor, TrustedPrincipalContext } from '@app/core-runtime';
 import { SourceProcessingEligibilityResponseSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -6,6 +7,7 @@ import {
   checkPartyClientSourcePrivacy,
   checkPartyClientSourcePrivacySet,
 } from './party-client-source-privacy.service.ts';
+import type { PartyBulkSourceCommand } from './party-client-source-privacy.service.ts';
 import { and, eq, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { Config, Context, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 
@@ -146,6 +148,28 @@ const reviewingIntent = (intent: SourceIntent): boolean =>
   intent.operation === 'PROFILE_EXPORT' ||
   intent.operation === 'ORGANIZATION_BUSINESS_NAME_EXPORT';
 
+interface PartySourceQuestion {
+  readonly assertion: PartyClientSourceReference;
+  readonly intent: SourceIntent;
+}
+const sourceQuestionKey = ({ assertion, intent }: PartySourceQuestion): string =>
+  computeCanonicalValueHash({
+    intent,
+    occurrenceId: assertion.occurrenceId,
+    recordId: assertion.recordId,
+    source: assertion.source,
+  });
+/** The decisions Privacy gave one bulk item before the transaction opened, by the exact question they answer. */
+export type PreparedPartySourceDecisions = ReadonlyMap<string, PartyClientSourcePrivacyDecision>;
+const PreparedSourceDecisions = Context.Reference<PreparedPartySourceDecisions>(
+  '@app/party-registry/PreparedSourceDecisions',
+  { defaultValue: () => new Map() },
+);
+export const withPreparedPartySourceDecisions =
+  (decisions: PreparedPartySourceDecisions) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    effect.pipe(Effect.updateService(PreparedSourceDecisions, () => decisions));
+
 export const authorizePartyClientSourceReferenceWithProjection = Effect.fn(
   'PartyClientSourceEvidence.authorizeReferenceWithProjection',
 )(function* authorizeReference(
@@ -154,10 +178,13 @@ export const authorizePartyClientSourceReferenceWithProjection = Effect.fn(
   intent: SourceIntent,
 ) {
   yield* requirePartyClientSourceEnrollment(assertion, scope, reviewingIntent(intent));
+  const prepared = (yield* PreparedSourceDecisions).get(sourceQuestionKey({ assertion, intent }));
   const privacy = yield* Effect.serviceOption(PartyClientSourcePrivacy);
-  const outcome = yield* Option.isSome(privacy)
-    ? privacy.value.checkImport({ assertion, scope, intent })
-    : checkPartyClientSourcePrivacy({ assertion, scope, intent });
+  const outcome =
+    prepared ??
+    (yield* Option.isSome(privacy)
+      ? privacy.value.checkImport({ assertion, scope, intent })
+      : checkPartyClientSourcePrivacy({ assertion, scope, intent }));
   if (Predicate.isTagged(outcome, 'SOURCE_SYNC_PROCESSING_ALLOWED')) {
     return { kind: 'source_sync', evidence: outcome.evidence } satisfies PartySourceProjectionAuthority;
   }
@@ -202,6 +229,52 @@ export const authorizePartyClientSourceReferences = Effect.fn('PartyClientSource
     if (outcomes.length !== items.length || outcomes.some((outcome) => outcome === 'DENIED')) {
       return yield* evidenceDenied('client_source_privacy_denied');
     }
+  },
+);
+
+/** What one bulk item will ask Privacy for certain: its command and the questions the single Action asks up front. */
+export interface PartyBulkSourceQuestions {
+  readonly command: PartyBulkSourceCommand;
+  readonly questions: readonly PartySourceQuestion[];
+}
+/**
+ * Asks Privacy every foreseeable question of a bulk call at once, before its transaction and its tenant lock, and keeps
+ * the answers per item. A source that is not enrolled is not asked about: its item is refused by the enrollment check
+ * every question still passes in the transaction. A question that only the owner's rows raise, such as the Party a
+ * record already has, is asked by the item itself, as the single Action asks it.
+ */
+export const preparePartySourceDecisions = Effect.fn('PartyClientSourceEvidence.prepareDecisions')(
+  function* prepareDecisions(scope: PartyClientSourceScope, items: readonly PartyBulkSourceQuestions[]) {
+    const enrolled = yield* Effect.forEach(
+      items.flatMap(({ command, questions }) => questions.map((question) => ({ ...question, command }))),
+      (question) =>
+        requirePartyClientSourceEnrollment(question.assertion, scope, reviewingIntent(question.intent)).pipe(
+          Effect.as([question]),
+          Effect.catchTag('PartyEvidenceInsufficient', () => Effect.succeed([])),
+        ),
+      { concurrency: 1 },
+    );
+    const asked = enrolled.flat();
+    const privacy = yield* Effect.serviceOption(PartyClientSourcePrivacy);
+    const outcomes = Option.isSome(privacy)
+      ? yield* Effect.forEach(
+          asked,
+          ({ assertion, intent }) => privacy.value.checkImport({ assertion, scope, intent }),
+          { concurrency: 1 },
+        )
+      : yield* checkPartyClientSourcePrivacySet(scope, asked);
+    const prepared = new Map<string, Map<string, PartyClientSourcePrivacyDecision>>();
+    for (const [index, { assertion, command, intent }] of asked.entries()) {
+      const outcome = outcomes[index];
+      if (outcome === undefined) {
+        return yield* unavailable();
+      }
+      const decisions = prepared.get(command.itemKey) ?? new Map<string, PartyClientSourcePrivacyDecision>();
+      decisions.set(sourceQuestionKey({ assertion, intent }), outcome);
+      prepared.set(command.itemKey, decisions);
+    }
+    const answered: ReadonlyMap<string, PreparedPartySourceDecisions> = prepared;
+    return answered;
   },
 );
 

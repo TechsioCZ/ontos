@@ -12,8 +12,8 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^app\\/(?:zerops\\.yaml|scripts\\/run-zerops-spicedb\\.sh)$/"],
-      "matchStrings": ["(?<depName>authzed/spicedb|postgres):(?<currentValue>v?\\d+\\.\\d+(?:\\.\\d+)?(?:-alpine)?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"],
+      "managerFilePatterns": ["/^app\\/(?:zerops\\.yaml|scripts\\/run-zerops-spicedb\\.sh|verticals\\/commerce-customer-context\\/tests\\/integration\\/original-request-diagnostic-postgres\\.test\\.ts)$/"],
+      "matchStrings": ["(?<depName>ghcr\\.io/authzed/spicedb|public\\.ecr\\.aws/docker/library/postgres):(?<currentValue>v?\\d+\\.\\d+(?:\\.\\d+)?(?:-alpine)?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"],
       "datasourceTemplate": "docker"
     },
     {

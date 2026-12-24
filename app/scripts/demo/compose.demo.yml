@@ -13,7 +13,7 @@ services:
     container_name: ontos-demo-spicedb
   # Real e-mail capture for the demo: SMTP 127.0.0.1:1025, web UI + REST API http://localhost:8025.
   ontos-mailpit:
-    image: axllent/mailpit:v1.31.6
+    image: ghcr.io/axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387
     container_name: ontos-demo-mailpit
     restart: unless-stopped
     ports:
@@ -38,7 +38,7 @@ services:
   # Separate capture for recipients on reserved test domains (example.com, *.test, *.invalid, *.demo, …): the e-mail
   # dispatcher routes them here (EMAIL_TEST_SMTP_HOST/PORT, set by email-dispatcher/restart.sh), never to the demo inbox above. SMTP 127.0.0.1:1026, UI + API http://localhost:8026.
   ontos-mailpit-test:
-    image: axllent/mailpit:v1.31.6
+    image: ghcr.io/axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387
     container_name: ontos-demo-mailpit-test
     restart: unless-stopped
     ports:

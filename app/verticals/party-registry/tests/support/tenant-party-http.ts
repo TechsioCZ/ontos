@@ -22,6 +22,7 @@ import {
   partyRegistryActionRuntimeLive,
   partyRegistryOwnerActionApprovalsLive,
   partyRegistryAresSubjectServiceLive,
+  partyRegistryItemSavepointsLive,
   partyRegistryReadRuntimeLive,
   partyRegistrySearchProjectionGatewayLive,
 } from '../../api/party-registry-production-layers.ts';
@@ -93,6 +94,7 @@ const testPartyRuntime = partyRegistryApiRuntime(
   ),
   partyRegistryActionRuntimeLive.pipe(
     Layer.provideMerge(partyRegistryOwnerActionApprovalsLive),
+    Layer.provideMerge(partyRegistryItemSavepointsLive),
     Layer.provide(runtimeDependenciesLive),
   ),
   gatewayAssertionRedemptionLive,

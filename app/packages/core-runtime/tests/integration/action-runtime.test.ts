@@ -1699,6 +1699,23 @@ const testProgram11 = () =>
       );
       yield* Deferred.await(firstFlushed);
 
+      // The first Action has written its event and not committed. An insert that references the Tenant does not wait.
+      yield* database.executor.transaction((transaction) =>
+        transaction.execute(sql`set local lock_timeout = '1s'`, 'objects').pipe(
+          Effect.andThen(
+            transaction.insert(auditEvents).values({
+              auditProfile: 'standard',
+              authMethod: 'system',
+              eventType: 'test.beside-uncommitted-event',
+              outcome: 'succeeded',
+              outcomeCode: 'test',
+              outcomeStage: 'execution',
+              tenantId,
+            }),
+          ),
+        ),
+      );
+
       let secondCompleted = false;
       const second = yield* Effect.forkScoped(
         secondRuntime

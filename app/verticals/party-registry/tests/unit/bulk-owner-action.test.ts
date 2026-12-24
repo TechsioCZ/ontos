@@ -1,0 +1,88 @@
+import { Option, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { OnboardCounterpartyCustomersBulkPayloadSchema } from '../../shared/actions/onboard-counterparty-customers-bulk.ts';
+import {
+  BULK_OWNER_ACTION_ITEM_LIMIT,
+  bulkOwnerActionAuditEvidence,
+  BulkOwnerActionAuditEvidenceSchema,
+} from '../../shared/domain/bulk-owner-action.ts';
+import { partyRegistryRegisteredWorkloadCalls } from '../../src/registered-workload-calls.ts';
+import { partyBulkItemEvidenceHash, partyBulkItemInvocationId } from '../../src/services/party-bulk-item-identity.ts';
+import { partyRegistryRuntimeManifest } from '../../vertical.runtime-declaration.ts';
+
+const invocationId = 'b0000000-0000-4000-8000-000000000001';
+const decode = Schema.decodeUnknownOption(OnboardCounterpartyCustomersBulkPayloadSchema);
+const accepts = (payload: Parameters<typeof decode>[0]) => Option.isSome(decode(payload));
+const provenance = {
+  evidenceReference: 'internal-bulk',
+  method: 'APPROVED_COMMERCIAL_RELATIONSHIP',
+  source: 'internal-bulk',
+};
+const onboarding = {
+  counterpartyProvenance: { ...provenance, reason: 'Internal bulk contract' },
+  customerEvidence: { ...provenance, method: 'APPROVED_PURCHASING_RELATIONSHIP' },
+  partyRef: {
+    moduleId: 'party.registry',
+    resourceId: 'b0000000-0000-4000-8000-0000000000a1',
+    resourceType: 'party.registry.party',
+    tenantId: 'b0000000-0000-4000-8000-0000000000a2',
+  },
+  validFrom: '2020-01-01T00:00:00.000Z',
+};
+const items = (count: number) => ({
+  items: Array.from({ length: count }, (_, index) => ({ itemKey: `effect-${index}`, payload: onboarding })),
+});
+
+it('takes one to sixteen items, each under a key of its own', () => {
+  expect(accepts(items(0))).toBe(false);
+  expect(accepts(items(1))).toBe(true);
+  expect(accepts(items(BULK_OWNER_ACTION_ITEM_LIMIT))).toBe(true);
+  expect(accepts(items(BULK_OWNER_ACTION_ITEM_LIMIT + 1))).toBe(false);
+  const [first] = items(1).items;
+  expect(accepts({ items: [first, first] })).toBe(false);
+});
+
+it('gives each item of an invocation one stable id that no other item and no other invocation has', () => {
+  const itemId = partyBulkItemInvocationId(invocationId, 'effect-1');
+  expect(Schema.is(Schema.String.check(Schema.isUUID()))(itemId)).toBe(true);
+  expect(partyBulkItemInvocationId(invocationId, 'effect-1')).toBe(itemId);
+  expect(
+    new Set([
+      itemId,
+      invocationId,
+      partyBulkItemInvocationId(invocationId, 'effect-2'),
+      partyBulkItemInvocationId('b0000000-0000-4000-8000-000000000002', 'effect-1'),
+    ]).size,
+  ).toBe(4);
+});
+
+it('states in the audit record how every item ended and hashes what the completed ones recorded', () => {
+  const answers = [
+    { itemKey: 'a', outcome: 'COMPLETED' },
+    { itemKey: 'b', outcome: 'REFUSED' },
+    { itemKey: 'c', outcome: 'UNAVAILABLE' },
+  ];
+  const hash = partyBulkItemEvidenceHash(answers, new Map([['a', { matched: 1 }]]));
+  const evidence = bulkOwnerActionAuditEvidence(answers, hash);
+  expect(Schema.is(BulkOwnerActionAuditEvidenceSchema)(evidence)).toBe(true);
+  expect(evidence).toMatchObject({ completed: 1, itemCount: 3, refused: 1, unavailable: 1 });
+  expect(partyBulkItemEvidenceHash(answers, new Map([['a', { matched: 2 }]]))).not.toBe(hash);
+});
+
+it('lets a source writer ask Privacy about the items of a bulk Party Action in one declared set read', () => {
+  const provider = 'privacy.core.api.source-processing-eligibility-set';
+  for (const action of ['create-parties-bulk', 'onboard-counterparty-customers-bulk']) {
+    expect(
+      partyRegistryRuntimeManifest.requirements?.operations?.filter(
+        (requirement) =>
+          requirement.entrypointKey === `party.registry.${action}` && requirement.provider.entrypointKey === provider,
+      ),
+    ).toHaveLength(1);
+  }
+  expect(
+    partyRegistryRegisteredWorkloadCalls.filter(
+      (call) => call.entrypointKey === provider && call.sourceWorkloadKey === 'party.registry.source-write',
+    ),
+  ).toHaveLength(1);
+});

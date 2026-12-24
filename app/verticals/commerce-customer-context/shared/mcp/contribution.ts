@@ -210,6 +210,8 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
         en: 'Ensure a retail customer profile exists',
       },
     },
+    // Integration engines carry their items' keys; an agent ensures one profile at a time.
+    'ensure-retail-customer-profiles-bulk': OntosMcpHidden,
     'execute-privacy-measure': {
       title: {
         cs: 'Provést opatření ochrany osobních údajů (oprava, anonymizace, výmaz)',

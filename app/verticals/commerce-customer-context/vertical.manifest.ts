@@ -14,6 +14,7 @@ import { AssignCounterpartyPriceGroupActionApi } from './shared/apis/assign-coun
 import { AssignCustomerPriceGroupActionApi } from './shared/apis/assign-customer-price-group-action.ts';
 import { CreateCounterpartyPurchasingProfileActionApi } from './shared/apis/create-counterparty-purchasing-profile-action.ts';
 import { EnsureRetailCustomerProfileActionApi } from './shared/apis/ensure-retail-customer-profile-action.ts';
+import { EnsureRetailCustomerProfilesBulkActionApi } from './shared/apis/ensure-retail-customer-profiles-bulk-action.ts';
 import { ChangeCustomerProfileIcoActionApi } from './shared/apis/change-customer-profile-ico-action.ts';
 import { UpdateCustomerGroupActionApi } from './shared/apis/update-customer-group-action.ts';
 import { CreateCustomerGroupActionApi } from './shared/apis/create-customer-group-action.ts';
@@ -164,6 +165,7 @@ import { effectiveCustomerGroupMembershipSetV1Read } from './src/api/effective-c
 import { endReconciliationAddressFactsAction } from './src/actions/end-reconciliation-address-facts.action.ts';
 import { endReconciliationPaymentTermAction } from './src/actions/end-reconciliation-payment-term.action.ts';
 import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-customer-profile.action.ts';
+import { ensureRetailCustomerProfilesBulkAction } from './src/actions/ensure-retail-customer-profiles-bulk.action.ts';
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
 import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
@@ -334,8 +336,11 @@ import {
 } from './src/registered-workload-calls.ts';
 
 const createCounterpartyProfileEntrypoint = 'commerce.customer-context.create-counterparty-purchasing-profile';
+const bulkSourceProfileEntrypoint = 'commerce.customer-context.ensure-retail-customer-profiles-bulk';
 const organizationBusinessProviderEntrypoint = 'privacy.core.api.organization-business-applicability';
 const sourcePersonAdmissionProviderEntrypoint = 'party.registry.api.source-person-admission';
+const sourceAdmissionSetProviderEntrypoint = 'party.registry.api.source-admission-set';
+const sourcePrivacySetProviderEntrypoint = 'privacy.core.api.source-processing-eligibility-set';
 const sourceCounterpartyAdmissionProviderEntrypoint = 'party.registry.api.source-counterparty-admission';
 const currentOrganizationProfileIcoEvidence =
   'commerce.customer-context.evidence.current-organization-profile-ico-facts';
@@ -475,6 +480,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       endReconciliationAddressFactsAction,
       endReconciliationPaymentTermAction,
       ensureRetailCustomerProfileAction,
+      ensureRetailCustomerProfilesBulkAction,
       executePrivacyMeasureAction,
       grantCounterpartyCommerceAccessAction,
       grantRetailPortalPermissionAction,
@@ -585,6 +591,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'effective-customer-group-membership-set-v1': EffectiveCustomerGroupMembershipSetV1Api,
       'effective-customer-group-memberships': EffectiveCustomerGroupMembershipsApi,
       'ensure-retail-customer-profile-action': EnsureRetailCustomerProfileActionApi,
+      'ensure-retail-customer-profiles-bulk-action': EnsureRetailCustomerProfilesBulkActionApi,
       'guest-attribution-status': GuestAttributionStatusApi,
       'guest-discovery-slice-basis': GuestDiscoverySliceBasisApi,
       'guest-payment-terms-resolution': GuestPaymentTermsResolutionApi,
@@ -860,6 +867,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'ensure-retail-customer-profile-action',
         operationKey: 'ensureRetailCustomerProfileAction.execute',
         registration: ensureRetailCustomerProfileAction,
+      },
+      {
+        apiKey: 'ensure-retail-customer-profiles-bulk-action',
+        operationKey: 'ensureRetailCustomerProfilesBulkAction.execute',
+        registration: ensureRetailCustomerProfilesBulkAction,
       },
       {
         apiKey: 'guest-discovery-slice-basis',
@@ -1483,6 +1495,51 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
           schemaVersion: '2',
         },
       },
+      // A bulk source command proves all of its items with one set read per owner, and alone what a set does not answer.
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: bulkSourceProfileEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.ensure-retail-profiles-bulk-source-admissions',
+        provider: {
+          entrypointKey: sourceAdmissionSetProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: bulkSourceProfileEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.ensure-retail-profiles-bulk-source-person',
+        provider: {
+          entrypointKey: sourcePersonAdmissionProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: bulkSourceProfileEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.ensure-retail-profiles-bulk-source-privacy',
+        provider: {
+          entrypointKey: sourcePrivacyProviderEntrypoint,
+          moduleId: privacyModuleId,
+          schemaVersion: '2',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: bulkSourceProfileEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.ensure-retail-profiles-bulk-source-privacy-set',
+        provider: {
+          entrypointKey: sourcePrivacySetProviderEntrypoint,
+          moduleId: privacyModuleId,
+          schemaVersion: '1',
+        },
+      },
       {
         condition: currentSourceProfileCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,
@@ -1601,6 +1658,29 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         key: 'commerce.customer-context.requirement.customer-profile-source-page-privacy-set',
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility-set',
+          moduleId: privacyModuleId,
+          schemaVersion: '1',
+        },
+      },
+      // A source-sync read of several customers proves them with the same two set reads as a page.
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: customerProfileSourceEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.customer-profile-source-admissions',
+        provider: {
+          entrypointKey: sourceAdmissionSetProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: customerProfileSourceEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.customer-profile-source-privacy-set',
+        provider: {
+          entrypointKey: sourcePrivacySetProviderEntrypoint,
           moduleId: privacyModuleId,
           schemaVersion: '1',
         },

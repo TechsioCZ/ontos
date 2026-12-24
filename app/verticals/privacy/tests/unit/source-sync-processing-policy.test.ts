@@ -334,11 +334,40 @@ it('separates group intake records from owner membership records on the same enr
   }
 });
 
+/** The outcome of each request of one set, in their order. */
+const runSourceSyncSet = (
+  authority: OperationalScope,
+  granted: SourceSyncProcessingPolicy,
+  requests: readonly SourceProcessingEligibilityRequest[],
+) => {
+  const { layer } = makeSourceSyncProcessingFixture(authority, at, granted);
+  return Effect.gen(function* sourceSyncSet() {
+    const executor = yield* testCoreDatabase;
+    return yield* executor.transaction((transaction) =>
+      Effect.gen(function* scopedSourceSyncSet() {
+        const { scoped } = yield* installOperationalScopeAt(transaction, authority, APP_DATABASE_IDENTITY_ENROLLMENT);
+        const makeServices = getReadServiceFactory(sourceProcessingEligibilitySetRead);
+        const { result } = yield* getReadHandler(sourceProcessingEligibilitySetRead)(
+          { requests },
+          {
+            readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
+            scope: authority,
+            services: yield* makeServices(scoped, authority, 'offline-composition'),
+          },
+        );
+        return result.decisions;
+      }),
+    );
+  }).pipe(
+    Effect.map((decisions) => decisions.map(({ outcome }) => outcome)),
+    Effect.provide(layer),
+  );
+};
+
 const runSourceSyncRead = (
   authority: OperationalScope,
   granted: SourceSyncProcessingPolicy,
   input: SourceProcessingEligibilityRequest,
-  mode: 'single' | 'set' = 'single',
 ) => {
   const { layer } = makeSourceSyncProcessingFixture(authority, at, granted);
   return Effect.gen(function* sourceSyncRead() {
@@ -346,22 +375,8 @@ const runSourceSyncRead = (
     return yield* executor.transaction((transaction) =>
       Effect.gen(function* scopedSourceSyncRead() {
         const { scoped } = yield* installOperationalScopeAt(transaction, authority, APP_DATABASE_IDENTITY_ENROLLMENT);
-        const makeServices =
-          mode === 'set'
-            ? getReadServiceFactory(sourceProcessingEligibilitySetRead)
-            : getReadServiceFactory(sourceProcessingEligibilityRead);
+        const makeServices = getReadServiceFactory(sourceProcessingEligibilityRead);
         const scopedServices = yield* makeServices(scoped, authority, 'offline-composition');
-        if (mode === 'set') {
-          const page = yield* getReadHandler(sourceProcessingEligibilitySetRead)(
-            { requests: [input] },
-            {
-              readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
-              scope: authority,
-              services: scopedServices,
-            },
-          );
-          return page.result.decisions[0]?.outcome;
-        }
         const decision = yield* getReadHandler(sourceProcessingEligibilityRead)(input, {
           readKey: sourceProcessingEligibilityRead.descriptor.readKey,
           scope: authority,
@@ -448,14 +463,13 @@ it.effect(
       );
       expect(yield* checked(set, 'commerce.customer-context', 'customer-profile-source.read')).toBe('DENIED');
       const setCheck = (caller: OperationalScope) =>
-        runSourceSyncRead(
+        runSourceSyncSet(
           caller,
           { ...policy, callers: [{ authMethod: 'system', principalId: policy.callers[0].principalId }] },
-          { ...request, consumerModuleId: 'commerce.customer-context', operation: 'customer-profile-source.read' },
-          'set',
+          [{ ...request, consumerModuleId: 'commerce.customer-context', operation: 'customer-profile-source.read' }],
         );
-      expect(yield* setCheck(set)).toBe('ALLOWED');
-      expect(yield* setCheck(authorized)).toBe('DENIED');
+      expect(yield* setCheck(set)).toEqual(['ALLOWED']);
+      expect(yield* setCheck(authorized)).toEqual(['DENIED']);
       expect(yield* checked(authorized, 'party.registry', 'EVIDENCE_READ')).toBe('DENIED');
       expect(yield* checked(receiver, 'commerce.customer-context', 'customer-profile-source.read')).toBe('DENIED');
     }),
@@ -626,12 +640,19 @@ it('uses the enrolled logical group source and refuses the physical transport ro
   expect(sourceSyncProcessingPolicyMatches(policy, customerRead(erp.namespace), scope)).toBe(false);
 });
 
-/** A native Privacy receiver signed for the integration under one of its Symmy routes. */
-const routeScope = (
-  routeKey: 'customerGroupCustomersBatch' | 'customersBatch',
-  use: SourceProcessingEligibilityRequest,
-) =>
-  trustVerifiedGatewayPrincipalContext(
+interface SymmyRoute {
+  readonly routeCode?: string;
+  readonly routeKey: string;
+}
+/** A native Privacy receiver signed for one module and one exact request or set under a route of the integration. */
+const nativeScope = (
+  route: SymmyRoute,
+  body: SourceProcessingEligibilityRequest | { readonly requests: readonly SourceProcessingEligibilityRequest[] },
+  appId: string,
+  originalWorkloadKey = 'integration.symmy-admit',
+) => {
+  const routeId = route.routeKey === 'customerGroupCustomersBatch' ? policy.groupRouteId : policy.customerRouteId;
+  return trustVerifiedGatewayPrincipalContext(
     {
       ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
         authContextRef: 'job:integration.symmy.route-read:run:membership',
@@ -644,7 +665,7 @@ const routeScope = (
     },
     'a'.repeat(64),
     { assertion: Redacted.make('fixture'), audience: 'privacy' },
-    { appId: 'symmy-integration', buildMarker: 'test-build', principalId: '72000000-0000-4000-8000-000000000029' },
+    { appId, buildMarker: 'test-build', principalId: '72000000-0000-4000-8000-000000000029' },
     undefined,
     Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
       legalEntityId: policy.legalEntityId,
@@ -653,17 +674,20 @@ const routeScope = (
         enrollmentLegalEntityId: policy.legalEntityId,
         originalPrincipalId: scope.principalId,
         originalWorkloadBindingIncarnation: scope.principalId,
-        originalWorkloadKey: 'integration.symmy-admit',
-        requestHash: computeCanonicalValueHash(use),
+        originalWorkloadKey,
+        requestHash: computeCanonicalValueHash(body),
         workloadKey: 'privacy.core.source-processing-check',
       },
-      operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' }],
+      operations: [
+        'requests' in body
+          ? { entrypointKey: 'privacy.core.api.source-processing-eligibility-set', schemaVersion: '1' }
+          : { entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' },
+      ],
       principalId: intakePrincipalId,
-      routeId: routeKey === 'customersBatch' ? policy.customerRouteId : policy.groupRouteId,
-      // The membership route is selected by its group's code; the customers route by none.
-      ...(routeKey === 'customerGroupCustomersBatch' ? { routeCode: 'MALOOBCHOD', routeKey } : { routeKey }),
+      routeId,
+      ...route,
       routeRevision: '1',
-      sourceRouteId: routeKey === 'customersBatch' ? policy.customerRouteId : policy.groupRouteId,
+      sourceRouteId: routeId,
       sourceRouteRevision: '1',
       tenantId: scope.tenantId,
     }),
@@ -671,6 +695,14 @@ const routeScope = (
     undefined,
     'native_tenant',
   );
+};
+// The membership route is selected by its group's code; the customers route by none.
+const membershipRoute: SymmyRoute = { routeCode: 'MALOOBCHOD', routeKey: 'customerGroupCustomersBatch' };
+const customersRoute: SymmyRoute = { routeKey: 'customersBatch' };
+const routeScope = (
+  routeKey: 'customerGroupCustomersBatch' | 'customersBatch',
+  use: SourceProcessingEligibilityRequest,
+) => nativeScope(routeKey === 'customersBatch' ? customersRoute : membershipRoute, use, 'symmy-integration');
 
 it('answers under the group membership route only the reads and the write a membership needs', () => {
   const enrolled: SourceSyncProcessingPolicy = {
@@ -816,4 +848,150 @@ it.effect(
       expect(yield* decide(personMembership)).toBe('ALLOWED');
       expect(yield* decide(personMembership, policy)).toBe('DENIED');
     }),
+);
+
+const enrolledPolicy: SourceSyncProcessingPolicy = {
+  ...policy,
+  callers: [...policy.callers, { authMethod: 'system', principalId: intakePrincipalId }],
+};
+const party = 'party-registry';
+const commerce = 'commerce-customer-context';
+const symmy = 'symmy-integration';
+const { occurrenceId: _occurrence, recordId: customerRecord, ...customerSource } = source;
+const customerProfileRead = {
+  consumerModuleId: 'commerce.customer-context',
+  operation: 'customer-profile-source.read',
+  partySourceReference: { occurrenceId: 'party-occurrence', recordId: customerRecord, source: customerSource },
+  source,
+  target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+};
+const partyEvidence = { consumerModuleId: 'party.registry', operation: 'EVIDENCE_READ', source, target: null };
+const customerMembership = {
+  ...source,
+  namespace: `erp-membership-v1:${policy.namespace}`,
+  recordType: 'CUSTOMER_GROUP_MEMBERSHIP',
+  routeRef: policy.groupRouteId,
+};
+/** One use of the source-sync policy by the name of its asker and operation, with the module that asks. */
+const uses = {
+  'commerce customer-group-membership.write': [
+    commerce,
+    { ...customerProfileRead, operation: 'customer-group-membership.write', source: customerMembership },
+  ],
+  'commerce customer-profile-source.read': [commerce, customerProfileRead],
+  'commerce customer-profile-source.read asked by party': [party, customerProfileRead],
+  'commerce customer-profile-source.read of another record': [
+    commerce,
+    {
+      ...customerProfileRead,
+      partySourceReference: { ...customerProfileRead.partySourceReference, recordId: 'another-customer' },
+    },
+  ],
+  'commerce customer-profile-source.write': [
+    commerce,
+    { ...customerProfileRead, operation: 'customer-profile-source.write' },
+  ],
+  'party CREATE': [party, { ...partyEvidence, operation: 'CREATE' }],
+  'party EVIDENCE_READ': [party, partyEvidence],
+  'party EVIDENCE_READ asked by commerce': [commerce, partyEvidence],
+  'party EVIDENCE_READ of a party': [party, { ...partyEvidence, target: { kind: 'PARTY', resourceId: 'party' } }],
+  'party PROFILE_EXPORT': [
+    party,
+    { ...partyEvidence, operation: 'PROFILE_EXPORT', target: { kind: 'PARTY', resourceId: 'party' } },
+  ],
+  'symmy CUSTOMER_SOURCE_INTAKE': [symmy, request],
+  'symmy CUSTOMER_SOURCE_INTAKE of a membership': [
+    symmy,
+    { ...request, source: customerMembership, target: customerProfileRead.target },
+  ],
+} as const;
+/** The uses Privacy allows a module that asks under one route: each alone, and each as a set. */
+const allowedUses = Effect.fnUntraced(function* allowedUses(route: SymmyRoute, originalWorkloadKey?: string) {
+  const single: string[] = [];
+  const set: string[] = [];
+  for (const [name, [appId, body]] of Object.entries(uses)) {
+    const use = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)(body);
+    const requests = [use];
+    const alone = nativeScope(route, use, appId, originalWorkloadKey);
+    if ((yield* runSourceSyncRead(alone, enrolledPolicy, use)) === 'ALLOWED') {
+      single.push(name);
+    }
+    const together = nativeScope(route, { requests }, appId, originalWorkloadKey);
+    if ((yield* runSourceSyncSet(together, enrolledPolicy, requests))[0] === 'ALLOWED') {
+      set.push(name);
+    }
+  }
+  return { set, single };
+});
+
+it.effect(
+  'allows a set exactly the customer prerequisites it allows alone on the membership and customers routes',
+  () =>
+    Effect.gen(function* allowance() {
+      yield* TestClock.setTime(Date.parse(at));
+      const membershipReads = [
+        'commerce customer-profile-source.read',
+        'party EVIDENCE_READ',
+        'party EVIDENCE_READ of a party',
+      ];
+      const customerReads = ['party EVIDENCE_READ', 'party EVIDENCE_READ of a party'];
+      // Symmy's own intake is no customer prerequisite: Privacy decides each alone and never as a set.
+      expect(yield* allowedUses(membershipRoute)).toEqual({
+        set: membershipReads,
+        single: [...membershipReads, 'symmy CUSTOMER_SOURCE_INTAKE of a membership'],
+      });
+      expect(yield* allowedUses(customersRoute)).toEqual({
+        set: customerReads,
+        single: [...customerReads, 'symmy CUSTOMER_SOURCE_INTAKE'],
+      });
+      // No route selected by a code it needs or refuses, and no other original workload, is allowed either form.
+      for (const [route, original] of [
+        [{ routeKey: membershipRoute.routeKey }, undefined],
+        [{ ...customersRoute, routeCode: 'MALOOBCHOD' }, undefined],
+        [membershipRoute, 'integration.symmy-poll'],
+        [customersRoute, 'integration.symmy-poll'],
+      ] as const) {
+        expect(yield* allowedUses(route, original)).toEqual({ set: [], single: [] });
+      }
+    }),
+);
+
+it.effect('answers each request of a set under both routes for itself and binds the whole set to its credential', () =>
+  Effect.gen(function* setAnswers() {
+    yield* TestClock.setTime(Date.parse(at));
+    const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
+    const evidenceOf = (recordId: string, namespace: string = policy.namespace) =>
+      decode({ ...partyEvidence, source: { ...source, namespace, recordId } });
+    const first = evidenceOf('first');
+    const last = evidenceOf('last');
+    for (const route of [membershipRoute, customersRoute]) {
+      const requests = [
+        first,
+        evidenceOf('foreign', 'another-source'),
+        decode({ ...partyEvidence, operation: 'CREATE' }),
+        decode(customerProfileRead),
+        last,
+      ];
+      const caller = nativeScope(route, { requests }, party);
+      const answers = ['ALLOWED', 'DENIED', 'DENIED', 'DENIED', 'ALLOWED'];
+      expect(yield* runSourceSyncSet(caller, enrolledPolicy, requests)).toEqual(answers);
+      // Each answer is that of the same request alone, so a set tells nothing more about a customer.
+      for (const [index, use] of requests.entries()) {
+        expect(yield* runSourceSyncRead(nativeScope(route, use, party), enrolledPolicy, use)).toBe(answers[index]);
+      }
+      const both = nativeScope(route, { requests: [first, last] }, party);
+      expect(yield* runSourceSyncSet(both, enrolledPolicy, [first, last])).toEqual(['ALLOWED', 'ALLOWED']);
+      // The credential of one exact set answers no other set, order or single request, nor does a single one a set.
+      expect(yield* runSourceSyncSet(both, enrolledPolicy, [last, first])).toEqual(['DENIED', 'DENIED']);
+      expect(yield* runSourceSyncSet(both, enrolledPolicy, [first])).toEqual(['DENIED']);
+      expect(yield* runSourceSyncRead(both, enrolledPolicy, first)).toBe('DENIED');
+      expect(yield* runSourceSyncSet(nativeScope(route, first, party), enrolledPolicy, [first])).toEqual(['DENIED']);
+      // The original integration stays a listed caller of the policy, and the module that asks its own.
+      expect(yield* runSourceSyncSet(both, policy, [first, last])).toEqual(['DENIED', 'DENIED']);
+      for (const appId of [commerce, symmy]) {
+        const other = nativeScope(route, { requests: [first] }, appId);
+        expect(yield* runSourceSyncSet(other, enrolledPolicy, [first])).toEqual(['DENIED']);
+      }
+    }
+  }),
 );

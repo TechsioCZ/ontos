@@ -5,7 +5,14 @@ import { Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 const root = path.resolve(import.meta.dirname, '../..');
-const spiceDbImagePattern = /authzed\/spicedb:v\d+\.\d+\.\d+@sha256:[a-f0-9]{64}/gu;
+const spiceDbImagePattern = /ghcr\.io\/authzed\/spicedb:v\d+\.\d+\.\d+@sha256:[a-f0-9]{64}/gu;
+const postgresImagePattern = /public\.ecr\.aws\/docker\/library\/postgres:\d+\.\d+-alpine@sha256:[a-f0-9]{64}/gu;
+/** Every place that starts the service images: local and CI, the Zerops pull, and the Zerops start command. */
+const serviceImageFiles = ['docker-compose.yml', 'zerops.yaml', 'scripts/run-zerops-spicedb.sh'] as const;
+const postgresImage = 'public.ecr.aws/docker/library/postgres';
+/** Starts its container with --pull=never, so it needs the exact reference that docker-compose.yml pulled. */
+const postgresFixture =
+  'verticals/commerce-customer-context/tests/integration/original-request-diagnostic-postgres.test.ts';
 const RenovateSchema = Schema.fromJsonString(
   Schema.Struct({
     customManagers: Schema.Array(
@@ -57,11 +64,12 @@ it.effect('uses the same exact SpiceDB image for development, migration and serv
   Effect.gen(function* imageParity() {
     const fs = yield* FileSystem.FileSystem;
     const images = yield* Effect.all(
-      ['docker-compose.yml', 'zerops.yaml', 'scripts/run-zerops-spicedb.sh'].map((file) =>
+      serviceImageFiles.map((file) =>
         fs.readFileString(path.join(root, file)).pipe(Effect.map((source) => source.match(spiceDbImagePattern) ?? [])),
       ),
     );
-    expect(images.map((matches) => matches.length)).toEqual([1, 1, 2]);
+    // The start script names the image three times: it pulls it first, with one retry, then migrates and serves.
+    expect(images.map((matches) => matches.length)).toEqual([1, 1, 3]);
     expect(new Set(images.flat()).size).toBe(1);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -86,14 +94,41 @@ it.effect('uses the same immutable PostgreSQL image for development, CI and data
     const workflow = yield* fs.readFileString(path.join(root, '../.github/workflows/ultramodern-workspace-gates.yml'));
     expect(workflowImages.some((pattern) => pattern.test(workflow))).toBe(false);
     const images = yield* Effect.all(
-      ['docker-compose.yml', 'zerops.yaml', 'scripts/run-zerops-spicedb.sh'].map((file) =>
-        fs
-          .readFileString(path.join(root, file))
-          .pipe(Effect.map((source) => source.match(/postgres:\d+\.\d+-alpine@sha256:[a-f0-9]{64}/gu) ?? [])),
+      [...serviceImageFiles, postgresFixture].map((file) =>
+        fs.readFileString(path.join(root, file)).pipe(Effect.map((source) => source.match(postgresImagePattern) ?? [])),
       ),
     );
-    expect(images.map((matches) => matches.length)).toEqual([1, 1, 1]);
+    // The start script pulls the image first, with one retry, before it uses it.
+    expect(images.map((matches) => matches.length)).toEqual([1, 1, 2, 1]);
     expect(new Set(images.flat()).size).toBe(1);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+// Docker Hub limits anonymous pulls per IP address, and CI runners share theirs (run 51597016616).
+it.effect('pins every container image by digest on a registry other than Docker Hub', () =>
+  Effect.gen(function* imageRegistries() {
+    const fs = yield* FileSystem.FileSystem;
+    const references = yield* Effect.all(
+      (
+        [
+          [serviceImageFiles[0], /^ *image: (?<image>\S+)$/gmu, 2],
+          ['scripts/demo/compose.demo.yml', /^ *image: (?<image>\S+)$/gmu, 2],
+          [serviceImageFiles[1], /docker image pull (?<image>\S+)$/gmu, 2],
+          ['../.github/workflows/ultramodern-workspace-gates.yml', /release_image=(?<image>\S+)$/gmu, 1],
+        ] as const
+      ).map(([file, pattern, count]) =>
+        fs.readFileString(path.join(root, file)).pipe(
+          Effect.map((source) => {
+            const images = [...source.matchAll(pattern)].map((match) => match.groups?.['image']);
+            expect(images, file).toHaveLength(count);
+            return images;
+          }),
+        ),
+      ),
+    );
+    for (const image of references.flat()) {
+      expect(image).toMatch(/^(?:public\.ecr\.aws\/docker\/library|ghcr\.io)\/[\w./-]+:[\w.-]+@sha256:[a-f0-9]{64}$/u);
+    }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -112,7 +147,11 @@ it.effect('discovers external pins without release-age delays while preserving m
     ).toBe(true);
     const extracted = yield* Effect.all(
       [
-        ['app/scripts/run-zerops-spicedb.sh', 'docker', 'authzed/spicedb'],
+        ['app/scripts/run-zerops-spicedb.sh', 'docker', 'ghcr.io/authzed/spicedb'],
+        ['app/scripts/run-zerops-spicedb.sh', 'docker', postgresImage],
+        ['app/zerops.yaml', 'docker', 'ghcr.io/authzed/spicedb'],
+        ['app/zerops.yaml', 'docker', postgresImage],
+        [`app/${postgresFixture}`, 'docker', postgresImage],
         ['app/scripts/locki-feature.sh', 'pypi', 'locki'],
       ].map(([file = '', datasource = '', dependency = '']) =>
         extractExternalPin(config, file, datasource, dependency),

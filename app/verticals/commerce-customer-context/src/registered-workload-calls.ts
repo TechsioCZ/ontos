@@ -312,6 +312,27 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
     sourceWorkloadKey: commerceCustomerContextOrganizationIcoFactsRead,
     workloadKey: partyRegistrySourceRead,
   },
+  // A bulk source Profile command proves all of its items with one set read per owner, before its transaction
+  {
+    audience: partyRegistry,
+    declarationKey: partyRegistrySourceAdmissionSetRead,
+    entrypointKey: partyRegistryApiSourceAdmissionSet,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: commerceCustomerContextSourceWrite,
+    workloadKey: partyRegistrySourceRead,
+  },
+  {
+    audience: 'privacy',
+    declarationKey: privacyCoreSourceProcessingEligibilitySetRead,
+    entrypointKey: privacyCoreApiSourceProcessingEligibilitySet,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: commerceCustomerContextSourceWrite,
+    workloadKey: privacyCoreSourceProcessingCheck,
+  },
   // symmy-route-bindings-main-contracts.test.ts — the Symmy customers and membership routes reach commerce.customer-context.requirement.create-counterparty-profile-source-role
   {
     audience: partyRegistry,
@@ -359,6 +380,30 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
     workloadKey: partyRegistrySourceRead,
   },
   {
+    audience: 'privacy',
+    declarationKey: privacyCoreSourceProcessingEligibilitySetRead,
+    entrypointKey: privacyCoreApiSourceProcessingEligibilitySet,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: commerceCustomerContextSourceRead,
+    workloadKey: privacyCoreSourceProcessingCheck,
+  },
+  // symmy-route-bindings-main-contracts.test.ts — the Symmy customers and membership routes reach
+  // commerce.customer-context.requirement.customer-profile-source-admissions and -privacy-set, read when Symmy recovers
+  {
+    allowRecoverySource: true,
+    audience: partyRegistry,
+    declarationKey: partyRegistrySourceAdmissionSetRead,
+    entrypointKey: partyRegistryApiSourceAdmissionSet,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: commerceCustomerContextSourceRead,
+    workloadKey: partyRegistrySourceRead,
+  },
+  {
+    allowRecoverySource: true,
     audience: 'privacy',
     declarationKey: privacyCoreSourceProcessingEligibilitySetRead,
     entrypointKey: privacyCoreApiSourceProcessingEligibilitySet,

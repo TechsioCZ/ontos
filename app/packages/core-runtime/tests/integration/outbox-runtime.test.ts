@@ -1393,6 +1393,120 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(deliveries.every((row) => row.outbox_deliveries.claimedBy === null)).toBe(true);
     }),
   );
+  suite.effect('concurrent completions of one stream leave its checkpoint at the last delivery, never behind', () =>
+    Effect.gen(function* concurrentCompletionsNeverMoveBack() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      const { compositionRevision, messages, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        tenantId,
+        'consumer.fixture.concurrent-checkpoint',
+        { messages: 12 },
+      );
+      yield* adminDatabase.execute(
+        sql`create function core.fixture_checkpoint_forward() returns trigger language plpgsql as $$ begin
+          if new.last_tenant_sequence_no < old.last_tenant_sequence_no then raise exception 'checkpoint moved back'; end if;
+          return new; end $$`,
+        'objects',
+      );
+      yield* adminDatabase.execute(
+        sql`create trigger fixture_checkpoint_forward before update on core.worker_checkpoints
+          for each row execute function core.fixture_checkpoint_forward()`,
+        'objects',
+      );
+      const claims = yield* Effect.forEach(
+        messages,
+        () =>
+          repository
+            .claimNext([registration], 'runtime', now, compositionRevision)
+            .pipe(Effect.map((claim) => Option.getOrThrow(claim))),
+        { concurrency: 1 },
+      );
+      // The latest first, so the earliest delivery is the one that lets the checkpoint pass the others.
+      yield* Effect.forEach(claims.toReversed(), (claim) => repository.complete(claim, advanceDate(now, 1)), {
+        concurrency: 'unbounded',
+        discard: true,
+      });
+      const [checkpoint] = yield* database
+        .select({ last: workerCheckpoints.lastTenantSequenceNo })
+        .from(workerCheckpoints)
+        .where(eq(workerCheckpoints.tenantId, tenantId));
+      expect(checkpoint?.last).toBe(messages.at(-1)?.tenantSequenceNo);
+    }),
+  );
+  suite.effect('a completion waits for one of the previous release and for no owner write', () =>
+    Effect.gen(function* completionBesideOtherSessions() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      const { compositionRevision, messages, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        tenantId,
+        'consumer.fixture.mixed-checkpoint',
+        { messages: 3 },
+      );
+      const claim = repository
+        .claimNext([registration], 'runtime', now, compositionRevision)
+        .pipe(Effect.map((claimed) => Option.getOrThrow(claimed)));
+      const [first, second, third] = [yield* claim, yield* claim, yield* claim];
+      const lastCheckpoint = database
+        .select({ last: workerCheckpoints.lastTenantSequenceNo })
+        .from(workerCheckpoints)
+        .where(eq(workerCheckpoints.tenantId, tenantId))
+        .pipe(Effect.map((rows) => rows[0]?.last));
+      const previousCompletion = yield* Deferred.make<number>();
+      const waiting = yield* Deferred.await(previousCompletion).pipe(
+        Effect.andThen(repository.complete(first, advanceDate(now, 2))),
+        Effect.forkScoped,
+      );
+      yield* adminDatabase.transaction((transaction) =>
+        Effect.gen(function* previousReleaseCompletes() {
+          // The previous release holds the Tenant row FOR UPDATE for its whole completion.
+          yield* transaction
+            .select({ tenantId: tenants.tenantId })
+            .from(tenants)
+            .where(eq(tenants.tenantId, tenantId))
+            .for('update');
+          yield* transaction
+            .update(outboxAttempts)
+            .set({ finishedAt: now })
+            .where(eq(outboxAttempts.outboxAttemptId, second.attemptId));
+          yield* transaction
+            .update(outboxDeliveries)
+            .set({ claimedAt: null, claimedBy: null, claimExpiresAt: null, status: 'done' })
+            .where(eq(outboxDeliveries.outboxDeliveryId, second.deliveryId));
+          const [session] = yield* transaction.execute<{ readonly pid: number }>(
+            sql`select pg_backend_pid() as pid`,
+            'objects',
+          );
+          const { pid } = Option.getOrThrow(Option.fromNullishOr(session));
+          yield* Deferred.succeed(previousCompletion, pid);
+          let blocked = false;
+          for (let observation = 0; observation < 2000 && !blocked; observation += 1) {
+            const [status] = yield* transaction.execute<{ readonly blocked: boolean }>(
+              sql`select exists (select 1 from pg_locks where not granted and ${pid}::integer = any(pg_blocking_pids(pid))) as blocked`,
+              'objects',
+            );
+            blocked = status?.blocked === true;
+          }
+          expect(blocked).toBe(true);
+        }),
+      );
+      yield* Fiber.join(waiting);
+      // It read what the previous release committed, so the checkpoint passes both deliveries.
+      expect(yield* lastCheckpoint).toBe(messages[1]?.tenantSequenceNo);
+      yield* adminDatabase.transaction((transaction) =>
+        Effect.gen(function* ownerWriteInProgress() {
+          yield* transaction
+            .select({ tenantId: tenants.tenantId })
+            .from(tenants)
+            .where(eq(tenants.tenantId, tenantId))
+            .for('no key update');
+          yield* repository.complete(third, advanceDate(now, 3)).pipe(Effect.timeout('5 seconds'));
+        }),
+      );
+      expect(yield* lastCheckpoint).toBe(messages[2]?.tenantSequenceNo);
+    }),
+  );
   suite.effect(
     'schedules bounded retry, dead-letters exhaustion, stores safe errors, and never checkpoints failure',
     () =>

@@ -86,6 +86,7 @@ import { effectiveCustomerGroupMembershipSetV1Read } from './src/api/effective-c
 import { endReconciliationAddressFactsAction } from './src/actions/end-reconciliation-address-facts.action.ts';
 import { endReconciliationPaymentTermAction } from './src/actions/end-reconciliation-payment-term.action.ts';
 import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-customer-profile.action.ts';
+import { ensureRetailCustomerProfilesBulkAction } from './src/actions/ensure-retail-customer-profiles-bulk.action.ts';
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
@@ -238,6 +239,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     endReconciliationAddressFactsAction,
     endReconciliationPaymentTermAction,
     ensureRetailCustomerProfileAction,
+    ensureRetailCustomerProfilesBulkAction,
     executePrivacyMeasureAction,
     grantCounterpartyCommerceAccessAction,
     grantRetailPortalPermissionAction,

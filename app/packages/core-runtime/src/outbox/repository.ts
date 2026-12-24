@@ -110,6 +110,25 @@ const claimLost = (): OutboxClaimLostError =>
 const streamKeyFor = (producerModuleKey: string, topic: string): string => `${producerModuleKey}:${topic}`;
 const addMilliseconds = (date: Date, milliseconds: number): Date =>
   DateTime.toDateUtc(DateTime.addDuration(DateTime.makeUnsafe(date), milliseconds));
+/**
+ * One completion at a time per Tenant, Worker and stream, until COMMIT: each reads what the one before it committed, so
+ * the checkpoint neither moves back nor misses a delivery that finished beside it. The Tenant row is locked first and
+ * only KEY SHARE, which inserts referencing the Tenant also take. It still excludes a lifecycle change, and a completion
+ * of the previous release, which takes that row FOR UPDATE. The materialized query fixes the order of the two locks.
+ */
+const lockCheckpointStream = (
+  transaction: CoreTransaction,
+  claim: Pick<OutboxClaim, 'producerModuleKey' | 'tenantId' | 'topic' | 'workerKey'>,
+) => {
+  const stream = ['core.outbox-checkpoint', claim.tenantId, claim.workerKey, claim.producerModuleKey, claim.topic];
+  return transaction.execute(
+    sql`with tenant as materialized (
+      select ${tenants.tenantId} from ${tenants} where ${tenants.tenantId} = ${claim.tenantId} for key share
+    )
+    select pg_advisory_xact_lock(hashtextextended(${stream.join(':')}, 0)) from tenant`,
+    'objects',
+  );
+};
 const loadClaimInvocationEvidence = Effect.fnUntraced(function* loadClaimInvocationEvidence(
   transaction: CoreTransaction,
   actionInvocationId: string | null,
@@ -473,11 +492,7 @@ export const makeOutboxRepository = (
       executor
         .transaction(
           Effect.fn('completeEffect')(function* completeEffect(transaction: CoreTransaction) {
-            yield* transaction
-              .select({ tenantId: tenants.tenantId })
-              .from(tenants)
-              .where(eq(tenants.tenantId, claim.tenantId))
-              .for('update');
+            yield* lockCheckpointStream(transaction, claim);
             const [owned] = yield* transaction
               .select({ deliveryId: outboxDeliveries.outboxDeliveryId })
               .from(outboxDeliveries)

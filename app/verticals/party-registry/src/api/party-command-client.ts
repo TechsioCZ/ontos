@@ -15,6 +15,9 @@ import {
   partyRegistryCommandsApi,
   partyRegistryCommandRecoveryApi,
 } from '../../shared/command-api.ts';
+import { CreatePartiesBulkPayloadSchema } from '../../shared/actions/create-parties-bulk.ts';
+import type { CreatePartiesBulkPayload } from '../../shared/actions/create-parties-bulk.ts';
+import type { OnboardCounterpartyCustomersBulkPayload } from '../../shared/actions/onboard-counterparty-customers-bulk.ts';
 import type {
   AcceptRetailEnrollmentEvidencePayload,
   AddContactPointPayload,
@@ -272,6 +275,13 @@ export const { authorized: createPartyRelationshipWithAuthorization, execute: cr
   (client, payload: CreatePartyRelationshipPayload) => client.partyCommands.createPartyRelationship({ payload }),
 );
 
+export const { authorized: createPartiesBulkWithAuthorization, execute: createPartiesBulk } = defineCommand(
+  (client, payload: CreatePartiesBulkPayload) =>
+    Schema.encodeUnknownEffect(CreatePartiesBulkPayloadSchema)(payload).pipe(
+      Effect.flatMap((endpointPayload) => client.partyCommands.createPartiesBulk({ payload: endpointPayload })),
+    ),
+);
+
 export const { authorized: createPartyWithAuthorization, execute: createParty } = defineCommand(
   (client, payload: CreatePartyPayload) =>
     Schema.encodeUnknownEffect(CreatePartyPayloadSchema)(payload).pipe(
@@ -306,6 +316,13 @@ export const {
 
 export const { authorized: matchPartyWithAuthorization, execute: matchParty } = defineCommand(
   (client, payload: MatchPartyPayload) => client.partyCommands.matchParty({ payload }),
+);
+
+export const {
+  authorized: onboardCounterpartyCustomersBulkWithAuthorization,
+  execute: onboardCounterpartyCustomersBulk,
+} = defineCommand((client, payload: OnboardCounterpartyCustomersBulkPayload) =>
+  client.partyCommands.onboardCounterpartyCustomersBulk({ payload }),
 );
 
 export const { authorized: replacePartyOfficialIdentifierWithAuthorization, execute: replacePartyOfficialIdentifier } =

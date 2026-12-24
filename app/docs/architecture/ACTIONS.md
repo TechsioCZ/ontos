@@ -160,7 +160,12 @@ The hook does not make external effects exactly-once or crash-safe. Owners retai
 - If any business update, Audit Event, Domain Event, Data Access Event, or Outbox Message cannot be persisted, roll back the entire business transaction and treat the Action as failed.
 - Do not persist Audit Events or Data Access Events collected by a rejected or failed handler attempt. The only pre-execution exceptions are the small, Core-owned permission and Policy denial evidence described above.
 - The Action Invocation Log is inserted independently before the business transaction; its `running` transition and successful status update use the business transaction. Stage notifications are observability, not independently committed state.
-- Before allocating Domain Event sequence numbers, lock the owning tenant row for the remainder of the transaction. This serializes sequence allocation with commit order for one tenant so checkpoint consumers cannot skip an event that commits late.
+- One Tenant's Domain Events commit in the order of their `tenant_sequence_no`, so a reader that has seen a number never finds a lower one later. The database enforces this for every writer, a container of the previous release included: the trigger `core_domain_events_order` runs before each insert into `core.domain_events` and
+  1. locks the Tenant row `FOR KEY SHARE`, the lock the event's foreign key takes anyway;
+  2. takes the Tenant's event order lock, the transaction advisory lock `core.domain-event-order:<tenantId>`, held to COMMIT;
+  3. draws the sequence number under that lock. A number supplied by the writer or by the column default is discarded, so the sequence has gaps.
+- Lock the Tenant row before the event order lock, never after it. Once a transaction has written an event, it must not wait for a lock that another event writer can hold while that writer waits for the order lock. An Action writes its events in the success flush, after its handler; a Worker publishes its completion last.
+- Writing an event does not lock the Tenant row `FOR UPDATE`, so it never stalls an insert that references the Tenant. Owner writes stay one at a time per Tenant: the write lock (`FOR NO KEY UPDATE` on the Tenant row, taken before the handler and held to COMMIT) and the `FOR UPDATE` of a module state change are separate from the event order.
 
 ## Outbox Messages
 

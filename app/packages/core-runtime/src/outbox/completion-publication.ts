@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import type { CoreTransaction } from '../db/types.ts';
-import { actionInvocations, domainEvents, outboxMessages, tenants } from '../db/schema.ts';
+import { actionInvocations, domainEvents, outboxMessages } from '../db/schema.ts';
 import { computeCanonicalValueHash } from '../actions/canonical-value-hash.ts';
 import type { OutboxWorkerHandlerContext } from './definition.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from './definition.ts';
@@ -272,17 +272,8 @@ export const persistOutboxWorkerCompletion = (transaction: CoreTransaction): Per
       return yield* invalid('The completion source Action is not durably succeeded in the exact operational scope');
     }
 
-    const [lockedTenant] = yield* transaction
-      .select({ tenantId: tenants.tenantId })
-      .from(tenants)
-      .where(eq(tenants.tenantId, input.tenantId))
-      .for('update')
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
-    if (lockedTenant === undefined) {
-      return yield* unavailable();
-    }
-
+    // The insert takes the Tenant's event order lock (trigger core_domain_events_order) until COMMIT, for a repeated
+    // completion too. A Worker publishes last, so it waits for no other lock while it holds this one.
     const created = yield* transaction
       .insert(domainEvents)
       .values({

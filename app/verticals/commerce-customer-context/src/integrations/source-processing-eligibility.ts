@@ -9,6 +9,7 @@ import { SourceProcessingEligibilitySetResponseSchema } from '@app/privacy-contr
 import { executeSourceProcessingEligibilitySetWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility-set/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Context, DateTime, Effect, Layer, Schema } from 'effect';
+import type { Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { sourceSyncProcessingSelected, requireSourceSyncProcessingPermit } from './source-sync-processing.ts';
 import type { CommerceSourceProcessingAuthority } from './source-sync-processing.ts';
@@ -27,14 +28,17 @@ export interface CommerceSourceProcessingEligibilityService {
     operationRequirementKey: string,
   ) => Effect.Effect<CommerceSourceProcessingAuthority, CommerceSourceProcessingRejected>;
   /**
-   * The decisions of several requests in one Privacy call, in their order, each judged exactly as `check` judges it:
-   * any request that is not allowed refuses them all, as its own check would refuse.
+   * The decisions of several requests in one Privacy call, in their order, each judged exactly as `check` judges it: a
+   * request that is not allowed is its own failure among them. A call that gives no decisions fails for them all.
    */
   readonly checkSet: (
     scope: OperationalScope,
     inputs: readonly CommerceSourceProcessingRequest[],
     operationRequirementKey: string,
-  ) => Effect.Effect<readonly CommerceSourceProcessingAuthority[], CommerceSourceProcessingRejected>;
+  ) => Effect.Effect<
+    readonly Result.Result<CommerceSourceProcessingAuthority, CommerceSourceProcessingRejected>[],
+    CommerceSourceProcessingRejected
+  >;
 }
 
 const INVALID_SOURCE_PROCESSING_EVIDENCE = 'Privacy returned invalid source processing evidence';
@@ -200,7 +204,7 @@ export const commerceSourceProcessingEligibilityLive = Layer.effect(
                 yield* requireSourceSyncProcessingPermit(scope, input, decision, now);
               }
               return decision;
-            }),
+            }, Effect.result),
             { concurrency: 1 },
           );
         },

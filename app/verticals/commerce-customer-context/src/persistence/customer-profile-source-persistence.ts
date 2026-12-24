@@ -3,6 +3,7 @@ import {
   requireSourceSyncProcessingPermit,
   sourceSyncProcessingSelected,
 } from '../integrations/source-sync-processing.ts';
+import type { CommerceSourceProcessingAuthority } from '../integrations/source-sync-processing.ts';
 import { CommerceOrganizationBusinessEligibility } from '../integrations/organization-business-eligibility.ts';
 import {
   OrganizationProfileSourceCurrentSchema,
@@ -26,7 +27,8 @@ import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { readVerifiedGatewayRecovery } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { isNativeCustomerPage } from '../integrations/source-delegation-subject.ts';
-import { Array as Arr, DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Array as Arr, DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
+import type { Result } from 'effect';
 import {
   CustomerProfileSourceResponseSchema,
   CustomerProfileSourceReceiptSchema,
@@ -52,6 +54,8 @@ import type { CustomerProfileSourceAssertion } from '../../shared/domain/custome
 import { CommerceSourceProcessingEligibility } from '../integrations/source-processing-eligibility.ts';
 import type { CommerceSourceProcessingRequest } from '../integrations/source-processing-eligibility.ts';
 import { CommerceSourceProcessingRejected } from '../integrations/source-processing-rejected.ts';
+import { SOURCE_ADMISSION_SET_MAX } from '@app/party-registry/apis/source-admission-set';
+import { SOURCE_PROCESSING_ELIGIBILITY_SET_MAX } from '@app/privacy-contracts/source-processing-eligibility-set';
 import { CommerceSourceProfileOwnerProof } from '../integrations/source-profile-owner-proof.ts';
 import type { SourceProfileAdmission, SourceProfileAdmissionItem } from '../integrations/source-profile-owner-proof.ts';
 import { readSourceProfileAddresses } from './source-profile-addresses.ts';
@@ -78,6 +82,13 @@ interface SourceReadRequirements {
   readonly organization: string;
   readonly party: string;
   readonly privacy: string;
+  /** The two set calls a CURRENT read of several customers may make; an entrypoint without them asks for each alone. */
+  readonly sets?: SourceSetRequirements;
+}
+/** The two owner calls that prove several source-sync customers at once. */
+interface SourceSetRequirements {
+  readonly admissions: string;
+  readonly privacy: string;
 }
 const sourceReadRequirements: SourceReadRequirements = {
   counterparty: 'commerce.customer-context.requirement.customer-profile-source-counterparty',
@@ -85,6 +96,10 @@ const sourceReadRequirements: SourceReadRequirements = {
   organization: 'commerce.customer-context.requirement.customer-profile-source-organization',
   party: 'commerce.customer-context.requirement.customer-profile-source-party',
   privacy: 'commerce.customer-context.requirement.customer-profile-source-privacy',
+  sets: {
+    admissions: 'commerce.customer-context.requirement.customer-profile-source-admissions',
+    privacy: 'commerce.customer-context.requirement.customer-profile-source-privacy-set',
+  },
 };
 const membershipSourceReadRequirements: SourceReadRequirements = {
   counterparty: 'commerce.customer-context.requirement.membership-customer-source-counterparty',
@@ -101,10 +116,10 @@ const sourcePageReadRequirements: SourceReadRequirements = {
   privacy: 'commerce.customer-context.requirement.customer-profile-source-page-privacy',
 };
 /** The two owner calls a source-sync page makes for all of its customers at once. */
-const sourcePageSetRequirements = {
+const sourcePageSetRequirements: SourceSetRequirements = {
   admissions: 'commerce.customer-context.requirement.customer-profile-source-page-admissions',
   privacy: 'commerce.customer-context.requirement.customer-profile-source-page-privacy-set',
-} as const;
+};
 
 const sourceReadRoutine = defineScopedRoutine({
   name: 'read_customer_profile_source',
@@ -359,6 +374,23 @@ const currentSourceAdmission = (
       : undefined;
   return retailAdmission ?? counterpartyAdmission;
 };
+
+/** The exact source-sync permit one decision of a Privacy set carries. */
+const decidedPermit = (
+  scope: OperationalScope,
+  request: CommerceSourceProcessingRequest,
+  decision: Result.Result<CommerceSourceProcessingAuthority, CommerceSourceProcessingRejected>,
+  now: string,
+) =>
+  Effect.fromResult(decision).pipe(
+    Effect.flatMap((authority) => requireSourceSyncProcessingPermit(scope, request, authority, now)),
+  );
+
+/** What a source-sync read discloses of a proved customer. */
+const sourceSyncItem = ({ icoAuthority: _classification, ...item }: CustomerProfileSourceItem) => ({
+  ...item,
+  sourceProcessingMode: 'SOURCE_SYNC' as const,
+});
 
 const readPeers = Effect.all(
   { privacy: CommerceSourceProcessingEligibility, proof: CommerceSourceProfileOwnerProof },
@@ -741,7 +773,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           const decision = decisions[index];
           return decision === undefined
             ? Effect.fail(unavailable())
-            : requireSourceSyncProcessingPermit(scope, request, decision, now).pipe(Effect.mapError(unavailable));
+            : decidedPermit(scope, request, decision, now).pipe(Effect.mapError(unavailable));
         },
         { concurrency: 1, discard: true },
       );
@@ -749,8 +781,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     return yield* Effect.forEach(
       current,
       Effect.fnUntraced(function* project(item) {
-        const { icoAuthority: _classification, ...sourceSyncItem } = item;
-        const selected = { ...sourceSyncItem, sourceProcessingMode: 'SOURCE_SYNC' as const };
+        const selected = sourceSyncItem(item);
         return includeSourceAddresses
           ? {
               ...selected,
@@ -767,8 +798,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
   ) {
     if (yield* sourceSyncSelected) {
       yield* checkRefusableItem(item);
-      const { icoAuthority: _classification, ...sourceSyncItem } = item;
-      const selected = { ...sourceSyncItem, sourceProcessingMode: 'SOURCE_SYNC' as const };
+      const selected = sourceSyncItem(item);
       return includeSourceAddresses
         ? {
             ...selected,
@@ -800,19 +830,88 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     projectCurrentItem(item, includeSourceAddresses).pipe(
       Effect.mapError((failure) => (Schema.is(CustomerProfileSourceRefused)(failure) ? unavailable(failure) : failure)),
     );
+  /** The answer of one asked record: a customer the set calls did not prove is judged alone. */
+  const projectAskedItem = (item: CustomerProfileSourceItem, proved: ReadonlySet<CustomerProfileSourceItem>) =>
+    customerProfileSourceCurrentResult(
+      proved.has(item) ? Effect.succeed(sourceSyncItem(item)) : projectCurrentItem(item, false),
+    );
   /** Evidence that cannot be proved leaves its own further record UNAVAILABLE and no other. */
-  const projectFurtherItem = (item: CustomerProfileSourceItem) =>
-    customerProfileSourceCurrentResult(projectCurrentItem(item, false)).pipe(
+  const projectFurtherItem = (item: CustomerProfileSourceItem, proved: ReadonlySet<CustomerProfileSourceItem>) =>
+    projectAskedItem(item, proved).pipe(
       Effect.catchTag('ReadHandlerUnavailable', () => Effect.succeed({ _tag: 'UNAVAILABLE' as const })),
     );
-  const projectFurtherResult = (stored: CustomerProfileSourceFurtherResult) =>
-    Match.value(stored).pipe(
-      Match.tag('CURRENT', ({ item }) => projectFurtherItem(item)),
-      Match.orElse((answer) => Effect.succeed(answer)),
+  /** The items Privacy allows in one set call; a call that gives no decisions fails. */
+  const allowedInSet = Effect.fn('CustomerProfileSourceRead.allowedInSet')(function* allowedInSet(
+    items: readonly CustomerProfileSourceItem[],
+    requirementKey: string,
+  ) {
+    yield* requireModuleOperation(requirementKey);
+    const requests = items.map((item) => sourceProfilePrivacyRequest(item.source, item, SOURCE_READ_ROUTINE_KEY));
+    const decisions = yield* privacy.checkSet(scope, requests, requirementKey);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const permitted = yield* Effect.filter(
+      Arr.zip(items, Arr.zip(requests, decisions)),
+      ([, [request, decision]]) => decidedPermit(scope, request, decision, now).pipe(Effect.isSuccess),
+      { concurrency: 1 },
     );
+    return permitted.map(([item]) => item);
+  });
+  /** The items the Party owner admits in one set call; a call that gives no admissions fails. */
+  const admittedInSet = Effect.fn('CustomerProfileSourceRead.admittedInSet')(function* admittedInSet(
+    items: readonly CustomerProfileSourceItem[],
+    requirementKey: string,
+  ) {
+    yield* requireModuleOperation(requirementKey);
+    const admissions = yield* proof.admissionSet(scope, items.map(sourceProfileAdmissionItem), requirementKey);
+    const current = yield* Effect.forEach(
+      items,
+      (item, index) => currentPageItem(item, admissions[index]).pipe(Effect.option, Effect.map(Option.flatten)),
+      { concurrency: 1 },
+    );
+    return Arr.getSomes(current);
+  });
+  /**
+   * The customers of a source-sync read that both owners prove in set calls: Privacy first, so Party resolves nobody
+   * Privacy refuses. A set only ever proves. Every customer it leaves out, for any reason, is then judged alone, so a
+   * refusal, a Party that is no longer current and an owner that cannot answer keep the answer of a single read.
+   */
+  const provedInSets = Effect.fn('CustomerProfileSourceRead.provedInSets')(
+    function* provedInSets(items: readonly CustomerProfileSourceItem[]) {
+      const { sets } = requirements;
+      if (sets === undefined || items.length < 2 || !(yield* sourceSyncSelected)) {
+        return [];
+      }
+      const scoped = yield* Effect.filter(items, (item) => requireItemScope(item).pipe(Effect.isSuccess), {
+        concurrency: 1,
+      });
+      const allowed = yield* Effect.forEach(
+        Arr.chunksOf(scoped, SOURCE_PROCESSING_ELIGIBILITY_SET_MAX),
+        (chunk) => allowedInSet(chunk, sets.privacy).pipe(Effect.orElseSucceed(() => [])),
+        { concurrency: SOURCE_PAGE_ITEM_CONCURRENCY },
+      );
+      const admitted = yield* Effect.forEach(
+        Arr.chunksOf(allowed.flat(), SOURCE_ADMISSION_SET_MAX),
+        (chunk) => admittedInSet(chunk, sets.admissions).pipe(Effect.orElseSucceed(() => [])),
+        { concurrency: SOURCE_PAGE_ITEM_CONCURRENCY },
+      );
+      return admitted.flat();
+    },
+    Effect.orElseSucceed(() => []),
+  );
   /** Each further record of a CURRENT request, in their order and each judged as the request's own record is. */
-  const projectFurtherResults = (stored: readonly CustomerProfileSourceFurtherResult[]) =>
-    Effect.forEach(stored, projectFurtherResult, { concurrency: SOURCE_PAGE_ITEM_CONCURRENCY });
+  const projectFurtherResults = (
+    stored: readonly CustomerProfileSourceFurtherResult[],
+    proved: ReadonlySet<CustomerProfileSourceItem>,
+  ) =>
+    Effect.forEach(
+      stored,
+      (answer) =>
+        Match.value(answer).pipe(
+          Match.tag('CURRENT', ({ item }) => projectFurtherItem(item, proved)),
+          Match.orElse((other) => Effect.succeed(other)),
+        ),
+      { concurrency: SOURCE_PAGE_ITEM_CONCURRENCY },
+    );
   const organizationRecoveryIdentity = Effect.fn('CustomerProfileSourceRead.organizationRecoveryIdentity')(
     function* organizationRecoveryIdentity() {
       const admitted = yield* readScopedAdmittedWorkload(
@@ -1083,11 +1182,19 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       if (input.mode === 'MINIMAL_RECEIPT') {
         return yield* recoverMinimalReceipt(result);
       }
+      const further = 'furtherResults' in result ? result.furtherResults : undefined;
+      const proved = new Set(
+        yield* provedInSets(
+          [result, ...(further ?? [])].flatMap((stored) =>
+            Predicate.isTagged(stored, 'CURRENT') ? [stored.item] : [],
+          ),
+        ),
+      );
       const answer = yield* Match.value(result).pipe(
         Match.tagsExhaustive({
           ABSENT: (value) =>
             requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as(value)),
-          CURRENT: (value) => customerProfileSourceCurrentResult(projectCurrentItem(value.item, false)),
+          CURRENT: (value) => projectAskedItem(value.item, proved),
           PAGE: (value) =>
             (value.items.length === 0
               ? requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
@@ -1131,11 +1238,10 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
         return answer;
       }
       // The request's own record was judged first: it alone can fail the read, as it does without further records.
-      const further = 'furtherResults' in result ? result.furtherResults : undefined;
       if (further?.length !== input.furtherRecordIds.length) {
         return yield* unavailable();
       }
-      return { ...answer, furtherResults: yield* projectFurtherResults(further) };
+      return { ...answer, furtherResults: yield* projectFurtherResults(further, proved) };
     }),
   };
 });

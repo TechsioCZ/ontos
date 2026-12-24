@@ -3,9 +3,11 @@ import { Effect, Schema } from 'effect';
 import { AddContactPointPayloadSchema } from '../actions/add-contact-point.ts';
 import { CorrectPartyFactPayloadSchema } from '../actions/correct-party-fact.ts';
 import { CounterpartyCustomerOnboardPayloadSchema } from '../actions/counterparty-customer-onboard.ts';
+import { CreatePartiesBulkPayloadSchema } from '../actions/create-parties-bulk.ts';
 import { CreatePartyPayloadSchema } from '../actions/create-party.ts';
 import { EndContactPointPayloadSchema } from '../actions/end-contact-point.ts';
 import { MatchPartyPayloadSchema } from '../actions/match-party.ts';
+import { OnboardCounterpartyCustomersBulkPayloadSchema } from '../actions/onboard-counterparty-customers-bulk.ts';
 import { ReplacePartyOfficialIdentifierPayloadSchema } from '../actions/replace-party-official-identifier.ts';
 import { UpdateContactPointPayloadSchema } from '../actions/update-contact-point.ts';
 import { UpdatePartyPayloadSchema } from '../actions/update-party.ts';
@@ -17,7 +19,7 @@ type NativeTarget = Readonly<{
 }>;
 
 /** The Core hash target is the actual Action access target, including its declaration key.
- * Create, Match and Counterparty onboarding have no target resolver, so their target is empty.
+ * Create, Match and Counterparty onboarding, their bulk forms included, have no target resolver, so their target is empty.
  * This projects request metadata only; it grants no authority and proves no commit. */
 const requestIdentity = <Decoded, Encoded, ActionKey extends string>(
   schema: Schema.Codec<Decoded, Encoded>,
@@ -47,6 +49,8 @@ const recordTarget = (resourceId: string, declarationKey: string): NativeTarget 
 
 export const createPartyRequestIdentity = (payload: Schema.Json) =>
   requestIdentity(CreatePartyPayloadSchema, payload, 'party.registry.create-party', () => ({}));
+export const createPartiesBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(CreatePartiesBulkPayloadSchema, payload, 'party.registry.create-parties-bulk', () => ({}));
 export const matchPartyRequestIdentity = (payload: Schema.Json) =>
   requestIdentity(MatchPartyPayloadSchema, payload, 'party.registry.match-party', () => ({}));
 export const updatePartyRequestIdentity = (payload: Schema.Json) =>
@@ -65,6 +69,13 @@ export const counterpartyCustomerOnboardRequestIdentity = (payload: Schema.Json)
     CounterpartyCustomerOnboardPayloadSchema,
     payload,
     'party.registry.counterparty-customer-onboard',
+    () => ({}),
+  );
+export const onboardCounterpartyCustomersBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(
+    OnboardCounterpartyCustomersBulkPayloadSchema,
+    payload,
+    'party.registry.onboard-counterparty-customers-bulk',
     () => ({}),
   );
 export const addContactPointRequestIdentity = (payload: Schema.Json) =>
