@@ -19,6 +19,9 @@ const handleExecuteSymmyJob = (payload: OutboxPayload, context: OutboxWorkerHand
 
 export const executeSymmyJobWorker = defineOutboxWorker(
   {
+    // Jobs are independent units of one import: four run at once, each with its own claim and lease. With the four
+    // ready effects a job overlaps, at most sixteen owner calls are in flight, inside the owners' request pools.
+    concurrency: 4,
     consumerModuleKey: 'integration.symmy',
     entrypoint: defineTenantModuleEntrypoint({
       access: 'background',

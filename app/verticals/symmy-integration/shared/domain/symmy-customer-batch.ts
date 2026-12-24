@@ -4,10 +4,6 @@ import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identi
 import { AddContactPointPayloadSchema, CreatePartyPayloadSchema } from '@app/party-registry/api';
 import { Schema } from 'effect';
 
-/** A plan holds at most sixteen items and an item at most thirty-two effects. */
-const SYMMY_CUSTOMER_BATCH_MAX_ITEMS = 16;
-const SYMMY_CUSTOMER_MAX_EFFECTS = 32;
-
 /**
  * What every Symmy customer write states about itself. The caller never supplies these values: they are the values
  * the conformance fixtures proved against the owners, named once and owned by the Symmy integration.
@@ -152,30 +148,6 @@ export const symmyCustomerPlanSize = ({ addresses, contacts, kind }: SizedCustom
   };
 };
 
-/** Why a request cannot be planned, or undefined when it fits one plan. */
-export const symmyCustomerBatchLimit = (customers: readonly SizedCustomer[]): string | undefined => {
-  const sizes = customers.map(symmyCustomerPlanSize);
-  if (sizes.some(({ effects }) => effects > SYMMY_CUSTOMER_MAX_EFFECTS)) {
-    return `A customer needs at most ${SYMMY_CUSTOMER_MAX_EFFECTS} owner effects`;
-  }
-  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_CUSTOMER_BATCH_MAX_ITEMS
-    ? `A request needs at most ${SYMMY_CUSTOMER_BATCH_MAX_ITEMS} plan items: its customers, their contacts and their addresses`
-    : undefined;
-};
-
-/**
- * The sizes of public customers, whatever their other fields: the plan limit a request body is checked against
- * before it is mapped, so a request no plan can hold is refused at the decoder.
- */
-export const SymmyCustomerPlanSizeSchema = Schema.Array(
-  Schema.Struct({
-    addresses: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-    contacts: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-    kind: Schema.Literals(['PERSON', 'ORGANIZATION']),
-  }),
-).check(Schema.makeFilter((customers) => symmyCustomerBatchLimit(customers)));
-
-export const SymmyCustomerRowsSchema = Schema.NonEmptyArray(SymmyCustomerRowSchema).check(
-  Schema.makeFilter((customers) => symmyCustomerBatchLimit(customers)),
-);
+/** The customers of one request, however many: OntOS cuts them into jobs itself (`symmyAdmissionUnits`). */
+export const SymmyCustomerRowsSchema = Schema.NonEmptyArray(SymmyCustomerRowSchema);
 export type SymmyCustomerRows = typeof SymmyCustomerRowsSchema.Type;

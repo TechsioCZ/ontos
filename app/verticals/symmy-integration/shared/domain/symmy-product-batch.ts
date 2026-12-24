@@ -16,17 +16,6 @@ const price = DefinePricePayloadSchema.fields;
 const identity = price.identityKey.fields;
 const localized = SetVariantLocalizedFactsPayloadSchema.fields;
 
-/** A plan holds at most sixteen items and an item at most thirty-two effects. */
-export const SYMMY_PRODUCT_BATCH_MAX_ITEMS = 16;
-export const SYMMY_PRODUCT_MAX_EFFECTS = 32;
-export const SYMMY_PRODUCT_PLAN_LIMIT_REASON =
-  'The Product batch exceeds the enrolled route capacity of 32 owner effects per plan item or 16 plan items. Split the batch or reduce its Categories, variants, localized values or prices.';
-
-export class SymmyProductPlanLimitError extends Schema.TaggedError<SymmyProductPlanLimitError>()(
-  'SymmyProductPlanLimitError',
-  { reason: Schema.Literal(SYMMY_PRODUCT_PLAN_LIMIT_REASON) },
-) {}
-
 /** The reason and the evidence stem every Symmy product write states. The caller never supplies them. */
 export const SYMMY_PRODUCT_REASON = 'Symmy product import';
 
@@ -232,42 +221,11 @@ export const symmyProductPlanSize = ({ categories, lifecycle, localized: product
   };
 };
 
-/** Why a request cannot be planned, or undefined when it fits one plan. */
-export const symmyProductBatchLimit = (products: readonly SizedProduct[]): string | undefined => {
-  const sizes = products.map(symmyProductPlanSize);
-  if (sizes.some(({ effects }) => effects > SYMMY_PRODUCT_MAX_EFFECTS)) {
-    return `A product needs at most ${SYMMY_PRODUCT_MAX_EFFECTS} owner effects`;
-  }
-  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_PRODUCT_BATCH_MAX_ITEMS
-    ? `A request needs at most ${SYMMY_PRODUCT_BATCH_MAX_ITEMS} plan items: its products, their variants with effects of their own and their prices`
-    : undefined;
-};
-
-/**
- * The sizes of public products, whatever their other fields: the plan limit a request body is checked against
- * before it is mapped, so a request no plan can hold is refused at the decoder.
- */
-export const SymmyProductPlanSizeSchema = Schema.Array(
-  Schema.Struct({
-    categories: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-    lifecycle: Schema.optionalKey(ProductLifecycleSchema),
-    localized: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-    variants: Schema.Array(
-      Schema.Struct({
-        gtin: Schema.optionalKey(Schema.Unknown),
-        localized: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-        prices: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-        sku: Schema.optionalKey(Schema.Unknown),
-      }),
-    ),
-  }),
-).check(Schema.makeFilter((products) => symmyProductBatchLimit(products)));
-
+/** The products of one request, however many: OntOS cuts them into jobs itself (`symmyAdmissionUnits`). */
 export const SymmyProductRowsSchema = Schema.NonEmptyArray(SymmyProductRowSchema).check(
   Schema.makeFilter(
     (products) => distinctIdentifiers(products) || 'The products of a request need distinct identifiers',
   ),
-  Schema.makeFilter((products) => symmyProductBatchLimit(products)),
 );
 export type SymmyProductRows = typeof SymmyProductRowsSchema.Type;
 
@@ -277,5 +235,5 @@ export type SymmyProductRows = typeof SymmyProductRowsSchema.Type;
  */
 export const SymmyProductPriceGroupFactsSchema = Schema.Array(
   Schema.Struct({ code: identifierValue, priceGroupRef: SymmyPriceGroupRefSchema }),
-).check(Schema.isMaxLength(SYMMY_PRODUCT_BATCH_MAX_ITEMS));
+);
 export type SymmyProductPriceGroupFacts = typeof SymmyProductPriceGroupFactsSchema.Type;

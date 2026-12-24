@@ -396,6 +396,13 @@ export const symmyImportJobs = symmyIntegrationSchema.table.withRLS(
     mappingVersion: text('mapping_version').notNull(),
     phase: text('phase', { enum: ['admitted'] }).notNull(),
     principalId: uuid('principal_id').notNull(),
+    /**
+     * The caller's request this job is one part of. A request of any size is cut into jobs by OntOS; the job of part 0
+     * is the one the caller polls, and its status is read from every part. Null for a request that is one job.
+     */
+    requestDigest: text('request_digest'),
+    requestPart: integer('request_part'),
+    requestParts: integer('request_parts'),
     routeCode: text('route_code'),
     routeId: uuid('route_id').notNull(),
     routeKey: text('route_key', { enum: durableRoutes }).notNull(),
@@ -405,6 +412,20 @@ export const symmyImportJobs = symmyIntegrationSchema.table.withRLS(
   (table) => [
     unique('symmy_import_jobs_tenant_job_uq').on(table.tenantId, table.jobId),
     unique('symmy_import_jobs_admission_uq').on(table.tenantId, table.routeId, table.routeKey, table.idempotencyDigest),
+    unique('symmy_import_jobs_request_part_uq').on(
+      table.tenantId,
+      table.routeId,
+      table.routeKey,
+      table.requestDigest,
+      table.requestParts,
+      table.requestPart,
+    ),
+    check(
+      'symmy_import_jobs_request_part_ck',
+      sql`(${table.requestDigest} is null and ${table.requestPart} is null and ${table.requestParts} is null)
+        or (${table.requestDigest} ~ '^[0-9a-f]{64}$' and ${table.requestParts} >= 2
+          and ${table.requestPart} between 0 and ${table.requestParts} - 1)`,
+    ),
     foreignKey({
       columns: [table.tenantId, table.routeId],
       foreignColumns: [symmyJobRoutes.tenantId, symmyJobRoutes.routeId],

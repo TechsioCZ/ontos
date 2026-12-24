@@ -23,6 +23,14 @@ const SymmyClientIdempotencyKeySchema = Schema.String.check(Schema.isPattern(/^[
   Schema.brand('SymmyClientIdempotencyKey'),
 );
 
+/** Which part of how many, and the caller's own key for the whole request. */
+export const SymmyJobRequestPartSchema = Schema.Struct({
+  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  of: Schema.Int.check(Schema.isGreaterThanOrEqualTo(2)),
+  requestKey: SymmyClientIdempotencyKeySchema,
+}).check(Schema.makeFilter(({ index, of }) => index < of || 'A request part lies inside its request'));
+export type SymmyJobRequestPart = typeof SymmyJobRequestPartSchema.Type;
+
 interface AdmissionFields {
   readonly code?: unknown;
   readonly contractVersion?: unknown;
@@ -120,6 +128,12 @@ export const AdmitSymmyJobPayloadSchema = Schema.Struct({
   /** The public products. The route enrollment and the admission supply every owner fact the body lacks. */
   products: Schema.optionalKey(SymmyProductRowsSchema),
   /** What the owner already holds about each REVISE price, read now. It is a fence, never caller intent. */
+  /**
+   * The part of the caller's request this admission is. OntOS cuts a request of any size into jobs: each part is
+   * admitted under a key of its own, and the job of part 0 answers for all of them when it is polled. A request that
+   * is one job names no part.
+   */
+  requestPart: Schema.optionalKey(SymmyJobRequestPartSchema),
   reviseFacts: Schema.optionalKey(SymmyPriceReviseFactsListSchema),
   routeKey: SymmyDurableJobRouteKeySchema,
 }).check(
@@ -156,9 +170,7 @@ export const AdmitSymmyJobResultSchema = Schema.Struct({
   jobId: SymmyJobIdSchema,
   phase: Schema.Literal('admitted'),
   sourceBindingCommitments: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)))),
-  sourceEffectCommitments: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))).check(Schema.isMaxLength(16)),
-  ),
+  sourceEffectCommitments: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)))),
   sourcePreparationId: Schema.optionalKey(
     Schema.String.check(Schema.isUUID()).pipe(
       Schema.brand('SourceAdmissionPreparationId'),
@@ -179,12 +191,7 @@ export const AdmitSymmyJobResultSchema = Schema.Struct({
 );
 
 export class AdmitSymmyJobRejected extends Schema.TaggedError<AdmitSymmyJobRejected>()('AdmitSymmyJobRejected', {
-  code: Schema.Literals([
-    'symmy_job_intent_conflict',
-    'symmy_job_persistence_unavailable',
-    'symmy_job_plan_limit_exceeded',
-    'symmy_job_route_denied',
-  ]),
+  code: Schema.Literals(['symmy_job_intent_conflict', 'symmy_job_persistence_unavailable', 'symmy_job_route_denied']),
   reason: Schema.String,
   /** The gate that refused a route denial, or the authority an unavailable admission waits for. */
   refusal: Schema.optionalKey(SymmyAdmissionRefusalSchema),

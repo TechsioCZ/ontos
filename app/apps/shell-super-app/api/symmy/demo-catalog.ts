@@ -114,11 +114,16 @@ const decodeCommand = (
 
 type Applied = (typeof SymmyDemoCatalogBatchResponseSchema.Type)['items'][number];
 
+/** The applied rows of one request, appended in place: a request holds any number of rows. */
 interface BatchState {
-  readonly items: readonly Applied[];
+  readonly items: Applied[];
   readonly revision: number;
 }
 const batchStartingAt = (revision: number): BatchState => ({ items: [], revision });
+const applied = (state: BatchState, item: Applied): BatchState => {
+  state.items.push(item);
+  return { items: state.items, revision: item.revision };
+};
 
 const decodeResponse = Schema.decodeUnknownEffect(Schema.toType(SymmyDemoCatalogBatchResponseSchema));
 const response = (context: SymmyDemoCatalogContext, company: string, items: readonly Applied[], revision: number) =>
@@ -166,11 +171,7 @@ export const executeSymmyDemoCategoriesBatch = Effect.fn('SymmyDemoCatalog.categ
       if (result.entityIds[0] !== id) {
         return yield* Effect.fail(symmyUnavailableProblem);
       }
-      const { revision: nextRevision } = result;
-      return {
-        items: [...state.items, { entityId: id, index, outcome: 'APPLIED' as const, revision: nextRevision }],
-        revision: nextRevision,
-      };
+      return applied(state, { entityId: id, index, outcome: 'APPLIED', revision: result.revision });
     }),
   );
   return yield* response(context, company, items, revision);
@@ -243,7 +244,7 @@ export const executeSymmyDemoProductUpdates = Effect.fn('SymmyDemoCatalog.update
         revision: result.revision,
         updatedAt: result.updatedAt,
       };
-      return { items: [...state.items, item], revision: result.revision };
+      return applied(state, item);
     }),
   );
   return yield* response(context, company, items, revision);
@@ -274,11 +275,7 @@ export const executeSymmyDemoProductsBatch = Effect.fn('SymmyDemoCatalog.product
       if (id === undefined || result.entityIds.length !== 1) {
         return yield* Effect.fail(symmyUnavailableProblem);
       }
-      const { revision: nextRevision } = result;
-      return {
-        items: [...state.items, { entityId: id, index, outcome: 'APPLIED' as const, revision: nextRevision }],
-        revision: nextRevision,
-      };
+      return applied(state, { entityId: id, index, outcome: 'APPLIED', revision: result.revision });
     }),
   );
   return yield* response(context, company, items, revision);

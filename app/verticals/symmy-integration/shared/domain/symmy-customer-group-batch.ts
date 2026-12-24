@@ -25,9 +25,6 @@ export const SYMMY_ERP_MEMBERSHIP_NAMESPACE_PREFIX = 'erp-membership-v1:';
 export const isSymmyErpMembershipNamespace = (sourceNamespace: string): boolean =>
   sourceNamespace.startsWith(SYMMY_ERP_MEMBERSHIP_NAMESPACE_PREFIX);
 
-/** A synchronous group plan and a membership job hold at most sixteen items: one per group or per customer. */
-const SYMMY_CUSTOMER_GROUP_BATCH_MAX_ITEMS = 16;
-
 /**
  * What every Symmy group write states about itself. The caller never supplies these values: they are named once and
  * owned by the Symmy integration, as the customer and address constants are.
@@ -73,7 +70,6 @@ export const SymmyCustomerGroupRowSchema = Schema.Struct({
 export type SymmyCustomerGroupRow = typeof SymmyCustomerGroupRowSchema.Type;
 
 export const SymmyCustomerGroupRowsSchema = Schema.NonEmptyArray(SymmyCustomerGroupRowSchema).check(
-  Schema.isMaxLength(SYMMY_CUSTOMER_GROUP_BATCH_MAX_ITEMS),
   Schema.makeFilter(
     (rows: readonly SymmyCustomerGroupRow[]) =>
       new Set(rows.map(({ code }) => code)).size === rows.length || 'Each customer group code appears once',
@@ -97,7 +93,6 @@ export const SymmyCustomerGroupDefinitionFactSchema = Schema.Struct({
 export type SymmyCustomerGroupDefinitionFact = typeof SymmyCustomerGroupDefinitionFactSchema.Type;
 
 export const SymmyCustomerGroupDefinitionFactsSchema = Schema.Array(SymmyCustomerGroupDefinitionFactSchema).check(
-  Schema.isMaxLength(SYMMY_CUSTOMER_GROUP_BATCH_MAX_ITEMS),
   Schema.makeFilter(
     (facts: readonly SymmyCustomerGroupDefinitionFact[]) =>
       new Set(facts.map(({ code }) => code)).size === facts.length || 'Each customer group code has one fact',
@@ -115,9 +110,8 @@ export const SymmyGroupCustomerRowSchema = Schema.Struct({
 });
 export type SymmyGroupCustomerRow = typeof SymmyGroupCustomerRowSchema.Type;
 
-/** One to sixteen customers, each once. Assignment only: no removal, no replacement set. */
+/** The customers of one request, each once. Assignment only: no removal, no replacement set. */
 export const SymmyGroupCustomerRowsSchema = Schema.NonEmptyArray(SymmyGroupCustomerRowSchema).check(
-  Schema.isMaxLength(SYMMY_CUSTOMER_GROUP_BATCH_MAX_ITEMS),
   Schema.makeFilter(
     (rows: readonly SymmyGroupCustomerRow[]) =>
       new Set(rows.map(({ customerId }) => customerId)).size === rows.length || 'Each customer appears once',
@@ -145,7 +139,6 @@ export const SymmyGroupMembershipCustomerFactSchema = Schema.Union([
 ]);
 export type SymmyGroupMembershipCustomerFact = typeof SymmyGroupMembershipCustomerFactSchema.Type;
 const customerProfiles = Schema.Array(SymmyGroupMembershipCustomerFactSchema).check(
-  Schema.isMaxLength(SYMMY_CUSTOMER_GROUP_BATCH_MAX_ITEMS),
   Schema.makeFilter(
     (facts) =>
       new Set(facts.map(({ customerSource }) => customerSource.recordId)).size === facts.length ||

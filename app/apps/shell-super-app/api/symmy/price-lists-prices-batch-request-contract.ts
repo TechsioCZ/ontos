@@ -59,11 +59,10 @@ const identityOf = (item: PriceItem): string =>
         item.unitBasis.unitRef.resourceId,
       ].join(':');
 
-/** The public body of `POST /price-lists/prices/batch`: one price list per request, one to sixteen items. */
+/** The public body of `POST /price-lists/prices/batch`: one price list per request and any number of its prices. */
 export const SymmyPriceListPricesBatchRequestSchema = Schema.Struct({
   priceGroupRef: PriceGroupRefSchema,
   prices: Schema.NonEmptyArray(Schema.Union([DefinePriceSchema, RevisePriceSchema])).check(
-    Schema.isMaxLength(16),
     Schema.makeFilter((items) =>
       new Set(items.map(identityOf)).size === items.length ? undefined : 'Two items write the same price',
     ),

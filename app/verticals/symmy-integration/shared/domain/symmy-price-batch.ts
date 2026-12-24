@@ -8,9 +8,6 @@ const define = DefinePricePayloadSchema.fields;
 const revise = RevisePricePayloadSchema.members[0].fields;
 const [, pricedGroupSelector] = define.identityKey.fields.priceGroupSelector.members;
 
-/** The most items one request may hold: every price is one plan item. */
-const SYMMY_PRICE_BATCH_MAX_ITEMS = 16;
-
 /** The reason every Symmy price write states. The caller never supplies it. */
 export const SYMMY_PRICE_BATCH_REASON = 'Symmy price import';
 
@@ -39,9 +36,7 @@ export type SymmyPriceBatchRevise = typeof SymmyPriceBatchReviseSchema.Type;
 /** The public price batch as the owner admission receives it: one price list and its DEFINE and REVISE items. */
 export const SymmyPriceBatchSchema = Schema.Struct({
   priceGroupRef: SymmyPriceGroupRefSchema,
-  prices: Schema.NonEmptyArray(Schema.Union([SymmyPriceBatchDefineSchema, SymmyPriceBatchReviseSchema])).check(
-    Schema.isMaxLength(SYMMY_PRICE_BATCH_MAX_ITEMS),
-  ),
+  prices: Schema.NonEmptyArray(Schema.Union([SymmyPriceBatchDefineSchema, SymmyPriceBatchReviseSchema])),
 });
 export type SymmyPriceBatch = typeof SymmyPriceBatchSchema.Type;
 
@@ -60,6 +55,4 @@ export const SymmyPriceReviseFactsSchema = Schema.Struct({
 });
 export type SymmyPriceReviseFacts = typeof SymmyPriceReviseFactsSchema.Type;
 
-export const SymmyPriceReviseFactsListSchema = Schema.Array(SymmyPriceReviseFactsSchema).check(
-  Schema.isMaxLength(SYMMY_PRICE_BATCH_MAX_ITEMS),
-);
+export const SymmyPriceReviseFactsListSchema = Schema.Array(SymmyPriceReviseFactsSchema);

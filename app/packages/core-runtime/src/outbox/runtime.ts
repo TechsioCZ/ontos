@@ -2,7 +2,7 @@ import { withoutModuleOperationExecution } from '../modules/module-operation-exe
 import { nativeOutboxClaimRevision, withNativeOutboxClaimExecution } from './worker-runtime-binding.ts';
 /* eslint-disable unicorn/no-array-method-this-argument -- Effect's dual flatMap API is intentional. expires: 2026-12-31. */
 // @effect-diagnostics effectFnOpportunity:off globalDateInEffect:off instanceOfSchema:off -- Existing compatibility boundary; expires: 2026-12-31.
-import { Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Ref, Schema } from 'effect';
 
 import type {
   AnyOutboxWorkerRegistration,
@@ -456,27 +456,63 @@ const runCycleWithRepository = Effect.fn('makeOutboxRuntime.runCycle')(function*
   const registrationsByKey = new Map<string, Registration>(
     validated.registrations.map((registration) => [registration.descriptor.workerKey, registration] as const),
   );
-  const execution: OutboxCycleExecution<Registration> = {
-    claimOwner: validated.claimOwner,
-    clockOverride: validated.clockOverride,
-    compositionRevision: validated.compositionRevision,
-    registrations: validated.registrations,
-    registrationsByKey,
-  };
-  const progress = yield* Effect.reduce(
-    Array.from({ length: validated.maxDeliveries }),
-    initialCycleProgress,
-    (state) => (state.stopped ? Effect.succeed(state) : processNextOutboxDelivery(repository, execution, state)),
+  // Every worker that keeps the default shares one lane: the sequential loop, in claim order. A worker that declares
+  // a concurrency claims through that many lanes of its own, so only its deliveries overlap.
+  const sequential = validated.registrations.filter(({ descriptor }) => (descriptor.concurrency ?? 1) === 1);
+  const lanes = [
+    ...(sequential.length === 0 ? [] : [sequential]),
+    ...validated.registrations.flatMap((registration) => {
+      const concurrency = registration.descriptor.concurrency ?? 1;
+      return concurrency > 1 ? Array.from({ length: concurrency }, () => [registration]) : [];
+    }),
+  ];
+  // The cycle's delivery budget is shared: every lane takes its next claim from it.
+  const budget = yield* Ref.make(validated.maxDeliveries);
+  const takeClaim = Ref.modify(budget, (left): readonly [boolean, number] => [left > 0, Math.max(0, left - 1)]);
+  // A lane that fails must not interrupt a handler another lane is running: each lane ends on its own, and the
+  // first failure is raised once every lane has settled what it claimed.
+  const settled = yield* Effect.forEach(
+    lanes,
+    (registrations) => {
+      const execution: OutboxCycleExecution<Registration> = {
+        claimOwner: validated.claimOwner,
+        clockOverride: validated.clockOverride,
+        compositionRevision: validated.compositionRevision,
+        registrations,
+        registrationsByKey,
+      };
+      return Effect.exit(
+        Effect.reduce(Array.from({ length: validated.maxDeliveries }), initialCycleProgress, (state) =>
+          state.stopped
+            ? Effect.succeed(state)
+            : takeClaim.pipe(
+                Effect.flatMap((granted) =>
+                  granted
+                    ? processNextOutboxDelivery(repository, execution, state)
+                    : Effect.succeed({ ...state, stopped: true }),
+                ),
+              ),
+        ),
+      );
+    },
+    // One fiber per lane: the lanes are the declared concurrency.
+    { concurrency: lanes.length },
   );
+  const failure = settled.find(Exit.isFailure);
+  if (failure !== undefined) {
+    return yield* Effect.failCause(failure.cause);
+  }
+  const progress = settled.flatMap((exit) => (Exit.isSuccess(exit) ? [exit.value] : []));
+  const total = (count: (lane: OutboxCycleProgress) => number) => progress.reduce((sum, lane) => sum + count(lane), 0);
 
   return Object.freeze({
-    claimed: progress.claimed,
-    dead: progress.dead,
+    claimed: total((lane) => lane.claimed),
+    dead: total((lane) => lane.dead),
     deliveriesCreated: 0,
-    failed: progress.failed,
+    failed: total((lane) => lane.failed),
     messagesMatched: 0,
-    retried: progress.retried,
-    succeeded: progress.succeeded,
+    retried: total((lane) => lane.retried),
+    succeeded: total((lane) => lane.succeeded),
   });
 });
 

@@ -17,6 +17,13 @@ import {
   SymmyPriceListRowsSchema,
   SymmyProductRowsSchema,
   SymmyStockRowsSchema,
+  symmyAdmissionUnitKey,
+  symmyAdmissionUnits,
+  symmyCustomerPlanItems,
+  symmyPriceListRowPlanItems,
+  symmyProductPlanItems,
+  symmySinglePlanItem,
+  symmyStockScopeKey,
 } from '@app/symmy-integration/symmy-internal-contracts';
 import type {
   SymmyCustomerGroupRows,
@@ -29,6 +36,8 @@ import type {
 } from '@app/symmy-integration/symmy-internal-contracts';
 import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { useEffectContext } from '@modern-js/bff-effect/context';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { HttpApiBuilder, HttpEffect } from '@modern-js/bff-effect/effect-edge';
 import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -55,12 +64,12 @@ import {
   SymmyInternalReadQuerySchema,
   symmyReadOptions,
   symmyWriteOptions,
+  SymmyClientIdempotencyKeySchema,
 } from './contract.ts';
 import type {
   SymmyCustomerFieldName,
   SymmyProductFieldName,
   SymmyRegionFieldName,
-  SymmyClientIdempotencyKeySchema,
   symmyFixtureJobNotFoundProblem,
   SymmyFixtureItemResultsSchema,
   SymmyFixtureJobIdSchema,
@@ -201,26 +210,37 @@ interface StockApply {
   readonly stock: SymmyStockRows;
 }
 type FixtureApply = GroupApply | StockApply;
+/**
+ * The part of the caller's request one admission is. OntOS cuts a request of any size into units and admits each
+ * as a job under a key of its own; the job of part 0 answers for the whole request when it is polled.
+ */
+interface RequestUnit {
+  readonly requestPart?: {
+    readonly index: number;
+    readonly of: number;
+    readonly requestKey: typeof SymmyClientIdempotencyKeySchema.Type;
+  };
+}
 /** The public price lists. The owner admission builds the plan; the dispatch reads the catalog head it fences on. */
-interface PriceListsSubmit {
+interface PriceListsSubmit extends RequestUnit {
   readonly idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type;
   readonly priceLists: SymmyPriceListRows;
   readonly route: 'priceListsBatchUpsert';
 }
 /** The public price batch. The owner admission builds the plan; the dispatch reads what it fences REVISE items on. */
-interface PriceBatchSubmit {
+interface PriceBatchSubmit extends RequestUnit {
   readonly idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type;
   readonly priceBatch: SymmyPriceBatch;
   readonly route: 'priceListPricesBatch';
 }
 /** The public products. The owner admission builds the plan; the dispatch reads the price lists the codes name. */
-interface ProductsSubmit {
+interface ProductsSubmit extends RequestUnit {
   readonly idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type;
   readonly products: SymmyProductRows;
   readonly route: 'productsBatch';
 }
 /** The public customers. The owner admission builds the plan from the route enrollment and its selling legal entity. */
-interface CustomersSubmit {
+interface CustomersSubmit extends RequestUnit {
   readonly customers: SymmyCustomerRows;
   readonly idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type;
   readonly route: 'customersBatch';
@@ -228,7 +248,7 @@ interface CustomersSubmit {
 /** Whether the body of the group customers route is the ERP's customers rather than the internal write. */
 const isGroupCustomersBody = Schema.is(SymmyGroupCustomersBatchRequestSchema);
 /** The public customers of the selected group. The owner admission resolves each to its profile. */
-interface GroupCustomersSubmit {
+interface GroupCustomersSubmit extends RequestUnit {
   readonly code: string;
   readonly groupCustomers: SymmyGroupCustomerRows;
   readonly idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type;
@@ -740,11 +760,118 @@ const handlePriceListsRead = handle(SymmyPriceListsResponseSchema, (ingress, inp
     Effect.tap(() => scheduleSymmyMerchandiseCopy(input.admission)),
   ),
 );
+/** How many units of one request are admitted at once: inside the admission owner's request pool. */
+const UNIT_ADMISSION_CONCURRENCY = 6;
+const isClientIdempotencyKey = Schema.is(SymmyClientIdempotencyKeySchema);
+type ClientIdempotencyKey = typeof SymmyClientIdempotencyKeySchema.Type;
+interface UnitPart {
+  readonly idempotencyKey: ClientIdempotencyKey;
+  readonly requestPart: NonNullable<RequestUnit['requestPart']>;
+}
+
+/**
+ * Cuts the rows of a request into the units OntOS admits separately and names each unit's key and part. None for a
+ * request that is one unit: it is admitted as it came, under the caller's own key.
+ */
+const cutIntoUnits = <Row, Unit>(
+  requestKey: ClientIdempotencyKey,
+  rows: EffectArray.NonEmptyReadonlyArray<Row>,
+  planItems: (row: Row) => number,
+  unitOf: (rows: EffectArray.NonEmptyReadonlyArray<Row>, part: UnitPart) => Unit,
+): Option.Option<EffectArray.NonEmptyReadonlyArray<Unit>> => {
+  const units = symmyAdmissionUnits(rows, planItems);
+  if (units.length === 1) {
+    return Option.none();
+  }
+  const digest = bytesToHex(sha256(utf8ToBytes(requestKey)));
+  const cut: Unit[] = [];
+  for (const [index, unitRows] of units.entries()) {
+    const idempotencyKey = symmyAdmissionUnitKey(digest, index, units.length);
+    if (!isClientIdempotencyKey(idempotencyKey)) {
+      return Option.none();
+    }
+    cut.push(unitOf(unitRows, { idempotencyKey, requestPart: { index, of: units.length, requestKey } }));
+  }
+  return EffectArray.isReadonlyArrayNonEmpty(cut) ? Option.some(cut) : Option.none();
+};
+
+/** The jobs a durable request is admitted as, in request order. Only the public bodies are cut. */
+const submitUnits = (request: FixtureSubmit): EffectArray.NonEmptyReadonlyArray<FixtureSubmit> => {
+  let cut = Option.none<EffectArray.NonEmptyReadonlyArray<FixtureSubmit>>();
+  if ('products' in request) {
+    cut = cutIntoUnits(request.idempotencyKey, request.products, symmyProductPlanItems, (products, part) => ({
+      ...request,
+      ...part,
+      products,
+    }));
+  } else if ('customers' in request) {
+    cut = cutIntoUnits(request.idempotencyKey, request.customers, symmyCustomerPlanItems, (customers, part) => ({
+      ...request,
+      ...part,
+      customers,
+    }));
+  } else if ('groupCustomers' in request) {
+    cut = cutIntoUnits(request.idempotencyKey, request.groupCustomers, symmySinglePlanItem, (groupCustomers, part) => ({
+      ...request,
+      ...part,
+      groupCustomers,
+    }));
+  } else if ('priceBatch' in request) {
+    cut = cutIntoUnits(request.idempotencyKey, request.priceBatch.prices, symmySinglePlanItem, (prices, part) => ({
+      ...request,
+      ...part,
+      priceBatch: { ...request.priceBatch, prices },
+    }));
+  } else if ('priceLists' in request) {
+    cut = cutIntoUnits(request.idempotencyKey, request.priceLists, symmyPriceListRowPlanItems, (priceLists, part) => ({
+      ...request,
+      ...part,
+      priceLists,
+    }));
+  }
+  return Option.getOrElse(cut, (): EffectArray.NonEmptyReadonlyArray<FixtureSubmit> => [request]);
+};
+
+/**
+ * A synchronous request of any size: its units are admitted under their own keys and answered as one list, in
+ * request order. Rows that repeat a key keep their order, so such a request is admitted one unit after another.
+ */
+const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUnits<Row>(
+  ingress: typeof SymmyIngress.Service,
+  input: FixtureInput<FixtureApply>,
+  requestKey: ClientIdempotencyKey,
+  rows: EffectArray.NonEmptyReadonlyArray<Row>,
+  rowKey: (row: Row) => string,
+  unitOf: (rows: EffectArray.NonEmptyReadonlyArray<Row>, idempotencyKey: ClientIdempotencyKey) => FixtureApply,
+) {
+  const cut = cutIntoUnits(requestKey, rows, symmySinglePlanItem, (unitRows, { idempotencyKey }) =>
+    unitOf(unitRows, idempotencyKey),
+  );
+  if (Option.isNone(cut)) {
+    return yield* ingress.dispatch.apply(input);
+  }
+  const repeated = new Set(rows.map(rowKey)).size !== rows.length;
+  const answered = yield* Effect.forEach(
+    cut.value,
+    (request) => ingress.dispatch.apply({ admission: input.admission, request }),
+    { concurrency: repeated ? 1 : UNIT_ADMISSION_CONCURRENCY },
+  );
+  const items = answered.flat();
+  return EffectArray.isReadonlyArrayNonEmpty(items) ? items : yield* Effect.die('Invalid Symmy unit response');
+});
+
 /** One result per submitted group, in request order, each carrying the code of the group it answers. */
 const handleGroupApply = handle(SymmyCustomerGroupsBatchResponseSchema, (ingress, input: FixtureInput<GroupApply>) =>
   (input.request.idempotencyKey === undefined
     ? Effect.fail(symmyIdempotencyRequiredProblem)
-    : ingress.dispatch.apply(input)
+    : applyInUnits(
+        ingress,
+        input,
+        input.request.idempotencyKey,
+        input.request.customerGroups,
+        ({ code }) => code,
+        (customerGroups, idempotencyKey) => ({ customerGroups, idempotencyKey, route: 'customerGroupsBatch' }),
+      )
   ).pipe(
     Effect.flatMap((items) =>
       items.length === input.request.customerGroups.length
@@ -762,7 +889,14 @@ const handleGroupApply = handle(SymmyCustomerGroupsBatchResponseSchema, (ingress
 const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: FixtureInput<StockApply>) =>
   (input.request.idempotencyKey === undefined
     ? Effect.fail(symmyIdempotencyRequiredProblem)
-    : ingress.dispatch.apply(input)
+    : applyInUnits(
+        ingress,
+        input,
+        input.request.idempotencyKey,
+        input.request.stock,
+        symmyStockScopeKey,
+        (stock, idempotencyKey) => ({ idempotencyKey, route: 'inventoryStockBatch', stock }),
+      )
   ).pipe(
     // Accepted stock reaches "Produkty" and the shop at once: the products of its items are copied with Inventory's
     // current on-hand.
@@ -786,14 +920,23 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
   ),
 );
 const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: FixtureInput<FixtureSubmit>) =>
-  ingress.dispatch.submit(input).pipe(
-    // A products job: its products are copied the moment their owners commit the job's effects, polled or not.
-    Effect.tap((jobId) =>
-      input.request.route === 'productsBatch'
-        ? copySymmyProductsOnCommit(input.admission, String(jobId), symmyProductBatchCodes(input.request.products))
-        : Effect.void,
-    ),
-    Effect.map((jobId) => ({ jobId, status: 'queued' as const })),
+  Effect.forEach(
+    submitUnits(input.request),
+    (request) =>
+      ingress.dispatch.submit({ admission: input.admission, request }).pipe(
+        // A products job: its products are copied the moment their owners commit the job's effects, polled or
+        // not. Each unit is watched as the job it is, with the products it carries.
+        Effect.tap((jobId) =>
+          request.route === 'productsBatch'
+            ? copySymmyProductsOnCommit(input.admission, String(jobId), symmyProductBatchCodes(request.products))
+            : Effect.void,
+        ),
+      ),
+    // A membership takes its place in its customer's lineage when it is admitted: those keep request order.
+    { concurrency: input.request.route === 'customerGroupCustomersBatch' ? 1 : UNIT_ADMISSION_CONCURRENCY },
+  ).pipe(
+    // The job of the first unit is the caller's handle: its status is the whole request's.
+    Effect.map(([jobId]) => ({ jobId, status: 'queued' as const })),
     Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
   ),
 );

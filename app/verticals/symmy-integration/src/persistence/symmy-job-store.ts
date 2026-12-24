@@ -16,7 +16,7 @@ import {
   requireScopedSourceExecutionFenceOpen,
 } from '@app/core-runtime/access/enforcement';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
@@ -111,13 +111,7 @@ import { SymmyAdmissionRefusalSchema } from '../../shared/domain/symmy-admission
 import type { SymmyAdmissionRefusal } from '../../shared/domain/symmy-admission-refusal.ts';
 
 export class SymmyJobStoreError extends Schema.TaggedError<SymmyJobStoreError>()('SymmyJobStoreError', {
-  code: Schema.Literals([
-    'route_denied',
-    'idempotency_conflict',
-    'plan_limit_exceeded',
-    'stock_assertion_denied',
-    'unavailable',
-  ]),
+  code: Schema.Literals(['route_denied', 'idempotency_conflict', 'stock_assertion_denied', 'unavailable']),
   /** The gate that refused a `route_denied` (or an authority-bound `unavailable`) admission. */
   refusal: Schema.optionalKey(SymmyAdmissionRefusalSchema),
 }) {}
@@ -137,6 +131,8 @@ export interface SymmyJobAdmissionRequest {
   readonly priceGroupFacts?: SymmyProductPriceGroupFacts;
   readonly priceLists?: SymmyPriceListRows;
   readonly products?: SymmyProductRows;
+  /** The part of a larger request this admission is; its jobs are read back as one from the job of part 0. */
+  readonly requestPart?: { readonly index: number; readonly of: number; readonly requestKey: string };
   readonly reviseFacts?: readonly SymmyPriceReviseFacts[];
   readonly routeKey: SymmyDurableRouteKey;
   readonly stock?: SymmyStockRows;
@@ -219,6 +215,16 @@ const IntentSchema = Schema.fromJsonString(
 const InternalIntentSchema = Schema.fromJsonString(
   Schema.Tuple([Schema.String, Schema.OptionFromNullOr(Schema.String), Schema.String, Schema.String]),
 );
+
+/** The request a job is one part of, as its row holds it; all null for a request that is one job. */
+const requestPartColumns = Effect.fn('SymmyJobStore.requestPartColumns')(function* requestPartColumns(
+  part: SymmyJobAdmissionRequest['requestPart'],
+) {
+  if (part === undefined) {
+    return { requestDigest: null, requestPart: null, requestParts: null };
+  }
+  return { requestDigest: yield* hash(part.requestKey), requestPart: part.index, requestParts: part.of };
+});
 
 const receiptColumns = {
   jobId: symmyImportJobs.jobId,
@@ -735,11 +741,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
           rows: input.products,
           template,
           tenantId: scope.tenantId,
-        }).pipe(
-          Effect.catchTag('SymmyProductPlanLimitError', () =>
-            Effect.fail(new SymmyJobStoreError({ code: 'plan_limit_exceeded' })),
-          ),
-        );
+        });
   }
   if (input.priceBatch !== undefined) {
     return input.reviseFacts === undefined
@@ -1706,6 +1708,29 @@ export interface SymmySyncAdmissionReceipt extends SymmySyncAdmissionReceiptDeco
 }
 
 type SymmyJobPollResult = typeof SymmyJobExecutionProjectionSchema.Type;
+
+/**
+ * The one phase of a request OntOS cut into several jobs. It is still open while a part is missing or not yet
+ * finished; once every part ended, the least complete part decides.
+ */
+export const symmyRequestPhase = (
+  phases: readonly SymmyJobPollResult['phase'][],
+  parts: number,
+): SymmyJobPollResult['phase'] => {
+  if (phases.length < parts || phases.some((phase) => phase === 'admitted' || phase === 'running')) {
+    return phases.some((phase) => phase !== 'admitted') ? 'running' : 'admitted';
+  }
+  if (phases.includes('blocked')) {
+    return 'blocked';
+  }
+  if (phases.includes('indeterminate')) {
+    return 'indeterminate';
+  }
+  if (phases.every((phase) => phase === 'completed_all')) {
+    return 'completed_all';
+  }
+  return phases.every((phase) => phase === 'completed_none') ? 'completed_none' : 'completed_partial';
+};
 type BeforeJobInsert<R> = (
   plan: SymmyPinnedJobPlan,
 ) => Effect.Effect<
@@ -2069,6 +2094,7 @@ export const symmyJobStoreFactory = (
           mappingVersion: route.mappingVersion,
           phase: 'admitted',
           principalId: route.principalId,
+          ...(yield* requestPartColumns(input.requestPart)),
           routeCode: route.routeCode,
           routeId: route.routeId,
           routeKey: route.routeKey,
@@ -2268,37 +2294,76 @@ export const symmyJobStoreFactory = (
       if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {
         return yield* unavailable();
       }
+      const owned = and(
+        eq(symmyImportJobs.tenantId, scope.tenantId),
+        eq(symmyImportJobs.principalId, scope.principalId),
+        scope.legalEntityId === undefined ? undefined : eq(symmyImportJobs.legalEntityId, scope.legalEntityId),
+      );
       const [job] = yield* transaction
-        .select({ ...receiptColumns, executionReady })
+        .select({
+          ...receiptColumns,
+          executionReady,
+          requestDigest: symmyImportJobs.requestDigest,
+          requestPart: symmyImportJobs.requestPart,
+          requestParts: symmyImportJobs.requestParts,
+          routeId: symmyImportJobs.routeId,
+          routeKey: symmyImportJobs.routeKey,
+        })
         .from(symmyImportJobs)
-        .where(
-          and(
-            eq(symmyImportJobs.tenantId, scope.tenantId),
-            eq(symmyImportJobs.principalId, scope.principalId),
-            scope.legalEntityId === undefined ? undefined : eq(symmyImportJobs.legalEntityId, scope.legalEntityId),
-            eq(symmyImportJobs.jobId, jobId),
-          ),
-        )
+        .where(and(owned, eq(symmyImportJobs.jobId, jobId)))
         .limit(1)
         .pipe(Effect.mapError(unavailable));
       if (job === undefined) {
         return Option.none();
       }
-      if (!job.executionReady) {
-        return yield* Schema.decodeUnknownEffect(SymmyJobExecutionProjectionSchema)({
-          items: [],
-          jobId: job.jobId,
-          phase: 'blocked',
-        }).pipe(Effect.map(Option.some), Effect.mapError(unavailable));
+      const projectJob = Effect.fn('SymmyJobStore.projectJob')(function* projectJob(member: {
+        readonly executionReady: boolean;
+        readonly jobId: string;
+      }) {
+        if (!member.executionReady) {
+          return yield* Schema.decodeUnknownEffect(SymmyJobExecutionProjectionSchema)({
+            items: [],
+            jobId: member.jobId,
+            phase: 'blocked',
+          }).pipe(Effect.mapError(unavailable));
+        }
+        const execution = yield* symmyJobExecutionStore(transaction)
+          .load(member.jobId)
+          .pipe(Effect.mapError(unavailable));
+        if (Option.isNone(execution)) {
+          return yield* unavailable();
+        }
+        return yield* projectSymmyExecutionJob(execution.value).pipe(Effect.mapError(unavailable));
+      });
+      if (job.requestPart !== 0 || job.requestDigest === null || job.requestParts === null) {
+        return Option.some(yield* projectJob(job));
       }
-      const execution = yield* symmyJobExecutionStore(transaction).load(jobId).pipe(Effect.mapError(unavailable));
-      if (Option.isNone(execution)) {
-        return yield* unavailable();
-      }
-      return yield* projectSymmyExecutionJob(execution.value).pipe(
-        Effect.map(Option.some),
-        Effect.mapError(unavailable),
+      // The job of part 0 answers for the caller's whole request: every part, in request order.
+      const parts = yield* transaction
+        .select({ ...receiptColumns, executionReady })
+        .from(symmyImportJobs)
+        .where(
+          and(
+            owned,
+            eq(symmyImportJobs.routeId, job.routeId),
+            eq(symmyImportJobs.routeKey, job.routeKey),
+            eq(symmyImportJobs.requestDigest, job.requestDigest),
+            eq(symmyImportJobs.requestParts, job.requestParts),
+          ),
+        )
+        .orderBy(asc(symmyImportJobs.requestPart))
+        .pipe(Effect.mapError(unavailable));
+      const projections = yield* Effect.forEach(parts, projectJob, { concurrency: 1 });
+      const phase = symmyRequestPhase(
+        projections.map((projection) => projection.phase),
+        job.requestParts,
       );
+      return yield* Schema.decodeUnknownEffect(SymmyJobExecutionProjectionSchema)({
+        // A request still missing a part has no item order to answer in yet.
+        items: projections.length === job.requestParts ? projections.flatMap(({ items }) => items) : [],
+        jobId: job.jobId,
+        phase,
+      }).pipe(Effect.map(Option.some), Effect.mapError(unavailable));
     }),
     prepareIntake: Effect.fn('SymmyJobStore.prepareIntake')(function* prepareIntake(input) {
       if (

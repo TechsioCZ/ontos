@@ -2,7 +2,6 @@ import { readSymmyMembershipCustomerFacts } from './membership-customer-facts.ts
 import { SYMMY_FIXTURE_ROUTES } from '@app/shared-contracts/symmy';
 import { GatewayAuthenticationRequiredProblemSchema, GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import { executeAdmitSymmyJobWithAuthorization } from '@app/symmy-integration/api/admit-symmy-job-action/client';
-import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '@app/symmy-integration/symmy-internal-contracts';
 import { executeAdmitSymmySyncWithAuthorization } from '@app/symmy-integration/api/admit-symmy-sync-action/client';
 import { AdmitSymmySyncPayloadSchema } from '@app/symmy-integration/api/admit-symmy-sync-action';
 import { executeSymmyJobStatusWithAuthorization } from '@app/symmy-integration/api/symmy-job-status/client';
@@ -502,6 +501,10 @@ export const makeSymmyGovernedDispatch = (
       idempotencyKey,
       routeKey: route,
     };
+    if ('requestPart' in request && request.requestPart !== undefined) {
+      // A unit of a larger request names its part, so the job of part 0 can answer for all of them.
+      Object.assign(basePayload, { requestPart: request.requestPart });
+    }
     const selectedCode = selected === undefined ? Option.none<string>() : selected.selectedCode;
     const payload =
       'code' in request ? { ...basePayload, code: Option.getOrElse(selectedCode, () => request.code) } : basePayload;
@@ -535,10 +538,6 @@ export const makeSymmyGovernedDispatch = (
             refusal === undefined ? symmyUnavailableProblem : symmyAuthorityUnavailableProblem(refusal),
           ),
           Match.tag('AdmitSymmyJobIntentConflictProblem', () => symmyFixtureIntentConflictProblem),
-          Match.tag('AdmitSymmyJobPlanLimitProblem', () => ({
-            ...symmyInvalidProblem,
-            detail: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
-          })),
           Match.orElse(() => symmyUnavailableProblem),
         ),
       ),

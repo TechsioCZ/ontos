@@ -19,8 +19,8 @@ const SymmyStockRowSchema = Schema.Struct({
   sourceReference: InventorySourceAssertionProposalSchema.fields.sourceReference,
 });
 
-/** The public body of `POST /inventory/stock/batch`: one to sixteen rows. */
+/** The public body of `POST /inventory/stock/batch`: any number of rows. */
 export const SymmyStockBatchRequestSchema = Schema.Struct({
-  stock: Schema.NonEmptyArray(SymmyStockRowSchema).check(Schema.isMaxLength(16)),
+  stock: Schema.NonEmptyArray(SymmyStockRowSchema),
 });
 export type SymmyStockBatchRequest = typeof SymmyStockBatchRequestSchema.Type;

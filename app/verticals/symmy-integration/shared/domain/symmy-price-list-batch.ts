@@ -6,9 +6,6 @@ const group = CreatePriceGroupPayloadSchema.fields;
 const price = DefinePricePayloadSchema.fields;
 const identity = price.identityKey.fields;
 
-/** The most plan items one request may hold: every price list and every price is one item. */
-const SYMMY_PRICE_LIST_BATCH_MAX_ITEMS = 16;
-
 /** Symmy's own key for a price list. It becomes the source record id and is not the owner's business code. */
 export const SymmyPriceListCodeSchema = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._-]{1,80}$/u)).pipe(
   Schema.brand('SymmyPriceListCode'),
@@ -45,17 +42,12 @@ export const SymmyPriceListRowSchema = Schema.Struct({
 });
 export type SymmyPriceListRow = typeof SymmyPriceListRowSchema.Type;
 
-/** The lists and their prices together are at most one plan: sixteen items. */
-const symmyPriceListBatchItemCount = (rows: readonly Pick<SymmyPriceListRow, 'prices'>[]): number =>
-  rows.length + rows.reduce((total, { prices }) => total + (prices?.length ?? 0), 0);
+/** What a price list needs in a plan: the list and each of its prices is one item. */
+export const symmyPriceListPlanItems = ({ prices }: Pick<SymmyPriceListRow, 'prices'>): number =>
+  1 + (prices?.length ?? 0);
 
-export const SymmyPriceListRowsSchema = Schema.NonEmptyArray(SymmyPriceListRowSchema).check(
-  Schema.makeFilter(
-    (rows) =>
-      symmyPriceListBatchItemCount(rows) <= SYMMY_PRICE_LIST_BATCH_MAX_ITEMS ||
-      `A request holds at most ${SYMMY_PRICE_LIST_BATCH_MAX_ITEMS} price lists and prices together`,
-  ),
-);
+/** The price lists of one request, however many: OntOS cuts them into jobs itself (`symmyAdmissionUnits`). */
+export const SymmyPriceListRowsSchema = Schema.NonEmptyArray(SymmyPriceListRowSchema);
 export type SymmyPriceListRows = typeof SymmyPriceListRowsSchema.Type;
 
 /**

@@ -13,7 +13,6 @@ import {
 import type { AdmitSymmyJobPayload } from '../../shared/domain/symmy-job-admission.ts';
 import { symmyAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
 import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
-import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '../../shared/domain/symmy-product-batch.ts';
 import { requireSymmyCustomerIntakePrivacy } from '../services/symmy-customer-intake-privacy.ts';
 import type { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
 import type { SymmyAdmissionRefusal } from '../../shared/domain/symmy-admission-refusal.ts';
@@ -40,10 +39,6 @@ const rejectedFor = (error: SymmyJobStoreError) =>
     Match.when('idempotency_conflict', () => ({
       code: 'symmy_job_intent_conflict' as const,
       reason: 'The idempotency key is already bound to a different accepted intent.',
-    })),
-    Match.when('plan_limit_exceeded', () => ({
-      code: 'symmy_job_plan_limit_exceeded' as const,
-      reason: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
     })),
     Match.whenOr('route_denied', 'stock_assertion_denied', () => routeDenied(error.refusal ?? 'request_outside_route')),
     Match.when('unavailable', () =>

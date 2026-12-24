@@ -39,7 +39,7 @@ export const SymmyDemoCategoriesBatchRequestSchema = Schema.Struct({
       published: category.published,
       slug: category.slug,
     }),
-  ).check(Schema.isMaxLength(16)),
+  ),
   expectedRevision: revision,
 });
 export type SymmyDemoCategoriesBatchRequest = typeof SymmyDemoCategoriesBatchRequestSchema.Type;
@@ -69,7 +69,6 @@ export const SymmyDemoProductsBatchRequestSchema = Schema.Struct({
       ),
     ),
   ).check(
-    Schema.isMaxLength(16),
     Schema.makeFilter((items) => {
       const skus = items.flatMap(({ sku, variants }) => [sku, ...(variants ?? []).map((item) => item.sku)]);
       return (
@@ -92,7 +91,6 @@ export const SymmyDemoProductUpdatesSchema = Schema.Struct({
       productId: update.id,
     }),
   ).check(
-    Schema.isMaxLength(16),
     Schema.makeFilter(
       (items) =>
         new Set(items.map(({ productId }) => productId)).size === items.length || 'Edit each product only once',

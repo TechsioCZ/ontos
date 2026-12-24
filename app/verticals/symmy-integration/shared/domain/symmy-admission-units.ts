@@ -1,0 +1,54 @@
+import type { Array as EffectArray } from 'effect';
+
+import { symmyCustomerPlanSize } from './symmy-customer-batch.ts';
+import type { SymmyCustomerRow } from './symmy-customer-batch.ts';
+import { symmyPriceListPlanItems } from './symmy-price-list-batch.ts';
+import type { SymmyPriceListRow } from './symmy-price-list-batch.ts';
+import { symmyProductPlanSize } from './symmy-product-batch.ts';
+import type { SymmyProductRow } from './symmy-product-batch.ts';
+
+/**
+ * How many plan items OntOS packs into one job. It is a tuning value of OntOS and nothing a caller can meet: a
+ * request of any size is accepted and cut into jobs here, and a single row that needs more than this is a job of
+ * its own. Larger jobs cost fewer admissions per request; smaller jobs spread over more workers at once.
+ */
+export const SYMMY_ADMISSION_UNIT_ITEMS = 128;
+
+/**
+ * Cuts the rows of one request into the units OntOS admits separately, in request order. The cut depends only on
+ * the rows, so a repeated request is cut the same way and every unit replays under its own key.
+ */
+export const symmyAdmissionUnits = <Row>(
+  rows: EffectArray.NonEmptyReadonlyArray<Row>,
+  planItems: (row: Row) => number,
+): EffectArray.NonEmptyReadonlyArray<EffectArray.NonEmptyReadonlyArray<Row>> => {
+  const [first, ...rest] = rows;
+  const units: EffectArray.NonEmptyArray<EffectArray.NonEmptyArray<Row>> = [[first]];
+  let held = planItems(first);
+  for (const row of rest) {
+    const needed = planItems(row);
+    const open = units.at(-1);
+    if (open === undefined || held + needed > SYMMY_ADMISSION_UNIT_ITEMS) {
+      units.push([row]);
+      held = needed;
+    } else {
+      open.push(row);
+      held += needed;
+    }
+  }
+  return units;
+};
+
+/** What each row of a public body needs in a plan: the weight its request is cut by. */
+export const symmyProductPlanItems = (row: SymmyProductRow): number => symmyProductPlanSize(row).items;
+export const symmyCustomerPlanItems = (row: SymmyCustomerRow): number => symmyCustomerPlanSize(row).items;
+export const symmyPriceListRowPlanItems = (row: SymmyPriceListRow): number => symmyPriceListPlanItems(row);
+/** A stock row, a price, a customer group and a group customer are one plan item each. */
+export const symmySinglePlanItem = (): number => 1;
+
+/**
+ * The key one unit of a cut request is admitted under. A request that is one unit keeps the caller's key. The
+ * count is part of the key, so a request cut differently never meets the units of an earlier cut.
+ */
+export const symmyAdmissionUnitKey = (requestKeyDigest: string, index: number, units: number): string =>
+  `u${index}-${units}-${requestKeyDigest}`;

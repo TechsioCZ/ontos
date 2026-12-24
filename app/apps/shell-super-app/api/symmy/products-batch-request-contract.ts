@@ -21,7 +21,6 @@ import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/
 import { isSymmyBasePrice } from '@app/symmy-integration/symmy-product-batch';
 import {
   SymmyGtinCandidateCodeSchema,
-  SymmyProductPlanSizeSchema,
   SymmyVariantSalesTermsSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { Schema } from 'effect';
@@ -212,18 +211,13 @@ const SymmyProductSchema = Schema.Struct({
 });
 
 /**
- * The public body of `POST /products/batch`: one to sixteen products, each with at least one variant.
- * There is no product-level price and no version field. A plan holds sixteen items of at most thirty-two
- * effects, so a request whose products need more than that is refused (400).
+ * The public body of `POST /products/batch`: any number of products, each with at least one variant.
+ * There is no product-level price and no version field. OntOS cuts a large request into jobs itself.
  */
 export const SymmyProductsBatchRequestSchema = Schema.Struct({
   products: Schema.NonEmptyArray(SymmyProductSchema).check(
-    Schema.isMaxLength(16),
     Schema.makeFilter(
       (products) => distinctIdentifiers(products) || 'The products of a request need distinct identifiers',
-    ),
-    Schema.makeFilter(
-      (products) => Schema.is(SymmyProductPlanSizeSchema)(products) || 'A request needs more than one plan holds',
     ),
   ),
 });

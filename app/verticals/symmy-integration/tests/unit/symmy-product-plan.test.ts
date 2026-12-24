@@ -1,19 +1,17 @@
 import { createHash } from 'node:crypto';
 
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
-import { Cause, DateTime, Effect, Exit, Match, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 
 import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-source-provenance.service.ts';
-import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobRejected } from '../../shared/domain/symmy-job-admission.ts';
-import { mapAdmitSymmyJobBusinessProblem } from '../../shared/domain/admit-symmy-job-business-problems.ts';
+import { AdmitSymmyJobPayloadSchema } from '../../shared/domain/symmy-job-admission.ts';
 import { SYMMY_PRICE_REASON } from '../../shared/domain/symmy-price-list-batch.ts';
 import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
   SYMMY_PRODUCT_REASON,
-  SymmyProductPlanLimitError,
   SymmyProductRowsSchema,
   symmyProductPlanSize,
 } from '../../shared/domain/symmy-product-batch.ts';
@@ -1464,7 +1462,7 @@ describe('Symmy product plan from the public rows', () => {
 });
 
 describe('Symmy product plan size', () => {
-  it.effect('reports route-generated readiness overflow as a size error, not an unenrolled route', () =>
+  it.effect('plans a product whose route-generated readiness needs more than thirty-two effects', () =>
     Effect.gen(function* generatedReadinessLimit() {
       const categories = Array.from({ length: 26 }, (_, index) => ({
         moduleId: 'commerce.catalog',
@@ -1483,13 +1481,9 @@ describe('Symmy product plan size', () => {
       });
       const rows = rowsOf(product({ categories, lifecycle: 'ACTIVE' }));
       expect(symmyProductPlanSize(rows[0]).effects).toBe(28);
-      const result = yield* build(rows, { template: selected }).pipe(Effect.exit);
-      expect(Exit.isFailure(result)).toBe(true);
-      if (Exit.isFailure(result)) {
-        expect(Schema.is(SymmyProductPlanLimitError)(Option.getOrThrow(Cause.findErrorOption(result.cause)))).toBe(
-          true,
-        );
-      }
+      // No effect count refuses a product: OntOS sizes its jobs itself.
+      const large = Option.getOrThrow(yield* build(rows, { template: selected }));
+      expect(itemOf(large, 'product-0').effects).toHaveLength(33);
       const fits = Option.getOrThrow(
         yield* build(rowsOf(product({ categories: categories.slice(0, 25), lifecycle: 'ACTIVE' })), {
           template: selected,
@@ -1518,7 +1512,7 @@ describe('Symmy product plan size', () => {
     }),
   );
 
-  it.effect('counts generated Inventory provisioning at the actual 32-effect boundary', () =>
+  it.effect('plans generated Inventory provisioning past thirty-two effects of one product', () =>
     Effect.gen(function* generatedProvisioningLimit() {
       const categories = Array.from({ length: 31 }, (_, index) => ({
         moduleId: 'commerce.catalog',
@@ -1561,25 +1555,13 @@ describe('Symmy product plan size', () => {
       });
       const input = (count: number) =>
         rowsOf(product({ categories: categories.slice(0, count), identifier: { type: 'sku', value: 'budget-sku' } }));
-      const failure = yield* build(input(31), { template: selected }).pipe(Effect.flip);
-      expect(Schema.is(SymmyProductPlanLimitError)(failure)).toBe(true);
+      const large = Option.getOrThrow(yield* build(input(31), { template: selected }));
+      expect(itemOf(large, 'product-0').effects).toHaveLength(33);
       const fits = Option.getOrThrow(yield* build(input(30), { template: selected }));
       expect(itemOf(fits, 'product-0').effects).toHaveLength(32);
       expect(effectOf(fits, 'product-0', 'inventory-provision-0')).toBeDefined();
     }),
   );
-
-  it('projects plan capacity as an actionable invalid request rather than route authorization', () => {
-    const privateMarker = crypto.randomUUID();
-    const problem = mapAdmitSymmyJobBusinessProblem(
-      new AdmitSymmyJobRejected({ code: 'symmy_job_plan_limit_exceeded', reason: privateMarker }),
-    );
-    expect(problem).toMatchObject({
-      code: 'symmy_job_plan_limit_exceeded',
-      status: 400,
-    });
-    expect(JSON.stringify(problem)).not.toContain(privateMarker);
-  });
 
   it('counts a create, a lifecycle update, each further variant, each text and each price as an effect', () => {
     expect(symmyProductPlanSize({ variants: [{}] })).toEqual({ effects: 1, items: 1 });

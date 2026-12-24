@@ -888,6 +888,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   jobId: string,
   state: ExecutionWave,
   readPrincipal: CachedSystemPrincipal,
+  catalogHeadTurns: Semaphore.Semaphore,
 ): Effect.fn.Return<ExecutionWave, SymmyJobWorkerError, WorkerRequirements> {
   if (state.done) {
     return state;
@@ -902,8 +903,8 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     return { ...state, done: true };
   }
   // A Price Group create fences on the tenant's current catalogue revision, read immediately before its owner call.
-  // Two such creates in one wave must not overlap: serialize them while independent ready effects still overlap.
-  const catalogHeadTurns = yield* Semaphore.make(1);
+  // Two such creates must not overlap, in this wave or in a job running beside this one: the worker's one lane
+  // serializes them while independent ready effects still overlap.
   const results = yield* Effect.forEach(
     ready,
     (saved) => {
@@ -970,6 +971,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
 const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   payload: { readonly jobId: string },
   context: OutboxWorkerHandlerContext,
+  catalogHeadTurns: Semaphore.Semaphore,
 ) {
   if (!validDelivery(context)) {
     return yield* symmyJobWorkerInvalid();
@@ -995,7 +997,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
         priceWakeAtMs: null,
         waiting: false,
       }),
-      (state) => executeWave(context, payload.jobId, state, readPrincipal),
+      (state) => executeWave(context, payload.jobId, state, readPrincipal, catalogHeadTurns),
     );
     // A scheduled price must not turn a real sibling failure into budget-free retries.
     if (!final.waiting && Option.isSome(final.firstFailure)) {
@@ -1078,9 +1080,10 @@ const traceWorkerDefect = Effect.fn('SymmyJobWorker.traceDefect')(function* trac
   return yield* Effect.logWarning({ boundary: 'symmy-job-worker', faultClass: parsed.name, frames });
 });
 
-export const makeSymmyJobWorker = Effect.succeed<SymmyJobWorkerService>({
+/** One worker runs several jobs at once; they share the lane that keeps catalogue-head creates apart. */
+export const makeSymmyJobWorker = Effect.map(Semaphore.make(1), (catalogHeadTurns): SymmyJobWorkerService => ({
   execute: (payload, context) =>
-    executeJob(payload, context).pipe(
+    executeJob(payload, context, catalogHeadTurns).pipe(
       Effect.tapDefect((defect) =>
         Result.match(Schema.decodeUnknownResult(WorkerDefectDiagnosticSchema)(defect), {
           onFailure: () => traceWorkerDefect({ name: 'unclassified' }),
@@ -1088,5 +1091,5 @@ export const makeSymmyJobWorker = Effect.succeed<SymmyJobWorkerService>({
         }),
       ),
     ),
-});
+}));
 export const SymmyJobWorkerLive = Layer.effect(SymmyJobWorker, makeSymmyJobWorker);

@@ -606,3 +606,98 @@ it.effect('leaves an interrupted handler unfinalized for lease recovery', () =>
     expect(controlled.probe.failed).toEqual([]);
   }),
 );
+
+const concurrentWorker = (concurrency: number, handler: OutboxWorkerHandler<{ readonly messageKey: string }, never>) =>
+  defineOutboxWorker(
+    {
+      concurrency,
+      consumerModuleKey: 'consumer',
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'background',
+        authorization: { kind: 'owner_local_background' },
+        entrypointKey: 'consumer.logger',
+        moduleKey: 'consumer',
+        role: 'worker',
+      }),
+      leaseDurationMs: 30_000,
+      payloadSchema: Schema.Struct({ messageKey: MessageKey }),
+      producerModuleKey: 'producer',
+      retryPolicy,
+      topic: 'producer.message-created',
+      workerKey: 'consumer.logger',
+    },
+    handler,
+  );
+
+it.effect('runs as many deliveries of a worker at once as its declared concurrency', () =>
+  Effect.gen(function* concurrentLanes() {
+    const controlled = repository({ claims: Array.from({ length: 6 }, () => claim()) });
+    const allEntered = yield* Deferred.make<null>();
+    let inFlight = 0;
+    let peak = 0;
+    // Each handler waits until three run together: a sequential loop would never open the gate.
+    const registration = concurrentWorker(3, () =>
+      Effect.sync(() => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        return inFlight;
+      }).pipe(
+        Effect.flatMap((running) => (running === 3 ? Deferred.succeed(allEntered, null) : Effect.void)),
+        Effect.andThen(Deferred.await(allEntered)),
+        Effect.andThen(
+          Effect.sync(() => {
+            inFlight -= 1;
+          }),
+        ),
+      ),
+    );
+    const result = yield* run(controlled.service, registration);
+    expect(result).toMatchObject({ claimed: 6, failed: 0, succeeded: 6 });
+    expect(peak).toBe(3);
+    expect(controlled.probe.completed).toHaveLength(6);
+  }),
+);
+
+it.effect('shares the delivery budget of a cycle between the lanes of a concurrent worker', () =>
+  Effect.gen(function* sharedBudget() {
+    const controlled = repository({ claims: Array.from({ length: 5 }, () => claim()) });
+    const registration = concurrentWorker(3, () => Effect.void);
+    const result = yield* makeOutboxRuntime(controlled.service).runCycle({
+      claimOwner: 'unit-runtime',
+      compositionRevision: 'a'.repeat(64),
+      maxDeliveries: 2,
+      registrations: [registration],
+      subscriptions: [registration.descriptor],
+    });
+    expect(result).toMatchObject({ claimed: 2, succeeded: 2 });
+    expect(controlled.probe.claimedAt).toHaveLength(2);
+  }),
+);
+
+it.effect('lets every lane settle its delivery before a failed lane ends the cycle', () =>
+  Effect.gen(function* laneFailure() {
+    const controlled = repository({ claims: [claim(1), claim(2)] });
+    const lost = new OutboxClaimLostError({ code: 'outbox_claim_lost', reason: 'lost' });
+    const release = yield* Deferred.make<null>();
+    const service: OutboxRepositoryService = {
+      ...controlled.service,
+      complete: (claimed, now) =>
+        claimed.attemptNumber === 1
+          ? Effect.fail(lost)
+          : controlled.service.complete(claimed, now).pipe(Effect.andThen(Deferred.succeed(release, null))),
+    };
+    // The first delivery loses its claim at once; the second is still in its handler and must finish.
+    const registration = concurrentWorker(2, (_payload, context) =>
+      context.attemptNumber === 1 ? Effect.void : Effect.yieldNow.pipe(Effect.andThen(Effect.yieldNow)),
+    );
+    const failure = yield* run(service, registration).pipe(Effect.flip);
+    expect(failure).toBe(lost);
+    expect(controlled.probe.completed.map(({ attemptNumber }) => attemptNumber)).toEqual([2]);
+    expect(yield* Deferred.isDone(release)).toBe(true);
+  }),
+);
+
+it('refuses a worker concurrency outside one through thirty-two', () => {
+  expect(() => concurrentWorker(0, () => Effect.void)).toThrow(OutboxWorkerDescriptorError);
+  expect(() => concurrentWorker(33, () => Effect.void)).toThrow(OutboxWorkerDescriptorError);
+});

@@ -25,12 +25,9 @@ export const SymmyJobCompletionNotificationSchema = Schema.Struct({
     id: uuid,
     items: Schema.NonEmptyArray(
       SymmyItemOutcomeSchema.check(
-        Schema.makeFilter(
-          ({ effects }) =>
-            (effects.length > 0 && effects.length <= 35) || 'A callback item must retain its bounded effect outcomes',
-        ),
+        Schema.makeFilter(({ effects }) => effects.length > 0 || 'A callback item must retain its effect outcomes'),
       ),
-    ).check(Schema.isMaxLength(16)),
+    ),
     status: Schema.Literals(['completed_all', 'completed_partial', 'completed_none']),
   }),
 }).check(
