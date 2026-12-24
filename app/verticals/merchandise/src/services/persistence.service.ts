@@ -1136,6 +1136,10 @@ const normalizeVariants = Effect.fn('Merchandise.normalizeVariants')(function* n
 
 const missingPrimaryCategoryReason = 'Další kategorie vyžadují hlavní kategorii';
 
+const holdsSku = (entry: Product, sku: string) =>
+  sameSku(entry.sku, sku) ||
+  (entry.variants ?? []).some((variant) => variant.sku !== undefined && sameSku(variant.sku, sku));
+
 const addProduct = Effect.fn('Merchandise.addProduct')(function* addProduct(
   state: MerchandiseState,
   value: CommandOf<'CreateProduct'>,
@@ -1145,7 +1149,8 @@ const addProduct = Effect.fn('Merchandise.addProduct')(function* addProduct(
   if (state.products.some((entry) => entry.id === id)) {
     return yield* conflict('Product id already exists');
   }
-  if (state.products.some((entry) => sameSku(entry.sku, value.sku))) {
+  const incomingSkus = [value.sku, ...(value.variants ?? []).flatMap((variant) => variant.sku ?? [])];
+  if (state.products.some((entry) => incomingSkus.some((sku) => holdsSku(entry, sku)))) {
     return yield* conflict('A product with this SKU already exists');
   }
   if (value.slug !== undefined && slugTaken(state.products, value.slug, id)) {
@@ -1230,10 +1235,6 @@ const stockChangeUnrepresentable = () => conflict('Stock change cannot be repres
 const quantityDecimal = (quantity: number) => BigDecimal.fromNumberUnsafe(normalizeQuantity(quantity));
 const zeroQuantity = BigDecimal.make(0n, 0);
 const sourceHasStock = (source: SourceVariantInput) => stockOf(source) !== undefined;
-
-const holdsSku = (entry: Product, sku: string) =>
-  sameSku(entry.sku, sku) ||
-  (entry.variants ?? []).some((variant) => variant.sku !== undefined && sameSku(variant.sku, sku));
 
 /** A row the shop sells or may sell: neither archived nor deactivated. Only such a row takes a Symmy product's SKU. */
 const isLiveRow = (entry: Product) => entry.active && entry.demoArchive === undefined;
@@ -2011,20 +2012,20 @@ const updateProductKeysOf = (
   return Object.keys(keys).length === 0 ? undefined : keys;
 };
 
+// Linked Core Media assets may only be changed through ChangeProductImages.
+const replacesUploadedGallery = (product: Product, images: readonly string[] | undefined) =>
+  images !== undefined &&
+  [...(product.images ?? []), ...images].some(isMediaImageReference) &&
+  (images.length !== (product.images ?? []).length || images.some((image, index) => image !== product.images?.[index]));
+
 const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updateProduct(
   state: MerchandiseState,
   value: CommandOf<'UpdateProduct'>,
   input: MerchandiseCommandInput,
+  editedContent?: readonly ProductVariant[],
 ) {
   const product = yield* findProduct(state.products, value.id);
-  // Uploaded photos are Core Media Assets linked to the product: their gallery changes only via ChangeProductImages.
-  if (
-    input.trustedGallery !== true &&
-    value.patch.images !== undefined &&
-    [...(product.images ?? []), ...value.patch.images].some(isMediaImageReference) &&
-    (value.patch.images.length !== (product.images ?? []).length ||
-      value.patch.images.some((image, index) => image !== product.images?.[index]))
-  ) {
+  if (input.trustedGallery !== true && replacesUploadedGallery(product, value.patch.images)) {
     return yield* conflict('Nahrané obrázky se mění v galerii produktu');
   }
   if (value.patch.slug !== undefined && slugTaken(state.products, value.patch.slug, product.id)) {
@@ -2042,7 +2043,9 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
     ...patch
   } = value.patch;
   const variants =
-    patchVariants === undefined ? product.variants : yield* reconciledVariants(state, product, patchVariants, input);
+    patchVariants === undefined
+      ? (editedContent ?? product.variants)
+      : yield* reconciledVariants(state, product, patchVariants, input);
   const { localized: patchLocalized, ...plainPatch } = patch;
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
@@ -2077,6 +2080,52 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const updated = withContentHistory(product, reclassifiedGross(withVariants, product, input.tax), input);
   const entity = yield* entityIdOf(product.id);
   return { entityIds: [entity], state: withProduct(state, updated) };
+});
+
+/** Symmy edits identified variants in place. Never interpret a partial card list as a replacement. */
+const updateNativeProduct = Effect.fn('Merchandise.updateNativeProduct')(function* updateNativeProduct(
+  state: MerchandiseState,
+  command: CommandOf<'UpdateNativeProduct'>,
+  input: MerchandiseCommandInput,
+) {
+  const product = yield* findProduct(state.products, command.id);
+  if (product.demoArchive !== undefined || product.id.startsWith('symmy-')) {
+    return yield* conflict('Only unarchived native products can be edited here');
+  }
+  const { addVariants, variants: edits, ...patch } = command.patch;
+  const update = { _tag: 'UpdateProduct' as const, id: product.id, patch };
+  if (edits === undefined && addVariants === undefined) {
+    return yield* updateProduct(state, update, input);
+  }
+  const current = product.variants ?? [];
+  if (current.length + (addVariants?.length ?? 0) > 1000) {
+    return yield* conflict('A product may have at most 1000 variants');
+  }
+  if (addVariants !== undefined && product.catalogVariantId !== undefined) {
+    return yield* conflict('A linked single SKU cannot be converted into a variant group');
+  }
+  if (addVariants?.some(({ sku }) => state.products.some((entry) => holdsSku(entry, sku))) === true) {
+    return yield* conflict('A product or variant with this SKU already exists');
+  }
+  const byId = new Map(edits?.map((edit) => [edit.id, edit] as const));
+  if (byId.size !== (edits?.length ?? 0)) {
+    return yield* conflict('A variant may be edited only once');
+  }
+  const variants = current.map((variant) => {
+    const edit = variant.id === undefined ? undefined : byId.get(variant.id);
+    if (edit === undefined) {
+      return variant;
+    }
+    byId.delete(edit.id);
+    return { ...variant, ...edit };
+  });
+  if (byId.size > 0) {
+    return yield* notFound('Variant does not belong to this product');
+  }
+  // Editing content never needs to reprice siblings or read the stock ledger. Adding a sellable variant does.
+  return addVariants === undefined
+    ? yield* updateProduct(state, update, input, variants)
+    : yield* updateProduct(state, { ...update, patch: { ...patch, variants: [...variants, ...addVariants] } }, input);
 });
 
 const findVariant = Effect.fn('Merchandise.findVariant')(function* findVariant(product: Product, variantId: string) {
@@ -4655,6 +4704,7 @@ const isVersionedProductEdit = Schema.is(VersionedProductEditCommandSchema);
 const productVersionAfter = (state: MerchandiseState, command: MerchandiseCommand) => {
   const id =
     Predicate.isTagged(command, 'UpdateProduct') ||
+    Predicate.isTagged(command, 'UpdateNativeProduct') ||
     Predicate.isTagged(command, 'ChangePrice') ||
     Predicate.isTagged(command, 'ChangeProductImages')
       ? command.id
@@ -4701,6 +4751,9 @@ const commandChange = (
 ): Effect.Effect<MerchandiseChange, MerchandiseCommandError> => {
   if (Predicate.isTagged(command, 'SaveCustomerCarts')) {
     return Effect.fail(conflict('Cart drafts require a scoped transaction'));
+  }
+  if (Predicate.isTagged(command, 'UpdateNativeProduct')) {
+    return updateNativeProduct(state, command, input);
   }
   if (Predicate.isTagged(command, 'UpsertSourceProduct')) {
     return upsertSourceProduct(state, command, input);
@@ -5058,7 +5111,7 @@ export const workingSetRequestOf = (
         const request = {
           productIds: [resourceId],
           productKeys: {
-            sku: value.sku,
+            skus: [value.sku, ...(value.variants ?? []).flatMap((variant) => variant.sku ?? [])],
             ...(value.slug === undefined
               ? { slugPrefix: productSlugBase(value.name, value.sku) }
               : { slug: value.slug }),
@@ -5122,6 +5175,19 @@ export const workingSetRequestOf = (
         } satisfies WorkingSetRequest;
         const prefixed = { ...request, categorySlugPrefixes: localizedSlugPrefixes(value.patch.localized) };
         return value.patch.slug === undefined ? prefixed : { ...prefixed, categorySlug: value.patch.slug };
+      },
+      UpdateNativeProduct: ({ id, patch }): WorkingSetRequest => {
+        const request = {
+          movements: patch.addVariants !== undefined,
+          productIds: [id],
+          productKeys: {
+            ...updateProductKeysOf(undefined, patch.slug, patch.localized),
+            skus: (patch.addVariants ?? []).map(({ sku }) => sku),
+          },
+        };
+        return patch.categoryId === undefined
+          ? request
+          : { ...request, categoryIds: [patch.categoryId], productCategoryMemberships: true };
       },
       UpdateProduct: (value): WorkingSetRequest => {
         const request = {
@@ -5306,6 +5372,7 @@ const entersPrices = (command: MerchandiseCommand) =>
   Predicate.isTagged(command, 'CreateProduct') ||
   Predicate.isTagged(command, 'ChangePrice') ||
   (Predicate.isTagged(command, 'BulkUpdateProducts') && command.patch.priceChangePercent !== undefined) ||
+  (Predicate.isTagged(command, 'UpdateNativeProduct') && command.patch.addVariants !== undefined) ||
   (Predicate.isTagged(command, 'UpdateProduct') && command.patch.variants !== undefined);
 
 /**

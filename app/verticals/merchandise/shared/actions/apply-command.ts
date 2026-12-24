@@ -1,3 +1,4 @@
+import { UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
 import {
   hasQuantityPrecision,
   MAX_QUANTITY,
@@ -408,6 +409,7 @@ const ApplySetSymmyLinkCommandSchema = Schema.TaggedStruct('SetSymmyLink', {
 
 /** A product edit naming the product version (`expectedUpdatedAt`) it was made against. */
 export const VersionedProductEditCommandSchema = Schema.Union([
+  UpdateNativeProductCommandSchema,
   Schema.Struct({ ...ApplyUpdateProductCommandSchema.fields, expectedUpdatedAt: Schema.DateTimeUtcFromString }),
   Schema.Struct({ ...ApplyChangePriceCommandSchema.fields, expectedUpdatedAt: Schema.DateTimeUtcFromString }),
   Schema.Struct({ ...ApplyChangeProductImagesCommandSchema.fields, expectedUpdatedAt: Schema.DateTimeUtcFromString }),
@@ -667,6 +669,7 @@ export const SourceUpsertResultSchema = Schema.Struct({
 export type SourceUpsertResult = typeof SourceUpsertResultSchema.Type;
 
 export const MerchandiseCommandSchema = Schema.Union([
+  UpdateNativeProductCommandSchema,
   ConfigureFeedCommandSchema,
   ApplyConfigureStorefrontCatalogCommandSchema,
   ApplyUpsertSourceProductCommandSchema,

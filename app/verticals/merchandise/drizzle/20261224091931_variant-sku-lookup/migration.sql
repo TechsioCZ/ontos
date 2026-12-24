@@ -1,0 +1,1 @@
+CREATE INDEX "demo_merchandise_variants_sku" ON "demo_merchandise"."product_variants" ("tenant_id","legal_entity_id",lower(trim("sku")),"product_id");

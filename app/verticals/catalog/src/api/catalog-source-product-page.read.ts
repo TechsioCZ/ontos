@@ -33,10 +33,19 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
   function* readCatalogSourceProductPage(input: CatalogSourceProductPageRequest, services: SourceProductPageServices) {
     const [total, rows] = yield* Effect.all([services.count(input), services.rows(input)], { concurrency: 1 });
     const productIds = rows.map(({ productId }) => productId);
-    const [productTexts, names, skus] = yield* Effect.all(
-      [services.productTexts(productIds), services.variantNames(productIds), services.variantSkus(input, productIds)],
+    const [productTexts, names, skus, sources] = yield* Effect.all(
+      [
+        services.productTexts(productIds),
+        services.variantNames(productIds),
+        services.variantSkus(input, productIds),
+        services.variants(input, productIds),
+      ],
       { concurrency: 1 },
     );
+    const variantsByProduct = Map.groupBy(sources, (source) => source.productId);
+    const textsByProduct = Map.groupBy(productTexts, (fact) => fact.productId);
+    const namesByVariant = Map.groupBy(names, (fact) => fact.variantId);
+    const skusByProduct = Map.groupBy(skus, (sku) => sku.productId);
     const items = yield* Effect.forEach(
       rows,
       Effect.fn('CatalogSourceProductPage.item')(function* item(row) {
@@ -44,7 +53,8 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
         if (Option.isNone(product) || !product.value.variants.some((variant) => variant.variantId === row.variantId)) {
           return yield* unavailable();
         }
-        const variants = yield* services.variants(input, row.productId);
+        const variants = variantsByProduct.get(row.productId) ?? [];
+        const skusByVariant = Map.groupBy(skusByProduct.get(row.productId) ?? [], (sku) => sku.variantId);
         if (
           variants.some(
             (candidate) => !product.value.variants.some((variant) => variant.variantId === candidate.variantId),
@@ -52,15 +62,10 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
         ) {
           return yield* unavailable();
         }
-        if (
-          variants.some(
-            (variant) =>
-              skus.filter((sku) => sku.productId === row.productId && sku.variantId === variant.variantId).length > 1,
-          )
-        ) {
+        if (variants.some((variant) => (skusByVariant.get(variant.variantId)?.length ?? 0) > 1)) {
           return yield* unavailable();
         }
-        const texts = productTexts.filter((fact) => fact.productId === row.productId);
+        const texts = textsByProduct.get(row.productId) ?? [];
         return {
           entityKind: row.entityKind,
           localizedDescriptions: texts.map(({ description, locale }) =>
@@ -75,14 +80,10 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
           variantId: row.variantId,
           variantSources: variants.map((variant) => {
             // The qualified source establishes membership; only the owner's Current assignment supplies an SKU.
-            const sku = skus.find(
-              (candidate) => candidate.productId === row.productId && candidate.variantId === variant.variantId,
-            );
+            const sku = skusByVariant.get(variant.variantId)?.[0];
             const projected = {
-              localizedNames: names.flatMap((fact) =>
-                fact.variantId === variant.variantId && fact.name !== null
-                  ? [{ locale: fact.locale, name: fact.name }]
-                  : [],
+              localizedNames: (namesByVariant.get(variant.variantId) ?? []).flatMap((fact) =>
+                fact.name === null ? [] : [{ locale: fact.locale, name: fact.name }],
               ),
               source: sourceOf(variant),
               variantId: variant.variantId,

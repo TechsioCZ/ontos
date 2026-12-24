@@ -4,6 +4,10 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { NativeProductLookupSchema, NativeProductViewSchema } from '../domain/native-product.ts';
+
+export { NativeProductLookupSchema } from '../domain/native-product.ts';
+
 export const SYMMY_DEMO_CATALOG_IMPORT_WORKLOAD = 'demo.merchandise.symmy-catalog-import';
 
 export const demoCatalogRevisionOperation = {
@@ -15,10 +19,13 @@ export const demoCatalogRevisionOperation = {
   workloadKey: SYMMY_DEMO_CATALOG_IMPORT_WORKLOAD,
 } as const;
 
-export const DemoCatalogRevisionRequestSchema = Schema.Struct({});
+export const DemoCatalogRevisionRequestSchema = Schema.Struct({
+  lookup: Schema.optionalKey(NativeProductLookupSchema),
+});
 export type DemoCatalogRevisionRequest = typeof DemoCatalogRevisionRequestSchema.Type;
 export const DemoCatalogRevisionResponseSchema = Schema.Struct({
   legalEntityId: LegalEntityIdSchema,
+  products: Schema.optionalKey(Schema.Array(NativeProductViewSchema).check(Schema.isMaxLength(2))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   tenantId: TenantIdSchema,
 });

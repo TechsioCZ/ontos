@@ -2125,6 +2125,120 @@ describe('Commerce-only Saved Address resolved from its profile effect', () => {
   );
 });
 
+/** Each entry is one tenant-scoped ledger transaction of the real worker, in the order it is made. */
+const contactLedger = () => {
+  const calls: string[] = [];
+  const note = (call: string) =>
+    Effect.sync(() => {
+      calls.push(call);
+    });
+  const base = input();
+  const ledgerInput: SymmyEffectAdapterInput = {
+    ...base,
+    effect: addContactEffect,
+    readOriginalActionInvocation: (query) =>
+      note('read').pipe(Effect.andThen(base.readOriginalActionInvocation(query))),
+    recordInvocationId: (id) => note(`invocation:${id}`),
+    recordOwnerReceipt: (receipt) => note('actionInvocationId' in receipt ? 'receipt:proven' : 'receipt:reply'),
+    recordOwnerRequest: () => note('pin'),
+  };
+  return { calls, ledgerInput };
+};
+describe('contact point ledger round trips', () => {
+  const contactReply = Schema.decodeUnknownSync(AddContactPointResultSchema)({
+    contactPointRef,
+    current: true,
+    end: null,
+    partyRef: canonicalPartyRef,
+    privacyClassification: 'PERSONAL',
+    provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
+    recordedAt: '2026-11-07T00:00:00.000Z',
+    revision: 1,
+    state: 'ACTIVE',
+    storedPartyRef: canonicalPartyRef,
+    validFrom: '2026-11-07T00:00:00.000Z',
+    validTo: null,
+    value: {
+      displayValue: 'Grace.Hopper@Example.test',
+      lookupValue: 'grace.hopper@example.test',
+      preferred: true,
+      type: 'EMAIL',
+    },
+  });
+  const contactReceipt = (actionInvocationId: string) =>
+    Schema.decodeUnknownSync(PartySourceEffectReceiptResponseSchema)({
+      actionInvocationId,
+      operation: 'ADD_CONTACT_POINT',
+      outcome: 'COMMITTED',
+      result: { changed: false, contactPointRef, partyRef: canonicalPartyRef, revision: 1 },
+    });
+  const contactAdapter = makeSymmyPartyCommerceAdapters.pipe(
+    Effect.flatMap((adapters) =>
+      Effect.fromNullishOr(
+        adapters.find(
+          (candidate) => candidate.operation.entrypointKey === addContactEffect.ref.operation.entrypointKey,
+        ),
+      ),
+    ),
+  );
+  it.effect('settles an acknowledged identical contact after proving its invocation once', () =>
+    Effect.gen(function* acknowledgedContact() {
+      reset();
+      peer.addContact.succeed(contactReply);
+      peer.receipt.succeed(contactReceipt(invocationId));
+      const { calls, ledgerInput } = contactLedger();
+      const adapter = yield* contactAdapter;
+      expect(yield* adapter.execute(ledgerInput)).toMatchObject({ status: 'accepted_no_change' });
+      expect(calls).toEqual(['pin', 'receipt:reply', 'read', `invocation:${invocationId}`, 'receipt:proven']);
+      expect(peer.addContact.sent).toHaveLength(1);
+      expect(peer.receipt.sent).toHaveLength(1);
+      expect(peer.gateway).toHaveLength(2);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('recovers a committed contact after proving its invocation once, without another write', () =>
+    Effect.gen(function* recoveredContact() {
+      reset();
+      peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
+      peer.receipt.succeed(contactReceipt(invocationId));
+      const { calls, ledgerInput } = contactLedger();
+      const adapter = yield* contactAdapter;
+      const original = yield* withOriginalRequest(ledgerInput);
+      expect(yield* adapter.recover(original)).toMatchObject({
+        outcome: { status: 'accepted_no_change' },
+        status: 'settled',
+      });
+      expect(calls).toEqual(['read', `invocation:${invocationId}`, 'receipt:proven']);
+      expect(peer.addContact.sent).toHaveLength(0);
+      expect(peer.receipt.sent).toHaveLength(1);
+      expect(peer.gateway).toHaveLength(1);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect.each(['running', 'other invocation', 'other receipt'] as const)(
+    'keeps an acknowledged contact uncertain on %s',
+    (mismatch) =>
+      Effect.gen(function* unprovenContact() {
+        reset();
+        peer.fact = { actionInvocationId: invocationId, status: mismatch === 'running' ? 'running' : 'succeeded' };
+        peer.addContact.succeed(contactReply);
+        const otherInvocationId = '10000000-0000-4000-8000-000000000099';
+        peer.receipt.succeed(contactReceipt(mismatch === 'other receipt' ? otherInvocationId : invocationId));
+        const { calls, ledgerInput } = contactLedger();
+        const adapter = yield* contactAdapter;
+        const result = yield* adapter
+          .execute(
+            mismatch === 'other invocation' ? { ...ledgerInput, originalInvocationId: otherInvocationId } : ledgerInput,
+          )
+          .pipe(Effect.result);
+        expect(Result.isFailure(result)).toBe(true);
+        expect(calls).toContain('receipt:reply');
+        expect(calls).not.toContain('receipt:proven');
+        expect(peer.receipt.sent).toHaveLength(mismatch === 'other receipt' ? 1 : 0);
+      }).pipe(asSymmyWorker),
+  );
+});
+
 it.effect('keeps a successful Contact write indeterminate when its following receipt Read is forbidden', () =>
   Effect.gen(function* acknowledgedContactReadDenied() {
     reset();

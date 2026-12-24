@@ -64,6 +64,8 @@ import {
   SymmyDemoCategoriesBatchRequestSchema,
   SymmyDemoMediaUploadRequestSchema,
   SymmyDemoProductsBatchRequestSchema,
+  SymmyDemoProductLookupSchema,
+  SymmyDemoProductUpdatesSchema,
   SymmyDemoCatalogWriteErrors,
 } from '../api/symmy/demo-catalog-contract.ts';
 import { Schema } from 'effect';
@@ -182,6 +184,21 @@ const demoCategoriesEndpoint = HttpApiEndpoint.post('demoCategories', '/api/symm
   payload: SymmyDemoCategoriesBatchRequestSchema,
   success: SymmyDemoCatalogBatchResponseSchema,
 });
+const demoCatalogLookupEndpoint = HttpApiEndpoint.get('demoCatalogLookup', '/api/symmy/v1/catalog/products', {
+  ...symmyReadOptions,
+  query: SymmyDemoProductLookupSchema,
+  success: SymmyDemoCatalogRevisionResponseSchema,
+});
+const demoCatalogUpdatesEndpoint = HttpApiEndpoint.post(
+  'demoCatalogUpdates',
+  '/api/symmy/v1/catalog/products/update-batch',
+  {
+    ...symmyWriteOptions,
+    error: SymmyDemoCatalogWriteErrors,
+    payload: SymmyDemoProductUpdatesSchema,
+    success: SymmyDemoCatalogBatchResponseSchema,
+  },
+);
 const demoCatalogProductsEndpoint = HttpApiEndpoint.post(
   'demoCatalogProducts',
   '/api/symmy/v1/catalog/products/batch',
@@ -227,6 +244,8 @@ type SymmyAuthenticatedEndpoints = HttpApiEndpoint.AddMiddleware<
     | typeof demoOrderErpStateEndpoint
     | typeof demoOrderErpDocumentEndpoint
     | typeof demoCategoriesEndpoint
+    | typeof demoCatalogLookupEndpoint
+    | typeof demoCatalogUpdatesEndpoint
     | typeof demoCatalogProductsEndpoint
     | typeof demoCatalogRevisionEndpoint
     | typeof demoMediaEndpoint
@@ -268,6 +287,8 @@ export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('s
     demoOrderErpStateEndpoint,
     demoOrderErpDocumentEndpoint,
     demoCategoriesEndpoint,
+    demoCatalogLookupEndpoint,
+    demoCatalogUpdatesEndpoint,
     demoCatalogProductsEndpoint,
     demoCatalogRevisionEndpoint,
     demoMediaEndpoint,

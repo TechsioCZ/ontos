@@ -4,10 +4,13 @@ import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-va
 import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
+  SymmyDemoCatalogBatchResponseSchema,
   SymmyDemoCategoriesBatchRequestSchema,
   SymmyDemoImageUrlSchema,
   SymmyDemoMediaUploadRequestSchema,
   SymmyDemoProductsBatchRequestSchema,
+  SymmyDemoProductLookupSchema,
+  SymmyDemoProductUpdatesSchema,
 } from '../../api/symmy/demo-catalog-contract.ts';
 import { symmyDemoCategoryId } from '../../api/symmy/demo-catalog-identity.ts';
 import { readSymmyDemoCatalogRevision } from '../../api/symmy/demo-catalog-revision.ts';
@@ -15,6 +18,7 @@ import {
   executeSymmyDemoCategoriesBatch,
   executeSymmyDemoMediaUpload,
   executeSymmyDemoProductsBatch,
+  executeSymmyDemoProductUpdates,
   symmyDemoCatalogOwnerOperation,
 } from '../../api/symmy/demo-catalog.ts';
 import type { SymmyDemoCatalogContext } from '../../api/symmy/demo-catalog.ts';
@@ -146,7 +150,7 @@ it.effect('native source category ids are stable and isolate tenant, company, is
   }),
 );
 
-it('the dedicated owner action cannot mutate orders, prices, products or a saved gallery', () => {
+it('the dedicated owner action cannot issue staff order, price, unversioned product or gallery commands', () => {
   for (const command of [
     { _tag: 'ChangeOrderStatus', id: 'order', status: 'SHIPPED' },
     { _tag: 'ChangePrice', id: 'product', priceMinor: 1 },
@@ -627,7 +631,7 @@ it.effect('revision read returns actual company metadata with fresh authorizatio
       newRequestIdentifier: context.newRequestIdentifier,
       scope: context.scope,
     }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-    assert.deepEqual(result, { legalEntityId: scope.legalEntityId, revision: 471, tenantId: scope.tenantId });
+    expect(result).toEqual({ legalEntityId: scope.legalEntityId, revision: 471, tenantId: scope.tenantId });
     const [request] = calls;
     assert.ok(request);
     assert.equal(
@@ -657,5 +661,102 @@ it.effect('revision snapshots cannot cross the enrolled company boundary', () =>
       Effect.provideService(FetchHttpClient.Fetch, foreignRevisionFetch),
     );
     assert.equal(Predicate.isTagged(error, 'SymmyUnavailableProblem'), true);
+  }),
+);
+
+const nativeEdit = {
+  expectedUpdatedAt: '2026-12-01T10:00:00.000Z',
+  patch: { name: 'Šroub', variants: [{ description: 'Nerez A2', id: 'v1' }] },
+  productId: 'native',
+};
+it('requires a single exact lookup and bounded, versioned, non-destructive product edits', () => {
+  for (const lookup of [{}, { productId: ' ' }, { sku: ' ' }, { productId: 'another', sku: 'one' }]) {
+    expect(Schema.is(SymmyDemoProductLookupSchema)(lookup)).toBe(false);
+  }
+  const child = { attributes: '', name: 'M6', priceMinor: 120, sku: product.sku.toLowerCase() };
+  expect(
+    Schema.is(SymmyDemoProductsBatchRequestSchema)({
+      expectedRevision: 1,
+      products: [{ ...product, variants: [child] }],
+    }),
+  ).toBe(false);
+  const decode = Schema.decodeUnknownOption(SymmyDemoProductUpdatesSchema, { onExcessProperty: 'error' });
+  for (const products of [
+    [],
+    [nativeEdit, nativeEdit],
+    [{ patch: { name: 'blind' }, productId: 'native' }],
+    ...[
+      {},
+      { sku: 'new' },
+      { images: ['media:foreign'] },
+      { variants: [] },
+      { variants: [{ id: 'v1' }] },
+      { variants: [{ id: 'v1', priceMinor: 1 }] },
+      { variants: [{ catalogVariantId: 'different', id: 'v1', name: 'Edited' }] },
+      { addVariants: [{ attributes: '', id: 'forged', name: 'New', priceMinor: 123, sku: 's' }] },
+    ].map((patch) => [{ ...nativeEdit, patch }]),
+  ]) {
+    expect(Option.isNone(decode({ expectedRevision: 1, products }))).toBe(true);
+  }
+});
+
+it.effect('looks up by variant SKU and returns native versions for idempotent edits under the selected company', () =>
+  Effect.gen(function* nativeProducts() {
+    const calls: Request[] = [];
+    const updatedAt = '2026-12-02T10:00:00.000Z';
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      calls.push(request);
+      if (request.url.endsWith('/reads/demo-catalog-revision')) {
+        return Response.json({
+          legalEntityId: scope.legalEntityId,
+          products: [
+            {
+              ...product,
+              archived: false,
+              currentPriceMinor: 123,
+              id: 'native',
+              updatedAt: nativeEdit.expectedUpdatedAt,
+              variants: [{ attributes: '', id: 'v1', name: 'M6', sku: 'ERP-V1' }],
+            },
+          ],
+          revision: 7,
+          tenantId: scope.tenantId,
+        });
+      }
+      return Response.json({ entityIds: ['native'], revision: 8, updatedAt });
+    };
+    const read = yield* readSymmyDemoCatalogRevision(context, { sku: 'ERP-V1' }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+    expect(read.products?.[0]?.variants?.[0]?.id).toBe('v1');
+    const [lookup] = calls;
+    assert.ok(lookup);
+    expect(yield* Effect.promise(() => lookup.json())).toEqual({ lookup: { sku: 'ERP-V1' } });
+    const body = Schema.decodeUnknownSync(SymmyDemoProductUpdatesSchema)({
+      expectedRevision: read.revision,
+      products: [nativeEdit],
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const saved = yield* executeSymmyDemoProductUpdates(context, body).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+      expect(Schema.encodeSync(SymmyDemoCatalogBatchResponseSchema)(saved).items).toEqual([
+        { entityId: 'native', index: 0, outcome: 'APPLIED', revision: 8, updatedAt },
+      ]);
+    }
+    const [, first, retry] = calls;
+    assert.ok(first && retry);
+    expect(first.headers.get('idempotency-key')).toBeTruthy();
+    expect(first.headers.get('idempotency-key')).toBe(retry.headers.get('idempotency-key'));
+    expect(yield* Effect.promise(() => first.json())).toMatchObject({
+      command: {
+        _tag: 'UpdateNativeProduct',
+        expectedUpdatedAt: nativeEdit.expectedUpdatedAt,
+        id: 'native',
+        patch: nativeEdit.patch,
+      },
+      expectedRevision: 7,
+    });
   }),
 );

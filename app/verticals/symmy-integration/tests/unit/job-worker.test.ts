@@ -271,6 +271,9 @@ const harness = () => {
   let fullLoads = 0;
   let effectReads = 0;
   let systemEligibilityReads = 0;
+  let originalEligibilityReads = 0;
+  let authorityReads = 0;
+  let transactions = 0;
   let originalEligible = true;
   let systemEligible = true;
   let routeEligible = true;
@@ -304,7 +307,11 @@ const harness = () => {
       }),
   };
   const store = {
-    canExecute: () => Effect.sync(() => routeEligible),
+    canExecute: () =>
+      Effect.sync(() => {
+        authorityReads += 1;
+        return routeEligible;
+      }),
     claim: (_jobId: string, claimedId: string): Effect.Effect<SymmyEffectClaim> =>
       Effect.sync(() => {
         claimed.push(claimedId);
@@ -553,8 +560,9 @@ const harness = () => {
     run: <Failure, Requirements>(
       _context: OutboxWorkerHandlerContext,
       observe: (scope: OutboxWorkerTenantScopeView) => Effect.Effect<void, Failure, Requirements>,
-    ) =>
-      observe({
+    ) => {
+      transactions += 1;
+      return observe({
         completionPublisher: { publish: () => Effect.die('Completion belongs to Core delivery') },
         readOriginalActionInvocation: (query) =>
           Effect.suspend(() => {
@@ -565,12 +573,15 @@ const harness = () => {
           Effect.sync(() => {
             if (kind === 'system') {
               systemEligibilityReads += 1;
+            } else {
+              originalEligibilityReads += 1;
             }
             return kind === 'system' ? systemEligible : originalEligible;
           }),
         routineInvoker: unusedInvoker,
         tenantId,
-      }),
+      });
+    },
   };
   const identity = {
     resolve: () =>
@@ -683,6 +694,8 @@ const harness = () => {
     systemEligible: (value: boolean) => {
       systemEligible = value;
     },
+    /** Database work of every delivery so far: tenant transactions and the reads made inside them. */
+    work: () => ({ authorityReads, effectReads, originalEligibilityReads, transactions }),
   };
 };
 
@@ -1455,6 +1468,91 @@ describe('Symmy durable execution and original-effect recovery', () => {
       // The admitted job is loaded once; the wave refresh reads only compact effect states.
       expect(fixture.fullLoads()).toBe(1);
       expect(fixture.systemEligibilityReads()).toBe(1);
+    }),
+  );
+
+  it.effect('spends three transactions and one authority read on each independent effect', () =>
+    Effect.gen(function* independentEffectWork() {
+      const fixture = harness();
+      const effects = Array.from({ length: 8 }, (_, index) =>
+        pinned(`10000000-0000-4000-8000-00000000010${index}`, `effect-${index}`),
+      );
+      fixture.replaceJob(
+        parseJob({
+          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          effects: effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+          plan: { items: [{ effects, itemId, itemKey: 'item' }] },
+        }),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.executed).toHaveLength(8);
+      expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
+      expect(fixture.work()).toEqual({
+        authorityReads: 8,
+        effectReads: 8,
+        originalEligibilityReads: 8,
+        // Claim, authority and settle per effect; load, system eligibility, wave refresh and staff entry per delivery.
+        transactions: 8 * 3 + 4,
+      });
+    }),
+  );
+
+  it.effect('reloads the owner identity a parent recorded in the same delivery, and only that of a parent', () =>
+    Effect.gen(function* parentIdentityReload() {
+      const fixture = harness();
+      const leafId = '10000000-0000-4000-8000-000000000033';
+      const invocationId = '10000000-0000-4000-8000-0000000000ee';
+      const parent = pinned(siblingId, 'parent');
+      const leaf = pinned(leafId, 'leaf');
+      const child = { ...pinned(effectId, 'child'), dependsOn: ['parent'] };
+      const effects = [child, leaf, parent];
+      fixture.replaceJob(
+        parseJob({
+          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          effects: effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+          plan: { items: [{ effects, itemId, itemKey: 'item' }] },
+        }),
+      );
+      let dependencies: SymmyEffectAdapterInput['dependencies'] = [];
+      fixture.execute((effect, pin, input) =>
+        Effect.gen(function* recordOwnerIdentity() {
+          if (effect.ref.effectId === effectId) {
+            ({ dependencies } = input);
+          } else {
+            yield* pinOriginalRequest(pin);
+            yield* input.recordInvocationId(invocationId);
+          }
+          return yield* defaultExecute(effect);
+        }),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.executed.at(-1)?.ref.effectId).toBe(effectId);
+      expect(dependencies).toHaveLength(1);
+      expect(dependencies[0]).toMatchObject({
+        effect: { ref: { effectId: siblingId } },
+        ownerAuthContextRef: Option.some('fixture-owner-authorization'),
+        ownerInvocationId: Option.some(invocationId),
+        state: 'settled',
+      });
+      // One read before each owner call, and one reload of the parent for its child.
+      expect(fixture.work().effectReads).toBe(4);
+    }),
+  );
+
+  it.effect('reads authority again after recovery, so a revocation during it stops the owner call', () =>
+    Effect.gen(function* revokedDuringRecovery() {
+      const fixture = harness();
+      fixture.execute(loseAcknowledgement);
+      yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(fixture.executed).toHaveLength(1);
+      fixture.recover(() => {
+        fixture.originalEligible(false);
+        return Effect.succeed({ status: 'not_committed' });
+      });
+      yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(fixture.recovered).toHaveLength(1);
+      expect(fixture.executed).toHaveLength(1);
+      expect(fixture.job().effects[1]?.state).toBe('indeterminate');
     }),
   );
 

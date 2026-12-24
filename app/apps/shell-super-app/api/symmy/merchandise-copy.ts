@@ -1,4 +1,5 @@
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
 import { normalizeSku } from '@app/catalog/domain/commercial-code';
 import type { LiveChange } from '@app/core-runtime/live/change-notification';
 import { executeImportSourceCatalogWithAuthorization } from '@app/merchandise/apis/import-source-catalog-action/client';
@@ -352,14 +353,20 @@ interface SourcePageState {
   readonly offset: number;
   readonly products: SourceProduct[];
 }
-const readAllSourceProducts = (scope: SymmySourceReadScope, admission: SymmyIngressAdmission) =>
+/** Every source product of the scope, or with `sourceRecordIds` only the products those records name. */
+const readSourceProducts = (
+  scope: SymmySourceReadScope,
+  admission: SymmyIngressAdmission,
+  sourceRecordIds?: readonly string[],
+) =>
   Effect.suspend(() => {
+    const selection = sourceRecordIds === undefined ? {} : { sourceRecordIds };
     let cursor: SourcePageState = { done: false, offset: 0, products: [] };
     return Effect.whileLoop({
       body: () =>
         projectSymmySourceProducts(
           scope,
-          { limit: PAGE, offset: cursor.offset },
+          { ...selection, limit: PAGE, offset: cursor.offset },
           admission,
           newRequestIdentifier(admission),
         ),
@@ -371,6 +378,43 @@ const readAllSourceProducts = (scope: SymmySourceReadScope, admission: SymmyIngr
       while: () => !cursor.done,
     }).pipe(Effect.map(() => cursor.products));
   });
+
+/** The record kinds and identifier types `products/batch` gives its source records (`product:erpId:AKROS-10001`). */
+const SOURCE_RECORD_PREFIXES = [
+  'product:erpId:',
+  'product:ean:',
+  'product:sku:',
+  'variant:variantId:',
+  'variant:ean:',
+  'variant:sku:',
+] as const;
+/** The codes one Catalog read names: with every prefix, the most source records it accepts (600). */
+const CODES_PER_READ = 100;
+const isSourceRecordId = Schema.is(CatalogSourceCorrelationSchema.fields.recordId);
+
+/**
+ * The source products named by one of the codes (the product's own source value or that of one of its Variants), each
+ * once and whole. A code too long for a source record id names none: `products/batch` keeps such a record by its digest.
+ */
+const readNamedSourceProducts = (
+  scope: SymmySourceReadScope,
+  admission: SymmyIngressAdmission,
+  codes: ReadonlySet<string>,
+) =>
+  Effect.forEach(
+    EffectArray.chunksOf(
+      [...codes].flatMap((code) =>
+        SOURCE_RECORD_PREFIXES.flatMap((prefix) => (isSourceRecordId(`${prefix}${code}`) ? [`${prefix}${code}`] : [])),
+      ),
+      CODES_PER_READ * SOURCE_RECORD_PREFIXES.length,
+    ),
+    (sourceRecordIds) => readSourceProducts(scope, admission, sourceRecordIds),
+    { concurrency: 1 },
+  ).pipe(
+    Effect.map((reads) => [
+      ...new Map(reads.flat().map((item) => [item.product.productRef.resourceId, item])).values(),
+    ]),
+  );
 
 /** Pricing's and Inventory's governed reads answer at most 100 Variants per page. */
 const VARIANT_PAGE = 100;
@@ -758,14 +802,6 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   return { outcome: answer?.outcome ?? 'APPLIED', reason: answer?.reason };
 });
 
-/** The source value of a qualified source record id: `variant:variantId:AKROS-1-V1` → `AKROS-1-V1`. */
-const sourceValueOf = (recordId: string): string => recordId.split(':').slice(2).join(':').trim();
-
-/** The product is named by `codes`: its own source value, or the source value of one of its Variants, is among them. */
-const namedBy = (item: SourceProduct, codes: ReadonlySet<string>): boolean =>
-  codes.has(sourceValueOf(item.source_record_id)) ||
-  item.variantSources.some((variant) => codes.has(sourceValueOf(variant.source_record_id)));
-
 /** The source codes a products import names: each product's identifier, each Variant's identifier and SKU. */
 export const symmyProductBatchCodes = (products: SymmyProductRows): readonly string[] =>
   products.flatMap((product) => [
@@ -850,9 +886,9 @@ const readCopyPlan = Effect.fn('SymmyMerchandiseCopy.read')(function* readPlan(
     return yield* Effect.fail(symmyUnavailableProblem);
   }
   const source = yield* readInventorySource(admission, write, read);
-  const [all, key] = yield* Effect.all(
+  const [products, key] = yield* Effect.all(
     [
-      readAllSourceProducts(read, admission),
+      only === undefined ? readSourceProducts(read, admission) : readNamedSourceProducts(read, admission, only),
       readPriceKey(admission, legalEntityId).pipe(
         Effect.catch((error) =>
           describeRefusal(error).pipe(
@@ -864,7 +900,6 @@ const readCopyPlan = Effect.fn('SymmyMerchandiseCopy.read')(function* readPlan(
     ],
     { concurrency: 2 },
   );
-  const products = only === undefined ? all : all.filter((item) => namedBy(item, only));
   const figuresAt = yield* Clock.currentTimeMillis;
   const { targetedFiguresAt } = yield* copyProcessState;
   if (only !== undefined) {

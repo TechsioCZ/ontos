@@ -31,7 +31,7 @@ import {
   products,
   stockMovements,
 } from '../../src/database/schema.ts';
-import { replaceSnapshot, whereScope } from '../../src/services/merchandise-store.ts';
+import { loadNativeProductMatches, replaceSnapshot, whereScope } from '../../src/services/merchandise-store.ts';
 import type { StoreScope } from '../../src/services/merchandise-store.ts';
 import { persistenceService, prepareCommandTax } from '../../src/services/persistence.service.ts';
 import { CompanyTaxRatesSchema, TaxRateSource } from '../../src/services/tax-rates.ts';
@@ -85,6 +85,11 @@ it.live('a product edit naming its version is refused only when that product cha
         ).pipe(Effect.orDie),
       );
       yield* admin.transaction((tx) => replaceSnapshot(tx, company, catalogState, TEST_PRICING));
+      for (const lookup of [{ productId: 'p1' }, { sku: 'p1' }, { sku: 'p1-m8' }]) {
+        const matches = yield* admin.transaction((tx) => loadNativeProductMatches(tx, company, lookup));
+        expect(matches.map(({ product }) => product.id)).toEqual(['p1']);
+        expect(matches[0]?.product.variants?.[0]?.id).toBe('v1');
+      }
       const taxRates = yield* Schema.encodeEffect(CompanyTaxRatesSchema)({
         book: TEST_TAX_BOOK,
         source: 'TAX',
@@ -144,16 +149,18 @@ it.live('a product edit naming its version is refused only when that product cha
 
       // Another session still holding the version that save replaced is refused, and nothing is written.
       const before = { head: yield* head, product: yield* p1 };
-      const stale = yield* Effect.exit(
-        apply({ _tag: 'UpdateProduct', expectedUpdatedAt: at, id: 'p1', patch: { name: 'Jiný název' } }, before.head),
-      );
-      expect(Exit.isFailure(stale)).toBe(true);
-      expect({ head: yield* head, product: yield* p1 }).toEqual(before);
+      for (const tag of ['UpdateProduct', 'UpdateNativeProduct'] as const) {
+        const stale = yield* Effect.exit(
+          apply({ _tag: tag, expectedUpdatedAt: at, id: 'p1', patch: { name: 'Jiný název' } }, before.head),
+        );
+        expect(Exit.isFailure(stale)).toBe(true);
+        expect({ head: yield* head, product: yield* p1 }).toEqual(before);
+      }
 
       // A save naming the version the last write left goes through, whatever the catalogue revision moved to.
       yield* apply({ _tag: 'RecordStockMovement', delta: -1, productId: 'p3', reason: 'ISSUE' }, before.head);
       yield* apply(
-        { _tag: 'UpdateProduct', expectedUpdatedAt: version, id: 'p1', patch: { lowStockThreshold: 0 } },
+        { _tag: 'UpdateNativeProduct', expectedUpdatedAt: version, id: 'p1', patch: { lowStockThreshold: 0 } },
         loaded,
       );
       expect((yield* p1).lowStockThreshold).toBe(0);

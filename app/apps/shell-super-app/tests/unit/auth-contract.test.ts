@@ -124,6 +124,8 @@ it('wraps every assembled Symmy endpoint in its authentication inside the defect
     [
       ...Object.keys(SYMMY_ROUTES),
       ...Object.keys(SYMMY_FIXTURE_ROUTES),
+      'demoCatalogLookup',
+      'demoCatalogUpdates',
       'demoCatalogProducts',
       'demoCatalogRevision',
       'demoCategories',

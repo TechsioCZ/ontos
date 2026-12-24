@@ -1743,7 +1743,6 @@ describe('Symmy native public owner adapter transport', () => {
         expect(h.events).toEqual([
           'owner-source-read',
           'resolved-target',
-          'owner-source-read',
           `executor:${executorId}`,
           'owner-write',
           `invocation:${invocationId}`,
@@ -3219,12 +3218,7 @@ describe('Symmy commands on the Product the same job creates', () => {
             });
             expect(resent.ref.occurrence.record).toEqual(original.ref.occurrence.record);
             expect(h.requests.filter((r) => r.url.includes('/actions/'))).toHaveLength(1);
-            expect((yield* lookupLocales(h.requests)).filter((locale) => locale !== undefined)).toEqual([
-              'cs',
-              'cs',
-              'cs',
-              'cs',
-            ]);
+            expect((yield* lookupLocales(h.requests)).filter((locale) => locale !== undefined)).toEqual(['cs', 'cs']);
             const start = h.requests.length;
             const proof = yield* originalProof({ ...input, effect: resolved });
             expect(
@@ -3241,6 +3235,52 @@ describe('Symmy commands on the Product the same job creates', () => {
         );
       }),
   );
+
+  it.effect('reads Catalog once to resolve, verify and compare one effect and writes with its own assertion', () =>
+    Effect.gen(function* singleBindingRead() {
+      // Each owner call takes its own gateway assertion, so an effect costs two requests per call.
+      for (const [label, selected, dependencies] of [
+        ['Variant create', dependentVariantEffect, [parentState]],
+        ['Product lifecycle', updateEffectOf(), [parentState]],
+        ['Product text', productFactsEffectOf(), [parentState]],
+        ['Variant text', factsEffectOf(), [parentState]],
+        ['further Variant text', factsEffectOf([variantParent]), [parentState, variantParentState]],
+      ] as const) {
+        const { exit, h } = yield* resolutionOf(selected, dependencies);
+        expect(Exit.isSuccess(exit), label).toBe(true);
+        expect(
+          h.events.filter((event) => event.startsWith('owner-')),
+          label,
+        ).toEqual(['owner-source-read', 'owner-write']);
+        expect(h.requests, label).toHaveLength(4);
+        const calls = h.requests.filter((request) => !request.url.includes('/auth/delegated/gateway-context'));
+        expect(
+          calls.map((request) => request.headers.get('authorization')),
+          label,
+        ).toEqual(['Bearer assertion-1', 'Bearer assertion-2']);
+      }
+    }),
+  );
+
+  it.effect('reads Catalog again for a resolved text a later execution resumes', () => {
+    const h = harness(false, productFactsEffectOf());
+    return h.provide(
+      Effect.gen(function* resumesText() {
+        const adapter = yield* h.adapter;
+        const input = { ...h.input, dependencies: [parentState] };
+        const interrupted = yield* Effect.exit(
+          adapter.execute({ ...input, recordOwnerRequest: () => Effect.fail(symmyJobWorkerUnavailable()) }),
+        );
+        expect(Exit.isFailure(interrupted)).toBe(true);
+        const [resolved] = h.resolvedEffects;
+        assert.isDefined(resolved);
+        expect(yield* lookupLocales(h.requests)).toEqual(['cs-CZ']);
+        expect((yield* adapter.execute({ ...input, effect: resolved })).status).toBe('accepted_change');
+        expect(yield* lookupLocales(h.requests)).toEqual(['cs-CZ', 'cs-CZ']);
+        expect(h.events.filter((event) => event === 'owner-write')).toHaveLength(1);
+      }),
+    );
+  });
 
   it.effect('resolves a Variant SKU to the Variant of the receipt and its own source record, then assigns it', () =>
     Effect.gen(function* resolvesSku() {
@@ -4282,7 +4322,9 @@ describe('Symmy Product readiness', () => {
             expect(new URL(write.url).pathname).toBe(axesPath);
             expect(yield* Effect.promise(() => write.clone().json())).toEqual(pinned.payload);
             const recoveries = h.requests.filter((request) => request.url.includes('/reads/create-product-recovery'));
-            expect(recoveries.length).toBeGreaterThan(0);
+            // One binding read, one creation-witness recovery and the write, each with its own gateway assertion.
+            expect(recoveries).toHaveLength(1);
+            expect(h.requests).toHaveLength(6);
             for (const recovery of recoveries) {
               expect(yield* Effect.promise(() => recovery.clone().json())).toEqual({
                 invocationId: fixture.currentCreateInvocationId,
@@ -4787,6 +4829,8 @@ describe('Symmy Product readiness', () => {
               });
               const outcome = yield* adapter.execute({ ...h.input, acceptedPlan, dependencies });
               expect(outcome.status).toBe(changed ? 'accepted_change' : 'accepted_no_change');
+              // Catalog proves the source binding of `sourceProduct` itself, so the step is one assertion and one call.
+              expect(h.requests).toHaveLength(2);
               const [resolved] = h.resolvedEffects;
               assert.isDefined(resolved);
               const proof = yield* originalProof({ ...h.input, acceptedPlan, dependencies, effect: resolved });

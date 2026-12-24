@@ -20,8 +20,10 @@ const customerGroupsTag = 'Customer groups';
 const exampleCustomerId = 'ERP-CUSTOMER-0001';
 /** These Shell endpoints are implemented outside the engineered SYMMY_ROUTES inventory. */
 const demoRoutes = {
+  demoCatalogLookup: { method: 'GET', path: '/api/symmy/v1/catalog/products', successStatus: 200 },
   demoCatalogProducts: { method: 'POST', path: '/api/symmy/v1/catalog/products/batch', successStatus: 200 },
   demoCatalogRevision: { method: 'GET', path: '/api/symmy/v1/catalog/revision', successStatus: 200 },
+  demoCatalogUpdates: { method: 'POST', path: '/api/symmy/v1/catalog/products/update-batch', successStatus: 200 },
   demoCategories: { method: 'POST', path: '/api/symmy/v1/categories/batch', successStatus: 200 },
   demoMedia: { method: 'POST', path: '/api/symmy/v1/products/media', successStatus: 200 },
   demoOrder: { method: 'GET', path: '/api/symmy/v1/orders/{id}', successStatus: 200 },
@@ -106,7 +108,7 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 | API | Owner and identifiers |
 | --- | --- |
 | \`POST /products/batch\`, stock and price lists | Engineered Catalog. ERP identifiers resolve to typed \`productRef\`, \`variantRef\` and \`unitRef\` values. Read them with \`GET /admin/products\`. |
-| \`POST /categories/batch\`, \`POST /catalog/products/batch\`, \`POST /products/media\` | Native demo Merchandise, the storefront catalog. Responses contain native \`entityId\` values and \`ownerModuleId: "demo.merchandise"\`. These IDs are not engineered Catalog references. |
+| \`POST /categories/batch\`, \`POST /catalog/products/batch\`, \`POST /catalog/products/update-batch\`, \`POST /products/media\` | Native demo Merchandise, the storefront catalog. Responses contain native \`entityId\` values and \`ownerModuleId: "demo.merchandise"\`. These IDs are not engineered Catalog references. |
 
 New ERP SKUs do not need a manual per-SKU price or stock grant. The enrolled source policy still controls the
 company, warehouse, unit and commercial dimensions, without a preseeded SKU allowlist.
@@ -116,10 +118,12 @@ marked as imported through Symmy. You do not need to send them a second time.
 For a shop product already maintained in Merchandise, keep the same ERP and variant IDs and match the exact
 variant SKU. The link supplies commercial data (price, stock and sales terms), not the parent name or description.
 Do not create a native product per card or regroup previously imported variants. \`POST /catalog/products/batch\`
-creates products only. Edit existing native product texts in OntOS. For products created by the ERP import itself,
+creates products only. To change an existing native product, look up its parent and all siblings with
+\`GET /catalog/products?sku=10905404080030\`, then send one explicit edit per parent to
+\`POST /catalog/products/update-batch\`. For products created by the ERP import itself,
 send the Czech texts through \`POST /products/batch\`.
 
-For native storefront writes, read the current catalog revision with \`GET /catalog/revision\` first.
+For native storefront writes, read the current revision with \`GET /catalog/revision\` or the product lookup first.
 Copy its \`revision\` into the write's \`expectedRevision\`, then use the returned \`revision\` for your next write.
 Replace the example revision \`0\` with the value you just read.
 Create categories before products that name their \`categoryCode\`. Use the product's native \`entityId\` as
@@ -480,10 +484,21 @@ The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,
     summary: 'Import customers',
     tag: 'Customers',
   },
+  demoCatalogLookup: {
+    description: `Find a storefront product by either \`sku\` (parent or variant, case insensitive) or native \`productId\`.
+The selected company's \`products\` array contains up to two matches. An empty array means no match; two means
+ambiguous: do not guess a parent. For one match, use its \`id\` and \`updatedAt\` and the response's \`revision\`.
+The result includes sibling variants and their native IDs. Archived products and ERP-created \`symmy-\` rows cannot
+be edited through the native update route. Keep using \`POST /products/batch\` for the latter.`,
+    summary: 'Look up a native product and its variants',
+    tag: storefrontTag,
+  },
   demoCatalogProducts: {
     description: `Create products in the actual native Merchandise storefront catalog, 1 to 16 per request.
 Read \`GET /catalog/revision\` first and copy \`revision\` into \`expectedRevision\`.
 Use the write response's \`revision\` for the next write.
+For a new group send \`variants\` with name, attributes, unique SKU and initial net \`priceMinor\` for each variant.
+The owner assigns variant ids. Do not recreate products you can already find by SKU.
 \`priceMinor\` is an integer in minor currency units. \`categoryCode\` selects an imported ERP category;
 \`categoryId\` selects a native category ID. Do not send both. \`images\` holds up to 20 allowed image URL references,
 not base64 bytes. Stage accepts \`https://www.akros.cz/data/\` URLs and explicitly configured image hosts;
@@ -514,6 +529,7 @@ name (and its address) unchanged; staff fill only the languages the ERP does not
               stockTracked: true,
               taxClassificationCode: 'cz.vat.standard',
               unit: 'ks',
+              variants: [{ attributes: 'M6', name: 'M6 × 20', priceMinor: 12_550, sku: 'ERP-M6X20-A2' }],
             },
           ],
         },
@@ -528,6 +544,45 @@ The answer contains \`tenantId\`, \`legalEntityId\` and \`revision\`.
 Copy \`revision\` into \`expectedRevision\` when creating categories, importing storefront products or uploading an image.
 This is a read-only revision fence, not the engineered Catalog's product list.`,
     summary: 'Read the current storefront catalog revision',
+    tag: storefrontTag,
+  },
+  demoCatalogUpdates: {
+    description: `Edit 1 to 16 distinct native parents in order. Copy \`revision\` from \`GET /catalog/products\` to
+\`expectedRevision\` and each product's \`updatedAt\` to \`expectedUpdatedAt\`. The product version, not an unrelated
+change to the company catalog, decides conflicts. On conflict read again, reconcile and submit a new intent.
+Each item commits separately. If a later item fails, earlier changes may already be visible. Retry uncertain outcomes
+with the same key and entire unchanged body. Each applied item returns its new \`updatedAt\`.
+
+Send only the fields to change in \`patch\`. The Czech name, short and full descriptions, brand, SEO, visibility,
+category, VAT, unit, stock settings and image URLs can be edited. A supplied \`localized\` replaces the en/sk names;
+include both to keep both. \`images\` replaces an external URL gallery only, subject to the create host rules.
+Use a category ID returned by your category import. Uploaded media is protected.
+
+\`patch.variants\` edits only the named native variant IDs of this parent. Omitted siblings, SKUs, links, prices and
+stock are preserved. Set \`active: false\` to retire a variant from sale. \`patch.addVariants\` appends new variants
+with new SKUs and initial prices; the owner assigns IDs. Read the parent again to get them. Never convert a linked
+single SKU into a group. Keep sending commercial changes via the ERP products and stock batches.`,
+    requestExamples: {
+      update: {
+        summary: 'Change one parent and one variant, keeping all other variants',
+        value: {
+          expectedRevision: 471,
+          products: [
+            {
+              expectedUpdatedAt: '2026-12-18T18:00:00.000Z',
+              patch: {
+                description: 'Šrouby se šestihrannou hlavou.',
+                name: 'Šrouby z nerezové oceli',
+                shortDescription: 'Nerez A2',
+                variants: [{ description: 'Délka 30 mm', id: 'item-14712', name: 'M8 × 30' }],
+              },
+              productId: 'product-24377',
+            },
+          ],
+        },
+      },
+    },
+    summary: 'Update native products and selected variants',
     tag: storefrontTag,
   },
   demoCategories: {
@@ -1050,7 +1105,7 @@ unsupported part and ends \`partial\`.
 number, and each price as one more. Five products with texts and a price fit in one request.
 
 This route writes engineered Catalog products. Its \`categories\` and \`media\` fields do not import native
-storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /catalog/products/batch\` and
+storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /catalog/products/batch\`, \`POST /catalog/products/update-batch\` and
 \`POST /products/media\` for the native Merchandise storefront catalog.`,
     requestExamples: {
       newProduct: {
@@ -1177,6 +1232,8 @@ const documentedOrder = [
   'demoCatalogRevision',
   'demoCategories',
   'demoCatalogProducts',
+  'demoCatalogLookup',
+  'demoCatalogUpdates',
   'demoMedia',
   'demoOrders',
   'demoOrder',

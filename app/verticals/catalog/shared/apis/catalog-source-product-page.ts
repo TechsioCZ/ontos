@@ -17,7 +17,11 @@ export const CatalogSourceProductPageRequestSchema = Schema.Struct({
   offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   recordNamespace: CatalogSourceCorrelationSchema.fields.recordNamespace,
   routeScope: CatalogSourceCorrelationSchema.fields.routeScope,
+  /** Exact product or variant source keys. A variant selects its whole parent in this same source scope. */
   search: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  sourceRecordIds: Schema.optionalKey(
+    Schema.Array(CatalogSourceCorrelationSchema.fields.recordId).check(Schema.isMinLength(1), Schema.isMaxLength(600)),
+  ),
 });
 export type CatalogSourceProductPageRequest = typeof CatalogSourceProductPageRequestSchema.Type;
 /** `count` is the number of matching products before paging. */

@@ -224,6 +224,8 @@ const receiptColumns = {
   jobId: symmyImportJobs.jobId,
   phase: symmyImportJobs.phase,
 };
+/** Whether a job holds a plan, answered by PostgreSQL so the plan itself is not transferred. */
+const executionReady = sql<boolean>`${symmyImportJobs.executionPlan} is not null`;
 
 const lockEnrollment = defineScopedRoutine({
   name: 'lock_symmy_enrollment_snapshot',
@@ -1119,9 +1121,11 @@ const syncReceipt = Effect.fn('SymmyJobStore.syncReceipt')(function* syncReceipt
   const original = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.executionPlan).pipe(
     Effect.mapError(unavailable),
   );
-  const items = yield* Effect.forEach(original.items, (item) => recoverOriginalItem(transaction, item), {
-    concurrency: 1,
-  });
+  // A new admission has no owner call to recover: this transaction just generated its effect ids, and no owner runs
+  // before it commits. Only a replay can follow one.
+  const items = replayed
+    ? yield* Effect.forEach(original.items, (item) => recoverOriginalItem(transaction, item), { concurrency: 1 })
+    : original.items;
   const plan = yield* Schema.decodeUnknownEffect(Schema.toType(SymmyPinnedJobPlanSchema))({ ...original, items }).pipe(
     Effect.mapError(unavailable),
   );
@@ -1155,11 +1159,16 @@ const syncAdmissionReceipt = Effect.fn('SymmyJobStore.syncAdmissionReceipt')(fun
   ) {
     return yield* routeDenied('request_outside_route')();
   }
-  yield* transaction
+  const [linked] = yield* transaction
     .insert(symmySyncAdmissionAttempts)
     .values({ admissionId: saved.admissionId, invocationId: attempt.invocationId, tenantId: saved.tenantId })
     .onConflictDoNothing()
+    .returning({ admissionId: symmySyncAdmissionAttempts.admissionId })
     .pipe(Effect.mapError(unavailable));
+  if (linked !== undefined) {
+    return receipt;
+  }
+  // The invocation was linked before; it must name this same admission.
   const [link] = yield* transaction
     .select({ admissionId: symmySyncAdmissionAttempts.admissionId })
     .from(symmySyncAdmissionAttempts)
@@ -1207,15 +1216,20 @@ const syncAdmissionKey = (
   );
 interface SyncPinContext {
   readonly authContextRef: string;
+  /** The enrollment of each receiver module this admission already read, so its effects share one read and one fact. */
+  readonly enrollments: Map<string, Effect.Success<ReturnType<typeof readScopedWorkloadEnrollment>>>;
   readonly scope: OperationalScope;
   readonly transaction: ScopedTransactionExecutor;
 }
-const pinSyncEffect = Effect.fn('SymmyJobStore.pinSyncEffect')(function* pinSyncEffect(
-  context: SyncPinContext,
-  effect: SymmyPinnedEffect,
+const receiverEnrollment = Effect.fn('SymmyJobStore.receiverEnrollment')(function* receiverEnrollment(
+  { enrollments, transaction }: SyncPinContext,
+  moduleId: string,
 ) {
-  const { authContextRef, scope, transaction } = context;
-  const receiver = symmySourceWorkloadEnrollmentFor(effect.ref.operation.moduleId);
+  const known = enrollments.get(moduleId);
+  if (known !== undefined) {
+    return known;
+  }
+  const receiver = symmySourceWorkloadEnrollmentFor(moduleId);
   if (receiver === undefined) {
     return yield* routeDenied('request_outside_route')();
   }
@@ -1223,6 +1237,15 @@ const pinSyncEffect = Effect.fn('SymmyJobStore.pinSyncEffect')(function* pinSync
     ...receiver,
     executorJobKey: symmyExecutionRegistration.jobKey,
   }).pipe(Effect.mapError(unavailable));
+  enrollments.set(moduleId, enrollment);
+  return enrollment;
+});
+const pinSyncEffect = Effect.fn('SymmyJobStore.pinSyncEffect')(function* pinSyncEffect(
+  context: SyncPinContext,
+  effect: SymmyPinnedEffect,
+) {
+  const { authContextRef, scope } = context;
+  const enrollment = yield* receiverEnrollment(context, effect.ref.operation.moduleId);
   if (
     Option.isNone(enrollment) ||
     effect.intent === undefined ||
@@ -1978,7 +2001,7 @@ export const symmyJobStoreFactory = (
       const readAcceptedJob = transaction
         .select({
           ...receiptColumns,
-          executionPlan: symmyImportJobs.executionPlan,
+          executionReady,
           intentDigest: symmyImportJobs.intentDigest,
         })
         .from(symmyImportJobs)
@@ -2009,7 +2032,7 @@ export const symmyJobStoreFactory = (
             }
             return Effect.succeed(
               Option.some({
-                executionReady: existing.executionPlan !== null,
+                executionReady: existing.executionReady,
                 inserted: false,
                 jobId: existing.jobId,
                 phase: existing.phase,
@@ -2194,11 +2217,10 @@ export const symmyJobStoreFactory = (
       const authContextRef = yield* registeredAdmissionAuthContextRef(symmyExecutionRegistration, admissionId).pipe(
         Effect.mapError(unavailable),
       );
-      const pinnedItems = yield* Effect.forEach(
-        pinned.items,
-        (item) => pinSyncItem({ authContextRef, scope, transaction }, item),
-        { concurrency: 1 },
-      );
+      const pinContext: SyncPinContext = { authContextRef, enrollments: new Map(), scope, transaction };
+      const pinnedItems = yield* Effect.forEach(pinned.items, (item) => pinSyncItem(pinContext, item), {
+        concurrency: 1,
+      });
       const savedPlan = yield* Schema.decodeUnknownEffect(Schema.toType(SymmyPinnedJobPlanSchema))({
         ...pinned,
         items: pinnedItems,
@@ -2247,7 +2269,7 @@ export const symmyJobStoreFactory = (
         return yield* unavailable();
       }
       const [job] = yield* transaction
-        .select({ ...receiptColumns, executionPlan: symmyImportJobs.executionPlan })
+        .select({ ...receiptColumns, executionReady })
         .from(symmyImportJobs)
         .where(
           and(
@@ -2262,7 +2284,7 @@ export const symmyJobStoreFactory = (
       if (job === undefined) {
         return Option.none();
       }
-      if (job.executionPlan === null) {
+      if (!job.executionReady) {
         return yield* Schema.decodeUnknownEffect(SymmyJobExecutionProjectionSchema)({
           items: [],
           jobId: job.jobId,

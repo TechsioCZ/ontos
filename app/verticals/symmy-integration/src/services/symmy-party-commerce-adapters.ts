@@ -802,9 +802,11 @@ const readRequestHash = Effect.fn('SymmyPartyCommerceAdapters.readRequestHash')(
   );
   return yield* Effect.try({ catch: symmyJobWorkerUnavailable, try: () => computeCanonicalValueHash(decoded) });
 });
+/** The pinned request whose succeeded Core invocation this attempt already read and recorded in the ledger. */
+type CommittedOwnerInput = SymmyEffectAdapterInput & { readonly committedInvocationId: string };
 const freshRecoveryContext = Effect.fn('SymmyPartyCommerceAdapters.recoveryContext')(function* freshRecoveryContext(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   declarationKey: string,
   moduleId: string,
   providerEntrypointKey: string,
@@ -818,30 +820,6 @@ const freshRecoveryContext = Effect.fn('SymmyPartyCommerceAdapters.recoveryConte
     yield* traceProfileStage('recovery-missing-original-identity');
     return Option.none();
   }
-  const original = yield* input
-    .readOriginalActionInvocation({
-      actionKey: input.effect.ref.operation.entrypointKey,
-      idempotencyKey: input.effect.ref.effectId,
-      originalPrincipalId: input.originalExecutorPrincipalId,
-      requestHash: input.originalRequestHash,
-    })
-    .pipe(
-      Effect.tapError((failure) =>
-        traceProfileStage(
-          'recovery-original-read-failed',
-          Schema.decodeUnknownOption(DiagnosticFailureSchema)(failure),
-        ),
-      ),
-    );
-  if (Option.isNone(original) || original.value.status !== 'succeeded') {
-    yield* traceProfileStage('recovery-original-not-succeeded');
-    return Option.none();
-  }
-  if (input.originalInvocationId !== undefined && input.originalInvocationId !== original.value.actionInvocationId) {
-    yield* traceProfileStage('recovery-original-invocation-mismatch');
-    return Option.none();
-  }
-  yield* input.recordInvocationId(original.value.actionInvocationId);
   type RecoverySubject = Extract<GatewayDelegationSubject, { readonly _tag: 'RegisteredRecovery' }>;
   let source: RecoverySubject['source'] =
     input.context === undefined
@@ -880,7 +858,7 @@ const freshRecoveryContext = Effect.fn('SymmyPartyCommerceAdapters.recoveryConte
     return Option.none();
   }
   const expected = yield* Schema.decodeUnknownEffect(RegisteredGatewayRecoverySchema)({
-    originalActionInvocationId: original.value.actionInvocationId,
+    originalActionInvocationId: input.committedInvocationId,
     originalActionKey: input.effect.ref.operation.entrypointKey,
     originalAuthContextRef: input.originalAuthContextRef,
     originalIdempotencyKey: input.effect.ref.effectId,
@@ -895,7 +873,7 @@ const freshRecoveryContext = Effect.fn('SymmyPartyCommerceAdapters.recoveryConte
   return Option.some({
     authorization: context.authorization,
     options: { baseUrl: context.apiBaseUrl, compositionRevision: context.compositionRevision },
-    originalActionInvocationId: original.value.actionInvocationId,
+    originalActionInvocationId: input.committedInvocationId,
     requestCorrelation,
   });
 });
@@ -1073,7 +1051,7 @@ const recordMatchedParty = Effect.fn('SymmyPartyCommerceAdapters.recordMatchedPa
 
 const recoverParty = Effect.fn('SymmyPartyCommerceAdapters.recoverParty')(function* recoverParty(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   operation: (typeof PartySourceEffectReceiptRequestSchema.Type)['operation'],
   intent: SymmyPartyCommerceIntent,
 ) {
@@ -1193,12 +1171,10 @@ const recoverParty = Effect.fn('SymmyPartyCommerceAdapters.recoverParty')(functi
 const replayCommittedPartyCreate = Effect.fn('SymmyPartyCommerceAdapters.replayCommittedPartyCreate')(
   function* replayCommittedPartyCreate(
     crypto: SecureRandom.SecureRandom['Service'],
-    input: SymmyEffectAdapterInput,
+    input: CommittedOwnerInput,
     intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'PartyCreate' }>,
   ) {
-    const { originalInvocationId } = input;
     if (
-      originalInvocationId === undefined ||
       input.originalExecutorPrincipalId === undefined ||
       input.originalRequestHash === undefined ||
       input.originalAuthContextRef === undefined
@@ -1207,7 +1183,7 @@ const replayCommittedPartyCreate = Effect.fn('SymmyPartyCommerceAdapters.replayC
     }
     const selected = operationForIntent(intent);
     const context = yield* freshOwnerContext(crypto, input, selected.declaration, selected.moduleId, true, intent);
-    return yield* sendPartyCreate(input, intent, context, originalInvocationId).pipe(
+    return yield* sendPartyCreate(input, intent, context, input.committedInvocationId).pipe(
       Effect.map((replayed) => ({ outcome: replayed, status: 'settled' as const })),
       Effect.catchTag('PartyCommandAlreadyCommittedProblem', () => recoverParty(crypto, input, 'CREATE', intent)),
       // Core replays a committed rejection with its saved reply: Party refused this create for good.
@@ -1218,6 +1194,55 @@ const replayCommittedPartyCreate = Effect.fn('SymmyPartyCommerceAdapters.replayC
   },
 );
 
+/** Proves an acknowledged write is the succeeded Core invocation of its pinned request, and records it once. */
+const proveCommittedInvocation = Effect.fn('SymmyPartyCommerceAdapters.proveCommittedInvocation')(
+  function* proveCommittedInvocation(input: SymmyEffectAdapterInput) {
+    if (
+      input.originalExecutorPrincipalId === undefined ||
+      input.originalRequestHash === undefined ||
+      input.originalAuthContextRef === undefined
+    ) {
+      return yield* symmyJobWorkerUnavailable();
+    }
+    yield* traceProfileStage('native-fact-enter');
+    const original = yield* input
+      .readOriginalActionInvocation({
+        actionKey: input.effect.ref.operation.entrypointKey,
+        idempotencyKey: input.effect.ref.effectId,
+        originalPrincipalId: input.originalExecutorPrincipalId,
+        requestHash: input.originalRequestHash,
+      })
+      .pipe(Effect.mapError(symmyJobWorkerUnavailable));
+    if (Option.isNone(original) || original.value.status !== 'succeeded') {
+      yield* traceProfileStage('native-fact-not-succeeded');
+      return yield* symmyJobWorkerUnavailable();
+    }
+    if (input.originalInvocationId !== undefined && input.originalInvocationId !== original.value.actionInvocationId) {
+      return yield* symmyJobWorkerUnavailable();
+    }
+    yield* input.recordInvocationId(original.value.actionInvocationId).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+    yield* traceProfileStage('native-fact-recorded');
+    return original.value.actionInvocationId;
+  },
+);
+
+const captureAcknowledgedNativeInvocation = Effect.fn('SymmyPartyCommerceAdapters.captureAcknowledgedInvocation')(
+  function* captureAcknowledged(input: SymmyEffectAdapterInput, result: typeof SymmyEffectOutcomeSchema.Type) {
+    if (
+      Schema.is(Schema.Literals(['accepted_change', 'accepted_no_change', 'duplicate', 'ambiguous', 'unresolved']))(
+        result.status,
+      )
+    ) {
+      yield* proveCommittedInvocation(input);
+    }
+    return result;
+  },
+);
+
+/** A Contact reply does not say whether it changed anything; only its committed receipt does. */
+const settlesFromContactReceipt = Schema.is(
+  Schema.Literals(['AddPartyContactPoint', 'UpdatePartyContactPoint', 'EndPartyContactPoint']),
+);
 const contactReceiptAfterAcknowledgement = Effect.fn('SymmyPartyCommerceAdapters.contactReceiptAfterAcknowledgement')(
   function* contactReceiptAfterAcknowledgement(
     crypto: SecureRandom.SecureRandom['Service'],
@@ -1225,7 +1250,8 @@ const contactReceiptAfterAcknowledgement = Effect.fn('SymmyPartyCommerceAdapters
     operation: (typeof PartySourceEffectReceiptRequestSchema.Type)['operation'],
     intent: SymmyPartyCommerceIntent,
   ) {
-    const recovered = yield* recoverParty(crypto, input, operation, intent).pipe(
+    const committedInvocationId = yield* proveCommittedInvocation(input);
+    const recovered = yield* recoverParty(crypto, { ...input, committedInvocationId }, operation, intent).pipe(
       Effect.mapError(symmyJobWorkerUnavailable),
     );
     if (recovered.status !== 'settled') {
@@ -1602,44 +1628,6 @@ const resolveDependencies = Effect.fn('SymmyPartyCommerceAdapters.resolveDepende
   yield* input.recordResolvedEffect(effect);
   return { ...input, effect };
 });
-
-const captureAcknowledgedNativeInvocation = Effect.fn('SymmyPartyCommerceAdapters.captureAcknowledgedInvocation')(
-  function* captureAcknowledged(input: SymmyEffectAdapterInput, result: typeof SymmyEffectOutcomeSchema.Type) {
-    if (
-      !Schema.is(Schema.Literals(['accepted_change', 'accepted_no_change', 'duplicate', 'ambiguous', 'unresolved']))(
-        result.status,
-      )
-    ) {
-      return result;
-    }
-    if (
-      input.originalExecutorPrincipalId === undefined ||
-      input.originalRequestHash === undefined ||
-      input.originalAuthContextRef === undefined
-    ) {
-      return yield* symmyJobWorkerUnavailable();
-    }
-    yield* traceProfileStage('native-fact-enter');
-    const original = yield* input
-      .readOriginalActionInvocation({
-        actionKey: input.effect.ref.operation.entrypointKey,
-        idempotencyKey: input.effect.ref.effectId,
-        originalPrincipalId: input.originalExecutorPrincipalId,
-        requestHash: input.originalRequestHash,
-      })
-      .pipe(Effect.mapError(symmyJobWorkerUnavailable));
-    if (Option.isNone(original) || original.value.status !== 'succeeded') {
-      yield* traceProfileStage('native-fact-not-succeeded');
-      return yield* symmyJobWorkerUnavailable();
-    }
-    if (input.originalInvocationId !== undefined && input.originalInvocationId !== original.value.actionInvocationId) {
-      return yield* symmyJobWorkerUnavailable();
-    }
-    yield* input.recordInvocationId(original.value.actionInvocationId).pipe(Effect.mapError(symmyJobWorkerUnavailable));
-    yield* traceProfileStage('native-fact-recorded');
-    return result;
-  },
-);
 
 const currentOrganizationIcoTarget = Effect.fn('SymmyPartyCommerceAdapters.currentOrganizationIcoTarget')(
   function* currentOrganizationIcoTarget(
@@ -2236,7 +2224,12 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
         ),
       }),
       Match.exhaustive,
-      Effect.flatMap((result) => captureAcknowledgedNativeInvocation(acknowledgedInput, result)),
+      // The Contact receipt was read under the invocation this attempt already proved and recorded.
+      Effect.flatMap((result) =>
+        settlesFromContactReceipt(selected.tag)
+          ? Effect.succeed(result)
+          : captureAcknowledgedNativeInvocation(acknowledgedInput, result),
+      ),
     );
   },
   (effect, _crypto, _operation, input) =>
@@ -2245,7 +2238,7 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
 
 const recoverGroup = Effect.fn('SymmyPartyCommerceAdapters.recoverGroup')(function* recoverGroup(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'CustomerGroupCreate' | 'CustomerGroupUpdate' }>,
 ) {
   const { source } = intent.payload;
@@ -2322,7 +2315,7 @@ const originalCommandHashMatches = Effect.fn('SymmyPartyCommerceAdapters.origina
 
 const recoverMembership = Effect.fn('SymmyPartyCommerceAdapters.recoverMembership')(function* recoverMembership(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'CustomerGroupMembership' }>,
 ) {
   const payload = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)(intent.payload);
@@ -2381,30 +2374,14 @@ const recoverMembership = Effect.fn('SymmyPartyCommerceAdapters.recoverMembershi
 const recoverOrganizationIco = Effect.fn('SymmyPartyCommerceAdapters.recoverOrganizationIco')(
   function* recoverOrganizationIco(
     crypto: SecureRandom.SecureRandom['Service'],
-    input: SymmyEffectAdapterInput,
+    input: CommittedOwnerInput,
     intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'OrganizationCustomerProfileIco' }>,
   ) {
     const payload = yield* Schema.decodeUnknownEffect(ChangeOrganizationCustomerProfileIcoPayloadSchema)(
       intent.payload,
     );
-    if (input.originalExecutorPrincipalId === undefined || input.originalRequestHash === undefined) {
-      return unavailableRecovery;
-    }
-    const original = yield* input.readOriginalActionInvocation({
-      actionKey: input.effect.ref.operation.entrypointKey,
-      idempotencyKey: input.effect.ref.effectId,
-      originalPrincipalId: input.originalExecutorPrincipalId,
-      requestHash: input.originalRequestHash,
-    });
-    if (
-      Option.isNone(original) ||
-      original.value.status !== 'succeeded' ||
-      (input.originalInvocationId !== undefined && input.originalInvocationId !== original.value.actionInvocationId)
-    ) {
-      return unavailableRecovery;
-    }
     const request = yield* Schema.decodeUnknownEffect(OrganizationCustomerProfileIcoRequestSchema)({
-      actionInvocationId: original.value.actionInvocationId,
+      actionInvocationId: input.committedInvocationId,
       profileRef: payload.profileRef,
     });
     const requestHash = yield* readRequestHash(OrganizationCustomerProfileIcoRequestSchema, request);
@@ -2440,7 +2417,7 @@ const recoverOrganizationIco = Effect.fn('SymmyPartyCommerceAdapters.recoverOrga
     );
     if (
       Option.isNone(ownerInvocation) ||
-      ownerInvocation.value !== original.value.actionInvocationId ||
+      ownerInvocation.value !== input.committedInvocationId ||
       assertion.profileRef.resourceId !== payload.profileRef.resourceId ||
       assertion.profileRef.tenantId !== payload.profileRef.tenantId ||
       assertion.operation !== payload.operation ||
@@ -2467,7 +2444,7 @@ const recoverOrganizationIco = Effect.fn('SymmyPartyCommerceAdapters.recoverOrga
 const sameIcoIntent = Schema.toEquivalence(ChangeCustomerProfileIcoPayloadSchema);
 const recoverIco = Effect.fn('SymmyPartyCommerceAdapters.recoverIco')(function* recoverIco(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'CustomerProfileIco' }>,
 ) {
   const payload = yield* Schema.decodeUnknownEffect(ChangeCustomerProfileIcoPayloadSchema)(intent.payload);
@@ -2534,7 +2511,7 @@ const profilePayloadSchema = Schema.Union([
 const sameProfileIntent = Schema.toEquivalence(profilePayloadSchema);
 const recoverProfileMode = Effect.fn('SymmyPartyCommerceAdapters.recoverProfileMode')(function* recoverProfileMode(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'EnsureRetailProfile' | 'CreateCounterpartyProfile' }>,
   mode: 'RECEIPT' | 'MINIMAL_RECEIPT' | 'ORG_RECEIPT',
 ) {
@@ -2663,7 +2640,7 @@ const recoverProfileMode = Effect.fn('SymmyPartyCommerceAdapters.recoverProfileM
 
 const recoverProfile = Effect.fn('SymmyPartyCommerceAdapters.recoverProfile')(function* recoverProfile(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'EnsureRetailProfile' | 'CreateCounterpartyProfile' }>,
 ) {
   const organization = Match.value(intent).pipe(
@@ -2685,27 +2662,12 @@ const recoverProfile = Effect.fn('SymmyPartyCommerceAdapters.recoverProfile')(fu
 
 const recoverAssignment = Effect.fn('SymmyPartyCommerceAdapters.recoverAssignment')(function* recoverAssignment(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   intent: Extract<
     SymmyPartyCommerceIntent,
     { readonly _tag: 'AssignCustomerPriceGroup' | 'AssignCounterpartyPriceGroup' }
   >,
 ) {
-  if (input.originalExecutorPrincipalId === undefined || input.originalRequestHash === undefined) {
-    return unavailableRecovery;
-  }
-  const original = yield* input.readOriginalActionInvocation({
-    actionKey: input.effect.ref.operation.entrypointKey,
-    idempotencyKey: input.effect.ref.effectId,
-    originalPrincipalId: input.originalExecutorPrincipalId,
-    requestHash: input.originalRequestHash,
-  });
-  if (Option.isNone(original) || original.value.status !== 'succeeded') {
-    return unavailableRecovery;
-  }
-  if (input.originalInvocationId !== undefined && input.originalInvocationId !== original.value.actionInvocationId) {
-    return unavailableRecovery;
-  }
   // The receiving owner derives current recovery Privacy from its immutable original source.
   const originalCommand = Match.value(intent).pipe(
     Match.tag('AssignCustomerPriceGroup', (selected) => ({ _tag: 'RETAIL' as const, payload: selected.payload })),
@@ -2716,7 +2678,7 @@ const recoverAssignment = Effect.fn('SymmyPartyCommerceAdapters.recoverAssignmen
     Match.exhaustive,
   );
   const request = yield* Schema.decodeUnknownEffect(CustomerPriceGroupAssignmentReceiptRequestSchema)({
-    actionInvocationId: original.value.actionInvocationId,
+    actionInvocationId: input.committedInvocationId,
     authorizationSubject: intent.authorizationSubject,
     originalCommand,
     profile: intent.payload.profile,
@@ -2746,7 +2708,7 @@ const recoverAssignment = Effect.fn('SymmyPartyCommerceAdapters.recoverAssignmen
       Effect.fn('SymmyPartyCommerceAdapters.assignmentReceipt')(function* recoveredAssignment(
         found: Extract<CustomerPriceGroupAssignmentReceiptResponse, { readonly _tag: 'COMMITTED' }>,
       ) {
-        if (found.receipt.actionInvocationId !== original.value.actionInvocationId) {
+        if (found.receipt.actionInvocationId !== input.committedInvocationId) {
           return unavailableRecovery;
         }
         return { outcome: yield* outcome(input, changedStatus(found.receipt.changed)), status: 'settled' as const };
@@ -2759,18 +2721,18 @@ const recoverAssignment = Effect.fn('SymmyPartyCommerceAdapters.recoverAssignmen
 
 const recoverSavedAddress = Effect.fn('SymmyPartyCommerceAdapters.recoverSavedAddress')(function* recoverSavedAddress(
   crypto: SecureRandom.SecureRandom['Service'],
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
   intent: Extract<
     SymmyPartyCommerceIntent,
     { readonly _tag: 'AddSavedAddress' | 'UpdateSavedAddress' | 'RemoveSavedAddress' }
   >,
 ) {
   const { profile, source } = intent.payload;
-  if (source === undefined || input.originalInvocationId === undefined || input.originalRequestHash === undefined) {
+  if (source === undefined || input.originalRequestHash === undefined) {
     return unavailableRecovery;
   }
   const request = yield* Schema.decodeUnknownEffect(SavedAddressSourceReceiptRequestSchema)({
-    actionInvocationId: input.originalInvocationId,
+    actionInvocationId: input.committedInvocationId,
     actionKey: input.effect.ref.operation.entrypointKey,
     mode: 'RECEIPT',
     profile,
@@ -2814,7 +2776,7 @@ const recoverSavedAddress = Effect.fn('SymmyPartyCommerceAdapters.recoverSavedAd
           intent.payload.profile,
         );
         if (
-          found.receipt.actionInvocationId !== input.originalInvocationId ||
+          found.receipt.actionInvocationId !== input.committedInvocationId ||
           found.receipt.requestHash !== input.originalRequestHash ||
           found.receipt.operation !== expectedOperation ||
           !Schema.toEquivalence(AddSavedAddressPayloadSchema.fields.profile)(found.receipt.profile, originalProfile) ||
@@ -2835,7 +2797,7 @@ const recoverSavedAddress = Effect.fn('SymmyPartyCommerceAdapters.recoverSavedAd
 const recoverIntent = Effect.fn('SymmyPartyCommerceAdapters.recover')(function* recoverIntent(
   crypto: SecureRandom.SecureRandom['Service'],
   operation: Operation,
-  input: SymmyEffectAdapterInput,
+  input: CommittedOwnerInput,
 ) {
   const normalizedIntent = yield* decodeIntent(input, operation);
   return yield* Match.value(normalizedIntent).pipe(
@@ -2936,6 +2898,7 @@ const recoverWithOriginalCommand = Effect.fn('SymmyPartyCommerceAdapters.recover
     }
     return yield* recoverIntent(crypto, operation, {
       ...input,
+      committedInvocationId: original.invocationId,
       originalInvocationId: original.invocationId,
     });
   },

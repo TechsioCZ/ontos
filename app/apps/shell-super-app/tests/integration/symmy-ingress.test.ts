@@ -1,3 +1,4 @@
+import { SecureRandom } from 'effect/crypto';
 import { ActiveApplicationCompositionUnavailableError } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
@@ -423,6 +424,7 @@ const start = ({
         SymmyIngressDefectLive,
         logger,
         Layer.succeed(FetchHttpClient.Fetch, ownerFetch),
+        SecureRandom.layerWebCrypto,
       ),
     ),
   );
@@ -1902,6 +1904,98 @@ it.effect('answers a saved group key from its admission on a still-configured ro
     const purged = yield* post(['bound-group'], 'purged-group-key');
     expect(purged.status).toBe(403);
     expect(paths).toEqual([`${releasePath}/reads/symmy-route-context`]);
+  }),
+);
+
+it.effect('looks up a native parent by variant SKU and requires a versioned, keyed edit over HTTP', () =>
+  Effect.gen(function* nativeProductExchange() {
+    const path = '/api/symmy/v1/catalog/products';
+    const headers = { 'x-api-key': validKey };
+    const updatedAt = '2026-12-01T10:00:00.000Z';
+    const product = {
+      active: true,
+      archived: false,
+      category: 'Parts',
+      currentPriceMinor: 411,
+      id: 'native',
+      lowStockThreshold: 0,
+      name: 'Group',
+      sku: 'group',
+      taxClassificationCode: 'cz.vat.standard',
+      unit: 'ks',
+      updatedAt,
+      variants: [{ attributes: '', id: 'v1', name: 'M6', sku: '10905404080030' }],
+    };
+    const route = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
+      ...internalRoute,
+      allowedOwnerOperations: [
+        { entrypointKey: 'demo.merchandise.import-source-catalog', moduleId: 'demo.merchandise', schemaVersion: '1' },
+      ],
+    });
+    const requests: unknown[] = [];
+    const ownerFetch: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      requests.push(await request.json());
+      return request.url.endsWith('/reads/demo-catalog-revision')
+        ? Response.json({
+            legalEntityId: route.legalEntityId,
+            products: [product],
+            revision: 3,
+            tenantId: route.tenantId,
+          })
+        : Response.json({ entityIds: [product.id], revision: 4, updatedAt: '2026-12-02T10:00:00.000Z' });
+    };
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          acquireOwnerAssertion: ({ audience }) =>
+            Effect.succeed({
+              apiBaseUrl: moduleReleaseApiBaseUrl(audience, 'fixture-build'),
+              assertion: Redacted.make('native-owner'),
+              compositionRevision: revision,
+            }),
+          acquireRouteAssertion: () =>
+            Effect.succeed({
+              apiBaseUrl,
+              assertion: Redacted.make('native-route'),
+              compositionRevision: revision,
+              route,
+            }),
+          ownerFetch,
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const get = (query: string) => Effect.promise(() => server.request(`${path}?${query}`, { headers, method: 'GET' }));
+    expect((yield* get('sku=bad&productId=native')).status).toBe(400);
+    const lookup = yield* get('sku=10905404080030');
+    expect(lookup.status).toBe(200);
+    expect(yield* Effect.promise(() => lookup.json())).toMatchObject({ products: [product], revision: 3 });
+    const patch = { name: 'Šrouby', variants: [{ id: 'v1', name: 'Šroub M6' }] };
+    const post = (key: Record<string, string>) =>
+      Effect.promise(() =>
+        server.request(`${path}/update-batch`, {
+          body: JSON.stringify({
+            expectedRevision: 3,
+            products: [{ expectedUpdatedAt: updatedAt, patch, productId: product.id }],
+          }),
+          headers: { ...headers, ...key, 'content-type': 'application/json' },
+          method: 'POST',
+        }),
+      );
+    expect((yield* post({})).status).toBe(428);
+    const saved = yield* post({ 'idempotency-key': idempotencyKey });
+    expect(saved.status).toBe(200);
+    expect(yield* Effect.promise(() => saved.json())).toMatchObject({
+      items: [{ entityId: product.id, outcome: 'APPLIED', updatedAt: '2026-12-02T10:00:00.000Z' }],
+    });
+    expect(requests).toMatchObject([
+      { lookup: { sku: '10905404080030' } },
+      {
+        command: { _tag: 'UpdateNativeProduct', expectedUpdatedAt: updatedAt, id: product.id, patch },
+        expectedRevision: 3,
+      },
+    ]);
   }),
 );
 

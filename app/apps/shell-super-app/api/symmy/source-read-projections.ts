@@ -133,8 +133,11 @@ export const requireRouteRead = (scope: SymmySourceReadScope, moduleId: string, 
 /** The company the route is enrolled for, before an owner that holds its data per company is asked for anything. */
 export const requireRouteCompany = (scope: SymmySourceReadScope) =>
   scope.legalEntityId === undefined ? Effect.fail(symmyOwnerReadForbidden) : Effect.succeed(scope.legalEntityId);
-/** The paging and `q` the products read takes. The route has no cursor and no single-record lookup. */
-type ProductsQuery = Pick<ReadQuery, 'limit' | 'offset'> & { readonly q?: string };
+/** Exact record selection is internal to storefront copies, not a public query parameter. */
+type ProductsQuery = Pick<ReadQuery, 'limit' | 'offset'> & {
+  readonly q?: string;
+  readonly sourceRecordIds?: readonly string[];
+};
 const catalogItemsAreValid = (
   result: CatalogSourceProductPageResponse,
   scope: SymmySourceReadScope,
@@ -170,7 +173,8 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
     recordNamespace: scope.sourceNamespace,
     routeScope: scope.sourceRouteId ?? scope.routeId,
   };
-  const raw = query.q === undefined ? page : { ...page, search: query.q };
+  const selected = query.sourceRecordIds === undefined ? page : { ...page, sourceRecordIds: query.sourceRecordIds };
+  const raw = query.q === undefined ? selected : { ...selected, search: query.q };
   const payload = yield* Schema.decodeUnknownEffect(CatalogSourceProductPageRequestSchema)(raw).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
   );
@@ -184,7 +188,16 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
       compositionRevision: assertion.compositionRevision,
     },
   ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
-  if (!catalogItemsAreValid(result, scope, paging)) {
+  const requested = query.sourceRecordIds === undefined ? undefined : new Set(query.sourceRecordIds);
+  if (
+    !catalogItemsAreValid(result, scope, paging) ||
+    (requested !== undefined &&
+      result.items.some(
+        (item) =>
+          !requested.has(item.source.recordId) &&
+          !item.variantSources.some(({ source }) => requested.has(source.recordId)),
+      ))
+  ) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
   return {

@@ -7,7 +7,7 @@ import {
   DemoCatalogRevisionResponseSchema,
   SYMMY_DEMO_CATALOG_IMPORT_WORKLOAD,
 } from '../../shared/apis/demo-catalog-revision.ts';
-import { loadHead } from '../services/merchandise-store.ts';
+import { loadHead, loadNativeProductMatches } from '../services/merchandise-store.ts';
 
 const unavailable = (cause?: unknown) =>
   Object.defineProperty(
@@ -20,21 +20,29 @@ const unavailable = (cause?: unknown) =>
   );
 
 interface RevisionServices {
-  readonly read: Effect.Effect<typeof DemoCatalogRevisionResponseSchema.Type, ReadHandlerUnavailable>;
+  readonly read: (
+    input: typeof DemoCatalogRevisionRequestSchema.Type,
+  ) => Effect.Effect<typeof DemoCatalogRevisionResponseSchema.Type, ReadHandlerUnavailable>;
 }
 
 const services: ReadServiceFactory<RevisionServices> = (transaction, scope) =>
   Effect.succeed({
-    read: Effect.gen(function* revision() {
+    read: Effect.fn('Merchandise.catalogRevision')(function* revision({
+      lookup,
+    }: typeof DemoCatalogRevisionRequestSchema.Type) {
       if (scope.legalEntityId === undefined) {
         return yield* unavailable();
       }
       const store = { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId };
       const head = yield* loadHead(transaction, store).pipe(Effect.mapError(unavailable));
-      return yield* Schema.decodeUnknownEffect(Schema.toType(DemoCatalogRevisionResponseSchema))({
-        ...store,
-        revision: head?.revision ?? 0,
-      }).pipe(Effect.mapError(unavailable));
+      const snapshot = { ...store, revision: head?.revision ?? 0 };
+      const decode = Schema.decodeUnknownEffect(Schema.toType(DemoCatalogRevisionResponseSchema));
+      if (lookup === undefined) {
+        return yield* decode(snapshot).pipe(Effect.mapError(unavailable));
+      }
+      const matches = yield* loadNativeProductMatches(transaction, store, lookup).pipe(Effect.mapError(unavailable));
+      const products = matches.map(({ product }) => ({ ...product, archived: product.demoArchive !== undefined }));
+      return yield* decode({ ...snapshot, products }).pipe(Effect.mapError(unavailable));
     }),
   });
 
@@ -74,6 +82,9 @@ export const demoCatalogRevisionRead = defineRead(
     resultSchema: DemoCatalogRevisionResponseSchema,
     schemaVersion: '1',
   },
-  (_input, context) => context.services.read.pipe(Effect.map((result) => ({ evidence: { resultCount: 1 }, result }))),
+  (input, context) =>
+    context.services
+      .read(input)
+      .pipe(Effect.map((result) => ({ evidence: { resultCount: result.products?.length ?? 1 }, result }))),
   services,
 );

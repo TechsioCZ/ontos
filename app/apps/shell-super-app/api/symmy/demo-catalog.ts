@@ -14,6 +14,7 @@ import type {
   SymmyDemoCategoriesBatchRequest,
   SymmyDemoMediaUploadRequest,
   SymmyDemoProductsBatchRequest,
+  SymmyDemoProductUpdates,
 } from './demo-catalog-contract.ts';
 import type { SymmySourceReadScope } from './source-read-projections.ts';
 import type { SymmyIngressAdmission } from './transport.ts';
@@ -111,13 +112,7 @@ const decodeCommand = (
     Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
   );
 
-interface Applied {
-  readonly entityId: string;
-  readonly image?: string;
-  readonly index: number;
-  readonly outcome: 'APPLIED';
-  readonly revision: number;
-}
+type Applied = (typeof SymmyDemoCatalogBatchResponseSchema.Type)['items'][number];
 
 interface BatchState {
   readonly items: readonly Applied[];
@@ -125,7 +120,7 @@ interface BatchState {
 }
 const batchStartingAt = (revision: number): BatchState => ({ items: [], revision });
 
-const decodeResponse = Schema.decodeUnknownEffect(SymmyDemoCatalogBatchResponseSchema);
+const decodeResponse = Schema.decodeUnknownEffect(Schema.toType(SymmyDemoCatalogBatchResponseSchema));
 const response = (context: SymmyDemoCatalogContext, company: string, items: readonly Applied[], revision: number) =>
   decodeResponse({
     items,
@@ -181,18 +176,17 @@ export const executeSymmyDemoCategoriesBatch = Effect.fn('SymmyDemoCatalog.categ
   return yield* response(context, company, items, revision);
 });
 
-export const executeSymmyDemoProductsBatch = Effect.fn('SymmyDemoCatalog.products')(function* products(
+const validateCatalogFields = Effect.fn('SymmyDemoCatalog.validateFields')(function* validateFields(
   context: SymmyDemoCatalogContext,
-  request: SymmyDemoProductsBatchRequest,
+  products: readonly { readonly categoryId?: string; readonly images?: readonly string[] }[],
 ) {
-  const company = yield* requireScope(context);
   const categoryPrefix = yield* symmyDemoCategoryPrefix(context.scope);
-  if (request.products.some(({ categoryId }) => categoryId !== undefined && !categoryId.startsWith(categoryPrefix))) {
+  if (products.some(({ categoryId }) => categoryId !== undefined && !categoryId.startsWith(categoryPrefix))) {
     return yield* Effect.fail(forbidden);
   }
   const imageHosts = new Set(['www.akros.cz', ...(context.imageHosts ?? [])]);
   if (
-    request.products.some(({ images }) =>
+    products.some(({ images }) =>
       (images ?? []).some((image) => {
         const url = URL.parse(image);
         return (
@@ -205,6 +199,62 @@ export const executeSymmyDemoProductsBatch = Effect.fn('SymmyDemoCatalog.product
   ) {
     return yield* Effect.fail(symmyInvalidProblem);
   }
+  return yield* Effect.void;
+});
+
+export const executeSymmyDemoProductUpdates = Effect.fn('SymmyDemoCatalog.updateProducts')(function* updateProducts(
+  context: SymmyDemoCatalogContext,
+  request: SymmyDemoProductUpdates,
+) {
+  const company = yield* requireScope(context);
+  yield* validateCatalogFields(
+    context,
+    request.products.map(({ patch }) => patch),
+  );
+  const sourceRequestDigest = computeCanonicalValueHash(request);
+  const { items, revision } = yield* Effect.reduce(
+    request.products,
+    () => batchStartingAt(request.expectedRevision),
+    Effect.fn('SymmyDemoCatalog.updateProduct')(function* updateProduct(
+      state,
+      { expectedUpdatedAt, patch, productId },
+      index,
+    ) {
+      const result = yield* write(
+        context,
+        {
+          command: { _tag: 'UpdateNativeProduct', expectedUpdatedAt, id: productId, patch },
+          expectedRevision: state.revision,
+          sourceRequestDigest,
+        },
+        `update-product:${index}`,
+      );
+      if (
+        result.entityIds.length !== 1 ||
+        String(result.entityIds[0]) !== String(productId) ||
+        result.updatedAt === undefined
+      ) {
+        return yield* Effect.fail(symmyUnavailableProblem);
+      }
+      const item: Applied = {
+        entityId: productId,
+        index,
+        outcome: 'APPLIED',
+        revision: result.revision,
+        updatedAt: result.updatedAt,
+      };
+      return { items: [...state.items, item], revision: result.revision };
+    }),
+  );
+  return yield* response(context, company, items, revision);
+});
+
+export const executeSymmyDemoProductsBatch = Effect.fn('SymmyDemoCatalog.products')(function* products(
+  context: SymmyDemoCatalogContext,
+  request: SymmyDemoProductsBatchRequest,
+) {
+  const company = yield* requireScope(context);
+  yield* validateCatalogFields(context, request.products);
   const sourceRequestDigest = computeCanonicalValueHash(request);
   const { items, revision } = yield* Effect.reduce(
     request.products,

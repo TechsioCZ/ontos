@@ -1,7 +1,12 @@
 import { importSourceCatalogActionErrors } from '@app/merchandise/apis/import-source-catalog-action';
 import { DemoCatalogRevisionResponseSchema } from '@app/merchandise/apis/demo-catalog-revision';
 import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
-import { ImportImageUrlSchema } from '@app/merchandise/contracts/import-source-catalog';
+import {
+  ImportImageUrlSchema,
+  NativeNewVariantsSchema,
+  UpdateNativeProductCommandSchema,
+  nativeContentFields,
+} from '@app/merchandise/contracts/import-source-catalog';
 import {
   ApplyCommandPayloadSchema,
   ApplyCreateCategoryCommandSchema,
@@ -43,23 +48,19 @@ export const SymmyDemoProductsBatchRequestSchema = Schema.Struct({
   expectedRevision: revision,
   products: Schema.NonEmptyArray(
     Schema.Struct({
+      ...nativeContentFields,
       active: Schema.Boolean,
       category: product.category,
       categoryCode: Schema.optionalKey(text(100)),
       categoryId: Schema.optionalKey(text(300)),
-      description: product.description,
       images: Schema.optionalKey(Schema.Array(SymmyDemoImageUrlSchema).check(Schema.isMaxLength(20))),
-      /** The product's names in the other shop languages (`en`, `sk`) where the ERP holds them; slugs optional. */
-      localized: product.localized,
       lowStockThreshold: product.lowStockThreshold,
       name: product.name,
       priceMinor: product.priceMinor,
-      published: product.published,
       sku: product.sku,
-      slug: product.slug,
-      stockTracked: product.stockTracked,
       taxClassificationCode: product.taxClassificationCode,
       unit: product.unit,
+      variants: Schema.optionalKey(NativeNewVariantsSchema),
     }).check(
       Schema.makeFilter(({ categoryCode, categoryId }) =>
         categoryCode !== undefined && categoryId !== undefined
@@ -67,9 +68,38 @@ export const SymmyDemoProductsBatchRequestSchema = Schema.Struct({
           : undefined,
       ),
     ),
-  ).check(Schema.isMaxLength(16)),
+  ).check(
+    Schema.isMaxLength(16),
+    Schema.makeFilter((items) => {
+      const skus = items.flatMap(({ sku, variants }) => [sku, ...(variants ?? []).map((item) => item.sku)]);
+      return (
+        new Set(skus.map((sku) => sku.trim().toLowerCase())).size === skus.length ||
+        'Supply distinct product and variant SKUs'
+      );
+    }),
+  ),
 });
 export type SymmyDemoProductsBatchRequest = typeof SymmyDemoProductsBatchRequestSchema.Type;
+
+export { NativeProductLookupSchema as SymmyDemoProductLookupSchema } from '@app/merchandise/apis/demo-catalog-revision';
+const update = UpdateNativeProductCommandSchema.fields;
+export const SymmyDemoProductUpdatesSchema = Schema.Struct({
+  expectedRevision: revision,
+  products: Schema.NonEmptyArray(
+    Schema.Struct({
+      expectedUpdatedAt: update.expectedUpdatedAt,
+      patch: update.patch,
+      productId: update.id,
+    }),
+  ).check(
+    Schema.isMaxLength(16),
+    Schema.makeFilter(
+      (items) =>
+        new Set(items.map(({ productId }) => productId)).size === items.length || 'Edit each product only once',
+    ),
+  ),
+});
+export type SymmyDemoProductUpdates = typeof SymmyDemoProductUpdatesSchema.Type;
 
 export const SymmyDemoMediaUploadRequestSchema = Schema.Struct({
   expectedRevision: revision,
@@ -87,6 +117,7 @@ export const SymmyDemoCatalogBatchResponseSchema = Schema.Struct({
       index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
       outcome: Schema.Literal('APPLIED'),
       revision,
+      updatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
     }),
   ),
   legalEntityId: DemoCatalogRevisionResponseSchema.fields.legalEntityId,

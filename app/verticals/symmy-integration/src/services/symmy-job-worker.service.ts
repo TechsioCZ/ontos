@@ -246,6 +246,45 @@ const adapterOptionalContext = (
   }
   return optionalInput;
 };
+interface OriginalAuthority {
+  readonly canExecuteNewEffects: boolean;
+  /** The claimed effect as stored; a new owner call that is refused has no use for it and reads none. */
+  readonly stored: Option.Option<SymmyExecutionJob['effects'][number]>;
+}
+/** One transaction answers whether the claim may call its owner now and what the effect already recorded. */
+const readOriginalAuthority = Effect.fn('SymmyJobWorker.readOriginalAuthority')(function* originalAuthority(
+  context: OutboxWorkerHandlerContext,
+  job: SymmyExecutionJob,
+  effect: SymmyPinnedEffect,
+  principal: NonNullable<SymmyEffectAdapterInput['principal']>,
+  claimToken: string,
+  version: number,
+  purpose: 'execute' | 'recover',
+) {
+  const persistence = yield* SymmyJobExecutionPersistence;
+  return yield* inScope(
+    context,
+    Effect.fn('SymmyJobWorker.currentOriginalAuthority')(function* currentAuthority(scope) {
+      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
+      const canExecuteNewEffects =
+        principal.tenantId === scope.tenantId &&
+        (yield* scope.readWorkloadPrincipalEligibility({
+          kind: 'integration',
+          principalId: job.originalPrincipalId,
+          workloadKey: submitWorkloadKey,
+        })) &&
+        (yield* store.canExecute(job.jobId, effect.ref.effectId, claimToken, version));
+      const authority: OriginalAuthority = {
+        canExecuteNewEffects,
+        stored:
+          canExecuteNewEffects || purpose === 'recover'
+            ? yield* store.readEffect(job.jobId, effect.ref.effectId)
+            : Option.none(),
+      };
+      return authority;
+    }),
+  );
+});
 const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* adapterInput(
   context: OutboxWorkerHandlerContext,
   job: SymmyExecutionJob,
@@ -253,6 +292,7 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
   principal: SymmyEffectAdapterInput['principal'],
   claimToken: string,
   version: number,
+  authority: OriginalAuthority,
 ): Effect.fn.Return<
   SymmyEffectAdapterInput,
   SymmyJobWorkerError,
@@ -277,33 +317,20 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
     );
   });
 
-  const { canExecuteNewEffects, originalState } = yield* inScope(
-    context,
-    Effect.fn('SymmyJobWorker.currentOriginalAuthority')(function* currentAuthority(scope) {
-      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
-      const saved = Option.getOrUndefined(yield* store.readEffect(job.jobId, effect.ref.effectId));
-      if (
-        saved === undefined ||
-        saved.version !== version ||
-        saved.state !== 'attempting' ||
-        !sameEffect(saved.effect, effect)
-      ) {
-        return yield* symmyJobWorkerUnavailable();
-      }
-      const authorized =
-        (yield* scope.readWorkloadPrincipalEligibility({
-          kind: 'integration',
-          principalId: job.originalPrincipalId,
-          workloadKey: submitWorkloadKey,
-        })) && (yield* store.canExecute(job.jobId, effect.ref.effectId, claimToken, version));
-      return { canExecuteNewEffects: authorized, originalState: saved };
-    }),
-  );
+  const originalState = Option.getOrUndefined(authority.stored);
+  if (
+    originalState === undefined ||
+    originalState.version !== version ||
+    originalState.state !== 'attempting' ||
+    !sameEffect(originalState.effect, effect)
+  ) {
+    return yield* symmyJobWorkerUnavailable();
+  }
   const resolvedEffect = Option.getOrUndefined(originalState.resolvedEffect ?? Option.none());
   const optionalInput = adapterOptionalContext(job, originalState, principal);
   return {
     acceptedPlan: job.plan,
-    canExecuteNewEffects,
+    canExecuteNewEffects: authority.canExecuteNewEffects,
     context,
     dependencies: dependenciesFor(job, effect),
     effect: resolvedEffect ?? effect,
@@ -399,27 +426,9 @@ const executeNewEffect = Effect.fn('SymmyJobWorker.executeNewEffect')(function* 
 ) {
   // One resolved system principal and eligibility check serves every effect of the delivery.
   const principal = yield* readPrincipal;
-  const allowed = yield* inScope(
-    context,
-    Effect.fn('SymmyJobWorker.authorizeOriginal')(function* authorizeOriginal(scope) {
-      if (principal.tenantId !== scope.tenantId) {
-        return false;
-      }
-      const persistence = yield* SymmyJobExecutionPersistence;
-      const originalEligible = yield* scope.readWorkloadPrincipalEligibility({
-        kind: 'integration',
-        principalId: job.originalPrincipalId,
-        workloadKey: submitWorkloadKey,
-      });
-      return (
-        originalEligible &&
-        (yield* persistence
-          .storeFor(scope.routineInvoker, scope.tenantId)
-          .canExecute(job.jobId, effect.ref.effectId, claimToken, version))
-      );
-    }),
-  );
-  if (!allowed) {
+  // Read after any recovery and immediately before the owner call: an authority recovery saw is never reused here.
+  const authority = yield* readOriginalAuthority(context, job, effect, principal, claimToken, version, 'execute');
+  if (!authority.canExecuteNewEffects) {
     if (!recovering) {
       yield* inScope(
         context,
@@ -435,7 +444,10 @@ const executeNewEffect = Effect.fn('SymmyJobWorker.executeNewEffect')(function* 
     return yield* symmyJobWorkerUnavailable();
   }
   const { adapter, input } = yield* Effect.all(
-    { adapter: adapterFor(effect), input: makeAdapterInput(context, job, effect, principal, claimToken, version) },
+    {
+      adapter: adapterFor(effect),
+      input: makeAdapterInput(context, job, effect, principal, claimToken, version, authority),
+    },
     { concurrency: 2 },
   );
   return yield* adapter.execute(input).pipe(Effect.flatMap((outcome) => checkedOutcome(effect, outcome)));
@@ -455,7 +467,8 @@ const recoverOrExecute = Effect.fn('SymmyJobWorker.recoverOrExecute')(function* 
       { adapter: adapterFor(effect), principal: readPrincipal },
       { concurrency: 2 },
     );
-    const input = yield* makeAdapterInput(context, job, effect, principal, claimToken, version);
+    const authority = yield* readOriginalAuthority(context, job, effect, principal, claimToken, version, 'recover');
+    const input = yield* makeAdapterInput(context, job, effect, principal, claimToken, version, authority);
     const recovered = yield* adapter.recover(input);
     if (recovered.status === 'settled') {
       return yield* checkedOutcome(effect, recovered.outcome);
@@ -810,6 +823,7 @@ const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function
   jobId: string,
   current: SymmyExecutionJob,
   refreshedIds: ReadonlySet<string>,
+  attempted: ReadonlySet<string>,
 ): Effect.fn.Return<Option.Option<SymmyExecutionJob>, SymmyJobExecutionStoreError> {
   const narrow = yield* store.readEffectStates(jobId);
   if (Option.isNone(narrow) || narrow.value.length !== current.effects.length) {
@@ -819,6 +833,16 @@ const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function
   if (updateById.size !== narrow.value.length) {
     return Option.none<SymmyExecutionJob>();
   }
+  // Only a step still to run, or a step it depends on, is read beyond its outcome, state and version from here on.
+  const needed = new Set<string>();
+  for (const { effect, state } of current.effects) {
+    if (state !== 'settled' && !attempted.has(effect.ref.effectId)) {
+      needed.add(effect.ref.effectId);
+      for (const dependency of dependenciesFor(current, effect)) {
+        needed.add(dependency.effect.ref.effectId);
+      }
+    }
+  }
   const changed: SymmyExecutionJob['effects'][number][] = [];
   for (const saved of current.effects) {
     const effectId = String(saved.effect.ref.effectId);
@@ -826,12 +850,15 @@ const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function
     if (update === undefined) {
       return Option.none<SymmyExecutionJob>();
     }
-    if (update.version !== saved.version || update.state !== saved.state || refreshedIds.has(effectId)) {
+    if (
+      needed.has(effectId) &&
+      (update.version !== saved.version || update.state !== saved.state || refreshedIds.has(effectId))
+    ) {
       changed.push(saved);
     }
   }
-  // Owner receipts and invocation identity are written while the effect runs, so a changed effect needs its full
-  // mutable state for later waves that depend on it. Unchanged effects keep the compact refresh.
+  // Owner receipts and invocation identity are written while the effect runs, so a changed effect a later wave uses
+  // needs its full mutable state. Every other effect keeps the compact refresh.
   const full = yield* Effect.forEach(changed, (saved) => store.readEffect(jobId, saved.effect.ref.effectId), {
     concurrency: READY_EFFECT_CONCURRENCY,
   });
@@ -905,7 +932,13 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   const refreshedIds = new Set(ready.map(({ effect }) => String(effect.ref.effectId)));
   const loaded = yield* Effect.result(
     inScope(context, (scope) =>
-      readRefreshedWave(persistence.storeFor(scope.routineInvoker, scope.tenantId), jobId, state.current, refreshedIds),
+      readRefreshedWave(
+        persistence.storeFor(scope.routineInvoker, scope.tenantId),
+        jobId,
+        state.current,
+        refreshedIds,
+        attempted,
+      ),
     ),
   );
   if (Result.isFailure(loaded)) {

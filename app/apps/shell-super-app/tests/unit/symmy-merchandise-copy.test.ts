@@ -1,8 +1,14 @@
 import {
+  CatalogSourceProductPageRequestSchema,
   CatalogSourceProductPageResponseSchema,
   CatalogSourceProductPageForbiddenProblemSchema,
 } from '@app/catalog/api/catalog-source-product-page';
-import { CatalogVariantStockPositionSchema } from '@app/inventory/api/catalog-variant-on-hand-page';
+import {
+  CatalogVariantOnHandPageRequestSchema,
+  CatalogVariantStockPositionSchema,
+} from '@app/inventory/api/catalog-variant-on-hand-page';
+import { ApplyUpsertSourceProductCommandSchema } from '@app/merchandise/contracts/apply-command';
+import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { Effect, Redacted, Schema } from 'effect';
@@ -11,6 +17,7 @@ import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
 import {
   copySymmyProductsToMerchandise,
+  copySymmyStockToMerchandise,
   scheduleSymmyMerchandiseCopy,
   symmyNetPricesOf,
   symmyStockObservations,
@@ -757,3 +764,303 @@ it.effect('fails closed before sending owner requests when runtime identifiers a
     expect(current.requests).toEqual([]);
   }),
 );
+
+const UpsertWriteSchema = Schema.Struct({ command: ApplyUpsertSourceProductCommandSchema });
+interface OwnedProduct {
+  readonly code: string;
+  price: string;
+  sku: string;
+  stock: string;
+}
+const uuidOf = (kind: number, index: number) =>
+  `${String(kind).repeat(8)}-0000-4000-8000-${String(index).padStart(12, '0')}`;
+const ownedProducts = (count: number): OwnedProduct[] =>
+  Array.from({ length: count }, (_, index) => ({
+    code: `P-${String(index).padStart(4, '0')}`,
+    price: '10',
+    sku: `SKU-${String(index).padStart(4, '0')}`,
+    stock: '1',
+  }));
+
+/**
+ * Catalog, Pricing, Inventory and the shop over one set of products, counting what a copy asks Catalog for. Each
+ * `catalogue` has its own product ids: a sweep leaves a product to the targeted copy of it this process made meanwhile.
+ */
+const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
+  const productIdOf = (index: number) => uuidOf(3, catalogue * 10_000 + index);
+  const unitRef = {
+    moduleId: 'commerce.catalog',
+    resourceId: uuidOf(5, 1),
+    resourceType: 'commerce.catalog.product-unit',
+    tenantId,
+  };
+  const inventoryRef = (kind: string, index: number) => ({
+    moduleId: 'commerce.inventory',
+    resourceId: uuidOf(6, index),
+    resourceType: `commerce.inventory.${kind}`,
+    tenantId,
+  });
+  const enrolled = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
+    ...Schema.encodeSync(SymmyRouteContextResponseSchema)(route),
+    inventorySource: {
+      customerConfigurationId: 'copy-configuration',
+      externalScope: 'copy-scope',
+      issuer: { backendId: 'copy-backend', backendKind: 'external_business_system' },
+      locations: [{ locationKey: 'main', stockLocationRef: inventoryRef('stock-location', 1) }],
+      namespace: 'copy-inventory',
+      policyRef: inventoryRef('source-provisioning-policy', 1),
+      unitRef,
+    },
+  });
+  const correlation = {
+    issuerId: route.issuerId,
+    mappingRevision: 'mapping-1',
+    recordNamespace: route.sourceNamespace,
+    routeScope: route.sourceRouteId ?? route.routeId,
+  };
+  /** Per Catalog request: the source records it names (0: it asks for every product) and the products answered. */
+  const catalogReads: { readonly named: number; readonly products: number }[] = [];
+  const writes: { readonly code: string; readonly price: unknown; readonly sku: string; readonly stock: unknown }[] =
+    [];
+  const twoWritten = Promise.withResolvers<null>();
+  const held = { entered: Promise.withResolvers<null>(), prices: false };
+  const at0 = (variant: string) => products[Number(variant.slice(-12))];
+
+  const catalogPage = (input: typeof CatalogSourceProductPageRequestSchema.Type) => {
+    const records = new Set<string>(input.sourceRecordIds);
+    const matching = [...products.entries()].filter(
+      ([, { code }]) =>
+        input.sourceRecordIds === undefined ||
+        records.has(`product:erpId:${code}`) ||
+        records.has(`variant:variantId:${code}-V1`),
+    );
+    const page = matching.slice(input.offset, input.offset + input.limit);
+    catalogReads.push({ named: records.size, products: page.length });
+    return {
+      count: matching.length,
+      items: page.map(([index, { code, sku }]) => {
+        const productRef = {
+          moduleId: 'commerce.catalog',
+          resourceId: productIdOf(index),
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        };
+        const id = uuidOf(4, index);
+        return {
+          entityKind: 'PRODUCT',
+          localizedDescriptions: [],
+          localizedNames: [],
+          originalActionInvocationId: uuidOf(9, index),
+          product: {
+            catalogReady: true,
+            createdAt: at,
+            lifecycle: 'ACTIVE',
+            name: code,
+            productRef,
+            revision: 1,
+            updatedAt: at,
+            variants: [
+              {
+                lifecycle: 'ACTIVE',
+                productRef,
+                variantId: id,
+                variantRef: { ...productRef, resourceId: id, resourceType: 'commerce.catalog.variant' },
+              },
+            ],
+          },
+          source: { ...correlation, recordId: `product:erpId:${code}` },
+          variantId: id,
+          variantSources: [
+            { sku, source: { ...correlation, recordId: `variant:variantId:${code}-V1` }, variantId: id },
+          ],
+        };
+      }),
+    };
+  };
+  const pricePage = (input: typeof CatalogPagePricesRequestSchema.Type) => ({
+    _tag: 'CATALOG_PAGE_PRICED',
+    effectiveAt: at,
+    prices: input.items.map((item) => ({
+      ...item,
+      _tag: 'PRICE_FOUND',
+      channelId: 'B2C',
+      priceGroupSelector: { kind: 'NO_GROUP' },
+      priceRef: {
+        moduleId: 'commerce.pricing',
+        resourceId: uuidOf(7, 1),
+        resourceType: 'commerce.pricing.price',
+        tenantId,
+      },
+      priceRevision: {
+        effectiveFrom: at,
+        monetaryAmount: { amount: at0(item.catalogSelection.variantRef.resourceId)?.price, currencyCode: 'CZK' },
+        monetaryBoundary: 'PRE_TAX',
+        revision: 1,
+        revisionId: uuidOf(7, 2),
+      },
+      quantityTiers: { _tag: 'QUANTITY_TIERS_CURRENT', tiers: [] },
+    })),
+  });
+  const onHandPage = (input: typeof CatalogVariantOnHandPageRequestSchema.Type) => ({
+    backend: { backendId: 'copy-backend', kind: 'external_business_system' },
+    customerConfigurationId: input.customerConfigurationId,
+    items: input.variantRefs.map((variantRef) => {
+      const quantity = { amount: at0(variantRef.resourceId)?.stock, unitRef };
+      return {
+        outcome: 'ON_HAND',
+        positions: [
+          {
+            onHand: { _tag: 'OWNER_RECORDED', observedAt: at, quantity },
+            positionRef: inventoryRef('stock-position', 1),
+            stockLocation: { displayName: 'Main', ref: inventoryRef('stock-location', 1) },
+          },
+        ],
+        stockItem: {
+          bindingRef: inventoryRef('catalog-to-stock-binding', 1),
+          exactSelectionMeaning: { id: variantRef.resourceId, kind: 'PRODUCT_VARIANT' },
+          stockItemRef: inventoryRef('stock-item', 1),
+          unitRef,
+        },
+        total: quantity,
+        variantRef,
+      };
+    }),
+    purpose: 'INFORMATIONAL_DISPLAY',
+    sharingEligibility: 'NOT_EVALUATED',
+  });
+  const answer = async (request: Request) => {
+    const { pathname } = new URL(request.url);
+    const body: unknown = await request.json();
+    if (pathname.endsWith('/reads/catalog-source-product-page')) {
+      return catalogPage(Schema.decodeUnknownSync(CatalogSourceProductPageRequestSchema)(body));
+    }
+    if (pathname.endsWith('/reads/external-price-source-scopes')) {
+      const scope = { channelId: 'B2C', currencyCode: 'CZK', marketId: 'cz' };
+      return { scopes: [{ ...scope, unitId: unitRef.resourceId, unitQuantity: '1' }] };
+    }
+    if (pathname.endsWith('/reads/catalog-page-prices')) {
+      const page = pricePage(Schema.decodeUnknownSync(CatalogPagePricesRequestSchema)(body));
+      if (held.prices) {
+        held.prices = false;
+        held.entered.resolve(null);
+        return await Promise.withResolvers<null>().promise;
+      }
+      return page;
+    }
+    if (pathname.endsWith('/reads/catalog-variant-on-hand-page')) {
+      return onHandPage(Schema.decodeUnknownSync(CatalogVariantOnHandPageRequestSchema)(body));
+    }
+    if (pathname.endsWith('/reads/symmy-variant-sales-terms')) {
+      return { items: [] };
+    }
+    const { command } = Schema.decodeUnknownSync(UpsertWriteSchema)(body);
+    const [variant] = command.variants;
+    assert.isOk(variant);
+    writes.push({
+      code: command.erpCode,
+      price: variant.priceNetMinor,
+      sku: variant.sku,
+      stock: variant.stockOnHand,
+    });
+    if (writes.length === 2) {
+      twoWritten.resolve(null);
+    }
+    return { entityIds: ['native'], revision: 1 };
+  };
+  const fakeFetch: typeof fetch = (input, init) => answer(new Request(input, init)).then((body) => Response.json(body));
+  let identifiers = 0;
+  const admission: SymmyIngressAdmission = {
+    ...assertion('symmy-integration'),
+    acquireOwnerAssertion: ({ audience }) => Effect.succeed(assertion(audience)),
+    acquireRouteAssertion: () => Effect.succeed({ ...assertion('symmy-integration'), route: enrolled }),
+    newRequestIdentifier: Effect.sync(() => {
+      identifiers += 1;
+      return `owners-${String(identifiers)}`;
+    }),
+  };
+  const copy = (codes?: readonly string[]) =>
+    copySymmyProductsToMerchandise(admission, codes === undefined ? undefined : new Set(codes)).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+    );
+  return { admission, catalogReads, copy, fakeFetch, held, twoWritten, writes };
+};
+
+it.effect('reads only the named product of a large catalogue, always with its current SKU, price and stock', () =>
+  Effect.gen(function* copyOneOfMany() {
+    const products = ownedProducts(1200);
+    const owners = ownersOf(products, 1);
+    yield* owners.copy(['P-0700-V1']);
+    const [changed] = products.slice(700);
+    assert.isOk(changed);
+    Object.assign(changed, { price: '12.5', sku: 'SKU-NEW', stock: '0' });
+    yield* owners.copy(['P-0700', 'P-0700-V1', 'SKU-NEW']);
+    // One request and one product each time; reading the whole catalogue takes twelve requests and 1,200 products.
+    expect(owners.catalogReads).toEqual([
+      { named: 6, products: 1 },
+      { named: 18, products: 1 },
+    ]);
+    expect(owners.writes).toEqual([
+      { code: 'P-0700', price: 1000, sku: 'SKU-0700', stock: 1 },
+      { code: 'P-0700', price: 1250, sku: 'SKU-NEW', stock: 0 },
+    ]);
+  }),
+);
+
+it.effect('names at most 100 codes per Catalog read and copies a product named in two reads once', () =>
+  Effect.gen(function* copyManyCodes() {
+    const owners = ownersOf(ownedProducts(300), 2);
+    const products = Array.from({ length: 100 }, (_, index) => `P-${String(index).padStart(4, '0')}`);
+    yield* owners.copy([...products, 'P-0000-V1', 'P-0200-V1', 'UNKNOWN']);
+    expect(owners.catalogReads).toEqual([
+      { named: 600, products: 100 },
+      { named: 18, products: 2 },
+    ]);
+    expect(owners.writes.map(({ code }) => code)).toEqual([...products, 'P-0200']);
+  }),
+);
+
+it.effect('leaves out a code no source record id can hold instead of failing the copy of the others', () =>
+  Effect.gen(function* copyBesideOverlongCode() {
+    const owners = ownersOf(ownedProducts(3), 3);
+    yield* owners.copy(['x'.repeat(300)]);
+    expect(owners.catalogReads).toEqual([]);
+    yield* owners.copy(['x'.repeat(300), 'P-0001']);
+    expect(owners.catalogReads).toEqual([{ named: 6, products: 1 }]);
+    expect(owners.writes.map(({ code }) => code)).toEqual(['P-0001']);
+  }),
+);
+
+it.effect('still pages through every product in a full sweep', () =>
+  Effect.gen(function* sweepAll() {
+    const owners = ownersOf(ownedProducts(101), 4);
+    yield* owners.copy();
+    expect(owners.catalogReads).toEqual([
+      { named: 0, products: 100 },
+      { named: 0, products: 1 },
+    ]);
+    expect(owners.writes).toHaveLength(101);
+  }),
+);
+
+it.effect('merges a stock import that lands while a copy is reading and writes only the newest stock', () => {
+  const products = ownedProducts(1200);
+  const owners = ownersOf(products, 5);
+  return Effect.gen(function* copyLateStock() {
+    owners.held.prices = true;
+    yield* copySymmyStockToMerchandise(owners.admission, ['P-0001-V1']);
+    yield* Effect.promise(() => owners.held.entered.promise);
+    for (const product of products.slice(1, 3)) {
+      product.stock = '8';
+    }
+    yield* copySymmyStockToMerchandise(owners.admission, ['P-0002-V1']);
+    yield* Effect.promise(() => owners.twoWritten.promise);
+    expect(owners.catalogReads).toEqual([
+      { named: 6, products: 1 },
+      { named: 12, products: 2 },
+    ]);
+    expect(owners.writes).toEqual([
+      { code: 'P-0001', price: 1000, sku: 'SKU-0001', stock: 8 },
+      { code: 'P-0002', price: 1000, sku: 'SKU-0002', stock: 8 },
+    ]);
+  }).pipe(Effect.provideService(FetchHttpClient.Fetch, owners.fakeFetch));
+});

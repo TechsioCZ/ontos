@@ -319,22 +319,24 @@ export const catalogSourceProductsForScope = (
           .orderBy(asc(catalogSourceCorrelations.recordId))
           .limit(input.operation === 'LIST' ? input.limit + 1 : 1)
           .pipe(Effect.mapError(unavailable)),
-      variants: (input: SourceQualifier, productId: string) =>
-        transaction
-          .select()
-          .from(catalogSourceCorrelations)
-          .where(
-            and(
-              eq(catalogSourceCorrelations.tenantId, scope.tenantId),
-              eq(catalogSourceCorrelations.issuerId, input.issuerId),
-              eq(catalogSourceCorrelations.routeScope, input.routeScope),
-              eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
-              eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
-              eq(catalogSourceCorrelations.productId, productId),
-            ),
-          )
-          .orderBy(asc(catalogSourceCorrelations.recordId))
-          .pipe(Effect.mapError(unavailable)),
+      variants: (input: SourceQualifier, productIds: readonly string[]) =>
+        productIds.length === 0
+          ? Effect.succeed([])
+          : transaction
+              .select()
+              .from(catalogSourceCorrelations)
+              .where(
+                and(
+                  eq(catalogSourceCorrelations.tenantId, scope.tenantId),
+                  eq(catalogSourceCorrelations.issuerId, input.issuerId),
+                  eq(catalogSourceCorrelations.routeScope, input.routeScope),
+                  eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
+                  eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
+                  inArray(catalogSourceCorrelations.productId, [...productIds]),
+                ),
+              )
+              .orderBy(asc(catalogSourceCorrelations.recordId))
+              .pipe(Effect.mapError(unavailable)),
     })),
   );
 
@@ -344,13 +346,37 @@ export const containsPattern = (text: string) => {
   return `%${literal}%`;
 };
 
-const sourceProductsMatching = (tenantId: string, input: CatalogSourceProductPageRequest) =>
+const sourceProductsMatching = (
+  transaction: Parameters<ReadServiceFactory<void>>[0],
+  tenantId: string,
+  input: CatalogSourceProductPageRequest,
+) =>
   and(
     eq(catalogSourceCorrelations.tenantId, tenantId),
     eq(catalogSourceCorrelations.issuerId, input.issuerId),
     eq(catalogSourceCorrelations.routeScope, input.routeScope),
     eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
     eq(catalogSourceCorrelations.entityKind, 'PRODUCT'),
+    // Use the source correlation primary key for both kinds. The outer query pages complete parents, even if
+    // several of their variants matched. Both sides are qualified: another issuer's key must not select a parent.
+    input.sourceRecordIds === undefined
+      ? undefined
+      : inArray(
+          catalogSourceCorrelations.productId,
+          transaction
+            .select({ productId: catalogSourceCorrelations.productId })
+            .from(catalogSourceCorrelations)
+            .where(
+              and(
+                eq(catalogSourceCorrelations.tenantId, tenantId),
+                eq(catalogSourceCorrelations.issuerId, input.issuerId),
+                eq(catalogSourceCorrelations.routeScope, input.routeScope),
+                eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
+                inArray(catalogSourceCorrelations.entityKind, ['PRODUCT', 'VARIANT']),
+                inArray(catalogSourceCorrelations.recordId, [...input.sourceRecordIds]),
+              ),
+            ),
+        ),
     input.search === undefined
       ? undefined
       : or(
@@ -380,7 +406,7 @@ export const catalogSourceProductPageForScope = (
           .select({ total: count() })
           .from(catalogSourceCorrelations)
           .innerJoin(products, sourceProductOf)
-          .where(sourceProductsMatching(scope.tenantId, input))
+          .where(sourceProductsMatching(transaction, scope.tenantId, input))
           .pipe(Effect.mapError(unavailable), Effect.flatMap(onlyTotal)),
       getCurrent,
       // Only current SET facts of the already-qualified page products (a removed locale has no texts); a locale may hold a
@@ -410,7 +436,7 @@ export const catalogSourceProductPageForScope = (
           .select(getTableColumns(catalogSourceCorrelations))
           .from(catalogSourceCorrelations)
           .innerJoin(products, sourceProductOf)
-          .where(sourceProductsMatching(scope.tenantId, input))
+          .where(sourceProductsMatching(transaction, scope.tenantId, input))
           .orderBy(asc(catalogSourceCorrelations.recordId))
           .limit(input.limit)
           .offset(input.offset)

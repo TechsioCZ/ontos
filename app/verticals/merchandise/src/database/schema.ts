@@ -155,6 +155,13 @@ export const productVariants = merchandiseSchema.table.withRLS(
   },
   (table) => [
     primaryKey({ columns: [table.tenantId, table.legalEntityId, table.productId, table.position] }),
+    // Both product imports and native lookups resolve a card SKU to its parent within this company.
+    index('demo_merchandise_variants_sku').on(
+      table.tenantId,
+      table.legalEntityId,
+      sql`lower(trim(${table.sku}))`,
+      table.productId,
+    ),
     index('demo_merchandise_variants_id').on(table.tenantId, table.legalEntityId, table.productId, table.variantId),
     // The staff read's missing-gross probe reads this partial index instead of every variant of the company.
     index('demo_merchandise_variants_gross_missing')

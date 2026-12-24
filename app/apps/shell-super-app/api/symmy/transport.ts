@@ -134,12 +134,15 @@ import {
   SymmyDemoCategoriesBatchRequestSchema,
   SymmyDemoMediaUploadRequestSchema,
   SymmyDemoProductsBatchRequestSchema,
+  SymmyDemoProductLookupSchema,
+  SymmyDemoProductUpdatesSchema,
 } from './demo-catalog-contract.ts';
 import { readSymmyDemoCatalogRevision } from './demo-catalog-revision.ts';
 import {
   executeSymmyDemoCategoriesBatch,
   executeSymmyDemoMediaUpload,
   executeSymmyDemoProductsBatch,
+  executeSymmyDemoProductUpdates,
   importSourceCatalogActionErrors,
 } from './demo-catalog.ts';
 import type { SymmyDemoCatalogContext } from './demo-catalog.ts';
@@ -841,6 +844,31 @@ const stockRequest = (
 
 export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthenticationApi, 'symmy', (group) =>
   group
+    .handle('demoCatalogLookup', ({ query, request }) =>
+      handleDemoExchange({
+        mode: 'read',
+        payload: query,
+        payloadSchema: SymmyDemoProductLookupSchema,
+        problems: demoReadProblems,
+        request,
+        routeKey: 'productsBatch',
+        run: (context) => readSymmyDemoCatalogRevision(context, query),
+        success: SymmyDemoCatalogRevisionResponseSchema,
+      }),
+    )
+    .handle('demoCatalogUpdates', ({ headers, payload, request }) =>
+      handleDemoExchange({
+        idempotencyKey: headers['idempotency-key'],
+        mode: 'write',
+        payload,
+        payloadSchema: SymmyDemoProductUpdatesSchema,
+        problems: demoCatalogProblems,
+        request,
+        routeKey: 'productsBatch',
+        run: (context: SymmyDemoCatalogContext) => executeSymmyDemoProductUpdates(context, payload),
+        success: SymmyDemoCatalogBatchResponseSchema,
+      }),
+    )
     .handle('demoCatalogRevision', ({ request }) =>
       handleDemoExchange({
         mode: 'read',

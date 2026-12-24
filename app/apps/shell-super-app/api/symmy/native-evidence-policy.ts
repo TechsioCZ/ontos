@@ -97,8 +97,10 @@ const purposeByMode = {
 } as const satisfies Record<(typeof symmyRouteInventory)[keyof typeof symmyRouteInventory]['mode'], WorkloadPurpose>;
 /** Demo endpoints act under the enrolled route whose scoped owner assertion they acquire. */
 const demoEndpointRoutes = {
+  demoCatalogLookup: 'productsBatch',
   demoCatalogProducts: 'productsBatch',
   demoCatalogRevision: 'productsBatch',
+  demoCatalogUpdates: 'productsBatch',
   demoCategories: 'productsBatch',
   demoMedia: 'productsBatch',
   demoOrder: 'adminProducts',

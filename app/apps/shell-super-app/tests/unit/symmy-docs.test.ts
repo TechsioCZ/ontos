@@ -8,6 +8,7 @@ import {
   SymmyDemoCategoriesBatchRequestSchema,
   SymmyDemoMediaUploadRequestSchema,
   SymmyDemoProductsBatchRequestSchema,
+  SymmyDemoProductUpdatesSchema,
 } from '../../api/symmy/demo-catalog-contract.ts';
 import { SymmyDemoOrderErpImportRequestSchema } from '../../api/symmy/demo-orders-contract.ts';
 import {
@@ -69,6 +70,9 @@ describe('Symmy API documentation', () => {
       ),
     ).toBe(true);
     expect(
+      accepted(SymmyDemoProductUpdatesSchema, symmyDocumentedRoutes.demoCatalogUpdates.requestExamples.update.value),
+    ).toBe(true);
+    expect(
       accepted(SymmyDemoMediaUploadRequestSchema, symmyDocumentedRoutes.demoMedia.requestExamples.image.value),
     ).toBe(true);
     for (const example of Object.values(symmyDocumentedRoutes.demoOrderErpImport.requestExamples)) {
@@ -109,6 +113,8 @@ describe('Symmy API documentation', () => {
         '/api/symmy/v1/orders/{id}/erp-documents',
         '/api/symmy/v1/categories/batch',
         '/api/symmy/v1/catalog/products/batch',
+        '/api/symmy/v1/catalog/products',
+        '/api/symmy/v1/catalog/products/update-batch',
         '/api/symmy/v1/products/media',
         '/api/symmy/v1/catalog/revision',
       ].toSorted(),

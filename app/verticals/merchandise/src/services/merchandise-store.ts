@@ -1578,7 +1578,7 @@ const slugMatches = (pattern: string): SQL =>
     where lower(localized_name.value->>'slug') like ${pattern})
     or ${formerSlugLike(productFormerSlugs, pattern)})`;
 
-const productKeyFilters = (keys: WorkingSetRequest['productKeys']): SQL[] => {
+const productKeyFilters = (db: MerchandiseDb, scope: StoreScope, keys: WorkingSetRequest['productKeys']): SQL[] => {
   const filters: SQL[] = [];
   if (keys?.sku !== undefined) {
     filters.push(eq(products.skuKey, skuKeyOf(keys.sku)));
@@ -1587,11 +1587,16 @@ const productKeyFilters = (keys: WorkingSetRequest['productKeys']): SQL[] => {
     const skuKeys = [...new Set(keys.skus.map(skuKeyOf))];
     filters.push(inArray(products.skuKey, skuKeys));
     const normalizedSku = sql`lower(trim(${productVariants.sku}))`;
-    filters.push(sql`exists (select 1 from ${productVariants}
-      where ${productVariants.tenantId} = ${products.tenantId}
-        and ${productVariants.legalEntityId} = ${products.legalEntityId}
-        and ${productVariants.productId} = ${products.id}
-        and ${inArray(normalizedSku, skuKeys)})`);
+    // Resolve matching parent IDs once, not once per candidate product. Keep both sides company scoped.
+    filters.push(
+      inArray(
+        products.id,
+        db
+          .select({ productId: productVariants.productId })
+          .from(productVariants)
+          .where(and(whereScope(productVariants, scope), inArray(normalizedSku, skuKeys))),
+      ),
+    );
   }
   if (keys?.slug !== undefined) {
     filters.push(slugMatches(likeEscape(keys.slug.trim().toLowerCase())));
@@ -1600,6 +1605,21 @@ const productKeyFilters = (keys: WorkingSetRequest['productKeys']): SQL[] => {
     filters.push(slugMatches(`${likeEscape(prefix.toLowerCase())}%`));
   }
   return filters;
+};
+
+/** A second holder is enough to report an ambiguous SKU; never choose one silently. */
+export const loadNativeProductMatches = (
+  db: MerchandiseDb,
+  scope: StoreScope,
+  lookup: { readonly productId?: string; readonly sku?: string },
+) => {
+  if (lookup.productId !== undefined) {
+    return loadProducts(db, scope, eq(products.id, lookup.productId), { limit: 1 });
+  }
+  if (lookup.sku === undefined) {
+    return Effect.succeed([]);
+  }
+  return loadProducts(db, scope, or(...productKeyFilters(db, scope, { skus: [lookup.sku] })), { limit: 2 });
 };
 
 const categoryIdsForWorkingSet = (request: WorkingSetRequest, loadedProducts: readonly Product[]) => {
@@ -1797,7 +1817,7 @@ export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(funct
       ...dependents.productIds,
     ]),
   ];
-  const keyFilters = productKeyFilters(request.productKeys);
+  const keyFilters = productKeyFilters(db, scope, request.productKeys);
   const productFilters = [...(productIds.length === 0 ? [] : [inArray(products.id, productIds)]), ...keyFilters];
   const loaded = productFilters.length === 0 ? [] : yield* loadProducts(db, scope, or(...productFilters));
   const movementRows =

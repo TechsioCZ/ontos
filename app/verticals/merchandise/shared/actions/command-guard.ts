@@ -140,7 +140,8 @@ export const withCommandGuard =
     handler: (payload: Payload, context: Context) => Effect.Effect<Success, Failure, Requirements>,
   ) =>
   (payload: Payload, context: Context): Effect.Effect<Success, Failure | MerchandisePermissionDenied, Requirements> =>
-    (Predicate.isTagged(payload.command, 'UpsertSourceProduct')
+    (Predicate.isTagged(payload.command, 'UpsertSourceProduct') ||
+    Predicate.isTagged(payload.command, 'UpdateNativeProduct')
       ? Effect.fail(
           new MerchandisePermissionDenied({
             code: 'merchandise_permission_denied',

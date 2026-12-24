@@ -135,6 +135,7 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       StartStorefrontPayment: () => NOTHING,
       SyncTaxRates: () => NOTHING,
       UpdateCategory: () => NOTHING,
+      UpdateNativeProduct: (value) => ({ ...NOTHING, productIds: [value.id] }),
       UpdateProduct: (value) => ({ ...NOTHING, productIds: [value.id] }),
       UpsertSourceProduct: () => ({ ...NOTHING, productIds: ids }),
     }),

@@ -389,3 +389,53 @@ it.effect('keeps the source create immutable while Czech localized facts change 
     .pipe(Effect.provide(NodeCrypto.layer))
     .pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );
+
+it.effect(
+  'selects only the requested source parents for count and page, and reads all their variant bindings once',
+  () =>
+    Effect.gen(function* targetedPage() {
+      const record = 'variant:variantId:123';
+      const second = '33333333-3333-4333-8333-333333333334';
+      let statements = 0;
+      yield* withSourceTransaction(
+        (statement, params) => {
+          statements += 1;
+          if (statements <= 2) {
+            expect(statement).toContain('in (select');
+            expect(params).toEqual(
+              expect.arrayContaining([
+                tenantId,
+                source.issuerId,
+                source.routeScope,
+                source.recordNamespace,
+                'PRODUCT',
+                'VARIANT',
+                record,
+              ]),
+            );
+            expect(params.filter((value) => value === tenantId)).toHaveLength(2);
+            expect(params.filter((value) => value === source.issuerId)).toHaveLength(2);
+            return Effect.succeed(statements === 1 ? [{ total: 0 }] : []);
+          }
+          expect(params).toEqual([
+            tenantId,
+            source.issuerId,
+            source.routeScope,
+            source.recordNamespace,
+            'VARIANT',
+            productId,
+            second,
+          ]);
+          return Effect.succeed([]);
+        },
+        (transaction) =>
+          Effect.gen(function* scoped() {
+            const services = yield* catalogSourceProductPageForScope(transaction, scope);
+            const request = { ...source, limit: 100, offset: 0, sourceRecordIds: [record] };
+            expect(yield* readCatalogSourceProductPage(request, services)).toEqual({ count: 0, items: [] });
+            yield* services.variants(request, [productId, second]);
+          }),
+      );
+      expect(statements).toBe(3);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+);

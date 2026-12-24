@@ -65,6 +65,11 @@ export const readCatalogSourceProducts = Effect.fn('CatalogSourceProducts.read')
 ) {
   const rows = yield* services.rows(input);
   const page = input.operation === 'LIST' ? rows.slice(0, input.limit) : rows;
+  const sources = yield* services.variants(
+    input,
+    page.map(({ productId }) => productId),
+  );
+  const variantsByProduct = Map.groupBy(sources, (source) => source.productId);
   const items = yield* Effect.forEach(
     page,
     Effect.fn('CatalogSourceProducts.item')(function* item(row) {
@@ -72,7 +77,7 @@ export const readCatalogSourceProducts = Effect.fn('CatalogSourceProducts.read')
       if (Option.isNone(product) || !product.value.variants.some((variant) => variant.variantId === row.variantId)) {
         return yield* unavailable();
       }
-      const variants = yield* services.variants(input, row.productId);
+      const variants = variantsByProduct.get(row.productId) ?? [];
       if (
         variants.some(
           (candidate) => !product.value.variants.some((variant) => variant.variantId === candidate.variantId),

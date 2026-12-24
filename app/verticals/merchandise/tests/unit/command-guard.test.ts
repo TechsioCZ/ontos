@@ -80,6 +80,13 @@ it.effect('guards the wrapped handler before it runs', () =>
     ).pipe(Effect.flip);
     expect(isRejection(failure)).toBe(true);
     expect(ran).toBe(false);
+    for (const authMethod of ['api_key', 'session'] as const) {
+      const denied = yield* guarded({ command: { _tag: 'UpdateNativeProduct' } }, { scope: { authMethod } }).pipe(
+        Effect.flip,
+      );
+      expect(isRejection(denied)).toBe(true);
+      expect(ran).toBe(false);
+    }
     yield* guarded({ command: { _tag: 'BulkUpdateProducts' } }, { scope: { authMethod: 'session' } });
     expect(ran).toBe(true);
   }),

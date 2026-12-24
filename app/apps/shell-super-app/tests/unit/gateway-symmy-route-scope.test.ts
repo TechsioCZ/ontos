@@ -1747,6 +1747,8 @@ it.effect(
     Effect.gen(function* inventoryPurposes() {
       const routes = [
         ...Object.keys({ ...SYMMY_ROUTES, ...SYMMY_FIXTURE_ROUTES }),
+        'demoCatalogLookup',
+        'demoCatalogUpdates',
         'demoCatalogProducts',
         'demoCatalogRevision',
         'demoCategories',
@@ -1785,8 +1787,10 @@ it.effect(
         // Demo endpoints act under the route their scoped owner assertion names: catalog writes and the revision
         // read under productsBatch (admit only), the order exports under adminProducts (admit or poll), and the
         // order import report, a write, under productsBatch.
+        demoCatalogLookup: 'admit',
         demoCatalogProducts: 'admit',
         demoCatalogRevision: 'admit',
+        demoCatalogUpdates: 'admit',
         demoCategories: 'admit',
         demoMedia: 'admit',
         demoOrder: 'read',

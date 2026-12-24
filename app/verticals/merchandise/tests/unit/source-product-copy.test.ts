@@ -1,6 +1,6 @@
 import { DateTime, Effect, Result, Schema } from 'effect';
 import { ImportSourceCatalogPayloadSchema } from '../../shared/actions/import-source-catalog.ts';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import { hydrateProducts, productRowsOf } from '../../src/services/merchandise-store.ts';
 import { stockLevelsOf } from '../../src/services/stock-levels.ts';
@@ -588,5 +588,77 @@ it.effect('the ERP description replaces the shop text when sent, an empty one cl
     );
     expect(cleared.sourceUpsert?.outcome).toBe('UPDATED');
     expect(cleared.state.products[0]).not.toHaveProperty('description');
+  }),
+);
+
+it.effect('edits a linked native group and one variant without replacing siblings or ERP facts', () =>
+  Effect.gen(function* nativeContent() {
+    const group = yield* apply(
+      empty,
+      {
+        ...nativeProduct,
+        images: ['https://www.akros.cz/data/group.jpg'],
+        sku: 'group',
+        variants: [
+          { attributes: 'A', name: 'First', priceMinor: 111, sku: 'ERP-V1' },
+          { attributes: 'B', name: 'Second', priceMinor: 222, sku: 'ERP-V2' },
+        ],
+      },
+      'native',
+    );
+    const linked = yield* apply(group.state, source, 'link');
+    const [before] = linked.state.products;
+    assert.ok(before?.variants);
+    const edit = {
+      _tag: 'UpdateNativeProduct',
+      expectedUpdatedAt: DateTime.formatIso(originalTime),
+      id: 'native',
+      patch: {
+        description: 'Popis',
+        localized: { en: { name: 'Group' } },
+        name: 'Změněná skupina',
+        variants: [{ id: 'native-v1', name: 'Změněná varianta' }],
+      },
+    } as const;
+    const updated = yield* apply(linked.state, edit, 'edit', changedTime);
+    const [after] = updated.state.products;
+    assert.ok(after?.variants);
+    expect(after.name).toBe(edit.patch.name);
+    expect(after.localized?.en?.name).toBe('Group');
+    expect(after.description).toBe('Popis');
+    expect(after.images).toEqual(before.images);
+    expect(after.variants[0]?.catalogVariantId).toBe('catalog-variant-1');
+    expect(after.variants).toEqual([{ ...before.variants[0], name: 'Změněná varianta' }, before.variants[1]]);
+    expect(updated.state.movements).toBe(linked.state.movements);
+    const again = yield* apply(
+      updated.state,
+      { ...source, name: 'Another card title', variants: [{ ...source.variants[0], priceNetMinor: 411 }] },
+      'next-price',
+      newerTime,
+    );
+    expect(again.state.products[0]?.name).toBe(edit.patch.name);
+    expect(again.state.products[0]?.variants?.[0]).toMatchObject({
+      grossPriceMinor: 497,
+      name: 'Změněná varianta',
+      priceMinor: 411,
+    });
+    const variant = { attributes: 'C', name: 'Third', priceMinor: 333, sku: 'ERP-V3' };
+    const added = yield* apply(updated.state, { ...edit, patch: { addVariants: [variant] } }, 'more', newerTime);
+    expect(added.state.products[0]?.variants?.[2]).toMatchObject({ ...variant, id: 'more-v3' });
+    for (const patch of [
+      { variants: [{ description: 'wrong group', id: 'foreign' }] },
+      {
+        variants: [
+          { id: 'native-v2', name: 'A' },
+          { id: 'native-v2', name: 'B' },
+        ],
+      },
+      { addVariants: [{ ...variant, sku: 'erp-v1' }] },
+    ] as const) {
+      expect(Result.isFailure(yield* Effect.result(apply(updated.state, { ...edit, patch }, 'bad')))).toBe(true);
+    }
+    expect(
+      Result.isFailure(yield* Effect.result(apply(updated.state, { ...nativeProduct, sku: 'erp-v2' }, 'duplicate'))),
+    ).toBe(true);
   }),
 );

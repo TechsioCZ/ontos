@@ -279,6 +279,14 @@ it.live(
       expect(yield* page({ offset: 4 })).toEqual({ count: 4, recordIds: [] });
       expect(yield* page({ offset: 100 })).toEqual({ count: 4, recordIds: [] });
 
+      expect(yield* page({ limit: 1, offset: 1, sourceRecordIds: ['rec-a', 'rec-c', 'missing'] })).toEqual({
+        count: 2,
+        recordIds: ['rec-c'],
+      });
+      expect(yield* page({ issuerId: 'page-fixture-ebs-b', sourceRecordIds: ['rec-b'] })).toEqual({
+        count: 0,
+        recordIds: [],
+      });
       // Search is a case-insensitive contains over the name or the description, and the count follows it.
       expect(yield* page({ search: 'alpha' })).toEqual({ count: 1, recordIds: ['rec-a'] });
       expect(yield* page({ search: 'WIDGET' })).toEqual({ count: 1, recordIds: ['rec-a'] });
@@ -305,7 +313,14 @@ it.live(
       expect(yield* page({ issuerId: 'page-fixture-ebs-c' })).toEqual({ count: 0, recordIds: [] });
 
       // Out-of-range paging and an empty search are refused by the request schema.
-      for (const bad of [{ limit: 0 }, { limit: 101 }, { offset: -1 }, { search: '' }, { search: 'x'.repeat(201) }]) {
+      for (const bad of [
+        { sourceRecordIds: [] },
+        { limit: 0 },
+        { limit: 101 },
+        { offset: -1 },
+        { search: '' },
+        { search: 'x'.repeat(201) },
+      ]) {
         expect((yield* rawRead({ ...source, limit: 50, offset: 0, ...bad })).status).toBe(400);
       }
       // The authorized source page exposes CURRENT Product names without rewriting native creation text.
