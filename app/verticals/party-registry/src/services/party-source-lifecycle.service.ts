@@ -177,7 +177,7 @@ const currentContactPointId = (
     );
 
 /** Ended, retracted and superseded contacts are gone; a planned end has not happened yet. */
-const isStillHeld = Effect.fn('PartySourceLifecycle.contactStillHeld')(function* stillHeld(
+const heldContact = Effect.fn('PartySourceLifecycle.contactStillHeld')(function* stillHeld(
   transaction: SourceTransaction,
   scope: OperationalScope,
   contactPointId: string,
@@ -186,11 +186,11 @@ const isStillHeld = Effect.fn('PartySourceLifecycle.contactStillHeld')(function*
     Effect.mapError(unavailable),
   );
   const now = yield* DateTime.nowAsDate;
-  return (
-    Option.isSome(found) &&
+  return Option.isSome(found) &&
     found.value.state === 'ACTIVE' &&
     (found.value.validTo === null || DateTime.toDateUtc(found.value.validTo) > now)
-  );
+    ? found.value
+    : undefined;
 });
 
 const requireContactCorrelation = Effect.fn('PartySourceLifecycle.contactCorrelation')(function* contactCorrelation(
@@ -207,6 +207,12 @@ const requireContactCorrelation = Effect.fn('PartySourceLifecycle.contactCorrela
     .select({
       contactPointId: sql<string>`${partySourceEffectReceipts.result}->'contactPointRef'->>'resourceId'`,
       operation: partySourceEffectReceipts.operation,
+      principalId: partySourceEffectReceipts.principalId,
+      legalEntityId: partySourceEffectReceipts.legalEntityId,
+      requestHash: partySourceEffectReceipts.requestHash,
+      occurrenceId: sql<string>`${partySourceEffectReceipts.sourceReference}->>'occurrenceId'`,
+      revision: sql<number>`(${partySourceEffectReceipts.result}->>'revision')::int`,
+      changed: sql<boolean>`(${partySourceEffectReceipts.result}->>'changed')::boolean`,
       partyId: partySourceEffectReceipts.partyId,
     })
     .from(partySourceEffectReceipts)
@@ -230,15 +236,50 @@ const requireContactCorrelation = Effect.fn('PartySourceLifecycle.contactCorrela
     );
   if (input.operation === 'ADD_CONTACT_POINT') {
     // A record binds one contact at a time: once that one is gone, the source may state the value again.
-    const held = yield* Effect.forEach(
-      yield* currentOf(receipts),
-      (contactPointId) => isStillHeld(transaction, scope, contactPointId),
+    const held = (yield* Effect.forEach(
+      new Set(yield* currentOf(receipts)),
+      (contactPointId) => heldContact(transaction, scope, contactPointId),
       { concurrency: 1 },
-    );
-    if (held.includes(true)) {
-      return yield* denied('client_source_contact_record_already_bound');
+    )).filter((point) => point !== undefined);
+    const [point] = held;
+    if (point === undefined) {
+      return;
     }
-    return;
+    // Only the original, unchanged binding can acknowledge another observation. A correction,
+    // transfer, planned end or changed assertion still requires an explicit lifecycle command.
+    const original = receipts.find(
+      (receipt) =>
+        receipt.operation === 'ADD_CONTACT_POINT' &&
+        receipt.changed &&
+        receipt.contactPointId === point.contactPointRef.resourceId &&
+        receipt.revision === point.revision &&
+        receipt.partyId === partyId &&
+        receipt.principalId === scope.principalId &&
+        receipt.legalEntityId === (scope.legalEntityId ?? null),
+    );
+    if (
+      held.length === 1 &&
+      original !== undefined &&
+      point.current &&
+      point.validTo === null &&
+      point.partyRef.resourceId === partyId &&
+      point.storedPartyRef.resourceId === partyId &&
+      input.payload.contactPoint.type !== 'ADDRESS' &&
+      DateTime.toEpochMillis(input.payload.validFrom) >= DateTime.toEpochMillis(point.validFrom)
+    ) {
+      const assertion = yield* Schema.encodeEffect(PartySourceLifecycleInputSchema)({
+        operation: input.operation,
+        payload: {
+          ...input.payload,
+          validFrom: point.validFrom,
+          sourceReference: { ...reference, occurrenceId: original.occurrenceId },
+        },
+      }).pipe(Effect.mapError(unavailable));
+      if (fingerprintPartySourceEffect(assertion) === original.requestHash) {
+        return point;
+      }
+    }
+    return yield* denied('client_source_contact_record_already_bound');
   }
   const own = receipts.filter((receipt) => receipt.partyId === partyId);
   if (!own.some((receipt) => receipt.operation === 'ADD_CONTACT_POINT')) {
@@ -248,6 +289,7 @@ const requireContactCorrelation = Effect.fn('PartySourceLifecycle.contactCorrela
   if (!own.some((receipt) => receipt.contactPointId === target) && !(yield* currentOf(own)).includes(target)) {
     return yield* denied('client_source_exact_contact_target_required');
   }
+  return yield* Effect.void;
 });
 
 /** A source may replace a value only on the Party its own record created or was reviewed onto. */
@@ -396,10 +438,12 @@ const prepareLifecycle = Effect.fn('PartySourceLifecycle.prepare')(function* pre
   ) {
     return yield* denied('client_source_effect_identity_conflict');
   }
-  if (receipt === undefined && mode === 'WRITE') {
-    yield* requireFirstWriteCorrelation(transaction, scope, input, reference, partyId);
-  }
+  const unchangedContact =
+    receipt === undefined && mode === 'WRITE'
+      ? yield* requireFirstWriteCorrelation(transaction, scope, input, reference, partyId)
+      : undefined;
   return {
+    unchangedContact,
     receipt,
     sourceOccurrenceHash,
     requestHash,
@@ -486,6 +530,18 @@ export const addContactPointSourceRecord = Effect.fn('PartySourceLifecycle.addCo
   const prepared = yield* prepareLifecycle(transaction, scope, { operation: 'ADD_CONTACT_POINT', payload });
   if (prepared?.receipt !== undefined) {
     return { ...(yield* replayContact(transaction, scope, prepared)), sourceReplayed: true as const };
+  }
+  if (prepared?.unchangedContact) {
+    const point = prepared.unchangedContact;
+    yield* recordLifecycle(
+      transaction,
+      scope,
+      'ADD_CONTACT_POINT',
+      command.acceptedByActionInvocationId,
+      prepared,
+      contactReceipt(point, false),
+    );
+    return { ...point, sourceUnchanged: true as const };
   }
   const point = yield* addContactPointRecord(transaction, scope, command);
   if (prepared !== undefined) {

@@ -221,6 +221,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 ...empty.result,
                 rolePeriodCreated: false,
               });
+              const { validTo: _end, ...open } = input;
+              const current = yield* onboardOrganizationBusiness(
+                transaction,
+                scope,
+                { ...open, validFrom: '2023-01-01T00:00:00.000Z' },
+                acceptance,
+              );
+              expect(current.result.rolePeriodCreated).toBe(true);
+              const observedAgain = yield* onboardOrganizationBusiness(
+                transaction,
+                scope,
+                { ...open, validFrom: '2024-01-01T00:00:00.000Z' },
+                acceptance,
+              );
+              expect(observedAgain.result).toEqual({ ...current.result, rolePeriodCreated: false });
               yield* transaction
                 .update(counterparties)
                 .set({ archivedAt: DateTime.toDateUtc(DateTime.makeUnsafe(end)) })

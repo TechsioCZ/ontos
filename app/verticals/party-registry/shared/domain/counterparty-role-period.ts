@@ -69,6 +69,26 @@ export const rolePeriodStorageStateAt = (
   };
 };
 
+/** An import observes a current customer again; it does not restart the relationship on every observation. */
+export const existingCustomerPeriod = <
+  Period extends {
+    readonly validFrom: Date;
+    readonly validTo: Date | null;
+    readonly state: string;
+    readonly isCurrent: boolean;
+  },
+>(
+  periods: readonly Period[],
+  validFrom: string,
+  validTo: string | null,
+) =>
+  periods.find(
+    (row) => row.validFrom.toISOString() === validFrom && (row.validTo?.toISOString() ?? null) === validTo,
+  ) ??
+  (validTo === null
+    ? periods.find((row) => row.state === 'ACTIVE' && row.isCurrent && row.validTo === null)
+    : undefined);
+
 export const rolePeriodsOverlap = (
   left: Readonly<{ validFrom: string; validTo: null | string }>,
   right: Readonly<{ validFrom: string; validTo: null | string }>,

@@ -14,6 +14,7 @@ import {
 import {
   counterpartyContextEvidenceIsSufficient,
   roleEvidenceIsSufficient,
+  existingCustomerPeriod,
   rolePeriodsOverlap,
   rolePeriodStorageStateAt,
 } from '../../shared/domain/counterparty-role-period.ts';
@@ -232,6 +233,8 @@ const obtainCustomerPeriod = Effect.fn('OrganizationBusinessOnboard.obtainPeriod
 ) {
   const existing = yield* transaction
     .select({
+      isCurrent: counterpartyRolePeriods.isCurrent,
+      state: counterpartyRolePeriods.state,
       rolePeriodId: counterpartyRolePeriods.rolePeriodId,
       validFrom: counterpartyRolePeriods.validFrom,
       validTo: counterpartyRolePeriods.validTo,
@@ -249,10 +252,7 @@ const obtainCustomerPeriod = Effect.fn('OrganizationBusinessOnboard.obtainPeriod
     .orderBy(asc(counterpartyRolePeriods.validFrom), asc(counterpartyRolePeriods.rolePeriodId))
     .pipe(Effect.mapError(unavailable));
   const validTo = input.validTo ?? null;
-  // Native equivalence precedes overlap, including empty periods.
-  const equivalent = existing.find(
-    (row) => row.validFrom.toISOString() === input.validFrom && (row.validTo?.toISOString() ?? null) === validTo,
-  );
+  const equivalent = existingCustomerPeriod(existing, input.validFrom, validTo);
   if (equivalent !== undefined) {
     return { row: equivalent, created: false };
   }

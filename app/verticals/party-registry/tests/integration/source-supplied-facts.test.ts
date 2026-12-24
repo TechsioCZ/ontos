@@ -1013,6 +1013,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
         const created = yield* create(yield* person(source, { firstName: 'Ada', lastName: 'Again' }, 'g-1', 'g-1-a'));
         assert.isOk(created.outcome === 'CREATED');
         const first = yield* addEmail(created.partyRef, contactSource, 'mail-g', 'first@example.invalid');
+        const repeat = () =>
+          addEmail(created.partyRef, contactSource, 'mail-g', 'first@example.invalid', 'mail-g-repeat');
+        expect(yield* repeat()).toMatchObject({ contactPointRef: first.contactPointRef, sourceUnchanged: true });
+        expect(yield* repeat()).toMatchObject({ contactPointRef: first.contactPointRef, sourceReplayed: true });
         const refused = () =>
           addEmail(created.partyRef, contactSource, 'mail-g', 'second@example.invalid', 'mail-g-refused').pipe(
             Effect.flip,
@@ -1024,6 +1028,11 @@ it.layer(services, { excludeTestServices: true })((suite) => {
         // The record still holds a contact after somebody else corrected it.
         const byHand = yield* correctEmail(first, 'hand@example.invalid');
         yield* refused();
+        expect(
+          yield* addEmail(created.partyRef, contactSource, 'mail-g', 'first@example.invalid', 'mail-g-stale').pipe(
+            Effect.flip,
+          ),
+        ).toMatchObject({ reason: 'client_source_contact_record_already_bound' });
         yield* endContact(byHand, 'mail-g', 'mail-g-end');
         const second = yield* addEmail(
           created.partyRef,

@@ -74,40 +74,42 @@ const pointFixture = Schema.decodeUnknownSync(PartyContactPointSchema)({
   },
 });
 
-it.effect('source Contact replay strips its private flag and retains invariant access without another event', () =>
-  Effect.gen(function* replayContactAction() {
-    const point = pointFixture;
-    const harness = yield* makeActionTestHarness({
-      access: 'allowed',
-      ownerRegistration: partyRegistryBackendRegistration,
-      services: [
-        bindActionTestServices(addContactPointAction, {
-          add: () => Effect.succeed({ ...point, sourceReplayed: true }),
-        }),
-      ],
-    });
-    const payload = yield* Schema.decodeUnknownEffect(AddContactPointPayloadSchema)({
-      sourceReference,
-      partyRef,
-      contactPoint: { type: 'EMAIL', value: 'fixture@example.invalid', preferred: false },
-      privacyClassification: 'PERSONAL',
-      provenance,
-      validFrom: instant,
-    });
-    const result = yield* harness.runtime.runAction({
-      payload: yield* Schema.encodeEffect(AddContactPointPayloadSchema)(payload),
-      principal,
-      registration: addContactPointAction,
-      transport: { correlationId: 'source-contact-replay', idempotencyKey: 'source-contact-replay' },
-    });
-    expect(result).toEqual(point);
-    const [commit] = harness.snapshot().committed;
-    assert.isOk(commit !== undefined);
-    expect(commit.evidence.domainEvents).toEqual([]);
-    expect(commit.evidence.outboxMessages).toEqual([]);
-    expect(commit.evidence.dataAccessEvents).toHaveLength(1);
-  }).pipe(withStubbedPersistenceStaffWriters),
-);
+for (const flag of ['sourceReplayed', 'sourceUnchanged'] as const) {
+  it.effect(`source Contact ${flag} strips its private flag and retains invariant access without another event`, () =>
+    Effect.gen(function* replayContactAction() {
+      const point = pointFixture;
+      const harness = yield* makeActionTestHarness({
+        access: 'allowed',
+        ownerRegistration: partyRegistryBackendRegistration,
+        services: [
+          bindActionTestServices(addContactPointAction, {
+            add: () => Effect.succeed({ ...point, [flag]: true as const }),
+          }),
+        ],
+      });
+      const payload = yield* Schema.decodeUnknownEffect(AddContactPointPayloadSchema)({
+        sourceReference,
+        partyRef,
+        contactPoint: { type: 'EMAIL', value: 'fixture@example.invalid', preferred: false },
+        privacyClassification: 'PERSONAL',
+        provenance,
+        validFrom: instant,
+      });
+      const result = yield* harness.runtime.runAction({
+        payload: yield* Schema.encodeEffect(AddContactPointPayloadSchema)(payload),
+        principal,
+        registration: addContactPointAction,
+        transport: { correlationId: 'source-contact-replay', idempotencyKey: 'source-contact-replay' },
+      });
+      expect(result).toEqual(point);
+      const [commit] = harness.snapshot().committed;
+      assert.isOk(commit !== undefined);
+      expect(commit.evidence.domainEvents).toEqual([]);
+      expect(commit.evidence.outboxMessages).toEqual([]);
+      expect(commit.evidence.dataAccessEvents).toHaveLength(1);
+    }).pipe(withStubbedPersistenceStaffWriters),
+  );
+}
 
 it.effect('source no-change update strips its private flag and commits no update event', () =>
   Effect.gen(function* unchangedContactAction() {

@@ -2,6 +2,7 @@ import { expect, it } from 'effect-rstest';
 
 import {
   counterpartyContextEvidenceIsSufficient,
+  existingCustomerPeriod,
   roleEvidenceIsSufficient,
   roleEndEvidenceIsSufficient,
   rolePeriodIsCurrentAt,
@@ -99,4 +100,13 @@ it('rejects overlapping periods of the same role while allowing adjacent reactiv
       validTo: null,
     }),
   ).toBe(false);
+});
+
+it('reuses a current open customer role for another observation, not a closed or scheduled role', () => {
+  const role = { isCurrent: true, state: 'ACTIVE', validFrom: new Date('2026-01-01T00:00:00.000Z'), validTo: null };
+  const later = '2026-06-01T00:00:00.000Z';
+  expect(existingCustomerPeriod([role], later, null)).toBe(role);
+  expect(existingCustomerPeriod([role], later, '2026-12-01T00:00:00.000Z')).toBeUndefined();
+  expect(existingCustomerPeriod([{ ...role, isCurrent: false }], later, null)).toBeUndefined();
+  expect(existingCustomerPeriod([{ ...role, validTo: new Date(later) }], later, null)).toBeUndefined();
 });

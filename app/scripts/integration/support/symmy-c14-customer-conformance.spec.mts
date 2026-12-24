@@ -1321,22 +1321,18 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     );
     const resentContact = resent.find(({ effect_key }) => effect_key === 'contact-add');
     assert.isOk(resentContact !== undefined);
-    // A new occurrence cannot ADD an already-bound source contact again. The permanent owner refusal settles,
-    // but supplies no committed receipt or native success identity; the person and profile still match normally.
-    expect(Option.isNone(resentContact.owner_invocation_id)).toBe(true);
-    expect(resentContact.owner_receipt).toBeNull();
-    expect(
-      resent
-        .filter(({ effect_key }) => effect_key !== 'contact-add')
-        .every((effect) => Option.isSome(effect.owner_invocation_id)),
-    ).toBe(true);
+    const previousContact = secondEffects.find(({ effect_key }) => effect_key === 'contact-add');
+    assert.isOk(previousContact !== undefined);
+    expect(previousContact.owner_receipt).not.toBeNull();
+    expect(resentContact.owner_receipt).toEqual(previousContact.owner_receipt);
+    expect(resent.every((effect) => Option.isSome(effect.owner_invocation_id))).toBe(true);
     const resendStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${resend.jobId}`, { headers });
     expect(resendStatusResponse.status).toBe(200);
     const resendStatus = yield* resendStatusResponse.json.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema.members[1])),
     );
-    expect(resendStatus).toMatchObject({ status: 'completed_partial' });
-    expect(resendStatus.items.flatMap(({ effects }) => effects).some(({ status }) => status === 'denied')).toBe(true);
+    expect(resendStatus).toMatchObject({ status: 'completed_all' });
+    expect(resendStatus.items.flatMap(({ effects }) => effects).at(-1)?.status).toBe('accepted_no_change');
     expect((yield* tenantRows)[0]).toEqual({ parties: 2, profiles: 2 });
     const [contactCount] = yield* admin<{
       count: number;
