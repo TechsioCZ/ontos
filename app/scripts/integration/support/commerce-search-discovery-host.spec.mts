@@ -120,6 +120,7 @@ import {
 } from './commerce-search-discovery-rebuild.mts';
 import { runDiscoveryStaffRefusal } from './commerce-search-discovery-staff-refusal.mts';
 import { verifyDiscoveryRetailDisclosure } from './commerce-search-discovery-retail-evidence.mts';
+import type { MetricScenario } from './commerce-search-discovery-metrics.mts';
 import { runDiscoveryMetrics } from './commerce-search-discovery-metrics.mts';
 import { runDiscoveryRetail, openDiscoveryMetrics } from './commerce-search-discovery-retail.mts';
 import { startDiscoveryTenants } from './commerce-search-discovery-tenants.mts';
@@ -296,22 +297,28 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
         : configured;
-    const ownerEnvironment: Record<string, string> =
-      owner === search
-        ? { ...environment, COMMERCE_SEARCH_PREVIEW_KEYS: Redacted.value(yield* discoveryPreviewKeys) }
-        : environment;
+    const ownerSettings: Record<string, string> = {};
+    if (owner === search) {
+      ownerSettings['COMMERCE_SEARCH_PREVIEW_KEYS'] = Redacted.value(yield* discoveryPreviewKeys);
+    }
     if (owner === search && authority.searchAddressReader !== undefined) {
-      ownerEnvironment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'] = JSON.stringify([authority.searchAddressReader]);
+      ownerSettings['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'] = JSON.stringify([authority.searchAddressReader]);
     }
     if (owner === 'availability') {
-      ownerEnvironment['ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS'] = JSON.stringify([
+      ownerSettings['ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS'] = JSON.stringify([
         { customerConfigurationId, tenantId: authority.tenantId },
       ]);
+    }
+    // The metrics fixture has 13 receivers on one database. Bound its downstream pools, not Search:
+    // parallel page reads can each hold a Search connection while acquiring another to confirm the page.
+    if (release.audience === 'metrics' && owner !== search) {
+      ownerSettings['ONTOS_DATABASE_POOL_MAX_CONNECTIONS'] = '3';
+      ownerSettings['ONTOS_DATABASE_POOL_SHARED'] = 'true';
     }
     const { child, diagnostic, transcript } = yield* startProductOwner({
       artifacts: built,
       contract,
-      environment: ownerEnvironment,
+      environment: { ...environment, ...ownerSettings },
       // An owner's module key reaches it only on its private handover channel, never through the environment.
       moduleKey: key,
       port,
@@ -843,7 +850,7 @@ const bindMetricPurchases = Effect.fnUntraced(function* bindMetricPurchases(
   }
 });
 
-const runMetricJourney = Effect.fnUntraced(function* runMetricJourney(host: Host) {
+const runMetricJourney = Effect.fnUntraced(function* runMetricJourney(host: Host, scenario: MetricScenario) {
   const { access, axis, gtinVariantId, guest, pieceUnit, policy, pricingCategory, retailInput, unpricedVariantId } =
     yield* seedRetailShop(host);
   const { limitProductIds, storefrontAppId } = policy;
@@ -864,12 +871,13 @@ const runMetricJourney = Effect.fnUntraced(function* runMetricJourney(host: Host
     { axis, client, gtinVariantId, limitProductIds, marketId, storefrontAppId, unitId, unpricedVariantId },
     read,
     activate(discoveryMetricPolicies.product),
+    scenario,
   );
 });
 
-export const runDiscoveryMetricHost = Effect.gen(function* runDiscoveryMetricHost() {
+export const runDiscoveryMetricHost = Effect.fnUntraced(function* runDiscoveryMetricHost(scenario: MetricScenario) {
   const host = yield* startDiscoveryHost(yield* prepareDiscoveryRelease('metrics'));
-  yield* runMetricJourney(host).pipe(Effect.tapCause(() => host.logDiagnostics));
+  yield* runMetricJourney(host, scenario).pipe(Effect.tapCause(() => host.logDiagnostics));
 });
 
 const runNoticeJourney = Effect.fnUntraced(function* runNoticeJourney(host: Host) {

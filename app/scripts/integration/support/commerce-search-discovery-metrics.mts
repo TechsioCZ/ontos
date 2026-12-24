@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import {
   seedStock,
   seedZeroStock,
@@ -12,6 +12,9 @@ import type { Host } from './commerce-search-discovery-host.spec.mts';
 import type { DiscoveryMetricReader } from './commerce-search-discovery-retail.mts';
 import { metricMismatches } from './commerce-search-discovery-metric-expectations.mts';
 import type { MetricSelections, Phase } from './commerce-search-discovery-metric-expectations.mts';
+
+const metricScenario = Schema.Literals(['prices', 'outages']);
+export type MetricScenario = typeof metricScenario.Type;
 
 interface Fixture {
   readonly axis: DiscoveryAxis;
@@ -215,8 +218,18 @@ export const runDiscoveryMetrics = Effect.fnUntraced(function* runDiscoveryMetri
   input: Fixture,
   read: DiscoveryMetricReader,
   activateProducts: Effect.Effect<A, E, R>,
+  scenario: MetricScenario,
 ) {
   const { ids, price, shared, zero } = yield* seedMetrics(host, input);
+  // Recovery needs real owner restarts. Keep both policies on the same host, but never let a restart
+  // change the sessions or owner state of the independent private-price and live revision proof.
+  if (scenario === 'outages') {
+    yield* outages(host, read, ids, input, 'matching');
+    yield* activateProducts;
+    yield* zero.recount();
+    yield* price.revise('250');
+    return yield* outages(host, read, ids, input, 'revised');
+  }
   const verify = (phase: Phase) => verifyPhase(read, ids, input.marketId, phase);
   yield* verifySeparateMetrics(read, ids, input.limitProductIds);
   yield* verify('matching');
@@ -235,7 +248,6 @@ export const runDiscoveryMetrics = Effect.fnUntraced(function* runDiscoveryMetri
     tenantId: host.tenantId,
     variant: shared,
   });
-  yield* outages(host, read, ids, input, 'matching');
   yield* activateProducts;
   yield* verify('product');
   yield* verifyPrivate('PRODUCT_LEVEL');
@@ -243,6 +255,5 @@ export const runDiscoveryMetrics = Effect.fnUntraced(function* runDiscoveryMetri
   yield* verify('recounted');
   yield* price.revise('250');
   yield* verify('revised');
-  yield* outages(host, read, ids, input, 'revised');
   return yield* Effect.void;
 });
