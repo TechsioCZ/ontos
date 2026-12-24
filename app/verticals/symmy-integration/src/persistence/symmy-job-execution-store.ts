@@ -1,8 +1,10 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
-import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
+import { SymmyEffectOutcomeSchema, SymmyPartRefusalSchema, symmyRefusedItems } from '@app/shared-contracts/symmy';
 import { Effect, Match, Option, Schema } from 'effect';
 
+import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import {
   SymmyEffectClaimSchema,
   SymmyExecutionEffectStateSchema,
@@ -91,12 +93,56 @@ const readEffectStates = defineScopedRoutine({
   parameters: [
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
   ],
   resultSchema: Schema.Struct({
     effects: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Array(SymmyExecutionEffectStateUpdateSchema))),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-effect-states',
+});
+/**
+ * The caller's request a job belongs to, as the callback of the request needs it. `SINGLE` is a request that is this
+ * one job and `OPEN` one with a part still to settle. `INCOMPLETE` has settled every part recorded so far, the newest
+ * `sinceMs` ago, and misses others. `NOTIFIED` is one whose callback the ledger ended. Only a `SETTLED` request names
+ * its parts, in request order, the first being the caller's handle.
+ */
+const SymmyJobRequestSchema = Schema.Union([
+  Schema.Struct({ state: Schema.Literals(['SINGLE', 'OPEN', 'NOTIFIED']) }),
+  Schema.Struct({
+    sinceMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    state: Schema.Literal('INCOMPLETE'),
+  }),
+  Schema.Struct({
+    lifecyclePolicy: Schema.OptionFromNullOr(SymmyJobLifecyclePolicyRefSchema),
+    partJobIds: Schema.NonEmptyArray(SymmyJobIdSchema),
+    state: Schema.Literal('SETTLED'),
+  }),
+]);
+export type SymmyJobRequest = typeof SymmyJobRequestSchema.Type;
+const readRequest = defineScopedRoutine({
+  ...routineBase,
+  name: 'read_symmy_job_request',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({ request: Schema.toEncoded(SymmyJobRequestSchema) }),
+  routineKey: 'symmy-job.read-request',
+});
+const readOutcomes = defineScopedRoutine({
+  ...routineBase,
+  name: 'read_symmy_job_outcomes',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({
+    job: Schema.toEncoded(Schema.OptionFromNullOr(SymmyExecutionJobSchema)),
+    refusal: Schema.toEncoded(Schema.OptionFromNullOr(SymmyPartRefusalSchema)),
+    refused_items: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int)),
+  }),
+  routineKey: 'symmy-job.read-outcomes',
 });
 /**
  * The membership protocol this worker implements, stated with every claim: a ledger-ordered membership is claimed in
@@ -310,6 +356,43 @@ export const projectSymmyExecutionJob: (
   },
 );
 
+/**
+ * The one phase of a request OntOS cut into several jobs. It is still open while a part is missing or not yet
+ * finished. Once every part ended the request reads as one job holding all their effects would: an unknown outcome
+ * outranks a blocked part, and a blocked part any completion.
+ */
+export const symmyRequestPhase = (
+  phases: readonly SymmyJobExecutionProjection['phase'][],
+  parts: number,
+): SymmyJobExecutionProjection['phase'] => {
+  if (phases.length < parts || phases.some((phase) => phase === 'admitted' || phase === 'running')) {
+    return phases.some((phase) => phase !== 'admitted') ? 'running' : 'admitted';
+  }
+  if (phases.includes('indeterminate')) {
+    return 'indeterminate';
+  }
+  if (phases.includes('blocked')) {
+    return 'blocked';
+  }
+  if (phases.every((phase) => phase === 'completed_all')) {
+    return 'completed_all';
+  }
+  return phases.every((phase) => phase === 'completed_none') ? 'completed_none' : 'completed_partial';
+};
+
+/** What a request answers under its handle once every part is recorded: the items of all parts, in request order. */
+export const projectSymmyRequest = (
+  jobId: SymmyJobExecutionProjection['jobId'],
+  parts: readonly SymmyJobExecutionProjection[],
+): SymmyJobExecutionProjection => ({
+  items: parts.flatMap(({ items }) => items),
+  jobId,
+  phase: symmyRequestPhase(
+    parts.map(({ phase }) => phase),
+    parts.length,
+  ),
+});
+
 interface SymmyJobExecutionStore {
   readonly canExecute: (
     jobId: string,
@@ -340,9 +423,17 @@ interface SymmyJobExecutionStore {
     jobId: string,
     effectId: string,
   ) => Effect.Effect<Option.Option<SymmyExecutionEffectState>, SymmyJobExecutionStoreError>;
+  /** The state of every effect, with the full state of each one in `known` whose version differs from the given one. */
   readonly readEffectStates: (
     jobId: string,
+    known: ReadonlyMap<string, number>,
   ) => Effect.Effect<Option.Option<readonly SymmyExecutionEffectStateUpdate[]>, SymmyJobExecutionStoreError>;
+  /** One part of a request as its status shows it, without the owner commands of its plan. */
+  readonly readOutcomes: (
+    jobId: SymmyJobExecutionProjection['jobId'],
+  ) => Effect.Effect<SymmyJobExecutionProjection, SymmyJobExecutionStoreError>;
+  /** The request the job is one part of, as its committed parts stand now. */
+  readonly readRequest: (jobId: string) => Effect.Effect<SymmyJobRequest, SymmyJobExecutionStoreError>;
   readonly readStaffFacts: (
     jobId: string,
   ) => Effect.Effect<Option.Option<SymmyJobStaffFacts>, SymmyJobExecutionStoreError>;
@@ -461,14 +552,41 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       Effect.mapError(unavailable),
     );
   }),
-  readEffectStates: Effect.fn('SymmyJobExecution.readEffectStates')(function* readEffectStatesOf(jobId: string) {
-    const [row] = yield* transaction.invoke(readEffectStates, [jobId]).pipe(Effect.mapError(unavailable));
+  readEffectStates: Effect.fn('SymmyJobExecution.readEffectStates')(function* readEffectStatesOf(
+    jobId: string,
+    known: ReadonlyMap<string, number>,
+  ) {
+    const [row] = yield* transaction
+      .invoke(readEffectStates, [jobId, Object.fromEntries(known)])
+      .pipe(Effect.mapError(unavailable));
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
     return yield* Schema.decodeUnknownEffect(
       Schema.OptionFromNullOr(Schema.Array(SymmyExecutionEffectStateUpdateSchema)),
     )(row.effects).pipe(Effect.mapError(unavailable));
+  }),
+  readOutcomes: Effect.fn('SymmyJobExecution.readOutcomes')(function* readOutcomesOf(
+    jobId: SymmyJobExecutionProjection['jobId'],
+  ) {
+    const [row] = yield* transaction.invoke(readOutcomes, [jobId]).pipe(Effect.mapError(unavailable));
+    if (row === undefined) {
+      return yield* unavailable();
+    }
+    if (row.refusal !== null) {
+      const refusal = yield* Schema.decodeUnknownEffect(SymmyPartRefusalSchema)(row.refusal).pipe(
+        Effect.mapError(unavailable),
+      );
+      return { items: symmyRefusedItems(jobId, row.refused_items ?? 0, refusal), jobId, phase: 'completed_none' };
+    }
+    return yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema)(row.job).pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap(projectSymmyExecutionJob),
+    );
+  }),
+  readRequest: Effect.fn('SymmyJobExecution.readRequest')(function* readRequestOf(jobId: string) {
+    const [row] = yield* transaction.invoke(readRequest, [jobId]).pipe(Effect.mapError(unavailable));
+    return yield* Schema.decodeUnknownEffect(SymmyJobRequestSchema)(row?.request).pipe(Effect.mapError(unavailable));
   }),
   readStaffFacts: Effect.fn('SymmyJobExecution.readStaffFacts')(function* readStaffFactsOf(jobId: string) {
     const [row] = yield* transaction.invoke(readStaffFacts, [jobId]).pipe(Effect.mapError(unavailable));

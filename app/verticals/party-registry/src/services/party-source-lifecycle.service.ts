@@ -51,7 +51,7 @@ import {
   partySourceEffectReceipts,
 } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
-import { requireCanonicalPartyWriteTarget } from '../merge/party-alias-resolution.service.ts';
+import { partyIsCanonical, provenPartyAliases } from '../merge/party-alias-resolution.service.ts';
 import { CustomerOnboardFoundSchema, onboardCounterpartyCustomerRecord } from './counterparty-persistence.service.ts';
 import type { CustomerOnboardInput } from './counterparty-persistence.service.ts';
 import {
@@ -74,7 +74,7 @@ import {
 } from './party-contact-point-persistence.service.ts';
 import { lockTenantIdentityWrites } from './party-identifier-claim.service.ts';
 import { fingerprintPartySourceEffect } from './party-source-effect.service.ts';
-import { loadSourceCorrelatedParty } from './source-person-admission.service.ts';
+import { loadAuthorizedSourceCorrelatedParty } from './source-person-admission.service.ts';
 import { withPartyClientSourceRequest } from './party-client-source-privacy.service.ts';
 import { OrganizationBusinessOnboardInputSchema } from '../../shared/apis/organization-record-facts.ts';
 import { onboardOrganizationBusiness } from './organization-business-onboard.service.ts';
@@ -83,8 +83,9 @@ export const SourceOnboardReplaySchema = Schema.TaggedStruct('source_onboard_rep
   result: CounterpartyCustomerOnboardResultSchema,
 });
 export type SourceContactPoint = PartyContactPoint & {
+  /** What the receipt of this source effect says: the reply tells its source, so nothing reads the receipt back. */
+  readonly sourceChanged?: boolean;
   readonly sourceReplayed?: true;
-  readonly sourceUnchanged?: true;
 };
 
 type SourceTransaction = Pick<PartyTransaction, 'select' | 'insert' | 'update'>;
@@ -100,7 +101,8 @@ const unavailable = (cause?: unknown) =>
 const denied = (reason: string) => new PartyEvidenceInsufficient({ code: 'party_evidence_insufficient', reason });
 const sourceRecordPredicate = (reference: SourceReference) => {
   const { issuer, namespace, recordType, routeRef } = reference.source;
-  return sql`${partySourceEffectReceipts.sourceReference} @> jsonb_build_object('source', jsonb_build_object('issuer', ${issuer}::text, 'namespace', ${namespace}::text, 'recordType', ${recordType}::text, 'routeRef', ${routeRef}::text), 'recordId', ${reference.recordId}::text)`;
+  // The stored record id finds the few receipts of one source record; the reference document proves the source.
+  return sql`(${partySourceEffectReceipts.sourceRecordId} = ${reference.recordId}::text and ${partySourceEffectReceipts.sourceReference} @> jsonb_build_object('source', jsonb_build_object('issuer', ${issuer}::text, 'namespace', ${namespace}::text, 'recordType', ${recordType}::text, 'routeRef', ${routeRef}::text), 'recordId', ${reference.recordId}::text))`;
 };
 
 const lifecyclePartyId = Effect.fn('PartySourceLifecycle.partyTarget')(function* partyTarget(
@@ -138,16 +140,16 @@ const lifecyclePartyId = Effect.fn('PartySourceLifecycle.partyTarget')(function*
   return point.partyId;
 });
 
+/** A missing, archived or merged Party refuses the write for good: no retry of the same request can succeed. */
 const requireCurrentParty = Effect.fn('PartySourceLifecycle.currentParty')(function* currentParty(
   transaction: SourceTransaction,
   scope: OperationalScope,
   partyId: string,
 ) {
-  yield* requireCanonicalPartyWriteTarget(transaction, scope.tenantId, partyId).pipe(Effect.mapError(unavailable));
   const [party] = yield* transaction
     .select({ archivedAt: parties.archivedAt })
     .from(parties)
-    .where(and(eq(parties.tenantId, scope.tenantId), eq(parties.partyId, partyId)))
+    .where(and(eq(parties.tenantId, scope.tenantId), eq(parties.partyId, partyId), partyIsCanonical()))
     .limit(1)
     .pipe(Effect.mapError(unavailable));
   if (party === undefined || party.archivedAt !== null) {
@@ -357,6 +359,7 @@ export const partyLifecycleReceiptMatches = (
   );
 };
 
+/** The caller has authorized this source reference for this Party, so the correlation asks Privacy nothing more. */
 const requireLifecyclePartyCorrelation = Effect.fn('PartySourceLifecycle.requirePartyCorrelation')(
   function* requirePartyCorrelation(
     transaction: SourceTransaction,
@@ -369,7 +372,7 @@ const requireLifecyclePartyCorrelation = Effect.fn('PartySourceLifecycle.require
       input.operation === 'ONBOARD_COUNTERPARTY_CUSTOMER' &&
       (scope.legalEntityId === undefined ||
         (mode === 'WRITE' &&
-          (yield* loadSourceCorrelatedParty(transaction, scope, {
+          (yield* loadAuthorizedSourceCorrelatedParty(transaction, scope, {
             partyRef: input.payload.partyRef,
             sourceReference: reference,
           })) === undefined))
@@ -396,11 +399,9 @@ const prepareLifecycle = Effect.fn('PartySourceLifecycle.prepare')(function* pre
   const sourceProjection = yield* authorizePartyClientSourceReferenceWithProjection(reference, scope, {
     operation: 'EVIDENCE_READ',
   });
-  if (mode === 'WRITE') {
-    yield* lockTenantIdentityWrites(transaction, scope.tenantId);
-  }
+  // Both Privacy answers come before the tenant lock, which every write of the tenant waits for. The payload names
+  // the Party, or the Contact Point does, and a Contact Point never moves to another Party.
   const partyId = yield* lifecyclePartyId(transaction, scope, input);
-  yield* requireCurrentParty(transaction, scope, partyId);
   const targetProjection = yield* authorizePartyClientSourceReferenceWithProjection(
     reference,
     scope,
@@ -411,6 +412,10 @@ const prepareLifecycle = Effect.fn('PartySourceLifecycle.prepare')(function* pre
   if (permitsQualifiedOrganizationSource(sourceProjection) && !permitsQualifiedOrganizationSource(targetProjection)) {
     return yield* denied('client_source_current_organization_projection_required');
   }
+  if (mode === 'WRITE') {
+    yield* lockTenantIdentityWrites(transaction, scope.tenantId);
+  }
+  yield* requireCurrentParty(transaction, scope, partyId);
   yield* requireLifecyclePartyCorrelation(transaction, scope, input, reference, mode);
   const request = yield* Schema.encodeEffect(PartySourceLifecycleInputSchema)(input).pipe(Effect.mapError(unavailable));
   const sourceOccurrenceHash = fingerprintPartySourceEffect({
@@ -504,7 +509,7 @@ const replayContact = Effect.fn('PartySourceLifecycle.replayContact')(function* 
       reason: 'The original source effect must be recovered through its minimal receipt',
     });
   }
-  return current.value;
+  return { ...current.value, sourceChanged: result.changed };
 });
 const contactReceipt = (point: PartyContactPoint, changed: boolean) => ({
   changed,
@@ -531,7 +536,7 @@ export const addContactPointSourceRecord = Effect.fn('PartySourceLifecycle.addCo
   if (prepared?.receipt !== undefined) {
     return { ...(yield* replayContact(transaction, scope, prepared)), sourceReplayed: true as const };
   }
-  if (prepared?.unchangedContact) {
+  if (prepared?.unchangedContact !== undefined) {
     const point = prepared.unchangedContact;
     yield* recordLifecycle(
       transaction,
@@ -541,20 +546,22 @@ export const addContactPointSourceRecord = Effect.fn('PartySourceLifecycle.addCo
       prepared,
       contactReceipt(point, false),
     );
-    return { ...point, sourceUnchanged: true as const };
+    return { ...point, sourceChanged: false };
   }
-  const point = yield* addContactPointRecord(transaction, scope, command);
-  if (prepared !== undefined) {
-    yield* recordLifecycle(
-      transaction,
-      scope,
-      'ADD_CONTACT_POINT',
-      command.acceptedByActionInvocationId,
-      prepared,
-      contactReceipt(point, true),
-    );
+  if (prepared === undefined) {
+    return yield* addContactPointRecord(transaction, scope, command);
   }
-  return point;
+  // `requireCurrentParty` proved the target canonical in this transaction, under the tenant identity lock.
+  const point = yield* addContactPointRecord(transaction, scope, command, provenPartyAliases);
+  yield* recordLifecycle(
+    transaction,
+    scope,
+    'ADD_CONTACT_POINT',
+    command.acceptedByActionInvocationId,
+    prepared,
+    contactReceipt(point, true),
+  );
+  return { ...point, sourceChanged: true };
 });
 export const updateContactPointSourceRecord = Effect.fn('PartySourceLifecycle.updateContactPoint')(function* update(
   transaction: SourceTransaction,
@@ -569,23 +576,21 @@ export const updateContactPointSourceRecord = Effect.fn('PartySourceLifecycle.up
     return { ...(yield* replayContact(transaction, scope, prepared)), sourceReplayed: true as const };
   }
   const point = yield* updateContactPointRecord(transaction, scope, command);
+  if (prepared === undefined) {
+    return point;
+  }
   const changed =
     point.contactPointRef.resourceId !== command.contactPointRef.resourceId ||
     point.revision !== command.expectedRevision;
-  if (prepared !== undefined) {
-    yield* recordLifecycle(
-      transaction,
-      scope,
-      'UPDATE_CONTACT_POINT',
-      command.acceptedByActionInvocationId,
-      prepared,
-      contactReceipt(point, changed),
-    );
-    if (!changed) {
-      return { ...point, sourceUnchanged: true as const };
-    }
-  }
-  return point;
+  yield* recordLifecycle(
+    transaction,
+    scope,
+    'UPDATE_CONTACT_POINT',
+    command.acceptedByActionInvocationId,
+    prepared,
+    contactReceipt(point, changed),
+  );
+  return { ...point, sourceChanged: changed };
 });
 export const endContactPointSourceRecord = Effect.fn('PartySourceLifecycle.endContactPoint')(function* end(
   transaction: SourceTransaction,
@@ -609,6 +614,7 @@ export const endContactPointSourceRecord = Effect.fn('PartySourceLifecycle.endCo
       prepared,
       contactReceipt(result.contactPoint, result.changed),
     );
+    return { changed: result.changed, contactPoint: { ...result.contactPoint, sourceChanged: result.changed } };
   }
   return result;
 });

@@ -7,7 +7,6 @@ import { Effect, Match, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { catalogReadiness, productActivationBlockers, ProductSchema } from '../../shared/domain/product.ts';
-import type { CatalogSelectionEvidenceReader } from '../../shared/domain/catalog-open-selection-population.ts';
 import { CatalogSelectionEvidenceSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
@@ -32,7 +31,7 @@ import {
   catalogPersistenceWithCurrentSelectionEvidenceForScope,
 } from '../../src/persistence/catalog-persistence.ts';
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
-import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
+import type { CatalogPersistence, ProductSelectionEvidenceReader } from '../../src/persistence/catalog-persistence.ts';
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
 import { sourceProductIntentFixture } from '../support/source-product-intent.fixture.ts';
 
@@ -95,8 +94,9 @@ const currentValidEvidence = (selection: CatalogSelection) =>
     status: 'VALID',
   });
 
-const currentValidEvidenceReader: CatalogSelectionEvidenceReader = {
-  assess: ({ selection }) => Effect.succeed({ evidence: currentValidEvidence(selection) }),
+const currentValidEvidenceReader: ProductSelectionEvidenceReader = {
+  assessMany: (requests) =>
+    Effect.succeed(requests.map(({ selection }) => ({ evidence: currentValidEvidence(selection) }))),
 };
 
 const productAggregate = (
@@ -221,9 +221,13 @@ const makeTransaction = (input: {
       values: (value: Record<string, unknown>) => {
         if (table === products) {
           state.product = { createdAt: now, currentRevision: 1, updatedAt: now, ...value };
-        } else if (table === productVariants) {
+          return Object.assign(Effect.succeed([]), { returning: () => Effect.succeed([state.product]) });
+        }
+        if (table === productVariants) {
           state.variants = [{ createdAt: now, currentRevision: 1, updatedAt: now, ...value }];
-        } else if (table === productRevisions) {
+          return Object.assign(Effect.succeed([]), { returning: () => Effect.succeed(state.variants) });
+        }
+        if (table === productRevisions) {
           state.revisions.push(value);
         } else if (table === productVariantRevisions) {
           state.variantRevisions.push(value);
@@ -267,7 +271,7 @@ const makeTransaction = (input: {
 
 const persistenceFor = (
   input: Parameters<typeof makeTransaction>[0],
-  selectionEvidence?: CatalogSelectionEvidenceReader,
+  selectionEvidence?: ProductSelectionEvidenceReader,
 ) => {
   const harness = makeTransaction(input);
   if (selectionEvidence === undefined) {

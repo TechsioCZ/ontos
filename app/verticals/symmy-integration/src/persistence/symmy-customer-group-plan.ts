@@ -168,7 +168,8 @@ export const buildSymmyCustomerGroupPlan = Effect.fn('SymmyCustomerGroupPlan.bui
     if (facts === undefined) {
       return Option.none<SymmyFixtureExecutionPlan>();
     }
-    const factOf = (row: SymmyCustomerGroupRow) => facts.find(({ code }) => code === row.code);
+    const factsByCode = new Map(facts.map((fact) => [fact.code, fact]));
+    const factOf = (row: SymmyCustomerGroupRow) => factsByCode.get(row.code);
     const updates = rows.map((row) => Option.isSome(revisedFact(row, factOf(row))));
     const needed = [
       ...(updates.some((update) => !update) ? [createOperation] : []),

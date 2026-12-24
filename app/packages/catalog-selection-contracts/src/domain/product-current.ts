@@ -50,8 +50,7 @@ export type ProductVariant = typeof ProductVariantSchema.Type;
  * realization. Variant axes, SKU, packages, configurations, and sets are added by
  * their owning downstream slices without changing Product identity.
  */
-export const ProductSchema = Schema.Struct({
-  catalogReady: Schema.Boolean,
+const productFactFields = {
   createdAt: ProductInstantSchema,
   description: Schema.optionalKey(ProductDescriptionSchema),
   lifecycle: ProductLifecycleSchema,
@@ -60,18 +59,31 @@ export const ProductSchema = Schema.Struct({
   revision: ProductRevisionSchema,
   updatedAt: ProductInstantSchema,
   variants: Schema.Array(ProductVariantSchema).check(Schema.isMinLength(1)),
-}).check(
-  Schema.makeFilter(({ productRef, variants }) =>
-    variants.every(
-      ({ productRef: owner, variantId, variantRef }) =>
-        owner.resourceId === productRef.resourceId &&
-        owner.tenantId === productRef.tenantId &&
-        variantRef.tenantId === productRef.tenantId &&
-        variantId === variantRef.resourceId,
-    )
-      ? undefined
-      : 'Every Variant must retain its Product owner, Tenant, and stable Variant identity',
-  ),
+};
+
+const variantsRetainTheirProduct = ({
+  productRef,
+  variants,
+}: {
+  readonly productRef: typeof ProductRefSchema.Type;
+  readonly variants: readonly ProductVariant[];
+}) =>
+  variants.every(
+    ({ productRef: owner, variantId, variantRef }) =>
+      owner.resourceId === productRef.resourceId &&
+      owner.tenantId === productRef.tenantId &&
+      variantRef.tenantId === productRef.tenantId &&
+      variantId === variantRef.resourceId,
+  )
+    ? undefined
+    : 'Every Variant must retain its Product owner, Tenant, and stable Variant identity';
+
+/** A Product as its own rows state it. Its readiness is a separate, assessed fact. */
+export const ProductFactsSchema = Schema.Struct(productFactFields).check(Schema.makeFilter(variantsRetainTheirProduct));
+export type ProductFacts = typeof ProductFactsSchema.Type;
+
+export const ProductSchema = Schema.Struct({ catalogReady: Schema.Boolean, ...productFactFields }).check(
+  Schema.makeFilter(variantsRetainTheirProduct),
 );
 export type Product = typeof ProductSchema.Type;
 

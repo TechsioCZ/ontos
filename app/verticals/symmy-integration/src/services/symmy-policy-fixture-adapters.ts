@@ -26,6 +26,7 @@ import {
   symmyJobWorkerInvalid,
   symmyJobWorkerUnavailable,
 } from './symmy-job-worker-error.ts';
+import { ownerRefused } from './symmy-owner-answer-settles.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 
 const problemStatus = Schema.Struct({ status: Schema.Int });
@@ -201,6 +202,9 @@ const makePolicyFixtureAdapter = (
         if (error.status === 409) {
           return outcomeFor(input, 'conflict');
         }
+      }
+      if (ownerRefused(error)) {
+        return outcomeFor(input, 'denied');
       }
       return yield* symmyJobWorkerUnavailable(error);
     }),

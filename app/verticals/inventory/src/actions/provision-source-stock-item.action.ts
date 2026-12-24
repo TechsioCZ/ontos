@@ -20,7 +20,6 @@ import { SourceStockItemProvisioningRejected } from '../../shared/domain/source-
 import { serializeCatalogToStockBindingPersistence } from '../persistence/binding-correction-serialization.ts';
 import { makeDrizzleCatalogToStockBindingPersistence } from '../persistence/catalog-to-stock-binding-repository.ts';
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
-import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import {
   sourceProvisioningPolicyPersistenceForScope,
   sourceStockItemProvisioningReceiptPersistenceForScope,
@@ -125,14 +124,13 @@ export const provisionSourceStockItemAction = defineAction(
     const correlations = externalStockCorrelationPersistenceForScope(transaction, scope);
     return Effect.succeed<SourceStockItemProvisioningPorts>({
       bindingLifecycle: {
-        establish: ({ bindingId, candidate }) =>
+        establishUnbound: ({ bindingId, candidate }) =>
           makeCatalogToStockBindingLifecycle(bindings, {
             makeBindingId: () => bindingId,
             now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
-          }).establish(candidate),
+          }).establishUnbound(candidate),
       },
       bindings,
-      configurations: inventoryBackendConfigurationPersistenceForScope(transaction, scope),
       correlations: {
         current: correlations,
         lifecycle: {

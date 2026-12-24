@@ -66,6 +66,7 @@ const sourceCitationSnapshot = (
     from ${partyMatchDecisions}
     cross join lateral jsonb_array_elements(case when jsonb_typeof(${partyMatchDecisions.evidenceEvaluation}->'evidence') = 'array' then ${partyMatchDecisions.evidenceEvaluation}->'evidence' else '[]'::jsonb end) as source_item(value)
     where ${partyMatchDecisions.tenantId} = ${scope.tenantId}::uuid
+      and ${partyMatchDecisions.sourceRecordId} = ${recordId}::text
       and ${partyMatchDecisions.operation} in ('CREATE', 'MATCH', 'REVIEW_MATCH')
       and ${partyMatchDecisions.outcome} in ('CREATED', 'MATCHED')
       and ${partyMatchDecisions.partyId} is not null

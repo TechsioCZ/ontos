@@ -184,7 +184,7 @@ it.layer(NodeCrypto.layer)('Catalog non-UI scripted SQL contracts', (suite) => {
               return Effect.die('Product insert must carry its genuine generated identity');
             }
             state.productId = id;
-            return Effect.succeed([]);
+            return Effect.succeed([productRow(id, 1)]);
           }
           if (statement.startsWith('insert into "catalog"."product_variants"')) {
             const [id] = params;
@@ -192,7 +192,7 @@ it.layer(NodeCrypto.layer)('Catalog non-UI scripted SQL contracts', (suite) => {
               return Effect.die('Variant insert must carry its genuine generated identity');
             }
             state.variantId = id;
-            return Effect.succeed([]);
+            return Effect.succeed([variantRow(id, state.productId, 1)]);
           }
           if (
             statement.startsWith('insert into "catalog"."product_revisions"') ||

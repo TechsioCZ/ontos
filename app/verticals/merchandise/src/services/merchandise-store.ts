@@ -1465,10 +1465,10 @@ export interface WorkingSetRequest {
   readonly categoryDependents?: string;
   /** Category rows by id, each with its ancestor chain (category path of a product move). */
   readonly categoryIds?: readonly string[];
-  /** Load scoped category slug collisions before creation: every category answering to it in any language. */
-  readonly categorySlug?: string;
   /** Bases of new other-language category slugs: every category holding a slug that starts with one. */
   readonly categorySlugPrefixes?: readonly string[];
+  /** Load scoped category slug collisions before creation: every category answering to one of these in any language. */
+  readonly categorySlugs?: readonly string[];
   readonly lastOrderNumber?: boolean;
   /** Load every movement of the loaded products (stock checks and order ledgers). */
   readonly movements?: boolean;
@@ -1483,10 +1483,9 @@ export interface WorkingSetRequest {
     readonly sku?: string;
     /** Every product whose own SKU or one of whose variant SKUs is one of these (case-insensitive). */
     readonly skus?: readonly string[];
-    readonly slug?: string;
-    readonly slugPrefix?: string;
-    /** Bases of new other-language slugs: every product holding a slug, in any language, that starts with one. */
+    /** Bases of new slugs: every product holding a slug, in any language, that starts with one. */
     readonly slugPrefixes?: readonly string[];
+    readonly slugs?: readonly string[];
   };
   readonly sourceCatalog?: boolean;
 }
@@ -1557,8 +1556,8 @@ const loadAncestorCategories = Effect.fn('MerchandiseStore.loadAncestorCategorie
   return result.loaded;
 });
 
-/** Former slugs (`FormerSlugsSchema`, or null) of which one is like `pattern`. */
-const formerSlugLike = (former: SQL | AnyPgColumn, pattern: string): SQL =>
+/** Former slugs (`FormerSlugsSchema`, or null) of which one is like `pattern` (a pattern or `any` of several). */
+const formerSlugLike = (former: SQL | AnyPgColumn, pattern: SQL | string): SQL =>
   sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${former}) = 'object' then ${former}
       else '{}'::jsonb end) former_language,
     jsonb_array_elements_text(case when jsonb_typeof(former_language.value) = 'array' then former_language.value
@@ -1569,14 +1568,20 @@ const productFormerSlugs = sql`${products.document}->'formerSlugs'`;
 
 /**
  * A product whose slug in any language (Czech, one in `document.localized`, or a former one in
- * `document.formerSlugs`) is like `pattern` (lower case).
+ * `document.formerSlugs`) is like one of `patterns` (lower case). Each product's document is read once, however many
+ * patterns a many-row import names.
  */
-const slugMatches = (pattern: string): SQL =>
-  sql`(lower(${products.slug}) like ${pattern} or exists (select 1 from jsonb_each(
+const slugMatches = (patterns: readonly string[]): SQL => {
+  const pattern = sql`any(array[${sql.join(
+    patterns.map((text) => sql`${text}`),
+    sql`, `,
+  )}]::text[])`;
+  return sql`(lower(${products.slug}) like ${pattern} or exists (select 1 from jsonb_each(
     case when jsonb_typeof(${products.document}->'localized') = 'object' then ${products.document}->'localized'
       else '{}'::jsonb end) localized_name
     where lower(localized_name.value->>'slug') like ${pattern})
     or ${formerSlugLike(productFormerSlugs, pattern)})`;
+};
 
 const productKeyFilters = (db: MerchandiseDb, scope: StoreScope, keys: WorkingSetRequest['productKeys']): SQL[] => {
   const filters: SQL[] = [];
@@ -1598,11 +1603,12 @@ const productKeyFilters = (db: MerchandiseDb, scope: StoreScope, keys: WorkingSe
       ),
     );
   }
-  if (keys?.slug !== undefined) {
-    filters.push(slugMatches(likeEscape(keys.slug.trim().toLowerCase())));
-  }
-  for (const prefix of [...(keys?.slugPrefix === undefined ? [] : [keys.slugPrefix]), ...(keys?.slugPrefixes ?? [])]) {
-    filters.push(slugMatches(`${likeEscape(prefix.toLowerCase())}%`));
+  const slugPatterns = new Set([
+    ...(keys?.slugs ?? []).map((slug) => likeEscape(slug.trim().toLowerCase())),
+    ...(keys?.slugPrefixes ?? []).map((prefix) => `${likeEscape(prefix.toLowerCase())}%`),
+  ]);
+  if (slugPatterns.size > 0) {
+    filters.push(slugMatches([...slugPatterns]));
   }
   return filters;
 };
@@ -1658,7 +1664,7 @@ const workingSetCategoryIds = Effect.fn('MerchandiseStore.workingSetCategoryIds'
 ) {
   const named = categoryIdsForWorkingSet(request, loadedProducts);
   const matches = [
-    ...(request.categorySlug === undefined ? [] : [categorySlugIs(request.categorySlug)]),
+    ...(request.categorySlugs ?? []).map(categorySlugIs),
     ...(request.categorySlugPrefixes ?? []).map(categorySlugStartsWith),
   ];
   if (matches.length === 0) {
@@ -2262,7 +2268,8 @@ export const onlyAbandonedChanged = (before: MerchandiseState, after: Merchandis
 /**
  * Writes exactly what changed between the working set and the command's result: new movements, rewritten
  * products (row + variants + tiers) or only their stock columns, changed orders and categories, the AI slice, and
- * the head revision. Reducers keep unchanged entities by reference, so reference inequality marks a change.
+ * the head revision (by `advance`, the changed rows of an import, else by one). Reducers keep unchanged entities by
+ * reference, so reference inequality marks a change.
  */
 export const persistChange = Effect.fn('MerchandiseStore.persistChange')(function* persistChange(
   db: MerchandiseDb,
@@ -2272,6 +2279,7 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
   now: DateTime.Utc,
   rates: SellableVatRates,
   held: HeldRates,
+  advance?: number,
 ) {
   const before = working.state;
   if (onlyAbandonedChanged(before, after)) {
@@ -2321,7 +2329,8 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
       : undefined;
   yield* dropReclassifiedHolds(db, scope, changedProducts, held);
   yield* recordTaxClassificationLive(db, scope);
-  const update = { revision: working.revision + 1, updatedAt: date(now) };
+  const revision = working.revision + (advance ?? 1);
+  const update = { revision, updatedAt: date(now) };
   const settings = after.storefrontCatalogSettings;
   const catalogUpdate =
     settings === undefined || settings === before.storefrontCatalogSettings
@@ -2335,7 +2344,7 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
       .returning({ revision: catalogHeads.revision }),
     'Merchandise head could not be written',
   );
-  return heads.length === 1 ? working.revision + 1 : undefined;
+  return heads.length === 1 ? revision : undefined;
 });
 
 /** Full company snapshot for admin scripts only (seed merge, presentation repair). Never used by requests. */

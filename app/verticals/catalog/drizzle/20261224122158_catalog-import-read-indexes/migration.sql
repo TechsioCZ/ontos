@@ -1,0 +1,3 @@
+CREATE INDEX "catalog_source_correlations_product_idx" ON "catalog"."catalog_source_correlations" ("tenant_id","product_id");--> statement-breakpoint
+CREATE INDEX "catalog_gtin_assignments_variant_idx" ON "catalog"."commercial_gtin_assignments" ("tenant_id","variant_id");--> statement-breakpoint
+CREATE INDEX "catalog_sku_assignment_revisions_invocation_idx" ON "catalog"."commercial_sku_assignment_revisions" ("tenant_id","action_invocation_id");

@@ -152,6 +152,8 @@ const readVariantRows = Effect.fn('CatalogSellableStaffRows.variants')(function*
         .where(
           and(
             eq(variantLocalizedFacts.tenantId, tenantId),
+            // The primary key leads with the Product.
+            inArray(variantLocalizedFacts.productId, [...new Set(variants.map(({ productId }) => productId))]),
             inArray(variantLocalizedFacts.variantId, ids),
             eq(variantLocalizedFacts.state, SET),
           ),

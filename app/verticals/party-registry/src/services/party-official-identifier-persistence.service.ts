@@ -156,6 +156,64 @@ export const findCurrentMatchingIdentifier = Effect.fn(
   return matches[0];
 });
 
+/** The rows of newly accepted identifiers of one Party, with the acceptance evidence they share. */
+const identifierRows = Effect.fn('PartyOfficialIdentifierPersistenceService.identifierRows')(function* rowsOf(
+  tenantId: string,
+  partyId: string,
+  identifiers: readonly NormalizedOfficialIdentifier[],
+  input: Omit<MatchingIdentifierAcceptanceInput, 'vies'>,
+  viesOf: (identifier: NormalizedOfficialIdentifier) => ViesObservation | undefined,
+) {
+  const externalEvidence =
+    input.externalEvidence === undefined
+      ? null
+      : yield* Schema.encodeUnknownEffect(AresAppliedEvidenceSchema)(input.externalEvidence).pipe(
+          Effect.mapError(unavailable),
+        );
+  return identifiers.map((identifier) => ({
+    acceptedByActionInvocationId: input.actionInvocationId,
+    acceptedByPrincipalId: input.principalId,
+    externalEvidence,
+    vies: viesOf(identifier),
+    identifierTypeKey: identifier.identifierType,
+    namespace: identifier.namespace,
+    normalizedValue: identifier.normalizedValue,
+    originalInputDigits: identifier.identifierType === 'ICO' ? (input.originalInputDigits ?? null) : null,
+    partyId,
+    policyVersion: 'party-official-identifier.v1',
+    provenanceMethod: input.provenanceMethod,
+    provenanceSource: input.provenanceSource,
+    tenantId,
+    validFrom: instantAsDate(input.validFrom),
+  }));
+});
+
+/**
+ * The identifiers of a Party this transaction just inserted, in one statement: such a Party holds none to look up.
+ * The caller holds the tenant identity lock and has proven the IČO authority of an IČO.
+ */
+export const insertNewPartyIdentifiers = Effect.fn(
+  'PartyOfficialIdentifierPersistenceService.insertNewPartyIdentifiers',
+)(function* insertIdentifiers(
+  transaction: Pick<PartyTransaction, 'insert'>,
+  tenantId: string,
+  partyId: string,
+  identifiers: readonly NormalizedOfficialIdentifier[],
+  input: Omit<MatchingIdentifierAcceptanceInput, 'vies'>,
+  vies: ReadonlyMap<string, ViesObservation> | undefined,
+) {
+  const distinct = new Map(
+    identifiers.map((identifier) => [`${identifier.identifierType}:${identifier.normalizedValue}`, identifier]),
+  );
+  if (distinct.size === 0) {
+    return;
+  }
+  const rows = yield* identifierRows(tenantId, partyId, [...distinct.values()], input, (identifier) =>
+    vies?.get(identifier.normalizedValue),
+  );
+  yield* transaction.insert(partyOfficialIdentifiers).values(rows).pipe(Effect.mapError(unavailable));
+});
+
 export const addOfficialIdentifierRecord = Effect.fn(
   'PartyOfficialIdentifierPersistenceService.addOfficialIdentifierRecord',
 )(function* addIdentifier(
@@ -173,30 +231,10 @@ export const addOfficialIdentifierRecord = Effect.fn(
   if (existing !== undefined) {
     return existing;
   }
-  const externalEvidence =
-    input.externalEvidence === undefined
-      ? null
-      : yield* Schema.encodeUnknownEffect(AresAppliedEvidenceSchema)(input.externalEvidence).pipe(
-          Effect.mapError(unavailable),
-        );
+  const rows = yield* identifierRows(tenantId, partyId, [identifier], input, () => input.vies);
   const [record] = yield* transaction
     .insert(partyOfficialIdentifiers)
-    .values({
-      acceptedByActionInvocationId: input.actionInvocationId,
-      acceptedByPrincipalId: input.principalId,
-      externalEvidence,
-      vies: input.vies,
-      identifierTypeKey: identifier.identifierType,
-      namespace: identifier.namespace,
-      normalizedValue: identifier.normalizedValue,
-      originalInputDigits: identifier.identifierType === 'ICO' ? (input.originalInputDigits ?? null) : null,
-      partyId,
-      policyVersion: 'party-official-identifier.v1',
-      provenanceMethod: input.provenanceMethod,
-      provenanceSource: input.provenanceSource,
-      tenantId,
-      validFrom: instantAsDate(input.validFrom),
-    })
+    .values(rows)
     .returning()
     .pipe(Effect.mapError(unavailable));
   if (record === undefined) {

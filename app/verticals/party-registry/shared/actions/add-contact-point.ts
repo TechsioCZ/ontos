@@ -8,7 +8,7 @@ import {
   ContactPointPrivacyClassificationSchema,
   ContactPointProvenanceSchema,
   ContactPointTimestampSchema,
-  PartyContactPointSchema,
+  PartyContactPointWrittenSchema,
 } from '../domain/contact-point.ts';
 import { PartyRefSchema } from '../resources/party.ts';
 
@@ -22,5 +22,5 @@ export const AddContactPointPayloadSchema = Schema.Struct({
 });
 export type AddContactPointPayload = typeof AddContactPointPayloadSchema.Type;
 
-export const AddContactPointResultSchema = PartyContactPointSchema;
+export const AddContactPointResultSchema = PartyContactPointWrittenSchema;
 export type AddContactPointResult = typeof AddContactPointResultSchema.Type;

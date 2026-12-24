@@ -37,10 +37,12 @@ import {
   MerchandiseScopeMismatch,
   VersionedEditOrderCommandSchema,
   VersionedProductEditCommandSchema,
+  ImportNativeRowSchema,
   MerchandiseCommandSchema,
   MerchandiseNotFound,
 } from '../../shared/actions/apply-command.ts';
 import type {
+  ImportNativeRow,
   MerchandiseCommandPayload,
   MerchandiseCommand,
   OrderErpDocumentFiled,
@@ -49,6 +51,7 @@ import type {
   SourceLocalizedNames,
   SourceUpsertResult,
 } from '../../shared/actions/apply-command.ts';
+import type { ImportedNativeRow } from '../../shared/actions/import-source-catalog.ts';
 import { orderErpStateOf } from './order-erp-state.ts';
 import type { OrderErpPaymentChange, OrderErpStateApply } from './order-erp-state.ts';
 import type {
@@ -2004,7 +2007,7 @@ const updateProductKeysOf = (
     keys.sku = sku;
   }
   if (slug !== undefined) {
-    keys.slug = slug;
+    keys.slugs = [slug];
   }
   if (slugPrefixes.length > 0) {
     keys.slugPrefixes = slugPrefixes;
@@ -4752,6 +4755,9 @@ const commandChange = (
   if (Predicate.isTagged(command, 'SaveCustomerCarts')) {
     return Effect.fail(conflict('Cart drafts require a scoped transaction'));
   }
+  if (Predicate.isTagged(command, 'ImportNativeRows')) {
+    return Effect.fail(conflict('Imported rows run only through persistence'));
+  }
   if (Predicate.isTagged(command, 'UpdateNativeProduct')) {
     return updateNativeProduct(state, command, input);
   }
@@ -5068,7 +5074,10 @@ const aiWorkingSetRequest = (command: AiCommand, slice: MerchandiseState['aiChan
 
 /** The rows one command reads and may change; nothing else of the company is loaded. */
 export const workingSetRequestOf = (
-  command: Exclude<MerchandiseCommand, AiCommand | MarketCommand | { readonly _tag: 'ResetDemoData' }>,
+  command: Exclude<
+    MerchandiseCommand,
+    AiCommand | MarketCommand | { readonly _tag: 'ImportNativeRows' | 'ResetDemoData' }
+  >,
   resourceId: string,
 ): WorkingSetRequest =>
   Match.value(command).pipe(
@@ -5098,8 +5107,8 @@ export const workingSetRequestOf = (
           onNone: () => [value.id],
           onSome: (parentId) => [value.id, parentId],
         }),
-        categorySlug: value.slug,
         categorySlugPrefixes: localizedSlugPrefixes(value.localized),
+        categorySlugs: [value.slug],
       }),
       CreateOrder: (value): WorkingSetRequest => ({
         lastOrderNumber: true,
@@ -5112,10 +5121,11 @@ export const workingSetRequestOf = (
           productIds: [resourceId],
           productKeys: {
             skus: [value.sku, ...(value.variants ?? []).flatMap((variant) => variant.sku ?? [])],
-            ...(value.slug === undefined
-              ? { slugPrefix: productSlugBase(value.name, value.sku) }
-              : { slug: value.slug }),
-            slugPrefixes: localizedSlugPrefixes(value.localized),
+            slugPrefixes: [
+              ...(value.slug === undefined ? [productSlugBase(value.name, value.sku)] : []),
+              ...localizedSlugPrefixes(value.localized),
+            ],
+            slugs: value.slug === undefined ? [] : [value.slug],
           },
         } satisfies WorkingSetRequest;
         return value.categoryId === undefined && value.additionalCategoryIds === undefined
@@ -5135,8 +5145,7 @@ export const workingSetRequestOf = (
           sku: value.erpCode,
           // The code too: a Symmy product of one variant links the shop variant holding its code as SKU.
           skus: [value.erpCode, ...value.variants.map((variant) => variant.sku)],
-          slugPrefix: productSlugBase(value.name, value.erpCode),
-          slugPrefixes: localizedSlugPrefixes(value.localized),
+          slugPrefixes: [productSlugBase(value.name, value.erpCode), ...localizedSlugPrefixes(value.localized)],
         },
       }),
       // The category, its ancestors, and any subcategory or live product that still holds it.
@@ -5174,7 +5183,7 @@ export const workingSetRequestOf = (
           categoryIds: parentId === null ? [value.id] : [value.id, parentId],
         } satisfies WorkingSetRequest;
         const prefixed = { ...request, categorySlugPrefixes: localizedSlugPrefixes(value.patch.localized) };
-        return value.patch.slug === undefined ? prefixed : { ...prefixed, categorySlug: value.patch.slug };
+        return value.patch.slug === undefined ? prefixed : { ...prefixed, categorySlugs: [value.patch.slug] };
       },
       UpdateNativeProduct: ({ id, patch }): WorkingSetRequest => {
         const request = {
@@ -5212,6 +5221,101 @@ export const workingSetRequestOf = (
 
 const revisionConflict = (reason = 'Merchandise changed; refresh before another operation') =>
   new MerchandiseRevisionConflict({ code: 'merchandise_revision_conflict', reason });
+
+const requireCurrentProductVersion = Effect.fn('Merchandise.requireCurrentProductVersion')(
+  function* requireCurrentProductVersion(state: MerchandiseState, command: Exclude<MerchandiseCommand, AiCommand>) {
+    const current = isVersionedProductEdit(command)
+      ? state.products.find((product) => product.id === command.id)
+      : undefined;
+    if (
+      isVersionedProductEdit(command) &&
+      current !== undefined &&
+      DateTime.toEpochMillis(current.updatedAt) !== DateTime.toEpochMillis(command.expectedUpdatedAt)
+    ) {
+      return yield* revisionConflict('The product changed; refresh before another edit');
+    }
+    return yield* Effect.void;
+  },
+);
+
+/** The server-minted identity of one imported row, unique within and across invocations. */
+const nativeRowId = (resourceId: string, index: number) => `${resourceId}-${index}`;
+
+/** The rows of the company every imported row reads and may change, loaded once for all of them. */
+export const nativeRowsWorkingSetOf = (rows: readonly ImportNativeRow[], resourceId: string): WorkingSetRequest => {
+  const requests = rows.map((row, index) => workingSetRequestOf(row, nativeRowId(resourceId, index)));
+  const keys = requests.flatMap(({ productKeys }) => productKeys ?? []);
+  const request = {
+    categorySlugPrefixes: requests.flatMap(({ categorySlugPrefixes }) => categorySlugPrefixes ?? []),
+    categorySlugs: requests.flatMap(({ categorySlugs }) => categorySlugs ?? []),
+    movements: requests.some(({ movements }) => movements === true),
+    productCategoryMemberships: requests.some((entry) => entry.productCategoryMemberships === true),
+    productIds: requests.flatMap(({ productIds }) => productIds ?? []),
+    productKeys: {
+      skus: keys.flatMap(({ sku, skus }) => [...(sku === undefined ? [] : [sku]), ...(skus ?? [])]),
+      slugPrefixes: keys.flatMap(({ slugPrefixes }) => slugPrefixes ?? []),
+      slugs: keys.flatMap(({ slugs }) => slugs ?? []),
+    },
+  } satisfies WorkingSetRequest;
+  return requests.some(({ categoryIds }) => categoryIds !== undefined)
+    ? { ...request, categoryIds: requests.flatMap(({ categoryIds }) => categoryIds ?? []) }
+    : request;
+};
+
+const encodeNativeRow = Schema.encodeResult(Schema.fromJsonString(ImportNativeRowSchema));
+/** What JSON writes escaped and PostgreSQL refuses: a NUL character and half of a surrogate pair. */
+const UNSTORABLE_TEXT = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/u;
+/** Whether the database accepts the row's text. One it refuses would fail the rows read and saved together with it. */
+const isStorableRow = (row: ImportNativeRow) =>
+  Result.match(encodeNativeRow(row), { onFailure: () => false, onSuccess: (text) => !UNSTORABLE_TEXT.test(text) });
+
+/** How far an import got: `applied` is appended in place, one entry per saved row. */
+interface NativeRowsProgress {
+  readonly applied: ImportedNativeRow[];
+  readonly ended: boolean;
+  readonly revision: number;
+  readonly state: MerchandiseState;
+}
+
+/**
+ * Applies imported rows one after another, each on the state and revision the row before it left. The first row that
+ * cannot be applied ends the import with the rows before it; as the very first row it fails the whole import.
+ */
+export const evolveNativeRows = Effect.fn('Merchandise.evolveNativeRows')(function* evolveNativeRows(
+  /** `synced`: the command's VAT sync changed the company too, which its first row's revision then covers. */
+  before: { readonly revision: number; readonly state: MerchandiseState; readonly synced: boolean },
+  rows: readonly ImportNativeRow[],
+  input: Omit<MerchandiseCommandInput, 'now'>,
+) {
+  const start: NativeRowsProgress = { applied: [], ended: false, revision: before.revision, state: before.state };
+  return yield* Effect.reduce(
+    rows,
+    () => start,
+    Effect.fn('Merchandise.evolveNativeRow')(function* evolveNativeRow(progress, row, index) {
+      if (progress.ended) {
+        return progress;
+      }
+      const { applied, state } = progress;
+      const rowInput = { ...input, now: yield* DateTime.now, resourceId: nativeRowId(input.resourceId, index) };
+      const outcome = yield* requireCurrentProductVersion(state, row).pipe(
+        Effect.andThen(evolveMerchandiseState(state, row, rowInput)),
+        Effect.result,
+      );
+      if (Result.isFailure(outcome)) {
+        return index === 0 ? yield* outcome.failure : { ...progress, ended: true };
+      }
+      const change = outcome.success;
+      const [entityId] = change.entityIds;
+      if (entityId === undefined) {
+        return yield* Effect.die('An imported row names no record');
+      }
+      const advances = change.state !== state || (index === 0 && before.synced);
+      const revision = advances ? progress.revision + 1 : progress.revision;
+      applied.push({ entityId, revision, ...productVersionAfter(change.state, row) });
+      return { applied, ended: false, revision, state: change.state };
+    }),
+  );
+});
 
 /** Staff rights a records read needs; the public storefront catalog needs none. */
 export interface MerchandiseRecordsGrants {
@@ -5368,7 +5472,8 @@ export const merchandiseRecordsGrants = Effect.fn('Merchandise.recordsGrants')(f
 const sameCommand = Schema.toEquivalence(MerchandiseCommandSchema);
 
 /** Commands that enter a new product price: its gross is stored at the rate in force, so the rate must be current. */
-const entersPrices = (command: MerchandiseCommand) =>
+const entersPrices = (command: MerchandiseCommand): boolean =>
+  (Predicate.isTagged(command, 'ImportNativeRows') && command.rows.some(entersPrices)) ||
   Predicate.isTagged(command, 'CreateProduct') ||
   Predicate.isTagged(command, 'ChangePrice') ||
   (Predicate.isTagged(command, 'BulkUpdateProducts') && command.patch.priceChangePercent !== undefined) ||
@@ -5740,7 +5845,15 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ? yield* storeMissingGrossPrices(transaction, store, rates, held).pipe(Effect.mapError(unavailable))
         : 0;
       const synced = decision.changed || filled > 0;
-      return { head: taxRates === undefined ? head : { ...head, taxRates }, synced, tax };
+      /** Whether `other` works with these same rates and may enter its price at them. */
+      const pricesAlike = (other: MerchandiseCommand) => {
+        if (entersPrices(other) === entersPrices(command)) {
+          return true;
+        }
+        const otherwise = commandPricing(head.taxRates, decision, refused, other, now);
+        return Option.isNone(otherwise.refusal) && otherwise.pricing === pricing;
+      };
+      return { head: taxRates === undefined ? head : { ...head, taxRates }, pricesAlike, synced, tax };
     });
     const persist = Effect.fn('Merchandise.persist')(function* persist(
       working: WorkingSet,
@@ -5748,6 +5861,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       now: DateTime.Utc,
       tax: CommandTax,
       synced: boolean,
+      advance?: number,
     ) {
       const unchanged = next === working.state;
       if (unchanged || onlyAbandonedChanged(working.state, next)) {
@@ -5766,7 +5880,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         );
         return advanced ?? (yield* revisionConflict());
       }
-      const revision = yield* persistChange(transaction, store, working, next, now, tax.rates, tax.held).pipe(
+      const revision = yield* persistChange(transaction, store, working, next, now, tax.rates, tax.held, advance).pipe(
         Effect.mapError((failure) =>
           Predicate.isTagged(failure, 'MerchandiseStoreFailure') ? unavailable(failure) : failure,
         ),
@@ -5783,21 +5897,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           ) {
             return yield* revisionConflict('The order changed; refresh before another edit');
           }
-        }
-        return yield* Effect.void;
-      },
-    );
-    const requireCurrentProductVersion = Effect.fn('Merchandise.requireCurrentProductVersion')(
-      function* requireCurrentProductVersion(working: WorkingSet, command: Exclude<MerchandiseCommand, AiCommand>) {
-        const current = isVersionedProductEdit(command)
-          ? working.state.products.find((product) => product.id === command.id)
-          : undefined;
-        if (
-          isVersionedProductEdit(command) &&
-          current !== undefined &&
-          DateTime.toEpochMillis(current.updatedAt) !== DateTime.toEpochMillis(command.expectedUpdatedAt)
-        ) {
-          return yield* revisionConflict('The product changed; refresh before another edit');
         }
         return yield* Effect.void;
       },
@@ -5890,9 +5989,50 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       return market;
     });
+    /**
+     * Applies the rows of a native import under one head lock, one rates sync, one read of the catalog and one save. A
+     * row that prices differently from the first (it enters a price while Tax is out) or whose text the database refuses
+     * is left to the next invocation, where it is first and gets its own answer.
+     */
+    const applyNativeRows = Effect.fn('Merchandise.applyNativeRows')(function* applyNativeRows(
+      { rows }: CommandOf<'ImportNativeRows'>,
+      expectedRevision: number,
+      resourceId: string,
+    ) {
+      const locked = yield* lockedHead(false);
+      const [first] = rows;
+      if (!ownRevisionGuard(first) && !revisionMatches(locked, expectedRevision)) {
+        return yield* revisionConflict();
+      }
+      const { head, pricesAlike, synced, tax } = yield* syncTax(locked, first);
+      const end = rows.findIndex((row) => !pricesAlike(row) || !isStorableRow(row));
+      if (end === 0) {
+        return yield* unavailable();
+      }
+      const accepted = end === -1 ? rows : rows.slice(0, end);
+      const working = yield* loadWorkingSet(
+        transaction,
+        store,
+        head,
+        nativeRowsWorkingSetOf(accepted, resourceId),
+      ).pipe(Effect.mapError(unavailable));
+      const { canConfirmWholeBars } = yield* cutAvailability;
+      const { applied, revision, state } = yield* evolveNativeRows(
+        { revision: head.revision, state: working.state, synced },
+        accepted,
+        {
+          actor: { principalId: scope.principalId, tenantId: scope.tenantId },
+          canConfirmWholeBars,
+          resourceId,
+          tax,
+        },
+      );
+      const saved = yield* persist(working, state, yield* DateTime.now, tax, synced, revision - head.revision);
+      return { entityIds: applied.map(({ entityId }) => entityId), revision: saved, rows: applied };
+    });
     const preparedVies = prepared?.vies;
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
-      command: Exclude<MerchandiseCommand, AiCommand>,
+      command: Exclude<MerchandiseCommand, AiCommand | { readonly _tag: 'ImportNativeRows' }>,
       expectedRevision: number,
       resourceId: string,
     ) {
@@ -5941,7 +6081,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         Effect.mapError(unavailable),
       );
       yield* requireCurrentOrderRevision(working, command);
-      yield* requireCurrentProductVersion(working, command);
+      yield* requireCurrentProductVersion(working.state, command);
       const now = yield* DateTime.now;
       const actor = { principalId: scope.principalId, tenantId: scope.tenantId };
       if (Predicate.isTagged(command, 'ChangeProductImages')) {
@@ -6079,6 +6219,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       if (Predicate.isTagged(command, 'RecordOrderErpImport') && Predicate.isTagged(command.result, 'DocumentFiled')) {
         return yield* applyErpDocument(command, command.result, resourceId);
+      }
+      if (Predicate.isTagged(command, 'ImportNativeRows')) {
+        return yield* applyNativeRows(command, expectedRevision, resourceId);
       }
       return yield* applyOnce(command, expectedRevision, resourceId);
     });

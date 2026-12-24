@@ -58,7 +58,7 @@ export const categoryClassificationPersistenceForScope = (
     if (product === undefined) {
       return Option.none<CurrentClassificationResult>();
     }
-    // Every Category write locks this row FOR UPDATE first. A shared lock freezes the pair
+    // Every Category write locks this row FOR UPDATE before it writes. A shared lock freezes the pair
     // while the following classification rows are read; an absent row is rechecked below.
     const [basis] = yield* transaction
       .select()

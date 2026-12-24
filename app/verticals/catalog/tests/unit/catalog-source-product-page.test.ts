@@ -3,7 +3,7 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { catalogSourceProductPageForScope } from '../../src/persistence/catalog-source-correlation.ts';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ProductSchema } from '../../shared/domain/product.ts';
 import { readCatalogSourceProductPage } from '../../src/api/catalog-source-product-page.read.ts';
@@ -66,7 +66,7 @@ const readPage = (
 ) =>
   readCatalogSourceProductPage(request, {
     count: () => Effect.succeed(1),
-    getCurrent: () => Effect.succeed(Option.some(product)),
+    currentProducts: () => Effect.succeed(new Map([[productId, product]])),
     productTexts: () => Effect.succeed([...texts]),
     rows: () => Effect.succeed([row]),
     variantNames: () => Effect.succeed([]),

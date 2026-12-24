@@ -1,0 +1,101 @@
+import { Option, Schema } from 'effect';
+import type { Array as EffectArray } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import {
+  SYMMY_ADMISSION_UNIT_ITEMS,
+  symmyAdmissionUnitKey,
+  symmyAdmissionUnits,
+  symmyCustomerPlanItems,
+  symmySinglePlanItem,
+} from '../../shared/domain/symmy-admission-units.ts';
+import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
+import { SymmyJobRequestPartSchema } from '../../shared/domain/symmy-job-admission.ts';
+
+interface Row {
+  readonly name: number;
+  readonly weight: number;
+}
+const rowsOf = (first: number, ...rest: readonly number[]): EffectArray.NonEmptyReadonlyArray<Row> => [
+  { name: 0, weight: first },
+  ...rest.map((weight, index) => ({ name: index + 1, weight })),
+];
+const cut = (rows: EffectArray.NonEmptyReadonlyArray<Row>) => symmyAdmissionUnits(rows, ({ weight }) => weight);
+const names = (rows: EffectArray.NonEmptyReadonlyArray<Row>) => cut(rows).map((unit) => unit.map(({ name }) => name));
+const full = SYMMY_ADMISSION_UNIT_ITEMS;
+
+const decodePart = Schema.decodeUnknownOption(SymmyJobRequestPartSchema);
+const acceptsPart = (index: number, of: number, requestKey = 'caller-key') =>
+  Option.isSome(decodePart({ index, of, requestKey }));
+
+describe('Symmy admission units', () => {
+  it('keeps a request that fits one unit whole, up to exactly its size', () => {
+    expect(names(rowsOf(1))).toEqual([[0]]);
+    expect(names(rowsOf(full - 1, 1))).toEqual([[0, 1]]);
+    expect(names(rowsOf(full - 1, 2))).toEqual([[0], [1]]);
+  });
+
+  it('packs rows in request order and never moves a later row into an earlier unit', () => {
+    // The last row would fit beside the first one: order wins over density.
+    expect(names(rowsOf(full - 10, 20, full - 20, 10))).toEqual([[0], [1, 2], [3]]);
+  });
+
+  it('opens no empty unit after exactly full ones', () => {
+    expect(names(rowsOf(full, full, full))).toEqual([[0], [1], [2]]);
+    expect(names(rowsOf(full / 2, full / 2, full / 2, full / 2))).toEqual([
+      [0, 1],
+      [2, 3],
+    ]);
+  });
+
+  it('gives a row heavier than a unit a unit of its own, wherever it stands', () => {
+    expect(names(rowsOf(full + 1))).toEqual([[0]]);
+    expect(names(rowsOf(full * 3, 1, 1))).toEqual([[0], [1, 2]]);
+    expect(names(rowsOf(1, full * 3, 1))).toEqual([[0], [1], [2]]);
+    expect(names(rowsOf(1, 1, full * 3))).toEqual([[0, 1], [2]]);
+  });
+
+  it('cuts equal rows equally and answers every row once, in order', () => {
+    const weights = Array.from({ length: 21_421 }, (_, index) => (index * 7919) % 40);
+    const units = cut(rowsOf(5, ...weights));
+    expect(cut(rowsOf(5, ...weights))).toEqual(units);
+    expect(units.flat()).toEqual(rowsOf(5, ...weights));
+    expect(units.every((unit) => unit.reduce((total, { weight }) => total + weight, 0) <= full)).toBe(true);
+  });
+
+  it('weighs a row by the plan items it needs', () => {
+    const [customer] = Schema.decodeUnknownSync(SymmyCustomerRowsSchema)([
+      {
+        addresses: [],
+        contacts: [],
+        customerId: 'customer-1',
+        firstName: 'Jana',
+        kind: 'PERSON',
+        lastName: 'Nováková',
+        officialIdentifiers: [],
+      },
+    ]);
+    expect(symmyCustomerPlanItems(customer)).toBe(1);
+    expect(symmySinglePlanItem()).toBe(1);
+  });
+
+  it('names each unit of each cut apart, under keys the admission accepts', () => {
+    const digest = 'a'.repeat(64);
+    const keys = [2, 3].flatMap((units) =>
+      Array.from({ length: units }, (_, index) => symmyAdmissionUnitKey(digest, index, units)),
+    );
+    expect(new Set(keys).size).toBe(keys.length);
+
+    expect(keys.every((requestKey) => acceptsPart(0, 2, requestKey))).toBe(true);
+  });
+
+  it('accepts only a part that lies inside a request of at least two', () => {
+    expect([acceptsPart(0, 2), acceptsPart(1, 2), acceptsPart(167, 168)]).toEqual([true, true, true]);
+    expect([acceptsPart(2, 2), acceptsPart(-1, 2), acceptsPart(0, 1), acceptsPart(0.5, 2)]).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+});

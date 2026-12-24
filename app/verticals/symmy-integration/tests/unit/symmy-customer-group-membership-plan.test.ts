@@ -480,10 +480,9 @@ describe('Symmy group membership plan from the public customers', () => {
     ).toBe(false);
   });
 
-  it('refuses a request that names one customer twice, none or more than sixteen', () => {
+  it('refuses a request that names one customer twice or none, and no request by its size', () => {
     const accepts = Schema.is(SymmyGroupCustomerRowsSchema);
-    expect(accepts(many(16))).toBe(true);
-    expect(accepts(many(17))).toBe(false);
+    expect(accepts(many(129))).toBe(true);
     expect(accepts([])).toBe(false);
     expect(accepts([{ customerId: 'customer-1' }, { customerId: 'customer-1' }])).toBe(false);
   });

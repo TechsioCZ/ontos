@@ -74,8 +74,12 @@ const pointFixture = Schema.decodeUnknownSync(PartyContactPointSchema)({
   },
 });
 
-for (const flag of ['sourceReplayed', 'sourceUnchanged'] as const) {
-  it.effect(`source Contact ${flag} strips its private flag and retains invariant access without another event`, () =>
+for (const { label, outcome } of [
+  { label: 'replay of a recorded change', outcome: { sourceChanged: true, sourceReplayed: true } },
+  { label: 'replay of a no-change', outcome: { sourceChanged: false, sourceReplayed: true } },
+  { label: 'first no-change', outcome: { sourceChanged: false } },
+] as const) {
+  it.effect(`source Contact ${label} answers its recorded effect and commits no further event`, () =>
     Effect.gen(function* replayContactAction() {
       const point = pointFixture;
       const harness = yield* makeActionTestHarness({
@@ -83,7 +87,7 @@ for (const flag of ['sourceReplayed', 'sourceUnchanged'] as const) {
         ownerRegistration: partyRegistryBackendRegistration,
         services: [
           bindActionTestServices(addContactPointAction, {
-            add: () => Effect.succeed({ ...point, [flag]: true as const }),
+            add: () => Effect.succeed({ ...point, ...outcome }),
           }),
         ],
       });
@@ -101,7 +105,7 @@ for (const flag of ['sourceReplayed', 'sourceUnchanged'] as const) {
         registration: addContactPointAction,
         transport: { correlationId: 'source-contact-replay', idempotencyKey: 'source-contact-replay' },
       });
-      expect(result).toEqual(point);
+      expect(result).toEqual({ ...point, sourceChanged: outcome.sourceChanged });
       const [commit] = harness.snapshot().committed;
       assert.isOk(commit !== undefined);
       expect(commit.evidence.domainEvents).toEqual([]);
@@ -111,7 +115,7 @@ for (const flag of ['sourceReplayed', 'sourceUnchanged'] as const) {
   );
 }
 
-it.effect('source no-change update strips its private flag and commits no update event', () =>
+it.effect('source no-change update answers that nothing changed and commits no update event', () =>
   Effect.gen(function* unchangedContactAction() {
     const point = yield* Schema.decodeUnknownEffect(PartyContactPointSchema)({
       ...(yield* Schema.encodeEffect(PartyContactPointSchema)(pointFixture)),
@@ -146,7 +150,7 @@ it.effect('source no-change update strips its private flag and commits no update
       ownerRegistration: partyRegistryBackendRegistration,
       services: [
         bindActionTestServices(updateContactPointAction, {
-          update: () => Effect.succeed({ ...point, sourceUnchanged: true }),
+          update: () => Effect.succeed({ ...point, sourceChanged: false }),
         }),
       ],
     });
@@ -168,7 +172,7 @@ it.effect('source no-change update strips its private flag and commits no update
       registration: updateContactPointAction,
       transport: { correlationId: 'source-contact-noop', idempotencyKey: 'source-contact-noop' },
     });
-    expect(result).toEqual(point);
+    expect(result).toEqual({ ...point, sourceChanged: false });
     const [commit] = harness.snapshot().committed;
     assert.isOk(commit !== undefined);
     expect(commit.evidence.domainEvents).toEqual([]);

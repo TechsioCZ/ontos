@@ -54,7 +54,26 @@ const makeRepository = Effect.gen(function* makeRepository() {
         }),
       ),
     insert: (item) =>
-      Ref.modify(items, (stored) => [item, new Map(stored).set(item.stockItemRef.resourceId, item)] as const),
+      Ref.get(items).pipe(
+        Effect.flatMap((stored) => {
+          const registered = [...stored.values()].find(
+            ({ exactSelectionMeaning, lifecycle, stockItemRef }) =>
+              lifecycle === 'CURRENT' &&
+              stockItemRef.tenantId === item.stockItemRef.tenantId &&
+              exactSelectionMeaning.id === item.exactSelectionMeaning.id,
+          );
+          return registered === undefined
+            ? Ref.set(items, new Map(stored).set(item.stockItemRef.resourceId, item)).pipe(Effect.as(item))
+            : Effect.fail(
+                new StockItemRejected({
+                  code: 'stock_item_rejected',
+                  exactSelectionMeaningId: registered.exactSelectionMeaning.id,
+                  reason: 'exact_selection_meaning_already_registered',
+                  stockItemId: registered.stockItemRef.resourceId,
+                }),
+              );
+        }),
+      ),
     retire: (item, retiredAt) =>
       Ref.modify(items, (stored) => {
         const retired = decodeStockItem({

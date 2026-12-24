@@ -304,7 +304,11 @@ const loadDto = Effect.fn('PartyContactPointPersistenceService.loadDto')(functio
 ) {
   const { purposes, resolution } = yield* Effect.all(
     {
-      purposes: loadPurposes(transaction, row.tenantId, row.contactPointId),
+      // Only an address has purposes.
+      purposes:
+        row.contactPointType === 'ADDRESS'
+          ? loadPurposes(transaction, row.tenantId, row.contactPointId)
+          : Effect.succeed([]),
       resolution: aliases.resolvePartyAlias(row.tenantId, row.partyId).pipe(Effect.mapError(unavailable)),
     },
     { concurrency: 1 },

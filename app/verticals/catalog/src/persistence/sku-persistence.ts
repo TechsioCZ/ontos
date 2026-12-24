@@ -650,36 +650,9 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
         ? ({ _tag: 'applied', revision: priorInvocation.revision } as const)
         : ({ _tag: 'conflict' } as const);
     }
-    const [existing] = yield* transaction
-      .select()
-      .from(commercialSkuReservations)
-      .where(reservationWhere(normalizeSku(input.code)))
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
-    if (existing !== undefined) {
-      return { _tag: 'conflict' } as const;
-    }
-    const [targetCurrent] = yield* transaction
-      .select({ normalizedCode: commercialSkuReservations.normalizedCode })
-      .from(commercialSkuReservations)
-      .where(
-        and(
-          eq(commercialSkuReservations.tenantId, tenantId),
-          ...(target.packageDefinitionId === null
-            ? [
-                eq(commercialSkuReservations.variantId, target.variantId),
-                isNull(commercialSkuReservations.packageDefinitionId),
-              ]
-            : [eq(commercialSkuReservations.packageDefinitionId, target.packageDefinitionId)]),
-          eq(commercialSkuReservations.state, 'CURRENT'),
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
-    if (targetCurrent !== undefined) {
-      return { _tag: 'conflict' } as const;
-    }
     const now = DateTime.toDateUtc(yield* DateTime.now);
+    // The unique keys refuse a code that is already reserved and a target that already holds a current code; a code
+    // another transaction is reserving is waited for.
     const [inserted] = yield* transaction
       .insert(commercialSkuReservations)
       .values({

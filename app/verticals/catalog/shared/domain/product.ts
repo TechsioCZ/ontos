@@ -16,6 +16,7 @@ import type { Product } from '@app/catalog-selection-contracts/product-current';
 
 export {
   ProductDescriptionSchema,
+  ProductFactsSchema,
   ProductInstantSchema,
   ProductLifecycleSchema,
   ProductNameSchema,
@@ -28,6 +29,7 @@ export {
 } from '@app/catalog-selection-contracts/product-current';
 export type {
   Product,
+  ProductFacts,
   ProductLifecycle,
   ProductVariant,
   ProductVariantLifecycle,

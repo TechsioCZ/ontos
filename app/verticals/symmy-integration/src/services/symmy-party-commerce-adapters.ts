@@ -145,6 +145,7 @@ import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-c
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyEffectAdapter, SymmyEffectAdapterInput } from './symmy-effect-adapters.service.ts';
 import { symmyJobWorkerDelegationFailure, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
+import { ownerRefused, SymmyOwnerAnswerSettles } from './symmy-owner-answer-settles.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 
 /** Delegated calls present this module's own credential. */
@@ -570,17 +571,13 @@ const ownerFailureSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   status: Schema.optionalKey(Schema.Number),
 });
-/**
- * An owner that judged the request invalid (400) or refused it (422) without marking it retryable answers every retry
- * of the same pinned request the same way: the effect is denied, never left unavailable.
- */
-const ownerRefused = Schema.is(
-  Schema.Struct({ retryable: Schema.optionalKey(Schema.Literal(false)), status: Schema.Literals([400, 422]) }),
-);
 const ownerFailure = Effect.fn('SymmyPartyCommerceAdapters.ownerFailure')(function* ownerFailure(
   input: SymmyEffectAdapterInput,
   cause: unknown,
 ) {
+  if (Schema.is(SymmyOwnerAnswerSettles)(cause)) {
+    return yield* outcome(input, cause.status);
+  }
   if (
     Schema.is(UpdateCustomerGroupActionIneligibleProblemSchema)(cause) &&
     cause.code === 'customer_group_definition_change_requires_new_group'
@@ -1239,27 +1236,20 @@ const captureAcknowledgedNativeInvocation = Effect.fn('SymmyPartyCommerceAdapter
   },
 );
 
-/** A Contact reply does not say whether it changed anything; only its committed receipt does. */
-const settlesFromContactReceipt = Schema.is(
-  Schema.Literals(['AddPartyContactPoint', 'UpdatePartyContactPoint', 'EndPartyContactPoint']),
-);
-const contactReceiptAfterAcknowledgement = Effect.fn('SymmyPartyCommerceAdapters.contactReceiptAfterAcknowledgement')(
-  function* contactReceiptAfterAcknowledgement(
-    crypto: SecureRandom.SecureRandom['Service'],
-    input: SymmyEffectAdapterInput,
-    operation: (typeof PartySourceEffectReceiptRequestSchema.Type)['operation'],
-    intent: SymmyPartyCommerceIntent,
-  ) {
-    const committedInvocationId = yield* proveCommittedInvocation(input);
-    const recovered = yield* recoverParty(crypto, { ...input, committedInvocationId }, operation, intent).pipe(
-      Effect.mapError(symmyJobWorkerUnavailable),
-    );
-    if (recovered.status !== 'settled') {
-      return yield* symmyJobWorkerUnavailable();
-    }
-    return recovered.outcome;
-  },
-);
+/**
+ * A Contact reply carries what its committed receipt says of the change, so nothing reads the receipt back. A reply
+ * Core saved before the owner said so proves its invocation only; recovery then settles it from that receipt.
+ */
+const contactOutcome = Effect.fn('SymmyPartyCommerceAdapters.contactOutcome')(function* contactOutcome(
+  input: SymmyEffectAdapterInput,
+  reply: { readonly sourceChanged?: boolean },
+) {
+  if (reply.sourceChanged === undefined) {
+    yield* proveCommittedInvocation(input);
+    return yield* symmyJobWorkerUnavailable();
+  }
+  return yield* outcome(input, changedStatus(reply.sourceChanged));
+});
 
 const dependencyReceipt = Effect.fn('SymmyPartyCommerceAdapters.dependencyReceipt')(function* dependencyReceipt(
   input: SymmyEffectAdapterInput,
@@ -1434,6 +1424,10 @@ const resolveOrganizationName = Effect.fn('SymmyPartyCommerceAdapters.resolveOrg
     context.requestCorrelation,
     context.options,
   ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  // Archived, merged or no longer an organization: the write of its name would be refused the same way.
+  if (facts.outcome === 'NOT_CURRENT_ORGANIZATION') {
+    return yield* new SymmyOwnerAnswerSettles({ status: 'denied' });
+  }
   if (
     facts.outcome !== 'CURRENT_ORGANIZATION' ||
     !Schema.toEquivalence(PartyRefSchema)(facts.partyRef, parent.partyRef) ||
@@ -1454,8 +1448,9 @@ const resolveOrganizationName = Effect.fn('SymmyPartyCommerceAdapters.resolveOrg
     ownership.outcome === 'SOURCE_OWNED'
       ? { assertionId: ownership.assertionId, assertionRevision: ownership.assertionRevision }
       : ownership.currentAssertion;
+  // Staff ended or scheduled this name, so there is no current one for the source to correct.
   if (selector === null) {
-    return yield* symmyJobWorkerUnavailable();
+    return yield* new SymmyOwnerAnswerSettles({ status: 'conflict' });
   }
   const payload = yield* Schema.decodeUnknownEffect(OrganizationBusinessUpdateInputSchema, {
     onExcessProperty: 'error',
@@ -1940,7 +1935,7 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
             partyRef: result.partyRef,
             revision: result.revision,
           });
-          return yield* contactReceiptAfterAcknowledgement(crypto, acknowledgedInput, 'ADD_CONTACT_POINT', intent);
+          return yield* contactOutcome(acknowledgedInput, result);
         }),
         AddPartyContactPointFromParty: () => Effect.fail(symmyJobWorkerUnavailable()),
         AddSavedAddress: Effect.fn('SymmyPartyCommerceAdapters.AddSavedAddress')(function* invokeAddSavedAddress(
@@ -2078,8 +2073,8 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
           intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'EndPartyContactPoint' }>,
         ) {
           const payload = yield* Schema.decodeUnknownEffect(EndContactPointPayloadSchema)(intent.payload);
-          yield* endContactPointWithAuthorization(payload, context.authorization, context.partyOptions);
-          return yield* contactReceiptAfterAcknowledgement(crypto, acknowledgedInput, 'END_CONTACT_POINT', intent);
+          const result = yield* endContactPointWithAuthorization(payload, context.authorization, context.partyOptions);
+          return yield* contactOutcome(acknowledgedInput, result);
         }),
         EnsureRetailProfile: Effect.fn('SymmyPartyCommerceAdapters.EnsureRetailProfile')(
           function* invokeEnsureRetailProfile(
@@ -2204,8 +2199,12 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
             intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'UpdatePartyContactPoint' }>,
           ) {
             const payload = yield* Schema.decodeUnknownEffect(UpdateContactPointPayloadSchema)(intent.payload);
-            yield* updateContactPointWithAuthorization(payload, context.authorization, context.partyOptions);
-            return yield* contactReceiptAfterAcknowledgement(crypto, acknowledgedInput, 'UPDATE_CONTACT_POINT', intent);
+            const result = yield* updateContactPointWithAuthorization(
+              payload,
+              context.authorization,
+              context.partyOptions,
+            );
+            return yield* contactOutcome(acknowledgedInput, result);
           },
         ),
         UpdateSavedAddress: Effect.fn('SymmyPartyCommerceAdapters.UpdateSavedAddress')(
@@ -2224,12 +2223,7 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
         ),
       }),
       Match.exhaustive,
-      // The Contact receipt was read under the invocation this attempt already proved and recorded.
-      Effect.flatMap((result) =>
-        settlesFromContactReceipt(selected.tag)
-          ? Effect.succeed(result)
-          : captureAcknowledgedNativeInvocation(acknowledgedInput, result),
-      ),
+      Effect.flatMap((result) => captureAcknowledgedNativeInvocation(acknowledgedInput, result)),
     );
   },
   (effect, _crypto, _operation, input) =>
@@ -2881,7 +2875,9 @@ const recoverWithOriginalCommand = Effect.fn('SymmyPartyCommerceAdapters.recover
     if (original.status !== 'committed') {
       return original;
     }
-    const input = yield* resolveDependencies(crypto, originalInput);
+    const input = yield* resolveDependencies(crypto, originalInput).pipe(
+      Effect.catchTag('SymmyOwnerAnswerSettles', symmyJobWorkerUnavailable),
+    );
     if (input.originalInvocationId === undefined) {
       yield* input.recordInvocationId(original.invocationId);
     }

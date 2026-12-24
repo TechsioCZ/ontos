@@ -93,17 +93,6 @@ const row = {
   tenantId,
   updatedAt: timestampDate,
 };
-const backendConfigurationRow = {
-  backendId: 'primary-wms',
-  backendKind: 'ontos_wms',
-  configurationId: backendConfigurationId,
-  customerConfigurationId: position.scope.customerConfigurationId,
-  exactReservationCapability: 'SUPPORTED',
-  revision: 1,
-  selectedAt: timestampDate,
-  stockCorrectionCapability: 'UNSUPPORTED',
-  tenantId,
-};
 const scope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     authContextRef: 'job:stock-position-test:run:1',
@@ -113,17 +102,11 @@ const scope = {
   }),
   correlationId: 'stock-position-test',
 };
-const selectLimiting = <Row>(rows: readonly Row[]) => ({
-  from: () => ({ where: () => ({ limit: () => Effect.succeed(rows) }) }),
-});
-type PersistenceTestRow = typeof backendConfigurationRow | typeof row;
-const queuedSelect = (batches: readonly (readonly PersistenceTestRow[])[]) => {
-  let index = 0;
-  return () => {
-    const batch = batches[index] ?? [];
-    index += 1;
-    return selectLimiting(batch);
-  };
+const limited = <Row>(rows: readonly Row[]) => ({ limit: () => Effect.succeed(rows) });
+/** Answers the one owned read: the Position joined with the configuration its Customer Configuration selected. */
+const ownedRead = (stored: typeof row, selectedOwnerId: string | null) => {
+  const joined = { where: () => limited([{ position: stored, selectedOwnerId }]) };
+  return () => ({ from: () => ({ leftJoin: () => joined }) });
 };
 
 const lockedRows = <Row>(rows: readonly Row[], modes: string[]) => ({
@@ -133,7 +116,9 @@ const lockedRows = <Row>(rows: readonly Row[], modes: string[]) => ({
   },
 });
 const lockingSelect = <Row>(rows: readonly Row[], modes: string[]) => ({
-  from: () => ({ where: () => ({ limit: () => lockedRows(rows, modes) }) }),
+  from: () => ({
+    where: () => ({ limit: () => lockedRows(rows, modes), orderBy: () => lockedRows(rows, modes) }),
+  }),
 });
 /**
  * Locks the establishment targets of `position` against backend configuration, then Item, then Location, rows
@@ -185,7 +170,7 @@ describe('Inventory Stock Position persistence', () => {
         insert: (_table: typeof inventoryStockPositions) => ({
           values: () => ({ returning: () => Effect.succeed([row]) }),
         }),
-        select: queuedSelect([[backendConfigurationRow], [row], [backendConfigurationRow]]),
+        select: ownedRead(row, backendConfigurationId),
       };
       // @ts-expect-error Mock implements only the exercised transaction chains.
       const persistence = stockPositionPersistenceForScope(transaction, scope);
@@ -202,7 +187,7 @@ describe('Inventory Stock Position persistence', () => {
   it.effect('canonicalizes PostgreSQL numeric scale padding without losing fractional precision', () =>
     Effect.gen(function* readPaddedFraction() {
       const transaction = {
-        select: queuedSelect([[{ ...row, onHandAmount: '1.230000000' }], [backendConfigurationRow]]),
+        select: ownedRead({ ...row, onHandAmount: '1.230000000' }, backendConfigurationId),
       };
       // @ts-expect-error Mock implements only the exercised transaction chains.
       const persistence = stockPositionPersistenceForScope(transaction, scope);
@@ -216,17 +201,24 @@ describe('Inventory Stock Position persistence', () => {
   it.effect('fails closed when the ON_HAND owner configuration is not selected for the Position scope', () =>
     Effect.gen(function* rejectUnselectedOwner() {
       const transaction = {
-        insert: () => {
-          throw new Error('must not insert a Position for an unselected owner');
-        },
-        select: () => selectLimiting([]),
+        // The table's owner-configuration trigger refuses the insert itself.
+        insert: () => ({
+          values: () => ({
+            returning: () =>
+              Effect.fail({
+                code: ['23', '514'].join(''),
+                constraint: 'inventory_stock_positions_owner_configuration_ck',
+              }),
+          }),
+        }),
+        select: ownedRead(row, null),
       };
       // @ts-expect-error Mock implements only the exercised transaction chains.
       const persistence = stockPositionPersistenceForScope(transaction, scope);
 
-      const failure = yield* persistence.create(position).pipe(Effect.flip);
-
-      expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
+      const refused = { reason: 'OWNER_CONFIGURATION_MISMATCH' };
+      expect(yield* persistence.create(position).pipe(Effect.flip)).toMatchObject(refused);
+      expect(yield* persistence.read(position.ref).pipe(Effect.flip)).toMatchObject(refused);
     }),
   );
 

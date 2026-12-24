@@ -48,6 +48,7 @@ import {
   prepareCreatePriceGroupDefinitionRevisionOriginalRequestIdentity,
 } from '@app/price-group-catalog/source-request-identity';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
+import type { DefinePriceResult } from '@app/pricing/actions/define-price';
 import { PriceSourceResultLookupRequestSchema } from '@app/pricing/apis/price-source-result-lookup';
 import {
   prepareDefinePriceOriginalRequestIdentity,
@@ -129,6 +130,13 @@ import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 
 const committedEvidence = Schema.Struct({ invocationId: ProductActionInvocationIdSchema });
 const problemStatus = Schema.Struct({ status: Schema.Int });
+const catalogRecoveryRequest = Schema.Struct({ invocationId: ProductActionInvocationIdSchema });
+const strictIntentDecoder = Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema, {
+  onExcessProperty: 'error',
+});
+/** The strictly decoded intent of an effect. An execution decodes it once and hands it to each of its checks. */
+const strictIntentOf = ({ intent }: SymmyPinnedEffect) =>
+  strictIntentDecoder(intent).pipe(Effect.mapError(symmyJobWorkerInvalid));
 const readinessActivateKey = 'readiness-activate';
 const decodeReadinessInput = <Decoded>(schema: Schema.Decoder<Decoded>, value: typeof Schema.Json.Type) =>
   Schema.decodeUnknownEffect(schema)(value).pipe(Effect.mapError(symmyJobWorkerInvalid));
@@ -180,16 +188,12 @@ const readinessEffectInPlan = (input: SymmyEffectAdapterInput) => {
   return (
     item !== undefined &&
     input.acceptedPlan?.items.some(({ effects }) =>
-      effects.some(({ intent }) =>
-        Schema.is(
-          Schema.TaggedStruct('CatalogProductDependentEffect', {
-            parent: Schema.Struct({
-              effectKey: Schema.Literal(input.effect.effectKey),
-              itemKey: Schema.Literal(item.itemKey),
-            }),
-            request: Schema.TaggedStruct('CatalogReadiness', {}),
-          }),
-        )(intent),
+      effects.some(
+        ({ intent }) =>
+          Predicate.isTagged(intent, 'CatalogProductDependentEffect') &&
+          Predicate.isTagged(intent.request, 'CatalogReadiness') &&
+          intent.parent.effectKey === input.effect.effectKey &&
+          intent.parent.itemKey === item.itemKey,
       ),
     ) === true
   );
@@ -228,11 +232,13 @@ const projectSymmyInventoryOutcome = (
         owner: input.effect.ref.operation.moduleId,
         status: 'duplicate',
       }),
-      INDETERMINATE: () => safeOutcome(input, 'indeterminate'),
+      // Inventory committed this answer to its ledger and repeats it for the same observation, so no retry settles it.
+      INDETERMINATE: ({ reason }) =>
+        safeOutcome(input, reason === 'INVENTORY_SOURCE_CONFLICT' ? 'conflict' : 'unresolved'),
       REJECTED: ({ reason }) =>
         Match.value(reason).pipe(
           Match.when('No selected Inventory Backend exists for the source assertion scope', () =>
-            safeOutcome(input, 'unavailable'),
+            safeOutcome(input, 'unresolved'),
           ),
           Match.when('ASSERTION_ID_CONFLICT', () => safeOutcome(input, 'conflict')),
           Match.orElse(() => safeOutcome(input, 'invalid')),
@@ -401,10 +407,10 @@ const isOccurrenceSource = (
   );
 };
 
-const checkedIntent = Effect.fn('SymmyOwnerAdapters.checkedIntent')(function* checked(input: SymmyEffectAdapterInput) {
-  const decodedIntent = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema, {
-    onExcessProperty: 'error',
-  })(input.effect.intent).pipe(Effect.mapError(symmyJobWorkerInvalid));
+const checkedIntent = Effect.fn('SymmyOwnerAdapters.checkedIntent')(function* checked(
+  input: SymmyEffectAdapterInput,
+  decodedIntent: SymmyCatalogPricingInventoryIntent,
+) {
   const { entityKind, route } = input.effect.ref.occurrence.record;
   const { tenantId } = route;
   const { originalTarget: target } = input.effect.ref;
@@ -881,11 +887,20 @@ const readCatalogSourceProduct = Effect.fn('SymmyOwnerAdapters.readCatalogSource
 });
 
 type CreateProductPayload = typeof CreateProductPayloadSchema.Type;
+type CatalogSourceText = NonNullable<CatalogSourceItem['localized']>;
+type EffectDependency = SymmyEffectAdapterInput['dependencies'][number];
+/** `CREATED`: this job's own create wrote the binding and the record. `BOUND`: the create found an earlier one. */
+const sourceBindingSchema = Schema.Literals(['BOUND', 'CREATED']);
+type SourceBinding = typeof sourceBindingSchema.Type;
 /**
  * What resolving an effect already read from Catalog. It serves the later checks of that same execution only: it is
  * never stored, so a resumed effect reads Catalog again.
  */
 interface ResolutionEvidence {
+  /** What the settled create of the effect's own source record proves about its binding, when that needs no read. */
+  readonly binding?: SourceBinding;
+  /** The Product's text in the readiness locale. */
+  readonly nameText?: CatalogSourceText;
   /** The source binding, with the text of the effect's locale when the effect writes one. */
   readonly sourceItem?: CatalogSourceItem;
   /** The Product creation intent a readiness step carries. */
@@ -907,6 +922,31 @@ interface ProductEffectReference {
   readonly effectKey: string;
   readonly itemKey: string;
 }
+
+/**
+ * What a settled Catalog create proves about the binding of its source record. Catalog writes that binding in the
+ * create's own transaction, answers a replay only for the record's original creation intent, and never changes or
+ * removes a binding, so the receipt names the same Product and Variant a source lookup would. The create must be of
+ * the dependent effect's own issuer, route, namespace and mapping; the caller compares the record.
+ */
+const bindingOfCreate = (input: SymmyEffectAdapterInput, create: EffectDependency): SourceBinding | undefined => {
+  const created = create.effect.ref.occurrence.record;
+  const { record } = input.effect.ref.occurrence;
+  if (
+    create.effect.ref.mappingVersion !== input.effect.ref.mappingVersion ||
+    created.issuerId !== record.issuerId ||
+    created.sourceNamespace !== record.sourceNamespace ||
+    created.route.integrationRouteId !== record.route.integrationRouteId ||
+    created.route.tenantId !== record.route.tenantId
+  ) {
+    return undefined;
+  }
+  const status = Option.getOrUndefined(create.outcome)?.status;
+  if (status === 'accepted_change') {
+    return 'CREATED';
+  }
+  return status === 'duplicate' ? 'BOUND' : undefined;
+};
 
 /**
  * The receipt of the Product create effect a dependent effect names: the parent must be this job's settled Product
@@ -942,8 +982,18 @@ const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreated
   if (receipt.productRef.tenantId !== input.effect.ref.occurrence.record.route.tenantId) {
     return yield* symmyJobWorkerInvalid();
   }
-  return receipt;
+  // A create this job made is its own original: a receipt that names another invocation is not that create's.
+  const invocationId = Option.getOrUndefined(parent.ownerInvocationId ?? Option.none());
+  if (
+    parent.outcome.value.status === 'accepted_change' &&
+    invocationId !== undefined &&
+    invocationId !== receipt.actionInvocationId
+  ) {
+    return yield* symmyJobWorkerInvalid();
+  }
+  return { parent, receipt };
 });
+type CreatedProduct = Effect.Success<ReturnType<typeof requireCreatedProductParent>>;
 
 type ProductDependentIntent = Extract<
   SymmyCatalogPricingInventoryIntent,
@@ -1014,6 +1064,35 @@ const requireCreatedVariant = Effect.fn('SymmyOwnerAdapters.requireCreatedVarian
   return receipt.variantRef;
 });
 
+/** What the creates this effect depends on prove about the binding of its own source record; without proof it is read. */
+const targetBinding = (
+  input: SymmyEffectAdapterInput,
+  intent: ProductDependentIntent,
+  product: EffectDependency,
+): SourceBinding | undefined => {
+  const { entityKind, sourceRecordId } = input.effect.ref.occurrence.record;
+  const { variantParent } = intent;
+  if (variantParent !== undefined) {
+    const variant = input.dependencies.find(
+      ({ effect, itemKey }) => itemKey === variantParent.itemKey && effect.effectKey === variantParent.effectKey,
+    );
+    return entityKind === 'VARIANT' && variant?.effect.ref.occurrence.record.sourceRecordId === sourceRecordId
+      ? bindingOfCreate(input, variant)
+      : undefined;
+  }
+  if (entityKind === 'PRODUCT') {
+    return product.effect.ref.occurrence.record.sourceRecordId === sourceRecordId
+      ? bindingOfCreate(input, product)
+      : undefined;
+  }
+  const created = product.effect.intent;
+  return entityKind === 'VARIANT' &&
+    Predicate.isTagged(created, 'CatalogCreateProduct') &&
+    created.payload.sourceCorrelation?.initialVariantRecordId === sourceRecordId
+    ? bindingOfCreate(input, product)
+    : undefined;
+};
+
 /**
  * The record of this effect's occurrence as Catalog binds it, with its current localized text in one locale when the
  * lookup names one: the Product's for a Product record, the Variant's for a Variant record.
@@ -1035,7 +1114,9 @@ const lookupOccurrenceSource = Effect.fn('SymmyOwnerAdapters.lookupOccurrenceSou
 /**
  * The revision a text of the Product (or of its Variant) expects: the owner's current one in the text's locale, read
  * right before the owner call from Catalog's own binding of the source record, which must be the Product (and the
- * Variant) the create receipts name. A record Catalog does not bind to them is never written.
+ * Variant) the create receipts name. A record Catalog does not bind to them is never written. A target this job just
+ * created holds no text, so its first one expects revision 0 without a read: Catalog refuses it when somebody wrote
+ * one meanwhile, and nothing is overwritten.
  */
 const currentLocalizedSource = Effect.fn('SymmyOwnerAdapters.currentLocalizedSource')(function* currentSource(
   input: SymmyEffectAdapterInput,
@@ -1043,7 +1124,14 @@ const currentLocalizedSource = Effect.fn('SymmyOwnerAdapters.currentLocalizedSou
   locale: string,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
-) {
+  binding: SourceBinding | undefined,
+): Effect.fn.Return<
+  { readonly evidence: ResolutionEvidence; readonly expectedRevision: number },
+  Effect.Error<ReturnType<typeof lookupOccurrenceSource>>
+> {
+  if (binding === 'CREATED') {
+    return { evidence: { binding }, expectedRevision: 0 };
+  }
   const found = yield* lookupOccurrenceSource(input, locale, contract, crypto);
   const item = Option.getOrUndefined(found);
   if (
@@ -1054,7 +1142,7 @@ const currentLocalizedSource = Effect.fn('SymmyOwnerAdapters.currentLocalizedSou
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  return { expectedRevision: item.localized.revision, sourceItem: item };
+  return { evidence: { sourceItem: item }, expectedRevision: item.localized.revision };
 });
 
 /** A fallback is authorized only by the Product's own source binding and its text in this exact locale. */
@@ -1215,7 +1303,7 @@ const readinessSourceProduct = Effect.fn('SymmyOwnerAdapters.readinessSourceProd
 const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentIntent')(function* dependentIntent(
   input: SymmyEffectAdapterInput,
   intent: ProductDependentIntent,
-  product: ProductCreatedReceipt,
+  { parent, receipt: product }: CreatedProduct,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
   pinnedNameBasis?: { readonly description?: string; readonly revision: number },
@@ -1223,10 +1311,13 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
 ) {
   const { originalTarget: target } = input.effect.ref;
   const { productRef } = product;
+  const binding = targetBinding(input, intent, parent);
+  const bindingEvidence: ResolutionEvidence = binding === undefined ? {} : { binding };
   return yield* Match.value(intent.request).pipe(
     Match.tag('AddProductCategoryAssignment', ({ payload }) =>
       target === undefined && payload.categoryRef.tenantId === productRef.tenantId && intent.variantParent === undefined
         ? Effect.succeed({
+            evidence: bindingEvidence,
             intent: { _tag: 'CatalogAddProductCategoryAssignment', payload: { ...payload, productRef } },
             target: productRef,
           })
@@ -1240,20 +1331,25 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
         if (target !== undefined) {
           return yield* symmyJobWorkerInvalid();
         }
-        // The lifecycle applies to the Product as Catalog holds it now, which a re-import does not know in advance.
         const { sourceProduct } = yield* parentSourceProduct(input, intent);
         if (sourceProduct.sourceCorrelation === undefined) {
           return yield* symmyJobWorkerInvalid();
         }
-        const current = yield* readCatalogSourceProduct(input, sourceProduct.sourceCorrelation, contract, crypto);
-        if (!sameRef(current.product.productRef, productRef)) {
+        // The lifecycle applies to the Product as Catalog holds it now, which a re-import does not know in advance.
+        // A Product this job just created is still at its first revision: its Variants, texts and categories keep it.
+        const current =
+          binding === 'CREATED'
+            ? undefined
+            : yield* readCatalogSourceProduct(input, sourceProduct.sourceCorrelation, contract, crypto);
+        if (current !== undefined && !sameRef(current.product.productRef, productRef)) {
           return yield* symmyJobWorkerInvalid();
         }
-        const nextPayload = { ...payload, expectedRevision: current.product.revision, productRef };
+        const expectedRevision = current?.product.revision ?? product.productRevision ?? payload.expectedRevision;
+        const nextPayload = { ...payload, expectedRevision, productRef };
         // Catalog lets only the source that imported a Product retire it by an update.
         const sourcePayload = payload.targetLifecycle === 'RETIRED' ? { ...nextPayload, sourceProduct } : nextPayload;
         return {
-          evidence: { sourceItem: current },
+          evidence: current === undefined ? bindingEvidence : { sourceItem: current },
           intent: { _tag: 'CatalogUpdateProduct', payload: sourcePayload },
           target: productRef,
         };
@@ -1263,9 +1359,9 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
       target === undefined
         ? requireCreatedVariant(input, intent, product).pipe(
             Effect.flatMap((variantRef) =>
-              currentLocalizedSource(input, { productRef, variantRef }, payload.locale, contract, crypto).pipe(
-                Effect.map(({ expectedRevision, sourceItem }) => ({
-                  evidence: { sourceItem },
+              currentLocalizedSource(input, { productRef, variantRef }, payload.locale, contract, crypto, binding).pipe(
+                Effect.map(({ evidence, expectedRevision }) => ({
+                  evidence,
                   intent: {
                     _tag: 'CatalogSetVariantLocalizedFacts',
                     payload: { ...payload, expectedRevision, productRef, variantRef },
@@ -1279,9 +1375,9 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
     ),
     Match.tag('SetProductLocalizedFacts', ({ payload }) =>
       target === undefined
-        ? currentLocalizedSource(input, { productRef }, payload.locale, contract, crypto).pipe(
-            Effect.map(({ expectedRevision, sourceItem }) => ({
-              evidence: { sourceItem },
+        ? currentLocalizedSource(input, { productRef }, payload.locale, contract, crypto, binding).pipe(
+            Effect.map(({ evidence, expectedRevision }) => ({
+              evidence,
               intent: {
                 _tag: 'CatalogSetProductLocalizedFacts',
                 payload: { ...payload, expectedRevision, productRef },
@@ -1297,6 +1393,7 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
             Effect.flatMap((variantRef) =>
               decodeSymmyGtinCandidate(candidateJson).pipe(
                 Effect.map((code) => ({
+                  evidence: bindingEvidence,
                   intent: {
                     _tag: 'CatalogConfirmGtin',
                     payload: {
@@ -1399,7 +1496,11 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
             reason,
             sourceProduct,
           });
-          return { evidence, intent: { _tag: 'CatalogReadinessName', payload }, target: productRef };
+          return {
+            evidence: { ...evidence, nameText: current },
+            intent: { _tag: 'CatalogReadinessName', payload },
+            target: productRef,
+          };
         }
         if (request.step === 'ACTIVATE') {
           const payload = yield* decodeReadinessInput(UpdateProductPayloadSchema, {
@@ -1511,16 +1612,12 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
 
 const preflightDependentGtin = Effect.fn('SymmyOwnerAdapters.preflightDependentGtin')(function* preflight(
   input: SymmyEffectAdapterInput,
+  intent: SymmyCatalogPricingInventoryIntent,
 ) {
-  if (input.effect.ref.operation.entrypointKey !== 'commerce.catalog.confirm-gtin') {
-    return Option.none();
-  }
-  const intent = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema, {
-    onExcessProperty: 'error',
-  })(input.effect.intent).pipe(Effect.mapError(symmyJobWorkerInvalid));
   if (
-    !Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[11])(intent) ||
-    !Schema.is(Schema.TaggedStruct('ConfirmVariantGtin', {}))(intent.request)
+    input.effect.ref.operation.entrypointKey !== 'commerce.catalog.confirm-gtin' ||
+    !Predicate.isTagged(intent, 'CatalogProductDependentEffect') ||
+    !Predicate.isTagged(intent.request, 'ConfirmVariantGtin')
   ) {
     return Option.none();
   }
@@ -1541,8 +1638,8 @@ const preflightDependentGtin = Effect.fn('SymmyOwnerAdapters.preflightDependentG
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  const product = yield* requireCreatedProductParent(input, intent.parent);
-  yield* requireCreatedVariant(input, intent, product);
+  const { receipt } = yield* requireCreatedProductParent(input, intent.parent);
+  yield* requireCreatedVariant(input, intent, receipt);
   const code = yield* decodeSymmyGtinCandidate(intent.request.payload.candidateJson).pipe(
     Effect.mapError(symmyJobWorkerUnavailable),
   );
@@ -1551,12 +1648,10 @@ const preflightDependentGtin = Effect.fn('SymmyOwnerAdapters.preflightDependentG
 
 const resolveProductDependency = Effect.fn('SymmyOwnerAdapters.resolveProductDependency')(function* resolveDependency(
   input: SymmyEffectAdapterInput,
+  requested: SymmyCatalogPricingInventoryIntent,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
-  const requested = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema, {
-    onExcessProperty: 'error',
-  })(input.effect.intent).pipe(Effect.mapError(symmyJobWorkerInvalid));
   const sourceValid = Match.value(requested).pipe(
     Match.tag('CatalogCreateVariantFromProductEffect', ({ payload }) =>
       qualifiedSource(input, payload.sourceCorrelation),
@@ -1588,12 +1683,20 @@ const resolveProductDependency = Effect.fn('SymmyOwnerAdapters.resolveProductDep
         ) {
           return yield* symmyJobWorkerInvalid();
         }
-        const receipt = yield* requireCreatedProductParent(input, intent.parent);
-        const bound = yield* readCatalogSourceProduct(input, intent.productSource, contract, crypto);
+        const { parent, receipt } = yield* requireCreatedProductParent(input, intent.parent);
+        const binding =
+          parent.effect.ref.occurrence.record.sourceRecordId === intent.productSource.recordId
+            ? bindingOfCreate(input, parent)
+            : undefined;
+        const bound =
+          binding === undefined
+            ? yield* readCatalogSourceProduct(input, intent.productSource, contract, crypto)
+            : undefined;
         if (
-          !sameRef(bound.product.productRef, receipt.productRef) ||
-          bound.variantId !== receipt.initialVariantRef.resourceId ||
-          bound.originalActionInvocationId !== receipt.actionInvocationId
+          bound !== undefined &&
+          (!sameRef(bound.product.productRef, receipt.productRef) ||
+            bound.variantId !== receipt.initialVariantRef.resourceId ||
+            bound.originalActionInvocationId !== receipt.actionInvocationId)
         ) {
           return yield* symmyJobWorkerInvalid();
         }
@@ -1608,7 +1711,12 @@ const resolveProductDependency = Effect.fn('SymmyOwnerAdapters.resolveProductDep
           ref: { ...input.effect.ref, originalTarget: receipt.productRef },
         }).pipe(Effect.mapError(symmyJobWorkerInvalid));
         yield* input.recordResolvedEffect(resolved);
-        const evidence: ResolutionEvidence = { sourceItem: bound };
+        let evidence: ResolutionEvidence = {};
+        if (binding !== undefined) {
+          evidence = { binding };
+        } else if (bound !== undefined) {
+          evidence = { sourceItem: bound };
+        }
         return { evidence, input: { ...input, effect: resolved } };
       }),
     ),
@@ -1620,8 +1728,8 @@ const resolveProductDependency = Effect.fn('SymmyOwnerAdapters.resolveProductDep
         if (input.originalExecutorPrincipalId !== undefined || input.originalInvocationId !== undefined) {
           return yield* symmyJobWorkerInvalid();
         }
-        const receipt = yield* requireCreatedProductParent(input, intent.parent);
-        const dependent = yield* productDependentIntent(input, intent, receipt, contract, crypto);
+        const created = yield* requireCreatedProductParent(input, intent.parent);
+        const dependent = yield* productDependentIntent(input, intent, created, contract, crypto);
         const resolved = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
           ...input.effect,
           intent: dependent.intent,
@@ -1683,66 +1791,55 @@ const createdSourceOutcome = (
  */
 const captureCreatedProduct = Effect.fn('SymmyOwnerAdapters.captureCreatedProduct')(function* captureProduct(
   input: SymmyEffectAdapterInput,
+  { sourceCorrelation: source }: CreateProductPayload,
   result: typeof CreateProductRecoveryResponseSchema.Type,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
   currentInvocationId: string,
   recovering: boolean,
 ) {
-  const intent = yield* checkedIntent(input);
-  return yield* Match.value(intent).pipe(
-    Match.tag(
-      'CatalogCreateProduct',
-      Effect.fn('SymmyOwnerAdapters.captureProductReceipt')(function* captureReceipt({
-        payload,
-      }: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'CatalogCreateProduct' }>) {
-        const source = payload.sourceCorrelation;
-        if (source === undefined) {
-          return yield* symmyJobWorkerInvalid();
-        }
-        const variants = result.product.variants.filter((variant) => variant.variantId === result.variantId);
-        const [initialVariant] = variants;
-        if (variants.length !== 1 || initialVariant === undefined) {
-          return yield* symmyJobWorkerUnavailable();
-        }
-        const needsReadiness = readinessEffectInPlan(input);
-        let actionInvocationId = result.businessOriginalCreateInvocationId;
-        let { lifecycle } = result.product;
-        if (actionInvocationId === undefined && recovering) {
-          return yield* symmyJobWorkerUnavailable();
-        }
-        if (actionInvocationId === undefined || (needsReadiness && actionInvocationId !== currentInvocationId)) {
-          const bound = yield* readCatalogSourceProduct(input, source, contract, crypto);
-          if (!sameRef(bound.product.productRef, result.product.productRef) || bound.variantId !== result.variantId) {
-            return yield* symmyJobWorkerUnavailable();
-          }
-          actionInvocationId ??= bound.originalActionInvocationId;
-          ({ lifecycle } = bound.product);
-        }
-        const drafting = needsReadiness && lifecycle === 'DRAFT';
-        if (drafting && result.initialVariantRevision === undefined) {
-          return Option.none<string>();
-        }
-        const receipt: SymmyCatalogPricingInventoryReceipt = {
-          _tag: 'ProductCreated',
-          actionInvocationId,
-          initialVariantRef: initialVariant.variantRef,
-          productRef: result.product.productRef,
-        };
-        if (drafting) {
-          Object.assign(receipt, {
-            productRevision: result.product.revision,
-            variantRevision: result.initialVariantRevision,
-          });
-        } else if (needsReadiness) {
-          Object.assign(receipt, { lifecycle });
-        }
-        yield* input.recordOwnerReceipt(receipt);
-        return Option.some(actionInvocationId);
-      }),
-    ),
-    Match.orElse(() => Effect.fail(symmyJobWorkerInvalid())),
-  );
+  if (source === undefined) {
+    return yield* symmyJobWorkerInvalid();
+  }
+  const variants = result.product.variants.filter((variant) => variant.variantId === result.variantId);
+  const [initialVariant] = variants;
+  if (variants.length !== 1 || initialVariant === undefined) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  const needsReadiness = readinessEffectInPlan(input);
+  let actionInvocationId = result.businessOriginalCreateInvocationId;
+  let { lifecycle } = result.product;
+  if (actionInvocationId === undefined && recovering) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  if (actionInvocationId === undefined || (needsReadiness && actionInvocationId !== currentInvocationId)) {
+    const bound = yield* readCatalogSourceProduct(input, source, contract, crypto);
+    if (!sameRef(bound.product.productRef, result.product.productRef) || bound.variantId !== result.variantId) {
+      return yield* symmyJobWorkerUnavailable();
+    }
+    actionInvocationId ??= bound.originalActionInvocationId;
+    ({ lifecycle } = bound.product);
+  }
+  const drafting = needsReadiness && lifecycle === 'DRAFT';
+  if (drafting && result.initialVariantRevision === undefined) {
+    return Option.none<string>();
+  }
+  const receipt: SymmyCatalogPricingInventoryReceipt = {
+    _tag: 'ProductCreated',
+    actionInvocationId,
+    initialVariantRef: initialVariant.variantRef,
+    productRef: result.product.productRef,
+  };
+  if (drafting) {
+    Object.assign(receipt, {
+      productRevision: result.product.revision,
+      variantRevision: result.initialVariantRevision,
+    });
+  } else if (needsReadiness) {
+    Object.assign(receipt, { lifecycle });
+  }
+  yield* input.recordOwnerReceipt(receipt);
+  return Option.some(actionInvocationId);
 });
 
 type CatalogSourceKey = Pick<
@@ -1766,9 +1863,9 @@ const localizedText = (requestIntent: SymmyCatalogPricingInventoryIntent) =>
   );
 
 /**
- * Whether the owner call holds the existing Catalog target the source record is bound to. The binding this execution
- * already read to resolve the effect answers it; any other effect reads it here, once. The answer carries the binding,
- * with the current text when the command writes one.
+ * Whether the owner call holds the existing Catalog target the source record is bound to. The settled create that
+ * wrote the binding, or the binding this execution already read to resolve the effect, answers it; any other effect
+ * reads it here, once. The answer carries the binding that was read, with the current text when the command writes one.
  */
 const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogSourceTarget')(
   function* verifySourceTarget(
@@ -1776,11 +1873,14 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
     requestIntent: SymmyCatalogPricingInventoryIntent,
     contract: AdapterContract,
     crypto: SecureRandom.SecureRandom['Service'],
-    resolvedItem?: CatalogSourceItem,
+    evidence: ResolutionEvidence,
   ): Effect.fn.Return<
     { readonly item?: CatalogSourceItem; readonly matches: boolean },
     Effect.Error<ReturnType<typeof freshGateway>>
   > {
+    if (evidence.binding !== undefined) {
+      return { matches: true };
+    }
     const { record } = input.effect.ref.occurrence;
     const occurrenceSource = occurrenceSourceOf(input);
     // Catalog matches a readiness command's `sourceProduct` with its own binding of that source record, Product and
@@ -1845,7 +1945,7 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
     const entityKind = Option.isSome(variantProduct) ? 'VARIANT' : 'PRODUCT';
     const isBinding = (candidate: CatalogSourceItem) =>
       candidate.entityKind === entityKind && sameCatalogSourceKey(candidate.source, source);
-    const resolved = Option.fromUndefinedOr(resolvedItem).pipe(Option.filter(isBinding));
+    const resolved = Option.fromUndefinedOr(evidence.sourceItem).pipe(Option.filter(isBinding));
     const text = Option.getOrUndefined(localizedText(requestIntent));
     const query = { ...source, entityKind } as const;
     const binding = Option.isSome(resolved)
@@ -1912,9 +2012,9 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
   const { credential, options, requestCorrelation } = wire;
-  const catalogRequest = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ invocationId: ProductActionInvocationIdSchema }),
-  )({ invocationId }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  const catalogRequest = yield* Schema.decodeUnknownEffect(catalogRecoveryRequest)({ invocationId }).pipe(
+    Effect.mapError(symmyJobWorkerUnavailable),
+  );
   return yield* Match.value(requestIntent).pipe(
     Match.tags({
       CatalogAddProductCategoryAssignment: Effect.fn('SymmyOwnerAdapters.recoverCategoryAssignment')(
@@ -1971,7 +2071,9 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
         ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
         return safeOutcome(input, result.changed ? 'accepted_change' : 'accepted_no_change');
       }),
-      CatalogCreateProduct: Effect.fn('SymmyOwnerAdapters.CatalogCreateProduct')(function* CatalogCreateProduct() {
+      CatalogCreateProduct: Effect.fn('SymmyOwnerAdapters.CatalogCreateProduct')(function* CatalogCreateProduct({
+        payload,
+      }) {
         const result = yield* executeCreateProductRecoveryWithAuthorization(
           catalogRequest,
           credential,
@@ -1980,6 +2082,7 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
         ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
         const businessOriginalCreateId = yield* captureCreatedProduct(
           input,
+          payload,
           result,
           contract,
           crypto,
@@ -2237,12 +2340,93 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
   );
 });
 
+const isReadNotFound = Schema.is(
+  Schema.Struct({
+    status: Schema.Literal(404),
+    type: Schema.Literal('https://ontos.dev/problems/read-not-found'),
+  }),
+);
+const isStaleGtin = Schema.is(
+  Schema.Struct({ code: Schema.Literal('gtin_action_stale'), status: Schema.Literal(409) }),
+);
+/**
+ * What a code Catalog already holds means for the target of this effect, or none when it holds no such code. Only a
+ * Variant this job just created is expected to bring a new code, so its confirmation is the first call and Catalog
+ * answers a code it holds as stale, whatever its target; every other code is looked up before it is confirmed.
+ */
+const currentGtinOutcome = Effect.fn('SymmyOwnerAdapters.currentGtinOutcome')(function* currentGtin(
+  input: SymmyEffectAdapterInput,
+  candidate: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'CatalogConfirmGtin' }>['payload'],
+  contract: AdapterContract,
+  crypto: SecureRandom.SecureRandom['Service'],
+) {
+  const { code, target } = yield* Schema.decodeUnknownEffect(ConfirmGtinPayloadSchema)(candidate).pipe(
+    Effect.mapError(symmyJobWorkerInvalid),
+  );
+  const wire = yield* freshGateway(
+    input,
+    {
+      ...contract,
+      recoveryDeclarationKey: 'commerce.catalog.gtin-current.read',
+      recoveryEntrypointKey: 'commerce.catalog.api.gtin-current',
+    },
+    true,
+    crypto,
+  );
+  const current = yield* executeGtinCurrentWithAuthorization(
+    { code },
+    wire.credential,
+    wire.requestCorrelation,
+    wire.options,
+  ).pipe(
+    Effect.map(Option.some),
+    Effect.catchIf(isReadNotFound, () => Effect.succeed(Option.none())),
+  );
+  if (Option.isNone(current)) {
+    return Option.none();
+  }
+  const existing = current.value;
+  if (existing.code !== code) {
+    return Option.some(safeOutcome(input, 'unavailable'));
+  }
+  const sameTarget =
+    existing.state === 'CONFIRMED' &&
+    existing.target.kind === 'VARIANT' &&
+    target.kind === 'VARIANT' &&
+    existing.target.tenantId === target.tenantId &&
+    existing.target.variantId === target.variantId;
+  if (!sameTarget) {
+    return Option.some(safeOutcome(input, 'conflict'));
+  }
+  return Option.some(safeOutcome(input, existing.targetEligible ? 'accepted_no_change' : 'unresolved'));
+});
+
+type AcceptedPrice = Extract<DefinePriceResult, { readonly outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' }>;
+/**
+ * What an accepted Price definition did, read from the provenance its answer carries. Pricing links every revision it
+ * writes to the assertion that caused it, so an answer that names another assertion is an existing revision, and the
+ * first revision of the planned Price under this effect's own assertion is a new Price. Any other answer (a revision
+ * of a Price that exists under another ref) does not tell a new value from a repeated one: its receipt does.
+ */
+const definedPriceStatus = (
+  payload: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'PriceDefine' }>['payload'],
+  { canonicalLink, evidence }: AcceptedPrice['provenance'],
+): Option.Option<'accepted_change' | 'accepted_no_change'> => {
+  if (evidence.sourceAssertion.sourceAssertionId !== payload.sourceAssertion.sourceAssertionId) {
+    return Option.some('accepted_no_change');
+  }
+  return sameRef(canonicalLink.priceRef, payload.priceRef) && canonicalLink.revision === 1
+    ? Option.some('accepted_change')
+    : Option.none();
+};
+
 const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* execute(
   input: SymmyEffectAdapterInput,
   requestIntent: SymmyCatalogPricingInventoryIntent,
   wire: GatewayAttempt,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
+  evidence: ResolutionEvidence,
 ) {
   const { credential, options, requestCorrelation } = wire;
   return yield* Match.value(requestIntent).pipe(
@@ -2288,54 +2472,25 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
         const payload = yield* Schema.decodeUnknownEffect(ConfirmGtinPayloadSchema)(candidate).pipe(
           Effect.mapError(symmyJobWorkerInvalid),
         );
-        const readWire = yield* freshGateway(
-          input,
-          {
-            ...contract,
-            recoveryDeclarationKey: 'commerce.catalog.gtin-current.read',
-            recoveryEntrypointKey: 'commerce.catalog.api.gtin-current',
-          },
-          true,
-          crypto,
-        );
-        const current = yield* executeGtinCurrentWithAuthorization(
-          { code: payload.code },
-          readWire.credential,
-          readWire.requestCorrelation,
-          readWire.options,
+        const confirmed = yield* executeConfirmGtinWithAuthorization(
+          payload,
+          credential,
+          requestCorrelation,
+          options,
         ).pipe(
           Effect.map(Option.some),
-          Effect.catch((error) =>
-            Schema.is(
-              Schema.Struct({
-                status: Schema.Literal(404),
-                type: Schema.Literal('https://ontos.dev/problems/read-not-found'),
-              }),
-            )(error)
-              ? Effect.succeed(Option.none())
-              : Effect.fail(error),
+          // The code of a Variant this job just created was not looked up: Catalog refuses one it already holds.
+          Effect.catchIf(
+            (error) => evidence.binding === 'CREATED' && isStaleGtin(error),
+            () => Effect.succeed(Option.none()),
           ),
         );
-        if (Option.isSome(current)) {
-          const existing = current.value;
-          if (existing.code !== payload.code) {
-            return safeOutcome(input, 'unavailable');
-          }
-          const sameTarget =
-            existing.state === 'CONFIRMED' &&
-            existing.target.kind === 'VARIANT' &&
-            payload.target.kind === 'VARIANT' &&
-            existing.target.tenantId === payload.target.tenantId &&
-            existing.target.variantId === payload.target.variantId;
-          if (!sameTarget) {
-            return safeOutcome(input, 'conflict');
-          }
-          if (!existing.targetEligible) {
-            return safeOutcome(input, 'unresolved');
-          }
-          return safeOutcome(input, 'accepted_no_change');
+        if (Option.isNone(confirmed)) {
+          return Option.getOrElse(yield* currentGtinOutcome(input, candidate, contract, crypto), () =>
+            safeOutcome(input, 'conflict'),
+          );
         }
-        const result = yield* executeConfirmGtinWithAuthorization(payload, credential, requestCorrelation, options);
+        const result = confirmed.value;
         if (!('revision' in result) || result.revision !== 1) {
           return safeOutcome(input, 'unresolved');
         }
@@ -2370,6 +2525,7 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
           const currentInvocationId = yield* recordCurrentNativeInvocation(input, contract);
           const businessOriginalCreateId = yield* captureCreatedProduct(
             input,
+            intent.payload,
             result,
             contract,
             crypto,
@@ -2558,7 +2714,13 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
         return yield* Match.value(result).pipe(
           Match.when(
             { outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' },
-            Effect.fn('SymmyOwnerAdapters.resolveCanonicalPriceReceipt')(function* resolveCanonicalPriceReceipt() {
+            Effect.fn('SymmyOwnerAdapters.resolveCanonicalPriceReceipt')(function* resolveCanonicalPriceReceipt({
+              provenance,
+            }: AcceptedPrice) {
+              const status = definedPriceStatus(intent.payload, provenance);
+              if (Option.isSome(status)) {
+                return safeOutcome(input, status.value);
+              }
               const recoveryWire = yield* freshRecoveryGateway(input, intent, contract, crypto, currentInvocationId);
               return yield* recoveryOutcome(input, intent, recoveryWire, currentInvocationId, contract, crypto);
             }),
@@ -2588,8 +2750,16 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
           return yield* symmyJobWorkerUnavailable();
         }
         const currentInvocationId = yield* recordCurrentNativeInvocation(input, contract);
-        const recoveryWire = yield* freshRecoveryGateway(input, intent, contract, crypto, currentInvocationId);
-        return yield* recoveryOutcome(input, intent, recoveryWire, currentInvocationId, contract, crypto);
+        // The answer names the group and the invocation that created it, so its receipt needs no lookup.
+        const businessOriginalInvocationId =
+          result.businessOriginalInvocationId ?? result.identity.created.actionInvocationId;
+        yield* input.recordOwnerReceipt({
+          _tag: 'PriceGroupCreated',
+          actionInvocationId: currentInvocationId,
+          businessOriginalInvocationId,
+          priceGroupRef: result.identity.priceGroupRef,
+        });
+        return createdSourceOutcome(input, currentInvocationId, businessOriginalInvocationId);
       }),
       PriceGroupCreateAtCatalogHead: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceGroupRevise: Effect.fn('SymmyOwnerAdapters.PriceGroupRevise')(function* PriceGroupRevise(intent) {
@@ -2773,10 +2943,26 @@ export const prepareSymmyCatalogPricingInventoryRequestHash = Effect.fn(
   );
 });
 
+const isResolvedProtectedIntent = Schema.is(
+  Schema.Union([
+    Schema.TaggedStruct('CatalogConfirmGtin', {}),
+    Schema.TaggedStruct('InventoryProvision', {}),
+    readinessResolvedIntentSchema,
+  ]),
+);
+const isAdmittedProtectedRequest = Schema.is(
+  Schema.Union([
+    Schema.TaggedStruct('ProvisionSourceStockItem', {}),
+    Schema.TaggedStruct('CatalogReadiness', {}),
+    Schema.TaggedStruct('AddProductCategoryAssignment', {}),
+    Schema.TaggedStruct('ConfirmVariantGtin', {}),
+  ]),
+);
 /** A persisted dependent command is evidence, not authority to change the accepted facts or target. */
 const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validateProvisioningResolution')(
   function* validate(
     input: SymmyEffectAdapterInput,
+    pinned: SymmyCatalogPricingInventoryIntent,
     contract: AdapterContract,
     crypto: SecureRandom.SecureRandom['Service'],
     resolvedSourceProduct?: CreateProductPayload,
@@ -2785,15 +2971,7 @@ const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validatePro
       effects.filter(({ ref }) => ref.effectId === input.effect.ref.effectId),
     );
     const [original] = originals ?? [];
-    const resolvedProtected =
-      input.effect.effectKey === readinessActivateKey ||
-      Schema.is(
-        Schema.Union([
-          Schema.TaggedStruct('CatalogConfirmGtin', {}),
-          Schema.TaggedStruct('InventoryProvision', {}),
-          readinessResolvedIntentSchema,
-        ]),
-      )(input.effect.intent);
+    const resolvedProtected = input.effect.effectKey === readinessActivateKey || isResolvedProtectedIntent(pinned);
     if (originals?.length !== 1 || original === undefined) {
       if (!resolvedProtected) {
         return yield* Effect.void;
@@ -2808,31 +2986,20 @@ const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validatePro
       return yield* symmyJobWorkerInvalid();
     }
     const admitted = decoded.value;
-    if (
-      !Schema.is(
-        Schema.Union([
-          Schema.TaggedStruct('ProvisionSourceStockItem', {}),
-          Schema.TaggedStruct('CatalogReadiness', {}),
-          Schema.TaggedStruct('AddProductCategoryAssignment', {}),
-          Schema.TaggedStruct('ConfirmVariantGtin', {}),
-        ]),
-      )(admitted.request)
-    ) {
+    if (!isAdmittedProtectedRequest(admitted.request)) {
       if (!resolvedProtected) {
         return yield* Effect.void;
       }
       return yield* symmyJobWorkerInvalid();
     }
-    if (Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[11])(input.effect.intent)) {
+    if (Predicate.isTagged(pinned, 'CatalogProductDependentEffect')) {
       return yield* Effect.void;
     }
     const originalInput = { ...input, canExecuteNewEffects: true, effect: original };
-    const receipt = yield* requireCreatedProductParent(originalInput, admitted.parent);
+    const created = yield* requireCreatedProductParent(originalInput, admitted.parent);
+    const { receipt } = created;
     // Rebuild admitted fields and parent proofs, not today's locale. The write's CAS and
     // preserved description were pinned at resolution; recovery uses that exact request hash.
-    const pinned = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema)(
-      input.effect.intent,
-    ).pipe(Effect.mapError(symmyJobWorkerInvalid));
     const basis = Match.value(pinned).pipe(
       Match.tag('CatalogReadinessName', ({ payload }) => {
         const revision = { revision: payload.expectedRevision };
@@ -2844,7 +3011,8 @@ const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validatePro
       Option.getOrUndefined,
     );
     if (
-      Schema.is(Schema.TaggedStruct('CatalogReadiness', { step: Schema.Literal('NAME') }))(admitted.request) &&
+      Predicate.isTagged(admitted.request, 'CatalogReadiness') &&
+      admitted.request.step === 'NAME' &&
       basis === undefined
     ) {
       return yield* symmyJobWorkerInvalid();
@@ -2852,7 +3020,7 @@ const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validatePro
     const expected = yield* productDependentIntent(
       originalInput,
       admitted,
-      receipt,
+      created,
       contract,
       crypto,
       basis,
@@ -2937,6 +3105,8 @@ const readCurrentPriceGroup = Effect.fn('SymmyOwnerAdapters.readCurrentPriceGrou
 });
 
 const sourceAssociationPageSize = 100;
+/** The price lists each delivery found to be its route's own; an entry lives as long as that delivery's context. */
+type DeliveryPriceGroups = WeakMap<NonNullable<SymmyEffectAdapterInput['context']>, Set<string>>;
 /**
  * Whether Price Group Catalog holds the group as a list this route's source created: an association with the
  * issuer, namespace and source route of the price. The pages are read in order until the group is found.
@@ -2984,6 +3154,45 @@ const sourceCreatedPriceGroup = Effect.fn('SymmyOwnerAdapters.sourceCreatedPrice
 });
 
 /**
+ * The same answer for the sibling prices of one worker delivery. Every price of a request names a few lists, and a
+ * list never loses the association its source created. Only a found list is remembered, for the delivery whose
+ * executor read it; each price still takes its own authorization to write.
+ */
+const routePriceGroup = Effect.fn('SymmyOwnerAdapters.routePriceGroup')(function* routeGroup(
+  input: SymmyEffectAdapterInput,
+  priceGroupRef: Parameters<typeof sameRef>[0],
+  contract: AdapterContract,
+  crypto: SecureRandom.SecureRandom['Service'],
+  deliveryPriceGroups: DeliveryPriceGroups,
+) {
+  const { context } = input;
+  if (context === undefined) {
+    return yield* sourceCreatedPriceGroup(input, priceGroupRef, contract, crypto);
+  }
+  const { record } = input.effect.ref.occurrence;
+  const key = [
+    record.route.tenantId,
+    record.route.integrationRouteId,
+    record.issuerId,
+    record.sourceNamespace,
+    input.legalEntityId ?? '',
+    priceGroupRef.moduleId,
+    priceGroupRef.resourceType,
+    priceGroupRef.resourceId,
+  ].join('\u0000');
+  const known = deliveryPriceGroups.get(context) ?? new Set<string>();
+  if (known.has(key)) {
+    return true;
+  }
+  const created = yield* sourceCreatedPriceGroup(input, priceGroupRef, contract, crypto);
+  if (created) {
+    known.add(key);
+    deliveryPriceGroups.set(context, known);
+  }
+  return created;
+});
+
+/**
  * A price of the batch route is written only to the list its body named, and only when that list was created
  * by this route's own source. A REVISE additionally needs the price to be current in that same list.
  */
@@ -2992,6 +3201,7 @@ const verifyBatchPriceGroup = Effect.fn('SymmyOwnerAdapters.verifyBatchPriceGrou
   requestIntent: SymmyCatalogPricingInventoryIntent,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
+  deliveryPriceGroups: DeliveryPriceGroups,
 ) {
   if (input.routeKey !== 'priceListPricesBatch' || !Schema.is(listPriceWriteTag)(requestIntent._tag)) {
     return true;
@@ -3010,7 +3220,7 @@ const verifyBatchPriceGroup = Effect.fn('SymmyOwnerAdapters.verifyBatchPriceGrou
       return false;
     }
   }
-  return yield* sourceCreatedPriceGroup(input, requested.value, contract, crypto);
+  return yield* routePriceGroup(input, requested.value, contract, crypto, deliveryPriceGroups);
 });
 
 type PriceGroupAtHeadIntent = Extract<
@@ -3145,12 +3355,10 @@ const readCatalogHead = Effect.fn('SymmyOwnerAdapters.readCatalogHead')(function
 
 const resolveGroupDependency = Effect.fn('SymmyOwnerAdapters.resolveGroupDependency')(function* resolveGroup(
   input: SymmyEffectAdapterInput,
+  requestIntent: SymmyCatalogPricingInventoryIntent,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
-  const requestIntent = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema)(
-    input.effect.intent,
-  ).pipe(Effect.mapError(symmyJobWorkerInvalid));
   return yield* Match.value(requestIntent).pipe(
     Match.tag(
       'PriceGroupCreateAtCatalogHead',
@@ -3263,8 +3471,9 @@ const heldPriceReviseCode = Schema.Literals([
  * acknowledgement it cannot be given, or held source evidence leaves the item unresolved with nothing written, and
  * any other refusal makes the revision invalid. Neither is retried.
  */
+const isHeldPriceRevise = Schema.is(Schema.Struct({ code: heldPriceReviseCode }));
 const priceReviseRefusalStatus = (error: typeof problemStatus.Type): 'invalid' | 'unresolved' =>
-  Schema.is(Schema.Struct({ code: heldPriceReviseCode }))(error) ? 'unresolved' : 'invalid';
+  isHeldPriceRevise(error) ? 'unresolved' : 'invalid';
 
 const gtinRefusalStatus = (error: typeof problemStatus.Type): 'invalid' | 'unresolved' | null => {
   if (error.status === 400) {
@@ -3275,16 +3484,6 @@ const gtinRefusalStatus = (error: typeof problemStatus.Type): 'invalid' | 'unres
   }
   return null;
 };
-
-const nativeAbsentOrHeldStatus = (intent: SymmyCatalogPricingInventoryIntent, error: typeof problemStatus.Type) =>
-  Match.value(intent).pipe(
-    Match.tag('CatalogConfirmGtin', () => gtinRefusalStatus(error)),
-    Match.tag('CatalogAddProductCategoryAssignment', () => (error.status === 404 ? ('unresolved' as const) : null)),
-    Match.tag('PriceRevise', () =>
-      error.status === 404 || error.status === 422 ? priceReviseRefusalStatus(error) : null,
-    ),
-    Match.orElse(() => null),
-  );
 
 const isInvalidReadinessRefusal = (
   input: SymmyEffectAdapterInput,
@@ -3297,6 +3496,69 @@ const isInvalidReadinessRefusal = (
     (input.effect.effectKey === readinessActivateKey &&
       Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[2])(intent)) ||
     Schema.is(readinessResolvedIntentSchema)(intent));
+
+const ownerProblemCode = Schema.Struct({ code: Schema.String });
+const refusalOf = <const Status extends number, const Code extends string>(status: Status, codes: readonly Code[]) =>
+  Schema.is(Schema.Struct({ code: Schema.Literals(codes), status: Schema.Literal(status) }));
+const refusalCode = (error: Effect.Error<ReturnType<typeof executeNative>>) =>
+  Schema.decodeUnknownOption(ownerProblemCode)(error).pipe(Option.map(({ code }) => code));
+const isPolicyDenial = refusalOf(422, ['action_policy_denied']);
+/** Core does not find the invocation it was completing: its own fault, not an answer about the command. */
+const isLostInvocation = refusalOf(404, ['action_invocation_not_found']);
+/** The problem contract an owner declares. A refusal of the transport in front of it has no `_tag` and stays an outage. */
+const isTypedRefusal = Schema.is(
+  Schema.Struct({
+    _tag: Schema.String,
+    code: Schema.optionalKey(Schema.String),
+    status: Schema.Literals([400, 404, 422]),
+  }),
+);
+/**
+ * What a refusal an owner declares settles as. The owner decided on the exact command and wrote nothing, so the same
+ * command gets the same answer: a missing owner record leaves the effect unresolved, a refused payload is invalid.
+ */
+const ownerRefusalStatus = (error: typeof problemStatus.Type) => {
+  if (isLostInvocation(error)) {
+    return null;
+  }
+  if (isPolicyDenial(error)) {
+    return 'denied';
+  }
+  return error.status === 404 ? 'unresolved' : 'invalid';
+};
+
+const nativeAbsentOrHeldStatus = (intent: SymmyCatalogPricingInventoryIntent, error: typeof problemStatus.Type) =>
+  Match.value(intent).pipe(
+    Match.tag('CatalogConfirmGtin', () => gtinRefusalStatus(error)),
+    Match.tag('CatalogAddProductCategoryAssignment', () => (error.status === 404 ? ('unresolved' as const) : null)),
+    Match.tag('PriceRevise', () =>
+      error.status === 404 || error.status === 422 ? priceReviseRefusalStatus(error) : null,
+    ),
+    Match.orElse(() => null),
+  );
+
+/** The settlement of a refusal this command does not get again another way, or none when the owner is unavailable. */
+const refusedCommandStatus = (
+  input: SymmyEffectAdapterInput,
+  intent: SymmyCatalogPricingInventoryIntent,
+  error: Effect.Error<ReturnType<typeof executeNative>>,
+) => {
+  if (isInvalidReadinessRefusal(input, intent, error)) {
+    return 'invalid';
+  }
+  const native = Schema.is(problemStatus)(error) ? nativeAbsentOrHeldStatus(intent, error) : null;
+  if (native !== null) {
+    return native;
+  }
+  if (isNotCatalogReady(error) && isProductUpdate(intent)) {
+    return 'unresolved';
+  }
+  // Catalog refuses a code for a Variant it cannot take one (Retired, or not this route's) or does not hold.
+  if (Schema.is(problemStatus)(error) && (error.status === 404 || error.status === 422) && isVariantSku(intent)) {
+    return 'invalid';
+  }
+  return isTypedRefusal(error) ? ownerRefusalStatus(error) : null;
+};
 
 const recoverCommandFailure = Effect.fn('SymmyOwnerAdapters.commandFailure')(function* commandFailure(
   input: SymmyEffectAdapterInput,
@@ -3313,9 +3575,6 @@ const recoverCommandFailure = Effect.fn('SymmyOwnerAdapters.commandFailure')(fun
   if (Schema.is(problemStatus)(error) && (error.status === 401 || error.status === 403)) {
     return safeOutcome(input, 'denied');
   }
-  if (isInvalidReadinessRefusal(input, intent, error)) {
-    return safeOutcome(input, 'invalid');
-  }
   if (Schema.is(problemStatus)(error) && error.status === 409) {
     if (
       Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[16])(intent) &&
@@ -3329,20 +3588,17 @@ const recoverCommandFailure = Effect.fn('SymmyOwnerAdapters.commandFailure')(fun
     }
     return safeOutcome(input, 'conflict');
   }
-  if (Schema.is(problemStatus)(error)) {
-    const status = nativeAbsentOrHeldStatus(intent, error);
-    if (status !== null) {
-      return safeOutcome(input, status);
-    }
+  const status = refusedCommandStatus(input, intent, error);
+  if (status === null) {
+    return yield* symmyJobWorkerUnavailable(error);
   }
-  if (isNotCatalogReady(error) && isProductUpdate(intent)) {
-    return safeOutcome(input, 'unresolved');
-  }
-  // Catalog refuses a code for a Variant it cannot take one (Retired, or not this route's) or does not hold.
-  if (Schema.is(problemStatus)(error) && (error.status === 404 || error.status === 422) && isVariantSku(intent)) {
-    return safeOutcome(input, 'invalid');
-  }
-  return yield* symmyJobWorkerUnavailable(error);
+  yield* Effect.logInfo('Symmy native owner refusal', {
+    code: Option.getOrUndefined(refusalCode(error)),
+    effectId: input.effect.ref.effectId,
+    operation: contract.tag,
+    status,
+  }).pipe(Effect.ignoreCause);
+  return safeOutcome(input, status);
 });
 
 const productDependencyStage = 'product-dependency';
@@ -3363,10 +3619,12 @@ const preDispatchStage = Schema.Literals([
 ]);
 
 // Readiness NAME and ordinary source text share an owner operation, not replay or receipt semantics.
-const acceptsResolvedIntent = (contract: AdapterContract, intent: SymmyCatalogPricingInventoryIntent) =>
-  Schema.is(Schema.Literal(contract.tag))(intent._tag) ||
-  (contract.tag === 'CatalogSetProductLocalizedFacts' &&
-    Schema.is(Schema.TaggedStruct('CatalogReadinessName', {}))(intent));
+const acceptsResolvedIntent = (contract: AdapterContract) =>
+  Schema.is(
+    contract.tag === 'CatalogSetProductLocalizedFacts'
+      ? Schema.Literals([contract.tag, 'CatalogReadinessName'])
+      : Schema.Literal(contract.tag),
+  );
 
 /**
  * Readiness turns the draft a job creates into an active Product. When the job's create settled on a Product Catalog
@@ -3377,10 +3635,8 @@ const acceptsResolvedIntent = (contract: AdapterContract, intent: SymmyCatalogPr
  */
 const readinessOfSettledProduct = Effect.fn('SymmyOwnerAdapters.readinessOfSettledProduct')(function* settled(
   input: SymmyEffectAdapterInput,
+  intent: SymmyCatalogPricingInventoryIntent,
 ) {
-  const intent = Schema.decodeUnknownOption(SymmyCatalogPricingInventoryIntentSchema, { onExcessProperty: 'error' })(
-    input.effect.intent,
-  ).pipe(Option.getOrUndefined);
   if (
     !Predicate.isTagged(intent, 'CatalogProductDependentEffect') ||
     !Predicate.isTagged(intent.request, 'CatalogReadiness') ||
@@ -3394,7 +3650,9 @@ const readinessOfSettledProduct = Effect.fn('SymmyOwnerAdapters.readinessOfSettl
   ) {
     return Option.none<SymmyExecutionOutcome>();
   }
-  const { lifecycle } = yield* requireCreatedProductParent(input, intent.parent);
+  const {
+    receipt: { lifecycle },
+  } = yield* requireCreatedProductParent(input, intent.parent);
   if (lifecycle === undefined) {
     return Option.none<SymmyExecutionOutcome>();
   }
@@ -3402,219 +3660,262 @@ const readinessOfSettledProduct = Effect.fn('SymmyOwnerAdapters.readinessOfSettl
   return Option.some(safeOutcome(input, activatingRetired ? 'conflict' : 'accepted_no_change'));
 });
 
-const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRandom['Service']): SymmyEffectAdapter => ({
-  execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
-    const invalidCandidate = yield* preflightDependentGtin(originalInput);
-    if (Option.isSome(invalidCandidate)) {
-      return invalidCandidate.value;
-    }
-    const observe = <A, E, R>(stage: typeof preDispatchStage.Type, effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(
-        Effect.onExit((exit) =>
-          Effect.logInfo('Symmy owner pre-dispatch stage', {
-            effectId: originalInput.effect.ref.effectId,
-            operation: contract.tag,
-            stage,
-            status: Exit.isSuccess(exit) ? 'succeeded' : 'failed',
-          }).pipe(Effect.ignoreCause),
-        ),
-      );
-    const settledReadiness = yield* observe(productDependencyStage, readinessOfSettledProduct(originalInput));
-    if (Option.isSome(settledReadiness)) {
-      return settledReadiness.value;
-    }
-    const { evidence, input: productInput } = yield* observe(
-      productDependencyStage,
-      resolveProductDependency(originalInput, contract, crypto),
-    );
-    const input = yield* observe('group-dependency', resolveGroupDependency(productInput, contract, crypto));
-    const { intent, readinessProduct } = yield* observe(
-      'provisioning-validation',
-      validateProvisioningResolution(input, contract, crypto, evidence.sourceProduct),
-    ).pipe(
-      Effect.flatMap((product) =>
-        observe('intent-validation', checkedIntent(input)).pipe(
-          Effect.map((checked) => ({ intent: checked, readinessProduct: product })),
-        ),
+/** Commands that record their own current invocation, because they read its receipt or answer without one. */
+const recordsOwnInvocation = Schema.is(
+  Schema.Literals([
+    'CatalogConfirmGtin',
+    'CatalogCreateProduct',
+    'CatalogCreateVariant',
+    'PriceDefine',
+    'PriceGroupCreate',
+    'PriceGroupRevise',
+  ]),
+);
+
+/** What the owner's current state already settles before the command is sent, or undefined when it must be sent. */
+const existingTargetOutcome = Effect.fn('SymmyOwnerAdapters.existingTargetOutcome')(function* existingTarget(
+  input: SymmyEffectAdapterInput,
+  intent: SymmyCatalogPricingInventoryIntent,
+  contract: AdapterContract,
+  crypto: SecureRandom.SecureRandom['Service'],
+  evidence: ResolutionEvidence,
+) {
+  const { item, matches } = yield* verifyExistingCatalogTarget(input, intent, contract, crypto, evidence);
+  if (!matches) {
+    return safeOutcome(input, 'unresolved');
+  }
+  if (Predicate.isTagged(intent, 'CatalogConfirmGtin') && evidence.binding !== 'CREATED') {
+    const held = yield* currentGtinOutcome(input, intent.payload, contract, crypto).pipe(
+      Effect.catch((error) =>
+        recoverCommandFailure(input, intent, contract, crypto, error).pipe(Effect.map(Option.some)),
       ),
     );
-    if (!acceptsResolvedIntent(contract, intent)) {
-      return yield* symmyJobWorkerInvalid();
-    }
-    if (!input.canExecuteNewEffects) {
-      return yield* symmyJobWorkerInvalid();
-    }
-    if (Schema.is(Schema.TaggedStruct('CatalogConfirmGtin', {}))(intent)) {
-      if (!Schema.is(ValidGtinCodeSchema)(intent.payload.code)) {
-        return safeOutcome(input, 'invalid');
+    return Option.getOrUndefined(held);
+  }
+  return unchangedLocalizedText(input, intent, item) ? safeOutcome(input, 'accepted_no_change') : undefined;
+});
+
+interface AdapterRuntime {
+  readonly crypto: SecureRandom.SecureRandom['Service'];
+  readonly deliveryPriceGroups: DeliveryPriceGroups;
+}
+const makeAdapter = (
+  contract: AdapterContract,
+  { crypto, deliveryPriceGroups }: AdapterRuntime,
+): SymmyEffectAdapter => {
+  const acceptsIntent = acceptsResolvedIntent(contract);
+  return {
+    execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
+      const requested = yield* strictIntentOf(originalInput.effect);
+      const invalidCandidate = yield* preflightDependentGtin(originalInput, requested);
+      if (Option.isSome(invalidCandidate)) {
+        return invalidCandidate.value;
       }
-      if (input.legalEntityId === undefined) {
-        return { owner: catalogModuleId, reason: 'missing_context', status: 'unsupported' } as const;
+      const observe = <A, E, R>(stage: typeof preDispatchStage.Type, effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.onExit((exit) =>
+            Effect.logInfo('Symmy owner pre-dispatch stage', {
+              effectId: originalInput.effect.ref.effectId,
+              operation: contract.tag,
+              stage,
+              status: Exit.isSuccess(exit) ? 'succeeded' : 'failed',
+            }).pipe(Effect.ignoreCause),
+          ),
+        );
+      const settledReadiness = yield* observe(
+        productDependencyStage,
+        readinessOfSettledProduct(originalInput, requested),
+      );
+      if (Option.isSome(settledReadiness)) {
+        return settledReadiness.value;
       }
-    }
-    const batchGroupMatches = yield* observe(
-      'batch-price-group',
-      verifyBatchPriceGroup(input, intent, contract, crypto),
-    );
-    if (
-      !batchGroupMatches ||
-      !(yield* observe(
-        'price-list-dependency',
-        verifyPriceListDependency(input, originalInput.effect, intent, contract, crypto),
-      ))
-    ) {
-      return safeOutcome(input, 'unresolved');
-    }
-    const targetOutcome = yield* Match.value(intent).pipe(
-      Match.tag(
-        'CatalogReadinessName',
-        Effect.fnUntraced(function* validateNameTarget({
-          payload: { expectedRevision, facts, locale },
-        }: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'CatalogReadinessName' }>) {
-          if (readinessProduct === undefined) {
-            return yield* symmyJobWorkerInvalid();
-          }
-          const localized = yield* observe(
-            targetValidationStage,
-            readinessNameText(input, readinessProduct, locale, contract, crypto),
-          );
-          const attempted =
-            input.originalExecutorPrincipalId !== undefined ||
-            input.originalRequestHash !== undefined ||
-            input.originalInvocationId !== undefined ||
-            input.originalAuthContextRef !== undefined ||
-            input.originalOwnerReceipt !== undefined;
-          if (localized.revision < expectedRevision) {
-            return yield* symmyJobWorkerInvalid();
-          }
-          if (localized.name !== undefined && !attempted) {
-            return safeOutcome(input, 'accepted_no_change');
-          }
-          if (localized.revision === expectedRevision) {
-            if (localized.name !== undefined || localized.description !== facts.description) {
+      const { evidence, input: productInput } = yield* observe(
+        productDependencyStage,
+        resolveProductDependency(originalInput, requested, contract, crypto),
+      );
+      const input = yield* observe(
+        'group-dependency',
+        resolveGroupDependency(productInput, requested, contract, crypto),
+      );
+      const pinned = input.effect === originalInput.effect ? requested : yield* strictIntentOf(input.effect);
+      const [readinessProduct, intent] = yield* Effect.all(
+        [
+          observe(
+            'provisioning-validation',
+            validateProvisioningResolution(input, pinned, contract, crypto, evidence.sourceProduct),
+          ),
+          observe('intent-validation', checkedIntent(input, pinned)),
+        ],
+        { concurrency: 1 },
+      );
+      if (!acceptsIntent(intent._tag)) {
+        return yield* symmyJobWorkerInvalid();
+      }
+      if (!input.canExecuteNewEffects) {
+        return yield* symmyJobWorkerInvalid();
+      }
+      if (Predicate.isTagged(intent, 'CatalogConfirmGtin')) {
+        if (!Schema.is(ValidGtinCodeSchema)(intent.payload.code)) {
+          return safeOutcome(input, 'invalid');
+        }
+        if (input.legalEntityId === undefined) {
+          return { owner: catalogModuleId, reason: 'missing_context', status: 'unsupported' } as const;
+        }
+      }
+      const batchGroupMatches = yield* observe(
+        'batch-price-group',
+        verifyBatchPriceGroup(input, intent, contract, crypto, deliveryPriceGroups),
+      );
+      if (
+        !batchGroupMatches ||
+        !(yield* observe(
+          'price-list-dependency',
+          verifyPriceListDependency(input, originalInput.effect, intent, contract, crypto),
+        ))
+      ) {
+        return safeOutcome(input, 'unresolved');
+      }
+      const targetOutcome = yield* Match.value(intent).pipe(
+        Match.tag(
+          'CatalogReadinessName',
+          Effect.fnUntraced(function* validateNameTarget({
+            payload: { expectedRevision, facts, locale },
+          }: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'CatalogReadinessName' }>) {
+            if (readinessProduct === undefined) {
               return yield* symmyJobWorkerInvalid();
             }
-          } else if (!attempted) {
-            return safeOutcome(input, 'stale');
-          } else if (input.originalRequestHash === undefined || input.originalAuthContextRef === undefined) {
-            return yield* symmyJobWorkerUnavailable();
-          }
-          // An attempted write must re-enter Core with its original key and hash, never a read-based receipt.
-          // At a newer locale revision even an uncommitted original request cannot overwrite the current text.
-          return yield* Effect.void;
-        }),
-      ),
-      Match.orElse((targetIntent) =>
-        observe(
-          targetValidationStage,
-          verifyExistingCatalogTarget(input, targetIntent, contract, crypto, evidence.sourceItem),
-        ).pipe(
-          Effect.map(({ item, matches }) => {
-            if (!matches) {
-              return safeOutcome(input, 'unresolved');
+            const localized =
+              evidence.nameText ??
+              (yield* observe(
+                targetValidationStage,
+                readinessNameText(input, readinessProduct, locale, contract, crypto),
+              ));
+            const attempted =
+              input.originalExecutorPrincipalId !== undefined ||
+              input.originalRequestHash !== undefined ||
+              input.originalInvocationId !== undefined ||
+              input.originalAuthContextRef !== undefined ||
+              input.originalOwnerReceipt !== undefined;
+            if (localized.revision < expectedRevision) {
+              return yield* symmyJobWorkerInvalid();
             }
-            return unchangedLocalizedText(input, targetIntent, item)
-              ? safeOutcome(input, 'accepted_no_change')
-              : undefined;
+            if (localized.name !== undefined && !attempted) {
+              return safeOutcome(input, 'accepted_no_change');
+            }
+            if (localized.revision === expectedRevision) {
+              if (localized.name !== undefined || localized.description !== facts.description) {
+                return yield* symmyJobWorkerInvalid();
+              }
+            } else if (!attempted) {
+              return safeOutcome(input, 'stale');
+            } else if (input.originalRequestHash === undefined || input.originalAuthContextRef === undefined) {
+              return yield* symmyJobWorkerUnavailable();
+            }
+            // An attempted write must re-enter Core with its original key and hash, never a read-based receipt.
+            // At a newer locale revision even an uncommitted original request cannot overwrite the current text.
+            return yield* Effect.void;
           }),
         ),
-      ),
-    );
-    if (targetOutcome !== undefined) {
-      return targetOutcome;
-    }
-    const wire = yield* observe('fresh-gateway', freshGateway(input, contract, false, crypto));
-    const machineContext = yield* observe(
-      'machine-context',
-      wire.machineContext === undefined
-        ? Effect.fail(symmyJobWorkerUnavailable())
-        : Effect.succeed(wire.machineContext),
-    );
-    const originalRequestHash = yield* observe(
-      'request-hash',
-      prepareSymmyCatalogPricingInventoryRequestHash(
-        intent,
-        { principalId: machineContext.principalId, tenantId: input.effect.ref.occurrence.record.route.tenantId },
-        input.legalEntityId,
-      ),
-    );
-    yield* observe(
-      'request-identity',
-      (input.originalExecutorPrincipalId !== undefined &&
-        input.originalExecutorPrincipalId !== machineContext.principalId) ||
-        (input.originalAuthContextRef !== undefined &&
-          input.originalAuthContextRef !== machineContext.authContextRef) ||
-        (input.originalRequestHash !== undefined && input.originalRequestHash !== originalRequestHash)
-        ? Effect.fail(symmyJobWorkerInvalid())
-        : Effect.void,
-    );
-    yield* observe(
-      'record-owner-request',
-      input.recordOwnerRequest({
-        authContextRef: machineContext.authContextRef,
-        executorPrincipalId: machineContext.principalId,
-        requestHash: originalRequestHash,
-      }),
-    );
-    const executionInput = {
-      ...input,
-      originalAuthContextRef: machineContext.authContextRef,
-      originalExecutorPrincipalId: machineContext.principalId,
-      originalRequestHash,
-    };
-    return yield* executeNative(executionInput, intent, wire, contract, crypto).pipe(
-      Effect.flatMap((outcome) =>
-        Schema.is(
-          Schema.Literals([
-            'CatalogConfirmGtin',
-            'CatalogCreateProduct',
-            'CatalogCreateVariant',
-            'PriceDefine',
-            'PriceGroupCreate',
-            'PriceGroupRevise',
-          ]),
-        )(intent._tag)
-          ? Effect.succeed(outcome)
-          : recordCurrentNativeInvocation(executionInput, contract).pipe(Effect.as(outcome)),
-      ),
-      Effect.catch((error) => recoverCommandFailure(executionInput, intent, contract, crypto, error)),
-    );
-  }),
-  operation: {
-    entrypointKey: contract.entrypointKey,
-    moduleId: contract.moduleId,
-    schemaVersion: contract.schemaVersion,
-  },
-  recover: Effect.fn('SymmyOwnerAdapters.recover')(function* recover(originalInput): Effect.fn.Return<
-    SymmyOriginalEffectRecovery,
-    ReturnType<typeof symmyJobWorkerUnavailable>
-  > {
-    yield* validateProvisioningResolution(originalInput, contract, crypto);
-    const original = yield* readOriginalOwnerAttempt(originalInput);
-    if (original.status !== 'committed') {
-      return original;
-    }
-    // A committed original names its executor, and no unresolved effect does: nothing is resolved here, so the check
-    // above already covers this exact effect.
-    const { input: productInput } = yield* resolveProductDependency(originalInput, contract, crypto);
-    const input = yield* resolveGroupDependency(productInput, contract, crypto);
-    const intent = yield* checkedIntent(input);
-    if (!acceptsResolvedIntent(contract, intent)) {
-      return yield* symmyJobWorkerInvalid();
-    }
-    const { invocationId } = original;
-    if (input.originalInvocationId === undefined) {
-      yield* input.recordInvocationId(invocationId);
-    }
-    const wire = yield* freshRecoveryGateway(input, intent, contract, crypto, invocationId);
-    const outcome = yield* recoveryOutcome(input, intent, wire, invocationId, contract, crypto);
-    return { outcome, status: 'settled' };
-  }),
-});
+        Match.orElse((targetIntent) =>
+          observe(targetValidationStage, existingTargetOutcome(input, targetIntent, contract, crypto, evidence)),
+        ),
+      );
+      if (targetOutcome !== undefined) {
+        return targetOutcome;
+      }
+      const wire = yield* observe('fresh-gateway', freshGateway(input, contract, false, crypto));
+      const machineContext = yield* observe(
+        'machine-context',
+        wire.machineContext === undefined
+          ? Effect.fail(symmyJobWorkerUnavailable())
+          : Effect.succeed(wire.machineContext),
+      );
+      const originalRequestHash = yield* observe(
+        'request-hash',
+        prepareSymmyCatalogPricingInventoryRequestHash(
+          intent,
+          { principalId: machineContext.principalId, tenantId: input.effect.ref.occurrence.record.route.tenantId },
+          input.legalEntityId,
+        ),
+      );
+      yield* observe(
+        'request-identity',
+        (input.originalExecutorPrincipalId !== undefined &&
+          input.originalExecutorPrincipalId !== machineContext.principalId) ||
+          (input.originalAuthContextRef !== undefined &&
+            input.originalAuthContextRef !== machineContext.authContextRef) ||
+          (input.originalRequestHash !== undefined && input.originalRequestHash !== originalRequestHash)
+          ? Effect.fail(symmyJobWorkerInvalid())
+          : Effect.void,
+      );
+      yield* observe(
+        'record-owner-request',
+        input.recordOwnerRequest({
+          authContextRef: machineContext.authContextRef,
+          executorPrincipalId: machineContext.principalId,
+          requestHash: originalRequestHash,
+        }),
+      );
+      const executionInput = {
+        ...input,
+        originalAuthContextRef: machineContext.authContextRef,
+        originalExecutorPrincipalId: machineContext.principalId,
+        originalRequestHash,
+      };
+      return yield* executeNative(executionInput, intent, wire, contract, crypto, evidence).pipe(
+        Effect.flatMap((outcome) =>
+          recordsOwnInvocation(intent._tag)
+            ? Effect.succeed(outcome)
+            : recordCurrentNativeInvocation(executionInput, contract).pipe(Effect.as(outcome)),
+        ),
+        Effect.catch((error) => recoverCommandFailure(executionInput, intent, contract, crypto, error)),
+      );
+    }),
+    operation: {
+      entrypointKey: contract.entrypointKey,
+      moduleId: contract.moduleId,
+      schemaVersion: contract.schemaVersion,
+    },
+    recover: Effect.fn('SymmyOwnerAdapters.recover')(function* recover(originalInput): Effect.fn.Return<
+      SymmyOriginalEffectRecovery,
+      ReturnType<typeof symmyJobWorkerUnavailable>
+    > {
+      const pinned = yield* strictIntentOf(originalInput.effect);
+      yield* validateProvisioningResolution(originalInput, pinned, contract, crypto);
+      // Core rejects an invocation only for a denied permission or policy and answers every resend of it the same.
+      const original = yield* readOriginalOwnerAttempt(originalInput, {
+        outcome: safeOutcome(originalInput, 'denied'),
+        when: 'rejected',
+      });
+      if (original.status !== 'committed') {
+        return original;
+      }
+      // A committed original names its executor, and no unresolved effect does: nothing is resolved here, so the check
+      // above already covers this exact effect.
+      const { input: productInput } = yield* resolveProductDependency(originalInput, pinned, contract, crypto);
+      const input = yield* resolveGroupDependency(productInput, pinned, contract, crypto);
+      const intent = yield* checkedIntent(input, pinned);
+      if (!acceptsIntent(intent._tag)) {
+        return yield* symmyJobWorkerInvalid();
+      }
+      const { invocationId } = original;
+      if (input.originalInvocationId === undefined) {
+        yield* input.recordInvocationId(invocationId);
+      }
+      const wire = yield* freshRecoveryGateway(input, intent, contract, crypto, invocationId);
+      const outcome = yield* recoveryOutcome(input, intent, wire, invocationId, contract, crypto);
+      return { outcome, status: 'settled' };
+    }),
+  };
+};
 
 export const makeSymmyCatalogPricingInventoryAdapters = Effect.gen(function* makeOwnerAdapters() {
   const crypto = yield* SecureRandom.SecureRandom;
-  return symmyCatalogPricingInventoryContracts.map((contract) => makeAdapter(contract, crypto));
+  // oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Owned by this adapter layer; the delivery's own context keys each entry, so it ends with that delivery; expires: 2027-03-31.
+  const deliveryPriceGroups: DeliveryPriceGroups = new WeakMap();
+  return symmyCatalogPricingInventoryContracts.map((contract) =>
+    makeAdapter(contract, { crypto, deliveryPriceGroups }),
+  );
 });
 
 export class SymmyCatalogPricingInventoryAdapters extends Context.Service<

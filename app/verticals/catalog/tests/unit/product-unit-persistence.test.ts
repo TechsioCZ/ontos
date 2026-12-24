@@ -359,7 +359,7 @@ describe('Product Unit persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-      expect(locked).toEqual([productUnits, productVariants, products]);
+      expect(locked).toEqual([productUnits, products, productVariants]);
     }),
   );
 });

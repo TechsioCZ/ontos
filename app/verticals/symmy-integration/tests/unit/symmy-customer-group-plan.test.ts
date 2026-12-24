@@ -181,6 +181,46 @@ describe('Symmy customer group plan from the public groups', () => {
     }),
   );
 
+  it.effect('looks every owner fact up once for a unit of 128 groups', () =>
+    Effect.gen(function* factsOnce() {
+      const codes = Array.from({ length: 128 }, (_, index) => `group-${index}`);
+      let read = 0;
+      const facts = Schema.decodeUnknownSync(SymmyCustomerGroupDefinitionFactsSchema)(
+        codes.map((code, index) => ({ ...factFor(code), sourceOrder: index + 1 })),
+      ).map((fact) => ({
+        ...fact,
+        get code() {
+          read += 1;
+          return fact.code;
+        },
+      }));
+      const plan = Option.getOrThrow(
+        yield* buildSymmyCustomerGroupPlan({
+          authority,
+          digest,
+          facts,
+          idempotencyKey: 'group-key-1',
+          rows: Schema.decodeUnknownSync(SymmyCustomerGroupRowsSchema)(codes.map((code) => group(code))),
+          template: templateWith(create, update),
+        }),
+      );
+      expect(read).toBe(codes.length);
+      expect(codes.map((_, index) => Option.getOrThrow(updateOf(plan, index)).source?.order)).toEqual(
+        codes.map((_, index) => index + 2),
+      );
+    }),
+  );
+
+  it.effect('keeps the bytes of the plan of a small batch: a plan is hashed and replayed', () =>
+    Effect.gen(function* sameBytes() {
+      const rows = [group('bound'), group('new'), group('changed', { meaningKey: 'symmy.other' })];
+      const plan = Option.getOrThrow(yield* build(rows, [factFor('changed'), factFor('bound')]));
+      expect(yield* digest(JSON.stringify(plan))).toBe(
+        'e2d380b2fc4349f437841ee0a3af918586a00fde2373a2ce0938dab69e8fe4e4',
+      );
+    }),
+  );
+
   it.effect('plans nothing for a new admission without what the owner holds for its codes', () =>
     Effect.gen(function* withoutFacts() {
       // The admission of a saved key's replay carries no facts; it must never plan a new admission.

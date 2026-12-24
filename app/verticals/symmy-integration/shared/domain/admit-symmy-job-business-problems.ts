@@ -2,8 +2,8 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Match, Schema } from 'effect';
 
 import type { AdmitSymmyJobRejected } from './symmy-job-admission.ts';
-import { SymmyAdmissionRefusalSchema, SymmyAdmissionUnavailableRefusalSchema } from './symmy-admission-refusal.ts';
-import type { SymmyAdmissionRefusal } from './symmy-admission-refusal.ts';
+import { SymmyAdmissionRefusalSchema, SymmyAdmissionUnavailableRefusalSchema } from '@app/shared-contracts/symmy';
+import type { SymmyAdmissionRefusal } from '@app/shared-contracts/symmy';
 
 const RouteDeniedProblemSchema = makeProblemDetailsSchema('AdmitSymmyJobRouteDeniedProblem', 403, {
   code: Schema.Literal('symmy_job_route_denied'),

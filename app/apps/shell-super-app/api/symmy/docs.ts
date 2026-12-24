@@ -83,7 +83,7 @@ Each sent item answers with an \`outcome\` (\`accepted\`, \`partial\`, \`not_acc
 | \`accepted_no_change\` | OntOS already held this value. |
 | \`duplicate\` | Already accepted earlier, for example the product was created by a previous request. |
 | \`waiting\`, \`executing\`, \`indeterminate\` | Not settled yet, read the job again. |
-| \`conflict\`, \`invalid\`, \`denied\`, \`stale\` | Refused. \`denied\` also ends a part OntOS is not configured to write; the job finishes. |
+| \`conflict\`, \`invalid\`, \`denied\`, \`stale\`, \`unresolved\`, \`ambiguous\` | Refused. \`denied\` also ends a part OntOS is not configured to write; \`unresolved\` and \`ambiguous\` mean OntOS could not tell which record the row names. The job finishes. |
 | \`unavailable\` | While the job is running, OntOS is still retrying. Only after completion, check the current data before submitting a correction. |
 | \`unsupported\` | OntOS cannot write this part yet, the rest of the item still runs. |
 
@@ -93,7 +93,7 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body breaks the schema or a limit, for example more than 16 items in one request. |
+| 400 | The body breaks the schema, for example a required field is missing or one product has more than 20 images. The number of rows is never the reason. |
 | 401 | \`x-api-key\` is missing or not valid. |
 | 403 | The key has no authority for this operation or selected company. On every route that answers with a job (\`202\`: customers, group customers, products, price lists, price list prices) a refused admission keeps the same \`status\`, \`title\` and \`detail\` and adds \`type: https://ontos.dev/problems/symmy-route-denied\` with the gate in \`reason\`; the item-result routes (groups, stock) answer the generic refusal without it. The gates: \`principal_not_allowed\`, \`route_not_enrolled\`, \`route_operation_not_enrolled\`, \`source_record_not_proven\`, \`request_outside_route\`, \`intake_plan_not_classifiable\`, \`privacy_subject_refused\` or \`privacy_use_refused\`. |
 | 409 | An idempotency key conflicts, or the native catalog revision changed. An order refusing an \`erp-import\` or \`erp-state\` report answers its rule in \`code\` and the conflicting values in \`detail\` (see those operations). |
@@ -296,11 +296,28 @@ types come from AKROS; OntOS never sends an ABRA id.
 | \`note\` | \`x_zprava_eobchod\` |
 | \`totalMinor\` / \`totalNetMinor\` / \`totalVatMinor\` | \`amount\` / \`amountwithoutvat\` / \`vatamount\` |
 
-## 7. Request limits
+## 7. Request size and limits
 
-Batch limits, source authority, company boundaries, idempotency and rate limits still apply.
-Native category and product requests accept 1 to 16 rows; a product has at most 20 image URL references.
-Customer batches accept 1 to 16 customers within the owner execution-plan budget.
+Every batch route takes any number of rows in one request; you do not need to split your data.
+OntOS splits a large products, customers, prices or stock request itself and works on the parts side by side.
+You still get one answer for the whole request, with the results in the order you sent the rows: a \`202\` route
+returns one \`jobId\`, and \`GET /jobs/{id}\` answers for every row; the other routes list every row in the \`200\`.
+
+A very large request takes longer to accept. If it ends in a timeout, a lost response, \`500\` or \`503\`, a part of it
+may already be saved. Send the same body, rows in the same order, with the same \`idempotency-key\`: nothing is written
+twice, and OntOS carries on with the rest.
+
+When OntOS refuses some rows of a large request and accepts the others, the request is still accepted. The refused
+rows are in the result at their place, \`not_accepted\`, each with the \`reason\`. Only a request whose every row is
+refused answers the refusal itself. While a large job is running, \`GET /jobs/{id}\` gives its status without items;
+the items come with the finished job.
+
+Jobs also run side by side. Name each product, customer and price once per request, and before you send a newer value
+for one of them, wait until the earlier job has completed.
+
+Limits on a single row still apply: a native product has at most 20 image URL references and 1000 variants, a customer
+at most 10 contacts, 10 addresses and 20 official identifiers. The schemas below give the length of each text.
+Source authority, company boundaries, idempotency and rate limits apply too.
 Order pages accept \`limit\` from 1 to 100 and a nonnegative \`offset\`.
 Core Media validates image signatures and decoded byte limits. A URL reference does not make Shell download remote bytes.
 
@@ -413,7 +430,7 @@ Use the stable company + Party \`exportRef\` for identity. \`sourceCorrelation\`
     tag: 'Products',
   },
   customerGroupCustomersBatch: {
-    description: `Assign 1 to 16 customers to the group selected by the path's ERP code.
+    description: `Assign any number of customers to the group selected by the path's ERP code.
 Each row names an ERP \`customerId\` previously sent through \`POST /customers/batch\`.
 This assigns members; it does not replace the whole group or remove members. An unresolved customer is refused for its item.
 The answer is \`202\`; read \`GET /jobs/{id}\`.`,
@@ -428,8 +445,8 @@ The answer is \`202\`; read \`GET /jobs/{id}\`.`,
     tag: customerGroupsTag,
   },
   customerGroupsBatch: {
-    description: `Defines customer groups. A group carries no price and no member by itself. All seven fields are required,
-at most 16 groups per request. The answer is \`200\` with one result per group.`,
+    description: `Defines customer groups. A group carries no price and no member by itself. All seven fields are required.
+Send any number of groups. The answer is \`200\` with one result per group, in the order sent.`,
     requestExamples: {
       group: {
         summary: 'One customer group',
@@ -452,7 +469,7 @@ at most 16 groups per request. The answer is \`200\` with one result per group.`
     tag: customerGroupsTag,
   },
   customersBatch: {
-    description: `Import 1 to 16 customers within the owner execution-plan budget. Use stable ERP \`customerId\` values.
+    description: `Import any number of customers in one request. Use stable ERP \`customerId\` values.
 \`kind: "ORGANIZATION"\` requires \`businessName\`; \`kind: "PERSON"\` requires \`firstName\` and \`lastName\`.
 v1.1: Optional \`customers[].dealerDiscountBps\` is the effective firm discount in hundredths of a percent
 (integer 0–9999; 1250 = 12.50%). Send the ABRA dealer discount applicable to a new e-shop order, not a price list,
@@ -494,7 +511,7 @@ be edited through the native update route. Keep using \`POST /products/batch\` f
     tag: storefrontTag,
   },
   demoCatalogProducts: {
-    description: `Create products in the actual native Merchandise storefront catalog, 1 to 16 per request.
+    description: `Create products in the actual native Merchandise storefront catalog, any number per request.
 Read \`GET /catalog/revision\` first and copy \`revision\` into \`expectedRevision\`.
 Use the write response's \`revision\` for the next write.
 For a new group send \`variants\` with name, attributes, unique SKU and initial net \`priceMinor\` for each variant.
@@ -547,7 +564,7 @@ This is a read-only revision fence, not the engineered Catalog's product list.`,
     tag: storefrontTag,
   },
   demoCatalogUpdates: {
-    description: `Edit 1 to 16 distinct native parents in order. Copy \`revision\` from \`GET /catalog/products\` to
+    description: `Edit any number of distinct native parents in order. Copy \`revision\` from \`GET /catalog/products\` to
 \`expectedRevision\` and each product's \`updatedAt\` to \`expectedUpdatedAt\`. The product version, not an unrelated
 change to the company catalog, decides conflicts. On conflict read again, reconcile and submit a new intent.
 Each item commits separately. If a later item fails, earlier changes may already be visible. Retry uncertain outcomes
@@ -586,7 +603,7 @@ single SKU into a group. Keep sending commercial changes via the ERP products an
     tag: storefrontTag,
   },
   demoCategories: {
-    description: `Create native Merchandise categories from stable ERP \`code\` values, 1 to 16 per request.
+    description: `Create native Merchandise categories from stable ERP \`code\` values, any number per request.
 Read \`GET /catalog/revision\` and copy \`revision\` into \`expectedRevision\` first.
 Parents in the same batch must precede their children.
 The response returns native category \`entityId\` values and the resulting catalog \`revision\`.
@@ -873,7 +890,7 @@ This is a read-only export, not invoice creation or an ABRA push.`,
   that order yet: send a new figure read after ABRA imported the order.
 - \`sourceReference\`: your reference for tracing.
 
-Rows answered \`stale\` or \`indeterminate\` were not applied.
+Rows answered \`stale\`, \`conflict\` or \`unresolved\` were not applied.
 
 In the shop, an item is out of stock when its quantity is 0 or below its first orderable quantity (the minimum rounded
 up to whole packages: 999 pieces of an item sold in packages of 1 000 are out of stock). An order above the quantity is
@@ -882,7 +899,7 @@ nelze ověřit“ and cannot be ordered. Shop orders lower the shop's figure at 
 the next shop page view after its request completes (not yet measured); the end-to-end time adds your ABRA polling
 interval.
 
-The answer is \`200\` with one result per row, in the order sent. At most 16 rows per request.
+The answer is \`200\` with one result per row, in the order sent. Send any number of rows per request.
 The source policy provisions stock for new ERP item keys. A product or position that is not ready returns a retryable
 \`503\`; an unknown warehouse or unit returns \`422\`. These are source and dependency checks, not a per-SKU allowlist.`,
     requestExamples: {
@@ -906,7 +923,8 @@ The source policy provisions stock for new ERP item keys. A product or position 
     tag: 'Stock',
   },
   job: {
-    description: `The result of a request that answered \`202\`.
+    description: `The result of a request that answered \`202\`. One \`jobId\` answers for the whole request, however large:
+\`status\` covers all of it and \`items\` follow the order you sent the rows.
 
 \`status\` is \`queued\`, \`running\` or \`blocked\` while the job runs, then \`completed_all\`, \`completed_partial\` or
 \`completed_none\`. A job can read \`indeterminate\` for a few seconds before it settles: read it again.`,
@@ -929,7 +947,7 @@ The source policy provisions stock for new ERP item keys. A product or position 
     tag: 'Jobs',
   },
   priceListPricesBatch: {
-    description: `Sends the prices of one price list: 1 to 16 prices per request.
+    description: `Sends the prices of one price list, any number per request.
 
 - \`priceGroupRef\`: the list, from \`GET /price-lists\`.
 - \`operation\`: always \`DEFINE\`. To change a price, send \`DEFINE\` again with the new amount and a later
@@ -1101,8 +1119,8 @@ A variant's \`lifecycle\`: leave it out or send \`WORK_IN_PROGRESS\`. A product'
 together with the product. \`ACTIVE\` or \`RETIRED\` on a variant is not written: the item reports it as an
 unsupported part and ends \`partial\`.
 
-**Limit:** 16 items per request. A product counts as one, its variant as one more when it carries texts or an item
-number, and each price as one more. Five products with texts and a price fit in one request.
+**Any number of products per request.** One \`jobId\` answers for all of them. In \`GET /jobs/{id}\` one product can
+have several \`items\`: the product itself, then its variants, then its prices.
 
 This route writes engineered Catalog products. Its \`categories\` and \`media\` fields do not import native
 storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /catalog/products/batch\`, \`POST /catalog/products/update-batch\` and

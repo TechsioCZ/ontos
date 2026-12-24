@@ -6,10 +6,11 @@ import {
 import { PriceGroupSourcePricesRequestSchema } from '@app/pricing/apis/price-group-source-prices';
 import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import type { SymmyPriceBatch, SymmyPriceReviseFacts } from '@app/symmy-integration/symmy-internal-contracts';
-import { Effect, Option, Redacted, Schema, Stream } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 
 import { symmyUnavailableProblem, symmyUnsupportedProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
+import { findInOwnerPages, OWNER_PAGE_SIZE } from './owner-pages.ts';
 import {
   acquireSymmyReadAssertion,
   configuredPriceSource,
@@ -26,7 +27,6 @@ type PriceGroupRef = SymmyPriceBatch['priceGroupRef'];
 type PriceRef = SymmyPriceReviseFacts['priceRef'];
 type Revise = Extract<SymmyPriceBatch['prices'][number], { readonly operation: 'REVISE' }>;
 
-const pageSize = 100;
 const priceGroupModule = 'pricing.price-group-catalog';
 const pricingModule = 'commerce.pricing';
 
@@ -44,21 +44,6 @@ const sameGroup = (left: PriceGroupRef, right: PriceGroupRef) =>
   left.resourceType === right.resourceType &&
   left.tenantId === right.tenantId;
 
-/** Every page of a count-bounded read, in order, from offset zero. A page is one stream element. */
-const pagesOf = <Page, Failure, Requirements>(
-  read: (offset: number) => Effect.Effect<Page, Failure, Requirements>,
-  measure: (page: Page) => { readonly count: number; readonly size: number },
-) =>
-  Stream.paginate(0, (offset: number) =>
-    read(offset).pipe(
-      Effect.map((page) => {
-        const { count, size } = measure(page);
-        const next = offset + size;
-        return [[page], size === 0 || next >= count ? Option.none<number>() : Option.some(next)] as const;
-      }),
-    ),
-  );
-
 /**
  * A request writes only to a price list this route's own source created: one that has a source association with
  * the route's issuer, namespace and source route. Any other ref, existing or not, is refused alike.
@@ -72,10 +57,10 @@ const requireSourcedPriceGroup = Effect.fn('SymmyPriceBatch.requireSourcedGroup'
   yield* requireRouteRead(scope, priceGroupModule, 'pricing.price-group-catalog.api.price-group-source-associations');
   const readAssociations = Effect.fn('SymmyPriceBatch.readAssociations')(function* readAssociations(offset: number) {
     const assertion = yield* acquireSymmyReadAssertion(admission, priceGroupCatalogAudience);
-    return yield* executePriceGroupSourceAssociationsWithAuthorization(
+    const { associations, count } = yield* executePriceGroupSourceAssociationsWithAuthorization(
       {
         issuer: scope.issuerId,
-        limit: pageSize,
+        limit: OWNER_PAGE_SIZE,
         namespace: scope.sourceNamespace,
         offset,
         routeId: scope.sourceRouteId ?? scope.routeId,
@@ -84,17 +69,22 @@ const requireSourcedPriceGroup = Effect.fn('SymmyPriceBatch.requireSourcedGroup'
       yield* newRequestIdentifier,
       { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
     ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
+    return {
+      count,
+      entries: associations.flatMap((association) =>
+        sameGroup(association.priceGroupRef, priceGroupRef)
+          ? [[association.priceGroupRef.resourceId, association.priceGroupRef] as const]
+          : [],
+      ),
+      size: associations.length,
+    };
   });
-  const sourced = yield* pagesOf(readAssociations, ({ associations, count }) => ({
-    count,
-    size: associations.length,
-  })).pipe(
-    Stream.filter(({ associations }) =>
-      associations.some((association) => sameGroup(association.priceGroupRef, priceGroupRef)),
-    ),
-    Stream.runHead,
+  const sourced = yield* findInOwnerPages(
+    yield* readAssociations(0),
+    readAssociations,
+    new Set([priceGroupRef.resourceId]),
   );
-  yield* Option.match(sourced, { onNone: () => Effect.fail(priceListForbidden), onSome: () => Effect.void });
+  return sourced.size === 0 ? yield* Effect.fail(priceListForbidden) : yield* Effect.void;
 });
 
 interface CurrentSchedule {
@@ -149,21 +139,28 @@ interface CurrentSource {
   readonly sourceRecordRef: SymmyPriceReviseFacts['sourceRecordRef'];
 }
 
-/** The source record and assertion each price of the list is current with, found by paging its source prices. */
+/**
+ * The source record and assertion each wanted price is current with. The owner reads source prices by list only, so
+ * they are found by paging the list, and none is read for a request that wants none.
+ */
 const readCurrentSources = Effect.fn('SymmyPriceBatch.currentSources')(function* currentSources(
   context: {
     readonly admission: SymmyIngressAdmission;
     readonly priceGroupRef: PriceGroupRef;
     readonly scope: SymmySourceReadScope;
     readonly source: PriceReadSource;
+    readonly wanted: ReadonlySet<string>;
   },
   newRequestIdentifier: RequestIdentifier,
-) {
-  const { admission, priceGroupRef, scope, source } = context;
+): Effect.fn.Return<ReadonlyMap<string, Option.Option<CurrentSource>>, SymmyIngressProblem> {
+  const { admission, priceGroupRef, scope, source, wanted } = context;
+  if (wanted.size === 0) {
+    return new Map();
+  }
   const readPrices = Effect.fn('SymmyPriceBatch.readSourcePrices')(function* readPrices(offset: number) {
     const assertion = yield* acquireSymmyReadAssertion(admission, 'pricing', source.legalEntityId);
     const input = yield* Schema.decodeUnknownEffect(PriceGroupSourcePricesRequestSchema)({
-      limit: pageSize,
+      limit: OWNER_PAGE_SIZE,
       offset,
       priceGroupRef,
       sourceSystem: source.sourceSystem,
@@ -174,29 +171,27 @@ const readCurrentSources = Effect.fn('SymmyPriceBatch.currentSources')(function*
       yield* newRequestIdentifier,
       { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
     ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
-    return sourcePricesAreValid(page, input, scope) ? page : yield* Effect.fail(symmyUnavailableProblem);
-  });
-  const pages = yield* pagesOf(readPrices, ({ count, prices }) => ({ count, size: prices.length })).pipe(
-    Stream.runCollect,
-  );
-  return new Map<string, CurrentSource>(
-    pages.flatMap(({ prices }) =>
-      prices.flatMap(({ price, provenance }) =>
-        price.outcome === 'PRICE_DEFINITION_CURRENT' && provenance !== undefined
-          ? [
-              [
-                price.definition.priceRef.resourceId,
-                {
-                  revisionId: provenance.canonicalLink.revisionId,
-                  sourceAssertionId: provenance.evidence.sourceAssertion.sourceAssertionId,
-                  sourceRecordRef: provenance.evidence.sourceAssertion.sourceRecord.sourceRecordRef,
-                },
-              ] as const,
-            ]
-          : [],
+    if (!sourcePricesAreValid(page, input, scope)) {
+      return yield* Effect.fail(symmyUnavailableProblem);
+    }
+    return {
+      count: page.count,
+      entries: page.prices.map(({ price, provenance }) =>
+        price.outcome === 'PRICE_DEFINITION_CURRENT'
+          ? ([
+              price.definition.priceRef.resourceId,
+              Option.map(Option.fromUndefinedOr(provenance), ({ canonicalLink, evidence }) => ({
+                revisionId: canonicalLink.revisionId,
+                sourceAssertionId: evidence.sourceAssertion.sourceAssertionId,
+                sourceRecordRef: evidence.sourceAssertion.sourceRecord.sourceRecordRef,
+              })),
+            ] as const)
+          : ([price.priceRef.resourceId, Option.none<CurrentSource>()] as const),
       ),
-    ),
-  );
+      size: page.prices.length,
+    };
+  });
+  return yield* findInOwnerPages(yield* readPrices(0), readPrices, wanted);
 });
 
 export interface PriceBatchFactsInput {
@@ -237,13 +232,20 @@ export const readSymmyPriceBatchFacts = Effect.fn('SymmyPriceBatch.facts')(funct
     ({ priceRef }) => readCurrentSchedule(priceRef, source.value, admission, newRequestIdentifier),
     { concurrency: 4 },
   );
+  // A price without a current schedule has no facts, whatever its source: it is not looked for in the list.
+  const wanted = new Set(
+    revises.flatMap(({ priceRef }, index) => {
+      const schedule = schedules[index];
+      return schedule !== undefined && Option.isSome(schedule) ? [priceRef.resourceId] : [];
+    }),
+  );
   const sources = yield* readCurrentSources(
-    { admission, priceGroupRef, scope, source: source.value },
+    { admission, priceGroupRef, scope, source: source.value, wanted },
     newRequestIdentifier,
   );
   return revises.flatMap(({ priceRef }, index) => {
     const schedule = schedules[index];
-    const current = sources.get(priceRef.resourceId);
+    const current = Option.getOrUndefined(sources.get(priceRef.resourceId) ?? Option.none<CurrentSource>());
     return schedule !== undefined &&
       Option.isSome(schedule) &&
       current !== undefined &&

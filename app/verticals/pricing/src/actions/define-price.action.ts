@@ -335,6 +335,42 @@ export const applyPriceDefinition = Effect.fn('DefinePriceAction.apply')(functio
   return { outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' as const, provenance: outcome.provenance };
 });
 
+/**
+ * An outage is no assessment of the assertion. A returned result commits the invocation and becomes the saved reply of
+ * its idempotency key, so a source that retries the same command would be told of the outage for good; a failure
+ * leaves the invocation open and the retry runs.
+ */
+const failOnDependencyOutage = <Assessment extends PriceSourceAssertionAssessment>(assessment: Assessment) => {
+  if (assessment.outcome !== 'PRICE_SOURCE_ASSERTION_DEPENDENCY_UNAVAILABLE') {
+    return Effect.succeed(assessment);
+  }
+  const reason = `Price definition could not verify its ${assessment.dependency} dependency`;
+  return Match.value(assessment.dependency).pipe(
+    Match.when('CATALOG', () =>
+      Effect.fail(
+        new PricingCatalogSelectionUnavailable({
+          code: 'pricing_catalog_selection_unavailable',
+          reason,
+          retryable: true,
+        }),
+      ),
+    ),
+    Match.when('COMMERCE_MARKET_CATALOG', () =>
+      Effect.fail(
+        new PricingCommercialContextUnavailable({
+          code: 'pricing_commercial_context_unavailable',
+          reason,
+          retryable: true,
+        }),
+      ),
+    ),
+    Match.whenOr('CURRENCY_SUPPORT', 'MAPPING_REGISTRY', 'PERSISTENCE', 'SOURCE_AUTHORITY', () =>
+      Effect.fail(new PricePersistenceUnavailable({ reason })),
+    ),
+    Match.exhaustive,
+  );
+};
+
 export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function* handle(
   payload: DefinePricePayload,
   context: ActionHandlerContext<typeof domainEvents, DefinePriceActionServices>,
@@ -350,7 +386,7 @@ export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function*
       trustedOperationAt: yield* DateTime.nowAsDate,
     },
     context.services,
-  );
+  ).pipe(Effect.flatMap(failOnDependencyOutage));
   yield* context.recordAuditEvidence({
     currencyCode: payload.identityKey.currencyCode,
     priceRef: payload.priceRef,
@@ -368,6 +404,16 @@ export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function*
   });
   return result;
 });
+
+/** The two owners answer independent questions about one Price, so neither waits for the other. */
+export const observeDefinePriceOwners = <Selection, SelectionError, Context, ContextError, R1, R2>(owners: {
+  readonly commercialContext: Effect.Effect<Context, ContextError, R1>;
+  readonly selection: Effect.Effect<Selection, SelectionError, R2>;
+}) =>
+  Effect.all(
+    { commercialContext: Effect.result(owners.commercialContext), selection: Effect.result(owners.selection) },
+    { concurrency: 2 },
+  );
 
 /** Payload-derived owner selectors; original SQL source-authority and expected-state checks stay in commit. */
 export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepareOwnerPorts')(
@@ -417,13 +463,8 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
     const observations = yield* Effect.forEach(
       payloads,
       Effect.fn('DefinePriceAction.observeOwnerPorts')(function* observe(payload) {
-        const selection = yield* Effect.result(
-          requirePricingCatalogOperation(requirements.catalog).pipe(
-            Effect.andThen(() => catalog.assess(payload.identityKey.catalogSelection)),
-          ),
-        );
-        const commercialContext = yield* Effect.result(
-          requirePricingCommercialContextOperation(requirements.market).pipe(
+        const observed = yield* observeDefinePriceOwners({
+          commercialContext: requirePricingCommercialContextOperation(requirements.market).pipe(
             Effect.andThen(() =>
               market.assess({
                 assessedAt: DateTime.makeUnsafe(payload.effectiveFrom),
@@ -432,8 +473,11 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
               }),
             ),
           ),
-        );
-        return { commercialContext, payload, selection };
+          selection: requirePricingCatalogOperation(requirements.catalog).pipe(
+            Effect.andThen(() => catalog.assess(payload.identityKey.catalogSelection)),
+          ),
+        });
+        return { ...observed, payload };
       }),
       { concurrency: 1 },
     );

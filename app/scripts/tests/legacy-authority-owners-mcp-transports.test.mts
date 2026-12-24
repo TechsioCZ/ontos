@@ -55,7 +55,7 @@ const sourceUpsert = {
   sourceRecordId: 'source-product',
   variants: [{ catalogVariantId: 'catalog-variant', sku: 'ERP-01' }],
 } satisfies (typeof ImportSourceCatalogPayloadSchema.Encoded)['command'];
-const sourceImportCommands = ['ChangeProductImages', categoryCommandTag, 'CreateProduct', sourceUpsertTag];
+const sourceImportCommands = ['ChangeProductImages', 'ImportNativeRows', sourceUpsertTag];
 const isSourceImportCommand = Schema.is(
   Schema.Struct({
     _tag: Schema.Union(ImportSourceCatalogPayloadSchema.fields.command.members.map((member) => member.fields._tag)),
@@ -354,17 +354,16 @@ for (const { appId, cases, manifest } of splitOwners) {
     }
     const { commandActions } = derived.contribution;
     if (appId === 'merchandise') {
-      // The source contract shares three tags and exclusively owns the upsert; never order, price or AI decisions.
+      // The source contract owns its image change, its native rows and the upsert; never order, price or AI decisions.
       expect(
         Object.entries(commandActions ?? {})
           .filter(([, slugs]) => slugs.includes(sourceImportSlug))
           .map(([tag]) => tag)
           .toSorted(),
       ).toEqual(sourceImportCommands);
-      expect(commandActions?.['CreateCategory']).toEqual([sourceImportSlug, manageCatalogSlug]);
-      expect(commandActionSlugOf(commandActions, categoryCommandTag)).toBeUndefined();
-      expect(commandActionSlugOf(commandActions, categoryCommandTag, manageCatalogSlug)).toBe(manageCatalogSlug);
-      expect(commandActionSlugOf(commandActions, categoryCommandTag, sourceImportSlug)).toBe(sourceImportSlug);
+      // A category is created by staff alone: the source import creates its categories as native rows.
+      expect(commandActions?.[categoryCommandTag]).toEqual([manageCatalogSlug]);
+      expect(commandActionSlugOf(commandActions, categoryCommandTag)).toBe(manageCatalogSlug);
     }
     expect(cases.length).toBeGreaterThan(0);
     for (const { command, slug } of cases) {

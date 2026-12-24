@@ -28,4 +28,4 @@ export const EndContactPointPayloadSchema = Schema.Struct({
 });
 export type EndContactPointPayload = typeof EndContactPointPayloadSchema.Type;
 
-export { PartyContactPointSchema as EndContactPointResultSchema } from '../domain/contact-point.ts';
+export { PartyContactPointWrittenSchema as EndContactPointResultSchema } from '../domain/contact-point.ts';

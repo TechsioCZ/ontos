@@ -42,7 +42,10 @@ import {
   ExternalPriceInputBoundaryFactory,
   makeExternalPriceInputBoundary,
 } from '../../src/services/external-price-input-boundary.service.ts';
+import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
 import { preparePriceSourceEvidence } from '../../src/services/price-source-provenance.service.ts';
+import { PricingCatalogSelectionUnavailable } from '../../shared/domain/pricing-catalog-selection-unavailable.ts';
+import { PricingCommercialContextUnavailable } from '../../shared/domain/pricing-commercial-context-unavailable.ts';
 
 /** prepare (Core commit state) then load (the owner result), as the governed Read runs them. */
 const lookupPriceResult = (
@@ -369,6 +372,45 @@ const defineServices = (define: DefinePriceActionServices['define']): DefinePric
   loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: defineCurrencySupport }),
 });
 
+const createdPrice = (command: Parameters<DefinePriceActionServices['define']>[0]): DefinePricePersistenceOutcome => {
+  const definition = {
+    identityKey: command.identityKey,
+    priceRef: command.priceRef,
+    revision: {
+      effectiveFrom: command.effectiveFrom,
+      monetaryAmount: command.monetaryAmount,
+      monetaryBoundary: 'PRE_TAX' as const,
+      revision: 1,
+      revisionId: 'adadadad-adad-4dad-8dad-adadadadadad',
+    },
+  };
+  const provenance = Schema.decodeSync(PriceSourceProvenanceSchema)({
+    canonicalLink: {
+      effectiveFrom: definition.revision.effectiveFrom,
+      identityKey: definition.identityKey,
+      monetaryAmount: definition.revision.monetaryAmount,
+      monetaryBoundary: definition.revision.monetaryBoundary,
+      priceRef: definition.priceRef,
+      revision: definition.revision.revision,
+      revisionId: definition.revision.revisionId,
+    },
+    evidence: command.sourceEvidence,
+    provenanceRef: 'aeaeaeae-aeae-4eae-8eae-aeaeaeaeaeae',
+  });
+  return { definition, outcome: 'CREATED', provenance };
+};
+const catalogOutage = new PricingCatalogSelectionUnavailable({
+  code: 'pricing_catalog_selection_unavailable',
+  reason: 'Catalog did not answer',
+  retryable: true,
+});
+const marketOutage = new PricingCommercialContextUnavailable({
+  code: 'pricing_commercial_context_unavailable',
+  reason: 'Commerce Market did not answer',
+  retryable: true,
+});
+const storageOutage = new PricePersistenceUnavailable({ reason: 'Price storage did not answer' });
+
 it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
   suite('publishes the exact Price and Currency generated Actions with their trusted scope rules', () => {
     expect(
@@ -677,6 +719,71 @@ it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
     }),
   );
 
+  suite.effect(
+    'leaves a define that met an owner outage open, so the same key defines the Price on the next attempt',
+    () =>
+      Effect.gen(function* retryAfterOutage() {
+        const outages = [
+          ['pricing_catalog_selection_unavailable', { assessCatalogSelection: () => Effect.fail(catalogOutage) }],
+          ['pricing_commercial_context_unavailable', { assessCommercialContext: () => Effect.fail(marketOutage) }],
+          ['price_persistence_unavailable', { define: () => Effect.fail(storageOutage) }],
+        ] as const satisfies readonly (readonly [string, Partial<DefinePriceActionServices>])[];
+        for (const [code, outage] of outages) {
+          let writes = 0;
+          let attempts = 0;
+          const available = defineServices((command) => {
+            writes += 1;
+            return Effect.succeed(createdPrice(command));
+          });
+          /** The first attempt meets the outage and every later one the recovered owner. */
+          const services: DefinePriceActionServices = {
+            ...available,
+            assessCatalogSelection: (selection) =>
+              Effect.suspend(() =>
+                attempts === 1 && 'assessCatalogSelection' in outage
+                  ? outage.assessCatalogSelection()
+                  : available.assessCatalogSelection(selection),
+              ),
+            assessCommercialContext: (request) =>
+              Effect.suspend(() =>
+                attempts === 1 && 'assessCommercialContext' in outage
+                  ? outage.assessCommercialContext()
+                  : available.assessCommercialContext(request),
+              ),
+            define: (command) =>
+              Effect.suspend(() =>
+                attempts === 1 && 'define' in outage ? outage.define() : available.define(command),
+              ),
+          };
+          const harness = yield* makeActionTestHarness({
+            access: 'allowed',
+            ownerRegistration: pricingRegistration,
+            services: [bindActionTestServices(definePriceAction, services)],
+          });
+          const attempt = Effect.suspend(() => {
+            attempts += 1;
+            return harness.runtime.runAction({
+              payload: definePayload,
+              principal: priceActionPrincipal,
+              registration: definePriceAction,
+              transport: {
+                correlationId: `define-price-outage:${code}`,
+                idempotencyKey: `define-price:outage:${code}`,
+              },
+            });
+          });
+
+          const refused = yield* attempt.pipe(Effect.flip);
+          expect(mapDefinePriceActionProblem(refused)).toMatchObject({ code, retryable: true, status: 503 });
+          expect(harness.snapshot().committed).toHaveLength(0);
+
+          expect(yield* attempt).toMatchObject({ outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' });
+          expect(writes).toBe(1);
+          expect(harness.snapshot().committed).toHaveLength(1);
+        }
+      }).pipe(Effect.provideService(ExternalPriceInputBoundaryFactory, { make: makeExternalPriceInputBoundary })),
+  );
+
   suite.effect('reconciles indeterminate Define and Revise writes before permitting any retry', () =>
     Effect.gen(function* reconcilePriceUnknownWrites() {
       let defineOwnerResult: DefinePricePersistenceOutcome | undefined;
@@ -690,31 +797,7 @@ it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
             definePriceAction,
             defineServices((command) => {
               defineWrites += 1;
-              const definition = {
-                identityKey: command.identityKey,
-                priceRef: command.priceRef,
-                revision: {
-                  effectiveFrom: command.effectiveFrom,
-                  monetaryAmount: command.monetaryAmount,
-                  monetaryBoundary: 'PRE_TAX' as const,
-                  revision: 1,
-                  revisionId: 'adadadad-adad-4dad-8dad-adadadadadad',
-                },
-              };
-              const provenance = Schema.decodeSync(PriceSourceProvenanceSchema)({
-                canonicalLink: {
-                  effectiveFrom: definition.revision.effectiveFrom,
-                  identityKey: definition.identityKey,
-                  monetaryAmount: definition.revision.monetaryAmount,
-                  monetaryBoundary: definition.revision.monetaryBoundary,
-                  priceRef: definition.priceRef,
-                  revision: definition.revision.revision,
-                  revisionId: definition.revision.revisionId,
-                },
-                evidence: command.sourceEvidence,
-                provenanceRef: 'aeaeaeae-aeae-4eae-8eae-aeaeaeaeaeae',
-              });
-              defineOwnerResult = { definition, outcome: 'CREATED', provenance };
+              defineOwnerResult = createdPrice(command);
               return Effect.succeed(defineOwnerResult);
             }),
           ),

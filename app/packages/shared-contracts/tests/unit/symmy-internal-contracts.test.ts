@@ -12,6 +12,8 @@ import {
   SYMMY_ROUTES,
   SymmyOwnerEffectIntentSchema,
   SymmyOwnerEffectRefSchema,
+  SymmyPartRefusalSchema,
+  symmyRefusedItems,
   SymmyRouteContextSchema,
   SymmyRouteSelectionSchema,
   SymmySourceRecordKeySchema,
@@ -420,6 +422,21 @@ it.effect('reports accepted siblings alongside unsupported and indeterminate eff
       const rejected = yield* decodeSymmyItemOutcome({ effects: [{ owner: 'test.catalog', status }], itemId });
       expect(rejected.effects[0].status).toBe(status);
       expect(summarizeSymmyItemOutcome(rejected)).toBe('not_accepted');
+    }
+  }),
+);
+
+it.effect('answers each row of a refused part as not accepted, with a stable id and the fixed refusal', () =>
+  Effect.gen(function* refusedPartOutcome() {
+    const refusal = { reason: 'privacy_use_refused', status: 'denied' } as const;
+    const items = symmyRefusedItems(itemId, 300, refusal);
+    expect(new Set(items.map((item) => item.itemId)).size).toBe(300);
+    expect(symmyRefusedItems(itemId, 300, refusal)).toEqual(items);
+    const last = yield* decodeSymmyItemOutcome(items.at(-1));
+    expect(last.effects).toEqual([{ ...refusal, owner: 'integration.symmy' }]);
+    expect(summarizeSymmyItemOutcome(last)).toBe('not_accepted');
+    for (const unsafe of [{ status: 'denied' }, { reason: 'Jana Nováková', status: 'denied' }, { status: 'stale' }]) {
+      expect(Schema.is(SymmyPartRefusalSchema)(unsafe)).toBe(false);
     }
   }),
 );

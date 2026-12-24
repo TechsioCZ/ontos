@@ -25,6 +25,7 @@ import type { VariantUseChangeConflict } from '../../shared/domain/variant-use-c
 import type { VariantUseChangePersistence } from './variant-use-change-persistence.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { variantAxisFreeCombinationKey } from './variant-current-basis.ts';
+import { lockProductOfVariant } from './variant-product-lock.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
 import {
   VariantAxisBasisUnavailable,
@@ -331,6 +332,8 @@ export const variantPersistenceForScope = (
       .for('update')
       .limit(1)
       .pipe(Effect.mapError(unavailable));
+  const getParent = (variantId: string) =>
+    lockProductOfVariant(transaction, tenantId, variantId).pipe(Effect.mapError(unavailable));
   const revision = (row: VariantRow, input: ChangeEvidence, kind: 'CREATED' | 'CORRECTED' | 'LIFECYCLE') =>
     transaction
       .insert(productVariantRevisions)
@@ -481,6 +484,8 @@ export const variantPersistenceForScope = (
     if (!isRef(input.variantRef, tenantId, VARIANT_RESOURCE) || !validEvidence(input)) {
       return { _tag: 'invalid_change' };
     }
+    // The appended revision references the Product, so its row is locked before the Variant's.
+    yield* getParent(input.variantRef.resourceId);
     const [row] = yield* getVariant(input.variantRef.resourceId);
     if (row === undefined) {
       return { _tag: 'not_found' };
@@ -523,7 +528,8 @@ export const variantPersistenceForScope = (
       if (!isRef(input.variantRef, tenantId, VARIANT_RESOURCE) || !validEvidence(input)) {
         return { _tag: 'invalid_change' };
       }
-      const [row] = yield* getVariant(input.variantRef.resourceId);
+      const { resourceId } = input.variantRef;
+      const [[parent], [row]] = yield* Effect.all([getParent(resourceId), getVariant(resourceId)], { concurrency: 1 });
       if (row === undefined) {
         return { _tag: 'not_found' };
       }
@@ -533,7 +539,6 @@ export const variantPersistenceForScope = (
       if (row.lifecycleState !== 'RETIRED') {
         return { _tag: 'lifecycle_conflict' };
       }
-      const [parent] = yield* getProduct(row.productId);
       if (parent === undefined) {
         return yield* unavailable();
       }

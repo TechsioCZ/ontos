@@ -11,7 +11,8 @@ import type { CreateProductPayload } from '../../shared/actions/create-product.t
 import { StoredCatalogLocaleSchema, CatalogLocaleSchema } from '../../shared/domain/product-descriptive-facts.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
 import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
-import { writeProductStaffEntry } from '../services/catalog-staff-index.service.ts';
+import { writeStoredProductStaffEntry } from '../services/catalog-staff-index.service.ts';
+import { productStaffColumns, productStaffRowOf } from './catalog-staff-rows.ts';
 import {
   productLocalizedFactRevisions,
   productLocalizedFacts,
@@ -212,7 +213,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
     }
     const productId = input.productRef.resourceId;
     const [owner] = yield* transaction
-      .select({ lifecycleState: products.lifecycleState, productId: products.productId })
+      .select(productStaffColumns)
       .from(products)
       .where(and(eq(products.tenantId, tenantId), eq(products.productId, productId)))
       .for('update')
@@ -254,13 +255,14 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         ? { kind: 'REPLAYED', revision: prior.revision }
         : { kind: 'INVALID' };
     }
-    const [current] = yield* transaction
+    // Every writer of these rows holds the Product row lock taken above, so one read of all locales serves the
+    // revision check, the last-name check and the staff entry.
+    const held = yield* transaction
       .select()
       .from(productLocalizedFacts)
-      .where(productWhere(productId, input.locale))
-      .for('update')
-      .limit(1)
+      .where(and(eq(productLocalizedFacts.tenantId, tenantId), eq(productLocalizedFacts.productId, productId)))
       .pipe(Effect.mapError(unavailable));
+    const current = held.find(({ locale }) => locale === input.locale);
     const actualRevision = current?.currentRevision ?? 0;
     if (
       sourceMatches &&
@@ -276,20 +278,8 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
     if (actualRevision !== input.expectedRevision) {
       return { kind: 'STALE', actualRevision };
     }
-    if (owner.lifecycleState === 'ACTIVE') {
-      const locales = yield* transaction
-        .select({
-          locale: productLocalizedFacts.locale,
-          name: productLocalizedFacts.name,
-          state: productLocalizedFacts.state,
-        })
-        .from(productLocalizedFacts)
-        .where(and(eq(productLocalizedFacts.tenantId, tenantId), eq(productLocalizedFacts.productId, productId)))
-        .pipe(Effect.mapError(unavailable));
-      const otherUsableName = hasOtherName(locales, input.locale);
-      if (!otherUsableName && value.name === null) {
-        return { kind: 'TEXT_MINIMUM_CONFLICT' };
-      }
+    if (owner.lifecycleState === 'ACTIVE' && value.name === null && !hasOtherName(held, input.locale)) {
+      return { kind: 'TEXT_MINIMUM_CONFLICT' };
     }
     const revision = actualRevision + 1;
     if (current === undefined) {
@@ -320,7 +310,13 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
       })
       .pipe(Effect.mapError(unavailable));
     // The changed localized name or description reaches the Product's staff search entry in this same transaction.
-    yield* writeProductStaffEntry(transaction, scope, productId, unavailable);
+    const stored = [
+      ...held.flatMap(({ currentRevision, description, locale, name, state }) =>
+        locale === input.locale ? [] : [{ description, locale, name, revision: currentRevision, state }],
+      ),
+      { ...rowValue(input), locale: input.locale, revision },
+    ];
+    yield* writeStoredProductStaffEntry(transaction, scope, productStaffRowOf(owner, stored), unavailable);
     return { kind: 'CHANGED', revision };
   });
   /* oxlint-enable eslint/complexity */

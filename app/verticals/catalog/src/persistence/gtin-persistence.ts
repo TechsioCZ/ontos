@@ -11,8 +11,8 @@ import {
   commercialGtinAssignments,
   packageDefinitions,
   productVariants,
-  products,
 } from '../database/schema.ts';
+import { lockProductOfVariant } from './variant-product-lock.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
@@ -232,6 +232,7 @@ export const gtinPersistenceForScope = (transaction: ScopedTransaction, scope: O
     if (variantId === undefined || (pack !== undefined && pack.lifecycleState !== 'ACTIVE')) {
       return null;
     }
+    const [product] = yield* lockProductOfVariant(transaction, tenantId, variantId);
     const variants = yield* transaction
       .select()
       .from(productVariants)
@@ -246,12 +247,6 @@ export const gtinPersistenceForScope = (transaction: ScopedTransaction, scope: O
     ) {
       return null;
     }
-    const [product] = yield* transaction
-      .select()
-      .from(products)
-      .where(and(eq(products.tenantId, tenantId), eq(products.productId, variant.productId)))
-      .for('update')
-      .limit(1);
     if (variant.lifecycleState !== 'ACTIVE' || product?.lifecycleState !== 'ACTIVE') {
       return null;
     }

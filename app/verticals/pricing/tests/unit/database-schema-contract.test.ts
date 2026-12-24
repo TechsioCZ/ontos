@@ -195,6 +195,23 @@ describe('standing Price source policy history', () => {
   });
 });
 
+describe('Pricing exact Price identity lookup contract', () => {
+  it('finds an exact key by one leakproof hash, which row-level security lets PostgreSQL look up in an index', () => {
+    expect(getTableConfig(prices).indexes.map(({ config }) => config.name)).toContain(
+      'pricing_prices_identity_lookup_idx',
+    );
+    expect(getTableConfig(priceCandidateSetRoots).indexes.map(({ config }) => config.name)).toContain(
+      'pricing_price_candidate_set_roots_origin_idx',
+    );
+    const migration = readFileSync(
+      new URL('20261224121310_pricing-price-identity-lookup/migration.sql', pricingMigrationRoot),
+      'utf-8',
+    );
+    // Without its SET clause PostgreSQL inlines the function into non-leakproof parts and scans the whole Tenant again.
+    expect(migration).toMatch(/IMMUTABLE LEAKPROOF PARALLEL SAFE\nSET search_path TO 'pg_catalog', 'pg_temp'/u);
+  });
+});
+
 describe('Pricing currency support database contract', () => {
   it('preserves qualified legacy history and owns one canonical Tenant root with immutable schedules', () => {
     expect(PRICING_SCHEMA_NAME).toBe('pricing');

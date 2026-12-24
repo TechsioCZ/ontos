@@ -182,7 +182,7 @@ const harness = (queues: ReadonlyMap<unknown, readonly Rows[]> = new Map()) => {
         return [{ matchDecisionId: decisionId, ...values }];
       }
       if (table === partyOfficialIdentifiers) {
-        return [{ officialIdentifierId, ...values }];
+        return recordedRows(values).map((row) => ({ officialIdentifierId, ...row }));
       }
       return [];
     };

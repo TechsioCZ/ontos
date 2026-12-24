@@ -59,4 +59,4 @@ export const UpdateContactPointPayloadSchema = Schema.Struct({
 });
 export type UpdateContactPointPayload = typeof UpdateContactPointPayloadSchema.Type;
 
-export { PartyContactPointSchema as UpdateContactPointResultSchema } from '../domain/contact-point.ts';
+export { PartyContactPointWrittenSchema as UpdateContactPointResultSchema } from '../domain/contact-point.ts';

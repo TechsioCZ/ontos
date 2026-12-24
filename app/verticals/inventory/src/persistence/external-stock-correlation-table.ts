@@ -75,6 +75,13 @@ export const inventoryExternalStockCorrelations = inventorySchema.table.withRLS(
         table.externalValue,
       )
       .where(sql`${table.lifecycleState} = 'CURRENT' and ${table.effectiveTo} is null`),
+    // The one index a key lookup at an instant can use: the current-key index holds no ended period, so the
+    // planner cannot use it for a statement that also accepts one.
+    index('inventory_external_stock_correlations_external_value_idx').on(
+      table.tenantId,
+      table.externalValue,
+      table.identifierKind,
+    ),
     index('inventory_external_stock_correlations_item_idx').on(table.tenantId, table.stockItemId),
     index('inventory_external_stock_correlations_location_idx').on(table.tenantId, table.stockLocationId),
     foreignKey({

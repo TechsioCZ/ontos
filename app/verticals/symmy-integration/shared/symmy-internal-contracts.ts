@@ -71,8 +71,3 @@ export type {
   SymmyCustomerGroupRows,
   SymmyGroupCustomerRows,
 } from './domain/symmy-customer-group-batch.ts';
-export {
-  SymmyAdmissionRefusalSchema,
-  SymmyAdmissionUnavailableRefusalSchema,
-} from './domain/symmy-admission-refusal.ts';
-export type { SymmyAdmissionRefusal } from './domain/symmy-admission-refusal.ts';

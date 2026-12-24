@@ -215,6 +215,14 @@ export const PartyContactPointSchema = Schema.Struct({
 });
 export type PartyContactPoint = typeof PartyContactPointSchema.Type;
 /**
+ * A contact point as its write answers it. A write of a client source also says whether its source effect changed
+ * anything, exactly as the committed receipt does, so the source settles from the reply alone.
+ */
+export const PartyContactPointWrittenSchema = Schema.Struct({
+  ...PartyContactPointSchema.fields,
+  sourceChanged: Schema.optionalKey(Schema.Boolean),
+});
+/**
  * A contact point as a read answers it: the value is a governed field class, so a caller without the
  * value capability receives the record without it (O17, O58).
  */

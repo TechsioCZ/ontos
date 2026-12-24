@@ -397,25 +397,18 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
           expect(fences).toEqual([{ allowed: true }]);
           yield* writer.execute(sql`update core.action_invocations set status='succeeded'
             where tenant_id=${tenantId}::uuid and action_invocation_id=${admissionInvocationId}::uuid`);
-          yield* writer.insert(symmyImportJobs).values({
-            admissionInvocationId,
-            executionPlan: Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+          // The columns the table has on both sides of the upgrade: the Drizzle insert names every current one.
+          const executionPlan = Schema.encodeSync(Schema.fromJsonString(SymmyPinnedJobPlanSchema))(
+            Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
               items: [{ effects: [pinned.effect], itemId: pinned.itemId, itemKey: 'membership-0' }],
             }),
-            fixtureId,
-            idempotencyDigest,
-            intentDigest: idempotencyDigest,
-            jobId,
-            legalEntityId,
-            mappingVersion: 'mapping-1',
-            phase: 'admitted',
-            principalId,
-            routeCode,
-            routeId: routeIds[routeCode],
-            routeKey: 'customerGroupCustomersBatch',
-            routeRevision: 'route-1',
-            tenantId,
-          });
+          );
+          yield* writer.execute(sql`insert into symmy_integration.import_jobs
+            (admission_invocation_id,execution_plan,fixture_id,idempotency_digest,intent_digest,job_id,legal_entity_id,
+              mapping_version,phase,principal_id,route_code,route_id,route_key,route_revision,tenant_id)
+            values(${admissionInvocationId}::uuid,${executionPlan}::jsonb,${fixtureId},${idempotencyDigest},
+              ${idempotencyDigest},${jobId}::uuid,${legalEntityId}::uuid,'mapping-1','admitted',${principalId}::uuid,
+              ${routeCode},${routeIds[routeCode]}::uuid,'customerGroupCustomersBatch','route-1',${tenantId}::uuid)`);
           yield* writer.insert(symmyJobEffects).values({
             effect: pinned.effect,
             effectId: pinned.effectId,
@@ -596,12 +589,18 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
         .from(symmyJobEffects)
         .where(eq(symmyJobEffects.tenantId, tenantId))
         .orderBy(symmyJobEffects.effectId);
+      // A job admitted before requests had parts is no part of one; every other column stays as it was.
       const retainedJobs = admin
-        .select()
+        .select({
+          facts: sql`to_jsonb(import_jobs) || '{"request_digest":null,"request_part":null,"request_parts":null}'::jsonb`,
+          isPart: sql<boolean>`coalesce(to_jsonb(import_jobs)->>'request_digest',
+            to_jsonb(import_jobs)->>'request_part', to_jsonb(import_jobs)->>'request_parts') is not null`,
+        })
         .from(symmyImportJobs)
         .where(eq(symmyImportJobs.tenantId, tenantId))
         .orderBy(symmyImportJobs.jobId);
       const beforeJobs = yield* retainedJobs;
+      expect(beforeJobs.every(({ isPart }) => !isPart)).toBe(true);
       const beforeUpgrade = yield* retainedRows;
       expect(beforeUpgrade).toHaveLength(5);
       yield* migrateOwner('@app/symmy-integration');

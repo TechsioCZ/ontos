@@ -19,9 +19,6 @@ const handleExecuteSymmyJob = (payload: OutboxPayload, context: OutboxWorkerHand
 
 export const executeSymmyJobWorker = defineOutboxWorker(
   {
-    // Jobs are independent units of one import: four run at once, each with its own claim and lease. With the four
-    // ready effects a job overlaps, at most sixteen owner calls are in flight, inside the owners' request pools.
-    concurrency: 4,
     consumerModuleKey: 'integration.symmy',
     entrypoint: defineTenantModuleEntrypoint({
       access: 'background',
@@ -30,7 +27,9 @@ export const executeSymmyJobWorker = defineOutboxWorker(
       moduleKey: 'integration.symmy',
       role: 'worker',
     }),
-    leaseDurationMs: 300_000,
+    // A job holds up to 128 plan items since requests are cut by OntOS. Twelve minutes covers it and stays below
+    // the 15 minute membership wait, which a crashed job blocks until its lease ends.
+    leaseDurationMs: 720_000,
     legalEntityScope: 'forbidden',
     // The pinned notification policy permits up to 24 hours, with one minute for clock skew.
     maxDeferralMs: 86_460_000,

@@ -430,7 +430,7 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
-  it.effect('budgets the separate organization-name occurrence within sixteen items', () =>
+  it.effect('plans the separate organization-name occurrence, and an item per contact and address', () =>
     Effect.gen(function* plansWorstCase() {
       // 4 + 4 contacts + 10 addresses = 18 effects over 16 items.
       const plan = Option.getOrThrow(
@@ -441,17 +441,10 @@ describe('Symmy customer plan from the public rows', () => {
       expect(plan.items[0]?.effects).toHaveLength(3);
       const decoded = Schema.decodeUnknownResult(SymmyFixtureExecutionPlanSchema);
       expect(Result.isSuccess(decoded(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(plan)))).toBe(true);
-      // Ten contacts and ten addresses need 22 items: the request is refused before a plan is built.
-      const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
-        true,
+      const widest = Option.getOrThrow(
+        yield* build(rowsOf(organization({ addresses: addressesOf(10), contacts: contactsOf(10) }))),
       );
-      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(4) })]))).toBe(
-        true,
-      );
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(5) })]))).toBe(
-        true,
-      );
+      expect(widest.items).toHaveLength(22);
     }),
   );
 
@@ -614,13 +607,9 @@ describe('Symmy customer plan from the public rows', () => {
 describe('Symmy customer rows', () => {
   const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
 
-  it('refuses a request whose customers, contacts and addresses need more than sixteen plan items', () => {
-    expect(Result.isSuccess(decode([withAddresses(10), withAddresses(4)]))).toBe(true);
-    expect(Result.isFailure(decode([withAddresses(10), withAddresses(5)]))).toBe(true);
-    expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => person())))).toBe(true);
-    expect(Result.isFailure(decode(Array.from({ length: 17 }, () => person())))).toBe(true);
-    expect(Result.isSuccess(decode(Array.from({ length: 8 }, () => organization())))).toBe(true);
-    expect(Result.isFailure(decode(Array.from({ length: 9 }, () => organization())))).toBe(true);
+  it('refuses no request by the plan items its customers need', () => {
+    expect(Result.isSuccess(decode(Array.from({ length: 13 }, () => withAddresses(10))))).toBe(true);
+    expect(Result.isSuccess(decode(Array.from({ length: 129 }, () => person())))).toBe(true);
   });
 
   it('refuses an empty request', () => {

@@ -1,6 +1,6 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, eq, gt } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import type { Effect as EffectType } from 'effect';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
@@ -112,6 +112,29 @@ const decodeRow = (row: StockLocationRow) => {
     row.addressEvidence === null ? candidate : { ...candidate, addressEvidence: row.addressEvidence },
   ).pipe(Effect.mapError(unavailable));
 };
+
+/** Which of these Stock Locations are ACTIVE, in one statement. */
+export const findActiveStockLocationIds = (
+  transaction: ScopedTransaction,
+  tenantId: string,
+  stockLocationIds: readonly string[],
+): EffectType.Effect<ReadonlySet<string>, StockLocationPersistenceUnavailable> =>
+  stockLocationIds.length === 0
+    ? Effect.succeed(new Set<string>())
+    : transaction
+        .select({ stockLocationId: inventoryStockLocations.stockLocationId })
+        .from(inventoryStockLocations)
+        .where(
+          and(
+            eq(inventoryStockLocations.tenantId, tenantId),
+            eq(inventoryStockLocations.lifecycleState, 'ACTIVE'),
+            inArray(inventoryStockLocations.stockLocationId, [...stockLocationIds]),
+          ),
+        )
+        .pipe(
+          Effect.map((rows) => new Set(rows.map(({ stockLocationId }) => stockLocationId))),
+          Effect.mapError(unavailable),
+        );
 
 const lifecycleColumns = (location: StockLocation) =>
   Match.value(location.lifecycle).pipe(

@@ -1050,6 +1050,8 @@ export const catalogSourceCorrelations = catalogSchema.table.withRLS(
       name: 'catalog_source_correlations_variant_fk',
     }).onDelete('restrict'),
     check('catalog_source_correlations_kind_ck', sql`${table.entityKind} in ('PRODUCT', 'VARIANT')`),
+    // Every source lookup and page reads the Variant records of its Products; the primary key leads to none of them.
+    index('catalog_source_correlations_product_idx').on(table.tenantId, table.productId),
     uniqueIndex('catalog_source_correlations_variant_source_uk')
       .on(table.tenantId, table.issuerId, table.routeScope, table.recordNamespace, table.variantId)
       .where(sql`${table.entityKind} = 'VARIANT'`),
@@ -1930,6 +1932,8 @@ export const commercialSkuAssignmentRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    // Every SKU assignment first looks for its own invocation; the unique key orders by code before it.
+    index('catalog_sku_assignment_revisions_invocation_idx').on(table.tenantId, table.actionInvocationId),
     index('catalog_commercial_sku_assignment_revisions_edge_idx').on(table.tenantId, table.effectiveAt),
     primaryKey({
       columns: [table.tenantId, table.normalizedCode, table.revision],
@@ -1989,6 +1993,8 @@ export const commercialGtinAssignments = catalogSchema.table.withRLS(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    // Every staff entry write of a Variant reads the GTINs that name it.
+    index('catalog_gtin_assignments_variant_idx').on(table.tenantId, table.variantId),
     primaryKey({ columns: [table.tenantId, table.gtin], name: 'catalog_gtin_assignments_pk' }),
     foreignKey({
       columns: [table.tenantId, table.productId, table.variantId],
@@ -3316,7 +3322,7 @@ export const productCategoryHierarchyRevisions = catalogSchema.table.withRLS(
   'product_category_hierarchy_revisions',
   {
     tenantId: uuid('tenant_id').primaryKey(),
-    // Every Category writer locks this row first, advances exactly one counter, and appends its event atomically.
+    // Every Category writer locks this row before it writes, advances exactly one counter, and appends its event atomically.
     hierarchyRevision: integer('hierarchy_revision').default(0).notNull(),
     assignmentRevision: integer('assignment_revision').default(0).notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

@@ -310,6 +310,39 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
     }),
   );
 
+  it.effect('matches a unit of 128 rows with its facts in one pass over the facts', () =>
+    Effect.gen(function* factsOnce() {
+      const keys = Array.from({ length: 128 }, (_, index) => `item-${index}`);
+      let read = 0;
+      const facts = factsOf(...keys).map((fact, index) => ({
+        get request() {
+          read += 1;
+          return fact.request;
+        },
+        resolution: Schema.decodeUnknownSync(SourceStockPositionResolutionResponseSchema)({
+          ...fact.resolution,
+          positionRef: inventoryRef('stock-position', `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`),
+        }),
+      }));
+      const plan = Option.getOrThrow(yield* build(rowsOf(...keys.map((key) => row(key))), facts.toReversed()));
+      // Once to keep the facts of this source, once to name the row they answer.
+      expect(read).toBe(2 * keys.length);
+      expect(plan.items.map(({ effects }) => effects[0]?.originalTarget?.resourceId)).toEqual(
+        keys.map((_, index) => `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`),
+      );
+    }),
+  );
+
+  it.effect('keeps the bytes of the plan of a small batch: a plan is hashed and replayed', () =>
+    Effect.gen(function* sameBytes() {
+      const rows = rowsOf(row('unseen-A'), row('unseen-B'), { ...row('unseen-A'), revision: 'r2' });
+      const plan = Option.getOrThrow(yield* build(rows, factsOf('unseen-B', 'unseen-A')));
+      expect(yield* digest(JSON.stringify(plan))).toBe(
+        '34c2738e4f15c0bbcad27c6099f14cb016bd439687b54bbce2eb838e1fd99c16',
+      );
+    }),
+  );
+
   it.effect('rejects duplicate resolution answers and requires every row to resolve before admission', () =>
     Effect.gen(function* test() {
       const facts = factsOf('unseen-A');

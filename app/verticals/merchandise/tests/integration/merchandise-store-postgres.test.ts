@@ -115,6 +115,7 @@ const decodeWorkingCommand = (input: typeof MerchandiseCommandSchema.Encoded) =>
           'AiProposeChanges',
           'AiRevertBatch',
           'ConfigureMarket',
+          'ImportNativeRows',
           'RemoveMarket',
           'ResetDemoData',
           'SetMarketProductOffers',

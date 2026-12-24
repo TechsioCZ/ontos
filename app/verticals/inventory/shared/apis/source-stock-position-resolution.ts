@@ -14,42 +14,64 @@ import { StockPositionRefSchema } from '../resources/stock-position.ts';
 
 const boundedText = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
 
-/** One stock row's ERP keys, qualified exactly as the backend's provisioning policy qualifies them. */
+const rowKeys = { itemKey: SourceExternalKeySchema, locationKey: SourceExternalKeySchema } as const;
+
+/** Rows one request may add to its own: 500 in all, far above the 128 of one Symmy admission unit. */
+const MAX_FURTHER_ROWS = 499;
+
+/**
+ * One stock row's ERP keys, qualified exactly as the backend's provisioning policy qualifies them. `furtherRows` are
+ * more rows under the same qualification: the owner resolves all of them together, in the same number of statements
+ * as one row, so a batch sends one request and never one per row.
+ */
 export const SourceStockPositionResolutionRequestSchema = Schema.Struct({
+  ...rowKeys,
   customerConfigurationId: CustomerConfigurationIdSchema,
   externalScope: boundedText,
+  furtherRows: Schema.optionalKey(Schema.Array(Schema.Struct(rowKeys)).check(Schema.isMaxLength(MAX_FURTHER_ROWS))),
   issuer: InventoryBackendOriginSchema,
-  itemKey: SourceExternalKeySchema,
-  locationKey: SourceExternalKeySchema,
   namespace: boundedText,
 });
 export type SourceStockPositionResolutionRequest = typeof SourceStockPositionResolutionRequestSchema.Type;
+
+const resolvedRow = {
+  policyRef: SourceProvisioningPolicyRefSchema,
+  positionRef: StockPositionRefSchema,
+  stockItemRef: StockItemRefSchema,
+  stockLocationRef: StockLocationRefSchema,
+} as const;
+const unresolvedRow = {
+  reason: Schema.Literals([
+    /** No provisioning policy qualifies keys this way. */
+    'POLICY_NOT_FOUND',
+    /** The location key is not one of the policy's allowed locations. */
+    'LOCATION_NOT_ALLOWED',
+    /** The item key has no Current ITEM correlation: the item was never provisioned. */
+    'ITEM_NOT_PROVISIONED',
+    'ITEM_CORRELATION_AMBIGUOUS',
+    /** The item key still names a retired Stock Item; waiting does not change that. */
+    'STOCK_ITEM_RETIRED',
+    /** The Stock Item has no Position at that location yet. */
+    'POSITION_NOT_FOUND',
+    /** The Position of the Stock Item at that location has ended. */
+    'POSITION_NOT_CURRENT',
+    /** The Stock Item or its Position does not carry the unit or owner configuration of the policy. */
+    'POSITION_CONFIGURATION_MISMATCH',
+  ]),
+} as const;
+
+/** What the owner answers for one row. */
+export const SourceStockPositionRowResolutionSchema = Schema.Union([
+  Schema.TaggedStruct('RESOLVED', resolvedRow),
+  Schema.TaggedStruct('UNRESOLVED', unresolvedRow),
+]);
+export type SourceStockPositionRowResolution = typeof SourceStockPositionRowResolutionSchema.Type;
+
+/** One answer per `furtherRows` entry, in their order; absent when the request had none. */
+const furtherResolutions = Schema.optionalKey(Schema.Array(SourceStockPositionRowResolutionSchema));
 export const SourceStockPositionResolutionResponseSchema = Schema.Union([
-  Schema.TaggedStruct('RESOLVED', {
-    policyRef: SourceProvisioningPolicyRefSchema,
-    positionRef: StockPositionRefSchema,
-    stockItemRef: StockItemRefSchema,
-    stockLocationRef: StockLocationRefSchema,
-  }),
-  Schema.TaggedStruct('UNRESOLVED', {
-    reason: Schema.Literals([
-      /** No provisioning policy qualifies keys this way. */
-      'POLICY_NOT_FOUND',
-      /** The location key is not one of the policy's allowed locations. */
-      'LOCATION_NOT_ALLOWED',
-      /** The item key has no Current ITEM correlation: the item was never provisioned. */
-      'ITEM_NOT_PROVISIONED',
-      'ITEM_CORRELATION_AMBIGUOUS',
-      /** The item key still names a retired Stock Item; waiting does not change that. */
-      'STOCK_ITEM_RETIRED',
-      /** The Stock Item has no Position at that location yet. */
-      'POSITION_NOT_FOUND',
-      /** The Position of the Stock Item at that location has ended. */
-      'POSITION_NOT_CURRENT',
-      /** The Stock Item or its Position does not carry the unit or owner configuration of the policy. */
-      'POSITION_CONFIGURATION_MISMATCH',
-    ]),
-  }),
+  Schema.TaggedStruct('RESOLVED', { ...resolvedRow, furtherResolutions }),
+  Schema.TaggedStruct('UNRESOLVED', { ...unresolvedRow, furtherResolutions }),
 ]);
 export type SourceStockPositionResolutionResponse = typeof SourceStockPositionResolutionResponseSchema.Type;
 

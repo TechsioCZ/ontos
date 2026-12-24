@@ -1,5 +1,5 @@
 import { summarizeSymmyItemOutcome, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -7,6 +7,7 @@ import {
   SymmyFixtureExecutionPlanSchema,
   symmyPlanDependenciesValid,
 } from '../../shared/domain/symmy-job-execution.ts';
+import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import {
   projectSymmyExecutionJob,
   symmyRequestItemKey,
@@ -66,6 +67,12 @@ const execution = (secondState: 'planned' | 'attempting' | 'indeterminate' | 'bl
     routeRevision: 'route-original',
   });
 
+/** A store whose every routine answers these rows. */
+const storeOf = (rows: readonly object[]) =>
+  symmyJobExecutionStore({
+    invoke: (routine) => Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows).pipe(Effect.orDie),
+  });
+
 describe('durable job execution projection', () => {
   it.effect('persists exhausted unavailability but never settles a pending or uncertain step', () =>
     Effect.gen(function* settleExhausted() {
@@ -92,6 +99,69 @@ describe('durable job execution projection', () => {
       }
       expect(yield* settle('unavailable')).toBe(true);
       expect(calls).toEqual(['symmy-job.settle-effect']);
+    }),
+  );
+
+  it.effect('pins an owner request with two statements and refreshes a wave with one', () =>
+    Effect.gen(function* statementsPerCall() {
+      const calls: { readonly routine: string; readonly values: readonly unknown[] }[] = [];
+      const parent = { effect: first, outcome, ownerReceipt: null, state: 'settled', version: 2 };
+      const rows = {
+        applied: true,
+        effects: [
+          { effectId: first.ref.effectId, full: parent, outcome, state: 'settled', version: 2 },
+          { effectId: second.ref.effectId, outcome: null, state: 'planned', version: 0 },
+        ],
+        state: 'FOUND',
+      };
+      const store = symmyJobExecutionStore({
+        invoke: (routine, values) => {
+          calls.push({ routine: routine.routineKey, values });
+          return Schema.decodeUnknownEffect(routine.resultSchema)(rows).pipe(
+            Effect.map((row) => [row]),
+            Effect.orDie,
+          );
+        },
+      });
+      yield* store.recordOwnerRequest(id('1'), first.ref.effectId, id('9'), 1, {
+        authContextRef: 'fixture-authorization',
+        executorPrincipalId: id('8'),
+        requestHash: 'a'.repeat(64),
+      });
+      expect(calls.map(({ routine }) => routine)).toEqual([
+        'symmy-job.record-owner-executor',
+        'symmy-job.record-owner-request',
+      ]);
+      calls.length = 0;
+      const known = new Map([
+        [first.ref.effectId, 0],
+        [second.ref.effectId, 0],
+      ]);
+      const updates = Option.getOrThrow(yield* store.readEffectStates(id('1'), known));
+      expect(calls).toEqual([
+        { routine: 'symmy-job.read-effect-states', values: [id('1'), Object.fromEntries(known)] },
+      ]);
+      // Only the effect that moved past the version the worker knew comes back in full.
+      expect(updates.map(({ full }) => full?.effect.ref.effectId)).toEqual([first.ref.effectId, undefined]);
+      expect(updates[0]?.full?.state).toBe('settled');
+    }),
+  );
+
+  it.effect('reads a refused part as its rows not accepted, and fails on a part that is not there', () =>
+    Effect.gen(function* refusedPart() {
+      const refused = { job: null, refusal: { reason: 'route_not_enrolled', status: 'denied' }, refused_items: 2 };
+      const part = SymmyJobIdSchema.make(id('1'));
+      const projection = yield* storeOf([refused]).readOutcomes(part);
+      expect(projection).toMatchObject({ jobId: id('1'), phase: 'completed_none' });
+      expect(projection.items.map(({ effects }) => effects)).toEqual(
+        [0, 1].map(() => [{ owner: 'integration.symmy', reason: 'route_not_enrolled', status: 'denied' }]),
+      );
+      // Neither a refusal nor a plan: such a job is blocked and never part of a settled request.
+      const planless = { job: null, refusal: null, refused_items: null };
+      for (const rows of [[], [planless]]) {
+        expect((yield* storeOf(rows).readOutcomes(part).pipe(Effect.flip)).code).toBe('unavailable');
+      }
+      expect((yield* storeOf([]).readRequest(id('1')).pipe(Effect.flip)).code).toBe('unavailable');
     }),
   );
 
@@ -285,6 +355,22 @@ describe('bounded source effect dependency graph', () => {
         { effects: [{ effectKey: 'create' }], itemKey: 'parent' },
       ]),
     ).toBe(true);
+  });
+  it('walks the dependencies of every effect once, even when each effect precedes its parent', () => {
+    let walks = 0;
+    const effects = Array.from({ length: 512 }, (_, index) => ({
+      dependsOn: Array.from({ length: index === 511 ? 0 : 1 }, () => ({
+        get effectKey() {
+          walks += 1;
+          return `step-${index + 1}`;
+        },
+        itemKey: 'item',
+      })),
+      effectKey: `step-${index}`,
+    }));
+    expect(symmyPlanDependenciesValid([{ effects, itemKey: 'item' }])).toBe(true);
+    // Before, repeated passes over the effects still waiting walked 131,327 edges.
+    expect(walks).toBe(511);
   });
   it('rejects cross-item cycles, missing parents and duplicate edges', () => {
     expect(

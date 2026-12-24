@@ -669,7 +669,6 @@ export const correctPartyFactRecord = Effect.fn('PartyCorrectionService.correctP
     readonly sourceScope?: PartyClientSourceScope;
   },
 ) {
-  yield* lockTenantIdentityWrites(transaction, tenantId);
   const request = yield* Schema.encodeEffect(PartyCorrectionCommandSchema)(command).pipe(Effect.mapError(unavailable));
   const sourceInput =
     command.factKind === 'RELATIONSHIP'
@@ -682,6 +681,9 @@ export const correctPartyFactRecord = Effect.fn('PartyCorrectionService.correctP
           operation: 'CORRECTION' as const,
           request,
         };
+  if (sourceInput === undefined) {
+    yield* lockTenantIdentityWrites(transaction, tenantId);
+  }
   const prepared = sourceInput === undefined ? undefined : yield* preparePartySourceEffect(transaction, sourceInput);
   if (prepared?.receipt !== undefined) {
     const result = yield* Schema.decodeUnknownEffect(PartyCorrectionResultSchema)(prepared.receipt.result).pipe(

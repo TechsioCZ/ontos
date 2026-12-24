@@ -45,54 +45,39 @@ const notFound = (stockItemId: StockItem['stockItemRef']['resourceId']): StockIt
 
 /**
  * Registers the one Stock Item of an exact Catalog Selection meaning over a transaction-scoped Stock Item
- * repository. A meaning that already has a Stock Item is refused with that Item, never registered twice.
+ * repository. The insert itself refuses a meaning that already has a Stock Item, naming that Item, so no read
+ * before it is needed.
  */
 export const stockItemRegistration = (
-  repository: Pick<StockItemRepositoryService, 'findByExactSelectionMeaning' | 'insert'>,
+  repository: Pick<StockItemRepositoryService, 'insert'>,
   crypto: SecureRandom.SecureRandom['Service'],
 ): StockItemServiceContract['register'] => {
   const nextStockItemId = crypto.uuidV4();
   return (input) =>
-    repository.findByExactSelectionMeaning(input.tenantId, input.exactSelectionMeaning.id).pipe(
-      Effect.flatMap(
-        Option.match({
-          onNone: () =>
-            Effect.all(
-              {
-                createdAt: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
-                stockItemId: nextStockItemId,
-              },
-              { concurrency: 2 },
-            ).pipe(
-              Effect.flatMap(({ createdAt, stockItemId }) =>
-                decodeStockItem({
-                  createdAt,
-                  exactSelectionMeaning: input.exactSelectionMeaning,
-                  lifecycle: 'CURRENT',
-                  retiredAt: null,
-                  revision: 1,
-                  stockItemRef: {
-                    moduleId: 'commerce.inventory',
-                    resourceId: stockItemId,
-                    resourceType: 'commerce.inventory.stock-item',
-                    tenantId: input.tenantId,
-                  },
-                  unitRef: input.unitRef,
-                }).pipe(Effect.orDie),
-              ),
-              Effect.flatMap(repository.insert),
-            ),
-          onSome: (existing) =>
-            Effect.fail(
-              new StockItemRejected({
-                code: 'stock_item_rejected',
-                exactSelectionMeaningId: existing.exactSelectionMeaning.id,
-                reason: 'exact_selection_meaning_already_registered',
-                stockItemId: existing.stockItemRef.resourceId,
-              }),
-            ),
-        }),
+    Effect.all(
+      {
+        createdAt: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+        stockItemId: nextStockItemId,
+      },
+      { concurrency: 2 },
+    ).pipe(
+      Effect.flatMap(({ createdAt, stockItemId }) =>
+        decodeStockItem({
+          createdAt,
+          exactSelectionMeaning: input.exactSelectionMeaning,
+          lifecycle: 'CURRENT',
+          retiredAt: null,
+          revision: 1,
+          stockItemRef: {
+            moduleId: 'commerce.inventory',
+            resourceId: stockItemId,
+            resourceType: 'commerce.inventory.stock-item',
+            tenantId: input.tenantId,
+          },
+          unitRef: input.unitRef,
+        }).pipe(Effect.orDie),
       ),
+      Effect.flatMap(repository.insert),
     );
 };
 

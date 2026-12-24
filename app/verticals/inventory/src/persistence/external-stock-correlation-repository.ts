@@ -1,6 +1,6 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq, gt, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, or } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -156,22 +156,32 @@ const insertValues = (correlation: ExternalStockCorrelation) => ({
   tenantId: correlation.correlationRef.tenantId,
 });
 
-const exactKeyPredicate = (externalKey: ExternalStockKey) =>
-  and(
-    eq(inventoryExternalStockCorrelations.tenantId, externalKey.tenantId),
-    eq(inventoryExternalStockCorrelations.customerConfigurationId, externalKey.customerConfigurationId),
-    eq(inventoryExternalStockCorrelations.issuerBackendKind, externalKey.issuer.backendKind),
-    eq(inventoryExternalStockCorrelations.issuerBackendId, externalKey.issuer.backendId),
-    eq(inventoryExternalStockCorrelations.namespace, externalKey.namespace),
-    eq(inventoryExternalStockCorrelations.externalScope, externalKey.externalScope),
-    eq(inventoryExternalStockCorrelations.identifierKind, externalKey.identifierKind),
-    eq(inventoryExternalStockCorrelations.externalValue, externalKey.externalValue),
-  );
+/** PostgreSQL text holds no NUL, so the separator keeps two different keys apart. */
+const externalKeyIdentity = (externalKey: ExternalStockKey): string =>
+  [
+    externalKey.tenantId,
+    externalKey.customerConfigurationId,
+    externalKey.issuer.backendKind,
+    externalKey.issuer.backendId,
+    externalKey.namespace,
+    externalKey.externalScope,
+    externalKey.identifierKind,
+    externalKey.externalValue,
+  ].join('\u0000');
+
+/** The correlations of many keys that are effective at one instant, read in one statement. */
+export interface ExternalStockCorrelationSetReader {
+  /** Answers one list per key, in the order of `externalKeys`. */
+  readonly findEffectiveForKeys: (
+    externalKeys: readonly ExternalStockKey[],
+    asOf: string,
+  ) => Effect.Effect<readonly (readonly ExternalStockCorrelation[])[], ExternalStockCorrelationPersistenceError>;
+}
 
 export const externalStockCorrelationPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
-): ExternalStockCorrelationPersistence => {
+): ExternalStockCorrelationPersistence & ExternalStockCorrelationSetReader => {
   const requireTenant = (tenantId: string, correlationRef?: ExternalStockCorrelationRef) =>
     tenantId === scope.tenantId ? Effect.void : Effect.fail(reject('TENANT_SCOPE_MISMATCH', correlationRef));
 
@@ -193,17 +203,26 @@ export const externalStockCorrelationPersistenceForScope = (
     return row === undefined ? Option.none<ExternalStockCorrelation>() : Option.some(yield* decodeRow(row));
   });
 
-  const findEffective: ExternalStockCorrelationPersistence['findEffective'] = Effect.fn(
-    'ExternalStockCorrelationPersistence.findEffective',
-  )(function* findEffectiveCorrelation(externalKey, asOf) {
-    yield* requireTenant(externalKey.tenantId);
+  const findEffectiveForKeys: ExternalStockCorrelationSetReader['findEffectiveForKeys'] = Effect.fn(
+    'ExternalStockCorrelationPersistence.findEffectiveForKeys',
+  )(function* findEffectiveCorrelations(externalKeys, asOf) {
+    if (externalKeys.length === 0) {
+      return [];
+    }
+    yield* Effect.forEach(externalKeys, ({ tenantId }) => requireTenant(tenantId), { concurrency: 1, discard: true });
     const instant = instantAsDate(asOf);
     const rows = yield* transaction
       .select()
       .from(inventoryExternalStockCorrelations)
       .where(
         and(
-          exactKeyPredicate(externalKey),
+          eq(inventoryExternalStockCorrelations.tenantId, scope.tenantId),
+          inArray(inventoryExternalStockCorrelations.externalValue, [
+            ...new Set(externalKeys.map(({ externalValue }) => externalValue)),
+          ]),
+          inArray(inventoryExternalStockCorrelations.identifierKind, [
+            ...new Set(externalKeys.map(({ identifierKind }) => identifierKind)),
+          ]),
           lte(inventoryExternalStockCorrelations.effectiveFrom, instant),
           or(
             isNull(inventoryExternalStockCorrelations.effectiveTo),
@@ -212,8 +231,15 @@ export const externalStockCorrelationPersistenceForScope = (
         ),
       )
       .pipe(Effect.mapError(unavailable));
-    return yield* Effect.forEach(rows, decodeRow, { concurrency: 1 });
+    // Another backend, namespace or scope may use the same value: only the whole key names a correlation.
+    const correlations = Map.groupBy(yield* Effect.forEach(rows, decodeRow, { concurrency: 1 }), ({ externalKey }) =>
+      externalKeyIdentity(externalKey),
+    );
+    return externalKeys.map((externalKey) => correlations.get(externalKeyIdentity(externalKey)) ?? []);
   });
+
+  const findEffective: ExternalStockCorrelationPersistence['findEffective'] = (externalKey, asOf) =>
+    findEffectiveForKeys([externalKey], asOf).pipe(Effect.map(([correlations = []]) => correlations));
 
   const insertCurrent: ExternalStockCorrelationPersistence['insertCurrent'] = Effect.fn(
     'ExternalStockCorrelationPersistence.insertCurrent',
@@ -293,5 +319,13 @@ export const externalStockCorrelationPersistenceForScope = (
       : yield* decodeRow(row);
   });
 
-  return Object.freeze({ endCurrent, findByRef, findEffective, insertCurrent, replaceCurrent, saveConfirmation });
+  return Object.freeze({
+    endCurrent,
+    findByRef,
+    findEffective,
+    findEffectiveForKeys,
+    insertCurrent,
+    replaceCurrent,
+    saveConfirmation,
+  });
 };

@@ -2,11 +2,13 @@ import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-v
 import { executeImportSourceCatalogWithAuthorization } from '@app/merchandise/apis/import-source-catalog-action/client';
 import { importSourceCatalogActionErrors } from '@app/merchandise/apis/import-source-catalog-action';
 import {
+  ImportNativeRowSchema,
   ImportSourceCatalogPayloadSchema,
   MediaImageReferenceSchema,
 } from '@app/merchandise/contracts/import-source-catalog';
+import type { ImportNativeRow, ImportedNativeRow } from '@app/merchandise/contracts/import-source-catalog';
 import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Match, Predicate, Redacted, Schema } from 'effect';
 import { symmyInvalidProblem, symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
 import { SymmyDemoCatalogBatchResponseSchema } from './demo-catalog-contract.ts';
@@ -114,15 +116,96 @@ const decodeCommand = (
 
 type Applied = (typeof SymmyDemoCatalogBatchResponseSchema.Type)['items'][number];
 
-/** The applied rows of one request, appended in place: a request holds any number of rows. */
-interface BatchState {
+const decodeNativeRows = Schema.decodeUnknownEffect(Schema.NonEmptyArray(ImportNativeRowSchema));
+/** Every row is checked before the first one is written. */
+const nativeRows = (rows: readonly (typeof ImportNativeRowSchema.Encoded)[]) =>
+  decodeNativeRows(rows).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+
+/**
+ * How much one owner call carries: each row counts itself and the variants it names. A tuning value inside OntOS, never
+ * a limit a caller can meet: a request of any size becomes as many calls as it needs, and a row heavier than this goes
+ * alone. A request interrupted across a release that changes it is refused as changed, never applied twice.
+ */
+const OWNER_CALL_WEIGHT = 200;
+const weightOf = (row: ImportNativeRow) =>
+  Match.value(row).pipe(
+    Match.tagsExhaustive({
+      CreateCategory: () => 1,
+      CreateProduct: ({ variants }) => 1 + (variants?.length ?? 0),
+      UpdateNativeProduct: ({ patch }) => 1 + (patch.variants?.length ?? 0) + (patch.addVariants?.length ?? 0),
+    }),
+  );
+
+/** The rows after `first` that go to the owner with it. */
+const rowsWith = (first: ImportNativeRow, following: readonly ImportNativeRow[]) => {
+  let weight = weightOf(first);
+  const end = following.findIndex((row) => {
+    weight += weightOf(row);
+    return weight > OWNER_CALL_WEIGHT;
+  });
+  return end === -1 ? following : following.slice(0, end);
+};
+
+/** The owner names the record a row edits or creates under a known id, and an edited product's new version. */
+const answersRow = (row: ImportNativeRow | undefined, answer: ImportedNativeRow) =>
+  row !== undefined &&
+  (Predicate.isTagged(row, 'CreateProduct') || String(answer.entityId) === String(row.id)) &&
+  (!Predicate.isTagged(row, 'UpdateNativeProduct') || answer.updatedAt !== undefined);
+
+interface NativeRowsRequest {
+  readonly kind: 'category' | 'product' | 'update-product';
+  readonly rows: readonly ImportNativeRow[];
+  readonly sourceRequestDigest: string;
+}
+/** The saved rows of one request, appended in place: a request holds any number of rows. */
+interface SavedRows {
   readonly items: Applied[];
   readonly revision: number;
 }
-const batchStartingAt = (revision: number): BatchState => ({ items: [], revision });
-const applied = (state: BatchState, item: Applied): BatchState => {
-  state.items.push(item);
-  return { items: state.items, revision: item.revision };
+
+/** One owner call: it carries `next` and the rows after it that fit. */
+const writeCall = Effect.fn('SymmyDemoCatalog.writeCall')(function* writeCall(
+  context: SymmyDemoCatalogContext,
+  { kind, rows, sourceRequestDigest }: NativeRowsRequest,
+  { items, revision }: SavedRows,
+  next: ImportNativeRow,
+) {
+  const start = items.length;
+  const sent = [next, ...rowsWith(next, rows.slice(start + 1))] as const;
+  const result = yield* write(
+    context,
+    { command: { _tag: 'ImportNativeRows', rows: sent }, expectedRevision: revision, sourceRequestDigest },
+    `${kind}:${start}`,
+  );
+  const answers = result.rows ?? [];
+  if (
+    answers.length === 0 ||
+    answers.at(-1)?.revision !== result.revision ||
+    !answers.every((answer, index) => answersRow(sent[index], answer))
+  ) {
+    return yield* Effect.fail(symmyUnavailableProblem);
+  }
+  for (const answer of answers) {
+    items.push({ ...answer, index: items.length, outcome: 'APPLIED' });
+  }
+  return { items, revision: result.revision } satisfies SavedRows;
+});
+
+/**
+ * Writes the rows in request order, one owner call after another because they share the company's catalog revision. The
+ * owner saves the leading rows of a call up to the first one it cannot apply and answers how many; the next call then
+ * starts with that row, and its refusal ends the request with every earlier row saved. A call is keyed by its first
+ * row, so a retry replays the receipts of finished calls and continues with the first unfinished one.
+ */
+const writeRows = (
+  context: SymmyDemoCatalogContext,
+  request: NativeRowsRequest,
+  saved: SavedRows,
+): ReturnType<typeof writeCall> => {
+  const next = request.rows[saved.items.length];
+  return next === undefined
+    ? Effect.succeed(saved)
+    : writeCall(context, request, saved, next).pipe(Effect.flatMap((after) => writeRows(context, request, after)));
 };
 
 const decodeResponse = Schema.decodeUnknownEffect(Schema.toType(SymmyDemoCatalogBatchResponseSchema));
@@ -152,27 +235,24 @@ export const executeSymmyDemoCategoriesBatch = Effect.fn('SymmyDemoCatalog.categ
   ) {
     return yield* Effect.fail(symmyInvalidProblem);
   }
-  const sourceRequestDigest = computeCanonicalValueHash(request);
-  const { items, revision } = yield* Effect.reduce(
-    request.categories,
-    () => batchStartingAt(request.expectedRevision),
-    Effect.fn('SymmyDemoCatalog.writeCategory')(function* writeCategory(state, category, index) {
-      const id = yield* symmyDemoCategoryId(context.scope, category.code);
-      const parentId =
-        category.parentCode === undefined ? null : yield* symmyDemoCategoryId(context.scope, category.parentCode);
-      const base = { _tag: 'CreateCategory' as const, id, name: category.name, parentId, slug: category.slug };
-      const command = category.localized === undefined ? base : { ...base, localized: category.localized };
-      const payload = yield* decodeCommand(
-        category.published === undefined ? command : { ...command, published: category.published },
-        state.revision,
-        sourceRequestDigest,
-      );
-      const result = yield* write(context, payload, `category:${index}`);
-      if (result.entityIds[0] !== id) {
-        return yield* Effect.fail(symmyUnavailableProblem);
-      }
-      return applied(state, { entityId: id, index, outcome: 'APPLIED', revision: result.revision });
-    }),
+  const categoryRow = Effect.fn('SymmyDemoCatalog.categoryRow')(function* categoryRow(
+    category: SymmyDemoCategoriesBatchRequest['categories'][number],
+  ) {
+    const { code, parentCode, ...fields } = category;
+    return {
+      ...fields,
+      _tag: 'CreateCategory' as const,
+      id: yield* symmyDemoCategoryId(context.scope, code),
+      parentId: parentCode === undefined ? null : yield* symmyDemoCategoryId(context.scope, parentCode),
+      // Imported siblings share one position and so list in the order they arrived, in whichever call each one came.
+      position: 0,
+    };
+  });
+  const rows = yield* nativeRows(yield* Effect.forEach(request.categories, categoryRow, { concurrency: 1 }));
+  const { items, revision } = yield* writeRows(
+    context,
+    { kind: 'category', rows, sourceRequestDigest: computeCanonicalValueHash(request) },
+    { items: [], revision: request.expectedRevision },
   );
   return yield* response(context, company, items, revision);
 });
@@ -212,40 +292,16 @@ export const executeSymmyDemoProductUpdates = Effect.fn('SymmyDemoCatalog.update
     context,
     request.products.map(({ patch }) => patch),
   );
-  const sourceRequestDigest = computeCanonicalValueHash(request);
-  const { items, revision } = yield* Effect.reduce(
-    request.products,
-    () => batchStartingAt(request.expectedRevision),
-    Effect.fn('SymmyDemoCatalog.updateProduct')(function* updateProduct(
-      state,
-      { expectedUpdatedAt, patch, productId },
-      index,
-    ) {
-      const result = yield* write(
-        context,
-        {
-          command: { _tag: 'UpdateNativeProduct', expectedUpdatedAt, id: productId, patch },
-          expectedRevision: state.revision,
-          sourceRequestDigest,
-        },
-        `update-product:${index}`,
-      );
-      if (
-        result.entityIds.length !== 1 ||
-        String(result.entityIds[0]) !== String(productId) ||
-        result.updatedAt === undefined
-      ) {
-        return yield* Effect.fail(symmyUnavailableProblem);
-      }
-      const item: Applied = {
-        entityId: productId,
-        index,
-        outcome: 'APPLIED',
-        revision: result.revision,
-        updatedAt: result.updatedAt,
-      };
-      return applied(state, item);
-    }),
+  const rows = request.products.map(({ expectedUpdatedAt, patch, productId }) => ({
+    _tag: 'UpdateNativeProduct' as const,
+    expectedUpdatedAt,
+    id: productId,
+    patch,
+  }));
+  const { items, revision } = yield* writeRows(
+    context,
+    { kind: 'update-product', rows, sourceRequestDigest: computeCanonicalValueHash(request) },
+    { items: [], revision: request.expectedRevision },
   );
   return yield* response(context, company, items, revision);
 });
@@ -256,27 +312,20 @@ export const executeSymmyDemoProductsBatch = Effect.fn('SymmyDemoCatalog.product
 ) {
   const company = yield* requireScope(context);
   yield* validateCatalogFields(context, request.products);
-  const sourceRequestDigest = computeCanonicalValueHash(request);
-  const { items, revision } = yield* Effect.reduce(
-    request.products,
-    () => batchStartingAt(request.expectedRevision),
-    Effect.fn('SymmyDemoCatalog.writeProduct')(function* writeProduct(state, product, index) {
-      const { categoryCode, ...fields } = product;
-      const command = { ...fields, _tag: 'CreateProduct' as const };
-      const payload = yield* decodeCommand(
-        categoryCode === undefined
-          ? command
-          : { ...command, categoryId: yield* symmyDemoCategoryId(context.scope, categoryCode) },
-        state.revision,
-        sourceRequestDigest,
-      );
-      const result = yield* write(context, payload, `product:${index}`);
-      const [id] = result.entityIds;
-      if (id === undefined || result.entityIds.length !== 1) {
-        return yield* Effect.fail(symmyUnavailableProblem);
-      }
-      return applied(state, { entityId: id, index, outcome: 'APPLIED', revision: result.revision });
-    }),
+  const productRow = Effect.fn('SymmyDemoCatalog.productRow')(function* productRow({
+    categoryCode,
+    ...fields
+  }: SymmyDemoProductsBatchRequest['products'][number]) {
+    const row = { ...fields, _tag: 'CreateProduct' as const };
+    return categoryCode === undefined
+      ? row
+      : { ...row, categoryId: yield* symmyDemoCategoryId(context.scope, categoryCode) };
+  });
+  const rows = yield* nativeRows(yield* Effect.forEach(request.products, productRow, { concurrency: 1 }));
+  const { items, revision } = yield* writeRows(
+    context,
+    { kind: 'product', rows, sourceRequestDigest: computeCanonicalValueHash(request) },
+    { items: [], revision: request.expectedRevision },
   );
   return yield* response(context, company, items, revision);
 });

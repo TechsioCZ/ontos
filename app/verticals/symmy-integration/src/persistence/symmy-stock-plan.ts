@@ -1,5 +1,5 @@
 import type { SourceStockPositionResolutionResponse } from '@app/inventory/api/source-stock-position-resolution';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
@@ -117,21 +117,23 @@ export const buildSymmyStockPlan = Effect.fn('SymmyStockPlan.build')(function* b
   if (facts === undefined || inventorySource === undefined || inventoryBackendId !== inventorySource.issuer.backendId) {
     return Option.none<SymmyFixtureExecutionPlan>();
   }
-  const entries = rows.flatMap((row) => {
-    const matches = facts.filter(
+  const factsOfSource = EffectArray.groupBy(
+    facts.filter(
       ({ request }) =>
-        request.itemKey === row.itemKey &&
-        request.locationKey === row.locationKey &&
         request.customerConfigurationId === inventorySource.customerConfigurationId &&
         request.externalScope === inventorySource.externalScope &&
         request.namespace === inventorySource.namespace &&
         request.issuer.backendId === inventorySource.issuer.backendId &&
         request.issuer.backendKind === inventorySource.issuer.backendKind,
-    );
-    const [fact] = matches;
+    ),
+    ({ request }) => symmyStockScopeKey(request),
+  );
+  const locations = new Map(inventorySource.locations.map((location) => [location.locationKey, location]));
+  const entries = rows.flatMap((row) => {
+    const [fact, ...ambiguous] = factsOfSource[symmyStockScopeKey(row)] ?? [];
     const { unitRef } = row.quantity;
-    const location = inventorySource.locations.find(({ locationKey }) => locationKey === row.locationKey);
-    if (matches.length !== 1 || fact === undefined || location === undefined) {
+    const location = locations.get(row.locationKey);
+    if (fact === undefined || ambiguous.length > 0 || location === undefined) {
       return [];
     }
     return Match.value(fact.resolution).pipe(

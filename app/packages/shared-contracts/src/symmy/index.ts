@@ -1,3 +1,9 @@
+export {
+  SymmyAdmissionRefusalSchema,
+  SymmyAdmissionUnavailableRefusalSchema,
+  SymmyStockInputRefusalSchema,
+} from './admission-refusal.ts';
+export type { SymmyAdmissionRefusal } from './admission-refusal.ts';
 export { currentCustomerSourceMatches, projectCurrentMembershipCustomer } from './membership-customer.ts';
 export {
   symmyCustomerRecordProjection,
@@ -24,8 +30,10 @@ export {
   summarizeSymmyItemOutcome,
   SymmyEffectOutcomeSchema,
   SymmyItemOutcomeSchema,
+  SymmyPartRefusalSchema,
+  symmyRefusedItems,
 } from './outcomes.ts';
-export type { SymmyItemOutcome } from './outcomes.ts';
+export type { SymmyItemOutcome, SymmyPartRefusal } from './outcomes.ts';
 export { selectSymmyRoute, SymmyRouteRejected, SymmyRouteSelectionSchema } from './route-selection.ts';
 export { SYMMY_FIXTURE_ROUTES, SYMMY_REST_PREFIX, SYMMY_ROUTES } from './routes.ts';
 export type { SymmyRouteKey } from './routes.ts';

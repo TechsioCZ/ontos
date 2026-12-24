@@ -108,7 +108,7 @@ const itemStatesWork = Schema.makeFilter(
 );
 
 const effectDefinition = Schema.Struct({
-  dependsOn: Schema.optionalKey(Schema.Array(dependencySchema).check(Schema.isMaxLength(511))),
+  dependsOn: Schema.optionalKey(Schema.Array(dependencySchema)),
   effectKey: effectKeySchema,
   intent: Schema.optionalKey(SymmyOwnerIntentSchema),
   operation: SymmyOwnerEffectRefSchema.fields.operation,
@@ -125,6 +125,7 @@ const selectorSchema = Schema.Struct({
 );
 
 const identity = (itemKey: string, effectKey: string) => `${itemKey}\u0000${effectKey}`;
+const isEffectKey = Schema.is(Schema.String);
 
 /** Named cross-item edges are explicit; array order never chooses a source or owner target. */
 export const symmyPlanDependenciesValid = (
@@ -136,40 +137,56 @@ export const symmyPlanDependenciesValid = (
     readonly itemKey: string;
   }[],
 ): boolean => {
-  const nodes = items.flatMap((item) => item.effects.map((effect) => ({ itemKey: item.itemKey, ...effect })));
-  const remaining = new Map(nodes.map((node) => [identity(node.itemKey, node.effectKey), node]));
-  if (remaining.size !== nodes.length) {
+  const effectCount = items.reduce((count, item) => count + item.effects.length, 0);
+  /** Every effect with the effects that wait for it, so that each edge is walked once whatever order the plan has. */
+  const dependents = new Map<string, string[]>();
+  for (const item of items) {
+    for (const { effectKey } of item.effects) {
+      dependents.set(identity(item.itemKey, effectKey), []);
+    }
+  }
+  if (dependents.size !== effectCount) {
     return false;
   }
-  const edges = (node: (typeof nodes)[number]) =>
-    (node.dependsOn ?? []).map((dependency) =>
-      Schema.is(Schema.String)(dependency)
-        ? identity(node.itemKey, dependency)
-        : identity(dependency.itemKey, dependency.effectKey),
-    );
-  if (
-    nodes.some((node) => {
-      const dependencies = edges(node);
-      return (
-        new Set(dependencies).size !== dependencies.length ||
-        dependencies.some(
-          (dependency) => dependency === identity(node.itemKey, node.effectKey) || !remaining.has(dependency),
-        )
+  const waitingFor = new Map<string, number>();
+  const ready: string[] = [];
+  for (const item of items) {
+    for (const { dependsOn = [], effectKey } of item.effects) {
+      const id = identity(item.itemKey, effectKey);
+      const parents = new Set(
+        dependsOn.map((dependency) =>
+          isEffectKey(dependency)
+            ? identity(item.itemKey, dependency)
+            : identity(dependency.itemKey, dependency.effectKey),
+        ),
       );
-    })
-  ) {
-    return false;
-  }
-  const visited = new Set<string>();
-  for (const _node of nodes) {
-    for (const [id, node] of remaining) {
-      if (edges(node).every((dependency) => visited.has(dependency))) {
-        visited.add(id);
-        remaining.delete(id);
+      if (parents.size !== dependsOn.length) {
+        return false;
+      }
+      for (const parent of parents) {
+        const children = dependents.get(parent);
+        if (children === undefined) {
+          return false;
+        }
+        children.push(id);
+      }
+      waitingFor.set(id, parents.size);
+      if (parents.size === 0) {
+        ready.push(id);
       }
     }
   }
-  return remaining.size === 0;
+  // `ready` grows while it is walked: an effect joins it once its last parent was visited, and one on a cycle never.
+  for (const id of ready) {
+    for (const child of dependents.get(id) ?? []) {
+      const left = (waitingFor.get(child) ?? 0) - 1;
+      waitingFor.set(child, left);
+      if (left === 0) {
+        ready.push(child);
+      }
+    }
+  }
+  return ready.length === effectCount;
 };
 
 const executionPlanItemFields = {
@@ -355,9 +372,13 @@ export const SymmyExecutionEffectStateSchema = Schema.Struct({
 });
 export type SymmyExecutionEffectState = typeof SymmyExecutionEffectStateSchema.Type;
 
-/** The small per-effect projection a wave refresh needs: no pinned effect or plan payload is re-read. */
+/**
+ * What a wave refresh reads of every effect: no pinned effect or plan payload, except the full state of an effect the
+ * reader named and whose version moved past the one it knew.
+ */
 export const SymmyExecutionEffectStateUpdateSchema = Schema.Struct({
   effectId: SymmyEffectIdSchema,
+  full: Schema.optionalKey(SymmyExecutionEffectStateSchema),
   outcome: Schema.OptionFromNullOr(SymmyEffectOutcomeSchema),
   state: SymmyExecutionEffectPhaseSchema,
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

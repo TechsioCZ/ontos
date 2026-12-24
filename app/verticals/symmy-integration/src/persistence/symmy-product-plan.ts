@@ -155,6 +155,10 @@ const recordIdOf = Effect.fn('SymmyProductPlan.recordId')(function* recordIdOf<F
 const trimTrailingZeros = (quantity: string) =>
   quantity.includes('.') ? quantity.replace(/(?<!0)0+$/u, '').replace(/\.$/u, '') : quantity;
 
+/** The price list each named price group code resolves to, by code. */
+type PriceGroupsByCode = ReadonlyMap<string, SymmyProductPriceGroupFacts[number]['priceGroupRef']>;
+const noPriceGroups: PriceGroupsByCode = new Map();
+
 /** The facts of one price once the route and the body together have named every part of its identity. */
 interface ResolvedPrice {
   readonly channelId: NonNullable<NonNullable<VariantPrice['commercialScope']>['channelId']>;
@@ -173,27 +177,26 @@ interface ResolvedPrice {
 const resolvePrice = (
   price: VariantPrice,
   context: PriceContext,
-  groups: SymmyProductPriceGroupFacts,
+  groups: PriceGroupsByCode,
 ): Option.Option<ResolvedPrice> => {
   const { defaults } = context.priceSource;
   const channelId = price.commercialScope?.channelId ?? defaults?.commercialScope.channelId;
   const marketId = price.commercialScope?.marketId ?? defaults?.commercialScope.marketId;
   const unitBasis = price.unitBasis ?? defaults?.unitBasis;
-  const group =
-    price.priceGroupCode === undefined ? undefined : groups.find(({ code }) => code === price.priceGroupCode);
+  const priceGroupRef = price.priceGroupCode === undefined ? undefined : groups.get(price.priceGroupCode);
   const sellingLegalEntityId = price.commercialScope?.sellingLegalEntityId;
   return channelId === undefined ||
     marketId === undefined ||
     unitBasis === undefined ||
     (sellingLegalEntityId !== undefined && sellingLegalEntityId !== context.legalEntityId) ||
-    (price.priceGroupCode !== undefined && group === undefined)
+    (price.priceGroupCode !== undefined && priceGroupRef === undefined)
     ? Option.none()
     : Option.some({
         channelId,
         groupCode: price.priceGroupCode,
         marketId,
         price,
-        priceGroupRef: group?.priceGroupRef,
+        priceGroupRef,
         unitBasis,
       });
 };
@@ -215,7 +218,7 @@ const priceIdentity = (variantRecord: string, resolved: ResolvedPrice): string =
 interface ProductFacts<Failure> {
   readonly digest: Digest<Failure>;
   readonly enrollment: Enrollment;
-  readonly groups: SymmyProductPriceGroupFacts;
+  readonly groups: PriceGroupsByCode;
   readonly idempotencyKey: string;
   readonly importedAt: DateTime.Utc;
   readonly index: number;
@@ -277,7 +280,7 @@ export const symmyShopPriceTiersOf = (
   context: PriceContext,
 ): readonly SymmyKeptPriceTier[] | undefined => {
   const table = prices.flatMap((price) => {
-    const resolved = price.priceGroupCode === undefined ? resolvePrice(price, context, []) : Option.none();
+    const resolved = price.priceGroupCode === undefined ? resolvePrice(price, context, noPriceGroups) : Option.none();
     return Option.isSome(resolved) && inDefaultTable(resolved.value, context.priceSource.defaults)
       ? [resolved.value]
       : [];
@@ -747,6 +750,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
       variant,
     }),
   );
+  const createdOf = (position: number) => variantItems[position]?.created ?? [];
   // The axis-free policy confirms the initial Variant, activates the Product and decides it needs no Product Type.
   // Catalog holds one ACTIVE Variant per axis combination (variant-persistence.ts duplicate_combination), so a product
   // with several Variants is activated with its initial one: the further Variants stay WORK_IN_PROGRESS until a Product
@@ -805,7 +809,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const priceDependencies = (variantPosition: number) => [
     parent,
     ...categoryEffects.map(({ effectKey }) => ({ effectKey, itemKey: productItemKey })),
-    ...variantItems.flatMap(({ created }, position) => (position === variantPosition ? created : [])),
+    ...createdOf(variantPosition),
     ...(ready === undefined && updates ? [{ effectKey: productUpdateKey, itemKey: productItemKey }] : []),
     ...(ready === undefined ? [] : [{ effectKey: readinessLast, itemKey: productItemKey }]),
   ];
@@ -870,10 +874,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
         continue;
       }
       provisionEffects.push({
-        dependsOn: [
-          parent,
-          ...variantItems.flatMap(({ created }, variantPosition) => (variantPosition === position ? created : [])),
-        ],
+        dependsOn: [parent, ...createdOf(position)],
         effectKey: `inventory-provision-${position}`,
         intent: {
           _tag: 'CatalogProductDependentEffect',
@@ -996,13 +997,17 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     routeScope: template.sourceRouteId ?? route.routeId,
     source: source.value,
   };
+  // Reversed, so the first fact of a code is the one that stays.
+  const groups: PriceGroupsByCode = new Map(
+    priceGroups.toReversed().map(({ code, priceGroupRef }) => [code, priceGroupRef]),
+  );
   const products = yield* Effect.forEach(
     rows,
     (row, index) =>
       buildProduct({
         digest,
         enrollment,
-        groups: priceGroups,
+        groups,
         idempotencyKey,
         importedAt: receivedAt,
         index,

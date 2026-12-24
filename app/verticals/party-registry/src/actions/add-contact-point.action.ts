@@ -118,7 +118,7 @@ export const handleAddContactPoint = Effect.fn('AddContactPointAction.handleAddC
   >,
 ) {
   const command = yield* validateAndNormalize(payload);
-  const { sourceReplayed, sourceUnchanged, ...contactPoint } = yield* context.services.add({
+  const { sourceReplayed, ...contactPoint } = yield* context.services.add({
     ...command,
     acceptedByActionInvocationId: context.actionInvocationId,
     acceptedByPrincipalId: context.scope.principalId,
@@ -133,7 +133,7 @@ export const handleAddContactPoint = Effect.fn('AddContactPointAction.handleAddC
     targetResourceId: contactPoint.partyRef.resourceId,
     targetResourceType: contactPoint.partyRef.resourceType,
   });
-  if (sourceReplayed === true || sourceUnchanged === true) {
+  if (sourceReplayed === true || contactPoint.sourceChanged === false) {
     return contactPoint;
   }
   const event = yield* context.addDomainEvent({

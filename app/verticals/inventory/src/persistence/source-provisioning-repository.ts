@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -12,9 +12,11 @@ import type {
   SourceStockItemProvisioningInvocationId,
   SourceStockItemProvisioningReceipt,
 } from '../../shared/domain/source-provisioning.ts';
+import type { InventoryBackendConfiguration } from '../../shared/domain/inventory-backend-configuration.ts';
 import type { InventoryBackendOrigin } from '../../shared/domain/external-stock-correlation.ts';
 import type { SourceProvisioningPolicyRef } from '../../shared/resources/source-provisioning-policy.ts';
 import { sameProvisionSourceStockItemInput } from '../domain/source-provisioning-input.ts';
+import { decodeInventoryBackendConfigurationRow } from './inventory-backend-configuration-repository.ts';
 import { inventoryBackendConfigurations } from './inventory-backend-configuration-table.ts';
 import {
   inventorySourceProvisioningPolicies,
@@ -47,7 +49,16 @@ export interface SourceProvisioningPolicyPersistence {
   readonly insert: (
     policy: SourceProvisioningPolicy,
   ) => Effect.Effect<{ readonly outcome: 'EXISTING' | 'INSERTED'; readonly policy: SourceProvisioningPolicy }, Failure>;
-  /** The selected owner is the existing serialization point even before its policy exists. */
+  /**
+   * Serializes the provisioning of one ERP item key under its policy, and only that, until the transaction ends. It
+   * answers the backend configuration of the policy's Customer Configuration, share-locked: the configuration row
+   * never changes, so provisionings of other items and stock imports hold it together.
+   */
+  readonly lockItemProvisioning: (
+    policy: SourceProvisioningPolicy,
+    itemKey: string,
+  ) => Effect.Effect<Option.Option<InventoryBackendConfiguration>, Failure>;
+  /** Serializes policy definitions: the selected owner is their one common row even before its policy exists. */
   readonly lockOwnerConfiguration: (ownerConfigurationId: string) => Effect.Effect<void, Failure>;
 }
 
@@ -140,6 +151,31 @@ export const sourceProvisioningPolicyPersistenceForScope = (
       .for('update')
       .pipe(Effect.asVoid, Effect.mapError(sourceProvisioningUnavailable));
 
+  const lockItemProvisioning: SourceProvisioningPolicyPersistence['lockItemProvisioning'] = (policy, itemKey) => {
+    const key = `commerce.inventory:source-item-provisioning:${scope.tenantId}:${policy.policyRef.resourceId}:${itemKey}`;
+    return transaction
+      .select({
+        configuration: inventoryBackendConfigurations,
+        fence: sql`pg_advisory_xact_lock(hashtextextended(${key}, 0))`,
+      })
+      .from(inventoryBackendConfigurations)
+      .where(
+        and(
+          eq(inventoryBackendConfigurations.tenantId, scope.tenantId),
+          eq(inventoryBackendConfigurations.customerConfigurationId, policy.customerConfigurationId),
+        ),
+      )
+      .for('key share')
+      .pipe(
+        Effect.flatMap(([row]) =>
+          row === undefined
+            ? Effect.succeedNone
+            : decodeInventoryBackendConfigurationRow(row.configuration).pipe(Effect.asSome),
+        ),
+        Effect.mapError(sourceProvisioningUnavailable),
+      );
+  };
+
   const findByRef: SourceProvisioningPolicyPersistence['findByRef'] = (ref) =>
     ref.tenantId === scope.tenantId
       ? findOne(and(eq(inventorySourceProvisioningPolicies.policyId, ref.resourceId)))
@@ -194,7 +230,14 @@ export const sourceProvisioningPolicyPersistenceForScope = (
     },
   );
 
-  return Object.freeze({ findByOwnerConfiguration, findByQualification, findByRef, insert, lockOwnerConfiguration });
+  return Object.freeze({
+    findByOwnerConfiguration,
+    findByQualification,
+    findByRef,
+    insert,
+    lockItemProvisioning,
+    lockOwnerConfiguration,
+  });
 };
 
 export const sourceStockItemProvisioningReceiptPersistenceForScope = (

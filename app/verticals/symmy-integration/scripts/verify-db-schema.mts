@@ -181,6 +181,25 @@ const verifyRouteEnrollmentRecords = Effect.fn('SymmySchema.verifyRouteEnrollmen
   }
 });
 
+/** The poll and the callback of a request find an open part by this index, so it covers the unsettled effects alone. */
+const verifyUnsettledEffectIndex = Effect.fn('SymmySchema.verifyUnsettledEffectIndex')(function* verifyIndex(
+  client: PgClient.PgClient,
+) {
+  const [index] = yield* client<{ readonly unsettled_index: boolean }>`
+    select exists(select 1 from pg_catalog.pg_index i join pg_catalog.pg_class x on x.oid = i.indexrelid
+      where i.indrelid = 'symmy_integration.job_effects'::regclass
+        and x.relname = 'symmy_job_effects_unsettled_ix' and not i.indisunique and i.indisvalid
+        and i.indexprs is null and pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '(state <> ''settled''::text)'
+        and (select array_agg(a.attname::text order by k.ord)
+          from unnest(i.indkey) with ordinality k(attnum, ord)
+          join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum)
+          = array['tenant_id', 'job_id']) as unsettled_index
+  `;
+  if (index?.unsettled_index !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy unsettled job effect index is absent or mismatched' });
+  }
+});
+
 export interface SymmyExecutionRoutineFacts {
   readonly definer: boolean;
   readonly name: string;
@@ -220,6 +239,8 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'read_symmy_job_execution',
     'read_symmy_job_lifecycle',
     'read_symmy_job_notification_wake',
+    'read_symmy_job_outcomes',
+    'read_symmy_job_request',
     'read_symmy_job_staff_facts',
     'read_symmy_privacy_execution',
     'read_symmy_sync_lifecycle',
@@ -457,6 +478,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     yield* new SymmySchemaVerificationError({ reason: 'Membership ledger triggers mismatch' });
   }
   yield* verifyRouteEnrollmentRecords(client);
+  yield* verifyUnsettledEffectIndex(client);
   const routines = yield* client<SymmyExecutionRoutineFacts>`
     select p.proname as name, p.prosecdef as definer, pg_catalog.pg_get_function_result(p.oid) as result_type,
       exists(select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a

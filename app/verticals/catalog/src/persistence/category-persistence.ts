@@ -235,15 +235,19 @@ const record = (row: CategoryRow): CategoryRecord => {
 const query = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, CategoryPersistenceUnavailable> =>
   effect.pipe(Effect.mapError(unavailable));
 
-/** Core has already opened and scoped this transaction; the revision row serializes this tenant's category writes. */
+/**
+ * Core has already opened and scoped this transaction. The revision row serializes this tenant's category writes and is
+ * held until the commit, so a write takes it only once it has something to write. Two writes never wait for each other
+ * in a circle because every one of them locks in the same order: the Category row, then the revision row, then the rows
+ * it writes. An assignment shares the Category row, which keeps the Category from being retired under it.
+ */
 export const categoryPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
 ): Effect.Effect<CategoryPersistence> => {
   const { tenantId } = scope;
   const lock = Effect.fn('CategoryPersistence.lock')(function* lock() {
-    yield* query(transaction.insert(productCategoryHierarchyRevisions).values({ tenantId }).onConflictDoNothing());
-    const [row] = yield* query(
+    const lockedRow = query(
       transaction
         .select()
         .from(productCategoryHierarchyRevisions)
@@ -251,10 +255,14 @@ export const categoryPersistenceForScope = (
         .for('update')
         .limit(1),
     );
-    if (row === undefined) {
-      return yield* unavailable();
+    const [held] = yield* lockedRow;
+    if (held !== undefined) {
+      return held;
     }
-    return row;
+    // The first category write of the tenant.
+    yield* query(transaction.insert(productCategoryHierarchyRevisions).values({ tenantId }).onConflictDoNothing());
+    const [row] = yield* lockedRow;
+    return row ?? (yield* unavailable());
   });
   const find = Effect.fn('CategoryPersistence.find')(function* find(categoryId: string) {
     const [row] = yield* query(
@@ -262,6 +270,18 @@ export const categoryPersistenceForScope = (
         .select()
         .from(productCategories)
         .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, categoryId)))
+        .limit(1),
+    );
+    return row;
+  });
+  /** The Category a write is about to change. It is locked before the revision row; its key is never changed. */
+  const findForChange = Effect.fn('CategoryPersistence.findForChange')(function* findForChange(categoryId: string) {
+    const [row] = yield* query(
+      transaction
+        .select()
+        .from(productCategories)
+        .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, categoryId)))
+        .for('no key update')
         .limit(1),
     );
     return row;
@@ -421,8 +441,8 @@ export const categoryPersistenceForScope = (
       if (input.tenantId !== tenantId) {
         return { _tag: 'not_found', reason: tenantMismatchReason } as const;
       }
+      const current = yield* findForChange(input.categoryId);
       const revision = yield* lock();
-      const current = yield* find(input.categoryId);
       if (current === undefined) {
         return { _tag: 'not_found', reason: categoryNotFoundReason } as const;
       }
@@ -480,8 +500,8 @@ export const categoryPersistenceForScope = (
       if (input.tenantId !== tenantId) {
         return { _tag: 'not_found', reason: tenantMismatchReason } as const;
       }
+      const current = yield* findForChange(input.categoryId);
       const revision = yield* lock();
-      const current = yield* find(input.categoryId);
       if (current === undefined) {
         return { _tag: 'not_found', reason: categoryNotFoundReason } as const;
       }
@@ -568,8 +588,8 @@ export const categoryPersistenceForScope = (
       if (input.tenantId !== tenantId) {
         return { _tag: 'not_found', reason: tenantMismatchReason } as const;
       }
+      const current = yield* findForChange(input.categoryId);
       const revision = yield* lock();
-      const current = yield* find(input.categoryId);
       if (current === undefined) {
         return { _tag: 'not_found', reason: categoryNotFoundReason } as const;
       }
@@ -643,8 +663,8 @@ export const categoryPersistenceForScope = (
     if (input.tenantId !== tenantId) {
       return { _tag: 'not_found', reason: tenantMismatchReason } as const;
     }
+    const current = yield* findForChange(input.categoryId);
     const revision = yield* lock();
-    const current = yield* find(input.categoryId);
     if (current === undefined) {
       return { _tag: 'not_found', reason: categoryNotFoundReason } as const;
     }
@@ -693,6 +713,39 @@ export const categoryPersistenceForScope = (
     } as const;
   });
 
+  /** Everything an assignment decides from, in one statement that also keeps the Category as it is until the commit. */
+  const findAssignmentTarget = Effect.fn('CategoryPersistence.findAssignmentTarget')(function* findAssignmentTarget({
+    categoryId,
+    productId,
+  }: CategoryAssignmentInput) {
+    const [target] = yield* query(
+      transaction
+        .select({
+          assigned: productCategoryAssignments.productId,
+          category: productCategories,
+          product: products.productId,
+          revisions: productCategoryHierarchyRevisions,
+        })
+        .from(productCategories)
+        .leftJoin(products, and(eq(products.tenantId, productCategories.tenantId), eq(products.productId, productId)))
+        .leftJoin(
+          productCategoryAssignments,
+          and(
+            eq(productCategoryAssignments.tenantId, productCategories.tenantId),
+            eq(productCategoryAssignments.productId, productId),
+            eq(productCategoryAssignments.categoryId, productCategories.categoryId),
+          ),
+        )
+        .leftJoin(
+          productCategoryHierarchyRevisions,
+          eq(productCategoryHierarchyRevisions.tenantId, productCategories.tenantId),
+        )
+        .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, categoryId)))
+        .for('share', { of: productCategories })
+        .limit(1),
+    );
+    return target;
+  });
   const assignment = Effect.fn('CategoryPersistence.assignment')(function* assignment(
     kind: 'add' | 'remove',
     input: CategoryAssignmentInput,
@@ -700,55 +753,42 @@ export const categoryPersistenceForScope = (
     if (input.tenantId !== tenantId) {
       return { _tag: 'not_found', reason: tenantMismatchReason } as const;
     }
-    const revision = yield* lock();
-    const category = yield* find(input.categoryId);
-    if (category === undefined) {
+    const target = yield* findAssignmentTarget(input);
+    if (target === undefined) {
       return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
     }
+    const { assigned, category, product, revisions } = target;
     if (category.lifecycleState !== 'ACTIVE') {
       return { _tag: 'lifecycle_conflict', reason: categoryRetiredReason } as const;
     }
-    const [product] = yield* query(
-      transaction
-        .select({ productId: products.productId })
-        .from(products)
-        .where(and(eq(products.tenantId, tenantId), eq(products.productId, input.productId)))
-        .limit(1),
-    );
-    if (product === undefined) {
+    if (product === null) {
       return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
     }
-    const [existing] = yield* query(
-      transaction
-        .select({ productId: productCategoryAssignments.productId })
-        .from(productCategoryAssignments)
-        .where(
-          and(
-            eq(productCategoryAssignments.tenantId, tenantId),
-            eq(productCategoryAssignments.productId, input.productId),
-            eq(productCategoryAssignments.categoryId, input.categoryId),
-          ),
-        )
-        .limit(1),
-    );
-    const changed = kind === 'add' ? existing === undefined : existing !== undefined;
-    if (!changed) {
-      return {
+    const unchanged = (assignmentRevision: number) =>
+      ({
         _tag: 'unchanged',
-        assignmentRevision: revision.assignmentRevision,
+        assignmentRevision,
         categoryRef: categoryRef(tenantId, input.categoryId),
         productRef: productRef(tenantId, input.productId),
-      } as const;
+      }) as const;
+    if ((kind === 'add') === (assigned !== null)) {
+      return unchanged(revisions?.assignmentRevision ?? 0);
     }
-    yield* query(
+    const revision = yield* lock();
+    const assignmentKey = { productId: productCategoryAssignments.productId };
+    const written = yield* query(
       kind === 'add'
-        ? transaction.insert(productCategoryAssignments).values({
-            assignedByActionInvocationId: input.actionInvocationId,
-            assignedByPrincipalId: input.principalId,
-            categoryId: input.categoryId,
-            productId: input.productId,
-            tenantId,
-          })
+        ? transaction
+            .insert(productCategoryAssignments)
+            .values({
+              assignedByActionInvocationId: input.actionInvocationId,
+              assignedByPrincipalId: input.principalId,
+              categoryId: input.categoryId,
+              productId: input.productId,
+              tenantId,
+            })
+            .onConflictDoNothing()
+            .returning(assignmentKey)
         : transaction
             .delete(productCategoryAssignments)
             .where(
@@ -757,8 +797,13 @@ export const categoryPersistenceForScope = (
                 eq(productCategoryAssignments.productId, input.productId),
                 eq(productCategoryAssignments.categoryId, input.categoryId),
               ),
-            ),
+            )
+            .returning(assignmentKey),
     );
+    // Another write did the same while this one waited for the revision row.
+    if (written.length === 0) {
+      return unchanged(revision.assignmentRevision);
+    }
     const next = yield* bump('assignment', revision);
     yield* event(input, kind === 'add' ? 'ASSIGNED' : 'UNASSIGNED', category, category, next, input.productId);
     return {

@@ -177,6 +177,42 @@ it.effect('maps an added Commerce-only address and passes no caller-controlled o
   }),
 );
 
+it.effect('stores the lines of an address without the whitespace a client pads them with', () =>
+  Effect.gen(function* paddedAddress() {
+    const sent: unknown[] = [];
+    const transaction: CustomerContextAddressRoutineInvoker = {
+      invoke: (routine, input) => {
+        sent.push(input.find((value) => Schema.is(Schema.Struct({ city: Schema.String }))(value)));
+        return Effect.succeed(
+          Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([addressRow({ outcome: 'ADDED' })]),
+        );
+      },
+    };
+    const padded = {
+      addressLine1: ' 1 Main Street',
+      addressLine2: ' ',
+      city: 'Prague  ',
+      countryCode: 'CZ',
+      postalCode: '11000\t',
+      region: ' Bohemia ',
+    };
+    yield* addSavedAddress(
+      transaction,
+      { ...commerceOnlyAddPayload, origin: { kind: 'COMMERCE_ONLY', postalAddress: padded } },
+      { actionInvocationId, principalId },
+    );
+    yield* addSavedAddress(
+      transaction,
+      { ...commerceOnlyAddPayload, origin: { kind: 'COMMERCE_ONLY', postalAddress: { ...postal, city: ' ' } } },
+      { actionInvocationId, principalId },
+    );
+    expect(sent).toEqual([
+      { ...postal, region: 'Bohemia' },
+      { ...postal, city: '' },
+    ]);
+  }),
+);
+
 it.effect('returns a non-material REUSED outcome for an exact add replay', () =>
   Effect.gen(function* reuseAddress() {
     const result = yield* addSavedAddress(

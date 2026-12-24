@@ -206,14 +206,9 @@ export const localizedFactsReadsForScope = (
     }
     return owners.length === 1;
   });
-  const productRevision: LocalizedFactsReads['productRevision'] = Effect.fn('LocalizedFactsReads.productRevision')(
-    function* productRevision(ref, locale, revision) {
-      if (!validLocale(locale) || !Number.isSafeInteger(revision) || revision < 1) {
-        return yield* unavailable();
-      }
-      if (!(yield* owner(ref))) {
-        return Option.none();
-      }
+  /** One recorded revision of a Product the caller already found. */
+  const revisionOfProduct: LocalizedFactsReads['productRevision'] = Effect.fn('LocalizedFactsReads.revisionOfProduct')(
+    function* revisionOfProduct(ref, locale, revision) {
       const revisions = yield* catalogRows
         .read(
           'productLocalizedFactRevisions',
@@ -233,6 +228,14 @@ export const localizedFactsReadsForScope = (
               try: () => decode(revisions[0], tenantId, ref.resourceId, null, locale),
             }),
           );
+    },
+  );
+  const productRevision: LocalizedFactsReads['productRevision'] = Effect.fn('LocalizedFactsReads.productRevision')(
+    function* productRevision(ref, locale, revision) {
+      if (!validLocale(locale) || !Number.isSafeInteger(revision) || revision < 1) {
+        return yield* unavailable();
+      }
+      return (yield* owner(ref)) ? yield* revisionOfProduct(ref, locale, revision) : Option.none();
     },
   );
   const productHistory: LocalizedFactsReads['productHistory'] = Effect.fn('LocalizedFactsReads.productHistory')(
@@ -279,14 +282,9 @@ export const localizedFactsReadsForScope = (
       );
     },
   );
-  const variantRevision: LocalizedFactsReads['variantRevision'] = Effect.fn('LocalizedFactsReads.variantRevision')(
-    function* variantRevision(productRef, variantRef, locale, revision) {
-      if (!validLocale(locale) || !Number.isSafeInteger(revision) || revision < 1) {
-        return yield* unavailable();
-      }
-      if (!(yield* owner(productRef, variantRef))) {
-        return Option.none();
-      }
+  /** One recorded revision of a Variant the caller already found. */
+  const revisionOfVariant: LocalizedFactsReads['variantRevision'] = Effect.fn('LocalizedFactsReads.revisionOfVariant')(
+    function* revisionOfVariant(productRef, variantRef, locale, revision) {
       const rows = yield* transaction
         .select()
         .from(variantLocalizedFactRevisions)
@@ -312,6 +310,16 @@ export const localizedFactsReadsForScope = (
               try: () => decode(rows[0], tenantId, productRef.resourceId, variantRef.resourceId, locale),
             }),
           );
+    },
+  );
+  const variantRevision: LocalizedFactsReads['variantRevision'] = Effect.fn('LocalizedFactsReads.variantRevision')(
+    function* variantRevision(productRef, variantRef, locale, revision) {
+      if (!validLocale(locale) || !Number.isSafeInteger(revision) || revision < 1) {
+        return yield* unavailable();
+      }
+      return (yield* owner(productRef, variantRef))
+        ? yield* revisionOfVariant(productRef, variantRef, locale, revision)
+        : Option.none();
     },
   );
   const currentProduct: LocalizedFactsReads['currentProduct'] = Effect.fn('LocalizedFactsReads.currentProduct')(
@@ -340,7 +348,7 @@ export const localizedFactsReadsForScope = (
       if (facts[0] === undefined) {
         return current;
       }
-      const historical = yield* productRevision(ref, locale, facts[0].currentRevision);
+      const historical = yield* revisionOfProduct(ref, locale, facts[0].currentRevision);
       if (
         Option.isNone(historical) ||
         historical.value.kind !== current.kind ||
@@ -385,7 +393,7 @@ export const localizedFactsReadsForScope = (
       if (rows[0] === undefined) {
         return current;
       }
-      const historical = yield* variantRevision(productRef, variantRef, locale, rows[0].currentRevision);
+      const historical = yield* revisionOfVariant(productRef, variantRef, locale, rows[0].currentRevision);
       if (
         Option.isNone(historical) ||
         historical.value.kind !== current.kind ||

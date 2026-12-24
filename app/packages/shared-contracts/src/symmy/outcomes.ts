@@ -1,6 +1,7 @@
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/module-id';
 import { Schema } from 'effect';
 
+import { SymmyAdmissionRefusalSchema, SymmyStockInputRefusalSchema } from './admission-refusal.ts';
 import { SymmyEffectIdSchema } from './identity.ts';
 
 const acceptedStatus = Schema.Literals(['accepted_change', 'accepted_no_change']);
@@ -23,6 +24,11 @@ const duplicateEffect = Schema.Struct({
 const rejectedEffect = Schema.Struct({
   effectId: Schema.optionalKey(SymmyEffectIdSchema),
   owner: OntosModuleIdSchema,
+  /**
+   * The fixed code of the refusal, when OntOS refused the whole part of a request the item was in. An effect its own
+   * owner refused names none.
+   */
+  reason: Schema.optionalKey(Schema.Union([SymmyAdmissionRefusalSchema, SymmyStockInputRefusalSchema])),
   status: Schema.Literals(['stale', 'unresolved', 'ambiguous', 'denied', 'conflict', 'unavailable', 'invalid']),
 });
 
@@ -75,6 +81,34 @@ export const SymmyItemOutcomeSchema = Schema.Struct({
   itemId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SymmyItemId')),
 });
 export type SymmyItemOutcome = typeof SymmyItemOutcomeSchema.Type;
+
+/**
+ * Why a part of a request was refused for good: a status and a fixed code of the item outcomes, and nothing else. It
+ * never carries a value of the request or an owner's text.
+ */
+export const SymmyPartRefusalSchema = Schema.Struct({
+  reason: rejectedEffect.fields.reason,
+  status: Schema.Literals(['conflict', 'denied', 'invalid']),
+}).check(
+  Schema.makeFilter(({ reason, status }) => status !== 'denied' || reason !== undefined || 'A denial names its reason'),
+);
+export type SymmyPartRefusal = typeof SymmyPartRefusalSchema.Type;
+
+const refusingOwner = OntosModuleIdSchema.make('integration.symmy');
+
+/**
+ * The outcomes of the rows of a refused part, in row order: each not accepted, with the refusal of its part. `partId`
+ * is the UUID of the part; an item id keeps its version and variant and numbers the row in its last field.
+ */
+export const symmyRefusedItems = (
+  partId: string,
+  rows: number,
+  refusal: SymmyPartRefusal,
+): readonly SymmyItemOutcome[] =>
+  Array.from({ length: rows }, (_, index) => ({
+    effects: [{ ...refusal, owner: refusingOwner }],
+    itemId: SymmyItemOutcomeSchema.fields.itemId.make(`${partId.slice(0, 24)}${index.toString(16).padStart(12, '0')}`),
+  }));
 
 export const decodeSymmyItemOutcome = Schema.decodeUnknownEffect(SymmyItemOutcomeSchema, {
   onExcessProperty: 'error',

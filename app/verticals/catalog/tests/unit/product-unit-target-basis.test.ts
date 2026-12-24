@@ -101,7 +101,8 @@ describe('Product Unit Package target basis', () => {
       for (const pointer of [1, 2]) {
         const { reads, service } = basis([future, first], pointer);
         expect(yield* service.verify(payload(1).target, payload(1).expectedSources)).toBe('valid');
-        expect(reads).toEqual([packageDefinitions, packageContentRevisions, productVariants, products]);
+        // The Product is locked before its Variant, as every other write of the two rows locks them.
+        expect(reads).toEqual([packageDefinitions, packageContentRevisions, products, productVariants]);
       }
     }),
   );

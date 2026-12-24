@@ -1,4 +1,5 @@
-import { Schema } from 'effect';
+import { SymmyAdmissionRefusalSchema, SymmyPartRefusalSchema } from '@app/shared-contracts/symmy';
+import { Match, Schema } from 'effect';
 import { SymmyDurableJobRouteKeySchema, SymmyJobIdSchema } from './symmy-job-identities.ts';
 import { SymmyCustomerRowsSchema } from './symmy-customer-batch.ts';
 import {
@@ -11,7 +12,6 @@ import { SymmyPriceListRowsSchema } from './symmy-price-list-batch.ts';
 import { SymmyProductPriceGroupFactsSchema, SymmyProductRowsSchema } from './symmy-product-batch.ts';
 
 import { SymmyPolicyFixtureRouteKeySchema } from './symmy-policy-fixture-intents.ts';
-import { SymmyAdmissionRefusalSchema } from './symmy-admission-refusal.ts';
 
 export { SymmyJobIdSchema } from './symmy-job-identities.ts';
 
@@ -43,6 +43,8 @@ interface AdmissionFields {
   readonly priceGroupFacts?: unknown;
   readonly priceLists?: unknown;
   readonly products?: unknown;
+  readonly refusal?: unknown;
+  readonly requestPart?: unknown;
   readonly reviseFacts?: unknown;
   readonly routeKey: string;
 }
@@ -95,6 +97,32 @@ const groupCustomersAdmissionValid = (fields: AdmissionFields) =>
   fields.priceBatch === undefined &&
   fields.reviseFacts === undefined &&
   carriesNoProductSource(fields);
+const carriesRowsOfRoute = (fields: AdmissionFields): boolean =>
+  Match.value(fields.routeKey).pipe(
+    Match.when('customersBatch', () => fields.customers !== undefined),
+    Match.when('customerGroupCustomersBatch', () => fields.groupCustomers !== undefined),
+    Match.when('priceListPricesBatch', () => fields.priceBatch !== undefined),
+    Match.when('priceListsBatchUpsert', () => fields.priceLists !== undefined),
+    Match.when('productsBatch', () => fields.products !== undefined),
+    Match.orElse(() => false),
+  );
+/**
+ * A refused part names its request part and the rows it stands for, so that its key stays bound to them. It carries no
+ * fact an owner was read for: nothing is planned from it.
+ */
+const refusedPartAdmissionValid = (fields: AdmissionFields) =>
+  fields.requestPart !== undefined &&
+  fields.priceGroupFacts === undefined &&
+  fields.reviseFacts === undefined &&
+  fields.groupCustomerFacts === undefined &&
+  fields.fixtureId === undefined &&
+  fields.contractVersion === undefined &&
+  fields.plan === undefined &&
+  (fields.code !== undefined) === (fields.routeKey === 'customerGroupCustomersBatch') &&
+  [fields.customers, fields.groupCustomers, fields.priceBatch, fields.priceLists, fields.products].filter(
+    (rows) => rows !== undefined,
+  ).length === 1 &&
+  carriesRowsOfRoute(fields);
 const fixtureAdmissionValid = (fields: AdmissionFields) =>
   carriesNoCustomerSource(fields) &&
   carriesNoProductSource(fields) &&
@@ -127,17 +155,25 @@ export const AdmitSymmyJobPayloadSchema = Schema.Struct({
   priceLists: Schema.optionalKey(SymmyPriceListRowsSchema),
   /** The public products. The route enrollment and the admission supply every owner fact the body lacks. */
   products: Schema.optionalKey(SymmyProductRowsSchema),
-  /** What the owner already holds about each REVISE price, read now. It is a fence, never caller intent. */
+  /**
+   * Why this part of a request is not admitted while others are. The admission then plans nothing: it records the
+   * refusal under the part's key, and the status of the request answers the part's rows with it.
+   */
+  refusal: Schema.optionalKey(SymmyPartRefusalSchema),
   /**
    * The part of the caller's request this admission is. OntOS cuts a request of any size into jobs: each part is
    * admitted under a key of its own, and the job of part 0 answers for all of them when it is polled. A request that
    * is one job names no part.
    */
   requestPart: Schema.optionalKey(SymmyJobRequestPartSchema),
+  /** What the owner already holds about each REVISE price, read now. It is a fence, never caller intent. */
   reviseFacts: Schema.optionalKey(SymmyPriceReviseFactsListSchema),
   routeKey: SymmyDurableJobRouteKeySchema,
 }).check(
   Schema.makeFilter((fields) => {
+    if (fields.refusal !== undefined) {
+      return refusedPartAdmissionValid(fields) || 'A refused part carries its request part and the rows of its route';
+    }
     if (fields.routeKey === 'priceListsBatchUpsert') {
       return priceListsAdmissionValid(fields) || 'Price lists carry no other source';
     }

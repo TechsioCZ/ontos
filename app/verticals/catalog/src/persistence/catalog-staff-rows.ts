@@ -42,13 +42,32 @@ export interface ProductCategoryStaffRow {
   readonly revision: number;
 }
 
-const productColumns = {
+/** The Product's own columns of a staff row. */
+export const productStaffColumns = {
   description: products.description,
   lifecycleState: products.lifecycleState,
   name: products.name,
   productId: products.productId,
   revision: products.currentRevision,
 } as const;
+
+/** One stored localized fact row of a Product, a removed locale included. */
+export interface ProductStaffLocaleRow extends ProductStaffLocalized {
+  readonly revision: number;
+  readonly state: string;
+}
+
+/** The staff row of a Product from its own columns and every localized fact row stored for it. */
+export const productStaffRowOf = (
+  row: Omit<ProductStaffRow, 'localized' | 'localizedRevision'>,
+  facts: readonly ProductStaffLocaleRow[],
+): ProductStaffRow => ({
+  ...row,
+  localized: facts
+    .toSorted((left, right) => left.locale.localeCompare(right.locale))
+    .flatMap(({ description, locale, name, state }) => (state === 'SET' ? [{ description, locale, name }] : [])),
+  localizedRevision: facts.reduce((total, { revision }) => total + revision, 0),
+});
 
 /** The Products `rows` read with their current localized facts, each in locale order. */
 const withLocalizedFacts = Effect.fn('CatalogStaffRows.localized')(function* withLocalizedFacts(
@@ -71,17 +90,8 @@ const withLocalizedFacts = Effect.fn('CatalogStaffRows.localized')(function* wit
           })
           .from(productLocalizedFacts)
           .where(and(eq(productLocalizedFacts.tenantId, tenantId), inArray(productLocalizedFacts.productId, ids)));
-  const byLocale = localized.toSorted((left, right) => left.locale.localeCompare(right.locale));
-  return rows.map((row): ProductStaffRow => {
-    const facts = byLocale.filter(({ productId }) => productId === row.productId);
-    return {
-      ...row,
-      localized: facts.flatMap(({ description, locale, name, state }) =>
-        state === 'SET' ? [{ description, locale, name }] : [],
-      ),
-      localizedRevision: facts.reduce((total, { revision }) => total + revision, 0),
-    };
-  });
+  const factsByProduct = Map.groupBy(localized, ({ productId }) => productId);
+  return rows.map((row) => productStaffRowOf(row, factsByProduct.get(row.productId) ?? []));
 });
 
 /** At most `limit` Products of the Tenant after `afterProductId` in Product id order. */
@@ -92,7 +102,7 @@ export const listProductStaffRows = Effect.fn('CatalogStaffRows.listProducts')(f
   limit: number,
 ) {
   const rows = yield* transaction
-    .select(productColumns)
+    .select(productStaffColumns)
     .from(products)
     .where(
       and(
@@ -112,7 +122,7 @@ export const findProductStaffRow = Effect.fn('CatalogStaffRows.findProduct')(fun
   productId: string,
 ) {
   const rows = yield* transaction
-    .select(productColumns)
+    .select(productStaffColumns)
     .from(products)
     .where(and(eq(products.tenantId, tenantId), eq(products.productId, productId)))
     .limit(1);

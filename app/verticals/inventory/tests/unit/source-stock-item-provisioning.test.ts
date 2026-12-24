@@ -1,6 +1,6 @@
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as EffectArray, DateTime, Duration, Effect, Option, Result, Schema, Struct } from 'effect';
+import { Array as EffectArray, DateTime, Duration, Effect, Option, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -57,7 +57,8 @@ import {
   sourceStockPositionResolutionRead,
 } from '../../src/api/source-stock-position-resolution.read.ts';
 import type { SourceStockPositionResolutionServices } from '../../src/api/source-stock-position-resolution.read.ts';
-import type { StockPositionPersistence } from '../../src/persistence/stock-position-repository.ts';
+import type { ExternalStockCorrelationSetReader } from '../../src/persistence/external-stock-correlation-repository.ts';
+import type { StockPositionSetPersistence } from '../../src/persistence/stock-position-repository.ts';
 import {
   provisionSourceStockItem,
   recordSourceProvisioningPolicy,
@@ -195,6 +196,17 @@ const sameKey = (left: ExternalStockKey, right: ExternalStockKey) =>
 
 const notExercised = Effect.die('This owner operation is not exercised by provisioning');
 
+const correlatesKey = (
+  { effectivePeriod, externalKey }: ExternalStockCorrelation,
+  { namespace }: SourceProvisioningPolicy,
+  key: { readonly identifierKind: 'ITEM' | 'LOCATION'; readonly value: string },
+  asOf: string,
+) =>
+  externalKey.identifierKind === key.identifierKind &&
+  externalKey.externalValue === key.value &&
+  externalKey.namespace === namespace &&
+  effectivePeriod.from <= asOf;
+
 /** In-memory owner state standing in for the Inventory tables one transaction sees. */
 const makeOwnerState = (selected: InventoryBackendConfiguration = configuration()) => {
   const stockItems = new Map<string, StockItem>();
@@ -232,36 +244,37 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
       (item) => item.exactSelectionMeaning.id === meaningId && item.lifecycle === 'CURRENT',
     );
 
-  const positionPersistence: StockPositionPersistence = {
-    create: (position) => Effect.sync(() => positions.set(position.ref.resourceId, position)).pipe(Effect.as(position)),
-    findCurrent: (scope) =>
-      Effect.succeed(
-        Option.fromNullishOr(
-          [...positions.values()].find(
-            (position) =>
-              position.lifecycle === 'CURRENT' &&
-              position.scope.customerConfigurationId === scope.customerConfigurationId &&
-              position.scope.stockItemRef.resourceId === scope.stockItemRef.resourceId &&
-              position.scope.stockLocationRef.resourceId === scope.stockLocationRef.resourceId,
-          ),
+  const positionPersistence: StockPositionSetPersistence = {
+    createAll: (created) =>
+      Effect.sync(() => {
+        for (const position of created) {
+          positions.set(position.ref.resourceId, position);
+        }
+        return created;
+      }),
+    findForItems: ({ customerConfigurationId: customer, stockItemIds, stockLocationIds }) =>
+      Effect.sync(() =>
+        [...positions.values()].filter(
+          ({ scope }) =>
+            scope.customerConfigurationId === customer &&
+            stockItemIds.includes(scope.stockItemRef.resourceId) &&
+            stockLocationIds.includes(scope.stockLocationRef.resourceId),
         ),
       ),
-    lockEstablishmentTargets: () => Effect.void,
-    read: (ref) => Effect.succeed(Option.fromNullishOr(positions.get(ref.resourceId))),
-    save: ({ next }) => Effect.succeed(next),
+    lockItemAndLocations: () => Effect.void,
   };
-  const correlationPersistence: ExternalStockCorrelationPersistence = {
+  const effectiveCorrelations = (key: ExternalStockKey, asOf: string) =>
+    correlations.filter(
+      (correlation) =>
+        sameKey(correlation.externalKey, key) &&
+        correlation.effectivePeriod.from <= asOf &&
+        (correlation.effectivePeriod.to === null || correlation.effectivePeriod.to > asOf),
+    );
+  const correlationPersistence: ExternalStockCorrelationPersistence & ExternalStockCorrelationSetReader = {
     endCurrent: () => notExercised,
     findByRef: () => notExercised,
-    findEffective: (key, asOf) =>
-      Effect.succeed(
-        correlations.filter(
-          (correlation) =>
-            sameKey(correlation.externalKey, key) &&
-            correlation.effectivePeriod.from <= asOf &&
-            (correlation.effectivePeriod.to === null || correlation.effectivePeriod.to > asOf),
-        ),
-      ),
+    findEffective: (key, asOf) => Effect.sync(() => effectiveCorrelations(key, asOf)),
+    findEffectiveForKeys: (keys, asOf) => Effect.sync(() => keys.map((key) => effectiveCorrelations(key, asOf))),
     insertCurrent: (correlation) => Effect.sync(() => correlations.push(correlation)).pipe(Effect.as(correlation)),
     replaceCurrent: () => notExercised,
     saveConfirmation: () => notExercised,
@@ -300,18 +313,17 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
   const configurations = { findCurrent: () => Effect.succeed(Option.some(selected)) };
   const provisioningPorts: SourceStockItemProvisioningPorts = {
     bindingLifecycle: {
-      establish: ({ bindingId, candidate }) =>
+      establishUnbound: ({ bindingId, candidate }) =>
         makeCatalogToStockBindingLifecycle(bindingPersistence, {
           makeBindingId: () => bindingId,
           now: Effect.succeed('2026-11-21T10:00:00.000Z'),
-        }).establish(candidate),
+        }).establishUnbound(candidate),
     },
     bindings: bindingPersistence,
-    configurations,
     correlations: correlationPorts,
     policies: {
       findByRef: (ref) => Effect.succeed(Option.fromNullishOr(policies.get(ref.resourceId))),
-      lockOwnerConfiguration: () => Effect.void,
+      lockItemProvisioning: () => Effect.succeedSome(selected),
     },
     positions: positionPersistence,
     receipts: {
@@ -368,6 +380,20 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
       lockOwnerConfiguration: () => Effect.void,
     },
   };
+  const resolutionServices: SourceStockPositionResolutionServices = {
+    findActiveLocationIds: (ids) => Effect.sync(() => new Set(ids.filter((id) => locations.has(id)))),
+    findCorrelations: (resolved, keys, asOf) =>
+      Effect.succeed(
+        keys.map((key) => correlations.filter((correlation) => correlatesKey(correlation, resolved, key, asOf))),
+      ),
+    findItems: (ids) =>
+      Effect.sync(() => {
+        const wanted = new Set<string>(ids);
+        return [...stockItems.values()].filter(({ stockItemRef }) => wanted.has(stockItemRef.resourceId));
+      }),
+    findPolicy: () => Effect.sync(() => Option.fromNullishOr(policies.get(policyId))),
+    findPositions: (input) => positionPersistence.findForItems(input).pipe(Effect.orDie),
+  };
   return {
     bindings,
     configurations,
@@ -389,6 +415,7 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
     provision: (suffix: string, input = provisionInput()) =>
       provisionSourceStockItem(provisioningPorts, { actionInvocationId: invocation(suffix), input }),
     receipts,
+    resolutionServices,
     stockItems,
   };
 };
@@ -924,23 +951,18 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(boundary)) - 1);
       const state = makeOwnerState();
       yield* state.provision('1');
-      const item = state.correlations.find(({ externalKey }) => externalKey.identifierKind === 'ITEM');
-      assert.isDefined(item);
+      const instants: string[] = [];
       const services: SourceStockPositionResolutionServices = {
-        findItemCorrelations: (_request, asOf?: string) =>
-          Effect.gen(function* itemAtInstant() {
-            const instant = asOf ?? DateTime.formatIso(yield* DateTime.now);
-            return instant >= boundary ? [item] : [];
-          }),
-        findPolicy: () => Effect.succeedSome(policy),
-        findPosition: () =>
-          Effect.succeed(Result.fromNullishOr(state.positions.values().next().value, () => 'POSITION_NOT_FOUND')),
-        isItemRetired: () => Effect.succeed(false),
-        isLocationAllowed: (_policy, _key, asOf?: string) =>
-          Effect.gen(function* locationAtInstant() {
-            const instant = asOf ?? DateTime.formatIso(yield* DateTime.now);
+        ...state.resolutionServices,
+        findCorrelations: (resolved, keys, asOf) =>
+          Effect.gen(function* correlationsAtInstant() {
+            instants.push(asOf);
             yield* TestClock.adjust(Duration.millis(2));
-            return instant < boundary;
+            const found = yield* state.resolutionServices.findCorrelations(resolved, keys, asOf);
+            // The LOCATION authority ends, and the ITEM authority starts, exactly at the boundary.
+            return found.map((candidates, index) =>
+              (keys[index]?.identifierKind === 'LOCATION') === asOf < boundary ? candidates : [],
+            );
           }),
       };
       const response = yield* sourceStockPositionResolutionHandler(
@@ -956,6 +978,7 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
       );
       assert(isUnresolved(response.result));
       expect(response.result.reason).toBe('ITEM_NOT_PROVISIONED');
+      expect(instants).toEqual(['2026-11-22T09:59:59.999Z']);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -964,31 +987,36 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
       const state = makeOwnerState();
       const provisioned = yield* state.provision('1');
       let retired = false;
-      let positionMiss: 'POSITION_NOT_FOUND' | 'POSITION_NOT_CURRENT' | 'POSITION_CONFIGURATION_MISMATCH' | null = null;
       let changedPosition = unchanged;
+      let found: 'all' | 'none' = 'all';
       const services: SourceStockPositionResolutionServices = {
-        findItemCorrelations: (request) =>
-          Effect.succeed(state.correlations.filter(({ externalKey }) => externalKey.externalValue === request.itemKey)),
-        findPolicy: () => Effect.succeed(Option.fromNullishOr(state.policies.get(policyId))),
-        findPosition: (scope) =>
-          Effect.sync(() => {
-            const found = [...state.positions.values()].find(
-              (position) =>
-                position.scope.stockItemRef.resourceId === scope.stockItemRef.resourceId &&
-                position.scope.stockLocationRef.resourceId === scope.stockLocationRef.resourceId,
-            );
-            return found === undefined || positionMiss !== null
-              ? Result.fail(positionMiss ?? 'POSITION_NOT_FOUND')
-              : Result.succeed(changedPosition(found));
-          }),
-        isItemRetired: () => Effect.succeed(retired),
-        isLocationAllowed: (_policy, locationKey) =>
-          Effect.succeed(
-            state.correlations.some(
-              ({ externalKey }) =>
-                externalKey.identifierKind === 'LOCATION' && externalKey.externalValue === locationKey,
+        ...state.resolutionServices,
+        findItems: (ids) =>
+          state.resolutionServices.findItems(ids).pipe(
+            Effect.flatMap((items) =>
+              Effect.forEach(
+                items,
+                (item) =>
+                  retired
+                    ? Schema.decodeUnknownEffect(StockItemSchema)({
+                        ...item,
+                        lifecycle: 'RETIRED',
+                        retiredAt: '2026-11-22T10:00:00.000Z',
+                        revision: 2,
+                      }).pipe(Effect.orDie)
+                    : Effect.succeed(item),
+                { concurrency: 1 },
+              ),
             ),
           ),
+        findPositions: (input) =>
+          state.resolutionServices
+            .findPositions(input)
+            .pipe(
+              Effect.map((positions) =>
+                found === 'none' ? [] : positions.map((position) => changedPosition(position)),
+              ),
+            ),
       };
       const resolve = (keys: { readonly itemKey: string; readonly locationKey: string }) =>
         sourceStockPositionResolutionHandler(
@@ -1021,11 +1049,9 @@ describe('Inventory source Stock Position resolution and provisioning receipt', 
         assert(isUnresolved(answer));
         return answer.reason;
       });
-      for (const reason of ['POSITION_NOT_FOUND', 'POSITION_NOT_CURRENT', 'POSITION_CONFIGURATION_MISMATCH'] as const) {
-        positionMiss = reason;
-        expect(yield* missed()).toBe(reason);
-      }
-      positionMiss = null;
+      found = 'none';
+      expect(yield* missed()).toBe('POSITION_NOT_FOUND');
+      found = 'all';
       changedPosition = (position) => ({ ...position, lifecycle: 'HISTORICAL' });
       expect(yield* missed()).toBe('POSITION_NOT_CURRENT');
       changedPosition = (position) => ({

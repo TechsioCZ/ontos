@@ -1,4 +1,5 @@
-import { UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
+import { ImportImageUrlSchema } from '../domain/import-image-url.ts';
+import { NativeNewVariantsSchema, UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
 import {
   hasQuantityPrecision,
   MAX_QUANTITY,
@@ -316,6 +317,28 @@ export const ApplyCreateCategoryCommandSchema = Schema.TaggedStruct('CreateCateg
     Schema.isMaxLength(200),
     Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
   ),
+});
+
+/** One row of a native catalog import: a new product, a versioned edit of one, or a new category. */
+export const ImportNativeRowSchema = Schema.Union([
+  Schema.TaggedStruct('CreateProduct', {
+    ...ApplyCreateProductCommandSchema.fields,
+    images: Schema.optionalKey(Schema.Array(ImportImageUrlSchema).check(Schema.isMaxLength(20))),
+    imageSrc: Schema.optionalKey(ImportImageUrlSchema),
+    variants: Schema.optionalKey(NativeNewVariantsSchema),
+  }),
+  UpdateNativeProductCommandSchema,
+  ApplyCreateCategoryCommandSchema,
+]);
+export type ImportNativeRow = typeof ImportNativeRowSchema.Type;
+
+/**
+ * Applies native catalog rows in order in one transaction, each as if it were a command of its own at the revision the
+ * row before it left. It stops at the first row that cannot be applied: the rows before it are saved and answered (one
+ * result per saved row), and that row refuses the command only when it is the first one.
+ */
+export const ApplyImportNativeRowsCommandSchema = Schema.TaggedStruct('ImportNativeRows', {
+  rows: Schema.NonEmptyArray(ImportNativeRowSchema),
 });
 
 const ApplyUpdateProductCommandSchema = Schema.TaggedStruct('UpdateProduct', {
@@ -673,6 +696,7 @@ export const MerchandiseCommandSchema = Schema.Union([
   ConfigureFeedCommandSchema,
   ApplyConfigureStorefrontCatalogCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
+  ApplyImportNativeRowsCommandSchema,
   ApplyCreateProductCommandSchema,
   /** Edits one storefront category; appends a history entry. A renamed category also renames its products' `category`. */
   ApplyUpdateCategoryCommandSchema,

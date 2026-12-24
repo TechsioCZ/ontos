@@ -83,7 +83,8 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     },
     ResetDemoData: 'hidden',
     SaveCustomerCarts: 'hidden',
-    // The Symmy connector's source upsert: integration-only, never an agent tool.
+    // The Symmy connector's native import and source upsert: integration-only, never agent tools.
+    ImportNativeRows: 'hidden',
     RestoreProduct: 'hidden',
     SetMarketProductOffers: {
       agentProposalOnly: true,

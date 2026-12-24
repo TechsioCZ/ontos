@@ -9,7 +9,7 @@ import { AdmitSymmyJobPayloadSchema } from '../shared/domain/symmy-job-admission
 import { admitSymmyJobAction } from '../src/actions/admit-symmy-job.action.ts';
 import { symmyJobOperationFactory } from '../src/auth/symmy-job-operation-factory.ts';
 import { SymmyJobStoreError } from '../src/persistence/symmy-job-store.ts';
-import type { SymmyAdmissionRefusal } from '../shared/domain/symmy-admission-refusal.ts';
+import type { SymmyAdmissionRefusal } from '@app/shared-contracts/symmy';
 import {
   prepareSymmyCustomerIntakePrivacy,
   SymmyPreparedCustomerIntake,

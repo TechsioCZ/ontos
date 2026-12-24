@@ -47,9 +47,10 @@ interface CategoryRowStub {
   tenantId: string;
 }
 
-const categoryReadQuery = (rows: CategoryRowStub[]) => ({
-  where: () => ({ limit: () => Effect.succeed([rows.shift()]) }),
-});
+const categoryReadQuery = (rows: CategoryRowStub[]) => {
+  const limit = () => Effect.succeed([rows.shift()]);
+  return { where: () => ({ for: () => ({ limit }), limit }) };
+};
 
 const moveTransaction = (current: CategoryRowStub, snapshot: CategoryRowStub[]) => {
   let categoryReads = 0;

@@ -1468,17 +1468,24 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         installScope(transaction, scope, options.databaseIdentities).pipe(Effect.andThen(() => body(transaction))),
       ),
   });
-  /** Holds the source admission lock through the complete lookup/result preparation, then restores its typed outcome. */
+  /**
+   * Holds the source admission lock through the complete lookup/result preparation, then restores its typed outcome.
+   * The program receives the executor its invocation evidence is recorded with. Without a source workload that is the
+   * scoped executor. Under the fence it is a savepoint of the fence's own transaction, which installed and read back
+   * exactly this scope a statement earlier: transaction-local settings hold in a savepoint, so it installs nothing again.
+   */
   const withRegisteredSourceExecutionFence = <Value, Failure, Requirements>(
     scope: OperationalScope,
-    program: Effect.Effect<Value, Failure, Requirements>,
+    program: (invocationScope: ActionInvocationScopeExecutor) => Effect.Effect<Value, Failure, Requirements>,
   ): Effect.Effect<Value, Failure | ActionTransactionError, Requirements> => {
     if (readVerifiedGatewayWorkload(scope) === undefined) {
-      return program;
+      return program(invocationScopeExecutor(scope));
     }
     return invocationScopeExecutor(scope)
       .transaction((transaction) =>
-        lockRegisteredSourceExecutionFence(transaction, scope).pipe(Effect.andThen(() => Effect.exit(program))),
+        lockRegisteredSourceExecutionFence(transaction, scope).pipe(
+          Effect.andThen(() => Effect.exit(program({ transaction: (body) => transaction.transaction(body) }))),
+        ),
       )
       .pipe(
         Effect.mapError((cause) =>
@@ -2196,6 +2203,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         actionTarget: Pick<ActionTransportMetadata, 'targetModuleKey' | 'targetResourceId' | 'targetResourceType'>,
         governedTransport: ActionTransportMetadata,
         scope: OperationalScope,
+        invocationScope: ActionInvocationScopeExecutor,
       ) {
         const normalizedPayload = yield* normalizeActionPayload(input.registration.descriptor.payloadSchema, payload);
         const privacyDispatch = readVerifiedGatewayPrivacyDispatch(scope);
@@ -2225,8 +2233,9 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               target: actionTarget,
             }),
         });
+        // The privacy dispatch decision above may install a scope of its own, so after it the scope is installed again.
         const invocation = yield* repository
-          .createOrResolveInvocation(invocationScopeExecutor(scope), {
+          .createOrResolveInvocation(privacyDispatch === undefined ? invocationScope : invocationScopeExecutor(scope), {
             actionKey: input.registration.descriptor.actionKey,
             idempotencyKey: transport.idempotencyKey,
             principal,
@@ -2292,8 +2301,27 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         return { invocation, normalizedPayload, parked: Option.none<ActionProposalAccepted>(), replay, requestHash };
       });
 
-      const prepareInvocation = (...invocationArguments: Parameters<typeof prepareInvocationInFence>) =>
-        withRegisteredSourceExecutionFence(invocationArguments[5], prepareInvocationInFence(...invocationArguments));
+      const prepareInvocation = (
+        ...[payload, principal, transport, actionTarget, governedTransport, scope]: readonly [
+          payload: PayloadSchema['Type'],
+          principal: TrustedPrincipalContext,
+          transport: ActionTransportMetadata,
+          actionTarget: ActionTransportTarget,
+          governedTransport: ActionTransportMetadata,
+          scope: OperationalScope,
+        ]
+      ) =>
+        withRegisteredSourceExecutionFence(scope, (invocationScope) =>
+          prepareInvocationInFence(
+            payload,
+            principal,
+            transport,
+            actionTarget,
+            governedTransport,
+            scope,
+            invocationScope,
+          ),
+        );
 
       const prepareInputAndContext = Effect.fn('ActionRuntime.prepareInputAndContext')(
         function* prepareInputAndContextEffect() {
@@ -4329,7 +4357,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             });
             return yield* mode.interrupted
               ? settleAndConfirm
-              : withRegisteredSourceExecutionFence(original.scope, settleAndConfirm);
+              : withRegisteredSourceExecutionFence(original.scope, () => settleAndConfirm);
           });
           const settled = yield* Effect.exit(settleAttempt);
           // A request that met its committed invocation keeps its own answer when the replay was refused

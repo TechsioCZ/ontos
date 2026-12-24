@@ -1,0 +1,284 @@
+/**
+ * The SQL one governed Action call costs its receiver whatever the Action does: every statement the Action runtime and
+ * its repository issue around an empty handler, for a verified gateway workload (an asynchronous job's owner call).
+ */
+import { NodeCrypto } from '@effect/platform-node';
+import { Cause, DateTime, Effect, Exit, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { expect, it } from 'effect-rstest';
+import { ConnectionError, SqlError } from 'effect/sql/SqlError';
+
+import { allowOwnerAuthorizationOverlay } from '../../src/access/enforcement/owner-overlay.ts';
+import { defineAction } from '../../src/actions/definition.ts';
+import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { makeActionRepository } from '../../src/actions/repository.ts';
+import { makeActionRuntime } from '../../src/actions/runtime.ts';
+import {
+  RegisteredGatewayWorkloadSchema,
+  preserveSystemPrincipalContextTrust,
+  readVerifiedGatewayWorkload,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
+import { makeModuleEntrypointGateway } from '../../src/modules/module-entrypoint-gateway.ts';
+import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
+import { makeModuleStateGate } from '../../src/modules/module-state-gate.ts';
+import { defineOntosModuleManifest } from '../../src/modules/manifest.ts';
+import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-registration.ts';
+import { makeScriptedBoundAccessGate } from '../../src/testing/access-gate.ts';
+import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
+import { fixtureActionAccess } from '../support/access-declaration-fixtures.ts';
+import { makeTestDatabase } from '../support/database.ts';
+import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { registeredGatewayRecoveryPrincipal } from '../support/registered-gateway-recovery.ts';
+
+const company = '00000000-0000-4000-8000-000000000002';
+const principalId = '00000000-0000-4000-8000-000000000003';
+const tenantId = '00000000-0000-4000-8000-000000000001';
+const actionInvocationId = '70000000-0000-4000-8000-000000000001';
+const compositionRevision = 'a'.repeat(64);
+const operationAt = DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2026-12-24T09:00:00.000Z')));
+
+const PayloadSchema = Schema.Struct({ amount: Schema.Finite });
+
+const action = defineAction(
+  {
+    accessDeclaration: fixtureActionAccess('core.shell'),
+    accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: 'fixed-cost.read.v1' },
+    actionKey: 'shell.fixed-cost.change',
+    auditProfile: 'standard',
+    domainErrorSchema: Schema.Never,
+    domainEvents: {},
+    entrypoint: defineSystemModuleEntrypoint({
+      access: 'write',
+      authorization: { kind: 'action_execution', provisioning: 'tenant_membership_default' },
+      entrypointKey: 'shell.fixed-cost.change',
+      moduleKey: 'core.shell',
+      role: 'action',
+    }),
+    idempotency: 'required',
+    legalEntityScope: 'optional',
+    owningModuleKey: 'core.shell',
+    payloadSchema: PayloadSchema,
+    policies: [],
+    resultSchema: Schema.Struct({ total: Schema.Finite }),
+    schemaVersion: '1',
+  },
+  (payload) => Effect.succeed({ total: payload.amount }),
+);
+
+const ownerRegistration = () => {
+  const base = makeModuleContractFixture({ appId: 'core-shell', moduleId: 'core.shell' }).manifest;
+  return defineVerticalRuntimeRegistration({
+    actions: [],
+    manifest: defineOntosModuleManifest({
+      ...base,
+      publicSurface: { ...base.publicSurface, actions: [], api: {}, components: {} },
+    }),
+    outboxWorkers: [],
+  });
+};
+
+/** A verified asynchronous job's principal, as the receiver holds it after it redeemed the job's assertion. */
+const workloadPrincipal = Effect.gen(function* makeWorkloadPrincipal() {
+  const recovered = registeredGatewayRecoveryPrincipal({
+    declarationKey: 'core.shell.write',
+    entrypointKey: 'shell.fixed-cost.change',
+    principalId,
+    requestHash: 'b'.repeat(64),
+    tenantId,
+    workloadKey: 'core.shell.source-write',
+  });
+  const { recovery: _recovery, ...fresh } = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)(
+    readVerifiedGatewayWorkload(recovered),
+  );
+  const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+    ...fresh,
+    legalEntityId: company,
+    legalEntityScope: 'optional',
+    originalOwnerBindingIncarnation: '60000000-0000-4000-8000-000000000006',
+    originalWorkloadBindingIncarnation: '60000000-0000-4000-8000-000000000005',
+    originalWorkloadKey: 'integration.source-admit',
+  });
+  const source = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+    authContextRef: recovered.authContextRef,
+    authMethod: 'system',
+    principalId,
+    tenantId,
+  });
+  return trustVerifiedGatewayPrincipalContext(source, compositionRevision, undefined, undefined, workload);
+});
+
+interface CallOptions {
+  /** The scripted answer of the source admission fence. */
+  readonly fenceOpen?: boolean;
+  /** The database refuses to insert the invocation. */
+  readonly insertFails?: boolean;
+}
+
+const runCall = Effect.fn(function* runCall(options: CallOptions = {}) {
+  const statements: string[] = [];
+  const installedScopes: (readonly unknown[])[] = [];
+  let requestHash = '';
+  const invocationRow = (status: string) => ({
+    action_invocation_id: actionInvocationId,
+    completed_at: null,
+    request_hash: requestHash,
+    status,
+    target_module_key: null,
+    target_resource_id: null,
+    target_resource_type: null,
+  });
+  const invocationRows = (text: string, params: readonly unknown[]) => {
+    if (text.startsWith('insert into "core"."action_invocations"')) {
+      requestHash = params.filter(Predicate.isString).find((value) => /^[\da-f]{64}$/u.test(value)) ?? '';
+      return options.insertFails === true
+        ? Effect.fail(new SqlError({ reason: new ConnectionError({ cause: new Error('insert refused') }) }))
+        : Effect.succeed([invocationRow('received')]);
+    }
+    if (text.startsWith('update "core"."action_invocations"')) {
+      return Effect.succeed(
+        text.includes('"committed_reply_json"')
+          ? [{ action_invocation_id: actionInvocationId }]
+          : [invocationRow('running')],
+      );
+    }
+    // The first lookup by idempotency key finds nothing; the later locked read finds the created row.
+    return Effect.succeed(text.includes('for update') ? [invocationRow('received')] : []);
+  };
+  const scopeRow = {
+    legal_entity_id: company,
+    operation_at: operationAt,
+    role: 'ontos_runtime',
+    tenant_id: tenantId,
+  };
+  const answer = (text: string, params: readonly unknown[]) => {
+    if (text.includes('"core"."action_invocations"')) {
+      return invocationRows(text, params);
+    }
+    if (text === 'select current_user::text as role') {
+      return Effect.succeed([{ role: 'ontos_runtime' }]);
+    }
+    if (text.includes('pg_advisory_xact_lock_shared')) {
+      return Effect.succeed([{ isolation: 'read committed', role: 'ontos_runtime' }]);
+    }
+    if (text.includes('application_composition_authority')) {
+      return Effect.succeed([{ phase: 'active', revision: compositionRevision, unexpired: true }]);
+    }
+    if (text.includes('lock_source_execution_fence')) {
+      return Effect.succeed([{ allowed: options.fenceOpen ?? true }]);
+    }
+    if (text.includes('lock_access_scope_fence')) {
+      return Effect.succeed([{ state: 'Ready' }]);
+    }
+    if (text.includes('"core"."access_scopes"')) {
+      return Effect.succeed([{ scope_id: '80000000-0000-4000-8000-000000000001' }]);
+    }
+    return Effect.succeed(text.includes('set_config') || text.includes('current_setting') ? [scopeRow] : []);
+  };
+  const executor = yield* makeTestDatabase(
+    (statement, params) => {
+      statements.push(statement);
+      if (statement.includes('set_config')) {
+        installedScopes.push(params);
+      }
+      return answer(statement, params);
+    },
+    { currentRole: null },
+  );
+  const principal = yield* workloadPrincipal;
+  const moduleStateGate = makeModuleStateGate({
+    getTenantModuleStates: () => Effect.succeed([]),
+    listActiveTenantModules: () => Effect.succeed([]),
+    listTenantModuleStates: () => Effect.succeed([]),
+  });
+  const runtime = makeActionRuntime(
+    { executor },
+    makeActionRepository(yield* SecureRandom.SecureRandom),
+    { checkActionPermission: () => Effect.succeed('allowed') },
+    {
+      resolve: ({ correlationId }) =>
+        Effect.succeed(
+          preserveSystemPrincipalContextTrust(principal, {
+            ...principal,
+            correlationId,
+            legalEntityId: company,
+          }),
+        ),
+    },
+    {
+      accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+      databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+      moduleEntrypointGateway: makeModuleEntrypointGateway(moduleStateGate),
+      moduleStateGate,
+      ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
+      ownerRegistration: ownerRegistration(),
+      resolveCompositionRevision: () => Effect.succeed(compositionRevision),
+    },
+  );
+  const exit = yield* Effect.exit(
+    runtime.runAction({
+      payload: { amount: 2 },
+      principal,
+      registration: action,
+      transport: { correlationId: 'fixed-cost', idempotencyKey: 'fixed-cost-1' },
+    }),
+  );
+  return { exit, installedScopes, statements };
+});
+
+const transactionOf = (statements: readonly string[], position: number) => {
+  const begins = statements.flatMap((statement, index) => (statement === 'BEGIN' ? [index] : []));
+  return statements.slice(begins[position], begins[position + 1]);
+};
+
+it.layer(NodeCrypto.layer)('The fixed SQL cost of one governed Action call', (suite) => {
+  suite.effect('records a job call under its source fence with one scope install, and reads nothing twice there', () =>
+    Effect.gen(function* fixedCostOfOneCall() {
+      const { exit, installedScopes, statements } = yield* runCall();
+      expect(Exit.isSuccess(exit)).toBe(true);
+      // Before, the invocation's savepoint read the connected role and installed the same scope again: 23 statements in
+      // all, 11 of them under the fence, with three scope installs.
+      expect(statements).toHaveLength(21);
+      const fenced = transactionOf(statements, 0);
+      expect(fenced).toHaveLength(9);
+      const order = [
+        'BEGIN',
+        'select current_user::text as role',
+        'set_config',
+        'lock_source_execution_fence',
+        'SAVEPOINT',
+        'select "action_invocation_id"',
+        'insert into "core"."action_invocations"',
+        'RELEASE SAVEPOINT',
+        'COMMIT',
+      ];
+      expect(fenced.map((statement, index) => statement.includes(order[index] ?? 'no statement'))).toEqual(
+        order.map(() => true),
+      );
+      // One install per transaction, each of exactly the call's own tenant and company.
+      expect(installedScopes).toEqual([
+        [tenantId, company],
+        [tenantId, company],
+      ]);
+    }),
+  );
+
+  suite.effect('records nothing when the source fence is closed', () =>
+    Effect.gen(function* closedFence() {
+      const { exit, statements } = yield* runCall({ fenceOpen: false });
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(statements.some((statement) => statement.includes('action_invocations'))).toBe(false);
+      expect(statements.at(-1)).toBe('ROLLBACK');
+    }),
+  );
+
+  suite.effect('keeps the savepoint: a refused invocation insert rolls back to it and answers its own failure', () =>
+    Effect.gen(function* refusedInsert() {
+      const { exit, statements } = yield* runCall({ insertFails: true });
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.filter(Cause.isFailReason) : [];
+      expect(failure.map(({ error }) => Predicate.isTagged(error, 'ActionInvocationPersistenceError'))).toEqual([true]);
+      expect(statements.some((statement) => statement.startsWith('ROLLBACK TO SAVEPOINT'))).toBe(true);
+      expect(statements.filter((statement) => statement === 'BEGIN')).toHaveLength(1);
+    }),
+  );
+});

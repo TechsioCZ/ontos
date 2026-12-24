@@ -43,13 +43,6 @@ export interface OutboxWorkerDescriptor<
 > {
   /** Owner-local background work is not a user capability and cannot declare catalog access. */
   readonly accessDeclaration?: never;
-  /**
-   * How many deliveries of this worker one polling loop handles at once. Defaults to 1: one delivery at a time, in
-   * claim order. A worker above 1 claims through that many lanes of its own, each exactly as another process would
-   * (`FOR UPDATE SKIP LOCKED`), so its deliveries have no order between them and its handler must be safe to run
-   * beside itself.
-   */
-  readonly concurrency?: number;
   readonly consumerModuleKey: Consumer;
   readonly entrypoint:
     | SystemModuleEntrypoint<'worker', 'background', Consumer, OwnerLocalBackgroundAuthorization>
@@ -246,9 +239,6 @@ export const defineOutboxWorker = <
     throw descriptorError('Core system workers must explicitly use tenant-wide owner database scope');
   }
   assertFiniteInteger(descriptor.leaseDurationMs, 1000, 3_600_000, 'leaseDurationMs');
-  if (descriptor.concurrency !== undefined) {
-    assertFiniteInteger(descriptor.concurrency, 1, 32, 'concurrency');
-  }
   if (descriptor.maxDeferralMs !== undefined) {
     assertFiniteInteger(descriptor.maxDeferralMs, 1, 90_000_000, 'maxDeferralMs');
   }

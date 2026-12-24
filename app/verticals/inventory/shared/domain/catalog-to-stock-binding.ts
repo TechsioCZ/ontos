@@ -327,6 +327,41 @@ const replaceBindingTarget = (
     ),
   );
 
+const bindUnboundMeaning = (
+  persistence: Pick<CatalogToStockBindingPersistence, 'findCurrentByStockItem' | 'insertCurrent'>,
+  options: {
+    readonly makeBindingId: () => string;
+    readonly now: EffectType.Effect<CatalogToStockBinding['effectiveFrom']>;
+  },
+  candidate: CatalogToStockBindingCandidate,
+) =>
+  persistence.findCurrentByStockItem(candidate.stockItem.stockItemRef).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => options.now,
+        onSome: (existing) =>
+          Effect.fail(rejected('STOCK_ITEM_ALREADY_BOUND', existing.bindingRef, existing.stockItemRef)),
+      }),
+    ),
+    Effect.flatMap((effectiveFrom) =>
+      Schema.decodeEffect(CatalogToStockBindingSchema)({
+        bindingRef: {
+          moduleId: 'commerce.inventory',
+          resourceId: options.makeBindingId(),
+          resourceType: 'commerce.inventory.catalog-to-stock-binding',
+          tenantId: candidate.catalogSelection.productRef.tenantId,
+        },
+        catalogSelection: candidate.catalogSelection,
+        effectiveFrom,
+        exactSelectionMeaning: candidate.exactSelectionMeaning,
+        revision: 1,
+        stockItemRef: candidate.stockItem.stockItemRef,
+        unitRef: candidate.stockItem.unitRef,
+      }).pipe(Effect.orDie),
+    ),
+    Effect.flatMap(persistence.insertCurrent),
+  );
+
 export const makeCatalogToStockBindingLifecycle = (
   persistence: CatalogToStockBindingPersistence,
   options: {
@@ -352,32 +387,11 @@ export const makeCatalogToStockBindingLifecycle = (
             rejected(existing.length === 1 ? 'SELECTION_MEANING_ALREADY_BOUND' : 'MULTIPLE_CURRENT_BINDINGS'),
           );
         }),
-        Effect.flatMap(() => persistence.findCurrentByStockItem(candidate.stockItem.stockItemRef)),
-        Effect.flatMap(
-          Option.match({
-            onNone: () => options.now,
-            onSome: (existing) =>
-              Effect.fail(rejected('STOCK_ITEM_ALREADY_BOUND', existing.bindingRef, existing.stockItemRef)),
-          }),
-        ),
-        Effect.flatMap((effectiveFrom) =>
-          Schema.decodeEffect(CatalogToStockBindingSchema)({
-            bindingRef: {
-              moduleId: 'commerce.inventory',
-              resourceId: options.makeBindingId(),
-              resourceType: 'commerce.inventory.catalog-to-stock-binding',
-              tenantId: candidate.catalogSelection.productRef.tenantId,
-            },
-            catalogSelection: candidate.catalogSelection,
-            effectiveFrom,
-            exactSelectionMeaning: candidate.exactSelectionMeaning,
-            revision: 1,
-            stockItemRef: candidate.stockItem.stockItemRef,
-            unitRef: candidate.stockItem.unitRef,
-          }).pipe(Effect.orDie),
-        ),
-        Effect.flatMap(persistence.insertCurrent),
+        Effect.flatMap(() => bindUnboundMeaning(persistence, options, candidate)),
       ),
+    /** For a caller that has read, in this transaction, that the meaning has no Current binding. */
+    establishUnbound: (candidate: CatalogToStockBindingCandidate) =>
+      validateCandidate(candidate).pipe(Effect.flatMap(() => bindUnboundMeaning(persistence, options, candidate))),
     correct: ({ candidate, evidence }: CatalogToStockBindingCorrectionInput) =>
       validateCandidate(candidate).pipe(
         Effect.flatMap(() =>

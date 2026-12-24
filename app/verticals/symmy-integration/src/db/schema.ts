@@ -24,6 +24,7 @@ import type {
   SymmyOwnerReceipt,
 } from '../../shared/domain/symmy-job-execution.ts';
 import { Schema } from 'effect';
+import type { SymmyPartRefusal } from '@app/shared-contracts/symmy';
 import type { SymmyKeptVariantSalesTerms } from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import { symmyJobPrivacyExecutions } from './symmy-job-privacy-schema.ts';
@@ -397,6 +398,12 @@ export const symmyImportJobs = symmyIntegrationSchema.table.withRLS(
     phase: text('phase', { enum: ['admitted'] }).notNull(),
     principalId: uuid('principal_id').notNull(),
     /**
+     * Why this part of a cut request was refused while other parts were admitted: a status and a fixed code, never an
+     * owner's text or a value of the request. Such a row pins no plan, runs nothing and stands for `refusedItems` rows.
+     */
+    refusal: jsonb('refusal').$type<SymmyPartRefusal>(),
+    refusedItems: integer('refused_items'),
+    /**
      * The caller's request this job is one part of. A request of any size is cut into jobs by OntOS; the job of part 0
      * is the one the caller polls, and its status is read from every part. Null for a request that is one job.
      */
@@ -423,8 +430,20 @@ export const symmyImportJobs = symmyIntegrationSchema.table.withRLS(
     check(
       'symmy_import_jobs_request_part_ck',
       sql`(${table.requestDigest} is null and ${table.requestPart} is null and ${table.requestParts} is null)
-        or (${table.requestDigest} ~ '^[0-9a-f]{64}$' and ${table.requestParts} >= 2
+        or (${table.requestDigest} is not null and ${table.requestPart} is not null and ${table.requestParts} is not null
+          and ${table.requestDigest} ~ '^[0-9a-f]{64}$' and ${table.requestParts} >= 2
           and ${table.requestPart} between 0 and ${table.requestParts} - 1)`,
+    ),
+    check(
+      'symmy_import_jobs_refusal_ck',
+      sql`(${table.refusal} is null and ${table.refusedItems} is null)
+        or (${table.refusal} is not null and ${table.refusedItems} is not null and ${table.refusedItems} >= 1
+          and ${table.requestPart} is not null and ${table.executionPlan} is null
+          and jsonb_typeof(${table.refusal}) = 'object'
+          and ${table.refusal} - array['reason', 'status'] = '{}'::jsonb
+          and coalesce(${table.refusal}->>'status', '') in ('conflict', 'denied', 'invalid')
+          and coalesce(${table.refusal}->>'reason', case when ${table.refusal}->>'status' = 'denied' then '' else 'none' end)
+            ~ '^[A-Za-z_]{1,64}$')`,
     ),
     foreignKey({
       columns: [table.tenantId, table.routeId],
@@ -511,6 +530,10 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
   (table) => [
     unique('symmy_job_effects_tenant_effect_uq').on(table.tenantId, table.effectId),
     unique('symmy_job_effects_item_key_uq').on(table.tenantId, table.jobId, table.itemId, table.effectKey),
+    // Whether a job still has an unsettled effect is asked of every part of a request, on each poll and callback.
+    index('symmy_job_effects_unsettled_ix')
+      .on(table.tenantId, table.jobId)
+      .where(sql`${table.state} <> 'settled'`),
     foreignKey({
       columns: [table.tenantId, table.jobId],
       foreignColumns: [symmyImportJobs.tenantId, symmyImportJobs.jobId],

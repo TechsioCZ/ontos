@@ -43,7 +43,9 @@ describe('Product create initial Variant history', () => {
             insert: (table: unknown) => ({
               values: (value: Record<string, unknown>) => {
                 writes.push([table, value]);
-                return Effect.succeed([]);
+                return Object.assign(Effect.succeed([]), {
+                  returning: () => Effect.succeed([{ createdAt: now, currentRevision: 1, updatedAt: now, ...value }]),
+                });
               },
             }),
             select: () => ({

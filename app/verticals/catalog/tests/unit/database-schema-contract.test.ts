@@ -1093,6 +1093,19 @@ it('identifies each discovery head and its grant scope', () => {
   }
 });
 
+it('indexes the reads every imported Product repeats, in a migration that only builds these indexes', () => {
+  const migration = readFileSync(
+    new URL('20261224122158_catalog-import-read-indexes/migration.sql', MIGRATION_ROOT),
+    'utf-8',
+  );
+  // A plain build takes a SHARE lock on its own table: reads go on, writes wait for the build.
+  expect(migration.split('--> statement-breakpoint\n').map((statement) => statement.trim())).toEqual([
+    'CREATE INDEX "catalog_source_correlations_product_idx" ON "catalog"."catalog_source_correlations" ("tenant_id","product_id");',
+    'CREATE INDEX "catalog_gtin_assignments_variant_idx" ON "catalog"."commercial_gtin_assignments" ("tenant_id","variant_id");',
+    'CREATE INDEX "catalog_sku_assignment_revisions_invocation_idx" ON "catalog"."commercial_sku_assignment_revisions" ("tenant_id","action_invocation_id");',
+  ]);
+});
+
 it('keys source epochs by tenant and indexes impacts by tenant, epoch and sequence', () => {
   const epochs = getTableConfig(searchSourceEpochs);
   expect(epochs.columns.map((column) => [column.name, column.notNull, column.primary])).toEqual([

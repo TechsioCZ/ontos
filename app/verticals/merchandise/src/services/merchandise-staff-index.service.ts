@@ -2,7 +2,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
 import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
 import { coreSearchHitTitle } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Layer, Match, Option } from 'effect';
+import { Effect, Layer, Match, Option, Predicate } from 'effect';
 
 import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
 import { MerchandisePersistenceUnavailable } from '../../shared/errors/merchandise-persistence-unavailable.ts';
@@ -119,6 +119,10 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       CreateProduct: () => ({ ...NOTHING, productIds: ids }),
       DeleteCategory: () => NOTHING,
       EditOrder: (value) => ({ ...NOTHING, orderIds: [value.id] }),
+      ImportNativeRows: ({ rows }) => ({
+        ...NOTHING,
+        productIds: ids.filter((_id, index) => !Predicate.isTagged(rows[index], 'CreateCategory')),
+      }),
       LinkOrderCustomer: (value) => ({ ...NOTHING, orderIds: [value.id] }),
       PlaceStorefrontOrder: () => ({ ...NOTHING, orderIds: ids }),
       RecordOrderErpImport: (value) => ({ ...NOTHING, orderIds: [value.orderId] }),

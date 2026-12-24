@@ -1,11 +1,9 @@
-import { NativeNewVariantsSchema, UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
-
 import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
+import { EntityIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Schema } from 'effect';
-import { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 import {
-  ApplyCommandPayloadSchema,
-  ApplyCreateCategoryCommandSchema,
+  ApplyCommandResultSchema,
+  ApplyImportNativeRowsCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
   ChangeProductImagesPayloadSchema,
   MerchandiseCommandPayloadSchema,
@@ -17,14 +15,8 @@ import {
  */
 export const ImportSourceCatalogPayloadSchema = Schema.Struct({
   command: Schema.Union([
-    Schema.TaggedStruct('CreateProduct', {
-      ...ApplyCommandPayloadSchema.fields.command.fields,
-      images: Schema.optionalKey(Schema.Array(ImportImageUrlSchema).check(Schema.isMaxLength(20))),
-      imageSrc: Schema.optionalKey(ImportImageUrlSchema),
-      variants: Schema.optionalKey(NativeNewVariantsSchema),
-    }),
-    UpdateNativeProductCommandSchema,
-    ApplyCreateCategoryCommandSchema,
+    /** The native catalog routes: any number of new products, versioned product edits and new categories. */
+    ApplyImportNativeRowsCommandSchema,
     /** Symmy products: one idempotent upsert per accepted import (product, price-only, stock-only) and the backfill. */
     ApplyUpsertSourceProductCommandSchema,
     Schema.TaggedStruct('ChangeProductImages', {
@@ -33,12 +25,27 @@ export const ImportSourceCatalogPayloadSchema = Schema.Struct({
     }),
   ]),
   expectedRevision: MerchandiseCommandPayloadSchema.fields.expectedRevision,
-  /** Binds every item receipt to the whole ordered source request, without changing its retry key. */
+  /** Binds every receipt to the whole ordered source request, without changing its retry key. */
   sourceRequestDigest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
 });
 export type ImportSourceCatalogPayload = typeof ImportSourceCatalogPayloadSchema.Type;
+
+/** What one saved row of `ImportNativeRows` left: its record, the catalog revision after it, an edit's new version. */
+export const ImportedNativeRowSchema = Schema.Struct({
+  entityId: EntityIdSchema,
+  revision: Schema.Int,
+  updatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+});
+export type ImportedNativeRow = typeof ImportedNativeRowSchema.Type;
+
+export const ImportSourceCatalogResultSchema = Schema.Struct({
+  ...ApplyCommandResultSchema.fields,
+  /** ImportNativeRows: the saved rows in request order; fewer than were sent when a later row was not saved. */
+  rows: Schema.optionalKey(Schema.Array(ImportedNativeRowSchema)),
+});
 export { QUANTITY_DECIMAL_PLACES } from '@app/merchandise-storefront-contracts/order-quantity';
-export { ApplyCommandResultSchema as ImportSourceCatalogResultSchema } from './apply-command.ts';
+export { ImportNativeRowSchema } from './apply-command.ts';
+export type { ImportNativeRow } from './apply-command.ts';
 export { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 export { MediaImageReferenceSchema, isMediaImageReference } from '@app/merchandise-storefront-contracts/product-images';
 

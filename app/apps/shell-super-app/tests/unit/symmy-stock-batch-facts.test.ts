@@ -141,8 +141,16 @@ const harness = (
       const payload = await Schema.decodeUnknownPromise(SourceStockPositionResolutionRequestSchema)(
         await request.clone().json(),
       );
+      // Inventory answers the first row and, in `furtherResolutions`, every further row of the same read.
+      const { furtherResolutions: _ignored, ...first } = options.response ?? resolved(payload.itemKey);
       return Response.json(
-        Schema.encodeSync(SourceStockPositionResolutionResponseSchema)(options.response ?? resolved(payload.itemKey)),
+        Schema.encodeSync(SourceStockPositionResolutionResponseSchema)({
+          ...first,
+          furtherResolutions: (payload.furtherRows ?? []).map(({ itemKey }) => {
+            const { furtherResolutions: _nested, ...further } = options.response ?? resolved(itemKey);
+            return further;
+          }),
+        }),
       );
     }
     if (options.admissionConflict === true) {
@@ -193,8 +201,8 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     Effect.gen(function* test() {
       const h = harness();
       yield* h.apply();
+      // Both keys travel in one Inventory read.
       expect(h.requests.map((request) => new URL(request.url).pathname.split('/').at(-1))).toEqual([
-        'source-stock-position-resolution',
         'source-stock-position-resolution',
         'admit-symmy-sync',
       ]);
@@ -218,7 +226,7 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
       );
       expect(payload.stock).toEqual(rows);
       // The admitting route has a company; Inventory still receives only Tenant authority.
-      expect(h.acquisitions).toEqual([{ audience: 'inventory' }, { audience: 'inventory' }]);
+      expect(h.acquisitions).toEqual([{ audience: 'inventory' }]);
     }),
   );
 
@@ -232,7 +240,14 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
           row('new-B'),
         ]),
       );
-      expect(h.requests.filter((request) => request.url.includes('/reads/'))).toHaveLength(2);
+      const reads = h.requests.filter((request) => request.url.includes('/reads/'));
+      expect(reads).toHaveLength(1);
+      const [read] = reads;
+      assert.isDefined(read);
+      const asked = yield* Effect.promise(() => read.clone().json()).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SourceStockPositionResolutionRequestSchema)),
+      );
+      expect([asked.itemKey, ...(asked.furtherRows ?? []).map(({ itemKey }) => itemKey)]).toEqual(['new-A', 'new-B']);
     }),
   );
 

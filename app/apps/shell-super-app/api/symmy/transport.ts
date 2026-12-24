@@ -6,8 +6,9 @@ import {
   SYMMY_FIXTURE_ROUTES,
   SYMMY_REST_PREFIX,
   SYMMY_ROUTES,
+  symmyRefusedItems,
 } from '@app/shared-contracts/symmy';
-import type { SymmyItemOutcome, SymmyRouteKey } from '@app/shared-contracts/symmy';
+import type { SymmyItemOutcome, SymmyPartRefusal, SymmyRouteKey } from '@app/shared-contracts/symmy';
 import {
   SymmyCustomerGroupRowsSchema,
   SymmyCustomerRowsSchema,
@@ -39,7 +40,7 @@ import { useEffectContext } from '@modern-js/bff-effect/context';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { HttpApiBuilder, HttpEffect } from '@modern-js/bff-effect/effect-edge';
-import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { Types } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
@@ -86,6 +87,7 @@ import {
   copySymmyJobOnCompleted,
   copySymmyProductsOnCommit,
   copySymmyStockToMerchandise,
+  renewSymmyCopyCredentials,
   scheduleSymmyMerchandiseCopy,
   symmyProductBatchCodes,
 } from './merchandise-copy.ts';
@@ -215,6 +217,8 @@ type FixtureApply = GroupApply | StockApply;
  * as a job under a key of its own; the job of part 0 answers for the whole request when it is polled.
  */
 interface RequestUnit {
+  /** Set to record that the owner refused this unit while it admitted others: nothing is admitted for it. */
+  readonly refusal?: SymmyPartRefusal;
   readonly requestPart?: {
     readonly index: number;
     readonly of: number;
@@ -795,6 +799,57 @@ const cutIntoUnits = <Row, Unit>(
   return EffectArray.isReadonlyArrayNonEmpty(cut) ? Option.some(cut) : Option.none();
 };
 
+type UnitProblem =
+  | SymmyIngressProblem
+  | typeof symmyFixtureIntentConflictProblem
+  | typeof symmyIdempotencyRequiredProblem;
+/** What a repeat of the same request may cure: a new credential, a rate limit that passed or an owner that is back. */
+const isRetryable = ({ status }: UnitProblem): boolean => status === 401 || status === 429 || status >= 500;
+/** The outcome of the rows of a unit refused for good, from the problem it answered. Never the problem's own text. */
+const unitRefusal = (problem: UnitProblem): SymmyPartRefusal =>
+  Match.value(problem).pipe(
+    Match.tag('SymmyRouteDeniedProblem', ({ reason }): SymmyPartRefusal => ({ reason, status: 'denied' })),
+    Match.tag('GatewayForbiddenProblem', (): SymmyPartRefusal => ({
+      reason: 'principal_not_allowed',
+      status: 'denied',
+    })),
+    Match.tag('SymmyFixtureIntentConflictProblem', (): SymmyPartRefusal => ({ status: 'conflict' })),
+    Match.tag('SymmyStockInputProblem', ({ reason }): SymmyPartRefusal => ({ reason, status: 'invalid' })),
+    Match.orElse((): SymmyPartRefusal => ({ status: 'invalid' })),
+  );
+
+/** A UUID that is always the same for one unit key, so a repeated request names its refused rows as before. */
+const unitIdOf = (idempotencyKey: ClientIdempotencyKey): string => {
+  const digest = bytesToHex(sha256(utf8ToBytes(idempotencyKey)));
+  return [
+    digest.slice(0, 8),
+    digest.slice(8, 12),
+    `5${digest.slice(12, 15)}`,
+    `8${digest.slice(15, 18)}`,
+    digest.slice(18, 30),
+  ].join('-');
+};
+
+/**
+ * Attempts every unit of a request, whatever the others answer, and gives their answers in request order. It fails
+ * with the first retryable problem, because the units already taken replay when the caller repeats the request, or
+ * with the first refusal when no unit was taken. Otherwise a failure left in the answers is a unit refused for good.
+ */
+const settleUnits = Effect.fn('SymmyIngress.settleUnits')(function* settleUnits<
+  Unit,
+  Answer,
+  Problem extends UnitProblem,
+>(
+  units: EffectArray.NonEmptyReadonlyArray<Unit>,
+  attempt: (unit: Unit) => Effect.Effect<Answer, Problem>,
+  concurrency: number,
+) {
+  const settled = yield* Effect.forEach(units, (unit) => Effect.result(attempt(unit)), { concurrency });
+  const problems = settled.flatMap((answer) => (Result.isFailure(answer) ? [answer.failure] : []));
+  const failing = problems.find(isRetryable) ?? (problems.length === settled.length ? problems[0] : undefined);
+  return failing === undefined ? EffectArray.zip(units, settled) : yield* Effect.fail(failing);
+});
+
 /** The jobs a durable request is admitted as, in request order. Only the public bodies are cut. */
 const submitUnits = (request: FixtureSubmit): EffectArray.NonEmptyReadonlyArray<FixtureSubmit> => {
   let cut = Option.none<EffectArray.NonEmptyReadonlyArray<FixtureSubmit>>();
@@ -834,7 +889,8 @@ const submitUnits = (request: FixtureSubmit): EffectArray.NonEmptyReadonlyArray<
 
 /**
  * A synchronous request of any size: its units are admitted under their own keys and answered as one list, in
- * request order. Rows that repeat a key keep their order, so such a request is admitted one unit after another.
+ * request order. When some units were applied and others refused for good, the rows of a refused unit answer its
+ * refusal. Rows that repeat a key keep their order, so such a request is admitted one unit after another.
  */
 const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUnits<Row>(
   ingress: typeof SymmyIngress.Service,
@@ -843,20 +899,27 @@ const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUni
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   rowKey: (row: Row) => string,
   unitOf: (rows: EffectArray.NonEmptyReadonlyArray<Row>, idempotencyKey: ClientIdempotencyKey) => FixtureApply,
+  /** Runs for the rows of every unit the owner applied, also when another unit fails the request. */
+  answeredRows: (rows: EffectArray.NonEmptyReadonlyArray<Row>) => Effect.Effect<void> = () => Effect.void,
 ) {
-  const cut = cutIntoUnits(requestKey, rows, symmySinglePlanItem, (unitRows, { idempotencyKey }) =>
-    unitOf(unitRows, idempotencyKey),
-  );
+  const cut = cutIntoUnits(requestKey, rows, symmySinglePlanItem, (unitRows, { idempotencyKey }) => ({
+    request: unitOf(unitRows, idempotencyKey),
+    unitId: unitIdOf(idempotencyKey),
+    unitRows,
+  }));
   if (Option.isNone(cut)) {
-    return yield* ingress.dispatch.apply(input);
+    return yield* ingress.dispatch.apply(input).pipe(Effect.tap(() => answeredRows(rows)));
   }
   const repeated = new Set(rows.map(rowKey)).size !== rows.length;
-  const answered = yield* Effect.forEach(
+  const settled = yield* settleUnits(
     cut.value,
-    (request) => ingress.dispatch.apply({ admission: input.admission, request }),
-    { concurrency: repeated ? 1 : UNIT_ADMISSION_CONCURRENCY },
+    ({ request, unitRows }) =>
+      ingress.dispatch.apply({ admission: input.admission, request }).pipe(Effect.tap(() => answeredRows(unitRows))),
+    repeated ? 1 : UNIT_ADMISSION_CONCURRENCY,
   );
-  const items = answered.flat();
+  const items = settled.flatMap(([{ unitId, unitRows }, answer]) =>
+    Result.isSuccess(answer) ? answer.success : symmyRefusedItems(unitId, unitRows.length, unitRefusal(answer.failure)),
+  );
   return EffectArray.isReadonlyArrayNonEmpty(items) ? items : yield* Effect.die('Invalid Symmy unit response');
 });
 
@@ -896,16 +959,16 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
         input.request.stock,
         symmyStockScopeKey,
         (stock, idempotencyKey) => ({ idempotencyKey, route: 'inventoryStockBatch', stock }),
+        // Accepted stock reaches "Produkty" and the shop at once: the products of its items are copied with
+        // Inventory's current on-hand. Each unit copies its own, so stock Inventory took is copied even when a later
+        // unit fails the request.
+        (stock) =>
+          copySymmyStockToMerchandise(
+            input.admission,
+            stock.map((row) => String(row.itemKey)),
+          ),
       )
   ).pipe(
-    // Accepted stock reaches "Produkty" and the shop at once: the products of its items are copied with Inventory's
-    // current on-hand.
-    Effect.tap(() =>
-      copySymmyStockToMerchandise(
-        input.admission,
-        input.request.stock.map((row) => String(row.itemKey)),
-      ),
-    ),
     Effect.flatMap((items) =>
       items.length === input.request.stock.length
         ? Effect.succeed({
@@ -919,11 +982,21 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
     ),
   ),
 );
-const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: FixtureInput<FixtureSubmit>) =>
-  Effect.forEach(
+/**
+ * Admits every unit of a durable request. When some units were admitted and others refused for good, the owner records
+ * each refusal under its unit's own key, so the request has every part and its status answers the refused rows too.
+ */
+const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: FixtureInput<FixtureSubmit>) => {
+  // A membership takes its place in its customer's lineage when it is admitted: those keep request order.
+  const concurrency = input.request.route === 'customerGroupCustomersBatch' ? 1 : UNIT_ADMISSION_CONCURRENCY;
+  const submit = (request: FixtureSubmit) =>
+    ingress.dispatch
+      .submit({ admission: input.admission, request })
+      .pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+  return settleUnits(
     submitUnits(input.request),
     (request) =>
-      ingress.dispatch.submit({ admission: input.admission, request }).pipe(
+      submit(request).pipe(
         // A products job: its products are copied the moment their owners commit the job's effects, polled or
         // not. Each unit is watched as the job it is, with the products it carries.
         Effect.tap((jobId) =>
@@ -932,18 +1005,32 @@ const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: Fixtur
             : Effect.void,
         ),
       ),
-    // A membership takes its place in its customer's lineage when it is admitted: those keep request order.
-    { concurrency: input.request.route === 'customerGroupCustomersBatch' ? 1 : UNIT_ADMISSION_CONCURRENCY },
+    concurrency,
   ).pipe(
-    // The job of the first unit is the caller's handle: its status is the whole request's.
+    Effect.flatMap((settled) =>
+      Effect.forEach(
+        settled,
+        ([request, answer]) =>
+          Match.value(answer).pipe(
+            Match.when(Result.isSuccess, ({ success }) => Effect.succeed(success)),
+            // Only a part of a larger request can be refused beside another one.
+            Match.orElse(({ failure }) =>
+              'requestPart' in request ? submit({ ...request, refusal: unitRefusal(failure) }) : Effect.fail(failure),
+            ),
+          ),
+        { concurrency },
+      ),
+    ),
+    // The first unit is the caller's handle, admitted or refused: its status is the whole request's.
     Effect.map(([jobId]) => ({ jobId, status: 'queued' as const })),
-    Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
-  ),
-);
+  );
+});
 const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureInput<FixturePoll>) =>
   ingress.dispatch.poll(input).pipe(
     // A status read must not launch a full catalogue rebuild. Product and price reads reconcile the catalogue;
     // a completed product job still flushes its targeted copy immediately.
+    // A poll carries current credentials: a copy that failed on stale ones picks up again with them.
+    Effect.tap(() => renewSymmyCopyCredentials(input.admission)),
     Effect.tap((state) => (state.phase === 'completed' ? copySymmyJobOnCompleted(input.request.id) : Effect.void)),
     Effect.map((state) => {
       const jobId = input.request.id;

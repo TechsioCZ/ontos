@@ -17,12 +17,9 @@ import {
   PartyContactPointPersistenceUnavailable,
 } from '../../shared/domain/contact-point-errors.ts';
 import { ContactPointTimestampSchema, PartyContactPointSchema } from '../../shared/domain/contact-point.ts';
-import type {
-  AddressPurposeTarget,
-  ContactPointProvenance,
-  PartyContactPoint,
-} from '../../shared/domain/contact-point.ts';
+import type { AddressPurposeTarget, ContactPointProvenance } from '../../shared/domain/contact-point.ts';
 import { endContactPointSourceRecord } from '../services/party-source-lifecycle.service.ts';
+import type { SourceContactPoint } from '../services/party-source-lifecycle.service.ts';
 import { PartyEvidenceInsufficient, PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type {
   PartyEvidenceInsufficientError,
@@ -80,7 +77,7 @@ type EndError =
 export interface Services {
   readonly end: (
     command: EndContactPointCommand,
-  ) => Effect.Effect<Readonly<{ changed: boolean; contactPoint: PartyContactPoint }>, EndError>;
+  ) => Effect.Effect<Readonly<{ changed: boolean; contactPoint: SourceContactPoint }>, EndError>;
 }
 
 const handleEndContactPoint = Effect.fn('EndContactPointAction.handleEndContactPoint')(function* endContactPoint(

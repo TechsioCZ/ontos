@@ -1,0 +1,271 @@
+// A native catalog import (`ImportNativeRows`) as its Action runs it on PostgreSQL: the runtime role, one transaction
+// per command, the products and their staff search entries committed together.
+import { DATABASE_POOLS, loadDatabaseConnectionPair, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
+import { CORE_SEARCH_STAFF_NO_EPOCH, CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/persistence-write';
+import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { asc, sql } from 'drizzle-orm';
+import { DateTime, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
+import { assert, expect, it } from 'effect-rstest';
+
+import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
+import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
+import type { ImportNativeRowSchema } from '../../shared/actions/apply-command.ts';
+import {
+  ImportedNativeRowSchema,
+  ImportSourceCatalogResultSchema,
+} from '../../shared/actions/import-source-catalog.ts';
+import { catalogHeads, categories, products, productVariants } from '../../src/database/schema.ts';
+import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
+import { merchandiseStaffTarget } from '../../src/services/merchandise-staff-index.service.ts';
+import { whereScope } from '../../src/services/merchandise-store.ts';
+import { persistenceService, prepareCommandTax } from '../../src/services/persistence.service.ts';
+import { TaxRateSource } from '../../src/services/tax-rates.ts';
+import { merchandiseManifest } from '../../vertical.manifest.ts';
+import { TEST_TAX_BOOK } from '../support/tax-fixtures.ts';
+
+const ENROLLMENT = defineDatabaseIdentityEnrollment([]);
+const registrations = projectOntosStaffSearchRegistrations(merchandiseManifest) ?? [];
+const staffWriters = makeCoreSearchStaffWriters({ registrations, writerModuleKey: 'demo.merchandise' });
+const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+
+const decodeResult = Schema.decodeUnknownEffect(
+  Schema.toType(
+    Schema.Struct({ ...ImportSourceCatalogResultSchema.fields, rows: Schema.Array(ImportedNativeRowSchema) }),
+  ),
+);
+
+type Row = typeof ImportNativeRowSchema.Encoded;
+const create = (sku: string): Row => ({
+  _tag: 'CreateProduct',
+  active: true,
+  category: 'Import',
+  lowStockThreshold: 0,
+  name: `Šroub ${sku}`,
+  priceMinor: 1000,
+  sku,
+  taxClassificationCode: 'cz.vat.standard',
+  unit: 'ks',
+  variants: [
+    { attributes: 'M6', name: 'M6', priceMinor: 1000, sku: `${sku}-6` },
+    { attributes: 'M8', name: 'M8', priceMinor: 2000, sku: `${sku}-8` },
+  ],
+});
+
+const category = (id: string, parentId: string | null, slug = id): Row => ({
+  _tag: 'CreateCategory',
+  id,
+  name: id,
+  parentId,
+  position: 0,
+  slug,
+});
+
+const importFixture = Effect.gen(function* importFixture() {
+  const connections = yield* loadDatabaseConnectionPair();
+  const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
+  const owner = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+  const [tenantId, legalEntityId, principalId] = yield* Effect.all([nextId, nextId, nextId], { concurrency: 1 });
+  const tenantSlug = `native-rows-${tenantId}`;
+  yield* owner.executor.execute(
+    sql`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+      values (${tenantId}::uuid, ${tenantSlug}, 'Native rows', 'active', 'cs')`,
+  );
+  yield* owner.executor.execute(
+    sql`insert into core.legal_entities
+        (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+      values (${legalEntityId}::uuid, ${tenantId}::uuid, 'Native rows s.r.o.', 'CZ', ${legalEntityId}, 'active')`,
+  );
+  yield* owner.executor.transaction((transaction) =>
+    provisionOntosSearchStaffCorpus(transaction, { moduleKey: 'demo.merchandise', registrations, tenantId }),
+  );
+  const tenant: OperationalScope = {
+    ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+      authContextRef: 'job:merchandise-native-rows-postgres:run:1',
+      authMethod: 'system',
+      principalId,
+      tenantId,
+    }),
+    correlationId: 'merchandise-native-rows-postgres',
+  };
+  const company: OperationalScope = { ...tenant, legalEntityId };
+  const store = { legalEntityId, tenantId };
+  const writers = yield* staffWriters;
+  const inScope = <Value, Failure>(
+    scope: OperationalScope,
+    work: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, CoreSearchStaffWriters>,
+  ) =>
+    runtime.executor
+      .transaction((raw) => installOperationalScope(raw, scope, ENROLLMENT).pipe(Effect.orDie, Effect.flatMap(work)))
+      .pipe(Effect.provideService(CoreSearchStaffWriters, writers));
+  // The product unit serves before any product: the first build of an empty company.
+  yield* inScope(tenant, (transaction) =>
+    Effect.gen(function* firstBuild() {
+      const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
+      const { buildingEpoch } = yield* writer.changeEpoch({ kind: 'begin-first', unit: productStaffIndexUnit }, tenant);
+      yield* writer.changeEpoch(
+        {
+          expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
+          kind: 'flip',
+          nextEpoch: buildingEpoch ?? '',
+          unit: productStaffIndexUnit,
+        },
+        tenant,
+      );
+    }),
+  );
+  /** One Action invocation: the rows and their staff entries in one transaction. */
+  const importRows = Effect.fn('NativeRowsTest.importRows')(function* importRows(
+    rows: readonly [Row, ...Row[]],
+    expectedRevision: number,
+  ) {
+    const invocationId = yield* nextId;
+    const payload = Schema.decodeSync(MerchandiseCommandPayloadSchema)({
+      command: { _tag: 'ImportNativeRows', rows },
+      expectedRevision,
+    });
+    const tax = yield* prepareCommandTax(payload.command, company).pipe(
+      Effect.provideService(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
+    );
+    return yield* inScope(company, (transaction) =>
+      Effect.gen(function* invocation() {
+        const persistence = yield* persistenceService(transaction, {
+          prepared: {
+            actionInvocationId: invocationId,
+            payload,
+            tax,
+          },
+          scope: company,
+        });
+        const result = yield* persistence.apply(payload.command, expectedRevision, invocationId);
+        yield* persistence.writeStaffEntries(merchandiseStaffTarget(payload.command, result.entityIds));
+        return yield* decodeResult(result);
+      }),
+    );
+  });
+  const stored = inScope(company, (transaction) =>
+    Effect.gen(function* readStored() {
+      const [head] = yield* transaction.select().from(catalogHeads).where(whereScope(catalogHeads, store));
+      return {
+        categories: yield* transaction
+          .select({ hasChildren: categories.hasChildren, id: categories.id })
+          .from(categories)
+          .where(whereScope(categories, store))
+          .orderBy(asc(categories.ordinal)),
+        products: yield* transaction
+          .select({ id: products.id, name: products.name, sku: products.sku, updatedAt: products.updatedAt })
+          .from(products)
+          .where(whereScope(products, store))
+          .orderBy(asc(products.ordinal)),
+        revision: head?.revision ?? 0,
+        variants: yield* transaction
+          .select({ name: productVariants.name, sku: productVariants.sku })
+          .from(productVariants)
+          .where(whereScope(productVariants, store)),
+      };
+    }),
+  );
+  return { importRows, stored };
+});
+
+it.layer(services, { excludeTestServices: true })('native catalog rows on PostgreSQL', (suite) => {
+  suite.effect('saves many creates, then many versioned edits, each in one transaction', () =>
+    Effect.gen(function* manyRows() {
+      const { importRows, stored } = yield* importFixture;
+      const skus = Array.from({ length: 200 }, (_, index) => `S-${index}`);
+      const [first, ...others] = skus.map(create);
+      assert.ok(first);
+      const created = yield* importRows([first, ...others], 0);
+      expect(created.rows.map(({ revision }) => revision)).toEqual(skus.map((_, index) => index + 1));
+      const before = yield* stored;
+      expect(before.revision).toBe(200);
+      expect(created.revision).toBe(200);
+      expect(before.products.map(({ sku }) => sku)).toEqual(skus);
+      expect(before.products.map(({ id }) => id)).toEqual(created.rows.map(({ entityId }) => String(entityId)));
+      expect(before.variants).toHaveLength(400);
+
+      const edits = before.products.map(({ id, updatedAt }, index): Row => ({
+        _tag: 'UpdateNativeProduct',
+        expectedUpdatedAt: updatedAt.toISOString(),
+        id,
+        patch: { name: `Nový ${index}`, variants: [{ id: `${id}-v1`, name: 'M6 nerez' }] },
+      }));
+      const [firstEdit, ...otherEdits] = edits;
+      assert.ok(firstEdit);
+      const edited = yield* importRows([firstEdit, ...otherEdits], created.revision);
+      const after = yield* stored;
+      expect(edited.revision).toBe(400);
+      expect(after.revision).toBe(400);
+      expect(after.products.map(({ name }) => name)).toEqual(skus.map((_, index) => `Nový ${index}`));
+      expect(edited.rows.map(({ updatedAt }) => updatedAt && DateTime.formatIso(updatedAt))).toEqual(
+        after.products.map(({ updatedAt }) => updatedAt.toISOString()),
+      );
+      expect(after.variants.filter(({ name }) => name === 'M6 nerez')).toHaveLength(200);
+      expect(after.variants.filter(({ name }) => name === 'M8')).toHaveLength(200);
+
+      // The same edits again name versions the first run replaced: nothing is written twice.
+      expect(yield* importRows([firstEdit, ...otherEdits], edited.revision).pipe(Effect.flip)).toMatchObject({
+        code: 'merchandise_revision_conflict',
+      });
+      expect(yield* stored).toEqual(after);
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('saves the rows before a refused one, and nothing when the first is refused', () =>
+    Effect.gen(function* refusedRow() {
+      const { importRows, stored } = yield* importFixture;
+      const partial = yield* importRows([create('A'), create('B'), create('a-6'), create('C')], 0);
+      expect(partial.rows).toHaveLength(2);
+      const before = yield* stored;
+      expect(before.revision).toBe(2);
+      expect(before.products.map(({ sku }) => sku)).toEqual(['A', 'B']);
+      expect(yield* importRows([create('a-6'), create('C')], 2).pipe(Effect.flip)).toMatchObject({
+        reason: 'A product with this SKU already exists',
+      });
+      expect(yield* importRows([create('C')], 0).pipe(Effect.flip)).toMatchObject({
+        code: 'merchandise_revision_conflict',
+      });
+      expect(yield* stored).toEqual(before);
+
+      // Text the database cannot keep refuses its own row, never the rows before it.
+      for (const [index, sku] of ['nul\u0000', 'half\uD83D'].entries()) {
+        const kept = yield* importRows([create(`K-${index}`), create(sku)], 2 + index);
+        expect(kept.rows).toHaveLength(1);
+        expect(yield* importRows([create(sku)], kept.revision).pipe(Effect.flip)).toMatchObject({
+          code: 'merchandise_persistence_unavailable',
+        });
+      }
+      // An escaped backslash and a whole pair are ordinary text.
+      const ordinary = yield* importRows([create(String.raw`\u0000`), create('😀')], 4);
+      expect(ordinary.rows).toHaveLength(2);
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('saves a category tree and refuses an address another category holds', () =>
+    Effect.gen(function* categoryRows() {
+      const { importRows, stored } = yield* importFixture;
+      yield* importRows([category('a', null)], 0);
+      const tree = yield* importRows([category('b', 'a'), category('c', 'b'), category('d', 'a', 'c')], 1);
+      expect(tree.rows.map(({ entityId }) => String(entityId))).toEqual(['b', 'c']);
+      const after = yield* stored;
+      expect(after.revision).toBe(3);
+      expect(after.categories).toEqual([
+        { hasChildren: true, id: 'a' },
+        { hasChildren: true, id: 'b' },
+        { hasChildren: false, id: 'c' },
+      ]);
+      expect(yield* importRows([category('d', 'a', 'a')], 3).pipe(Effect.flip)).toMatchObject({
+        code: 'merchandise_category_slug_taken',
+      });
+      expect(yield* stored).toEqual(after);
+    }).pipe(Effect.scoped),
+  );
+});

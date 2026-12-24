@@ -1,7 +1,7 @@
 import { CatalogSelectionOwnerAssessmentResultSchema } from '@app/catalog/domain/catalog-selection-owner-contract';
 import type { CatalogSelectionOwnerAssessmentResult } from '@app/catalog/domain/catalog-selection-owner-contract';
 import { PriceSourceProvenanceSchema } from '@app/pricing-contracts/domain/price-source-provenance';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -9,6 +9,7 @@ import {
   DefinePriceRejected,
   applyPriceDefinition,
   defineSupersedingSameSource,
+  observeDefinePriceOwners,
 } from '../../src/actions/define-price.action.ts';
 import type { DefinePriceActionServices } from '../../src/actions/define-price.action.ts';
 import type { CommercialContextAssessment } from '../../src/integrations/commercial-context-evidence.ts';
@@ -720,6 +721,34 @@ describe('Define Price Action', () => {
         outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD',
         reason: 'DUPLICATE_CORRELATION_HELD',
       });
+    }),
+  );
+
+  it.effect('asks Catalog and Commerce Market about one Price at the same time and keeps each answer', () =>
+    Effect.gen(function* askOwnersTogether() {
+      let running = 0;
+      let mostRunning = 0;
+      const answer = <Value>(value: Value) =>
+        Effect.gen(function* ownerCall() {
+          running += 1;
+          mostRunning = Math.max(mostRunning, running);
+          yield* Effect.yieldNow;
+          running -= 1;
+          return value;
+        });
+      const outage = new PricingCommercialContextUnavailable({
+        code: 'pricing_commercial_context_unavailable',
+        reason: 'Commerce Market did not answer',
+        retryable: true,
+      });
+
+      const observed = yield* observeDefinePriceOwners({
+        commercialContext: answer('market').pipe(Effect.andThen(Effect.fail(outage))),
+        selection: answer('catalog'),
+      });
+
+      expect(mostRunning).toBe(2);
+      expect(observed).toEqual({ commercialContext: Result.fail(outage), selection: Result.succeed('catalog') });
     }),
   );
 

@@ -103,9 +103,21 @@ export interface InventorySourceImportServiceDependencies {
   ) => EffectType.Effect<StockPositionOnHandEvidence['_tag'], InventorySourceImportUnavailable>;
 }
 
-/** An accepted observation, or a repeat of one, is what the source says the Position holds now. */
-const statesCurrentFigure = ({ status }: InventorySourceImportOutcome): boolean =>
-  status === 'ACCEPTED' || status === 'DUPLICATE';
+/**
+ * An accepted observation is what the source says the Position holds now, and so is a repeat of the newest accepted
+ * one. A repeat of an older one is not: the source has said something else since, which the Position keeps.
+ */
+const statesCurrentFigure = (
+  { status }: InventorySourceImportOutcome,
+  proposal: InventorySourceAssertionProposal,
+  acceptedHistory: readonly InventorySourceImportLedgerEntry[],
+): boolean =>
+  status === 'ACCEPTED' ||
+  (status === 'DUPLICATE' &&
+    acceptedHistory.every(
+      (accepted) =>
+        compareInventorySourceOrdering(proposal.orderingEvidence, accepted.proposal.orderingEvidence) !== 'OLDER',
+    ));
 
 const unavailable = (cause?: unknown) => {
   const failure = new InventorySourceImportUnavailable({
@@ -209,7 +221,7 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
         outcome: finalized,
         proposal: input.proposal,
       });
-      if (statesCurrentFigure(recorded.outcome)) {
+      if (statesCurrentFigure(recorded.outcome, input.proposal, acceptedHistory)) {
         yield* dependencies.overwriteOnHand(input.proposal);
       }
       return recorded.outcome;
@@ -225,9 +237,10 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
     const persistedOutcome: InventorySourceImportOutcome | undefined = conflicting
       ? { assertionId: input.proposal.assertionId, reason: 'ASSERTION_ID_CONFLICT', status: 'REJECTED' }
       : existing?.outcome;
-    // The Position lock taken above holds the compared observation until this transaction ends.
+    // The Position lock taken above holds the compared observation until this transaction ends. A Position with no
+    // accepted observation has nothing to compare with.
     const settled =
-      persistedOutcome === undefined && input.skipUnchangedQuantity
+      persistedOutcome === undefined && input.skipUnchangedQuantity && acceptedHistory.length > 0
         ? Option.getOrUndefined(
             classifyUnchangedInventorySourceQuantity({
               acceptedHistory,
@@ -245,7 +258,7 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
         outcome,
         proposal: input.proposal,
       });
-      if (statesCurrentFigure(recorded.outcome)) {
+      if (statesCurrentFigure(recorded.outcome, input.proposal, acceptedHistory)) {
         yield* dependencies.overwriteOnHand(input.proposal);
       }
       return recorded.outcome;
@@ -284,7 +297,7 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
       outcome: finalized,
       proposal: input.proposal,
     });
-    if (statesCurrentFigure(recorded.outcome)) {
+    if (statesCurrentFigure(recorded.outcome, input.proposal, acceptedHistory)) {
       yield* dependencies.overwriteOnHand(input.proposal);
     }
     return recorded.outcome;

@@ -30,6 +30,19 @@ import { SymmyStockBatchRequestSchema } from '../../api/symmy/stock-batch-reques
 const accepted = <Request, Encoded>(schema: Schema.Codec<Request, Encoded>, body: typeof Schema.Json.Type) =>
   Result.isSuccess(Schema.decodeUnknownResult(schema, { onExcessProperty: 'error' })(body));
 
+const isObjectSchema = Schema.is(
+  Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)) }),
+);
+const isUnionSchema = Schema.is(Schema.Struct({ anyOf: Schema.Array(Schema.Unknown) }));
+
+/** The documented schema of one field of a route's JSON body, whichever member of a body union holds it. */
+const documentedBodyField = (path: string, field: string) => {
+  const body: unknown = symmyOpenApiDocument.paths[path]?.post?.requestBody?.content['application/json']?.schema;
+  return (isUnionSchema(body) ? body.anyOf : [body])
+    .filter(isObjectSchema)
+    .flatMap(({ properties }) => (properties[field] === undefined ? [] : [properties[field]]));
+};
+
 describe('Symmy API documentation', () => {
   it('documents requests the routes accept as they stand', () => {
     const { customerGroupsBatch, inventoryStockBatch, priceListPricesBatch, priceListsBatchUpsert, productsBatch } =
@@ -137,13 +150,49 @@ describe('Symmy API documentation', () => {
     }
     for (const path of ['/api/symmy/v1/categories/batch', '/api/symmy/v1/catalog/products/batch']) {
       expect(JSON.stringify(spec.paths[path]?.post?.requestBody)).toContain('expectedRevision');
-      expect(JSON.stringify(spec.paths[path]?.post?.requestBody)).toContain('"maxItems":16');
       expect(JSON.stringify(spec.paths[path]?.post?.responses)).toContain('200');
     }
     expect(JSON.stringify(spec.paths['/api/symmy/v1/products/media']?.post?.requestBody)).toContain('productId');
     expect(JSON.stringify(spec.paths['/api/symmy/v1/orders']?.get?.parameters)).toContain('limit');
     expect(spec.paths['/api/symmy/v1/orders/{id}']?.get?.responses).toHaveProperty('404');
     expect(JSON.stringify(spec.paths['/api/symmy/v1/catalog/revision']?.get?.responses)).toContain('revision');
+  });
+
+  it('documents every batch array without a limit on its rows', () => {
+    const batchArrays = [
+      [SYMMY_ROUTES.productsBatch.path, 'products'],
+      [SYMMY_ROUTES.inventoryStockBatch.path, 'stock'],
+      [SYMMY_ROUTES.customersBatch.path, 'customers'],
+      [SYMMY_ROUTES.customerGroupsBatch.path, 'customerGroups'],
+      [SYMMY_ROUTES.customerGroupCustomersBatch.path, 'customers'],
+      [SYMMY_ROUTES.priceListsBatchUpsert.path, 'priceLists'],
+      [SYMMY_ROUTES.priceListPricesBatch.path, 'prices'],
+      ['/api/symmy/v1/categories/batch', 'categories'],
+      ['/api/symmy/v1/catalog/products/batch', 'products'],
+      ['/api/symmy/v1/catalog/products/update-batch', 'products'],
+    ] as const;
+    for (const [path, field] of batchArrays) {
+      const arrays = documentedBodyField(path, field);
+      expect(arrays, path).toHaveLength(1);
+      expect(arrays[0], path).toMatchObject({ minItems: 1, type: 'array' });
+      expect(arrays[0], path).not.toHaveProperty('maxItems');
+    }
+  });
+
+  it('keeps the limits inside one row that the guide names', () => {
+    const [products] = documentedBodyField('/api/symmy/v1/catalog/products/batch', 'products');
+    expect(products).toMatchObject({
+      items: { properties: { images: { maxItems: 20 }, variants: { maxItems: 1000 } } },
+    });
+    const [customers] = documentedBodyField(SYMMY_ROUTES.customersBatch.path, 'customers');
+    const customer = {
+      properties: {
+        addresses: { maxItems: 10 },
+        contacts: { maxItems: 10 },
+        officialIdentifiers: { maxItems: 20 },
+      },
+    };
+    expect(customers).toMatchObject({ items: { anyOf: [customer, customer] } });
   });
 
   it('publishes the three ERP quantity thresholds on one active variant', () => {

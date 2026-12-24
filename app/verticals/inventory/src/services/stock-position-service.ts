@@ -117,6 +117,29 @@ const assertSelectedOwner = (
     ),
   );
 
+/** A new Current Position of `input`, not stored yet. */
+export const newStockPosition = Effect.fn('StockPositionService.newPosition')(function* newPosition(
+  input: CreateStockPositionInput,
+) {
+  const createdAt = DateTime.formatIso(yield* DateTime.now);
+  const crypto = yield* SecureRandom.SecureRandom;
+  const positionId = yield* crypto.uuidV4();
+  return yield* Schema.decodeEffect(StockPositionSchema)({
+    createdAt,
+    endedAt: null,
+    lifecycle: 'CURRENT',
+    onHand: input.onHand,
+    ref: {
+      moduleId: 'commerce.inventory',
+      resourceId: positionId,
+      resourceType: 'commerce.inventory.stock-position',
+      tenantId: input.scope.stockItemRef.tenantId,
+    },
+    revision: 1,
+    scope: input.scope,
+  }).pipe(Effect.mapError((cause) => invalid(input, cause)));
+});
+
 /**
  * Establishes one Current Stock Position for a CURRENT Stock Item and an ACTIVE Stock Location whose scope has
  * none, owned by the selected Inventory Backend configuration. The configuration, Item and Location are locked
@@ -137,23 +160,7 @@ export const stockPositionEstablishment = (
         reason: 'POSITION_SCOPE_ALREADY_CURRENT',
       });
     }
-    const createdAt = DateTime.formatIso(yield* DateTime.now);
-    const crypto = yield* SecureRandom.SecureRandom;
-    const positionId = yield* crypto.uuidV4();
-    const candidate = yield* Schema.decodeEffect(StockPositionSchema)({
-      createdAt,
-      endedAt: null,
-      lifecycle: 'CURRENT',
-      onHand: input.onHand,
-      ref: {
-        moduleId: 'commerce.inventory',
-        resourceId: positionId,
-        resourceType: 'commerce.inventory.stock-position',
-        tenantId: input.scope.stockItemRef.tenantId,
-      },
-      revision: 1,
-      scope: input.scope,
-    }).pipe(Effect.mapError((cause) => invalid(input, cause)));
+    const candidate = yield* newStockPosition(input);
     yield* assertSelectedOwner(backendConfigurationReader, candidate);
     return yield* persistence.create(candidate);
   });

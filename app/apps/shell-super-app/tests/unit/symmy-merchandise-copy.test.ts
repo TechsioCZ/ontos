@@ -11,14 +11,24 @@ import { ApplyUpsertSourceProductCommandSchema } from '@app/merchandise/contract
 import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
-import { Effect, Redacted, Schema } from 'effect';
+import type { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
+import { SymmyJobStatusRequestSchema } from '@app/symmy-integration/api/symmy-job-status';
+import { Console, Deferred, Effect, Layer, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
+import { LiveChangeHub } from '../../api/live-changes/hub.ts';
+import type { LiveChangeSink } from '../../api/live-changes/listener.ts';
 import {
+  copySymmyJobOnCompleted,
+  copySymmyProductsOnCommit,
   copySymmyProductsToMerchandise,
   copySymmyStockToMerchandise,
+  makeSymmyCopyProcess,
+  renewSymmyCopyCredentials,
   scheduleSymmyMerchandiseCopy,
+  SymmyCopyProcess,
+  SymmyMerchandiseCopyLive,
   symmyNetPricesOf,
   symmyStockObservations,
   symmyUpsertSourceProductCommand,
@@ -28,6 +38,7 @@ import {
   SymmyQualifiedReadIdSchema,
 } from '../../api/symmy/read-projection-contracts.ts';
 import type { SymmyIngressAdmission } from '../../api/symmy/transport.ts';
+import { symmyUnavailableProblem } from '../../api/symmy/contract.ts';
 import { projectSymmySourceProducts } from '../../api/symmy/source-read-projections.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -782,11 +793,25 @@ const ownedProducts = (count: number): OwnedProduct[] =>
     stock: '1',
   }));
 
+/** What a test makes of the owners' calls. */
+interface OwnerHooks {
+  /** Runs before each call to an owner (its audience). */
+  asked: (audience: string) => Effect.Effect<unknown>;
+  /** Whether the owner answers 503 to a read (the last segment of its path) or to the write of a product. */
+  refusesRead: (name: string) => boolean;
+  refusesWrite: (code: string) => boolean;
+  statusOf: (jobId: string) => typeof SymmyJobStatusResponseSchema.Encoded;
+}
+
 /**
  * Catalog, Pricing, Inventory and the shop over one set of products, counting what a copy asks Catalog for. Each
  * `catalogue` has its own product ids: a sweep leaves a product to the targeted copy of it this process made meanwhile.
  */
-const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
+const ownersOf = (
+  products: readonly OwnedProduct[],
+  catalogue: number,
+  legalEntityId: string | undefined = route.legalEntityId,
+) => {
   const productIdOf = (index: number) => uuidOf(3, catalogue * 10_000 + index);
   const unitRef = {
     moduleId: 'commerce.catalog',
@@ -811,6 +836,7 @@ const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
       policyRef: inventoryRef('source-provisioning-policy', 1),
       unitRef,
     },
+    legalEntityId,
   });
   const correlation = {
     issuerId: route.issuerId,
@@ -822,8 +848,15 @@ const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
   const catalogReads: { readonly named: number; readonly products: number }[] = [];
   const writes: { readonly code: string; readonly price: unknown; readonly sku: string; readonly stock: unknown }[] =
     [];
-  const twoWritten = Promise.withResolvers<null>();
-  const held = { entered: Promise.withResolvers<null>(), prices: false };
+  /** Requests per read or write, by the last segment of its path. */
+  const calls = new Map<string, number>();
+  const called = (name: string) => calls.get(name) ?? 0;
+  const hooks: OwnerHooks = {
+    asked: Effect.succeed,
+    refusesRead: () => false,
+    refusesWrite: () => false,
+    statusOf: (jobId) => ({ jobId, phase: 'admitted' }),
+  };
   const at0 = (variant: string) => products[Number(variant.slice(-12))];
 
   const catalogPage = (input: typeof CatalogSourceProductPageRequestSchema.Type) => {
@@ -930,7 +963,12 @@ const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
   });
   const answer = async (request: Request) => {
     const { pathname } = new URL(request.url);
+    const name = pathname.slice(pathname.lastIndexOf('/') + 1);
+    calls.set(name, called(name) + 1);
     const body: unknown = await request.json();
+    if (hooks.refusesRead(name)) {
+      return null;
+    }
     if (pathname.endsWith('/reads/catalog-source-product-page')) {
       return catalogPage(Schema.decodeUnknownSync(CatalogSourceProductPageRequestSchema)(body));
     }
@@ -939,13 +977,7 @@ const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
       return { scopes: [{ ...scope, unitId: unitRef.resourceId, unitQuantity: '1' }] };
     }
     if (pathname.endsWith('/reads/catalog-page-prices')) {
-      const page = pricePage(Schema.decodeUnknownSync(CatalogPagePricesRequestSchema)(body));
-      if (held.prices) {
-        held.prices = false;
-        held.entered.resolve(null);
-        return await Promise.withResolvers<null>().promise;
-      }
-      return page;
+      return pricePage(Schema.decodeUnknownSync(CatalogPagePricesRequestSchema)(body));
     }
     if (pathname.endsWith('/reads/catalog-variant-on-hand-page')) {
       return onHandPage(Schema.decodeUnknownSync(CatalogVariantOnHandPageRequestSchema)(body));
@@ -953,26 +985,36 @@ const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
     if (pathname.endsWith('/reads/symmy-variant-sales-terms')) {
       return { items: [] };
     }
+    if (pathname.endsWith('/reads/symmy-job-status')) {
+      return hooks.statusOf(Schema.decodeUnknownSync(SymmyJobStatusRequestSchema)(body).jobId);
+    }
     const { command } = Schema.decodeUnknownSync(UpsertWriteSchema)(body);
     const [variant] = command.variants;
     assert.isOk(variant);
+    if (hooks.refusesWrite(command.erpCode)) {
+      return null;
+    }
     writes.push({
       code: command.erpCode,
       price: variant.priceNetMinor,
       sku: variant.sku,
       stock: variant.stockOnHand,
     });
-    if (writes.length === 2) {
-      twoWritten.resolve(null);
-    }
     return { entityIds: ['native'], revision: 1 };
   };
-  const fakeFetch: typeof fetch = (input, init) => answer(new Request(input, init)).then((body) => Response.json(body));
+  const fakeFetch: typeof fetch = (input, init) =>
+    answer(new Request(input, init)).then((body) =>
+      body === null ? Response.json({ detail: 'Refused by the test' }, { status: 503 }) : Response.json(body),
+    );
   let identifiers = 0;
   const admission: SymmyIngressAdmission = {
     ...assertion('symmy-integration'),
-    acquireOwnerAssertion: ({ audience }) => Effect.succeed(assertion(audience)),
-    acquireRouteAssertion: () => Effect.succeed({ ...assertion('symmy-integration'), route: enrolled }),
+    acquireOwnerAssertion: ({ audience }) =>
+      Effect.suspend(() => hooks.asked(audience)).pipe(Effect.as(assertion(audience))),
+    acquireRouteAssertion: () => {
+      calls.set('route', called('route') + 1);
+      return Effect.succeed({ ...assertion('symmy-integration'), route: enrolled });
+    },
     newRequestIdentifier: Effect.sync(() => {
       identifiers += 1;
       return `owners-${String(identifiers)}`;
@@ -982,7 +1024,7 @@ const ownersOf = (products: readonly OwnedProduct[], catalogue: number) => {
     copySymmyProductsToMerchandise(admission, codes === undefined ? undefined : new Set(codes)).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
     );
-  return { admission, catalogReads, copy, fakeFetch, held, twoWritten, writes };
+  return { admission, called, catalogReads, copy, fakeFetch, hooks, writes };
 };
 
 it.effect('reads only the named product of a large catalogue, always with its current SKU, price and stock', () =>
@@ -1042,25 +1084,551 @@ it.effect('still pages through every product in a full sweep', () =>
   }),
 );
 
-it.effect('merges a stock import that lands while a copy is reading and writes only the newest stock', () => {
-  const products = ownedProducts(1200);
-  const owners = ownersOf(products, 5);
-  return Effect.gen(function* copyLateStock() {
-    owners.held.prices = true;
-    yield* copySymmyStockToMerchandise(owners.admission, ['P-0001-V1']);
-    yield* Effect.promise(() => owners.held.entered.promise);
-    for (const product of products.slice(1, 3)) {
-      product.stock = '8';
-    }
-    yield* copySymmyStockToMerchandise(owners.admission, ['P-0002-V1']);
-    yield* Effect.promise(() => owners.twoWritten.promise);
-    expect(owners.catalogReads).toEqual([
-      { named: 6, products: 1 },
-      { named: 12, products: 2 },
-    ]);
-    expect(owners.writes).toEqual([
-      { code: 'P-0001', price: 1000, sku: 'SKU-0001', stock: 8 },
-      { code: 'P-0002', price: 1000, sku: 'SKU-0002', stock: 8 },
-    ]);
-  }).pipe(Effect.provideService(FetchHttpClient.Fetch, owners.fakeFetch));
+/** Lets everything that waits for no clock run: requests, their answers and the fibers they wake. */
+const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 12 }), Effect.asVoid);
+const advance = (millis: number) => TestClock.adjust(millis).pipe(Effect.andThen(settle));
+/** Moves the clock second by second, with what each second starts run to its end. */
+const seconds = (count: number, each: Effect.Effect<void> = Effect.void) =>
+  each.pipe(Effect.andThen(advance(1000)), Effect.repeat({ times: count - 1 }));
+/** Runs what is under way until the condition holds, without moving the clock. */
+const until = (condition: () => boolean) => settle.pipe(Effect.repeat({ times: 5000, until: condition }));
+const codesOf = (written: readonly { readonly code: string }[]) => written.map(({ code }) => code);
+
+/** One Shell process: its own copies, the commits a test publishes to it, and what it logs as an error. */
+const shellProcess = Effect.fn('test.SymmyCopy.process')(function* shellProcess(
+  owners: ReturnType<typeof ownersOf>,
+  test: (shell: { readonly commit: Effect.Effect<void>; readonly errors: readonly string[] }) => Effect.Effect<void>,
+) {
+  const errors: string[] = [];
+  const quiet: Console.Console = Object.assign(Object.create(yield* Console.Console), {
+    error: (line: string) => {
+      errors.push(line);
+    },
+    log: () => null,
+  });
+  const sinks: LiveChangeSink[] = [];
+  const hub = Layer.mock(LiveChangeHub, {
+    follow: (sink) => Effect.sync(() => sinks.push(sink)).pipe(Effect.andThen(Effect.never)),
+  });
+  const commit = Effect.suspend(() =>
+    Effect.forEach(
+      sinks,
+      ({ publish }) =>
+        publish({ legalEntityId: route.legalEntityId ?? null, moduleKeys: ['commerce.catalog'], tenantId }),
+      { concurrency: 1, discard: true },
+    ),
+  );
+  yield* Effect.gen(function* runProcess() {
+    yield* Layer.build(SymmyMerchandiseCopyLive.pipe(Layer.provide(hub)));
+    yield* settle;
+    yield* test({ commit, errors });
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
+    Effect.provideService(FetchHttpClient.Fetch, owners.fakeFetch),
+    Effect.provideService(Console.Console, quiet),
+  );
 });
+
+/** What a call takes in the counted imports, by owner (ms); the copies' speed is measured against it. */
+const CALL_MS = new Map([
+  ['catalog', 200],
+  ['inventory', 100],
+  ['merchandise', 60],
+  ['pricing', 100],
+  ['symmy-integration', 50],
+]);
+const PER_JOB = 4;
+const EFFECTS = ['commerce.catalog', 'commerce.pricing', 'commerce.inventory'] as const;
+const JOB_MS = 16_000;
+const STEP_MS = 100;
+/** The jobs run four at a time, each for JOB_MS, and commit their effects wave after wave. */
+const startOf = (job: number) => Math.floor(job / 4) * JOB_MS + (job % 4) * 300;
+const settledAt = (product: number, effect: number) =>
+  startOf(Math.floor(product / PER_JOB)) +
+  ((effect * PER_JOB + (product % PER_JOB) + 1) / (EFFECTS.length * PER_JOB)) * JOB_MS;
+/** What a job's status says of one product `now`: an effect shows as settled 100 ms after its owner's commit. */
+const itemOf = (product: number, now: number) => {
+  const effectOf = (effect: number) => ({
+    effectId: uuidOf(2, product * EFFECTS.length + effect),
+    owner: EFFECTS[effect] ?? EFFECTS[0],
+    status: settledAt(product, effect) <= now - 100 ? ('accepted_change' as const) : ('waiting' as const),
+  });
+  return { effects: [effectOf(0), effectOf(1), effectOf(2)] as const, itemId: uuidOf(1, product) };
+};
+
+const statusesOf = ({ effects }: ReturnType<typeof itemOf>) => effects.map(({ status }) => status);
+
+/**
+ * One request of `jobs` products jobs, all registered at once. The status of its first job is the whole request's, as
+ * the integration answers it. `lags` is how long after its last effect each product held its imported price and stock.
+ */
+const countImport = Effect.fn('test.SymmyCopy.countImport')(function* countImport(jobs: number, catalogue: number) {
+  const products = ownedProducts(jobs * PER_JOB);
+  const owners = ownersOf(products, catalogue);
+  owners.hooks.asked = (audience) => Effect.sleep(CALL_MS.get(audience) ?? 0);
+  let now = 0;
+  owners.hooks.statusOf = (jobId) => {
+    const job = Number(jobId.slice(-12));
+    const first = job * PER_JOB;
+    const items = Array.from({ length: job === 0 ? products.length : PER_JOB }, (_, index) =>
+      itemOf(first + index, now),
+    );
+    const statuses = new Set(items.flatMap(statusesOf));
+    if (!statuses.has('accepted_change')) {
+      return { items, jobId, phase: 'admitted' };
+    }
+    return { items, jobId, phase: statuses.has('waiting') ? 'running' : 'completed_all' };
+  };
+  /** Commits what the owners settled in the last step; whether they settled anything. */
+  const settleEffects = () => {
+    let committed = false;
+    for (const [index, product] of products.entries()) {
+      for (const effect of EFFECTS.keys()) {
+        const settled = settledAt(index, effect);
+        if (settled > now - STEP_MS && settled <= now) {
+          committed = true;
+          product.price = effect === 1 ? '20' : product.price;
+          product.stock = effect === 2 ? '5' : product.stock;
+        }
+      }
+    }
+    return committed;
+  };
+  const register = (job: number) =>
+    copySymmyProductsOnCommit(
+      owners.admission,
+      uuidOf(8, job),
+      products.slice(job * PER_JOB, (job + 1) * PER_JOB).map(({ code, sku }) => [code, `${code}-V1`, sku]),
+    );
+  const lags = new Map<string, number>();
+  let noted = 0;
+  const noteWrites = () => {
+    for (const { code, price, stock } of owners.writes.slice(noted)) {
+      if (price === 2000 && stock === 5 && !lags.has(code)) {
+        lags.set(code, now - settledAt(Number(code.slice(2)), 2));
+      }
+    }
+    noted = owners.writes.length;
+  };
+  yield* shellProcess(owners, ({ commit, errors }) =>
+    Effect.gen(function* importProducts() {
+      yield* Effect.forEach(
+        Array.from({ length: jobs }, (_, job) => job),
+        register,
+        { concurrency: 6, discard: true },
+      );
+      yield* Effect.gen(function* stepImport() {
+        now += STEP_MS;
+        yield* advance(STEP_MS);
+        noteWrites();
+        if (settleEffects()) {
+          yield* commit;
+        }
+      }).pipe(Effect.repeat({ times: (startOf(jobs - 1) + JOB_MS + 15_000) / STEP_MS }));
+      expect(errors).toEqual([]);
+    }),
+  );
+  return { called: owners.called, lags: [...lags.values()], writes: owners.writes };
+});
+
+/** These tests step through minutes or hours of the test clock, or write thousands of products. */
+const LONG_TEST_MS = 60_000;
+
+it.effect(
+  'copies the products of 20 watched jobs once each, however many commits arrive',
+  () =>
+    Effect.gen(function* countSmallImport() {
+      const { called, lags, writes } = yield* countImport(20, 6);
+      // Before, measured with this same import: 1,040 writes, 337 status reads and 36 runs.
+      expect(writes).toHaveLength(80);
+      expect(new Set(codesOf(writes)).size).toBe(80);
+      expect(writes.every(({ price, stock }) => price === 2000 && stock === 5)).toBe(true);
+      expect(called('symmy-job-status')).toBeLessThanOrEqual(240);
+      expect(called('external-price-source-scopes')).toBeLessThanOrEqual(20);
+      expect(Math.max(...lags)).toBeLessThan(6000);
+    }),
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps up with 150 watched jobs whose owners commit for ten minutes',
+  () =>
+    Effect.gen(function* countLargeImport() {
+      const { called, lags, writes } = yield* countImport(150, 7);
+      // Before, measured with this same import: every run took all open jobs, 5 runs made 2,296 writes and 484 status
+      // reads, then every watch expired after two minutes and 472 of the 600 products never got their price and stock.
+      expect(lags).toHaveLength(600);
+      expect(Math.max(...lags)).toBeLessThan(6000);
+      expect(writes).toHaveLength(600);
+      // At most every 5 seconds the jobs under way and the next four in the queue: about seven reads per job.
+      expect(called('symmy-job-status')).toBeLessThanOrEqual(1150);
+      // One Catalog, price, stock and sales terms page per run, and nothing of a job that has not settled.
+      const runs = called('external-price-source-scopes');
+      expect(runs).toBeLessThanOrEqual(90);
+      for (const read of [
+        'catalog-source-product-page',
+        'catalog-page-prices',
+        'catalog-variant-on-hand-page',
+        'symmy-variant-sales-terms',
+      ]) {
+        expect(called(read), read).toBe(runs);
+      }
+      // Three route selections per run, and for the request at most one per unit admitted at once, not one per job.
+      expect(called('route') - 3 * runs).toBeLessThanOrEqual(6);
+    }),
+  LONG_TEST_MS,
+);
+
+const statusOf = (
+  jobId: string,
+  phase: 'admitted' | 'completed_all' | 'running',
+  ...products: readonly (readonly ['accepted_change' | 'waiting', 'accepted_change' | 'waiting'])[]
+): typeof SymmyJobStatusResponseSchema.Encoded => ({
+  items: products.map(([first, second], index) => ({
+    effects: [
+      { effectId: uuidOf(2, 2 * index), owner: 'commerce.catalog', status: first },
+      { effectId: uuidOf(2, 2 * index + 1), owner: 'commerce.pricing', status: second },
+    ],
+    itemId: uuidOf(1, index),
+  })),
+  jobId,
+  phase,
+});
+const queued = (jobId: string) => statusOf(jobId, 'admitted', ['waiting', 'waiting']);
+const completed = (jobId: string) => statusOf(jobId, 'completed_all', ['accepted_change', 'accepted_change']);
+const JOB = uuidOf(8, 1);
+
+it.effect(
+  'still copies the products of a job that waited 25 hours in the queue, and gives up aloud after 26',
+  () => {
+    const owners = ownersOf(ownedProducts(2), 8);
+    owners.hooks.statusOf = queued;
+    return shellProcess(owners, ({ commit, errors }) =>
+      Effect.gen(function* waitInQueue() {
+        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]);
+        yield* copySymmyProductsOnCommit(owners.admission, uuidOf(8, 2), [['P-0001']]);
+        yield* advance(60_000).pipe(Effect.repeat({ times: 25 * 60 }));
+        expect(owners.writes).toEqual([]);
+        owners.hooks.statusOf = (jobId) => (jobId === JOB ? completed(jobId) : queued(jobId));
+        yield* commit;
+        yield* seconds(61);
+        // Before: every watch ended after two minutes, and neither product was ever copied.
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+        expect(errors).toEqual([]);
+        yield* advance(60_000).pipe(Effect.repeat({ times: 60 }));
+        expect(errors).toEqual([expect.stringContaining(`job ${uuidOf(8, 2)} did not settle while it was watched`)]);
+        // A job that never moves costs one status read a minute.
+        expect(owners.called('symmy-job-status')).toBeLessThanOrEqual(2 * 26 * 60);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'copies the settled products of a running job at once and the changed ones of a job that stands still',
+  () => {
+    const owners = ownersOf(ownedProducts(3), 9);
+    owners.hooks.statusOf = (jobId) =>
+      statusOf(
+        jobId,
+        'running',
+        ['accepted_change', 'accepted_change'],
+        ['accepted_change', 'waiting'],
+        ['waiting', 'waiting'],
+      );
+    return shellProcess(owners, ({ commit }) =>
+      Effect.gen(function* standStill() {
+        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000'], ['P-0001'], ['P-0002']]);
+        yield* seconds(10);
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+        yield* seconds(600, commit);
+        // Ten minutes with a commit every second: the half-settled product once, nothing twice, few status reads.
+        expect(codesOf(owners.writes)).toEqual(['P-0000', 'P-0001']);
+        expect(owners.called('symmy-job-status')).toBeLessThanOrEqual(35);
+        owners.hooks.statusOf = completed;
+        // The poll of another part of the request: the watch looks at every job after its pause, not in a minute.
+        yield* copySymmyJobOnCompleted(uuidOf(8, 99));
+        yield* seconds(2);
+        expect(codesOf(owners.writes)).toEqual(['P-0000', 'P-0001', 'P-0001', 'P-0002']);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'copies the products of a job a poll found completed without asking for its status',
+  () => {
+    const owners = ownersOf(ownedProducts(2), 10);
+    owners.hooks.statusOf = queued;
+    return shellProcess(owners, () =>
+      Effect.gen(function* completeByPoll() {
+        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000'], ['P-0001']]);
+        yield* until(() => owners.called('symmy-job-status') === 1);
+        yield* copySymmyJobOnCompleted(JOB);
+        yield* until(() => owners.writes.length === 2);
+        yield* seconds(60);
+        expect(owners.writes).toHaveLength(2);
+        expect(owners.called('symmy-job-status')).toBe(1);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'asks past jobs that are stuck at the head of the queue',
+  () => {
+    const owners = ownersOf(ownedProducts(1), 11);
+    owners.hooks.statusOf = (jobId) => (jobId === JOB ? completed(jobId) : queued(jobId));
+    return shellProcess(owners, ({ commit }) =>
+      Effect.gen(function* passStuckJobs() {
+        yield* Effect.forEach(
+          [2, 3, 4, 5, 6],
+          (stuck) => copySymmyProductsOnCommit(owners.admission, uuidOf(8, stuck), [[`STUCK-${String(stuck)}`]]),
+          { concurrency: 1, discard: true },
+        );
+        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]);
+        yield* seconds(30, commit);
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'holds nothing back when the status of a job stays unreadable',
+  () => {
+    const owners = ownersOf(ownedProducts(1), 12);
+    owners.hooks.refusesRead = (name) => name === 'symmy-job-status';
+    owners.hooks.statusOf = completed;
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* copyWithoutStatus() {
+        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]);
+        yield* seconds(5);
+        expect(owners.writes).toEqual([]);
+        yield* seconds(5);
+        expect(owners.writes).toHaveLength(1);
+        expect(errors.at(-1)).toContain('are copied as they are');
+        owners.hooks.refusesRead = () => false;
+        yield* seconds(30);
+        expect(owners.writes).toHaveLength(2);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'cuts a stock import of 2,000 items into runs that read 100 products and write them before the next',
+  () => {
+    const products = ownedProducts(2000);
+    const owners = ownersOf(products, 13);
+    let readsBeforeFirstWrite = 0;
+    owners.hooks.refusesWrite = () => {
+      if (readsBeforeFirstWrite === 0) {
+        readsBeforeFirstWrite = [
+          'catalog-source-product-page',
+          'external-price-source-scopes',
+          'catalog-page-prices',
+          'catalog-variant-on-hand-page',
+          'symmy-variant-sales-terms',
+        ].reduce((count, read) => count + owners.called(read), 0);
+      }
+      return false;
+    };
+    return shellProcess(owners, () =>
+      Effect.gen(function* copyLargeStock() {
+        yield* copySymmyStockToMerchandise(
+          owners.admission,
+          products.map(({ code }) => `${code}-V1`),
+        );
+        yield* until(() => owners.writes.length >= 150);
+        // An item named again after its run is copied again, behind everything that waited before it.
+        const [first] = products;
+        assert.isOk(first);
+        first.stock = '9';
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000-V1']);
+        yield* until(() => owners.writes.length === 2001);
+        // Before: one run read all 2,000 products and their figures, 81 reads, before it wrote the first one.
+        expect(readsBeforeFirstWrite).toBe(5);
+        expect(owners.catalogReads).toEqual([
+          ...Array.from({ length: 20 }, () => ({ named: 600, products: 100 })),
+          { named: 6, products: 1 },
+        ]);
+        expect(owners.writes).toHaveLength(2001);
+        expect(new Set(codesOf(owners.writes)).size).toBe(2000);
+        expect(owners.writes.at(-1)).toEqual({ code: 'P-0000', price: 1000, sku: 'SKU-0000', stock: 9 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'copies again a product whose stock changes while a run is reading it',
+  () => {
+    const products = ownedProducts(3);
+    const owners = ownersOf(products, 14);
+    return shellProcess(owners, () =>
+      Effect.gen(function* copyLateStock() {
+        const released = yield* Deferred.make<true>();
+        owners.hooks.asked = (audience) => (audience === 'inventory' ? Deferred.await(released) : Effect.void);
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0001-V1']);
+        yield* until(() => owners.called('catalog-page-prices') === 1);
+        for (const product of products) {
+          product.stock = '8';
+        }
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0001-V1', 'P-0002-V1']);
+        yield* settle;
+        // The run under way is not started over: a company that imports all the time gets each run to its end.
+        expect(owners.catalogReads).toEqual([{ named: 6, products: 1 }]);
+        yield* Deferred.succeed(released, true);
+        yield* until(() => owners.writes.length === 3);
+        expect(owners.catalogReads).toEqual([
+          { named: 6, products: 1 },
+          { named: 12, products: 2 },
+        ]);
+        expect(owners.writes.slice(1)).toEqual([
+          { code: 'P-0001', price: 1000, sku: 'SKU-0001', stock: 8 },
+          { code: 'P-0002', price: 1000, sku: 'SKU-0002', stock: 8 },
+        ]);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'takes companies in turn, so a large import of one does not hold back another',
+  () => {
+    const products = ownedProducts(500);
+    const large = ownersOf(products, 15);
+    const small = ownersOf(products, 16, '33333333-2222-4222-8222-222222222222');
+    let largeWrites = 0;
+    small.hooks.refusesWrite = () => {
+      largeWrites = large.writes.length;
+      return false;
+    };
+    return shellProcess(large, () =>
+      Effect.gen(function* copyTwoCompanies() {
+        const released = yield* Deferred.make<true>();
+        large.hooks.asked = () => Deferred.await(released);
+        yield* copySymmyStockToMerchandise(
+          large.admission,
+          products.map(({ code }) => code),
+        );
+        yield* settle;
+        yield* copySymmyStockToMerchandise(small.admission, ['P-0001']).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, small.fakeFetch),
+        );
+        yield* settle;
+        yield* Deferred.succeed(released, true);
+        yield* until(() => large.writes.length === 500);
+        expect(large.writes).toHaveLength(500);
+        expect(small.writes).toHaveLength(1);
+        expect(largeWrites).toBe(100);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+const refusing = (owners: ReturnType<typeof ownersOf>): SymmyIngressAdmission => ({
+  ...owners.admission,
+  acquireOwnerAssertion: () => Effect.fail(symmyUnavailableProblem),
+});
+
+it.effect(
+  'keeps the products of a copy whose credentials stopped working until a newer request brings others',
+  () => {
+    const codes = codesOf(ownedProducts(300));
+    const owners = ownersOf(ownedProducts(300), 17);
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* renewCredentials() {
+        yield* copySymmyStockToMerchandise(refusing(owners), codes);
+        yield* until(() => errors.length > 0);
+        expect(errors.at(-1)).toContain('failed 1 times in a row, 300 products stay queued');
+        // One try after 5, 10, 20, 40, 80 and 160 seconds, not one per queued product.
+        yield* seconds(320);
+        expect(errors.at(-1)).toContain('failed 7 times in a row, 300 products stay queued');
+        expect(owners.writes).toEqual([]);
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000']);
+        yield* until(() => owners.writes.length === 300);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codes);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'continues a failing copy with the credentials of a request that only read',
+  () => {
+    const owners = ownersOf(ownedProducts(2), 18);
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* renewByRead() {
+        yield* copySymmyStockToMerchandise(refusing(owners), ['P-0000', 'P-0001']);
+        yield* until(() => errors.length > 0);
+        yield* renewSymmyCopyCredentials(owners.admission);
+        yield* until(() => owners.writes.length === 2);
+        expect(owners.writes).toHaveLength(2);
+        yield* settle;
+        // While copies work, a read changes nothing and selects no route.
+        const routes = owners.called('route');
+        yield* renewSymmyCopyCredentials(refusing(owners));
+        yield* settle;
+        expect(owners.called('route')).toBe(routes);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'copies again the one product Merchandise failed, and names it after the last try',
+  () => {
+    const owners = ownersOf(ownedProducts(3), 19);
+    owners.hooks.refusesWrite = (code) => code === 'P-0001';
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* retryOneProduct() {
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000', 'P-0001', 'P-0002']);
+        yield* seconds(700);
+        expect(codesOf(owners.writes).toSorted()).toEqual(['P-0000', 'P-0002']);
+        expect(owners.called('import-source-catalog')).toBe(2 + 8);
+        expect(errors.at(-1)).toContain(
+          'not copied whole after 8 tries, left to the next import or full sweep: [P-0001]',
+        );
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps every product queued while Merchandise takes none, and copies again without a stock answer',
+  () => {
+    const codes = codesOf(ownedProducts(200));
+    const owners = ownersOf(ownedProducts(200), 20);
+    owners.hooks.refusesWrite = () => true;
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* outliveOutage() {
+        yield* copySymmyStockToMerchandise(owners.admission, codes);
+        yield* seconds(1200);
+        expect(errors.some((line) => line.includes('left to the next import'))).toBe(false);
+        owners.hooks.refusesWrite = () => false;
+        owners.hooks.refusesRead = (name) => name === 'catalog-variant-on-hand-page';
+        yield* seconds(301);
+        expect(new Set(codesOf(owners.writes)).size).toBe(200);
+        expect(owners.writes.every(({ stock }) => stock === undefined)).toBe(true);
+        owners.hooks.refusesRead = () => false;
+        yield* seconds(301);
+        expect(codesOf(owners.writes.filter(({ stock }) => stock === 1)).toSorted()).toEqual(codes);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);

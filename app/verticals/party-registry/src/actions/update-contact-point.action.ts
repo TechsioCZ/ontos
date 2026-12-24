@@ -182,13 +182,13 @@ export const handleUpdateContactPoint = Effect.fn('UpdateContactPointAction.hand
         },
       });
     }
-    const { sourceReplayed, sourceUnchanged, ...contactPoint } = yield* context.services.update({
+    const { sourceReplayed, ...contactPoint } = yield* context.services.update({
       ...payload,
       acceptedByActionInvocationId: context.actionInvocationId,
       acceptedByPrincipalId: context.scope.principalId,
       change: persistenceChange(payload.change),
     });
-    if (sourceReplayed === true || sourceUnchanged === true) {
+    if (sourceReplayed === true || contactPoint.sourceChanged === false) {
       return contactPoint;
     }
     const eventContactPointRef =

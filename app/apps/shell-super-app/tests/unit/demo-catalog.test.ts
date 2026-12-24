@@ -23,6 +23,7 @@ import {
 } from '../../api/symmy/demo-catalog.ts';
 import type { SymmyDemoCatalogContext } from '../../api/symmy/demo-catalog.ts';
 import type { SymmySourceReadScope } from '../../api/symmy/source-read-projections.ts';
+import type { ImportSourceCatalogResultSchema } from '@app/merchandise/contracts/import-source-catalog';
 import { ImportSourceCatalogPayloadSchema } from '@app/merchandise/contracts/import-source-catalog';
 import { executeImportSourceCatalogWithAuthorization } from '@app/merchandise/apis/import-source-catalog-action/client';
 import {
@@ -30,7 +31,6 @@ import {
   ImportSourceCatalogActionCommitIndeterminateProblemSchema,
   ImportSourceCatalogActionConflictProblemSchema,
   ImportSourceCatalogActionForbiddenProblemSchema,
-  ImportSourceCatalogActionUnavailableProblemSchema,
 } from '@app/merchandise/apis/import-source-catalog-action';
 
 const product = {
@@ -45,6 +45,9 @@ const product = {
   unit: 'ks',
 };
 const sourceRequestDigest = 'a'.repeat(64);
+type OwnerCommand = typeof ImportSourceCatalogPayloadSchema.Type.command;
+const importedRow = (command: OwnerCommand) =>
+  Predicate.isTagged(command, 'ImportNativeRows') ? command.rows[0] : undefined;
 const scope: SymmySourceReadScope = {
   allowedOwnerOperations: [],
   issuerId: 'issuer-one',
@@ -155,9 +158,15 @@ it('the dedicated owner action cannot issue staff order, price, unversioned prod
     { _tag: 'ChangeOrderStatus', id: 'order', status: 'SHIPPED' },
     { _tag: 'ChangePrice', id: 'product', priceMinor: 1 },
     { _tag: 'UpdateProduct', id: 'product', patch: { name: 'Changed' } },
+    { _tag: 'ImportNativeRows', rows: [{ _tag: 'UpdateProduct', id: 'product', patch: { name: 'Changed' } }] },
+    { _tag: 'ImportNativeRows', rows: [] },
+    { _tag: 'CreateProduct', ...product },
     { _tag: 'ChangeProductImages', change: { _tag: 'Set', images: [] }, id: 'product' },
     { _tag: 'ChangeProductImages', change: { _tag: 'Remove', image: 'media:asset' }, id: 'product' },
-    { _tag: 'CreateProduct', ...product, images: ['media:another-products-asset'] },
+    {
+      _tag: 'ImportNativeRows',
+      rows: [{ _tag: 'CreateProduct', ...product, images: ['media:another-products-asset'] }],
+    },
   ]) {
     assert.equal(
       Schema.is(ImportSourceCatalogPayloadSchema)({ command, expectedRevision: 0, sourceRequestDigest }),
@@ -167,7 +176,7 @@ it('the dedicated owner action cannot issue staff order, price, unversioned prod
   }
   assert.equal(
     Schema.is(ImportSourceCatalogPayloadSchema)({
-      command: { _tag: 'CreateProduct', ...product },
+      command: { _tag: 'ImportNativeRows', rows: [{ _tag: 'CreateProduct', ...product }] },
       expectedRevision: 0,
       sourceRequestDigest,
     }),
@@ -176,7 +185,10 @@ it('the dedicated owner action cannot issue staff order, price, unversioned prod
 });
 
 it('the import action requires a SHA-256 source request digest', () => {
-  const payload = { command: { _tag: 'CreateProduct', ...product }, expectedRevision: 0 };
+  const payload = {
+    command: { _tag: 'ImportNativeRows', rows: [{ _tag: 'CreateProduct', ...product }] },
+    expectedRevision: 0,
+  };
   assert.equal(Schema.is(ImportSourceCatalogPayloadSchema)(payload), false);
   assert.equal(Schema.is(ImportSourceCatalogPayloadSchema)({ ...payload, sourceRequestDigest: 'not-a-digest' }), false);
 });
@@ -207,12 +219,17 @@ it('image uploads retain CoreMedia rendition byte and dimension bounds', () => {
 it.effect('real owner client sends native creates with bearer, idempotency and composition headers', () =>
   Effect.gen(function* ownerRequest() {
     const calls: Request[] = [];
+    const answer = {
+      entityIds: ['native-product-id'],
+      revision: 1,
+      rows: [{ entityId: 'native-product-id', revision: 1 }],
+    };
     const fetch: typeof globalThis.fetch = async (input, init) => {
       calls.push(new Request(input, init));
-      return Response.json({ entityIds: ['native-product-id'], revision: 1 });
+      return Response.json(answer);
     };
     const payload = Schema.decodeUnknownSync(ImportSourceCatalogPayloadSchema)({
-      command: { _tag: 'CreateProduct', ...product },
+      command: { _tag: 'ImportNativeRows', rows: [{ _tag: 'CreateProduct', ...product }] },
       expectedRevision: 0,
       sourceRequestDigest,
     });
@@ -235,7 +252,7 @@ it.effect('real owner client sends native creates with bearer, idempotency and c
     assert.equal(request.headers.get('idempotency-key'), 'source-scoped-intent');
     assert.equal(request.headers.get('x-ontos-composition-revision'), 'a'.repeat(64));
     assert.deepEqual(yield* Effect.promise(() => request.json()), payload);
-    expect(result).toEqual({ entityIds: ['native-product-id'], revision: 1 });
+    expect(result).toEqual(answer);
   }),
 );
 
@@ -269,7 +286,7 @@ it.effect('owner denial, already committed and uncertain commit stay failures, n
       }),
     ];
     const payload = Schema.decodeUnknownSync(ImportSourceCatalogPayloadSchema)({
-      command: { _tag: 'CreateProduct', ...product },
+      command: { _tag: 'ImportNativeRows', rows: [{ _tag: 'CreateProduct', ...product }] },
       expectedRevision: 0,
       sourceRequestDigest,
     });
@@ -303,9 +320,6 @@ it.effect(
         const request = new Request(input, init);
         const payload = Schema.decodeUnknownSync(ImportSourceCatalogPayloadSchema)(await request.json());
         calls.push({ ...payload, request });
-        if (Predicate.isTagged(payload.command, 'CreateCategory')) {
-          return Response.json({ entityIds: [payload.command.id], revision: calls.length });
-        }
         if (Predicate.isTagged(payload.command, 'ChangeProductImages')) {
           return Response.json({
             entityIds: ['owner-created-product'],
@@ -313,7 +327,13 @@ it.effect(
             revision: calls.length,
           });
         }
-        return Response.json({ entityIds: ['owner-created-product'], revision: calls.length });
+        const row = importedRow(payload.command);
+        const entityId = Predicate.isTagged(row, 'CreateCategory') ? row.id : 'owner-created-product';
+        return Response.json({
+          entityIds: [entityId],
+          revision: calls.length,
+          rows: [{ entityId, revision: calls.length }],
+        });
       };
       const withOwnerFetch = <A, E>(effect: Effect.Effect<A, E>) =>
         effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
@@ -349,18 +369,18 @@ it.effect(
       );
       const [firstCall, secondCall, thirdCall] = calls;
       assert.equal(calls.length, 3);
-      assert.equal(Predicate.isTagged(firstCall?.command, 'CreateCategory'), true);
-      assert.equal(Predicate.isTagged(secondCall?.command, 'CreateProduct'), true);
+      assert.ok(firstCall && secondCall);
       assert.equal(Predicate.isTagged(thirdCall?.command, 'ChangeProductImages'), true);
       assert.deepEqual(
         calls.map(({ expectedRevision }) => expectedRevision),
         [0, 1, 2],
       );
-      const [categoryCall, productCall] = calls;
-      assert.ok(Predicate.isTagged(categoryCall?.command, 'CreateCategory'));
-      assert.ok(Predicate.isTagged(productCall?.command, 'CreateProduct'));
-      assert.equal(productCall.command.categoryId, created.entityId);
-      assert.equal(Option.isNone(categoryCall.command.parentId), true);
+      const categoryRow = importedRow(firstCall.command);
+      const productRow = importedRow(secondCall.command);
+      assert.ok(Predicate.isTagged(categoryRow, 'CreateCategory'));
+      assert.ok(Predicate.isTagged(productRow, 'CreateProduct'));
+      assert.equal(productRow.categoryId, created.entityId);
+      assert.equal(Option.isNone(categoryRow.parentId), true);
       for (const { request } of calls) {
         assert.equal(request.headers.get('authorization'), 'Bearer fresh-company-assertion');
         assert.equal(
@@ -376,139 +396,277 @@ it.effect(
     }),
 );
 
-for (const kind of ['categories', 'products'] as const) {
-  it.effect(`${kind}: a partial batch resumes only for the original ordered request`, () =>
-    Effect.gen(function* idempotentBatch() {
-      const batch = (names: readonly string[], expectedRevision = 0, selected = context) =>
-        kind === 'categories'
-          ? executeSymmyDemoCategoriesBatch(
-              selected,
-              Schema.decodeUnknownSync(SymmyDemoCategoriesBatchRequestSchema)({
-                categories: names.map((name) => ({ code: name, name, slug: name })),
-                expectedRevision,
-              }),
-            )
-          : executeSymmyDemoProductsBatch(
-              selected,
-              Schema.decodeUnknownSync(SymmyDemoProductsBatchRequestSchema)({
-                expectedRevision,
-                products: names.map((name) => ({ ...product, name, sku: name })),
-              }),
-            );
-      const principal = Schema.decodeUnknownSync(
-        TrustedPrincipalContextSchema.mapFields(({ legalEntityId, principalId, tenantId }) => ({
-          legalEntityId,
-          principalId,
-          tenantId,
+const ownerPrincipal = Schema.decodeUnknownSync(
+  TrustedPrincipalContextSchema.mapFields(({ legalEntityId, principalId, tenantId }) => ({
+    legalEntityId,
+    principalId,
+    tenantId,
+  })),
+)({ ...scope, principalId: '33333333-3333-4333-8333-333333333333' });
+const problemResponse = (problem: { readonly status: number }) =>
+  Response.json(problem, { headers: { 'content-type': 'application/problem+json' }, status: problem.status });
+type OwnerAnswer = typeof ImportSourceCatalogResultSchema.Encoded;
+const refusal = (code: 'action_request_hash_conflict' | 'merchandise_lifecycle_conflict') =>
+  problemResponse(
+    ImportSourceCatalogActionConflictProblemSchema.make({
+      code,
+      detail: 'Refused',
+      status: 409,
+      title: 'Conflict',
+      type: 'https://ontos.dev/problems/action-request-hash-conflict',
+    }),
+  );
+const savedAt = (revision: number) => new Date(Date.UTC(2026, 11, 2) + revision).toISOString();
+type NativeRow = Extract<OwnerCommand, { readonly _tag: 'ImportNativeRows' }>['rows'][number];
+const rowName = (row: NativeRow | undefined) =>
+  Predicate.isTagged(row, 'UpdateNativeProduct') ? row.patch.name : row?.name;
+
+/**
+ * The owner behind the real HTTP client and the published payload codec, with the Action's own request hash: receipts
+ * by idempotency key, one company revision, and rows saved up to the first refused one.
+ */
+const nativeOwner = (initialRevision = 0) => {
+  const attempts: { hash: string; key: string; revision: number; rows: number }[] = [];
+  const receipts = new Map<string, { readonly answer: OwnerAnswer; readonly hash: string }>();
+  const saved: { readonly id: string; readonly name: string | undefined }[] = [];
+  const refusedNames = new Set<string>();
+  /** Calls (counted from one) whose answer is lost after the owner committed it. */
+  const lostAnswers = new Set<number>();
+  let revision = initialRevision;
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const payload = Schema.decodeUnknownSync(ImportSourceCatalogPayloadSchema)(await request.json());
+    const key = request.headers.get('idempotency-key') ?? '';
+    const hash = computeActionRequestHash({
+      actionKey: 'demo.merchandise.import-source-catalog',
+      normalizedPayload: Schema.encodeSync(ImportSourceCatalogPayloadSchema)(payload),
+      owningModuleKey: 'demo.merchandise',
+      principal: ownerPrincipal,
+      schemaVersion: '1',
+      target: {},
+    });
+    assert.ok(Predicate.isTagged(payload.command, 'ImportNativeRows'));
+    const { rows } = payload.command;
+    attempts.push({ hash, key, revision: payload.expectedRevision, rows: rows.length });
+    const previous = receipts.get(key);
+    if (previous !== undefined) {
+      return previous.hash === hash ? Response.json(previous.answer) : refusal('action_request_hash_conflict');
+    }
+    const end = rows.findIndex((row) => refusedNames.has(rowName(row) ?? ''));
+    const accepted = end === -1 ? rows : rows.slice(0, end);
+    if (accepted.length === 0 || payload.expectedRevision !== revision) {
+      return refusal('merchandise_lifecycle_conflict');
+    }
+    const answers = accepted.map((row) => {
+      revision += 1;
+      const entityId = Predicate.isTagged(row, 'CreateProduct') ? `product-${revision}` : row.id;
+      saved.push({ id: entityId, name: rowName(row) });
+      const answer = { entityId, revision };
+      return Predicate.isTagged(row, 'UpdateNativeProduct') ? { ...answer, updatedAt: savedAt(revision) } : answer;
+    });
+    const answer = { entityIds: answers.map(({ entityId }) => entityId), revision, rows: answers };
+    receipts.set(key, { answer, hash });
+    if (lostAnswers.delete(attempts.length)) {
+      return await Promise.reject(new TypeError('The connection was lost after the owner committed'));
+    }
+    return Response.json(answer);
+  };
+  const run = <A, E>(effect: Effect.Effect<A, E>) => effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  return { attempts, lostAnswers, refusedNames, run, saved };
+};
+const namesOf = (count: number) => Array.from({ length: count }, (_, index) => `row-${index}`);
+
+const nativeRoutes = {
+  categories: (names: readonly string[], expectedRevision = 0, selected = context) =>
+    executeSymmyDemoCategoriesBatch(
+      selected,
+      Schema.decodeUnknownSync(SymmyDemoCategoriesBatchRequestSchema)({
+        categories: names.map((name) => ({ code: name, name, slug: name })),
+        expectedRevision,
+      }),
+    ),
+  products: (names: readonly string[], expectedRevision = 0, selected = context) =>
+    executeSymmyDemoProductsBatch(
+      selected,
+      Schema.decodeUnknownSync(SymmyDemoProductsBatchRequestSchema)({
+        expectedRevision,
+        products: names.map((name) => ({ ...product, name, sku: name })),
+      }),
+    ),
+  updates: (names: readonly string[], expectedRevision = 0, selected = context) =>
+    executeSymmyDemoProductUpdates(
+      selected,
+      Schema.decodeUnknownSync(SymmyDemoProductUpdatesSchema)({
+        expectedRevision,
+        products: names.map((name) => ({
+          expectedUpdatedAt: '2026-12-01T10:00:00.000Z',
+          patch: { name },
+          productId: `id-${name}`,
         })),
-      )({ ...scope, principalId: '33333333-3333-4333-8333-333333333333' });
+      }),
+    ),
+} as const;
 
-      // Capture identities after the real HTTP client and the published owner payload codec.
-      // Stand in only for receipt storage/transport, not for the Action's request hash.
-      interface Receipt {
-        entityIds: string[];
-        revision: number;
-      }
-      const attempts: { hash: string; key: string; revision: number }[] = [];
-      const receipts = new Map<string, Receipt>();
-      let interruptSecond = true;
-      const fetch: typeof globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-        const payload = Schema.decodeUnknownSync(ImportSourceCatalogPayloadSchema)(await request.json());
-        const hash = computeActionRequestHash({
-          actionKey: 'demo.merchandise.import-source-catalog',
-          normalizedPayload: Schema.encodeSync(ImportSourceCatalogPayloadSchema)(payload),
-          owningModuleKey: 'demo.merchandise',
-          principal,
-          schemaVersion: '1',
-          target: {},
-        });
-        const key = request.headers.get('idempotency-key');
-        assert.ok(key !== null && key.length > 0);
-        const previous = attempts.find((attempt) => attempt.key === key);
-        attempts.push({ hash, key, revision: payload.expectedRevision });
-        if (previous !== undefined && previous.hash !== hash) {
-          return Response.json(
-            ImportSourceCatalogActionConflictProblemSchema.make({
-              code: 'action_request_hash_conflict',
-              detail: 'Request changed',
-              status: 409,
-              title: 'Conflict',
-              type: 'https://ontos.dev/problems/action-request-hash-conflict',
-            }),
-            { headers: { 'content-type': 'application/problem+json' }, status: 409 },
-          );
-        }
-        const saved = receipts.get(key);
-        if (saved !== undefined) {
-          return Response.json(saved);
-        }
-        if (payload.expectedRevision === 1 && interruptSecond) {
-          interruptSecond = false;
-          return Response.json(
-            ImportSourceCatalogActionUnavailableProblemSchema.make({
-              code: 'operation_context_unavailable',
-              detail: 'Try again',
-              retryable: true,
-              status: 503,
-              title: 'Unavailable',
-              type: 'https://ontos.dev/problems/operation-context-unavailable',
-            }),
-            { headers: { 'content-type': 'application/problem+json' }, status: 503 },
-          );
-        }
-        assert.equal(payload.expectedRevision, receipts.size);
-        const { command } = payload;
-        const receipt = {
-          entityIds: [Predicate.isTagged(command, 'CreateCategory') ? command.id : `product-${receipts.size}`],
-          revision: receipts.size + 1,
-        };
-        receipts.set(key, receipt);
-        return Response.json(receipt);
-      };
-      const withOwnerFetch = <A, E>(effect: Effect.Effect<A, E>) =>
-        effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-      const original = ['alpha', 'beta', 'gamma'];
-      const failure = yield* withOwnerFetch(batch(original).pipe(Effect.flip));
-      assert.equal(Predicate.isTagged(failure, 'ImportSourceCatalogActionUnavailableProblem'), true);
-      assert.equal(receipts.size, 1);
-      const [first, interrupted] = attempts;
-      assert.ok(first !== undefined && interrupted !== undefined && first.key !== interrupted.key);
-      for (const changed of [
-        original.slice(0, 1),
-        [...original, 'delta'],
-        ['alpha', 'gamma', 'beta'],
-        ['alpha', 'edited', 'gamma'],
-      ]) {
-        const start = attempts.length;
-        const conflict = yield* withOwnerFetch(batch(changed).pipe(Effect.flip));
-        assert.equal(Predicate.isTagged(conflict, 'ImportSourceCatalogActionConflictProblem'), true);
-        assert.equal(attempts.length, start + 1);
-        assert.equal(attempts[start]?.key, first.key);
-        assert.notEqual(attempts[start]?.hash, first.hash);
-        assert.equal(receipts.size, 1);
-      }
-      const start = attempts.length;
-      const result = yield* withOwnerFetch(batch(original));
-      assert.deepEqual(attempts.slice(start, start + 2), [first, interrupted]);
+for (const kind of ['categories', 'products', 'updates'] as const) {
+  const batch = nativeRoutes[kind];
+
+  it.effect(`${kind}: 500 rows cost three owner calls and are answered in request order`, () =>
+    Effect.gen(function* manyRows() {
+      const owner = nativeOwner(7);
+      const names = namesOf(500);
+      const result = yield* owner.run(batch(names, 7));
       assert.deepEqual(
-        result.items.map(({ entityId, revision }) => [entityId, revision]),
-        [...receipts.values()].map(({ entityIds, revision }) => [entityIds[0], revision]),
+        owner.attempts.map(({ revision, rows }) => [revision, rows]),
+        [
+          [7, 200],
+          [207, 200],
+          [407, 100],
+        ],
       );
-      assert.equal(result.revision, 3);
-      assert.equal(receipts.size, 3);
+      assert.deepEqual(
+        owner.saved.map(({ name }) => name),
+        names,
+      );
+      assert.deepEqual(
+        result.items.map(({ entityId, index, revision }) => [entityId, index, revision]),
+        owner.saved.map(({ id }, index) => [id, index, 8 + index]),
+      );
+      assert.equal(result.revision, 507);
+      expect(
+        Schema.encodeSync(SymmyDemoCatalogBatchResponseSchema)(result).items.map(({ updatedAt }) => updatedAt),
+      ).toEqual(result.items.map(({ revision }) => (kind === 'updates' ? savedAt(revision) : undefined)));
+    }),
+  );
 
-      // Original incident: extending even a fully successful one-item batch cannot append a write.
+  it.effect(`${kind}: a retry after a lost answer replays the saved calls and applies no row twice`, () =>
+    Effect.gen(function* lostAnswer() {
+      const owner = nativeOwner();
+      const names = namesOf(500);
+      owner.lostAnswers.add(2);
+      yield* owner.run(batch(names).pipe(Effect.flip));
+      assert.equal(owner.attempts.length, 2);
+      assert.equal(owner.saved.length, 400);
+      const result = yield* owner.run(batch(names));
+      assert.deepEqual(owner.attempts.slice(2, 4), owner.attempts.slice(0, 2));
+      assert.equal(owner.attempts.length, 5);
+      assert.deepEqual(
+        owner.saved.map(({ name }) => name),
+        names,
+      );
+      const again = yield* owner.run(batch(names));
+      assert.deepEqual(again, result);
+      assert.equal(owner.saved.length, 500);
+    }),
+  );
+
+  it.effect(`${kind}: the first refused row ends the request with every earlier row saved`, () =>
+    Effect.gen(function* refusedRow() {
+      const owner = nativeOwner();
+      const names = namesOf(500);
+      owner.refusedNames.add('row-250');
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const conflict = yield* owner.run(batch(names).pipe(Effect.flip));
+        assert.equal(Predicate.isTagged(conflict, 'ImportSourceCatalogActionConflictProblem'), true);
+        // The first call, the rows before the refused one, and the refused row first in a call of its own.
+        assert.equal(owner.attempts.length, 3 * (attempt + 1));
+        assert.equal(owner.saved.length, 250);
+      }
+      owner.refusedNames.clear();
+      const result = yield* owner.run(batch(names));
+      assert.equal(result.items.length, 500);
+      assert.deepEqual(
+        owner.saved.map(({ name }) => name),
+        names,
+      );
+    }),
+  );
+
+  it.effect(`${kind}: saved rows resume only for the original ordered request`, () =>
+    Effect.gen(function* changedRequest() {
+      const owner = nativeOwner();
+      const original = namesOf(201);
+      owner.refusedNames.add('row-200');
+      yield* owner.run(batch(original).pipe(Effect.flip));
+      const [first] = owner.attempts;
+      assert.ok(first);
+      const last = original.slice(0, 200);
+      for (const changed of [
+        last,
+        [...original, 'extra'],
+        [...original.slice(1), 'row-0'],
+        [...last, 'edited'],
+        ['edited', ...original.slice(1)],
+      ]) {
+        const start = owner.attempts.length;
+        const conflict = yield* owner.run(batch(changed).pipe(Effect.flip));
+        assert.equal(Predicate.isTagged(conflict, 'ImportSourceCatalogActionConflictProblem'), true);
+        assert.equal(owner.attempts.length, start + 1);
+        assert.equal(owner.attempts[start]?.key, first.key);
+        assert.notEqual(owner.attempts[start]?.hash, first.hash);
+        assert.equal(owner.saved.length, 200);
+      }
+      // Extending even a fully saved one-row request cannot append a write.
       const singleton = { ...context, idempotencyKey: 'completed-singleton' };
-      yield* withOwnerFetch(batch(['delta'], 3, singleton));
-      const startExtension = attempts.length;
-      const extension = yield* withOwnerFetch(batch(['delta', 'epsilon'], 3, singleton).pipe(Effect.flip));
+      yield* owner.run(batch(['delta'], 200, singleton));
+      const extension = yield* owner.run(batch(['delta', 'epsilon'], 200, singleton).pipe(Effect.flip));
       assert.equal(Predicate.isTagged(extension, 'ImportSourceCatalogActionConflictProblem'), true);
-      assert.equal(attempts.length, startExtension + 1);
-      assert.equal(receipts.size, 4);
+      assert.equal(owner.saved.length, 201);
     }),
   );
 }
+
+const variantsOf = (sku: string, count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    attributes: '',
+    name: `M${index}`,
+    priceMinor: 100,
+    sku: `${sku}-${index}`,
+  }));
+
+it.effect('a product counts its variants towards an owner call, and one heavier than a call goes alone', () =>
+  Effect.gen(function* heavyRows() {
+    const owner = nativeOwner();
+    yield* owner.run(
+      executeSymmyDemoProductsBatch(
+        context,
+        Schema.decodeUnknownSync(SymmyDemoProductsBatchRequestSchema)({
+          expectedRevision: 0,
+          products: [
+            { ...product, sku: 'light' },
+            { ...product, sku: 'heavy', variants: variantsOf('heavy', 1000) },
+            { ...product, sku: 'half', variants: variantsOf('half', 99) },
+            { ...product, sku: 'other-half', variants: variantsOf('other-half', 99) },
+            { ...product, sku: 'last' },
+          ],
+        }),
+      ),
+    );
+    assert.deepEqual(
+      owner.attempts.map(({ rows }) => rows),
+      [1, 1, 2, 1],
+    );
+  }),
+);
+
+it.effect('an owner answer that does not match the rows sent is never reported as saved', () =>
+  Effect.gen(function* mismatchedAnswers() {
+    const row = { entityId: 'id-row-0', revision: 1, updatedAt: savedAt(1) };
+    for (const answer of [
+      { entityIds: ['id-row-0'], revision: 1 },
+      { entityIds: [], revision: 0, rows: [] },
+      { entityIds: ['id-row-0'], revision: 2, rows: [row] },
+      { entityIds: ['other'], revision: 1, rows: [{ ...row, entityId: 'other' }] },
+      { entityIds: ['id-row-0'], revision: 1, rows: [{ entityId: 'id-row-0', revision: 1 }] },
+      { entityIds: ['id-row-0', 'more'], revision: 2, rows: [row, { ...row, entityId: 'more', revision: 2 }] },
+    ]) {
+      const fetch: typeof globalThis.fetch = async () => Response.json(answer);
+      const failure = yield* nativeRoutes
+        .updates(['row-0'])
+        .pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, fetch));
+      assert.equal(Predicate.isTagged(failure, 'SymmyUnavailableProblem'), true);
+    }
+  }),
+);
 
 it.effect('missing company or owner enrollment is refused before obtaining any assertion', () =>
   Effect.gen(function* forbiddenScope() {
@@ -724,7 +882,11 @@ it.effect('looks up by variant SKU and returns native versions for idempotent ed
           tenantId: scope.tenantId,
         });
       }
-      return Response.json({ entityIds: ['native'], revision: 8, updatedAt });
+      return Response.json({
+        entityIds: ['native'],
+        revision: 8,
+        rows: [{ entityId: 'native', revision: 8, updatedAt }],
+      });
     };
     const read = yield* readSymmyDemoCatalogRevision(context, { sku: 'ERP-V1' }).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fetch),
@@ -751,10 +913,15 @@ it.effect('looks up by variant SKU and returns native versions for idempotent ed
     expect(first.headers.get('idempotency-key')).toBe(retry.headers.get('idempotency-key'));
     expect(yield* Effect.promise(() => first.json())).toMatchObject({
       command: {
-        _tag: 'UpdateNativeProduct',
-        expectedUpdatedAt: nativeEdit.expectedUpdatedAt,
-        id: 'native',
-        patch: nativeEdit.patch,
+        _tag: 'ImportNativeRows',
+        rows: [
+          {
+            _tag: 'UpdateNativeProduct',
+            expectedUpdatedAt: nativeEdit.expectedUpdatedAt,
+            id: 'native',
+            patch: nativeEdit.patch,
+          },
+        ],
       },
       expectedRevision: 7,
     });

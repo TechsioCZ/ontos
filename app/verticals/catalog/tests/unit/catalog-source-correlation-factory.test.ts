@@ -4,7 +4,7 @@ import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { getTableColumns } from 'drizzle-orm';
-import { Effect, Option, Schema, Struct } from 'effect';
+import { Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -325,7 +325,7 @@ it.effect('keeps the source create immutable while Czech localized facts change 
             {
               currentProduct: reads.currentProduct,
               currentVariant: reads.currentVariant,
-              getCurrent: () => Effect.succeed(Option.some(result.product)),
+              products: () => Effect.succeed(new Map([[productId, result.product]])),
               rows: () => Effect.succeed([row]),
               variants: () => Effect.succeed([]),
             },
@@ -335,7 +335,7 @@ it.effect('keeps the source create immutable while Czech localized facts change 
             {
               ...pageServices,
               count: () => Effect.succeed(1),
-              getCurrent: () => Effect.succeed(Option.some(result.product)),
+              currentProducts: () => Effect.succeed(new Map([[productId, result.product]])),
               rows: () => Effect.succeed([row]),
               variantNames: () => Effect.succeed([]),
               variants: () => Effect.succeed([]),

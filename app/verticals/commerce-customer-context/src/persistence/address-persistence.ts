@@ -383,8 +383,33 @@ const profileValues = (profile: AddressBookProfile) =>
     profile.kind === 'COUNTERPARTY' ? profile.counterpartyRef.resourceId : null,
   ] as const;
 
+/**
+ * A stored address line carries no surrounding whitespace and an empty one is none, as its CHECK constraints require.
+ * A client's address book often pads its lines; sent as they are, they broke a constraint and the write answered
+ * "unavailable" on every retry. A required line that is only whitespace stays empty: the routine refuses it as invalid.
+ */
+const storedPostalAddress = (address: PostalAddress): PostalAddress => {
+  const stored = {
+    addressLine1: address.addressLine1.trim(),
+    city: address.city.trim(),
+    countryCode: address.countryCode,
+    postalCode: address.postalCode.trim(),
+  };
+  const addressLine2 = address.addressLine2?.trim() ?? '';
+  if (addressLine2 !== '') {
+    Object.assign(stored, { addressLine2 });
+  }
+  const region = address.region?.trim() ?? '';
+  if (region !== '') {
+    Object.assign(stored, { region });
+  }
+  return stored;
+};
+
 const postalJson = (origin: SavedAddressOrigin | undefined): PostalAddress | null =>
-  origin?.kind === 'COMMERCE_ONLY' ? (origin.postalAddress ?? null) : null;
+  origin?.kind === 'COMMERCE_ONLY' && origin.postalAddress !== undefined
+    ? storedPostalAddress(origin.postalAddress)
+    : null;
 
 const sourceFields = (origin: SavedAddressOrigin | undefined) => ({
   contactPointResourceId: origin?.kind === 'PARTY_BACKED' ? origin.contactPointRef.resourceId : null,

@@ -81,19 +81,28 @@ const handlerContext = <Services>(
 
 const makeStockItems = Effect.gen(function* makeStockItems() {
   const items = yield* Ref.make<ReadonlyMap<string, StockItem>>(new Map());
-  const repository: Pick<StockItemRepositoryService, 'findByExactSelectionMeaning' | 'insert'> = {
-    findByExactSelectionMeaning: (requestedTenantId, meaningId) =>
-      Ref.get(items).pipe(
-        Effect.map((stored) =>
-          Option.fromNullishOr(
-            [...stored.values()].find(
-              (item) => item.stockItemRef.tenantId === requestedTenantId && item.exactSelectionMeaning.id === meaningId,
-            ),
-          ),
-        ),
-      ),
+  const repository: Pick<StockItemRepositoryService, 'insert'> = {
     insert: (item) =>
-      Ref.modify(items, (stored) => [item, new Map(stored).set(item.stockItemRef.resourceId, item)] as const),
+      Ref.get(items).pipe(
+        Effect.flatMap((stored) => {
+          const registered = [...stored.values()].find(
+            ({ exactSelectionMeaning, lifecycle, stockItemRef }) =>
+              lifecycle === 'CURRENT' &&
+              stockItemRef.tenantId === item.stockItemRef.tenantId &&
+              exactSelectionMeaning.id === item.exactSelectionMeaning.id,
+          );
+          return registered === undefined
+            ? Ref.set(items, new Map(stored).set(item.stockItemRef.resourceId, item)).pipe(Effect.as(item))
+            : Effect.fail(
+                new StockItemRejected({
+                  code: 'stock_item_rejected',
+                  exactSelectionMeaningId: registered.exactSelectionMeaning.id,
+                  reason: 'exact_selection_meaning_already_registered',
+                  stockItemId: registered.stockItemRef.resourceId,
+                }),
+              );
+        }),
+      ),
   };
   return { register: stockItemRegistration(repository, yield* SecureRandom.SecureRandom) };
 });

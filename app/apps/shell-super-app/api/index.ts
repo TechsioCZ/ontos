@@ -41,6 +41,7 @@ import {
   requireSymmyRouteWorkload,
 } from './auth/gateway-symmy-route-scope.ts';
 import type { SymmyRouteScopeProof } from './auth/gateway-symmy-route-scope.ts';
+import { symmyProvenRoutes } from './symmy/admission-unit.ts';
 import type { SymmyRouteContextRequestSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { GatewayOriginatorEvidenceLive } from './auth/gateway-originator-evidence.service.ts';
 import { GatewayNativeRoutePolicy } from './auth/gateway-native-route-policy.ts';
@@ -3116,24 +3117,6 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
     observeGatewayPhase('principal-resolve'),
     Effect.catch((error) => pipe(error, principalResolutionGatewayProblem, failApiKeyGatewayProblem)),
   );
-  yield* refuseStorefrontClientKey(identity);
-  // An internal workload principal acts only with the key the platform issued it for this release.
-  yield* (yield* PlatformWorkloadKeyAdmission)
-    .admit({
-      legalEntityId: requestedLegalEntityId ?? null,
-      principalId: identity.principalId,
-      providerKeyId: verified.providerKeyId,
-      tenantId: identity.tenantId,
-    })
-    .pipe(
-      Effect.catchTag('GatewayDelegationError', (error) =>
-        failApiKeyGatewayProblem(
-          error.code === 'forbidden'
-            ? withRefusalReason(gatewayForbiddenProblem(), error.reason)
-            : withRefusalReason(gatewayAuthenticationUnavailableProblem(), error.reason),
-        ),
-      ),
-    );
   const principal = withOptionalProperty(
     {
       authBindingId: identity.authBindingId,
@@ -3148,23 +3131,47 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
     requestedLegalEntityId,
     {},
   );
+  const platformKeys = yield* PlatformWorkloadKeyAdmission;
   const scopeResolver = yield* OperationalScopeResolver;
   const random = yield* SecureRandom.SecureRandom;
-  const scope = yield* scopeResolver
-    .resolve({
-      correlationId: yield* random.uuidV4(),
-      legalEntityScope: 'optional',
-      principal,
-    })
-    .pipe(
-      Effect.catch((error) =>
-        failApiKeyGatewayProblem(
-          Predicate.isTagged(error, 'OperationContextUnavailable')
-            ? gatewayAuthorizationUnavailableProblem()
-            : gatewayForbiddenProblem(),
-        ),
+  const correlationId = yield* random.uuidV4();
+  // Three independent reads about the resolved principal: they run at once and are judged in order, so the caller is
+  // refused for the same reason as when they were read one after another.
+  const [storefrontClient, workloadKey, resolvedScope] = yield* Effect.all(
+    [
+      Effect.exit(refuseStorefrontClientKey(identity)),
+      Effect.exit(
+        platformKeys.admit({
+          legalEntityId: requestedLegalEntityId ?? null,
+          principalId: identity.principalId,
+          providerKeyId: verified.providerKeyId,
+          tenantId: identity.tenantId,
+        }),
       ),
-    );
+      Effect.exit(scopeResolver.resolve({ correlationId, legalEntityScope: 'optional', principal })),
+    ],
+    { concurrency: 3 },
+  );
+  yield* storefrontClient;
+  // An internal workload principal acts only with the key the platform issued it for this release.
+  yield* workloadKey.pipe(
+    Effect.catchTag('GatewayDelegationError', (error) =>
+      failApiKeyGatewayProblem(
+        error.code === 'forbidden'
+          ? withRefusalReason(gatewayForbiddenProblem(), error.reason)
+          : withRefusalReason(gatewayAuthenticationUnavailableProblem(), error.reason),
+      ),
+    ),
+  );
+  const scope = yield* resolvedScope.pipe(
+    Effect.catch((error) =>
+      failApiKeyGatewayProblem(
+        Predicate.isTagged(error, 'OperationContextUnavailable')
+          ? gatewayAuthorizationUnavailableProblem()
+          : gatewayForbiddenProblem(),
+      ),
+    ),
+  );
   if (requestedLegalEntityId !== undefined) {
     yield* validateAuthorizedLegalEntity({
       legalEntityId: requestedLegalEntityId,
@@ -3454,28 +3461,22 @@ const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* sym
   return requestId === 'missing' || requestId === 'invalid' || containsKey(requestId) ? safeTraceId : requestId;
 });
 
-const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAssertion')(function* acquireSymmyOwner(
+/** Verifies the caller's key and resolves its Integration Principal: once for every assertion acquired with it. */
+const resolveSymmyCaller = Effect.fn('ShellGateway.resolveSymmyCaller')(function* resolveSymmyCaller(
   rawKey: string,
-  /** `route` names the Symmy endpoint being admitted, whose tenant-local workload is checked before decoding. */
-  input: { readonly audience: string; readonly legalEntityId?: string; readonly route?: string },
+  legalEntityId?: string,
+) {
+  const { principal, principalKind } = yield* resolveApiKeyGatewayPrincipal(rawKey, legalEntityId);
+  return principalKind === 'integration' ? { principal, principalKind } : yield* Effect.fail(gatewayForbiddenProblem());
+});
+type SymmyCaller = Effect.Success<ReturnType<typeof resolveSymmyCaller>>;
+
+const mintSymmyOwnerAssertion = Effect.fn('ShellGateway.mintSymmyOwnerAssertion')(function* mintSymmyOwner(
+  { principal, principalKind }: SymmyCaller,
+  input: { readonly audience: string; readonly legalEntityId?: string },
   compositionRevision?: string,
   routeProof?: SymmyRouteScopeProof,
 ) {
-  const identity = yield* resolveApiKeyGatewayPrincipal(
-    rawKey,
-    routeProof === undefined ? input.legalEntityId : undefined,
-  );
-  const { principalKind } = identity;
-  if (principalKind !== 'integration') {
-    return yield* Effect.fail(gatewayForbiddenProblem());
-  }
-  if (input.route !== undefined) {
-    yield* requireSymmyRouteWorkload(identity.principal, input.route).pipe(
-      Effect.catchTag('GatewayDelegationError', (error) =>
-        Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-      ),
-    );
-  }
   const revision = yield* requireGatewayRelease(compositionRevision).pipe(
     Effect.catchTags({
       GatewayReloadRequiredProblem: () => Effect.fail(symmyUnavailableProblem),
@@ -3486,22 +3487,14 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
   if (routeProof === undefined) {
     const issue =
       input.audience === 'symmy-integration'
-        ? issueSymmyGatewayContextAssertion({
-            compositionRevision: revision,
-            principal: identity.principal,
-            principalKind,
-          })
-        : issueGatewayContextAssertion({
-            audience: input.audience,
-            compositionRevision: revision,
-            principal: identity.principal,
-          });
+        ? issueSymmyGatewayContextAssertion({ compositionRevision: revision, principal, principalKind })
+        : issueGatewayContextAssertion({ audience: input.audience, compositionRevision: revision, principal });
     assertion = yield* issue.pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(symmyUnavailableProblem)));
   } else {
     assertion = yield* issueSymmyRouteScopeAssertion(
       routeProof,
       withOptionalProperty(
-        { audience: input.audience, principal: identity.principal },
+        { audience: input.audience, principal },
         input.legalEntityId !== undefined,
         'legalEntityId',
         input.legalEntityId,
@@ -3520,23 +3513,20 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
   };
 });
 
-const acquireSymmyIngressRouteProof = Effect.fn('ShellGateway.acquireSymmyIngressRouteProof')(function* routeProof(
-  rawKey: string,
+/** Resolves a route with its owner for a caller whose key was just verified. */
+const proveSymmyIngressRoute = Effect.fn('ShellGateway.proveSymmyIngressRoute')(function* proveSymmyRoute(
+  { principal }: SymmyCaller,
   request: HttpServerRequest.HttpServerRequest,
   compositionRevision: string,
   routeRequest: typeof SymmyRouteContextRequestSchema.Encoded,
 ) {
-  const { principal, principalKind } = yield* resolveApiKeyGatewayPrincipal(rawKey);
-  if (principalKind !== 'integration') {
-    return yield* Effect.fail(gatewayForbiddenProblem());
-  }
   yield* requireGatewayRelease(compositionRevision).pipe(
     Effect.catchTags({
       GatewayReloadRequiredProblem: () => Effect.fail(symmyUnavailableProblem),
       GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
     }),
   );
-  return yield* acquireSymmyRouteScopeProof({
+  const proof = yield* acquireSymmyRouteScopeProof({
     compositionRevision,
     principal,
     requestCorrelation: (yield* symmyCorrelationId(request, 'owner')) ?? 'missing',
@@ -3546,27 +3536,44 @@ const acquireSymmyIngressRouteProof = Effect.fn('ShellGateway.acquireSymmyIngres
       Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
     ),
   );
+  const route = yield* readSymmyRouteScope(proof).pipe(
+    Effect.catchTag('GatewayDelegationError', () => Effect.fail(symmyUnavailableProblem)),
+  );
+  return { proof, route };
 });
 
 export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(function* admitSymmyIngressEffect(
   rawKey: string,
   request: HttpServerRequest.HttpServerRequest,
+  /** The Symmy endpoint being admitted, whose tenant-local workload is checked before its request is decoded. */
   endpoint: string,
 ) {
-  const admission = yield* acquireSymmyOwnerAssertion(rawKey, { audience: 'symmy-integration', route: endpoint });
+  const admitted = yield* resolveSymmyCaller(rawKey);
+  yield* requireSymmyRouteWorkload(admitted.principal, endpoint).pipe(
+    Effect.catchTag('GatewayDelegationError', (error) =>
+      Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
+    ),
+  );
+  const admission = yield* mintSymmyOwnerAssertion(admitted, { audience: 'symmy-integration' });
   const random = yield* SecureRandom.SecureRandom;
   const context =
     yield* Effect.context<
-      Effect.Services<ReturnType<typeof acquireSymmyOwnerAssertion> | ReturnType<typeof acquireSymmyIngressRouteProof>>
+      Effect.Services<
+        ReturnType<typeof resolveSymmyCaller | typeof mintSymmyOwnerAssertion | typeof proveSymmyIngressRoute>
+      >
     >();
-  let selectedRoute: typeof SymmyRouteContextRequestSchema.Encoded | undefined;
+  const routes = symmyProvenRoutes();
+  const prove = (caller: SymmyCaller, routeRequest: typeof SymmyRouteContextRequestSchema.Encoded) =>
+    routes.provenFor(
+      routeRequest,
+      proveSymmyIngressRoute(caller, request, admission.compositionRevision, routeRequest),
+    );
   const acquireRoute = Effect.fn('ShellGateway.acquireSymmyRouteAssertion')(function* acquireRouteAssertion(
     input: typeof SymmyRouteContextRequestSchema.Encoded,
   ) {
-    const proof = yield* acquireSymmyIngressRouteProof(rawKey, request, admission.compositionRevision, input);
-    const route = yield* readSymmyRouteScope(proof).pipe(
-      Effect.catchTag('GatewayDelegationError', () => Effect.fail(symmyUnavailableProblem)),
-    );
+    const caller = yield* resolveSymmyCaller(rawKey);
+    const proven = yield* prove(caller, input);
+    const { proof, route } = proven;
     const target = withOptionalProperty(
       { audience: 'symmy-integration' },
       route.legalEntityId !== undefined,
@@ -3574,28 +3581,28 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
       route.legalEntityId,
       {},
     );
-    const assertion = yield* acquireSymmyOwnerAssertion(rawKey, target, admission.compositionRevision, proof);
-    selectedRoute = { ...input };
+    const assertion = yield* mintSymmyOwnerAssertion(caller, target, admission.compositionRevision, proof);
+    yield* routes.select(input, proven);
     return { ...assertion, route };
   });
   const acquireOwner = Effect.fn('ShellGateway.acquireSymmyReadAssertion')(function* acquireOwnerAssertion(input: {
     readonly audience: string;
     readonly legalEntityId?: string;
   }) {
-    const routeAdmission = decideSymmyOwnerRouteAdmission(selectedRoute, input);
+    const selected = yield* routes.selected();
+    const routeAdmission = decideSymmyOwnerRouteAdmission(selected.request, input);
     if (routeAdmission.kind === 'unscoped') {
-      return yield* acquireSymmyOwnerAssertion(rawKey, input, admission.compositionRevision);
+      const caller = yield* resolveSymmyCaller(rawKey, input.legalEntityId);
+      return yield* mintSymmyOwnerAssertion(caller, input, admission.compositionRevision);
     }
     if (routeAdmission.kind === 'refused') {
       return yield* Effect.fail(gatewayForbiddenProblem());
     }
-    const proof = yield* acquireSymmyIngressRouteProof(
-      rawKey,
-      request,
-      admission.compositionRevision,
-      routeAdmission.routeRequest,
-    );
-    return yield* acquireSymmyOwnerAssertion(rawKey, input, admission.compositionRevision, proof);
+    const caller = yield* resolveSymmyCaller(rawKey);
+    const proof = Option.isSome(selected.proof)
+      ? selected.proof.value
+      : (yield* prove(caller, routeAdmission.routeRequest)).proof;
+    return yield* mintSymmyOwnerAssertion(caller, input, admission.compositionRevision, proof);
   });
   return {
     ...admission,

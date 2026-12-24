@@ -127,16 +127,16 @@ export const writeProductStaffEntry = <Failure>(
   );
 
 /**
- * Writes the staff entry of a Product the business transaction `transaction` just created, from what it stored: a new
- * Product has no localized facts yet. A refused write fails the creation with the owner's `unavailable` failure.
+ * Writes the staff entry of a Product from the row the business transaction `transaction` just stored, without reading
+ * it again. A refused write fails the change with the owner's `unavailable` failure.
  */
-export const writeCreatedProductStaffEntry = <Failure>(
+export const writeStoredProductStaffEntry = <Failure>(
   transaction: ScopedTransaction,
   scope: OperationalScope,
-  product: Omit<ProductStaffRow, 'localized' | 'localizedRevision'>,
+  product: ProductStaffRow,
   unavailable: (cause: unknown) => Failure,
 ): Effect.Effect<void, Failure, CoreSearchStaffWriters> =>
-  withStaffWriterOf(transaction, writeProduct(scope, { ...product, localized: [], localizedRevision: 0 })).pipe(
+  withStaffWriterOf(transaction, writeProduct(scope, product)).pipe(
     Effect.tapError(logRefusal),
     Effect.mapError(unavailable),
     Effect.asVoid,

@@ -15,7 +15,7 @@ import { symmyAdmissionServices } from '../auth/symmy-admission-operation-factor
 import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
 import { requireSymmyCustomerIntakePrivacy } from '../services/symmy-customer-intake-privacy.ts';
 import type { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
-import type { SymmyAdmissionRefusal } from '../../shared/domain/symmy-admission-refusal.ts';
+import type { SymmyAdmissionRefusal } from '@app/shared-contracts/symmy';
 import { OutboxPayloadSchema } from '../../shared/outbox/integration-symmy-job-admitted-v1.ts';
 import { createAdmitSymmyJobIntegrationSymmyJobAdmittedV1OutboxMessage } from './admit-symmy-job-integration-symmy-job-admitted-v1.outbox-message.ts';
 

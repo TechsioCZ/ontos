@@ -112,10 +112,10 @@ const harness = (
     return chain;
   };
   const insert = (table: HarnessTable) => ({
-    values: (values: Readonly<Record<string, unknown>>) => {
-      inserts.push({ table, values });
+    values: (rows: readonly Readonly<Record<string, unknown>>[]) => {
+      inserts.push(...rows.map((values) => ({ table, values })));
       return Object.assign(Effect.succeed(null), {
-        returning: () => Effect.succeed([{ ...current, ...values }]),
+        returning: () => Effect.succeed(rows.map((values) => ({ ...current, ...values }))),
       });
     },
   });

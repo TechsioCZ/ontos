@@ -48,7 +48,8 @@ export const symmySinglePlanItem = (): number => 1;
 
 /**
  * The key one unit of a cut request is admitted under. A request that is one unit keeps the caller's key. The
- * count is part of the key, so a request cut differently never meets the units of an earlier cut.
+ * count is part of the key, so a unit never replays one of another cut: the admission refuses a request key that
+ * already names a request cut differently.
  */
 export const symmyAdmissionUnitKey = (requestKeyDigest: string, index: number, units: number): string =>
   `u${index}-${units}-${requestKeyDigest}`;

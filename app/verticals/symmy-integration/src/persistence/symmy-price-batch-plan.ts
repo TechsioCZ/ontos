@@ -260,6 +260,8 @@ export const buildSymmyPriceBatchPlan = Effect.fn('SymmyPriceBatchPlan.build')(f
   }
   const defineContext = priceContextOf(template, legalEntityId, priceOperation);
   const reviseContext = priceContextOf(template, legalEntityId, reviseOperation);
+  // A price named twice has two facts. Reversed, so the first one is the one that stays.
+  const currentFacts = new Map(reviseFacts.toReversed().map((fact) => [fact.priceRef.resourceId, fact]));
   const items = yield* Effect.forEach(
     prices,
     (price, index): Effect.Effect<Option.Option<unknown>, Failure> => {
@@ -277,9 +279,7 @@ export const buildSymmyPriceBatchPlan = Effect.fn('SymmyPriceBatchPlan.build')(f
       const own = price.priceRef.tenantId === tenantId;
       return buildRevise({
         ...facts,
-        current: own
-          ? Option.fromNullishOr(reviseFacts.find(({ priceRef }) => priceRef.resourceId === price.priceRef.resourceId))
-          : Option.none(),
+        current: own ? Option.fromNullishOr(currentFacts.get(price.priceRef.resourceId)) : Option.none(),
         price: own ? price : { ...price, priceRef: { ...price.priceRef, tenantId } },
       }).pipe(Effect.map((item) => Option.some(own ? item : refusedItem(item))));
     },

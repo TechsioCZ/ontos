@@ -102,6 +102,7 @@ import {
   GatewayRegisteredWorkloadSubjectSchema,
   shellGatewayContextContract,
 } from '@app/shared-contracts';
+import { ImportSymmyRulePayloadSchema, ImportSymmyRuleResultSchema } from '@app/assortment/actions/import-symmy-rule';
 import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Effect, Match, Option, Result, Schema, Struct } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -126,8 +127,17 @@ import {
   makeSymmyPartyCommerceAdapters,
   prepareSymmyPartyCommerceRequestHash,
 } from '../../src/services/symmy-party-commerce-adapters.ts';
+import {
+  SymmyPolicyFixtureAdapters,
+  SymmyPolicyFixtureAdaptersLive,
+} from '../../src/services/symmy-policy-fixture-adapters.ts';
 import { symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
-import { symmyWorkerCompositionRevision, withSymmyWorkerClaim } from '../support/symmy-worker-claim.fixture.ts';
+import { symmyIntegrationRegistration } from '../../vertical.registration.ts';
+import {
+  symmyWorkerClaimFor,
+  symmyWorkerCompositionRevision,
+  withSymmyWorkerClaim,
+} from '../support/symmy-worker-claim.fixture.ts';
 
 const executorPrincipalId = '10000000-0000-4000-8000-000000000008';
 const fixtureAuthContextRef = 'job:integration.symmy.execute-symmy-job:run:10000000-0000-4000-8000-000000000010';
@@ -143,6 +153,7 @@ interface RoutedOwnerEndpoint {
   readonly path: string;
   readonly receive: (request: Request, text: string) => Option.Option<OwnerReply>;
   readonly reset: () => void;
+  readonly sent: readonly Request[];
   readonly write: boolean;
 }
 const problemReply =
@@ -253,6 +264,11 @@ const owners = {
     body: CustomerPriceGroupAssignmentReceiptRequestSchema,
     success: CustomerPriceGroupAssignmentReceiptResponseSchema,
     write: false,
+  }),
+  assortmentRule: ownerEndpoint('/assortment/actions/import-symmy-rule', {
+    body: ImportSymmyRulePayloadSchema,
+    success: ImportSymmyRuleResultSchema,
+    write: true,
   }),
   counterpartyAssignment: ownerEndpoint('/commerce-customer-context/actions/assign-counterparty-price-group', {
     body: AssignCounterpartyPriceGroupPayloadSchema,
@@ -491,23 +507,25 @@ const effect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
     routeRevision: 'route-1',
   },
 });
-const context = attestOutboxWorkerHandlerContext({
-  actorPrincipalId: '10000000-0000-4000-8000-000000000006',
-  attemptNumber: 1,
-  claimId: 'claim:internal',
-  compositionRevision: symmyWorkerCompositionRevision,
-  consumerModuleKey: 'integration.symmy',
-  deliveryId: '10000000-0000-4000-8000-000000000010',
-  domainEventId: '10000000-0000-4000-8000-000000000011',
-  legalEntityScope: 'forbidden',
-  messageId: '10000000-0000-4000-8000-000000000012',
-  originatorInvocationId: '10000000-0000-4000-8000-000000000013',
-  producerModuleKey: 'integration.symmy',
-  tenantId,
-  tenantSequenceNo: 1n,
-  topic: 'integration.symmy.job-admitted.v1',
-  workerKey: 'integration.symmy.execute-symmy-job',
-});
+const deliveryContext = (compositionRevision: string) =>
+  attestOutboxWorkerHandlerContext({
+    actorPrincipalId: '10000000-0000-4000-8000-000000000006',
+    attemptNumber: 1,
+    claimId: 'claim:internal',
+    compositionRevision,
+    consumerModuleKey: 'integration.symmy',
+    deliveryId: '10000000-0000-4000-8000-000000000010',
+    domainEventId: '10000000-0000-4000-8000-000000000011',
+    legalEntityScope: 'forbidden',
+    messageId: '10000000-0000-4000-8000-000000000012',
+    originatorInvocationId: '10000000-0000-4000-8000-000000000013',
+    producerModuleKey: 'integration.symmy',
+    tenantId,
+    tenantSequenceNo: 1n,
+    topic: 'integration.symmy.job-admitted.v1',
+    workerKey: 'integration.symmy.execute-symmy-job',
+  });
+const context = deliveryContext(symmyWorkerCompositionRevision);
 const canonicalPartyRef = Schema.decodeUnknownSync(PartyRefSchema)({
   moduleId: 'party.registry',
   resourceId: '10000000-0000-4000-8000-000000000015',
@@ -529,9 +547,9 @@ const created = Schema.decodeUnknownSync(CreatePartyResultSchema)({
     tenantId,
   },
 });
-const input = (): SymmyEffectAdapterInput => ({
+const input = (delivery = context): SymmyEffectAdapterInput => ({
   canExecuteNewEffects: true,
-  context,
+  context: delivery,
   dependencies: [],
   effect,
   readOriginalActionInvocation: () =>
@@ -1824,6 +1842,23 @@ describe('source-owned organization name dependency', () => {
     }).pipe(asSymmyWorker),
   );
 
+  it.effect('settles a name Party definitively cannot take, instead of retrying the delivery for ever', () =>
+    Effect.gen(function* settledName() {
+      const adapter = yield* nameAdapter;
+      for (const [facts, status] of [
+        [{ outcome: 'NOT_CURRENT_ORGANIZATION' as const }, 'denied'],
+        [nameFacts({ currentAssertion: null, outcome: unprovenNameOutcome }), 'conflict'],
+      ] as const) {
+        reset();
+        peer.organizationFacts.succeed(facts);
+        expect(yield* adapter.execute(nameInput())).toMatchObject({ status });
+        expect(peer.organizationFacts.sent).toHaveLength(1);
+        expect(peer.updateParty.sent).toHaveLength(0);
+        expect(peer.hashes).toHaveLength(0);
+      }
+    }).pipe(asSymmyWorker),
+  );
+
   it.effect('rejects missing parent, revoked authority and uncertain ownership before any name write', () =>
     Effect.gen(function* rejectUnboundName() {
       reset();
@@ -1837,10 +1872,6 @@ describe('source-owned organization name dependency', () => {
         expect(Result.isFailure(yield* adapter.execute(candidate).pipe(Effect.result))).toBe(true);
       }
       expect(peer.organizationFacts.sent).toHaveLength(0);
-      peer.organizationFacts.succeed(nameFacts({ currentAssertion: null, outcome: unprovenNameOutcome }));
-      expect(Result.isFailure(yield* adapter.execute(nameInput()).pipe(Effect.result))).toBe(true);
-      peer.organizationFacts.succeed({ outcome: 'NOT_CURRENT_ORGANIZATION' });
-      expect(Result.isFailure(yield* adapter.execute(nameInput()).pipe(Effect.result))).toBe(true);
       const wrongTenant = Schema.decodeUnknownSync(OrganizationRecordFactsResponseSchema)({
         ...Schema.encodeSync(OrganizationRecordFactsResponseSchema)(nameFacts()),
         partyRef: { ...canonicalPartyRef, tenantId: '10000000-0000-4000-8000-000000000099' },
@@ -2154,6 +2185,7 @@ describe('contact point ledger round trips', () => {
     provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
     recordedAt: '2026-11-07T00:00:00.000Z',
     revision: 1,
+    sourceChanged: false,
     state: 'ACTIVE',
     storedPartyRef: canonicalPartyRef,
     validFrom: '2026-11-07T00:00:00.000Z',
@@ -2184,15 +2216,34 @@ describe('contact point ledger round trips', () => {
   it.effect('settles an acknowledged identical contact after proving its invocation once', () =>
     Effect.gen(function* acknowledgedContact() {
       reset();
-      peer.addContact.succeed(contactReply);
-      peer.receipt.succeed(contactReceipt(invocationId));
       const { calls, ledgerInput } = contactLedger();
       const adapter = yield* contactAdapter;
-      expect(yield* adapter.execute(ledgerInput)).toMatchObject({ status: 'accepted_no_change' });
-      expect(calls).toEqual(['pin', 'receipt:reply', 'read', `invocation:${invocationId}`, 'receipt:proven']);
-      expect(peer.addContact.sent).toHaveLength(1);
-      expect(peer.receipt.sent).toHaveLength(1);
+      for (const [sourceChanged, status] of [
+        [false, 'accepted_no_change'],
+        [true, 'accepted_change'],
+      ] as const) {
+        calls.length = 0;
+        peer.addContact.succeed({ ...contactReply, sourceChanged });
+        expect(yield* adapter.execute(ledgerInput)).toMatchObject({ status });
+        expect(calls).toEqual(['pin', 'receipt:reply', 'read', `invocation:${invocationId}`]);
+      }
+      // One Gateway credential and one write per contact; reading the receipt back made it four calls.
+      expect(peer.addContact.sent).toHaveLength(2);
       expect(peer.gateway).toHaveLength(2);
+      expect(peer.receipt.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('leaves a saved reply that does not say what changed to recovery from the committed receipt', () =>
+    Effect.gen(function* earlierContactReply() {
+      reset();
+      const { sourceChanged: _sourceChanged, ...earlierReply } = contactReply;
+      peer.addContact.succeed(earlierReply);
+      const { calls, ledgerInput } = contactLedger();
+      const adapter = yield* contactAdapter;
+      expect(Result.isFailure(yield* adapter.execute(ledgerInput).pipe(Effect.result))).toBe(true);
+      expect(calls).toEqual(['pin', 'receipt:reply', 'read', `invocation:${invocationId}`]);
+      expect(peer.receipt.sent).toHaveLength(0);
     }).pipe(asSymmyWorker),
   );
 
@@ -2215,7 +2266,7 @@ describe('contact point ledger round trips', () => {
     }).pipe(asSymmyWorker),
   );
 
-  it.effect.each(['running', 'other invocation', 'other receipt'] as const)(
+  it.effect.each(['running', 'other invocation'] as const)(
     'keeps an acknowledged contact uncertain on %s',
     (mismatch) =>
       Effect.gen(function* unprovenContact() {
@@ -2223,7 +2274,6 @@ describe('contact point ledger round trips', () => {
         peer.fact = { actionInvocationId: invocationId, status: mismatch === 'running' ? 'running' : 'succeeded' };
         peer.addContact.succeed(contactReply);
         const otherInvocationId = '10000000-0000-4000-8000-000000000099';
-        peer.receipt.succeed(contactReceipt(mismatch === 'other receipt' ? otherInvocationId : invocationId));
         const { calls, ledgerInput } = contactLedger();
         const adapter = yield* contactAdapter;
         const result = yield* adapter
@@ -2233,14 +2283,14 @@ describe('contact point ledger round trips', () => {
           .pipe(Effect.result);
         expect(Result.isFailure(result)).toBe(true);
         expect(calls).toContain('receipt:reply');
-        expect(calls).not.toContain('receipt:proven');
-        expect(peer.receipt.sent).toHaveLength(mismatch === 'other receipt' ? 1 : 0);
+        expect(calls).not.toContain(`invocation:${invocationId}`);
+        expect(peer.receipt.sent).toHaveLength(0);
       }).pipe(asSymmyWorker),
   );
 });
 
-it.effect('keeps a successful Contact write indeterminate when its following receipt Read is forbidden', () =>
-  Effect.gen(function* acknowledgedContactReadDenied() {
+it.effect('settles an ended Contact from its reply and reads no receipt', () =>
+  Effect.gen(function* acknowledgedContactEnd() {
     reset();
     peer.fact = { actionInvocationId: invocationId, status: 'succeeded' };
     peer.endContact.succeed(
@@ -2260,6 +2310,7 @@ it.effect('keeps a successful Contact write indeterminate when its following rec
         provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
         recordedAt: '2026-11-07T00:00:00.000Z',
         revision: 2,
+        sourceChanged: true,
         state: 'ENDED',
         storedPartyRef: canonicalPartyRef,
         validFrom: '2026-11-06T00:00:00.000Z',
@@ -2272,15 +2323,6 @@ it.effect('keeps a successful Contact write indeterminate when its following rec
         },
       }),
     );
-    peer.receipt.fail(
-      PartySourceEffectReceiptForbiddenProblemSchema,
-      PartySourceEffectReceiptForbiddenProblemSchema.make({
-        detail: 'Current processing denied after native commit',
-        status: 403,
-        title: 'Forbidden',
-        type: 'about:blank',
-      }),
-    );
     const adapters = yield* makeSymmyPartyCommerceAdapters;
     const adapter = adapters.find(
       (value) => value.operation.entrypointKey === endContactEffect.ref.operation.entrypointKey,
@@ -2288,10 +2330,12 @@ it.effect('keeps a successful Contact write indeterminate when its following rec
     if (adapter === undefined) {
       return yield* symmyJobWorkerUnavailable();
     }
-    const result = yield* adapter.execute({ ...input(), effect: endContactEffect }).pipe(Effect.result);
-    expect(Result.isFailure(result)).toBe(true);
+    expect(yield* adapter.execute({ ...input(), effect: endContactEffect })).toMatchObject({
+      status: 'accepted_change',
+    });
     expect(peer.endContact.sent).toHaveLength(1);
-    expect(peer.receipt.sent).toHaveLength(1);
+    expect(peer.gateway).toHaveLength(1);
+    expect(peer.receipt.sent).toHaveLength(0);
     return yield* Effect.void;
   }).pipe(asSymmyWorker),
 );
@@ -2848,6 +2892,140 @@ it.effect('pins the accepted company semantic witness before CAS, executor ident
     }
     expect(peer.onboard.sent).toHaveLength(1);
     return yield* Effect.void;
+  }).pipe(asSymmyWorker),
+);
+
+const customerOnboardEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  dependsOn: [effect.effectKey],
+  effectKey: 'onboard-customer',
+  intent: {
+    _tag: 'OnboardCounterpartyCustomerFromParty',
+    fromPartyEffect: { effectKey: effect.effectKey, itemKey: 'customer-1' },
+    payload: {
+      counterpartyProvenance: {
+        evidenceReference: 'customer-1',
+        method: 'SIGNED_CONTRACT',
+        reason: 'Internal commercial agreement',
+        source: routeId,
+      },
+      customerEvidence: { evidenceReference: 'customer-1', method: 'BINDING_ORDER', source: routeId },
+      sourceReference: {
+        occurrenceId: 'occurrence-1',
+        recordId: 'customer-1',
+        source: { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId },
+      },
+      validFrom: '2026-11-07T00:00:00.000Z',
+    },
+  },
+  ref: {
+    ...effect.ref,
+    operation: {
+      entrypointKey: 'party.registry.counterparty-customer-onboard',
+      moduleId: 'party.registry',
+      schemaVersion: '1',
+    },
+  },
+});
+it.effect('one company with two contacts and two addresses costs its owners eighteen requests, not twenty-two', () =>
+  Effect.gen(function* customerRequests() {
+    const adapters = yield* makeSymmyPartyCommerceAdapters;
+    const requests = (effectInput: SymmyEffectAdapterInput) =>
+      Effect.gen(function* effectRequests() {
+        reset();
+        peer.create.succeed(created);
+        peer.organizationFacts.succeed(nameFacts());
+        peer.updateParty.succeed(nameResult(8));
+        peer.onboard.succeed(
+          Schema.decodeUnknownSync(CounterpartyCustomerOnboardResultSchema)({
+            counterpartyCreated: true,
+            counterpartyRef: { ...canonicalPartyRef, resourceType: 'party.registry.counterparty' },
+            legalEntityRef: {
+              moduleId: 'core.identity',
+              resourceId: sellingLegalEntityId,
+              resourceType: 'core.identity.legal-entity',
+              tenantId,
+            },
+            partyRef: canonicalPartyRef,
+            rolePeriodCreated: true,
+            rolePeriodRef: { ...canonicalPartyRef, resourceType: 'party.registry.counterparty-role-period' },
+            roleType: 'CUSTOMER',
+            validFrom: '2026-11-07T00:00:00.000Z',
+            validTo: null,
+          }),
+        );
+        peer.retail.succeed(
+          Schema.decodeUnknownSync(EnsureRetailCustomerProfileResultSchema)({
+            outcome: 'PROFILE_CREATED',
+            profileRef: profile,
+            revision: 1,
+            state: 'ACTIVE',
+          }),
+        );
+        peer.addContact.succeed(
+          Schema.decodeUnknownSync(AddContactPointResultSchema)({
+            contactPointRef,
+            current: true,
+            end: null,
+            partyRef: canonicalPartyRef,
+            privacyClassification: 'PERSONAL',
+            provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
+            recordedAt: '2026-11-07T00:00:00.000Z',
+            revision: 1,
+            sourceChanged: true,
+            state: 'ACTIVE',
+            storedPartyRef: canonicalPartyRef,
+            validFrom: '2026-11-07T00:00:00.000Z',
+            validTo: null,
+            value: { displayValue: 'a@example.test', lookupValue: 'a@example.test', preferred: false, type: 'EMAIL' },
+          }),
+        );
+        peer.address.succeed(
+          Schema.decodeUnknownSync(AddSavedAddressResultSchema)({
+            address: {
+              lifecycle: 'ACTIVE',
+              origin: {
+                kind: 'COMMERCE_ONLY',
+                postalAddress: {
+                  addressLine1: 'Fixture Street 1',
+                  city: 'Prague',
+                  countryCode: 'CZ',
+                  postalCode: '11000',
+                },
+              },
+              profile: { kind: 'RETAIL', profileRef: profile },
+              purposes: ['DELIVERY'],
+              revision: 1,
+              savedAddressRef,
+            },
+            outcome: 'ADDED',
+          }),
+        );
+        const adapter = yield* Effect.fromNullishOr(
+          adapters.find(
+            (candidate) => candidate.operation.entrypointKey === effectInput.effect.ref.operation.entrypointKey,
+          ),
+        );
+        expect(yield* adapter.execute(effectInput), effectInput.effect.effectKey).toMatchObject({
+          status: 'accepted_change',
+        });
+        return peer.gateway.length + routedOwners.reduce((total, owner) => total + owner.sent.length, 0);
+      });
+    const customer = { ...input(), dependencies: [retailParent()], legalEntityId: sellingLegalEntityId };
+    const cost = {
+      address: yield* requests({ ...customer, dependencies: [], effect: savedAddressEffect }),
+      contact: yield* requests({ ...input(), effect: addContactEffect }),
+      create: yield* requests(input()),
+      name: yield* requests(nameInput()),
+      onboard: yield* requests({ ...customer, effect: customerOnboardEffect }),
+      profile: yield* requests({ ...customer, effect: retailDependencyEffect }),
+    };
+    // Every effect is one Gateway credential and one owner write; the name first reads the revision it corrects.
+    // Before, each contact also took a credential and a read to fetch the receipt of the write it had just made.
+    expect(cost).toEqual({ address: 2, contact: 2, create: 2, name: 4, onboard: 2, profile: 2 });
+    const company = (contact: number) =>
+      cost.create + cost.name + cost.onboard + cost.profile + 2 * contact + 2 * cost.address;
+    expect([company(4), company(cost.contact)]).toEqual([22, 18]);
   }).pipe(asSymmyWorker),
 );
 
@@ -4270,3 +4448,101 @@ describe('company source-writer executor kinds', () => {
     }
   }
 });
+
+const ref = (moduleId: string, resource: string, resourceId: string) => ({
+  moduleId,
+  resourceId,
+  resourceType: `${moduleId}.${resource}`,
+  tenantId,
+});
+const assortmentRuleEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  effectKey: 'assortment-rule',
+  intent: {
+    _tag: 'AssortmentRuleFixture',
+    source: {
+      audience: {
+        groupRef: ref('commerce.customer-context', 'customer-group', 'fixture-wholesale'),
+        kind: 'COMMERCE_CUSTOMER_GROUP',
+      },
+      commercialScope: {
+        channelRef: ref('commerce.channel', 'channel', 'fixture-wholesale'),
+        commerceMarketRef: ref('commerce.market', 'market', 'fixture-market'),
+        sellingLegalEntityRef: ref('party.registry', 'legal-entity', sellingLegalEntityId),
+        storefrontRef: ref('commerce.storefront', 'storefront', 'fixture-storefront'),
+      },
+      contractVersion: 'INTERNAL_C14_ASSORTMENT_RULE_V1',
+      effect: 'DENY',
+      effectiveFrom: '2026-10-01T00:00:00.000Z',
+      purpose: 'PURCHASE',
+      reason: 'An explicit fixture policy restricts the group',
+      selector: { kind: 'PRODUCT', productRef: ref('commerce.catalog', 'product', 'fixture-product') },
+      sourceRecordId: 'source-rule-1',
+    },
+  },
+  ref: {
+    ...effect.ref,
+    mappingVersion: 'INTERNAL_C14_ASSORTMENT_RULE_V1',
+    occurrence: {
+      occurrenceId: 'occurrence-1',
+      record: {
+        ...effect.ref.occurrence.record,
+        entityKind: 'ASSORTMENT_RULE',
+        sourceNamespace: 'policy',
+        sourceRecordId: 'source-rule-1',
+      },
+    },
+    operation: {
+      entrypointKey: 'commerce.assortment.import-symmy-rule',
+      moduleId: 'commerce.assortment',
+      schemaVersion: '1',
+    },
+  },
+});
+const policyClaim = symmyWorkerClaimFor(symmyIntegrationRegistration, [
+  { appId: 'assortment', moduleId: 'commerce.assortment' },
+]);
+const policyContext = deliveryContext(policyClaim.revision);
+const policyProblemSchema = Schema.Struct({
+  _tag: Schema.String,
+  code: Schema.String,
+  detail: Schema.String,
+  retryable: Schema.optionalKey(Schema.Boolean),
+  status: Schema.Int,
+  title: Schema.String,
+  type: Schema.String,
+});
+
+it.effect('denies a policy import its owner refuses for good, and retries only an outage of that owner', () =>
+  Effect.gen(function* refusedPolicyImport() {
+    reset();
+    const { adapters } = yield* SymmyPolicyFixtureAdapters;
+    const adapter = adapters.find(
+      ({ operation }) => operation.entrypointKey === assortmentRuleEffect.ref.operation.entrypointKey,
+    );
+    assert.isDefined(adapter);
+    const execute = adapter.execute({
+      ...input(policyContext),
+      effect: assortmentRuleEffect,
+      legalEntityId: sellingLegalEntityId,
+      routeKey: 'assortmentRulesFixtureBatch',
+    });
+    const problem = { detail: 'The owner did not import the rule', title: 'Refused', type: 'about:blank' };
+    peer.assortmentRule.fail(policyProblemSchema, {
+      ...problem,
+      _tag: 'ImportSymmyRuleActionIneligibleProblem',
+      code: 'action_policy_denied',
+      status: 422,
+    });
+    expect(yield* execute).toMatchObject({ owner: 'commerce.assortment', status: 'denied' });
+    peer.assortmentRule.fail(policyProblemSchema, {
+      ...problem,
+      _tag: 'ImportSymmyRuleActionUnavailableProblem',
+      code: 'action_transaction_failed',
+      retryable: true,
+      status: 503,
+    });
+    expect(yield* Effect.flip(execute)).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+    expect(peer.assortmentRule.bodies).toHaveLength(2);
+  }).pipe(Effect.provide(SymmyPolicyFixtureAdaptersLive), policyClaim.withClaim(policyContext), overSymmyPeers),
+);

@@ -3,7 +3,12 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CatalogSourceCorrelationSchema } from '../domain/catalog-source-correlation.ts';
-import { ProductDescriptionSchema, ProductNameSchema, ProductSchema, ProductUuidSchema } from '../domain/product.ts';
+import {
+  ProductDescriptionSchema,
+  ProductFactsSchema,
+  ProductNameSchema,
+  ProductUuidSchema,
+} from '../domain/product.ts';
 import { CatalogLocaleSchema } from '../domain/product-descriptive-facts.ts';
 
 const entityKind = Schema.Literals(['PRODUCT', 'VARIANT']);
@@ -49,13 +54,18 @@ const CatalogSourceLocalizedTextSchema = Schema.Struct({
   name: Schema.optionalKey(ProductNameSchema),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
+/**
+ * An item states the Product without its readiness: a source reads its record back before each write, and assessing
+ * the readiness would lock the Product's selection basis for an answer the source does not use. The source product
+ * page states it.
+ */
 export const CatalogSourceProductsResponseSchema = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
       entityKind,
       localized: Schema.optionalKey(CatalogSourceLocalizedTextSchema),
       originalActionInvocationId: ProductUuidSchema,
-      product: ProductSchema,
+      product: ProductFactsSchema,
       source: CatalogSourceCorrelationSchema,
       variantId: ProductUuidSchema,
       variantSources: Schema.Array(

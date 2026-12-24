@@ -25,7 +25,7 @@ import {
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import type { CatalogSourceProductPageRequest } from '../../shared/apis/catalog-source-product-page.ts';
 import type { CatalogSourceProductsRequest } from '../../shared/apis/catalog-source-products.ts';
-import { catalogPersistenceWithCurrentSelectionEvidenceForScope } from './catalog-persistence.ts';
+import { loadCurrentProducts, loadProductFacts } from './catalog-persistence.ts';
 import { catalogProductCreateFingerprint as fingerprint } from './catalog-source-product-intent.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
 
@@ -293,52 +293,58 @@ const sourceRecordPredicate = (input: CatalogSourceProductsRequest) => {
 
 type SourceQualifier = Pick<CatalogSourceProductsRequest, 'issuerId' | 'recordNamespace' | 'routeScope'>;
 
-export const catalogSourceProductsForScope = (
-  transaction: Parameters<ReadServiceFactory<void>>[0],
-  scope: Parameters<ReadServiceFactory<void>>[1],
-) =>
-  catalogPersistenceWithCurrentSelectionEvidenceForScope(transaction, scope).pipe(
-    Effect.map((catalog) => ({
-      currentProduct: localizedFactsReadsForScope(transaction, scope).currentProduct,
-      currentVariant: localizedFactsReadsForScope(transaction, scope).currentVariant,
-      getCurrent: catalog.getCurrent,
-      rows: (input: CatalogSourceProductsRequest) =>
-        transaction
+/** The Variant correlations of these Products within one qualified source scope. */
+const sourceVariantsForScope =
+  (transaction: Parameters<ReadServiceFactory<void>>[0], tenantId: string) =>
+  (input: SourceQualifier, productIds: readonly string[]) =>
+    productIds.length === 0
+      ? Effect.succeed([])
+      : transaction
           .select()
           .from(catalogSourceCorrelations)
           .where(
             and(
-              eq(catalogSourceCorrelations.tenantId, scope.tenantId),
+              eq(catalogSourceCorrelations.tenantId, tenantId),
               eq(catalogSourceCorrelations.issuerId, input.issuerId),
               eq(catalogSourceCorrelations.routeScope, input.routeScope),
               eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
-              eq(catalogSourceCorrelations.entityKind, input.operation === 'LIST' ? 'PRODUCT' : input.entityKind),
-              sourceRecordPredicate(input),
+              eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
+              inArray(catalogSourceCorrelations.productId, [...productIds]),
             ),
           )
           .orderBy(asc(catalogSourceCorrelations.recordId))
-          .limit(input.operation === 'LIST' ? input.limit + 1 : 1)
-          .pipe(Effect.mapError(unavailable)),
-      variants: (input: SourceQualifier, productIds: readonly string[]) =>
-        productIds.length === 0
-          ? Effect.succeed([])
-          : transaction
-              .select()
-              .from(catalogSourceCorrelations)
-              .where(
-                and(
-                  eq(catalogSourceCorrelations.tenantId, scope.tenantId),
-                  eq(catalogSourceCorrelations.issuerId, input.issuerId),
-                  eq(catalogSourceCorrelations.routeScope, input.routeScope),
-                  eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
-                  eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
-                  inArray(catalogSourceCorrelations.productId, [...productIds]),
-                ),
-              )
-              .orderBy(asc(catalogSourceCorrelations.recordId))
-              .pipe(Effect.mapError(unavailable)),
-    })),
-  );
+          .pipe(Effect.mapError(unavailable));
+
+export const catalogSourceProductsForScope = (
+  transaction: Parameters<ReadServiceFactory<void>>[0],
+  scope: Parameters<ReadServiceFactory<void>>[1],
+) => {
+  const { currentProduct, currentVariant } = localizedFactsReadsForScope(transaction, scope);
+  return Effect.succeed({
+    currentProduct,
+    currentVariant,
+    /** The Products themselves: this read states no readiness, so it assesses no selection and takes no lock. */
+    products: (productIds: readonly string[]) => loadProductFacts(transaction, scope.tenantId, productIds),
+    rows: (input: CatalogSourceProductsRequest) =>
+      transaction
+        .select()
+        .from(catalogSourceCorrelations)
+        .where(
+          and(
+            eq(catalogSourceCorrelations.tenantId, scope.tenantId),
+            eq(catalogSourceCorrelations.issuerId, input.issuerId),
+            eq(catalogSourceCorrelations.routeScope, input.routeScope),
+            eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
+            eq(catalogSourceCorrelations.entityKind, input.operation === 'LIST' ? 'PRODUCT' : input.entityKind),
+            sourceRecordPredicate(input),
+          ),
+        )
+        .orderBy(asc(catalogSourceCorrelations.recordId))
+        .limit(input.operation === 'LIST' ? input.limit + 1 : 1)
+        .pipe(Effect.mapError(unavailable)),
+    variants: sourceVariantsForScope(transaction, scope.tenantId),
+  });
+};
 
 /** `%`, `_` and the escape character itself match literally inside a LIKE pattern. */
 export const containsPattern = (text: string) => {
@@ -399,107 +405,106 @@ export const catalogSourceProductPageForScope = (
   transaction: Parameters<ReadServiceFactory<void>>[0],
   scope: Parameters<ReadServiceFactory<void>>[1],
 ) =>
-  catalogSourceProductsForScope(transaction, scope).pipe(
-    Effect.map(({ getCurrent, variants }) => ({
-      count: (input: CatalogSourceProductPageRequest) =>
-        transaction
-          .select({ total: count() })
-          .from(catalogSourceCorrelations)
-          .innerJoin(products, sourceProductOf)
-          .where(sourceProductsMatching(transaction, scope.tenantId, input))
-          .pipe(Effect.mapError(unavailable), Effect.flatMap(onlyTotal)),
-      getCurrent,
-      // Only current SET facts of the already-qualified page products (a removed locale has no texts); a locale may hold a
-      // name, a description or both.
-      productTexts: (productIds: readonly string[]) =>
-        productIds.length === 0
-          ? Effect.succeed([])
-          : transaction
-              .select({
-                description: productLocalizedFacts.description,
-                locale: productLocalizedFacts.locale,
-                name: productLocalizedFacts.name,
-                productId: productLocalizedFacts.productId,
-              })
-              .from(productLocalizedFacts)
-              .where(
-                and(
-                  eq(productLocalizedFacts.tenantId, scope.tenantId),
-                  inArray(productLocalizedFacts.productId, [...productIds]),
-                  eq(productLocalizedFacts.state, 'SET'),
-                ),
-              )
-              .orderBy(asc(productLocalizedFacts.locale))
-              .pipe(Effect.mapError(unavailable)),
-      rows: (input: CatalogSourceProductPageRequest) =>
-        transaction
-          .select(getTableColumns(catalogSourceCorrelations))
-          .from(catalogSourceCorrelations)
-          .innerJoin(products, sourceProductOf)
-          .where(sourceProductsMatching(transaction, scope.tenantId, input))
-          .orderBy(asc(catalogSourceCorrelations.recordId))
-          .limit(input.limit)
-          .offset(input.offset)
-          .pipe(Effect.mapError(unavailable)),
-      // Only Current loose-Variant codes of the already-qualified source, never package or historical codes.
-      variantSkus: (input: CatalogSourceProductPageRequest, productIds: readonly string[]) =>
-        productIds.length === 0
-          ? Effect.succeed([])
-          : transaction
-              .select({
-                code: commercialSkuReservations.displayCode,
-                productId: commercialSkuReservations.productId,
-                variantId: commercialSkuReservations.variantId,
-              })
-              .from(commercialSkuReservations)
-              .innerJoin(
-                catalogSourceCorrelations,
-                and(
-                  eq(catalogSourceCorrelations.tenantId, commercialSkuReservations.tenantId),
-                  eq(catalogSourceCorrelations.productId, commercialSkuReservations.productId),
-                  eq(catalogSourceCorrelations.variantId, commercialSkuReservations.variantId),
-                ),
-              )
-              .where(
-                and(
-                  eq(commercialSkuReservations.tenantId, scope.tenantId),
-                  eq(commercialSkuReservations.state, 'CURRENT'),
-                  isNull(commercialSkuReservations.packageDefinitionId),
-                  inArray(commercialSkuReservations.productId, [...productIds]),
-                  eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
-                  eq(catalogSourceCorrelations.issuerId, input.issuerId),
-                  eq(catalogSourceCorrelations.routeScope, input.routeScope),
-                  eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
-                ),
-              )
-              .groupBy(
-                commercialSkuReservations.displayCode,
-                commercialSkuReservations.productId,
-                commercialSkuReservations.variantId,
-              )
-              .pipe(Effect.mapError(unavailable)),
-      // The current names of every Variant of the page's products in one read (the primary key leads with them).
-      variantNames: (productIds: readonly string[]) =>
-        productIds.length === 0
-          ? Effect.succeed([])
-          : transaction
-              .select({
-                locale: variantLocalizedFacts.locale,
-                name: variantLocalizedFacts.name,
-                variantId: variantLocalizedFacts.variantId,
-              })
-              .from(variantLocalizedFacts)
-              .where(
-                and(
-                  eq(variantLocalizedFacts.tenantId, scope.tenantId),
-                  inArray(variantLocalizedFacts.productId, [...productIds]),
-                  eq(variantLocalizedFacts.state, 'SET'),
-                ),
-              )
-              .pipe(Effect.mapError(unavailable)),
-      variants,
-    })),
-  );
+  Effect.succeed({
+    count: (input: CatalogSourceProductPageRequest) =>
+      transaction
+        .select({ total: count() })
+        .from(catalogSourceCorrelations)
+        .innerJoin(products, sourceProductOf)
+        .where(sourceProductsMatching(transaction, scope.tenantId, input))
+        .pipe(Effect.mapError(unavailable), Effect.flatMap(onlyTotal)),
+    /** The page states each Product's readiness, assessed for the whole page together. */
+    currentProducts: (productIds: readonly string[]) => loadCurrentProducts(transaction, scope, productIds),
+    // Only current SET facts of the already-qualified page products (a removed locale has no texts); a locale may hold a
+    // name, a description or both.
+    productTexts: (productIds: readonly string[]) =>
+      productIds.length === 0
+        ? Effect.succeed([])
+        : transaction
+            .select({
+              description: productLocalizedFacts.description,
+              locale: productLocalizedFacts.locale,
+              name: productLocalizedFacts.name,
+              productId: productLocalizedFacts.productId,
+            })
+            .from(productLocalizedFacts)
+            .where(
+              and(
+                eq(productLocalizedFacts.tenantId, scope.tenantId),
+                inArray(productLocalizedFacts.productId, [...productIds]),
+                eq(productLocalizedFacts.state, 'SET'),
+              ),
+            )
+            .orderBy(asc(productLocalizedFacts.locale))
+            .pipe(Effect.mapError(unavailable)),
+    rows: (input: CatalogSourceProductPageRequest) =>
+      transaction
+        .select(getTableColumns(catalogSourceCorrelations))
+        .from(catalogSourceCorrelations)
+        .innerJoin(products, sourceProductOf)
+        .where(sourceProductsMatching(transaction, scope.tenantId, input))
+        .orderBy(asc(catalogSourceCorrelations.recordId))
+        .limit(input.limit)
+        .offset(input.offset)
+        .pipe(Effect.mapError(unavailable)),
+    // Only Current loose-Variant codes of the already-qualified source, never package or historical codes.
+    variantSkus: (input: CatalogSourceProductPageRequest, productIds: readonly string[]) =>
+      productIds.length === 0
+        ? Effect.succeed([])
+        : transaction
+            .select({
+              code: commercialSkuReservations.displayCode,
+              productId: commercialSkuReservations.productId,
+              variantId: commercialSkuReservations.variantId,
+            })
+            .from(commercialSkuReservations)
+            .innerJoin(
+              catalogSourceCorrelations,
+              and(
+                eq(catalogSourceCorrelations.tenantId, commercialSkuReservations.tenantId),
+                eq(catalogSourceCorrelations.productId, commercialSkuReservations.productId),
+                eq(catalogSourceCorrelations.variantId, commercialSkuReservations.variantId),
+              ),
+            )
+            .where(
+              and(
+                eq(commercialSkuReservations.tenantId, scope.tenantId),
+                eq(commercialSkuReservations.state, 'CURRENT'),
+                isNull(commercialSkuReservations.packageDefinitionId),
+                inArray(commercialSkuReservations.productId, [...productIds]),
+                eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
+                eq(catalogSourceCorrelations.issuerId, input.issuerId),
+                eq(catalogSourceCorrelations.routeScope, input.routeScope),
+                eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
+              ),
+            )
+            .groupBy(
+              commercialSkuReservations.displayCode,
+              commercialSkuReservations.productId,
+              commercialSkuReservations.variantId,
+            )
+            .pipe(Effect.mapError(unavailable)),
+    // The current names of every Variant of the page's products in one read (the primary key leads with them).
+    variantNames: (productIds: readonly string[]) =>
+      productIds.length === 0
+        ? Effect.succeed([])
+        : transaction
+            .select({
+              locale: variantLocalizedFacts.locale,
+              name: variantLocalizedFacts.name,
+              variantId: variantLocalizedFacts.variantId,
+            })
+            .from(variantLocalizedFacts)
+            .where(
+              and(
+                eq(variantLocalizedFacts.tenantId, scope.tenantId),
+                inArray(variantLocalizedFacts.productId, [...productIds]),
+                eq(variantLocalizedFacts.state, 'SET'),
+              ),
+            )
+            .pipe(Effect.mapError(unavailable)),
+    variants: sourceVariantsForScope(transaction, scope.tenantId),
+  });
 
 export const catalogInitialVariantSourceRecoveryForScope = (
   transaction: ScopedTransactionExecutor,

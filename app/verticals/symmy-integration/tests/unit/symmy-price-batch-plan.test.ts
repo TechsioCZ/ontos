@@ -274,6 +274,58 @@ describe('Symmy price batch plan from the public body', () => {
     }),
   );
 
+  it.effect('looks every owner fact up once for a unit of 128 REVISE prices', () =>
+    Effect.gen(function* factsOnce() {
+      const refs = Array.from({ length: 128 }, (_, index) =>
+        ref('commerce.pricing', 'commerce.pricing.price', String(1000 + index)),
+      );
+      let read = 0;
+      const reviseFacts = refs.map((priceRef, index) => {
+        const fact = Schema.decodeUnknownSync(SymmyPriceReviseFactsSchema)({
+          ...Schema.encodeSync(SymmyPriceReviseFactsSchema)(factsOf()),
+          priceRef,
+          scheduleRevision: index + 1,
+        });
+        return {
+          ...fact,
+          get priceRef() {
+            read += 1;
+            return fact.priceRef;
+          },
+        };
+      });
+      const plan = Option.getOrThrow(
+        yield* build(batchOf(...refs.map((priceRef) => ({ ...revise(), priceRef }))), { reviseFacts }),
+      );
+      expect(read).toBe(refs.length);
+      expect(plan.items.map(({ effects }) => reviseOf(effects[0])?.payload)).toMatchObject(
+        refs.map((priceRef, index) => ({ expectedCurrent: { priceRef, scheduleRevision: index + 1 } })),
+      );
+    }),
+  );
+
+  it.effect('keeps the bytes of the plan of a mixed batch: a plan is hashed and replayed', () =>
+    Effect.gen(function* sameBytes() {
+      const unknown = ref('commerce.pricing', 'commerce.pricing.price', '41');
+      const foreign = { ...existingPriceRef, tenantId: otherTenantId };
+      const plan = Option.getOrThrow(
+        yield* build(
+          batchOf(
+            define('7'),
+            revise('30'),
+            { ...revise('31'), priceRef: unknown },
+            { ...revise('32'), priceRef: foreign },
+            revise('33'),
+          ),
+          { reviseFacts: [factsOf(), { ...factsOf(), sourceRecordRef: 'symmy-price:later-read' }] },
+        ),
+      );
+      expect(yield* digest(JSON.stringify(plan))).toBe(
+        '52e56a2d0e316d4d8361aac9aefdd186ceebd9dd181d4f79e882202788a06461',
+      );
+    }),
+  );
+
   it.effect('keeps one source record for one price of one list across requests, and one per list', () =>
     Effect.gen(function* stable() {
       const [first, second] = [
@@ -331,7 +383,7 @@ describe('Symmy price batch admission payload', () => {
     ).toBe(true);
   });
 
-  it('refuses a batch without facts, facts without a batch, a code, a fixture, a plan or an empty or oversized batch', () => {
+  it('refuses a batch without facts, facts without a batch, a code, a fixture, a plan or an empty batch, and no batch by its size', () => {
     const { reviseFacts: _facts, ...withoutFacts } = admission;
     const { priceBatch: _batch, ...withoutBatch } = admission;
     expect(Result.isFailure(parse(withoutFacts))).toBe(true);
@@ -341,10 +393,10 @@ describe('Symmy price batch admission payload', () => {
     expect(Result.isFailure(parse({ ...admission, contractVersion: 'INTERNAL_C14' }))).toBe(true);
     expect(Result.isFailure(parse({ ...admission, priceBatch: { ...priceBatch, prices: [] } }))).toBe(true);
     expect(
-      Result.isFailure(
+      Result.isSuccess(
         parse({
           ...admission,
-          priceBatch: { ...priceBatch, prices: Array.from({ length: 17 }, () => priceBatch.prices[0]) },
+          priceBatch: { ...priceBatch, prices: Array.from({ length: 129 }, () => priceBatch.prices[0]) },
         }),
       ),
     ).toBe(true);

@@ -1,3 +1,4 @@
+import { DateTime } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -9,6 +10,8 @@ import {
   rolePeriodStorageStateAt,
   rolePeriodsOverlap,
 } from '../../shared/domain/counterparty-role-period.ts';
+
+const date = (instant: string) => DateTime.toDateUtc(DateTime.makeUnsafe(instant));
 
 it('requires evidence that establishes a commercial context rather than mere discovery', () => {
   for (const method of ['ENGAGEMENT_LEAD', 'SEARCH_RESULT', 'TECHNICAL_REFERENCE']) {
@@ -103,10 +106,10 @@ it('rejects overlapping periods of the same role while allowing adjacent reactiv
 });
 
 it('reuses a current open customer role for another observation, not a closed or scheduled role', () => {
-  const role = { isCurrent: true, state: 'ACTIVE', validFrom: new Date('2026-01-01T00:00:00.000Z'), validTo: null };
+  const role = { isCurrent: true, state: 'ACTIVE', validFrom: date('2026-01-01T00:00:00.000Z'), validTo: null };
   const later = '2026-06-01T00:00:00.000Z';
   expect(existingCustomerPeriod([role], later, null)).toBe(role);
   expect(existingCustomerPeriod([role], later, '2026-12-01T00:00:00.000Z')).toBeUndefined();
   expect(existingCustomerPeriod([{ ...role, isCurrent: false }], later, null)).toBeUndefined();
-  expect(existingCustomerPeriod([{ ...role, validTo: new Date(later) }], later, null)).toBeUndefined();
+  expect(existingCustomerPeriod([{ ...role, validTo: date(later) }], later, null)).toBeUndefined();
 });

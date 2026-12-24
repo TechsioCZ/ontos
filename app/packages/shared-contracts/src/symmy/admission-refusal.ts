@@ -29,3 +29,6 @@ export type SymmyAdmissionRefusal = typeof SymmyAdmissionRefusalSchema.Type;
 
 /** The refusals an admission answers as unavailable rather than forbidden: an operator can make them current. */
 export const SymmyAdmissionUnavailableRefusalSchema = Schema.Literal('privacy_authority_not_current');
+
+/** Which field of a stock row names something the route's source policy does not enroll. */
+export const SymmyStockInputRefusalSchema = Schema.Literals(['LOCATION_NOT_ENROLLED', 'UNIT_NOT_ENROLLED']);

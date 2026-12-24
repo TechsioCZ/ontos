@@ -10,11 +10,17 @@ import { FetchHttpClient } from 'effect/http';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
+import type { SymmyJobCompletionNotification } from '../../shared/domain/symmy-job-notification.ts';
 import { assert, describe, expect, it } from 'effect-rstest';
 
-import { SymmyExecutionEffectStateSchema, SymmyExecutionJobSchema } from '../../shared/domain/symmy-job-execution.ts';
+import {
+  SymmyExecutionEffectStateSchema,
+  SymmyExecutionJobSchema,
+  SymmyOwnerReceiptSchema,
+} from '../../shared/domain/symmy-job-execution.ts';
 import type {
   SymmyEffectClaim,
+  SymmyExecutionEffectStateUpdate,
   SymmyExecutionOutcome,
   SymmyPinnedEffect,
   SymmyExecutionJob,
@@ -264,6 +270,12 @@ const claimMode = (state: string): SymmyEffectClaim['mode'] => {
   return state === 'settled' ? 'settled' : 'recover';
 };
 
+/**
+ * What OutboxWorkerTenantScope spends on every transaction around the engine's own statements: BEGIN, the composition
+ * fence lock, the authority read, the scope settings, the tenant read and COMMIT.
+ */
+const scopeStatements = 6;
+
 const harness = () => {
   let job = initialJob;
   let jobPresent = true;
@@ -274,14 +286,20 @@ const harness = () => {
   let originalEligibilityReads = 0;
   let authorityReads = 0;
   let transactions = 0;
+  let statements = 0;
+  /** Whether a failed transaction restores the job, as the database does. Only for deliveries of one effect at a time. */
+  let atomic = false;
+  let receiptAccepted = true;
+  let settleFails = false;
   let originalEligible = true;
   let systemEligible = true;
   let routeEligible = true;
   let orderReady = true;
-  /** What the claim makes of one effect of a lineage: kept waiting for an earlier order, or refused for good. */
-  const lineage = new Map<string, 'waiting' | 'refused'>();
+  /** What the claim makes of one effect: held by another delivery, waiting for an earlier order, or refused for good. */
+  const lineage = new Map<string, 'busy' | 'waiting' | 'refused'>();
   let notified = 0;
   let notificationFails = false;
+  let requestReads = 0;
   const claimed: string[] = [];
   const executed: SymmyPinnedEffect[] = [];
   const recovered: SymmyPinnedEffect[] = [];
@@ -310,14 +328,19 @@ const harness = () => {
     canExecute: () =>
       Effect.sync(() => {
         authorityReads += 1;
+        statements += 1;
         return routeEligible;
       }),
     claim: (_jobId: string, claimedId: string): Effect.Effect<SymmyEffectClaim> =>
       Effect.sync(() => {
         claimed.push(claimedId);
+        statements += 1;
         const entry = job.effects.find(({ effect }) => effect.ref.effectId === claimedId);
         if (entry === undefined) {
           return { effect: Option.none(), mode: 'blocked', version: 0 };
+        }
+        if (lineage.get(claimedId) === 'busy') {
+          return { effect: Option.some(entry.effect), mode: 'busy', version: entry.version };
         }
         if (!orderReady || lineage.get(claimedId) === 'waiting') {
           return { effect: Option.none(), mode: 'waiting', version: entry.version };
@@ -357,12 +380,14 @@ const harness = () => {
     load: () =>
       Effect.suspend(() => {
         fullLoads += 1;
+        statements += 1;
         return executed.length >= outageAfterExecutions
           ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
           : Effect.succeed(jobPresent ? Option.some(job) : Option.none());
       }),
     markBlocked: (_jobId: string, markedId: string) =>
       Effect.sync(() => {
+        statements += 1;
         job = {
           ...job,
           effects: job.effects.map((entry) =>
@@ -389,6 +414,7 @@ const harness = () => {
       status?: 'unavailable' | 'indeterminate',
     ) =>
       Effect.sync(() => {
+        statements += 1;
         job = {
           ...job,
           effects: job.effects.map((entry) =>
@@ -413,6 +439,7 @@ const harness = () => {
     readEffect: (_jobId: string, markedId: string) =>
       Effect.suspend(() => {
         effectReads += 1;
+        statements += 1;
         if (executed.length >= outageAfterExecutions) {
           return Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }));
         }
@@ -421,23 +448,35 @@ const harness = () => {
           : undefined;
         return Effect.succeed(entry === undefined ? Option.none() : Option.some(entry));
       }),
-    readEffectStates: () =>
-      Effect.suspend(() =>
-        executed.length >= outageAfterExecutions
-          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
-          : Effect.succeed(
-              jobPresent
-                ? Option.some(
-                    job.effects.map(({ effect, outcome, state, version }) => ({
-                      effectId: effect.ref.effectId,
-                      outcome,
-                      state,
-                      version,
-                    })),
-                  )
-                : Option.none(),
-            ),
-      ),
+    readEffectStates: (
+      _jobId: string,
+      known: ReadonlyMap<string, number>,
+    ): Effect.Effect<Option.Option<readonly SymmyExecutionEffectStateUpdate[]>, SymmyJobExecutionStoreError> =>
+      Effect.suspend(() => {
+        statements += 1;
+        if (executed.length >= outageAfterExecutions) {
+          return Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }));
+        }
+        return Effect.succeed(
+          jobPresent
+            ? Option.some(
+                job.effects.map((saved) => {
+                  const { effect, outcome, state, version } = saved;
+                  const update = { effectId: effect.ref.effectId, outcome, state, version };
+                  const knownVersion = known.get(effect.ref.effectId);
+                  return knownVersion === undefined || knownVersion === version ? update : { ...update, full: saved };
+                }),
+              )
+            : Option.none(),
+        );
+      }),
+    readOutcomes: () => Effect.die('A request that is one job is reported from the job itself'),
+    readRequest: () =>
+      Effect.sync(() => {
+        requestReads += 1;
+        statements += 1;
+        return { state: 'SINGLE' as const };
+      }),
     readStaffFacts: () =>
       projectSymmyExecutionJob(job).pipe(
         Effect.map((projection) =>
@@ -453,6 +492,7 @@ const harness = () => {
       ),
     recordExecutor: (_jobId: string, markedId: string, _token: string, _version: number, executorId: string) =>
       Effect.sync(() => {
+        statements += 1;
         job = {
           ...job,
           effects: job.effects.map((saved) =>
@@ -470,6 +510,7 @@ const harness = () => {
       }),
     recordInvocation: (_jobId: string, markedId: string, _token: string, _version: number, invocationId: string) =>
       Effect.sync(() => {
+        statements += 1;
         job = {
           ...job,
           effects: job.effects.map((saved) =>
@@ -493,6 +534,10 @@ const harness = () => {
       ownerReceipt: SymmyOwnerReceipt,
     ) =>
       Effect.sync(() => {
+        statements += 1;
+        if (!receiptAccepted) {
+          return false;
+        }
         job = {
           ...job,
           effects: job.effects.map((saved) =>
@@ -509,6 +554,8 @@ const harness = () => {
       identity: Parameters<ReturnType<typeof symmyJobExecutionStore>['recordOwnerRequest']>[4],
     ) =>
       Effect.sync(() => {
+        // The executor pin and the request pin are two routines.
+        statements += 2;
         job = {
           ...job,
           effects: job.effects.map((saved) =>
@@ -533,6 +580,7 @@ const harness = () => {
       effect: SymmyPinnedEffect,
     ) =>
       Effect.sync(() => {
+        statements += 1;
         job = {
           ...job,
           effects: job.effects.map((saved) =>
@@ -543,6 +591,10 @@ const harness = () => {
       }),
     settle: (_jobId: string, settledId: string, _token: string, _version: number, outcome: SymmyExecutionOutcome) =>
       Effect.sync(() => {
+        statements += 1;
+        if (settleFails) {
+          return false;
+        }
         job = {
           ...job,
           effects: job.effects.map((entry) =>
@@ -562,15 +614,19 @@ const harness = () => {
       observe: (scope: OutboxWorkerTenantScopeView) => Effect.Effect<void, Failure, Requirements>,
     ) => {
       transactions += 1;
+      statements += scopeStatements;
+      const before = job;
       return observe({
         completionPublisher: { publish: () => Effect.die('Completion belongs to Core delivery') },
         readOriginalActionInvocation: (query) =>
           Effect.suspend(() => {
             originalReads.push(query);
+            statements += 1;
             return readOriginal(query);
           }),
         readWorkloadPrincipalEligibility: ({ kind }) =>
           Effect.sync(() => {
+            statements += 1;
             if (kind === 'system') {
               systemEligibilityReads += 1;
             } else {
@@ -580,7 +636,15 @@ const harness = () => {
           }),
         routineInvoker: unusedInvoker,
         tenantId,
-      });
+      }).pipe(
+        Effect.tapCause(() =>
+          Effect.sync(() => {
+            if (atomic) {
+              job = before;
+            }
+          }),
+        ),
+      );
     },
   };
   const identity = {
@@ -594,9 +658,11 @@ const harness = () => {
         }),
       ),
   };
-  const deliverNotification = () =>
+  const reported: SymmyJobCompletionNotification[] = [];
+  const deliverNotification = ({ notification }: { readonly notification: SymmyJobCompletionNotification }) =>
     Effect.suspend(() => {
       notified += 1;
+      reported.push(notification);
       return notificationFails
         ? Effect.fail(new SymmyJobNotificationError({ code: 'notification_retry' }))
         : Effect.succeed('delivered' as const);
@@ -644,6 +710,9 @@ const harness = () => {
         ),
     });
   return {
+    atomic: (value: boolean) => {
+      atomic = value;
+    },
     claimed,
     effectReads: () => effectReads,
     execute: (value: typeof execute) => {
@@ -655,7 +724,7 @@ const harness = () => {
     jobPresent: (value: boolean) => {
       jobPresent = value;
     },
-    lineage: (claimedId: string, state: 'waiting' | 'refused') => {
+    lineage: (claimedId: string, state: 'busy' | 'waiting' | 'refused') => {
       lineage.set(claimedId, state);
     },
     makeWorker,
@@ -663,10 +732,13 @@ const harness = () => {
       notificationFails = value;
     },
     notified: () => notified,
+    /** Every callback handed to the notification service, in order. */
     orderReady: (value: boolean) => {
       orderReady = value;
     },
     originalReads,
+    reported,
+    requestReads: () => requestReads,
     /** Every job load fails as unavailable once this many owner calls have run. */
     originalEligible: (value: boolean) => {
       originalEligible = value;
@@ -676,6 +748,9 @@ const harness = () => {
     },
     readOriginal: (value: OriginalActionInvocationRead) => {
       readOriginal = value;
+    },
+    receiptAccepted: (value: boolean) => {
+      receiptAccepted = value;
     },
     recover: (value: typeof recover) => {
       recover = value;
@@ -687,6 +762,9 @@ const harness = () => {
     routeEligible: (value: boolean) => {
       routeEligible = value;
     },
+    settleFails: (value: boolean) => {
+      settleFails = value;
+    },
     staffEntries: (value: (facts: SymmyJobStaffFacts) => Effect.Effect<void>) => {
       staffEntries = value;
     },
@@ -694,8 +772,8 @@ const harness = () => {
     systemEligible: (value: boolean) => {
       systemEligible = value;
     },
-    /** Database work of every delivery so far: tenant transactions and the reads made inside them. */
-    work: () => ({ authorityReads, effectReads, originalEligibilityReads, transactions }),
+    /** Database work of every delivery so far: tenant transactions, all their statements, and the reads among them. */
+    work: () => ({ authorityReads, effectReads, originalEligibilityReads, statements, transactions }),
   };
 };
 
@@ -1464,36 +1542,367 @@ describe('Symmy durable execution and original-effect recovery', () => {
       yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
       expect(yield* Ref.get(maxInFlight)).toBe(2);
       expect(fixture.claimed).toHaveLength(2);
-      expect(fixture.effectReads()).toBeGreaterThanOrEqual(2);
+      expect(fixture.effectReads()).toBe(0);
       // The admitted job is loaded once; the wave refresh reads only compact effect states.
       expect(fixture.fullLoads()).toBe(1);
       expect(fixture.systemEligibilityReads()).toBe(1);
     }),
   );
 
-  it.effect('spends three transactions and one authority read on each independent effect', () =>
-    Effect.gen(function* independentEffectWork() {
+  const plannedJob = (effects: readonly ReturnType<typeof pinned>[]) =>
+    parseJob({
+      ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+      effects: effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+      plan: { items: [{ effects, itemId, itemKey: 'item' }] },
+    });
+  const eightEffects = Array.from({ length: 8 }, (_, index) =>
+    pinned(`10000000-0000-4000-8000-00000000010${index}`, `effect-${index}`),
+  );
+  /** A job of `count` items, each a chain of four effects, that counts how often the key of a plan item is read. */
+  const countedImportJob = (count: number) => {
+    let reads = 0;
+    const items = Array.from({ length: count }, (_, item) => {
+      const id = (part: number) => `10000000-0000-4000-8000-1${String(item * 10 + part).padStart(11, '0')}`;
+      const effects = ['create', 'name', 'confirm', 'activate'].map((key, part, keys) => ({
+        ...pinned(id(part), key),
+        dependsOn: keys.slice(Math.max(0, part - 1), part),
+        itemId: id(9),
+      }));
+      return { effects, itemId: id(9), itemKey: `product-${item}` };
+    });
+    const job = parseJob({
+      ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+      effects: items.flatMap(({ effects }) =>
+        effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+      ),
+      plan: { items },
+    });
+    const [firstItem, ...otherItems] = job.plan.items;
+    const counted = (item: typeof firstItem): typeof firstItem => ({
+      ...item,
+      get itemKey() {
+        reads += 1;
+        return item.itemKey;
+      },
+    });
+    const plan: typeof job.plan = { ...job.plan, items: [counted(firstItem), ...otherItems.map(counted)] };
+    return { job: { ...job, plan }, reads: () => reads };
+  };
+  const committedInvocationId = '10000000-0000-4000-8000-0000000000ee';
+  const ownerReceipt: SymmyOwnerReceipt = Schema.decodeUnknownSync(SymmyOwnerReceiptSchema)({
+    _tag: 'PartyCreated',
+    partyRef: {
+      moduleId: 'party.registry',
+      resourceId: '10000000-0000-4000-8000-0000000000dd',
+      resourceType: 'party.registry.party',
+      tenantId,
+    },
+  });
+  /** What an owner adapter asks of the engine around one write: its pins, the Core proof of the call and a receipt. */
+  const ownerWrite =
+    (records: { readonly receipt: boolean; readonly resolved: boolean }) =>
+    (
+      effect: SymmyPinnedEffect,
+      pin: SymmyEffectAdapterInput['recordOwnerRequest'],
+      input: SymmyEffectAdapterInput,
+    ): Effect.Effect<SymmyExecutionOutcome, SymmyJobWorkerError> =>
+      Effect.gen(function* callOwner() {
+        if (records.resolved) {
+          yield* input.recordResolvedEffect(effect);
+        }
+        yield* pinOriginalRequest(pin);
+        const original = yield* input.readOriginalActionInvocation({
+          actionKey: effect.ref.operation.entrypointKey,
+          idempotencyKey: effect.ref.effectId,
+          originalPrincipalId: systemId,
+          requestHash: 'a'.repeat(64),
+        });
+        const invocationId = Option.getOrUndefined(original)?.actionInvocationId;
+        if (invocationId === undefined) {
+          return yield* unavailable();
+        }
+        yield* input.recordInvocationId(invocationId);
+        if (records.receipt) {
+          yield* input.recordOwnerReceipt(ownerReceipt);
+        }
+        return yield* defaultExecute(effect);
+      });
+  const committedOriginal: OriginalActionInvocationRead = () =>
+    Effect.succeed(Option.some({ actionInvocationId: committedInvocationId, status: 'succeeded' }));
+
+  it.effect('counts the transactions and statements the engine spends around the owner writes of a job', () =>
+    Effect.gen(function* ownerWriteWork() {
+      const one = eightEffects.slice(0, 1);
+      const update = { receipt: false, resolved: false };
+      const dependentCreate = { receipt: true, resolved: true };
+      // `before` is what the same delivery spent when every fact, the authority and the claim had its own transaction.
+      // Load, system eligibility, wave refresh and staff entry are four transactions of every delivery.
+      const cases = [
+        // Per update: claim with authority, request pins, proof with its invocation, outcome.
+        {
+          after: { statements: 58, transactions: 8 },
+          before: { statements: 73, transactions: 10 },
+          effects: one,
+          records: update,
+        },
+        {
+          after: { statements: 275, transactions: 36 },
+          before: { statements: 395, transactions: 52 },
+          effects: eightEffects,
+          records: update,
+        },
+        // A dependent create also stores its resolved command, with the pins, and its receipt, with the outcome.
+        {
+          after: { statements: 60, transactions: 8 },
+          before: { statements: 87, transactions: 12 },
+          effects: one,
+          records: dependentCreate,
+        },
+        {
+          after: { statements: 291, transactions: 36 },
+          before: { statements: 507, transactions: 68 },
+          effects: eightEffects,
+          records: dependentCreate,
+        },
+      ];
+      for (const { after, before, effects, records } of cases) {
+        const fixture = harness();
+        fixture.replaceJob(plannedJob(effects));
+        fixture.readOriginal(committedOriginal);
+        fixture.execute(ownerWrite(records));
+        yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+        expect(fixture.executed).toHaveLength(effects.length);
+        for (const saved of fixture.job().effects) {
+          expect(saved.state).toBe('settled');
+          expect(Option.getOrUndefined(saved.ownerInvocationId ?? Option.none())).toBe(committedInvocationId);
+          expect(Option.isSome(saved.ownerReceipt ?? Option.none())).toBe(records.receipt);
+          expect(Option.isSome(saved.resolvedEffect ?? Option.none())).toBe(records.resolved);
+        }
+        expect(fixture.work()).toMatchObject(after);
+        expect(after.statements).toBeLessThan(before.statements);
+        expect(after.transactions).toBeLessThan(before.transactions);
+      }
+    }),
+  );
+
+  const childrenOfEight = eightEffects.map((parent, index) => ({
+    ...pinned(`10000000-0000-4000-8000-00000000020${index}`, `child-${index}`),
+    dependsOn: [parent.effectKey],
+  }));
+
+  it.effect('refreshes a wave with one statement however many parents it changed', () =>
+    Effect.gen(function* waveRefreshWork() {
       const fixture = harness();
-      const effects = Array.from({ length: 8 }, (_, index) =>
-        pinned(`10000000-0000-4000-8000-00000000010${index}`, `effect-${index}`),
-      );
-      fixture.replaceJob(
-        parseJob({
-          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
-          effects: effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
-          plan: { items: [{ effects, itemId, itemKey: 'item' }] },
-        }),
+      fixture.replaceJob(plannedJob([...eightEffects, ...childrenOfEight]));
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.executed).toHaveLength(16);
+      // Before: 53 transactions and 410 statements, 24 of them reads of one effect: one per attempt, one per parent.
+      expect(fixture.work()).toEqual({
+        authorityReads: 0,
+        effectReads: 0,
+        originalEligibilityReads: 16,
+        statements: 274,
+        transactions: 16 * 2 + 5,
+      });
+    }),
+  );
+
+  it.effect('settles the child of a rejected parent in the transaction that claims it', () =>
+    Effect.gen(function* rejectedChildWork() {
+      const fixture = harness();
+      fixture.replaceJob(plannedJob([...eightEffects, ...childrenOfEight]));
+      fixture.execute((effect) =>
+        Effect.succeed({ effectId: effect.ref.effectId, owner: 'integration.symmy', status: 'denied' }),
       );
       yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
       expect(fixture.executed).toHaveLength(8);
       expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
-      expect(fixture.work()).toEqual({
-        authorityReads: 8,
-        effectReads: 8,
-        originalEligibilityReads: 8,
-        // Claim, authority and settle per effect; load, system eligibility, wave refresh and staff entry per delivery.
-        transactions: 8 * 3 + 4,
-      });
+      // Before: 45 transactions and 338 statements.
+      expect(fixture.work()).toMatchObject({ statements: 218, transactions: 8 * 2 + 8 + 5 });
+    }),
+  );
+
+  it.effect('reads each plan item once, whatever the size of the job', () =>
+    Effect.gen(function* linearPlanWork() {
+      // Before: 3,192 item key reads for 16 items and 176,064 for 128, with 199 and 1,543 transactions.
+      for (const { count, transactions } of [
+        { count: 16, transactions: 135 },
+        { count: 128, transactions: 1031 },
+      ]) {
+        const { job, reads } = countedImportJob(count);
+        const fixture = harness();
+        fixture.replaceJob(job);
+        yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+        expect(fixture.executed).toHaveLength(count * 4);
+        expect(reads()).toBe(count);
+        expect(fixture.work().transactions).toBe(transactions);
+      }
+    }),
+  );
+
+  it.effect('reads the system workload again once its bound passed, so a revocation stops a delivery under way', () =>
+    Effect.gen(function* systemRevokedUnderWay() {
+      const chain = eightEffects.slice(0, 3).map((effect, index, all) => ({
+        ...effect,
+        dependsOn: all.slice(Math.max(0, index - 1), index).map(({ effectKey }) => effectKey),
+      }));
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(chain));
+      fixture.execute((effect) =>
+        Effect.gen(function* revokeAfterSecond() {
+          yield* TestClock.adjust(effect.effectKey === 'effect-1' ? '30 seconds' : '10 seconds');
+          fixture.systemEligible(effect.effectKey !== 'effect-1');
+          return yield* defaultExecute(effect);
+        }),
+      );
+      yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(fixture.systemEligibilityReads()).toBe(2);
+      expect(fixture.executed.map(({ effectKey }) => effectKey)).toEqual(['effect-0', 'effect-1']);
+      expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'settled', 'indeterminate']);
+    }),
+  );
+
+  it.effect('never sends an effect again after a crash between the owner answer and the stored outcome', () =>
+    Effect.gen(function* crashAfterAnswer() {
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(eightEffects.slice(0, 1)));
+      fixture.readOriginal(committedOriginal);
+      fixture.execute((effect, pin, input) =>
+        ownerWrite({ receipt: true, resolved: true })(effect, pin, input).pipe(
+          Effect.andThen(Effect.die('The worker stops here')),
+        ),
+      );
+      yield* Effect.exit((yield* fixture.makeWorker()).execute({ jobId }, context));
+      const [crashed] = fixture.job().effects;
+      expect(crashed?.state).toBe('attempting');
+      // The request pins, the command they belong to and the proof of the commit are stored; the receipt is recovered.
+      expect(Option.isSome(crashed?.resolvedEffect ?? Option.none())).toBe(true);
+      expect(Option.isSome(crashed?.ownerRequestHash ?? Option.none())).toBe(true);
+      expect(Option.getOrUndefined(crashed?.ownerInvocationId ?? Option.none())).toBe(committedInvocationId);
+      expect(Option.isNone(crashed?.ownerReceipt ?? Option.none())).toBe(true);
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.executed).toHaveLength(1);
+      expect(fixture.recovered).toHaveLength(1);
+      expect(fixture.job().effects[0]?.state).toBe('settled');
+    }),
+  );
+
+  it.effect('stores a receipt with the outcome or, when that transaction fails, before it releases the effect', () =>
+    Effect.gen(function* outcomeNotStored() {
+      const fixture = harness();
+      fixture.atomic(true);
+      fixture.replaceJob(plannedJob(eightEffects.slice(0, 1)));
+      fixture.readOriginal(committedOriginal);
+      fixture.execute(ownerWrite({ receipt: true, resolved: false }));
+      fixture.settleFails(true);
+      yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(fixture.job().effects[0]?.state).toBe('indeterminate');
+      expect(Option.getOrUndefined(fixture.job().effects[0]?.ownerReceipt ?? Option.none())).toEqual(ownerReceipt);
+      fixture.settleFails(false);
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.executed).toHaveLength(1);
+      expect(fixture.recovered).toHaveLength(1);
+      expect(fixture.job().effects[0]?.state).toBe('settled');
+    }),
+  );
+
+  it.effect('leaves an effect whose receipt the ledger refuses uncertain, and ends it on the last attempt', () =>
+    Effect.gen(function* refusedReceipt() {
+      const last = attestOutboxWorkerHandlerContext({ ...rawContext, attemptNumber: symmyJobRetryPolicy.maxAttempts });
+      for (const { ends, state } of [
+        { ends: context, state: 'indeterminate' },
+        { ends: last, state: 'settled' },
+      ]) {
+        const fixture = harness();
+        fixture.atomic(true);
+        fixture.replaceJob(plannedJob(eightEffects.slice(0, 1)));
+        fixture.readOriginal(committedOriginal);
+        fixture.execute(ownerWrite({ receipt: true, resolved: false }));
+        fixture.receiptAccepted(false);
+        yield* Effect.exit((yield* fixture.makeWorker()).execute({ jobId }, ends));
+        const [saved] = fixture.job().effects;
+        expect(saved?.state).toBe(state);
+        expect(Option.isNone(saved?.ownerReceipt ?? Option.none())).toBe(true);
+        expect(Option.getOrUndefined(saved?.outcome ?? Option.none())?.status).toBe(
+          state === 'settled' ? 'unavailable' : undefined,
+        );
+      }
+    }),
+  );
+
+  it.effect('stores a resolved command no later than the pins of its request, and also when no request follows', () =>
+    Effect.gen(function* resolvedBeforeSent() {
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(eightEffects.slice(0, 1)));
+      const stored: boolean[] = [];
+      const resolvedStored = () => Option.isSome(fixture.job().effects[0]?.resolvedEffect ?? Option.none());
+      fixture.execute((effect, pin, input) =>
+        Effect.gen(function* resolveAndSend() {
+          yield* input.recordResolvedEffect(effect);
+          stored.push(resolvedStored());
+          yield* pinOriginalRequest(pin);
+          stored.push(resolvedStored());
+          return yield* defaultExecute(effect);
+        }),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(stored).toEqual([false, true]);
+      const unsent = harness();
+      unsent.replaceJob(plannedJob(eightEffects.slice(0, 1)));
+      unsent.execute((effect, _pin, input) =>
+        input.recordResolvedEffect(effect).pipe(Effect.andThen(Effect.fail(unavailable()))),
+      );
+      yield* Effect.flip((yield* unsent.makeWorker()).execute({ jobId }, context));
+      const [released] = unsent.job().effects;
+      expect(Option.isSome(released?.resolvedEffect ?? Option.none())).toBe(true);
+      expect(Option.getOrUndefined(released?.outcome ?? Option.none())?.status).toBe('unavailable');
+    }),
+  );
+
+  it.effect('reads the pins of an effect that another delivery claimed after this one read the job', () =>
+    Effect.gen(function* movedByAnotherDelivery() {
+      const fixture = harness();
+      const effects = eightEffects.slice(0, 5);
+      fixture.replaceJob(plannedJob(effects));
+      const pinsSeen: (string | undefined)[] = [];
+      fixture.execute((effect, _pin, input) =>
+        Effect.sync(() => {
+          // The fifth effect waits for a free lane while another delivery claims it, pins it and gives it back.
+          if (effect.effectKey === 'effect-0') {
+            fixture.replaceJob({
+              ...fixture.job(),
+              effects: fixture
+                .job()
+                .effects.map((saved) =>
+                  saved.effect.effectKey === 'effect-4'
+                    ? { ...saved, ownerAuthContextRef: Option.some('other-delivery'), state: 'blocked', version: 2 }
+                    : saved,
+                ),
+            });
+          }
+          if (effect.effectKey === 'effect-4') {
+            pinsSeen.push(input.originalAuthContextRef);
+          }
+        }).pipe(Effect.andThen(defaultExecute(effect))),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(pinsSeen).toEqual(['other-delivery']);
+      expect(fixture.work().effectReads).toBe(1);
+    }),
+  );
+
+  it.effect('sends nothing for an effect another delivery still holds, and finishes the rest', () =>
+    Effect.gen(function* heldElsewhere() {
+      const fixture = harness();
+      const effects = eightEffects.slice(0, 3);
+      const [held] = effects;
+      assert.isDefined(held);
+      fixture.replaceJob(plannedJob(effects));
+      fixture.lineage(held.ref.effectId, 'busy');
+      yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(fixture.executed.map(({ effectKey }) => effectKey)).toEqual(['effect-1', 'effect-2']);
+      expect(fixture.recovered).toEqual([]);
+      expect(fixture.job().effects.map(({ state }) => state)).toEqual(['planned', 'settled', 'settled']);
     }),
   );
 
@@ -1534,8 +1943,8 @@ describe('Symmy durable execution and original-effect recovery', () => {
         ownerInvocationId: Option.some(invocationId),
         state: 'settled',
       });
-      // One read before each owner call, and one reload of the parent for its child.
-      expect(fixture.work().effectReads).toBe(4);
+      // The wave refresh carries the parent for its child, and an own claim needs no read: before, these were four.
+      expect(fixture.work().effectReads).toBe(0);
     }),
   );
 
@@ -1722,6 +2131,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       });
       yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
       expect(fixture.notified()).toBe(0);
+      expect(fixture.requestReads()).toBe(0);
     }),
   );
   it.effect('retries a requested failed callback without running settled owner effects again', () =>
@@ -1742,6 +2152,14 @@ describe('Symmy durable execution and original-effect recovery', () => {
       yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
       expect(fixture.executed).toHaveLength(1);
       expect(fixture.notified()).toBe(2);
+      // A request that is one job is reported as that job, by both attempts alike.
+      const { items } = yield* projectSymmyExecutionJob(fixture.job());
+      const callback = {
+        contract: 'INTERNAL_C14_NOTIFICATION_V1',
+        event: 'symmy.import_job.completed',
+        job: { id: jobId, items, status: 'completed_all' },
+      };
+      expect(fixture.reported).toEqual([callback, callback]);
     }),
   );
   for (const stamped of [false, true]) {

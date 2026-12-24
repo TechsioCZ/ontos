@@ -534,6 +534,7 @@ describe('Variant persistence', () => {
 
   it.effect('retires the targeted Variant and appends its lifecycle revision', () =>
     Effect.gen(function* retireVariant() {
+      const locked: unknown[] = [];
       const revisions: unknown[] = [];
       const transaction = {
         insert: (table: typeof productVariantRevisions) => {
@@ -546,8 +547,8 @@ describe('Variant persistence', () => {
           };
         },
         select: () => ({
-          from: (table: typeof productVariants) => {
-            expect(table).toBe(productVariants);
+          from: (table: typeof productVariants | typeof products) => {
+            locked.push(table);
             return lockedRow({
               ...row,
               combinationAxisRevision: 3,
@@ -572,6 +573,8 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
+      // The Product first: its row is referenced by the revision the retirement appends.
+      expect(locked.slice(0, 2)).toEqual([products, productVariants]);
       expect(revisions).toEqual([
         expect.objectContaining({
           changeKind: 'LIFECYCLE',

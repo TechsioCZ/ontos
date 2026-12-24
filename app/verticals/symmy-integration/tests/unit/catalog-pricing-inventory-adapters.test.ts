@@ -14,7 +14,11 @@ import { GovernVariantAxesActionConflictProblemSchema } from '@app/catalog/api/g
 import { PriceGroupResultLookupResponseSchema } from '@app/price-group-catalog/apis/price-group-result-lookup';
 import { DefinePriceResultSchema } from '@app/pricing/actions/define-price';
 import { PriceSourceResultLookupResponseSchema } from '@app/pricing/apis/price-source-result-lookup';
-import { GatewayDelegatedContextRequestSchema, GatewayRegisteredRecoverySubjectSchema } from '@app/shared-contracts';
+import {
+  GatewayContextResponseSchema,
+  GatewayDelegatedContextRequestSchema,
+  GatewayRegisteredRecoverySubjectSchema,
+} from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   Array as EffectArray,
@@ -32,6 +36,9 @@ import type { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { assert, describe, expect, it } from 'effect-rstest';
 
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
+import { symmyIntegrationRegistration } from '../../vertical.registration.ts';
+import { symmyWorkerClaimFor } from '../support/symmy-worker-claim.fixture.ts';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import {
   SymmyCatalogPricingInventoryIntentSchema,
@@ -206,6 +213,25 @@ const parentState = {
   }),
   itemKey: 'product-item',
 };
+/** The same create when Catalog answers it with the Product an earlier job imported. */
+const reimportInvocationId = '10000000-0000-4000-8000-0000000000e1';
+const duplicateCreate = { effectId, originalStatus: 'accepted_change', owner: 'commerce.catalog', status: 'duplicate' };
+const reimportParentState = {
+  ...Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
+    effect,
+    outcome: duplicateCreate,
+    ownerInvocationId: reimportInvocationId,
+    ownerReceipt: {
+      _tag: 'ProductCreated',
+      actionInvocationId: invocationId,
+      initialVariantRef: variantRef,
+      productRef,
+    },
+    state: 'settled',
+    version: 1,
+  }),
+  itemKey: 'product-item',
+};
 const priceGroupA = {
   moduleId: 'pricing.price-group-catalog',
   resourceId: '10000000-0000-4000-8000-000000000020',
@@ -309,6 +335,33 @@ const canonicalPriceAssessment = Schema.encodeSync(DefinePriceResultSchema)(
     provenance: canonicalPriceProvenance,
   }),
 );
+/** The revision a new amount adds to a Price that exists under another ref, as Pricing answers its definition. */
+const revisedPriceProvenance = {
+  ...canonicalPriceProvenance,
+  canonicalLink: {
+    ...canonicalPriceProvenance.canonicalLink,
+    priceRef: { ...priceRef, resourceId: '10000000-0000-4000-8000-000000000027' },
+    revision: 2,
+  },
+};
+/** An existing revision, whose provenance is the assertion an earlier import delivered. */
+const repeatedPriceProvenance = {
+  ...revisedPriceProvenance,
+  evidence: {
+    ...revisedPriceProvenance.evidence,
+    sourceAssertion: {
+      ...definePriceIntent.payload.sourceAssertion,
+      sourceAssertionId: '10000000-0000-4000-8000-000000000028',
+    },
+  },
+};
+const acceptedPriceAssessment = (provenance: typeof revisedPriceProvenance | typeof repeatedPriceProvenance) =>
+  Schema.encodeSync(DefinePriceResultSchema)(
+    Schema.decodeUnknownSync(DefinePriceResultSchema)({
+      outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED',
+      provenance,
+    }),
+  );
 const originalPriceReceipt = (outcome: 'CREATED' | 'REUSED') =>
   Schema.encodeSync(PriceSourceResultLookupResponseSchema)(
     Schema.decodeUnknownSync(PriceSourceResultLookupResponseSchema)({
@@ -1284,7 +1337,7 @@ describe('Symmy native public owner adapter transport', () => {
   });
   it.effect('keeps PG source lookup, Price write and immutable Price receipt conditional providers distinct', () => {
     const h = harness(false, dependentPriceEffect, productId, priceGroupA, false, {
-      assessment: canonicalPriceAssessment,
+      assessment: acceptedPriceAssessment(revisedPriceProvenance),
       receipt: originalPriceReceipt('CREATED'),
     });
     return h.provide(
@@ -1439,24 +1492,46 @@ describe('Symmy native public owner adapter transport', () => {
       }),
     );
   });
-  it.effect(
-    'resolves a canonical native ACK through the exact immutable receipt instead of guessing whether it changed Price',
-    () => {
-      const h = harness(false, priceDefinitionEffect(priceGroupA), productId, priceGroupA, false, {
-        assessment: canonicalPriceAssessment,
-        receipt: originalPriceReceipt('CREATED'),
-      });
-      return h.provide(
-        Effect.gen(function* test() {
-          const adapter = yield* h.adapter;
-          const outcome = yield* adapter.execute({ ...h.input, legalEntityId });
-          expect(outcome.status).toBe('accepted_change');
-          expect(h.events).toContain('owner-price-recovery');
-          expect(h.requests.filter((request) => request.url.includes('/actions/define-price'))).toHaveLength(1);
-        }),
-      );
+  it.effect.each([
+    {
+      answer: 'the first revision of the planned Price under its own assertion',
+      assessment: canonicalPriceAssessment,
+      lookups: 0,
+      receipt: 'CREATED',
+      status: 'accepted_change',
     },
-  );
+    {
+      answer: 'a revision another assertion caused',
+      assessment: acceptedPriceAssessment(repeatedPriceProvenance),
+      lookups: 0,
+      receipt: 'REUSED',
+      status: 'accepted_no_change',
+    },
+    {
+      answer: 'a later revision of a Price under another ref, which only its receipt tells from a repeated one',
+      assessment: acceptedPriceAssessment(revisedPriceProvenance),
+      lookups: 1,
+      receipt: 'REUSED',
+      status: 'accepted_no_change',
+    },
+  ] as const)('settles an accepted Price by its provenance: $answer', ({ assessment, lookups, receipt, status }) => {
+    const h = harness(false, priceDefinitionEffect(priceGroupA), productId, priceGroupA, false, {
+      assessment,
+      receipt: originalPriceReceipt(receipt),
+    });
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const outcome = yield* adapter.execute({ ...h.input, legalEntityId });
+        expect(outcome.status).toBe(status);
+        expect(h.events.filter((event) => event === 'owner-price-write')).toHaveLength(1);
+        expect(h.events.filter((event) => event === 'owner-price-recovery')).toHaveLength(lookups);
+        expect(h.events).toContain(`invocation:${invocationId}`);
+        // The receipt lookup every accepted Price made before doubled its two requests.
+        expect(h.requests).toHaveLength(2 + 2 * lookups);
+      }),
+    );
+  });
   it.effect('recovers the original reused Price receipt after write revocation without issuing any command', () => {
     const h = harness(false, priceDefinitionEffect(priceGroupA), productId, priceGroupA, false, {
       assessment: canonicalPriceAssessment,
@@ -1740,8 +1815,8 @@ describe('Symmy native public owner adapter transport', () => {
         expect(h.resolvedEffects).toHaveLength(1);
         const [resolved] = h.resolvedEffects;
         expect(resolved?.ref.originalTarget).toEqual(productRef);
+        // The parent receipt proves the source binding its create wrote, so nothing is read before the write.
         expect(h.events).toEqual([
-          'owner-source-read',
           'resolved-target',
           `executor:${executorId}`,
           'owner-write',
@@ -1784,7 +1859,7 @@ describe('Symmy native public owner adapter transport', () => {
           const outcome = yield* Effect.exit(adapter.execute({ ...h.input, dependencies: [wrongParent] }));
           expect(Exit.isFailure(outcome)).toBe(true);
           expect(h.resolvedEffects).toHaveLength(0);
-          expect(h.events).toEqual(['owner-source-read']);
+          expect(h.requests).toHaveLength(0);
         }),
       );
     },
@@ -1802,7 +1877,7 @@ describe('Symmy native public owner adapter transport', () => {
           }),
         );
         expect(Exit.isFailure(outcome)).toBe(true);
-        expect(h.events).toEqual(['owner-source-read']);
+        expect(h.requests).toHaveLength(0);
       }),
     );
   });
@@ -3040,7 +3115,7 @@ describe('Symmy commands on the Product the same job creates', () => {
     return h.provide(
       Effect.gen(function* resolvesRetirement() {
         const adapter = yield* h.adapter;
-        yield* Effect.exit(adapter.execute({ ...h.input, dependencies: [parentState] }));
+        yield* Effect.exit(adapter.execute({ ...h.input, dependencies: [reimportParentState] }));
         const { payload, tag } = resolvedIntentOf(h.resolvedEffects[0]);
         expect(tag).toBe('CatalogUpdateProduct');
         expect(payload).toMatchObject({
@@ -3096,7 +3171,7 @@ describe('Symmy commands on the Product the same job creates', () => {
 
   it.effect('resolves a Product text to the Product of the receipt at the revision Catalog holds for it', () =>
     Effect.gen(function* resolvesProductText() {
-      const { h } = yield* resolutionOf(productFactsEffectOf(), [parentState]);
+      const { h } = yield* resolutionOf(productFactsEffectOf(), [reimportParentState]);
       const [resolved] = h.resolvedEffects;
       expect(resolvedIntentOf(resolved)).toEqual({
         payload: { ...productTextRequest, expectedRevision: currentSourceText.revision, productRef },
@@ -3107,7 +3182,7 @@ describe('Symmy commands on the Product the same job creates', () => {
       expect(h.events.indexOf('resolved-target')).toBeLessThan(h.events.indexOf('owner-write'));
       // A record Catalog binds to another Product than the receipt names is never written.
       const elsewhere = {
-        ...parentState,
+        ...reimportParentState,
         ownerReceipt: Option.some(
           Schema.decodeUnknownSync(SymmyCatalogPricingInventoryReceiptSchema.members[0])({
             _tag: 'ProductCreated',
@@ -3157,7 +3232,7 @@ describe('Symmy commands on the Product the same job creates', () => {
         const request = { ...productTextRequest, facts: { name }, locale: 'cs' };
         const original = dependentEffect({ _tag: 'SetProductLocalizedFacts', payload: request }, productFactsOperation);
         const activeParent = {
-          ...parentState,
+          ...reimportParentState,
           ownerReceipt: Option.some(
             Schema.decodeUnknownSync(SymmyCatalogPricingInventoryReceiptSchema.members[0])({
               _tag: 'ProductCreated',
@@ -3240,9 +3315,8 @@ describe('Symmy commands on the Product the same job creates', () => {
     Effect.gen(function* singleBindingRead() {
       // Each owner call takes its own gateway assertion, so an effect costs two requests per call.
       for (const [label, selected, dependencies] of [
-        ['Variant create', dependentVariantEffect, [parentState]],
-        ['Product lifecycle', updateEffectOf(), [parentState]],
-        ['Product text', productFactsEffectOf(), [parentState]],
+        ['Product lifecycle', updateEffectOf(), [reimportParentState]],
+        ['Product text', productFactsEffectOf(), [reimportParentState]],
         ['Variant text', factsEffectOf(), [parentState]],
         ['further Variant text', factsEffectOf([variantParent]), [parentState, variantParentState]],
       ] as const) {
@@ -3267,7 +3341,7 @@ describe('Symmy commands on the Product the same job creates', () => {
     return h.provide(
       Effect.gen(function* resumesText() {
         const adapter = yield* h.adapter;
-        const input = { ...h.input, dependencies: [parentState] };
+        const input = { ...h.input, dependencies: [reimportParentState] };
         const interrupted = yield* Effect.exit(
           adapter.execute({ ...input, recordOwnerRequest: () => Effect.fail(symmyJobWorkerUnavailable()) }),
         );
@@ -5039,7 +5113,7 @@ describe('Symmy Product readiness', () => {
 
   it.effect('does not overwrite a description changed after NAME resolution', () => {
     const { acceptedPlan, dependencies, original } = readinessNameFixture();
-    let revision = 1;
+    let reads = 0;
     const h = harness(
       false,
       original,
@@ -5050,19 +5124,30 @@ describe('Symmy Product readiness', () => {
       undefined,
       undefined,
       priceGroupA,
-      undefined,
+      {
+        _tag: 'SetProductLocalizedFactsActionConflictProblem',
+        code: 'localized_facts_conflict',
+        path: '/actions/set-product-localized-facts',
+        status: 409,
+      },
       undefined,
       () => {
-        const currentRevision = revision;
-        revision += 1;
-        return { description: `description ${currentRevision}`, revision: currentRevision };
+        reads += 1;
+        return { description: `description ${reads}`, revision: reads };
       },
     );
     return h.provide(
       Effect.gen(function* staleFallback() {
         const adapter = yield* h.adapter;
-        expect((yield* adapter.execute({ ...h.input, acceptedPlan, dependencies })).status).toBe('stale');
-        expect(h.events.some((event) => event === 'owner-write' || event.startsWith('executor:'))).toBe(false);
+        const input = { ...h.input, acceptedPlan, dependencies };
+        // One read pins the revision, and Catalog refuses the write once the text moved past it.
+        expect((yield* adapter.execute(input)).status).toBe('conflict');
+        expect(reads).toBe(1);
+        const [resolved] = h.resolvedEffects;
+        assert.isDefined(resolved);
+        // A later execution of the resolved step reads the moved text itself and does not write.
+        expect((yield* adapter.execute({ ...input, effect: resolved })).status).toBe('stale');
+        expect(h.events.filter((event) => event === 'owner-write')).toHaveLength(1);
       }),
     );
   });
@@ -5269,4 +5354,697 @@ describe('Symmy Product readiness', () => {
       }),
     );
   });
+});
+
+/** The plan of one effect of the card beside the creates it can depend on. */
+const cardPlan = (selected: SymmyPinnedEffect) => {
+  const creates = [
+    { effects: [effect], itemId: effect.itemId, itemKey: 'product-item' },
+    { effects: [dependentVariantEffect], itemId: dependentVariantEffect.itemId, itemKey: 'variant-item' },
+  ];
+  return Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+    items:
+      selected.itemId === dependentVariantEffect.itemId
+        ? creates
+        : [...creates, { effects: [selected], itemId: selected.itemId, itemKey: 'selected-item' }],
+  });
+};
+/** The requests one execution made, with the owner answers a test names in place of the harness ones. */
+const runCounted = Effect.fn('CpiAdapterFixture.runCounted')(function* runCounted(
+  selected: SymmyPinnedEffect,
+  input: Partial<Pick<SymmyEffectAdapterInput, 'dependencies' | 'inventoryBackendId' | 'legalEntityId' | 'routeKey'>>,
+  answers: Readonly<Record<string, () => Response>> = {},
+) {
+  const h = harness(false, selected, productId, priceGroupA, false, {
+    assessment: canonicalPriceAssessment,
+    receipt: originalPriceReceipt('CREATED'),
+  });
+  const requests: Request[] = [];
+  const fetch: typeof globalThis.fetch = (url, init) => {
+    const request = new Request(url, init);
+    requests.push(request);
+    const answer = Object.entries(answers).find(([path]) => request.url.includes(path));
+    return answer === undefined ? h.fetch(request) : Promise.resolve(answer[1]());
+  };
+  const exit = yield* h.provide(
+    Effect.gen(function* counted() {
+      const adapter = yield* h.adapter;
+      const planned = { ...h.input, ...input };
+      return yield* Effect.exit(
+        // A plan holds each item once, and the create of the fixture is an item of its own.
+        adapter.execute(selected.itemId === effect.itemId ? planned : { ...planned, acceptedPlan: cardPlan(selected) }),
+      );
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+  );
+  const calls = requests.filter((request) => !request.url.includes('/auth/delegated/gateway-context'));
+  return {
+    assertions: new Set(calls.map((request) => request.headers.get('authorization'))).size,
+    calls: calls.map((request) => new URL(request.url).pathname.split('/').at(-1)),
+    h,
+    requests: requests.length,
+    status: Exit.isSuccess(exit) ? exit.value.status : 'failed',
+  };
+});
+const problemAnswer = (_tag: string, status: number, code?: string, reason?: string) => () => {
+  const problem = { _tag, detail: 'Refused', status, title: 'Refused', type: 'https://ontos.dev/problems/refused' };
+  return Response.json(
+    { ...problem, ...Object.fromEntries(Object.entries({ code, reason }).filter(([, value]) => value !== undefined)) },
+    { headers: { 'content-type': 'application/problem+json' }, status },
+  );
+};
+
+/** One card as the product plan builds it: the creates name the source records Catalog binds with them. */
+const cardCategoryRef = {
+  ...productRef,
+  resourceId: '10000000-0000-4000-8000-000000000091',
+  resourceType: 'commerce.catalog.product-category',
+};
+const cardCreate = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  intent: {
+    _tag: 'CatalogCreateProduct',
+    payload: {
+      name: 'Internal Product',
+      sourceCorrelation: { ...sourceCorrelation, initialVariantRecordId: 'initial-variant-1' },
+    },
+  },
+});
+const cardVariantCreate = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...dependentVariantEffect,
+  ref: {
+    ...dependentVariantEffect.ref,
+    occurrence: {
+      ...dependentVariantEffect.ref.occurrence,
+      record: { ...dependentVariantEffect.ref.occurrence.record, sourceRecordId: furtherVariantRecordId },
+    },
+  },
+});
+const cardParents = {
+  fresh: [
+    { ...parentState, effect: cardCreate },
+    { ...variantParentState, effect: cardVariantCreate },
+  ],
+  reimport: [
+    { ...reimportParentState, effect: cardCreate },
+    { ...variantParentState, effect: cardVariantCreate, outcome: reimportParentState.outcome },
+  ],
+};
+const cardEffect = (selected: SymmyPinnedEffect) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...selected,
+    itemId: '10000000-0000-4000-8000-000000000071',
+    ref: { ...selected.ref, effectId: '10000000-0000-4000-8000-000000000072' },
+  });
+const cardCategory = dependentEffect(
+  { _tag: 'AddProductCategoryAssignment', payload: { categoryRef: cardCategoryRef, reason: SYMMY_PRODUCT_REASON } },
+  {
+    entrypointKey: 'commerce.catalog.add-product-category-assignment',
+    moduleId: 'commerce.catalog',
+    schemaVersion: '1',
+  },
+);
+const cardGtin = (named: readonly (typeof productParent)[] = []) =>
+  dependentEffect(
+    {
+      _tag: 'ConfirmVariantGtin',
+      payload: {
+        attributionEvidenceRef: 'symmy-product:key:0',
+        candidateJson: '"4006381333931"',
+        effectiveAt: '2026-01-01T00:00:00.000Z',
+        reason: SYMMY_PRODUCT_REASON,
+      },
+    },
+    { entrypointKey: 'commerce.catalog.confirm-gtin', moduleId: 'commerce.catalog', schemaVersion: '1' },
+    named,
+    { entityKind: 'VARIANT', sourceRecordId: named.length > 0 ? furtherVariantRecordId : 'initial-variant-1' },
+  );
+const gtinNotFound = () =>
+  Response.json(
+    {
+      _tag: 'GtinCurrentNotFoundProblem',
+      detail: 'No current GTIN',
+      status: 404,
+      title: 'Not found',
+      type: 'https://ontos.dev/problems/read-not-found',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status: 404 },
+  );
+const heldGtin =
+  (target: string, targetEligible = true) =>
+  () =>
+    Response.json({
+      attributionEvidenceRef: 'original-attribution',
+      code: '4006381333931',
+      revision: 1,
+      state: 'CONFIRMED',
+      target: { kind: 'VARIANT', tenantId, variantId: target },
+      targetEligible,
+    });
+const cardAnswers = {
+  '/actions/add-product-category-assignment': () =>
+    Response.json({ assignmentRevision: 1, categoryRef: cardCategoryRef, changed: true, productRef }),
+  '/actions/confirm-gtin': () => Response.json({ revision: 1 }),
+  '/actions/update-product': () => Response.json({ ...result, changed: true }),
+  '/reads/gtin-current': gtinNotFound,
+};
+const staleGtin = problemAnswer('ConfirmGtinActionConflictProblem', 409, 'gtin_action_stale');
+
+describe('Owner requests one product card costs', () => {
+  it.effect('halves the requests of a new card of 3 variants, 2 languages, 2 categories and prices in 2 lists', () =>
+    Effect.gen(function* newCard() {
+      const stock = stockEffectForBackend('native-backend-A');
+      const further = [variantParent];
+      // [effect, effects of the card, requests before, requests now]
+      const card = [
+        ['create product', effect, 1, 2, 2],
+        ['product text', cardEffect(productFactsEffectOf()), 2, 4, 2],
+        ['lifecycle update', cardEffect(updateEffectOf()), 1, 4, 2],
+        ['category assignment', cardEffect(cardCategory), 2, 4, 2],
+        ['variant create', dependentVariantEffect, 2, 4, 2],
+        ['initial variant text', cardEffect(factsEffectOf()), 2, 4, 2],
+        ['further variant text', cardEffect(factsEffectOf(further)), 4, 4, 2],
+        ['initial variant SKU', cardEffect(skuEffectOf('DIN933-A2')), 1, 2, 2],
+        ['further variant SKU', cardEffect(skuEffectOf('DIN933-A4', further)), 2, 2, 2],
+        ['initial variant GTIN', cardEffect(cardGtin()), 1, 6, 2],
+        ['further variant GTIN', cardEffect(cardGtin(further)), 2, 6, 2],
+        ['price define', cardEffect(priceEffectOf()), 6, 4, 2],
+        ['stock provisioning', provisionEffectOf(), 3, 2, 2],
+        ['stock observation', stock, 3, 2, 2],
+      ] as const;
+      const totals = { before: 0, effects: 0, now: 0 };
+      for (const [label, selected, count, before, now] of card) {
+        const run = yield* runCounted(
+          selected,
+          { dependencies: cardParents.fresh, inventoryBackendId: 'native-backend-A', legalEntityId },
+          cardAnswers,
+        );
+        expect(run.status, label).toBe('accepted_change');
+        expect(run.requests, label).toBe(now);
+        // Each owner call redeems its own single-use assertion, so one exchange and one call is the least an effect costs.
+        expect(run.assertions, label).toBe(now / 2);
+        totals.effects += count;
+        totals.before += count * before;
+        totals.now += count * now;
+      }
+      expect(totals).toEqual({ before: 114, effects: 32, now: 64 });
+    }),
+  );
+
+  it.effect('reads only what a re-import cannot know: the current text and Product revision, and the held code', () =>
+    Effect.gen(function* reimportedCard() {
+      const held = { ...cardAnswers, '/reads/gtin-current': heldGtin(variantId) };
+      const totals = { before: 0, now: 0 };
+      for (const [label, selected, before, now, status] of [
+        ['product text', cardEffect(productFactsEffectOf()), 4, 4, 'accepted_change'],
+        ['variant text', cardEffect(factsEffectOf()), 4, 4, 'accepted_change'],
+        ['lifecycle update', cardEffect(updateEffectOf()), 4, 4, 'accepted_change'],
+        ['category assignment', cardEffect(cardCategory), 4, 2, 'accepted_change'],
+        ['variant create', dependentVariantEffect, 4, 2, 'accepted_change'],
+        ['GTIN the Variant holds', cardEffect(cardGtin()), 5, 2, 'accepted_no_change'],
+      ] as const) {
+        const run = yield* runCounted(selected, { dependencies: cardParents.reimport, legalEntityId }, held);
+        expect(run.status, label).toBe(status);
+        expect(run.requests, label).toBe(now);
+        totals.before += before;
+        totals.now += now;
+      }
+      expect(totals).toEqual({ before: 25, now: 18 });
+    }),
+  );
+
+  it.effect(
+    'writes the first text of a new Product and Variant at revision 0 and never over a text it did not see',
+    () =>
+      Effect.gen(function* firstText() {
+        for (const [selected, path, tag] of [
+          [productFactsEffectOf(), '/actions/set-product-localized-facts', 'SetProductLocalizedFactsAction'],
+          [factsEffectOf(), '/actions/set-variant-localized-facts', 'SetVariantLocalizedFactsAction'],
+        ] as const) {
+          const run = yield* runCounted(
+            cardEffect(selected),
+            { dependencies: cardParents.fresh },
+            { [path]: problemAnswer(`${tag}ConflictProblem`, 409, 'localized_facts_conflict') },
+          );
+          expect(run.status).toBe('conflict');
+          expect(run.calls).toEqual([path.split('/').at(-1)]);
+          expect(resolvedIntentOf(run.h.resolvedEffects[0]).payload).toMatchObject({ expectedRevision: 0 });
+        }
+      }),
+  );
+
+  it.effect('reads the source binding when no create receipt proves it for the record of the effect', () =>
+    Effect.gen(function* unprovenBinding() {
+      const category = cardEffect(cardCategory);
+      const { mappingVersion, occurrence } = cardCreate.ref;
+      const createOf = (
+        record: ResolutionFields,
+        named: { readonly mapping?: string; readonly status?: string } = {},
+      ) => ({
+        ...Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
+          effect: {
+            ...cardCreate,
+            ref: {
+              ...cardCreate.ref,
+              mappingVersion: named.mapping ?? mappingVersion,
+              occurrence: { ...occurrence, record: { ...occurrence.record, ...record } },
+            },
+          },
+          outcome: { effectId, owner: 'commerce.catalog', status: named.status ?? 'accepted_change' },
+          ownerInvocationId: invocationId,
+          ownerReceipt: {
+            _tag: 'ProductCreated',
+            actionInvocationId: invocationId,
+            initialVariantRef: variantRef,
+            productRef,
+          },
+          state: 'settled',
+          version: 1,
+        }),
+        itemKey: 'product-item',
+      });
+      const cases: readonly (readonly [string, SymmyPinnedEffect, readonly (typeof parentState)[]])[] = [
+        ['another Product record', category, [createOf({ sourceRecordId: 'another-product' })]],
+        ['another issuer', category, [createOf({ issuerId: 'another-issuer' })]],
+        ['another namespace', category, [createOf({ sourceNamespace: 'another-namespace' })]],
+        ['another route', category, [createOf({ route: { integrationRouteId: 'another-route', tenantId } })]],
+        ['another mapping', category, [createOf({}, { mapping: 'internal-2' })]],
+        ['an outcome that names no creation', category, [createOf({}, { status: 'accepted_no_change' })]],
+        ['no initial Variant record', cardEffect(cardGtin()), [parentState]],
+        ['another Variant record', cardEffect(cardGtin([variantParent])), [parentState, variantParentState]],
+      ];
+      for (const [label, selected, dependencies] of cases) {
+        const run = yield* runCounted(selected, { dependencies, legalEntityId }, cardAnswers);
+        expect(run.calls[0], label).toBe('catalog-source-products');
+      }
+    }),
+  );
+
+  it.effect.each([
+    { answer: heldGtin(variantId), status: 'accepted_no_change' },
+    { answer: heldGtin(variantId, false), status: 'unresolved' },
+    { answer: heldGtin(productId), status: 'conflict' },
+    { answer: gtinNotFound, status: 'conflict' },
+  ])('reads who holds a code only after Catalog refuses it for a new Variant: $status', ({ answer, status }) =>
+    Effect.gen(function* refusedCode() {
+      const run = yield* runCounted(
+        cardEffect(cardGtin()),
+        { dependencies: cardParents.fresh, legalEntityId },
+        { '/actions/confirm-gtin': staleGtin, '/reads/gtin-current': answer },
+      );
+      expect(run.status).toBe(status);
+      expect(run.calls).toEqual(['confirm-gtin', 'gtin-current']);
+    }),
+  );
+
+  it.effect('looks up a code before confirming it for a Variant an earlier job imported', () =>
+    Effect.gen(function* reimportedCode() {
+      const input = { dependencies: cardParents.reimport, legalEntityId };
+      const added = yield* runCounted(cardEffect(cardGtin()), input, cardAnswers);
+      expect(added.status).toBe('accepted_change');
+      expect(added.calls).toEqual(['gtin-current', 'confirm-gtin']);
+      const raced = yield* runCounted(cardEffect(cardGtin()), input, {
+        ...cardAnswers,
+        '/actions/confirm-gtin': staleGtin,
+      });
+      expect(raced.status).toBe('conflict');
+      expect(raced.calls).toEqual(['gtin-current', 'confirm-gtin']);
+    }),
+  );
+
+  it.effect('reads the text of the readiness locale once to resolve and check the fallback name', () =>
+    Effect.gen(function* readinessNameReads() {
+      const { acceptedPlan, dependencies, original } = readinessNameFixture();
+      const h = harness(
+        false,
+        original,
+        productId,
+        priceGroupA,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        priceGroupA,
+        undefined,
+        undefined,
+        () => ({ revision: 0 }),
+      );
+      yield* h.provide(
+        Effect.gen(function* name() {
+          const adapter = yield* h.adapter;
+          const outcome = yield* adapter.execute({ ...h.input, acceptedPlan, dependencies });
+          expect(outcome.status).toBe('accepted_change');
+          // 6 requests before: the same text was read a second time to check the step it had just resolved.
+          expect(h.requests).toHaveLength(4);
+          expect(h.events.filter((event) => event === 'owner-source-read')).toHaveLength(1);
+        }),
+      );
+    }),
+  );
+
+  it.effect('decodes the intent of one execution once instead of once per check', () => {
+    let decodes = 0;
+    const resolved = resolvedProductTextOf({ name: 'Kladivo 500 g' });
+    assert.isDefined(resolved.intent);
+    const observed = {
+      ...resolved,
+      intent: new Proxy(resolved.intent, {
+        ownKeys: (intent) => {
+          decodes += 1;
+          return Reflect.ownKeys(intent);
+        },
+      }),
+    };
+    const h = harness(false, observed);
+    return h.provide(
+      Effect.gen(function* countDecodes() {
+        yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema, { onExcessProperty: 'error' })(
+          observed.intent,
+        );
+        const single = decodes;
+        decodes = 0;
+        const adapter = yield* h.adapter;
+        expect((yield* adapter.execute(h.input)).status).toBe('accepted_change');
+        expect(single).toBeGreaterThan(0);
+        // 3 decodes before: the dependency, the group and the validity check each decoded it again.
+        expect(decodes / single).toBe(1);
+      }),
+    );
+  });
+});
+
+const priceGroupReply = (createdBy: string, businessOriginalInvocationId?: string) => {
+  const trusted = '2026-11-07T10:00:00.000Z';
+  const created = {
+    actionInvocationId: createdBy,
+    actorPrincipalId: executorId,
+    reason: 'Created',
+    trustedAt: trusted,
+  };
+  const definitionRevisionId = '10000000-0000-4000-8000-000000000075';
+  const meaningFingerprint = 'b'.repeat(64);
+  const effectivePeriod = { effectiveFrom: trusted, effectiveTo: null };
+  const reply = {
+    acceptance: {
+      acceptedCatalogRevision: 7,
+      definitionEffectivePeriod: effectivePeriod,
+      definitionRevisionId,
+      definitionRevisionNumber: 1,
+      meaningFingerprint,
+      priceGroupRef: priceGroupA,
+      provenance: created,
+    },
+    identity: {
+      businessCode: 'INTERNAL_GROUP',
+      created,
+      createdAtCatalogRevision: 7,
+      lifecycle: { activeFrom: trusted, retiredAt: null, state: 'ACTIVE' },
+      meaningFingerprint,
+      priceGroupRef: priceGroupA,
+    },
+    initialDefinition: {
+      acceptedCatalogRevision: 7,
+      classificationPurpose: 'Internal price classification',
+      compatibilityContracts: [{ contractId: 'internal-contract', version: 1 }],
+      created,
+      definitionRevisionId,
+      description: 'Internal fixture definition',
+      displayName: 'Internal Group',
+      effectivePeriod,
+      meaningFingerprint,
+      previousDefinitionRevisionId: null,
+      priceGroupRef: priceGroupA,
+      revisionNumber: 1,
+      semanticContinuity: null,
+    },
+  };
+  return businessOriginalInvocationId === undefined ? reply : { ...reply, businessOriginalInvocationId };
+};
+
+describe('Price list requests', () => {
+  it.effect.each([
+    { before: 4, now: 2, original: invocationId, reply: priceGroupReply(invocationId), selected: groupParentEffect },
+    {
+      before: 6,
+      now: 4,
+      original: invocationId,
+      reply: priceGroupReply(invocationId),
+      selected: priceGroupAtHeadEffect,
+    },
+    {
+      before: 4,
+      now: 2,
+      original: groupBusinessOriginalId,
+      reply: priceGroupReply(groupBusinessOriginalId, groupBusinessOriginalId),
+      selected: groupParentEffect,
+    },
+  ])(
+    'records a created list from the answer of its create: $before requests before, $now now',
+    ({ now, original, reply, selected }) =>
+      Effect.gen(function* createsList() {
+        const run = yield* runCounted(selected, {}, { '/actions/create-price-group': () => Response.json(reply) });
+        expect(run.status).toBe(original === invocationId ? 'accepted_change' : 'duplicate');
+        expect(run.requests).toBe(now);
+        expect(run.calls).not.toContain('price-group-result-lookup');
+        expect(run.h.receipts).toEqual([
+          {
+            _tag: 'PriceGroupCreated',
+            actionInvocationId: invocationId,
+            businessOriginalInvocationId: original,
+            priceGroupRef: priceGroupA,
+          },
+        ]);
+      }),
+  );
+
+  it.effect('reads the list of a batch once per delivery and again for the next delivery', () => {
+    const { revision, withClaim } = symmyWorkerClaimFor(symmyIntegrationRegistration, [
+      { appId: 'pricing', moduleId: 'commerce.pricing' },
+      { appId: 'price-group-catalog', moduleId: 'pricing.price-group-catalog' },
+    ]);
+    const deliveryOf = (deliveryId: string) =>
+      attestOutboxWorkerHandlerContext({
+        actorPrincipalId: '10000000-0000-4000-8000-000000000006',
+        attemptNumber: 1,
+        claimId: `claim:${deliveryId}`,
+        compositionRevision: revision,
+        consumerModuleKey: 'integration.symmy',
+        deliveryId,
+        domainEventId: '10000000-0000-4000-8000-000000000011',
+        legalEntityScope: 'forbidden',
+        messageId: '10000000-0000-4000-8000-000000000012',
+        originatorInvocationId: '10000000-0000-4000-8000-000000000013',
+        producerModuleKey: 'integration.symmy',
+        tenantId,
+        tenantSequenceNo: 1n,
+        topic: 'integration.symmy.job-admitted.v1',
+        workerKey: 'integration.symmy.execute-symmy-job',
+      });
+    const h = harness(false, priceDefinitionEffect(priceGroupA), productId, priceGroupA, false, {
+      assessment: canonicalPriceAssessment,
+      receipt: originalPriceReceipt('CREATED'),
+    });
+    // The exchange answers for the composition the claim of this delivery runs under.
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const request = new Request(url, init);
+      const response = await h.fetch(request);
+      return request.url.includes('/auth/delegated/gateway-context')
+        ? Response.json({
+            ...Schema.encodeSync(GatewayContextResponseSchema)(
+              Schema.decodeUnknownSync(GatewayContextResponseSchema)(await response.json()),
+            ),
+            compositionRevision: revision,
+          })
+        : response;
+    };
+    return h.provide(
+      Effect.gen(function* deliveries() {
+        const adapter = yield* h.adapter;
+        const { admission: _admission, context: _context, ...input } = h.input;
+        const priced = Effect.fn('CpiAdapterFixture.priced')(function* priced(
+          context: ReturnType<typeof deliveryOf>,
+          group: typeof priceGroupA,
+          index: number,
+        ) {
+          const planned = priceDefinitionEffect(group);
+          return yield* adapter
+            .execute({
+              ...input,
+              context,
+              effect: Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+                ...planned,
+                ref: { ...planned.ref, effectId: `${effectId.slice(0, -2)}9${index}` },
+              }),
+              legalEntityId,
+              routeKey: 'priceListPricesBatch',
+            })
+            .pipe(withClaim(context));
+        });
+        const first = deliveryOf('10000000-0000-4000-8000-000000000010');
+        for (const index of [1, 2, 3]) {
+          expect((yield* priced(first, priceGroupA, index)).status).toBe('accepted_change');
+        }
+        // 3 prices cost 18 requests before: each read the list and its own receipt.
+        expect(h.requests).toHaveLength(8);
+        expect(h.events.filter((event) => event === 'owner-group-source-read')).toHaveLength(1);
+        // A list this source did not create is never remembered as its own, and is looked up each time.
+        expect((yield* priced(first, priceGroupB, 4)).status).toBe('unresolved');
+        expect((yield* priced(first, priceGroupB, 5)).status).toBe('unresolved');
+        expect(h.events.filter((event) => event === 'owner-group-source-read')).toHaveLength(3);
+        const next = deliveryOf('10000000-0000-4000-8000-000000000020');
+        expect((yield* priced(next, priceGroupA, 6)).status).toBe('accepted_change');
+        expect(h.events.filter((event) => event === 'owner-group-source-read')).toHaveLength(4);
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+    );
+  });
+});
+
+describe('Owner refusals settle instead of being retried as an outage', () => {
+  it.effect('settles each refusal an owner declares and keeps retrying what it calls unavailable', () =>
+    Effect.gen(function* refusals() {
+      const text = cardEffect(productFactsEffectOf());
+      const update = cardEffect(updateEffectOf());
+      const price = cardEffect(priceEffectOf());
+      const stock = stockEffectForBackend('native-backend-A');
+      for (const [selected, action, answer, expected] of [
+        [effect, 'create-product', problemAnswer('CreateProductActionInvalidProblem', 400), 'invalid'],
+        [
+          effect,
+          'create-product',
+          problemAnswer('CreateProductActionIneligibleProblem', 422, 'action_policy_denied'),
+          'denied',
+        ],
+        [
+          dependentVariantEffect,
+          'create-variant',
+          problemAnswer('CreateVariantActionNotFoundProblem', 404, 'variant_action_not_found'),
+          'unresolved',
+        ],
+        [
+          text,
+          'set-product-localized-facts',
+          problemAnswer('SetProductLocalizedFactsActionNotFoundProblem', 404, 'localized_facts_not_found'),
+          'unresolved',
+        ],
+        [update, 'update-product', problemAnswer('UpdateProductActionInvalidProblem', 400), 'invalid'],
+        [
+          price,
+          'define-price',
+          problemAnswer('DefinePriceActionIneligibleProblem', 422, 'define_price_effective_time_invalid'),
+          'invalid',
+        ],
+        [
+          provisionEffectOf(),
+          'provision-source-stock-item',
+          problemAnswer(
+            'ProvisionSourceStockItemActionIneligibleProblem',
+            422,
+            'source_stock_item_provisioning_rejected',
+            'ITEM_CORRELATION_CONFLICT',
+          ),
+          'invalid',
+        ],
+        [
+          stock,
+          'import-source-assertion',
+          problemAnswer(
+            'ImportSourceAssertionActionIneligibleProblem',
+            422,
+            'inventory_source_import_request_rejected',
+          ),
+          'invalid',
+        ],
+        // An outage, a refusal that is not the owner's, and an invocation Core lost stay with the retry.
+        [effect, 'create-product', () => new Response('Bad gateway', { status: 502 }), 'failed'],
+        [effect, 'create-product', () => new Response('Not found', { status: 404 }), 'failed'],
+        [
+          effect,
+          'create-product',
+          problemAnswer('CreateProductActionNotFoundProblem', 404, 'action_invocation_not_found'),
+          'failed',
+        ],
+        [effect, 'create-product', problemAnswer('CreateProductActionPreconditionProblem', 428), 'failed'],
+      ] as const) {
+        const run = yield* runCounted(
+          selected,
+          { dependencies: cardParents.fresh, inventoryBackendId: 'native-backend-A', legalEntityId },
+          { [`/actions/${action}`]: answer },
+        );
+        expect(run.status, `${action} ${expected}`).toBe(expected);
+        expect(run.calls, `${action} ${expected}`).toEqual([action]);
+      }
+    }),
+  );
+
+  it.effect.each([
+    {
+      expected: 'unresolved',
+      outcome: {
+        reason: 'No selected Inventory Backend exists for the source assertion scope',
+        status: 'REJECTED',
+      },
+    },
+    {
+      expected: 'conflict',
+      outcome: {
+        conflictRefs: [provisionRef('inventory-source-conflict', '10000000-0000-4000-8000-000000000067')],
+        reason: 'INVENTORY_SOURCE_CONFLICT',
+        reconciliationRequired: true,
+        status: 'INDETERMINATE',
+      },
+    },
+    {
+      expected: 'unresolved',
+      outcome: {
+        reason: 'Owner evidence cannot establish an order relative to accepted source evidence',
+        reconciliationRequired: true,
+        status: 'INDETERMINATE',
+      },
+    },
+  ])('settles the stock answer Inventory committed to its ledger as $expected', ({ expected, outcome }) =>
+    Effect.gen(function* committedStockAnswer() {
+      const run = yield* runCounted(
+        stockEffectForBackend('native-backend-A'),
+        { inventoryBackendId: 'native-backend-A' },
+        {
+          '/actions/import-source-assertion': () =>
+            Response.json({
+              items: [{ assertionId: '10000000-0000-4000-8000-000000000051', ...outcome }],
+              summary: {
+                accepted: 0,
+                allItemsDeterminate: outcome.status !== 'INDETERMINATE',
+                duplicates: 0,
+                indeterminate: outcome.status === 'INDETERMINATE' ? 1 : 0,
+                rejected: outcome.status === 'REJECTED' ? 1 : 0,
+                stale: 0,
+              },
+            }),
+        },
+      );
+      expect(run.status).toBe(expected);
+    }),
+  );
+
+  it.effect('settles an original call Core rejected as denied and keeps a failed one with the retry', () =>
+    Effect.gen(function* rejectedOriginal() {
+      for (const [status, expected] of [
+        ['rejected', { outcome: { status: 'denied' }, status: 'settled' }],
+        ['failed', { status: 'unavailable' }],
+      ] as const) {
+        const h = harness(false);
+        yield* h.provide(
+          Effect.gen(function* recoverRejected() {
+            const adapter = yield* h.adapter;
+            const proof = yield* originalProof(h.input);
+            const recovered = yield* adapter.recover({
+              ...proof,
+              readOriginalActionInvocation: () =>
+                Effect.succeed(Option.some({ actionInvocationId: invocationId, status })),
+            });
+            expect(recovered).toMatchObject(expected);
+            expect(h.requests).toHaveLength(0);
+          }),
+        );
+      }
+    }),
+  );
 });

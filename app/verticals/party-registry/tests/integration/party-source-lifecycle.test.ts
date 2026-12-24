@@ -196,7 +196,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
               });
               expect(replay.contactPointRef).toEqual(point.contactPointRef);
               expect(replay.revision).toBe(1);
-              expect(replay).toMatchObject({ sourceReplayed: true });
+              expect(replay).toMatchObject({ sourceChanged: true, sourceReplayed: true });
               const conflict = yield* addContactPointSourceRecord(transaction, scope, {
                 ...addCommand,
                 contactPoint: { type: 'EMAIL', value: 'changed@example.invalid', preferred: false },
@@ -375,7 +375,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 acceptedByActionInvocationId: 'ad140000-0000-4000-8000-000000000009',
               });
               expect(unchangedPurpose.revision).toBe(2);
-              expect(unchangedPurpose).toMatchObject({ sourceUnchanged: true });
+              expect(unchangedPurpose).toMatchObject({ sourceChanged: false });
               const unchangedRecovery = yield* recoverPartySourceLifecycleReceipt(transaction, scope, {
                 operation: 'UPDATE_CONTACT_POINT',
                 payload: repeatedPurposePayload,

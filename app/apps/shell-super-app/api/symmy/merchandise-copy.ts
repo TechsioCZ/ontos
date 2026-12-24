@@ -27,20 +27,25 @@ import {
   Clock,
   Console,
   Context,
+  Duration,
   Effect,
   Exit,
   Fiber,
+  Function as Fn,
+  Latch,
   Layer,
   Match,
   Option,
   Predicate,
   Redacted,
   Ref,
+  Schedule,
   Schema,
 } from 'effect';
 import { HttpClientError } from 'effect/http';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { LiveChangeHub } from '../live-changes/hub.ts';
+import { asSymmyAdmissionUnit } from './admission-unit.ts';
 import { symmyUnavailableProblem } from './contract.ts';
 import { symmyDemoCatalogDigest, symmyDemoCatalogScopeIdentity } from './demo-catalog-identity.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
@@ -55,8 +60,8 @@ import type { SymmyIngressAdmission } from './transport.ts';
 // terms the ERP stated for each Variant, which the Symmy integration keeps (symmy-variant-sales-terms), and
 // writes through merchandise's source-catalog import (UpsertSourceProduct), which compares with the stored row: an
 // unchanged product changes nothing. It runs beside the Symmy API, never inside a response: a failing copy is logged
-// and retried by the next trigger, and no Symmy response, status code or job result depends on it.
-// A products import or a stock import copies only the products it names, the moment their owners commit (targeted
+// and retried, and no Symmy response, status code or job result depends on it.
+// A products import or a stock import copies only the products it names, once their owners hold them (targeted
 // copies, below); full sweeps of every product after product and price reads, at most one a minute, are the safety net.
 
 const LOG = '[symmy-merchandise-copy]';
@@ -628,13 +633,7 @@ const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(func
 const describe = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).slice(0, 400);
 
 /** An owner's refusal with its status and body (the refusal code), which an undeclared-status decode error drops. */
-type OwnerReadFailure = Effect.Error<
-  | ReturnType<typeof readPriceKey>
-  | ReturnType<typeof readPricePage>
-  | ReturnType<typeof readOnHandPage>
-  | ReturnType<typeof readSalesTermsPage>
->;
-const describeRefusal = (error: OwnerReadFailure) => {
+const describeRefusal = <Failure>(error: Failure) => {
   const cause = Cause.fail(error);
   const response = HttpClientError.isHttpClientError(error) ? error.response : undefined;
   return response === undefined
@@ -646,11 +645,29 @@ const describeRefusal = (error: OwnerReadFailure) => {
 };
 
 /**
+ * Logs why an owner call did not answer and goes on with `instead`. A defect counts too: Effect's HTTP client dies on
+ * some undeclared answers (a gateway's own 502 or 503), and one of those must not end the whole run.
+ */
+const orLogged = <const Instead>(message: string, instead: Instead) => {
+  const log = (text: string) => Console.error(`${LOG} ${message}: ${text}`).pipe(Effect.as(instead));
+  return <A, E, R>(call: Effect.Effect<A, E, R>) =>
+    call.pipe(
+      Effect.matchEffect({
+        onFailure: (error) => describeRefusal(error).pipe(Effect.flatMap(log)),
+        onSuccess: Effect.succeed,
+      }),
+      Effect.exit,
+      Effect.flatMap((exit) => (Exit.isSuccess(exit) ? Effect.succeed(exit.value) : exit.cause.pipe(describe, log))),
+    );
+};
+
+/**
  * The current price, on-hand and ERP sales terms of every Variant of the products, read page by page (a page's three
  * reads at once). A product whose price page failed is left out of the answer (`skipped`): it is not copied in this
  * run rather than sent without a price. Without a price key every product is copied without a price (the upsert keeps
  * stored prices); without an Inventory source, or when an on-hand page fails, its Variants' stock stays untouched;
- * when a sales terms page fails, its Variants' order rules stay as the shop has them.
+ * when a sales terms page fails, its Variants' order rules stay as the shop has them. A product any of whose pages
+ * failed is `incomplete`: a targeted copy copies it again.
  */
 const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* collectFigures(
   admission: SymmyIngressAdmission,
@@ -667,6 +684,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
     })),
   );
   const figures = new Map<string, SymmyVariantFigures>();
+  const incomplete = new Set<string>();
   const skipped = new Set<string>();
   const pages = yield* Effect.forEach(
     EffectArray.chunksOf(refs, VARIANT_PAGE),
@@ -676,14 +694,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
           key === null
             ? Effect.succeed(new Map<string, number | null>())
             : readPricePage(admission, legalEntityId, key, page).pipe(
-                Effect.catch((error) =>
-                  describeRefusal(error).pipe(
-                    Effect.flatMap((text) =>
-                      Console.error(`${LOG} prices unreadable, ${String(page.length)} variants skipped: ${text}`),
-                    ),
-                    Effect.as(null),
-                  ),
-                ),
+                orLogged(`prices unreadable, ${String(page.length)} variants skipped`, null),
               ),
           source === null
             ? Effect.succeed(new Map<string, SymmyVariantFigures>())
@@ -692,32 +703,19 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
                 legalEntityId,
                 source.customerConfigurationId,
                 page.map(({ variantRef }) => variantRef),
-              ).pipe(
-                Effect.catch((error) =>
-                  describeRefusal(error).pipe(
-                    Effect.flatMap((text) => Console.error(`${LOG} on-hand unreadable, stock kept: ${text}`)),
-                    Effect.as(null),
-                  ),
-                ),
-              ),
+              ).pipe(orLogged('on-hand unreadable, stock kept', null)),
           readSalesTermsPage(
             admission,
             page.map(({ variantRef }) => variantRef.resourceId),
-          ).pipe(
-            Effect.catch((error) =>
-              describeRefusal(error).pipe(
-                Effect.flatMap((text) => Console.error(`${LOG} sales terms unreadable, order rules kept: ${text}`)),
-                Effect.as(null),
-              ),
-            ),
-          ),
+          ).pipe(orLogged('sales terms unreadable, order rules kept', null)),
         ],
         { concurrency: 3 },
       );
-      if (prices === null) {
-        for (const { productId } of page) {
-          skipped.add(productId);
-        }
+      for (const { productId } of prices === null ? page : []) {
+        skipped.add(productId);
+      }
+      for (const { productId } of prices === null || onHand === null || terms === null ? page : []) {
+        incomplete.add(productId);
       }
       for (const [variantId, priceNetMinor] of prices ?? []) {
         figures.set(variantId, { ...figures.get(variantId), priceNetMinor });
@@ -732,7 +730,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
     }),
     { concurrency: 1 },
   );
-  return { figures, priced: key !== null, skipped, stocked: source !== null && pages.every(Boolean) };
+  return { figures, incomplete, priced: key !== null, skipped, stocked: source !== null && pages.every(Boolean) };
 });
 
 /**
@@ -802,9 +800,12 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   return { outcome: answer?.outcome ?? 'APPLIED', reason: answer?.reason };
 });
 
-/** The source codes a products import names: each product's identifier, each Variant's identifier and SKU. */
-export const symmyProductBatchCodes = (products: SymmyProductRows): readonly string[] =>
-  products.flatMap((product) => [
+/**
+ * The source codes a products import names, product by product in request order: the product's identifier, each
+ * Variant's identifier and SKU.
+ */
+export const symmyProductBatchCodes = (products: SymmyProductRows): readonly (readonly string[])[] =>
+  products.map((product) => [
     ...(product.identifier === undefined ? [] : [product.identifier.value]),
     ...product.variants.flatMap((variant) => [
       ...(variant.identifier === undefined ? [] : [variant.identifier.value]),
@@ -812,31 +813,90 @@ export const symmyProductBatchCodes = (products: SymmyProductRows): readonly str
     ]),
   ]);
 
-/** When the newest targeted copy of each Catalog product began reading its Pricing and Inventory figures (epoch ms). */
+/** What proves a copy's calls: a Symmy request's admission and its services. */
+interface Credentials {
+  readonly admission: SymmyIngressAdmission;
+  /** The services of the request (the owner relay's fetch among them). */
+  readonly context: Context.Context<never>;
+}
+
+/** One product of a watched job: its codes and its place among the job's products. */
+interface WatchedProduct {
+  readonly codes: readonly string[];
+  /** How many of its accepted effects a copy already followed. */
+  copied: number;
+  readonly index: number;
+}
+
+/** A products job whose products are not all copied yet. */
+interface WatchedJob {
+  /** The accepted effects of `products` the last status read found. */
+  accepted: number;
+  /** Its status is not read before this time (epoch ms): a job that stands still is asked less and less often. */
+  checkAt: number;
+  /** Those of the import's request; the company's newest once they stop working. */
+  credentials: Credentials;
+  readonly jobId: string;
+  /** When a status read last found it further than before, or first read it (epoch ms); null before the first read. */
+  movedAt: number | null;
+  /** The products still to copy: one leaves when it was queued for a copy after all its effects settled. */
+  products: readonly WatchedProduct[];
+  /** How many status reads in a row found it standing still. */
+  rests: number;
+  readonly until: number;
+}
+
+/** One product (or stock item) waiting for its targeted copy: every code that names it stays in the same run. */
+interface QueuedProduct {
+  /** Not copied before this time (epoch ms): when a failed copy of it is due again. */
+  readonly at: number;
+  readonly codes: ReadonlySet<string>;
+  readonly tries: number;
+}
+
+/**
+ * What the copies of one company hold. There is one per company of an enrolled route, for as long as the process runs;
+ * its jobs leave as they settle and its queue holds each product once, however many imports name it.
+ */
+interface Company {
+  /** Opened by an owner commit of the company or a new job: the watched jobs may have moved on. */
+  readonly changed: Latch.Latch;
+  /** The newest request that named products of the company. */
+  credentials: Credentials;
+  /** How many runs in a row failed as a whole; the next one starts at `retryAt` (epoch ms), or with new credentials. */
+  failures: number;
+  following: boolean;
+  readonly jobs: Map<string, WatchedJob>;
+  /** "tenant|legal entity". */
+  readonly key: string;
+  readonly legalEntityId: string;
+  readonly queue: Map<string, QueuedProduct>;
+  retryAt: number;
+  readonly tenantId: string;
+}
+
 interface CopyProcessState {
+  readonly companies: Map<string, Company>;
   following: boolean;
   readonly full: { pending: SymmyIngressAdmission | null; running: boolean };
-  readonly ownerCommitAt: Map<string, number>;
-  readonly targeted: { current: TargetedRun | null; readonly pending: Map<string, Targets>; running: boolean };
+  /** `wake` is opened when a product is queued or a company's credentials are renewed. */
+  readonly targeted: { running: boolean; readonly wake: Latch.Latch };
+  /** When the newest targeted copy of each Catalog product began reading its figures (epoch ms). */
   readonly targetedFiguresAt: Map<string, number>;
-  readonly watches: Map<string, Watch>;
 }
-const CopyProcess = Context.Reference<Ref.Ref<CopyProcessState>>(
+export const makeSymmyCopyProcess = (): Ref.Ref<CopyProcessState> =>
+  Ref.makeUnsafe<CopyProcessState>({
+    companies: new Map(),
+    following: false,
+    full: { pending: null, running: false },
+    targeted: { running: false, wake: Latch.makeUnsafe() },
+    targetedFiguresAt: new Map(),
+  });
+export const SymmyCopyProcess = Context.Reference<Ref.Ref<CopyProcessState>>(
   '@app/shell-super-app/symmy/merchandise-copy/process',
-  {
-    defaultValue: () =>
-      Ref.makeUnsafe<CopyProcessState>({
-        following: false,
-        full: { pending: null, running: false },
-        ownerCommitAt: new Map(),
-        targeted: { current: null, pending: new Map(), running: false },
-        targetedFiguresAt: new Map(),
-        watches: new Map(),
-      }),
-  },
+  { defaultValue: makeSymmyCopyProcess },
 );
-const copyProcessState = CopyProcess.pipe(Effect.flatMap(Ref.get));
-const targetedCopyStopped = 'targeted copy stopped';
+const copyProcessState = SymmyCopyProcess.pipe(Effect.flatMap(Ref.get));
 const logCopyExit = (message: string) => (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) ? Console.error(`${LOG} ${message}: ${describe(exit.cause)}`) : Effect.void;
 
@@ -850,18 +910,6 @@ const enrolledForImport = (route: RouteContext): boolean =>
   );
 
 /**
- * What started a copy. `write`: the products import route its trigger already selected (the company, the writes'
- * enrollment, the Inventory configuration), so the copy does not select it again before reading. `settle`: reads that
- * answer before any owner state is read (the statuses of the products jobs a targeted copy watches). `note`: what the
- * log line adds.
- */
-interface CopyTrigger {
-  readonly note?: () => string;
-  readonly settle?: Effect.Effect<void>;
-  readonly write?: RouteContext;
-}
-
-/**
  * What one copy writes, read from the owners: the products (every one, or with `only` those named by one of the
  * codes) and the current figures of their Variants. Null when the route is not enrolled for the merchandise
  * import or has no company.
@@ -869,19 +917,15 @@ interface CopyTrigger {
 const readCopyPlan = Effect.fn('SymmyMerchandiseCopy.read')(function* readPlan(
   admission: SymmyIngressAdmission,
   only: ReadonlySet<string> | undefined,
-  trigger: CopyTrigger,
 ) {
-  // The admission proves owner calls with the route selected last: productsBatch (enrollment; the trigger's own
-  // selection when it made one), then adminProducts for every read (Catalog's products and Pricing's price key at once,
-  // then each page's prices and on-hand at once). The trigger's settle reads run beside the read route's selection.
-  const write = trigger.write ?? (yield* selectRoute(admission, 'productsBatch'));
+  // The admission proves owner calls with the route selected last: productsBatch (enrollment), then adminProducts for
+  // every read (Catalog's products and Pricing's price key at once, then each page's prices and on-hand at once).
+  const write = yield* selectRoute(admission, 'productsBatch');
   const { legalEntityId } = write;
   if (legalEntityId === undefined || !enrolledForImport(write)) {
     return null;
   }
-  const [read] = yield* Effect.all([selectRoute(admission, 'adminProducts'), trigger.settle ?? Effect.void], {
-    concurrency: 2,
-  });
+  const read = yield* selectRoute(admission, 'adminProducts');
   if (read.tenantId !== write.tenantId) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
@@ -889,14 +933,7 @@ const readCopyPlan = Effect.fn('SymmyMerchandiseCopy.read')(function* readPlan(
   const [products, key] = yield* Effect.all(
     [
       only === undefined ? readSourceProducts(read, admission) : readNamedSourceProducts(read, admission, only),
-      readPriceKey(admission, legalEntityId).pipe(
-        Effect.catch((error) =>
-          describeRefusal(error).pipe(
-            Effect.flatMap((text) => Console.error(`${LOG} price key unreadable, no prices sent: ${text}`)),
-            Effect.as(null),
-          ),
-        ),
-      ),
+      readPriceKey(admission, legalEntityId).pipe(orLogged('price key unreadable, no prices sent', 'unread')),
     ],
     { concurrency: 2 },
   );
@@ -907,34 +944,46 @@ const readCopyPlan = Effect.fn('SymmyMerchandiseCopy.read')(function* readPlan(
       targetedFiguresAt.set(item.product.productRef.resourceId, figuresAt);
     }
   }
-  const figures = yield* readVariantFigures(admission, legalEntityId, products, key, source);
-  return { ...figures, figuresAt, legalEntityId, products, tenantId: write.tenantId };
+  const figures = yield* readVariantFigures(admission, legalEntityId, products, key === 'unread' ? null : key, source);
+  const incomplete =
+    key === 'unread' ? new Set(products.map((item) => item.product.productRef.resourceId)) : figures.incomplete;
+  return { ...figures, figuresAt, incomplete, legalEntityId, products, tenantId: write.tenantId };
 });
 
+/** The codes of a run that name the product: the source values of its record and of its Variants' records. */
+const codesNaming = (item: SourceProduct, only: ReadonlySet<string> = new Set()): readonly string[] =>
+  [item.source_record_id, ...item.variantSources.map((variant) => variant.source_record_id)].flatMap((recordId) =>
+    SOURCE_RECORD_PREFIXES.flatMap((prefix) => {
+      const code = recordId.startsWith(prefix) ? recordId.slice(prefix.length) : undefined;
+      return code !== undefined && only.has(code) ? [code] : [];
+    }),
+  );
+
 /**
- * Copies the source-correlated Catalog products of the admitted Symmy route into the route's company's
- * demo.merchandise store, with Pricing's current base net price and Inventory's current on-hand of each Variant:
- * every product (a full sweep), or with `only` the products named by one of those source codes (a targeted copy).
- * A route not enrolled for the merchandise import (or without a company) copies nothing. Answers the count per
- * outcome; one product's failure is logged and the others still run. Only the reads can be interrupted (a targeted
- * copy then starts over); once the writes begin they finish.
+ * Merchandise writes of a targeted run in flight at once. Merchandise applies a company's writes one after another, so
+ * this overlaps only the proof and transport of each, within half of its request pool. A full sweep writes one by one.
  */
-export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.copy')(function* copy(
+const TARGETED_WRITES = 4;
+
+/**
+ * One copy run; `failed` names the codes of a targeted run whose products did not reach the shop whole. It selects its
+ * routes as a unit of its own: the request whose admission it uses can still be admitting other units.
+ */
+const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
   admission: SymmyIngressAdmission,
   only?: ReadonlySet<string>,
-  trigger: CopyTrigger = {},
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
-  const plan = yield* Effect.interruptible(readCopyPlan(admission, only, trigger));
+  const plan = yield* readCopyPlan(admission, only);
   if (plan === null) {
-    return { skipped: 'not_enrolled' } as const;
+    return { failed: [], result: { skipped: 'not_enrolled' } } as const;
   }
-  const { figures, figuresAt, legalEntityId, priced, products, skipped, stocked, tenantId } = plan;
+  const { figures, figuresAt, incomplete, legalEntityId, priced, products, skipped, stocked, tenantId } = plan;
   const readMs = (yield* Clock.currentTimeMillis) - startedAt;
   // The writes are proved with the products import route, selected now: still enrolled, still the same company.
   const write = yield* selectRoute(admission, 'productsBatch');
   if (write.tenantId !== tenantId || write.legalEntityId !== legalEntityId || !enrolledForImport(write)) {
-    return { skipped: 'not_enrolled' } as const;
+    return { failed: [], result: { skipped: 'not_enrolled' } } as const;
   }
   const { targetedFiguresAt } = yield* copyProcessState;
   const outcomes = new Map<string, number>([
@@ -943,6 +992,7 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
     ['UNCHANGED', 0],
     ['REFUSED', 0],
   ]);
+  const failed: string[] = [];
   const refused: string[] = [];
   const identityRefusals: { readonly reason: SourceSkuRefusal; readonly sourceRecordId: string }[] = [];
   const unpriced: string[] = [];
@@ -981,18 +1031,17 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
         command === undefined
           ? { outcome: 'SKIPPED', reason: null }
           : yield* upsert({ ...write, legalEntityId }, admission, command, runId).pipe(
-              Effect.catch((error) =>
-                Console.error(`${LOG} ${item.source_record_id} failed: ${describe(Cause.fail(error))}`).pipe(
-                  Effect.as({ outcome: 'FAILED', reason: null }),
-                ),
-              ),
+              orLogged(`${item.source_record_id} failed`, { outcome: 'FAILED', reason: null }),
             );
       outcomes.set(result.outcome, (outcomes.get(result.outcome) ?? 0) + 1);
+      if (result.outcome === 'FAILED' || incomplete.has(item.product.productRef.resourceId)) {
+        failed.push(...codesNaming(item, only));
+      }
       if (result.outcome === 'REFUSED') {
         refused.push(`${code}:${result.reason ?? 'unknown'}`);
       }
     }),
-    { concurrency: 1, discard: true },
+    { concurrency: only === undefined ? 1 : TARGETED_WRITES, discard: true },
   );
   const run = only === undefined ? 'full' : `targeted=[${[...only].slice(0, 20).join(', ')}]`;
   const ms = (yield* Clock.currentTimeMillis) - startedAt;
@@ -1001,23 +1050,268 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
   )({ ...Object.fromEntries(outcomes), priced, stocked }).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
   );
-  const triggerNote = trigger.note === undefined ? '' : ` ${trigger.note()}`;
   yield* Console.log(
     `${LOG} company=${legalEntityId} ${run} products=${String(products.length)} ms=${String(ms)} read=${String(readMs)}` +
-      `${triggerNote} ${summary}` +
+      ` ${summary}` +
       ` refused=[${refused.join(', ')}] withoutPrice=[${unpriced.join(', ')}]`,
   );
   const result = { outcomes: Object.fromEntries(outcomes) } as const;
-  return identityRefusals.length === 0 ? result : { ...result, identityRefusals };
+  return { failed, result: identityRefusals.length === 0 ? result : { ...result, identityRefusals } };
+}, asSymmyAdmissionUnit);
+
+/**
+ * Copies the source-correlated Catalog products of the admitted Symmy route into the route's company's
+ * demo.merchandise store, with Pricing's current base net price and Inventory's current on-hand of each Variant:
+ * every product (a full sweep), or with `only` the products named by one of those source codes (a targeted copy).
+ * A route not enrolled for the merchandise import (or without a company) copies nothing. Answers the count per
+ * outcome; one product's failure is logged and the others still run.
+ */
+export const copySymmyProductsToMerchandise = (admission: SymmyIngressAdmission, only?: ReadonlySet<string>) =>
+  copyProducts(admission, only).pipe(Effect.map(({ result }) => result));
+
+/**
+ * Targeted copies: only the products a Symmy import names, queued per company once their owners hold them (a products
+ * job) or the import answers (stock), with no pause in front and never queued behind a full sweep. One run at a time
+ * per process, each over at most RUN_CODES codes of one company, the companies in turn and each one's oldest products
+ * first: a run reads its figures right before it writes them, and nothing that is queued later can hold back what
+ * was queued earlier. A product named again while a run copies it is queued again, so its newest figures always
+ * follow. A run is never cut short.
+ *
+ * A run is proved with the company's newest request, whose key is verified again on every owner call. A run that
+ * fails as a whole (a revoked key, another release, an owner out of reach) keeps its products queued and runs again
+ * after a growing pause, or at once with the next request of the company; a product that fails alone, or misses a
+ * figure an owner did not answer, is copied again the same way, MAX_TRIES times in all (about ten minutes), and is then
+ * named in the log for the next full sweep.
+ */
+const RUN_CODES = CODES_PER_READ;
+const MAX_TRIES = 8;
+/** 5 s, doubled by each failure in a row, at most 5 minutes. */
+const retryPause = (failures: number) => Math.min(300_000, 5000 * 2 ** (failures - 1));
+
+/** Queues products for the company's next runs; one already waiting keeps its place. */
+const queueProducts = (company: Company, products: readonly (readonly string[])[], at = 0, tries = 0) => {
+  for (const codes of products) {
+    const [key] = codes;
+    if (key !== undefined) {
+      const waiting = company.queue.get(key);
+      company.queue.set(key, {
+        at: Math.min(at, waiting?.at ?? at),
+        codes: new Set([...(waiting?.codes ?? []), ...codes]),
+        tries: Math.min(tries, waiting?.tries ?? tries),
+      });
+    }
+  }
+};
+
+/** When the company's next run is due (epoch ms): never when nothing is queued. */
+const nextRunAt = ({ queue, retryAt }: Company) => {
+  let at = Infinity;
+  for (const product of queue.values()) {
+    at = Math.min(at, product.at);
+  }
+  return Math.max(at, retryAt);
+};
+
+/** Takes the oldest products that are due out of the queue: whole products, together at most RUN_CODES codes. */
+const takeProducts = ({ queue }: Company, now: number): readonly QueuedProduct[] => {
+  const taken: QueuedProduct[] = [];
+  let codes = 0;
+  for (const [key, product] of queue) {
+    if (product.at <= now) {
+      codes += product.codes.size;
+      if (taken.length > 0 && codes > RUN_CODES) {
+        break;
+      }
+      queue.delete(key);
+      taken.push(product);
+    }
+  }
+  return taken;
+};
+
+/** One run over the company's oldest queued products. Never fails: what did not reach the shop is queued again. */
+const copyQueued = Effect.fn('SymmyMerchandiseCopy.copyQueued')(function* copyQueuedProducts(
+  company: Company,
+  startedAt: number,
+) {
+  const { credentials } = company;
+  const taken = takeProducts(company, startedAt);
+  const only = new Set(taken.flatMap(({ codes }) => [...codes]));
+  const exit = yield* copyProducts(credentials.admission, only).pipe(
+    Effect.flatMap(({ failed, result }) => {
+      if ('skipped' in result) {
+        return Effect.die('the products import route is no longer enrolled for the shop');
+      }
+      const { FAILED = 0, ...others } = result.outcomes;
+      return FAILED > 1 && Object.values(others).every((count) => count === 0)
+        ? Effect.die('Merchandise took none of its products')
+        : Effect.succeed(new Set(failed));
+    }),
+    Effect.provideContext(credentials.context),
+    Effect.exit,
+  );
+  const now = yield* Clock.currentTimeMillis;
+  if (Exit.isFailure(exit)) {
+    for (const { at, codes, tries } of taken) {
+      queueProducts(company, [[...codes]], at, tries);
+    }
+    // Credentials that arrived meanwhile are tried at once.
+    if (company.credentials === credentials) {
+      company.failures += 1;
+      company.retryAt = now + retryPause(company.failures);
+    }
+    yield* Console.error(
+      `${LOG} targeted copy of ${company.key} failed ${String(company.failures)} times in a row, ` +
+        `${String(company.queue.size)} products stay queued: ${describe(exit.cause)}`,
+    );
+    return;
+  }
+  company.failures = 0;
+  const abandoned: string[] = [];
+  for (const { codes, tries } of taken) {
+    if ([...codes].some((code) => exit.value.has(code))) {
+      if (tries + 1 < MAX_TRIES) {
+        queueProducts(company, [[...codes]], now + retryPause(tries + 1), tries + 1);
+      } else {
+        abandoned.push(...[...codes].slice(0, 1));
+      }
+    }
+  }
+  if (abandoned.length > 0) {
+    yield* Console.error(
+      `${LOG} not copied whole after ${String(MAX_TRIES)} tries, left to the next import or full sweep: ` +
+        `[${abandoned.join(', ')}]`,
+    );
+  }
 });
+
+/** The next run, or the wait for the one due next; false when nothing is queued. */
+const copyNext = Effect.fn('SymmyMerchandiseCopy.next')(function* copyNextCompany() {
+  const { companies, targeted } = yield* copyProcessState;
+  // Closed before the queues are read: a product queued after that opens it again.
+  yield* targeted.wake.close;
+  const now = yield* Clock.currentTimeMillis;
+  let next: { readonly at: number; readonly company: Company } | undefined;
+  for (const company of companies.values()) {
+    const at = Math.max(now, nextRunAt(company));
+    if (at !== Infinity && (next === undefined || at < next.at)) {
+      next = { at, company };
+    }
+  }
+  if (next === undefined) {
+    targeted.running = false;
+    return false;
+  }
+  if (next.at > now) {
+    yield* targeted.wake.await.pipe(Effect.timeoutOption(next.at - now));
+    return true;
+  }
+  yield* copyQueued(next.company, now);
+  // Its turn is over: every other company with something due runs before it runs again.
+  companies.delete(next.company.key);
+  companies.set(next.company.key, next.company);
+  return true;
+});
+
+const drainTargeted: Effect.Effect<void> = Effect.suspend(() => {
+  let more = true;
+  return Effect.whileLoop({
+    body: copyNext,
+    step: (ran) => {
+      more = ran;
+    },
+    while: () => more,
+  });
+}).pipe(
+  Effect.onExit((exit) =>
+    Exit.isFailure(exit)
+      ? Effect.gen(function* releaseTargetedQueue() {
+          const { targeted } = yield* copyProcessState;
+          targeted.running = false;
+          yield* Console.error(`${LOG} targeted copy stopped; the next import runs it again: ${describe(exit.cause)}`);
+        })
+      : Effect.void,
+  ),
+);
+
+/** Runs the targeted copies that are due, unless they run already. */
+const startTargeted = Effect.gen(function* startTargetedCopies() {
+  const { targeted } = yield* copyProcessState;
+  yield* targeted.wake.open;
+  if (!targeted.running) {
+    targeted.running = true;
+    yield* Effect.forkDetach(drainTargeted);
+  }
+});
+
+/**
+ * The company the admitted request copies into, from now on with this request's credentials; none when its route has no
+ * company or does not copy into the shop. A request selects its route once, not once per job it became, and again
+ * while the route's owner is out of reach (for about two minutes).
+ */
+const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfRequest(
+  admission: SymmyIngressAdmission,
+) {
+  const { companies } = yield* copyProcessState;
+  const current = companies.values().find(({ credentials }) => credentials.admission === admission);
+  if (current !== undefined) {
+    return Option.some(current);
+  }
+  const write = yield* selectRoute(admission, 'productsBatch').pipe(
+    Effect.retry({ schedule: Schedule.exponential('1 second'), times: 7 }),
+    asSymmyAdmissionUnit,
+  );
+  if (write.legalEntityId === undefined || !enrolledForImport(write)) {
+    return Option.none<Company>();
+  }
+  const legalEntityId = String(write.legalEntityId);
+  const tenantId = String(write.tenantId);
+  const key = `${tenantId}|${legalEntityId}`;
+  const known = companies.get(key);
+  const credentials: Credentials = { admission, context: yield* Effect.context() };
+  if (known !== undefined) {
+    known.credentials = credentials;
+    known.failures = 0;
+    known.retryAt = 0;
+    return Option.some(known);
+  }
+  const company: Company = {
+    changed: Latch.makeUnsafe(),
+    credentials,
+    failures: 0,
+    following: false,
+    jobs: new Map(),
+    key,
+    legalEntityId,
+    queue: new Map(),
+    retryAt: 0,
+    tenantId,
+  };
+  companies.set(key, company);
+  return Option.some(company);
+});
+
+/**
+ * While a company's targeted copies fail, they continue with this request's credentials at once. Never fails and never
+ * waits; it does nothing while the copies work.
+ */
+export const renewSymmyCopyCredentials = (admission: SymmyIngressAdmission): Effect.Effect<void> =>
+  Effect.gen(function* renewCredentials() {
+    const { companies } = yield* copyProcessState;
+    if (companies.values().some(({ failures }) => failures > 0)) {
+      yield* companyOf(admission);
+      yield* startTargeted;
+    }
+  }).pipe(Effect.onExit(logCopyExit('credentials not renewed')), Effect.forkDetach, Effect.asVoid);
 
 /**
  * Full sweeps: one at a time per process; triggers that arrive meanwhile coalesce into one more run with the newest
  * admission, a minute after the previous one ended (a sweep writes every product, one at a time: it is the safety net,
- * not the way an import arrives, and must not keep the owners busy while targeted copies run). The admission is a self-contained capability (API key, the request's correlation headers
- * and the services it needs are held by its closures; every owner call re-verifies the key and mints a fresh
- * assertion), so a run after the response, or seconds later, still proves its calls. Whatever ends a run (failure,
- * defect, interruption) is logged and frees the queue.
+ * not the way an import arrives, and must not keep the owners busy while targeted copies run). The admission is a
+ * self-contained capability (API key, the request's correlation headers and the services it needs are held by its
+ * closures; every owner call re-verifies the key and mints a fresh assertion), so a run after the response still proves
+ * its calls, until the key is revoked or another release takes over. Whatever ends a run (failure, defect,
+ * interruption) is logged and frees the queue.
  */
 const COOL_DOWN = '60 seconds';
 const drain: Effect.Effect<void> = Effect.gen(function* drainFullCopies() {
@@ -1032,7 +1326,8 @@ const drain: Effect.Effect<void> = Effect.gen(function* drainFullCopies() {
   const result = yield* Fiber.await(fiber);
   yield* Exit.match(result, {
     onFailure: (cause) => Console.error(`${LOG} copy failed: ${describe(cause)}`),
-    onSuccess: () => Effect.void,
+    // A sweep that got through holds credentials that work.
+    onSuccess: () => renewSymmyCopyCredentials(next),
   });
   yield* Effect.sleep(COOL_DOWN);
   yield* drain;
@@ -1066,266 +1361,281 @@ export const scheduleSymmyMerchandiseCopy = Effect.fn('SymmyMerchandiseCopy.sche
 });
 
 /**
- * Targeted copies: only the products a Symmy import names, started the moment their owners commit (a products job)
- * or the import answers (stock), with no pause in front and never queued behind a full sweep. One run at a time per
- * process; the codes a company names meanwhile merge into its next run, which starts as soon as the running one
- * ends. A run still reading when more codes of its company arrive starts over at once with them (within
- * RESTART_WINDOW_MS of its first start, so a company that commits all the time still gets its copy); writes always
- * finish. A run is given the services, the admission and the products import route of the newest Symmy request that
- * named its codes (the owner relay's fetch among the services).
+ * The products jobs of accepted products imports, watched per company. The products of a job are copied once each, when
+ * the job's status says every effect of the product settled: the copy then reads everything the job wrote, and
+ * nothing of a job still in the queue is read or written. A commit names its company and never its job, and a job
+ * settles its effect only after the owner's commit, so commits (and new jobs) only wake the watch, which reads the
+ * statuses of the jobs that can have moved: the executor takes jobs in the order they were admitted, so it reads
+ * oldest first and stops at the first ones still queued. While a job runs it reads again after a pause of 1 to 5
+ * seconds that grows with the number of jobs, however many commits arrive.
+ *
+ * A job that stands still (an owner out of reach, a price that waits for its start) has the products that did
+ * change copied as they are, and is asked again after a growing pause. A job whose status stays unreadable holds
+ * nothing back either: its products are copied each time it is asked in vain.
  */
-interface Targets {
-  readonly admission: SymmyIngressAdmission;
-  readonly codes: ReadonlySet<string>;
-  readonly context: Context.Context<never>;
-  /** The products jobs these codes come from; a run reads the status of those not known settled before anything else. */
-  readonly jobs: ReadonlySet<WatchedJob>;
-  /** When the first run for these codes began; a restart keeps it. */
-  readonly since: number;
-  readonly write: RouteContext;
-}
-
+const STATUS_READS_AT_ONCE = 4;
+/** The most job statuses one look at a company's jobs reads. */
+const STATUS_READS = 16;
+const STATUS_WAIT = '10 seconds';
+/** Without a commit (its notification can be lost) the jobs are looked at this often. */
+const IDLE_CHECK_MS = 30_000;
+/** A job that did not move for this long stands still, running or at the head of the queue. */
+const STILL_MS = 15_000;
 /**
- * A products import a targeted copy watches: `admission`, `context` and `write` (its products import route) are those
- * of the import's request. It is watched until a copy has read its products after its job settled every effect (a
- * status read found the job completed), or for at most WATCH_MS.
+ * How long a job is watched. It normally leaves when its products are copied; the bound only has to outlast every job
+ * that can still settle: its executor retries for up to 24.6 hours (60 attempts, at most 30 minutes apart) and lets a
+ * price wait 24 hours. A job past it is named in the log and left to the full sweep.
  */
-interface WatchedJob {
-  readonly admission: SymmyIngressAdmission;
-  readonly codes: readonly string[];
-  readonly context: Context.Context<never>;
-  readonly jobId: string;
-  /** When a status read found the job completed (epoch ms). */
-  settledAt: number | null;
-  readonly until: number;
-  readonly write: RouteContext;
-}
-interface TargetedRun {
-  readonly company: string;
-  readonly fiber: Fiber.Fiber<unknown, unknown>;
-  readonly targets: Targets;
-}
-const RESTART_WINDOW_MS = 3000;
-/** A job status read that takes longer leaves the job watched and lets the copy read on. */
-const SETTLE_WAIT = '1 second';
+const WATCH_MS = Duration.toMillis(Duration.hours(26));
+/** The longest pause before a job that stands still, and one whose status cannot be read, is asked again. */
+const LONGEST_REST = Duration.toMillis(Duration.minutes(1));
+const LONGEST_UNREADABLE_REST = Duration.toMillis(Duration.hours(1));
+/** A status that cannot be read this many times in a row no longer holds the job's products back. */
+const UNREADABLE_READS = 3;
+const checkPause = (jobs: number) => Math.min(5000, 1000 * Math.max(1, Math.ceil(jobs / STATUS_READS_AT_ONCE)));
 
-/** Whether the job has settled every effect (completed); an unknown job has nothing left to copy either. */
-const readJobSettled = Effect.fn('SymmyMerchandiseCopy.jobSettled')(function* jobSettled(job: WatchedJob) {
-  if (job.admission.acquireOwnerAssertion === undefined) {
-    return false;
+type JobStatus = Effect.Success<ReturnType<typeof executeSymmyJobStatusWithAuthorization>>;
+type JobEffects = NonNullable<JobStatus['items']>[number]['effects'];
+const ACCEPTED: ReadonlySet<string> = new Set(['accepted_change', 'accepted_no_change', 'duplicate']);
+/** An effect that can still change its owner: not answered yet, or an owner out of reach that is asked again. */
+const OPEN: ReadonlySet<string> = new Set(['executing', 'indeterminate', 'unavailable', 'waiting']);
+const acceptedOf = (effects: JobEffects | undefined) =>
+  effects?.filter(({ status }) => ACCEPTED.has(status)).length ?? 0;
+
+/** The job poll's own read (GET /jobs/{id}), with the integration's unscoped assertion. */
+const readJobStatus = Effect.fn('SymmyMerchandiseCopy.jobStatus')(function* jobStatus(
+  jobId: string,
+  { admission }: Credentials,
+) {
+  if (admission.acquireOwnerAssertion === undefined) {
+    return yield* Effect.fail(symmyUnavailableProblem);
   }
-  const payload = yield* Schema.decodeUnknownEffect(SymmyJobStatusRequestSchema)({ jobId: job.jobId });
-  // The status read is the job poll's own (GET /jobs/{id}): the integration's unscoped assertion.
-  const assertion = yield* job.admission.acquireOwnerAssertion({ audience: INTEGRATION_AUDIENCE });
+  const payload = yield* Schema.decodeUnknownEffect(SymmyJobStatusRequestSchema)({ jobId });
+  const assertion = yield* admission.acquireOwnerAssertion({ audience: INTEGRATION_AUDIENCE });
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, INTEGRATION_AUDIENCE);
   return yield* executeSymmyJobStatusWithAuthorization(
     payload,
     `Bearer ${Redacted.value(assertion.assertion)}`,
-    yield* newRequestIdentifier(job.admission),
+    yield* newRequestIdentifier(admission),
     { baseUrl, compositionRevision: assertion.compositionRevision },
-  ).pipe(
-    Effect.map((status) => status.phase.startsWith('completed')),
-    Effect.catchTag('SymmyJobStatusNotFoundProblem', () => Effect.succeed(true)),
   );
 });
 
-/** Reads the status of each job; a settled one is marked with the time it was found settled. Never fails. */
-const settleJobs = (jobs: readonly WatchedJob[]): Effect.Effect<void> =>
-  Effect.forEach(
-    jobs,
-    Effect.fnUntraced(function* settleJob(job) {
-      const settled = yield* readJobSettled(job).pipe(
-        Effect.matchCauseEffect({
-          onFailure: (cause) =>
-            Console.warn(`${LOG} job ${job.jobId} status unreadable: ${describe(cause)}`).pipe(Effect.as(false)),
-          onSuccess: Effect.succeed,
-        }),
-      );
-      if (settled) {
-        job.settledAt = yield* Clock.currentTimeMillis;
-      }
-    }),
-    { concurrency: 4, discard: true },
-  ).pipe(Effect.timeoutOrElse({ duration: SETTLE_WAIT, orElse: () => Effect.void }));
-
-const jobsNote = (jobs: readonly WatchedJob[]) => () => {
-  const states = jobs.map((job) => `${job.jobId}:${job.settledAt === null ? 'open' : 'settled'}`);
-  return `jobs=[${states.join(', ')}]`;
+/** The job is asked again after a pause of 2 s, doubled each time in a row. */
+const restJob = (job: WatchedJob, now: number, longest = LONGEST_REST) => {
+  job.rests += 1;
+  job.checkAt = now + Math.min(longest, 2000 * 2 ** (job.rests - 1));
 };
 
-/** A copy that read these jobs' products after they settled leaves nothing of theirs to copy: they are unwatched. */
-const unwatchSettled = (watches: Map<string, Watch>, company: string, jobs: readonly WatchedJob[]) => {
-  const watch = watches.get(company);
-  if (watch === undefined) {
-    return;
+/** Notes how far a status read found the job; whether it stands still. */
+const noteProgress = (job: WatchedJob, accepted: number, now: number) => {
+  if (job.movedAt === null || accepted !== job.accepted) {
+    job.accepted = accepted;
+    job.movedAt = now;
+    job.rests = 0;
   }
-  for (const job of jobs) {
-    if (job.settledAt !== null && watch.jobs.get(job.jobId) === job) {
-      watch.jobs.delete(job.jobId);
-    }
+  const still = now - job.movedAt >= STILL_MS;
+  if (still) {
+    restJob(job, now);
   }
-  if (watch.jobs.size === 0) {
-    watches.delete(company);
-  }
+  return still;
 };
-
-const drainTargeted: Effect.Effect<void> = Effect.gen(function* drainTargetedCopies() {
-  const { targeted, watches } = yield* copyProcessState;
-  const next = targeted.pending.entries().next();
-  if (next.done === true) {
-    targeted.running = false;
-    return;
-  }
-  const [company, targets] = next.value;
-  targeted.pending.delete(company);
-  const jobs = [...targets.jobs];
-  const fiber = yield* copySymmyProductsToMerchandise(targets.admission, targets.codes, {
-    note: jobsNote(jobs),
-    settle: settleJobs(jobs.filter((job) => job.settledAt === null)),
-    write: targets.write,
-  }).pipe(Effect.uninterruptible, Effect.provideContext(targets.context), Effect.forkChild);
-  targeted.current = { company, fiber, targets };
-  const exit = yield* Fiber.await(fiber);
-  targeted.current = null;
-  if (Exit.isSuccess(exit)) {
-    unwatchSettled(watches, company, jobs);
-  } else if (!Cause.hasInterruptsOnly(exit.cause)) {
-    // Its products may not have been written: the jobs' next commit (or any later one) copies them again.
-    for (const job of jobs) {
-      job.settledAt = null;
-    }
-    yield* Console.error(`${LOG} targeted copy failed: ${describe(exit.cause)}`);
-  }
-  yield* drainTargeted;
-}).pipe(
-  Effect.onExit((exit) =>
-    Exit.isFailure(exit)
-      ? Effect.gen(function* releaseTargetedQueue() {
-          const { targeted } = yield* copyProcessState;
-          targeted.current = null;
-          targeted.running = false;
-          yield* Console.error(`${LOG} targeted copy stopped; the next import runs it again: ${describe(exit.cause)}`);
-        })
-      : Effect.void,
-  ),
-);
-
-/** Adds the codes to the company's next targeted run, restarting its run still reading, and starts the runs. */
-const copyTargets = Effect.fn('SymmyMerchandiseCopy.scheduleTargets')(function* scheduleTargetedCopy(
-  company: string,
-  targets: Omit<Targets, 'since'>,
-) {
-  const now = yield* Clock.currentTimeMillis;
-  const { targeted } = yield* copyProcessState;
-  const run = targeted.current;
-  const restarted = run !== null && run.company === company && now - run.targets.since < RESTART_WINDOW_MS ? run : null;
-  const pending = targeted.pending.get(company);
-  targeted.pending.set(company, {
-    ...targets,
-    codes: new Set([...(restarted?.targets.codes ?? []), ...(pending?.codes ?? []), ...targets.codes]),
-    jobs: new Set([...(restarted?.targets.jobs ?? []), ...(pending?.jobs ?? []), ...targets.jobs]),
-    since: restarted?.targets.since ?? pending?.since ?? now,
-  });
-  // Interrupts only the reads: a run already writing ends first, then its codes run again with the new ones.
-  const restart = restarted === null ? Effect.void : Effect.forkDetach(Fiber.interrupt(restarted.fiber));
-  if (targeted.running) {
-    return yield* Effect.asVoid(restart);
-  }
-  targeted.running = true;
-  return yield* Effect.forkDetach(drainTargeted).pipe(Effect.asVoid);
-});
-
-/** The company the admitted route copies into ("tenant|legal entity") with its products import route, if it has one. */
-const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* company(admission: SymmyIngressAdmission) {
-  const route = yield* selectRoute(admission, 'productsBatch');
-  return route.legalEntityId === undefined
-    ? undefined
-    : {
-        key: `${String(route.tenantId)}|${String(route.legalEntityId)}`,
-        legalEntityId: String(route.legalEntityId),
-        tenantId: String(route.tenantId),
-        write: route,
-      };
-});
 
 /**
- * The products jobs of accepted products imports, watched per company (see WatchedJob): every commit of Catalog,
- * Pricing or Inventory for the company copies the products of its jobs not known settled at once, so the job's own
- * commits (each owner commits its effect, the last one included) reach "Produkty" as they land, whether or not anyone
- * polls the job. A job found settled is no longer copied by later commits: they are not its own.
+ * Queues the products of a started job that are due: those whose every effect settled leave the job, and when the job
+ * stands still those with something new are queued as they are and stay. The status names the job's products in request
+ * order, and that of a request's first job those of the whole request, its own first.
  */
-interface Watch {
-  readonly jobs: Map<string, WatchedJob>;
-  readonly legalEntityId: string;
-  readonly tenantId: string;
-}
-
-/** The newest owner commit seen per tenant (epoch ms). */
-
-const OWNER_MODULES: ReadonlySet<string> = new Set([CATALOG_MODULE_ID, 'commerce.inventory', 'commerce.pricing']);
-const WATCH_MS = 120_000;
-
-/** One targeted run for the products of the jobs, with the newest job's request. */
-const copyJobs = (company: string, jobs: readonly [WatchedJob, ...WatchedJob[]]) => {
-  const newest = jobs.at(-1) ?? jobs[0];
-  return copyTargets(company, {
-    admission: newest.admission,
-    codes: new Set(jobs.flatMap((job) => job.codes)),
-    context: newest.context,
-    jobs: new Set(jobs),
-    write: newest.write,
-  });
-};
-
-/** Copies the products of the open jobs of every company `concerns` names, dropping jobs watched long enough. */
-const copyWatched = Effect.fn('SymmyMerchandiseCopy.copyWatched')(function* copyWatchedProducts(
-  concerns: (watch: Watch) => boolean,
-) {
-  const now = yield* Clock.currentTimeMillis;
-  const { watches } = yield* copyProcessState;
-  const due: [string, [WatchedJob, ...WatchedJob[]]][] = [];
-  for (const [company, watch] of watches) {
-    for (const [jobId, job] of watch.jobs) {
-      if (job.until <= now) {
-        watch.jobs.delete(jobId);
+const queueSettled = (company: Company, job: WatchedJob, status: JobStatus, now: number) => {
+  const items = status.items ?? [];
+  const completed = status.phase.startsWith('completed');
+  const progressOf = (products: readonly WatchedProduct[]) =>
+    products.reduce((count, { index }) => count + acceptedOf(items[index]?.effects), 0);
+  const still = noteProgress(job, progressOf(job.products), now);
+  const open: WatchedProduct[] = [];
+  for (const product of job.products) {
+    const effects = items[product.index]?.effects;
+    const news = acceptedOf(effects);
+    if (
+      completed ||
+      (status.phase !== 'blocked' && effects !== undefined && effects.every((effect) => !OPEN.has(effect.status)))
+    ) {
+      queueProducts(company, [product.codes]);
+    } else {
+      if (still && news > product.copied) {
+        queueProducts(company, [product.codes]);
+        product.copied = news;
       }
-    }
-    if (watch.jobs.size === 0) {
-      watches.delete(company);
-      continue;
-    }
-    const [first, ...rest] = [...watch.jobs.values()].filter((job) => job.settledAt === null);
-    if (first !== undefined && concerns(watch)) {
-      due.push([company, [first, ...rest]]);
+      open.push(product);
     }
   }
-  return yield* Effect.forEach(due, ([company, jobs]) => copyJobs(company, jobs), { concurrency: 1, discard: true });
+  job.accepted = progressOf(open);
+  job.products = open;
+};
+
+/** Reads the status of one job and queues what it says is due. Never fails. */
+const checkJob = Effect.fn('SymmyMerchandiseCopy.checkJob')(function* checkWatchedJob(
+  company: Company,
+  job: WatchedJob,
+) {
+  const { credentials } = job;
+  const exit = yield* readJobStatus(job.jobId, credentials).pipe(
+    Effect.timeout(STATUS_WAIT),
+    Effect.provideContext(credentials.context),
+    Effect.exit,
+  );
+  const now = yield* Clock.currentTimeMillis;
+  if (Exit.isFailure(exit)) {
+    job.credentials = company.credentials;
+    restJob(job, now, LONGEST_UNREADABLE_REST);
+    const copied = job.rests >= UNREADABLE_READS;
+    if (copied) {
+      queueProducts(
+        company,
+        job.products.map(({ codes }) => codes),
+      );
+    }
+    yield* Console.error(
+      `${LOG} job ${job.jobId} status unreadable, asked again; its ${String(job.products.length)} products ` +
+        `${copied ? 'are copied as they are' : 'wait'}: ${describe(exit.cause)}`,
+    );
+    return 'resting' as const;
+  }
+  const status = exit.value;
+  if (status.phase === 'admitted') {
+    noteProgress(job, 0, now);
+    return 'queued' as const;
+  }
+  queueSettled(company, job, status, now);
+  if (job.products.length === 0) {
+    company.jobs.delete(job.jobId);
+  }
+  return job.products.length > 0 && job.checkAt <= now ? ('running' as const) : ('resting' as const);
 });
 
-/** A committed change: a Catalog, Pricing or Inventory commit of a company copies the products of its open jobs. */
-const copyOnOwnerCommit = (change: LiveChange): Effect.Effect<void> =>
+/** Looks at the company's jobs that can have moved; whether one of them is running. */
+const checkJobs = Effect.fn('SymmyMerchandiseCopy.checkJobs')(function* checkWatchedJobs(company: Company) {
+  const now = yield* Clock.currentTimeMillis;
+  yield* Effect.forEach(
+    [...company.jobs.values()].filter(({ until }) => until <= now),
+    (job) => {
+      company.jobs.delete(job.jobId);
+      return Console.error(
+        `${LOG} job ${job.jobId} did not settle while it was watched, ${String(job.products.length)} products are ` +
+          'left to the next import or full sweep',
+      );
+    },
+    { concurrency: 1, discard: true },
+  );
+  const due = [...company.jobs.values()].filter(({ checkAt }) => checkAt <= now).slice(0, STATUS_READS);
+  let queued = false;
+  let running = false;
+  yield* Effect.forEach(
+    EffectArray.chunksOf(due, STATUS_READS_AT_ONCE),
+    Effect.fnUntraced(function* checkOldest(jobs) {
+      if (queued) {
+        return;
+      }
+      const found = yield* Effect.forEach(jobs, (job) => checkJob(company, job), { concurrency: STATUS_READS_AT_ONCE });
+      queued = found.includes('queued');
+      running ||= found.includes('running');
+    }),
+    { concurrency: 1, discard: true },
+  );
+  if (company.queue.size > 0) {
+    yield* startTargeted;
+  }
+  return running;
+});
+
+/** How long to wait for a commit: at most until the first job that stands still is asked again. */
+const idleWait = ({ jobs }: Company, now: number) => {
+  let wait = IDLE_CHECK_MS;
+  for (const { checkAt } of jobs.values()) {
+    if (checkAt > now) {
+      wait = Math.min(wait, checkAt - now);
+    }
+  }
+  return wait;
+};
+
+/** Follows the company's jobs until none is left. */
+const followJobs = (company: Company): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    let running = false;
+    return Effect.whileLoop({
+      body: Effect.fnUntraced(function* followOnce() {
+        if (!running) {
+          const now = yield* Clock.currentTimeMillis;
+          yield* company.changed.await.pipe(Effect.timeoutOption(idleWait(company, now)));
+        }
+        yield* company.changed.close;
+        running = yield* checkJobs(company);
+        yield* Effect.sleep(checkPause(company.jobs.size));
+      }),
+      step: Fn.constVoid,
+      while: () => {
+        company.following = company.jobs.size > 0;
+        return company.following;
+      },
+    });
+  }).pipe(
+    Effect.onExit((exit) => {
+      if (Exit.isFailure(exit)) {
+        company.following = false;
+      }
+      return logCopyExit('watch of the products jobs stopped; the next commit starts it again')(exit);
+    }),
+  );
+
+/** The company's jobs may have moved: they are looked at now, or right after the pause of the last look. */
+const wakeJobs = Effect.fn('SymmyMerchandiseCopy.wakeJobs')(function* wakeWatchedJobs(company: Company) {
+  if (company.jobs.size === 0) {
+    return;
+  }
+  yield* company.changed.open;
+  if (!company.following) {
+    company.following = true;
+    yield* Effect.forkDetach(followJobs(company));
+  }
+});
+
+const OWNER_MODULES: ReadonlySet<string> = new Set([CATALOG_MODULE_ID, 'commerce.inventory', 'commerce.pricing']);
+
+/** A committed change: a Catalog, Pricing or Inventory commit of a company wakes the watch of its jobs. */
+const wakeOnOwnerCommit = (change: LiveChange): Effect.Effect<void> =>
   change.moduleKeys.some((key) => OWNER_MODULES.has(key))
-    ? Effect.gen(function* copyCommittedProducts() {
-        const { ownerCommitAt } = yield* copyProcessState;
-        ownerCommitAt.set(change.tenantId, yield* Clock.currentTimeMillis);
-        return yield* copyWatched(
-          (watch) =>
-            watch.tenantId === change.tenantId &&
-            (change.legalEntityId === null || change.legalEntityId === watch.legalEntityId),
+    ? Effect.gen(function* wakeCommitted() {
+        const { companies } = yield* copyProcessState;
+        const concerned = [...companies.values()].filter(
+          ({ legalEntityId, tenantId }) =>
+            tenantId === change.tenantId && (change.legalEntityId === null || change.legalEntityId === legalEntityId),
         );
+        yield* Effect.forEach(concerned, wakeJobs, { concurrency: 1, discard: true });
       })
     : Effect.void;
 
+/** Every watched job is due now, however long it stood still. */
+const wakeAll = Effect.gen(function* wakeAllCompanies() {
+  const { companies } = yield* copyProcessState;
+  for (const { jobs } of companies.values()) {
+    for (const job of jobs.values()) {
+      job.checkAt = 0;
+    }
+  }
+  yield* Effect.forEach([...companies.values()], wakeJobs, { concurrency: 1, discard: true });
+});
+
 /**
- * Feeds every committed change to the targeted copies for as long as the Shell runs; after a lost change tail (changes
- * may have been missed) the products of every open job are copied again.
+ * Feeds every committed change to the watched jobs for as long as the Shell runs; after a lost change tail (changes
+ * may have been missed) every open job is looked at again.
  */
 export const SymmyMerchandiseCopyLive = Layer.effectDiscard(
   Effect.gen(function* followOwnerCommits() {
     const hub = yield* LiveChangeHub;
     const process = yield* copyProcessState;
     // One follower per process: another Shell runtime of the process (the root route handler) adds none, so a commit
-    // starts one copy.
+    // wakes the watch once.
     const first = yield* Effect.acquireRelease(
       Effect.sync(() => {
         if (process.following) {
@@ -1342,77 +1652,71 @@ export const SymmyMerchandiseCopyLive = Layer.effectDiscard(
         }),
     );
     if (first) {
-      yield* Effect.forkScoped(hub.follow({ publish: copyOnOwnerCommit, resetAll: copyWatched(() => true) }));
+      yield* Effect.forkScoped(hub.follow({ publish: wakeOnOwnerCommit, resetAll: wakeAll }));
     }
   }),
 );
 
 /**
- * After an accepted products import: its job is watched (see Watch), so its products are copied the moment their
- * owners commit the job's effects. Never fails and never waits.
+ * After an accepted products import: its job is watched and its products (their codes, in request order) are copied as
+ * they settle, whether or not anyone polls the job. Never fails and never waits.
  */
 export const copySymmyProductsOnCommit = (
   admission: SymmyIngressAdmission,
   jobId: string,
-  codes: readonly string[],
+  products: readonly (readonly string[])[],
 ): Effect.Effect<void> =>
   Effect.gen(function* watchImport() {
-    if (codes.length === 0) {
+    const watched = products.flatMap((codes, index) => (codes.length === 0 ? [] : [{ codes, copied: 0, index }]));
+    if (watched.length === 0) {
       return;
     }
-    const at = yield* Clock.currentTimeMillis;
-    const context = yield* Effect.context();
-    const { ownerCommitAt, watches } = yield* copyProcessState;
+    const until = (yield* Clock.currentTimeMillis) + WATCH_MS;
     const company = yield* companyOf(admission);
-    if (company === undefined) {
+    if (Option.isNone(company)) {
       return;
     }
-    const job: WatchedJob = {
-      admission,
-      codes,
-      context,
+    const { credentials, jobs } = company.value;
+    jobs.set(jobId, {
+      accepted: 0,
+      checkAt: 0,
+      credentials,
       jobId,
-      settledAt: null,
-      until: at + WATCH_MS,
-      write: company.write,
-    };
-    const watch = watches.get(company.key) ?? {
-      jobs: new Map<string, WatchedJob>(),
-      legalEntityId: company.legalEntityId,
-      tenantId: company.tenantId,
-    };
-    watch.jobs.set(jobId, job);
-    watches.set(company.key, watch);
-    // A commit of the job that landed while the route was being read is not missed.
-    if ((ownerCommitAt.get(company.tenantId) ?? 0) >= at) {
-      yield* copyJobs(company.key, [job]);
-    }
-  }).pipe(Effect.onExit(logCopyExit(targetedCopyStopped)), Effect.forkDetach, Effect.asVoid);
+      movedAt: null,
+      products: watched,
+      rests: 0,
+      until,
+    });
+    yield* wakeJobs(company.value);
+  }).pipe(
+    Effect.onExit(logCopyExit(`job ${jobId} is not watched, its products are left to the next import or full sweep`)),
+    Effect.forkDetach,
+    Effect.asVoid,
+  );
 
 /**
- * After a job poll found a products job completed: when no copy has read its products since it settled and none is
- * running or queued with it (the copy started by its last owner commit can find it still running), its products are
- * copied at once, so a missed or failed copy does not wait for the next full sweep. Never fails and never waits.
+ * After a job poll found a products job completed: its products not copied since they settled are queued at once, and
+ * every other watched job is looked at again (the first job of a request answers for all of them). Never fails and
+ * never waits.
  */
 export const copySymmyJobOnCompleted = (jobId: string): Effect.Effect<void> =>
   Effect.gen(function* copyCompletedJob() {
-    const { targeted, watches } = yield* copyProcessState;
-    const candidate = watches
-      .entries()
-      .map(([company, watch]) => ({ company, job: watch.jobs.get(jobId) }))
-      .find(
-        ({ company, job }) =>
-          job !== undefined &&
-          job.settledAt === null &&
-          targeted.current?.targets.jobs.has(job) !== true &&
-          targeted.pending.get(company)?.jobs.has(job) !== true,
-      );
-    if (candidate?.job !== undefined) {
-      yield* copyJobs(candidate.company, [candidate.job]);
+    const { companies } = yield* copyProcessState;
+    for (const company of companies.values()) {
+      const job = company.jobs.get(jobId);
+      if (job !== undefined) {
+        queueProducts(
+          company,
+          job.products.map(({ codes }) => codes),
+        );
+        company.jobs.delete(jobId);
+      }
     }
-  }).pipe(Effect.onExit(logCopyExit(targetedCopyStopped)), Effect.forkDetach, Effect.asVoid);
+    yield* startTargeted;
+    yield* wakeAll;
+  }).pipe(Effect.onExit(logCopyExit(`job ${jobId} was not copied`)), Effect.forkDetach, Effect.asVoid);
 
-/** After an accepted stock import: the products of its items are copied at once. Never fails and never waits. */
+/** After an accepted stock import: the products of its items are queued at once. Never fails and never waits. */
 export const copySymmyStockToMerchandise = (
   admission: SymmyIngressAdmission,
   itemKeys: readonly string[],
@@ -1421,15 +1725,18 @@ export const copySymmyStockToMerchandise = (
     if (itemKeys.length === 0) {
       return;
     }
-    const context = yield* Effect.context();
     const company = yield* companyOf(admission);
-    if (company !== undefined) {
-      yield* copyTargets(company.key, {
-        admission,
-        codes: new Set(itemKeys),
-        context,
-        jobs: new Set(),
-        write: company.write,
-      });
+    if (Option.isSome(company)) {
+      queueProducts(
+        company.value,
+        itemKeys.map((itemKey) => [itemKey]),
+      );
+      yield* startTargeted;
     }
-  }).pipe(Effect.onExit(logCopyExit(targetedCopyStopped)), Effect.forkDetach, Effect.asVoid);
+  }).pipe(
+    Effect.onExit(
+      logCopyExit(`stock of ${String(itemKeys.length)} items was not copied, left to the next import or full sweep`),
+    ),
+    Effect.forkDetach,
+    Effect.asVoid,
+  );

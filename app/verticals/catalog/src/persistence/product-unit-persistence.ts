@@ -228,12 +228,16 @@ export const productUnitPersistenceForScope = (
   basis?: ProductUnitTargetBasis,
 ): ProductUnitPersistence => {
   const { tenantId } = scope;
-  const getUnit = (unitId: string) =>
+  /**
+   * A write that changes the Unit locks it alone. Naming it for a target only keeps it from being changed or retired
+   * until the commit, so every target sold in one Unit is written at the same time.
+   */
+  const getUnit = (unitId: string, lock: 'share' | 'update' = 'update') =>
     transaction
       .select()
       .from(productUnits)
       .where(and(eq(productUnits.tenantId, tenantId), eq(productUnits.unitId, unitId)))
-      .for('update')
+      .for(lock)
       .limit(1)
       .pipe(Effect.mapError(unavailable));
   const getRule = (unitId: string, revision: number) =>
@@ -518,7 +522,7 @@ export const productUnitPersistenceForScope = (
     if (!validTargetInput(input, tenantId)) {
       return { _tag: 'invalid', reason: 'Product Unit target or evidence is invalid' };
     }
-    const [unit] = yield* getUnit(target.unit.resourceId);
+    const [unit] = yield* getUnit(target.unit.resourceId, 'share');
     if (unit === undefined) {
       return { _tag: 'not_found' };
     }

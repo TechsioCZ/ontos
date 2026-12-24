@@ -9,6 +9,7 @@ import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integratio
 import { Array as EffectArray, Config, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
+import { asSymmyAdmissionUnit } from './admission-unit.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 
 import {
@@ -203,6 +204,17 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
 });
 
 /**
+ * The admission a membership unit reads the customers route with. The owner redeems an assertion once: the first
+ * unit of a request spends the caller's admitted one, and every later unit is issued its own.
+ */
+const membershipReader = (admission: SymmyIngressAdmission, part: { readonly index: number } | undefined) =>
+  part === undefined || part.index === 0
+    ? Effect.succeed(admission)
+    : acquireSymmyReadAssertion(admission, symmyAudience).pipe(
+        Effect.map(({ assertion }) => ({ ...admission, assertion })),
+      );
+
+/**
  * What a durable job carries besides its key and route. The price lists carry nothing more: the adapter reads the
  * catalog head right before each create. The price batch is authorized here (403 for a list the key may not write to) and carries what the owner holds
  * about each REVISE price, which the owner admission uses on the first admission only. The products carry the price
@@ -227,7 +239,11 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
     }
     return {
       groupCustomerFacts: yield* readSymmyMembershipCustomerFacts(
-        { admission, membershipRoute: selected.route, rows: request.groupCustomers },
+        {
+          admission: yield* membershipReader(admission, request.requestPart),
+          membershipRoute: selected.route,
+          rows: request.groupCustomers,
+        },
         newRequestIdentifier,
       ),
       groupCustomers: request.groupCustomers,
@@ -269,6 +285,13 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
     ? { fixtureId: request.fixtureId }
     : { contractVersion: request.contractVersion, plan: request.plan };
 });
+
+type SubmitRequest = Parameters<SymmyIngressDispatch['submit']>[0]['request'];
+/** What the record of a refused unit carries: its rows, and none of the facts a new admission is fenced on. */
+const refusedUnitSource = (request: Extract<SubmitRequest, { readonly refusal?: unknown }>) => {
+  const { idempotencyKey: _key, requestPart: _part, route: _route, ...rowsAndRefusal } = request;
+  return rowsAndRefusal;
+};
 
 const resolveRoute = Effect.fn('SymmyGovernedDispatch.routeContext')(function* routeContext(
   admission: SymmyIngressAdmission,
@@ -338,7 +361,7 @@ export const makeSymmyGovernedDispatch = (
       ),
     );
     return response.items;
-  }),
+  }, asSymmyAdmissionUnit),
   poll: Effect.fn('SymmyGovernedDispatch.poll')(function* poll({
     admission,
     request,
@@ -497,7 +520,9 @@ export const makeSymmyGovernedDispatch = (
     const transportKey = yield* newRequestIdentifier;
     const { idempotencyKey, route } = request;
     const basePayload = {
-      ...(yield* submitSource(request, selected, admission, newRequestIdentifier)),
+      ...('refusal' in request && request.refusal !== undefined
+        ? refusedUnitSource(request)
+        : yield* submitSource(request, selected, admission, newRequestIdentifier)),
       idempotencyKey,
       routeKey: route,
     };
@@ -545,7 +570,7 @@ export const makeSymmyGovernedDispatch = (
     return yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId).pipe(
       Effect.catchTag('SchemaError', unavailable),
     );
-  }),
+  }, asSymmyAdmissionUnit),
 });
 
 export const SymmyGovernedDispatchLive = Layer.effect(

@@ -46,7 +46,7 @@ const base = {
 const selected = (rows: readonly object[]) => ({
   where: () => ({ for: () => ({ limit: () => Effect.succeed(rows) }), limit: () => Effect.succeed(rows) }),
 });
-/** A localized facts query whose rows are also read without a limit, as the staff entry reads them. */
+/** A localized facts query whose rows are also read without a limit, as a change reads every locale. */
 const localizedRows = (rows: readonly object[]) => ({
   where: () => Object.assign(Effect.succeed(rows), selected(rows).where()),
 });
@@ -188,7 +188,6 @@ describe('localized Product facts persistence', () => {
 
   it.effect('does not remove the last usable name of an ACTIVE Product', () =>
     Effect.gen(function* preserveLastName() {
-      let localizedReads = 0;
       const transaction = {
         insert: () => {
           throw new Error('last-name removal wrote a revision');
@@ -201,11 +200,7 @@ describe('localized Product facts persistence', () => {
             if (table === productLocalizedFactRevisions) {
               return selected([]);
             }
-            localizedReads += 1;
-            if (localizedReads === 1) {
-              return selected([{ currentRevision: 1, locale: 'cs-CZ', name: 'Police', state: 'SET' }]);
-            }
-            return { where: () => Effect.succeed([{ locale: 'cs-CZ', name: 'Police', state: 'SET' }]) };
+            return localizedRows([{ currentRevision: 1, locale: 'cs-CZ', name: 'Police', state: 'SET' }]);
           },
         }),
         update: () => {

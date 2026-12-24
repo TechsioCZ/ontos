@@ -3,7 +3,7 @@ import { findPostgresFailure } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 
 /* oxlint-disable anti-slop/no-conditional-empty-object-spread, effect-native/no-sequential-independent-yields, eslint/no-negated-condition, eslint/prefer-destructuring, perfectionist/sort-object-types, perfectionist/sort-objects, typescript/consistent-type-specifier-style -- Drizzle rows and optional SQL columns are decoded at this tenant-scoped persistence boundary; generated insert key order and transactional read ordering are intentional. expires: 2027-03-31. */
 import {
@@ -13,6 +13,7 @@ import {
   ProductRevisionRecordSchema,
   ProductVariantSchema,
   type Product,
+  type ProductFacts,
   type ProductChangeKind,
   type ProductHistory,
   type ProductLifecycle,
@@ -25,7 +26,6 @@ import type { CreateProductPayload, CreateProductResult } from '../../shared/act
 import { UpdateProductResultSchema } from '../../shared/actions/update-product.ts';
 import type { UpdateProductResult } from '../../shared/actions/update-product.ts';
 import { ProductRevisionReferenceSchema } from '@app/catalog-selection-contracts/catalog-revision-reference';
-import type { CatalogSelectionEvidenceReader } from '../../shared/domain/catalog-open-selection-population.ts';
 import type { CatalogSelectionOwnerAssessmentResult } from '../../shared/domain/catalog-selection-owner-contract.ts';
 import {
   recoverCatalogActionResult,
@@ -34,8 +34,9 @@ import {
 import type { CatalogActionRecovery } from '../api/catalog-action-result-recovery.ts';
 import { CatalogPersistenceConflict, CatalogPersistenceUnavailable } from './errors.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
+import type { CatalogSelectionEvidenceRequest } from './catalog-selection-evidence-service.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
-import { writeCreatedProductStaffEntry, writeProductStaffEntry } from '../services/catalog-staff-index.service.ts';
+import { writeProductStaffEntry, writeStoredProductStaffEntry } from '../services/catalog-staff-index.service.ts';
 import {
   productLifecycleEvents,
   productLocalizedFacts,
@@ -46,6 +47,17 @@ import {
 } from '../database/schema.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
+
+/** Assesses every named selection from one read of the Catalog source, in the order of the requests. */
+export interface ProductSelectionEvidenceReader {
+  readonly assessMany: (
+    requests: readonly CatalogSelectionEvidenceRequest[],
+  ) => Effect.Effect<
+    readonly { readonly evidence: CatalogSelectionOwnerAssessmentResult }[],
+    never,
+    SecureRandom.SecureRandom
+  >;
+}
 
 const ProductIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('CatalogProductId'));
 
@@ -254,54 +266,66 @@ export const toVariant = (row: typeof productVariants.$inferSelect): ProductVari
   },
 });
 
-const toProduct = (
-  tenantId: string,
-  row: typeof products.$inferSelect,
-  variants: readonly (typeof productVariants.$inferSelect)[],
-  localizedNames: readonly string[],
-  selectionEvidence: readonly CatalogSelectionOwnerAssessmentResult[],
-): Product => {
-  const lifecycle = toLifecycle(row.lifecycleState);
-  const candidate = {
-    lifecycle,
-    ...(row.name === null ? {} : { name: row.name }),
-    variants: variants.map(toVariant),
-  } as const;
-  const readiness = catalogReadiness(candidate, localizedNames, selectionEvidence);
-  return {
-    catalogReady: readiness.catalogReady,
-    createdAt: row.createdAt.toISOString(),
-    ...(row.description === null ? {} : { description: row.description }),
-    lifecycle,
-    ...(row.name === null ? {} : { name: row.name }),
-    productRef: productRef(tenantId, row.productId),
-    revision: row.currentRevision,
-    updatedAt: row.updatedAt.toISOString(),
-    variants: candidate.variants,
-  };
-};
+/** The stored rows one Product is made of. */
+interface StoredProduct {
+  readonly localizedNames: readonly string[];
+  readonly row: typeof products.$inferSelect;
+  readonly variants: readonly (typeof productVariants.$inferSelect)[];
+}
 
-const readProductSelectionEvidence = Effect.fn('CatalogPersistence.readProductSelectionEvidence')(
-  function* readProductSelectionEvidence(
-    product: Pick<Product, 'variants'>,
-    selectionEvidence: CatalogSelectionEvidenceReader | undefined,
-  ) {
-    if (selectionEvidence === undefined) {
-      return [];
+const productFacts = ({ row, variants }: Pick<StoredProduct, 'row' | 'variants'>): ProductFacts => ({
+  createdAt: row.createdAt.toISOString(),
+  ...(row.description === null ? {} : { description: row.description }),
+  lifecycle: toLifecycle(row.lifecycleState),
+  ...(row.name === null ? {} : { name: row.name }),
+  productRef: productRef(row.tenantId, row.productId),
+  revision: row.currentRevision,
+  updatedAt: row.updatedAt.toISOString(),
+  variants: variants.map(toVariant),
+});
+
+/** One purchase of each ACTIVE Variant: what the readiness of a Product is assessed by. */
+const purchaseRequests = (variants: readonly ProductVariant[]) =>
+  variants.flatMap(({ lifecycle, productRef: productReference, variantRef }) =>
+    lifecycle === 'ACTIVE'
+      ? [{ purpose: 'PURCHASE_ACCEPTANCE' as const, selection: { productRef: productReference, variantRef } }]
+      : [],
+  );
+
+/**
+ * The Products of the stored rows with their readiness. The selections of all of them are assessed together. A Product
+ * its own rows already refuse is not ready whatever its selections are, so nothing is assessed for it.
+ */
+const assessedProducts = Effect.fn('CatalogPersistence.assessedProducts')(function* assessedProducts(
+  stored: readonly StoredProduct[],
+  selectionEvidence: ProductSelectionEvidenceReader | undefined,
+) {
+  const candidates = stored.map((product) => ({ facts: productFacts(product), names: product.localizedNames }));
+  const requests = candidates.flatMap(({ facts, names }) =>
+    productActivationBlockers(facts, names).length > 0 ? [] : purchaseRequests(facts.variants),
+  );
+  const assessments =
+    selectionEvidence === undefined || requests.length === 0 ? [] : yield* selectionEvidence.assessMany(requests);
+  const evidenceByProduct = new Map<string, CatalogSelectionOwnerAssessmentResult[]>();
+  for (const [index, { evidence }] of assessments.entries()) {
+    const productId = requests[index]?.selection.productRef.resourceId;
+    if (productId !== undefined) {
+      evidenceByProduct.set(productId, [...(evidenceByProduct.get(productId) ?? []), evidence]);
     }
-    return yield* Effect.forEach(
-      product.variants.filter(({ lifecycle }) => lifecycle === 'ACTIVE'),
-      ({ productRef: productReference, variantRef: variantReference }) =>
-        selectionEvidence
-          .assess({
-            purpose: 'PURCHASE_ACCEPTANCE',
-            selection: { productRef: productReference, variantRef: variantReference },
-          })
-          .pipe(Effect.map(({ evidence }) => evidence)),
-      { concurrency: 1 },
-    );
-  },
-);
+  }
+  return candidates.map(({ facts, names }): Product => ({
+    ...facts,
+    catalogReady: catalogReadiness(facts, names, evidenceByProduct.get(facts.productRef.resourceId)).catalogReady,
+  }));
+});
+
+const assessedProduct = Effect.fn('CatalogPersistence.assessedProduct')(function* assessedProduct(
+  stored: StoredProduct,
+  selectionEvidence: ProductSelectionEvidenceReader | undefined,
+) {
+  const [product] = yield* assessedProducts([stored], selectionEvidence);
+  return product ?? (yield* unavailable());
+});
 
 export const getProductRow = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
   transaction
@@ -319,31 +343,102 @@ export const getVariants = (transaction: ScopedTransaction, tenantId: string, pr
     .orderBy(asc(productVariants.createdAt))
     .pipe(Effect.mapError(unavailable));
 
+const currentNames = (rows: readonly { readonly name: string | null; readonly state: string }[]) =>
+  rows.flatMap((row) => (row.state === 'SET' && row.name !== null ? [row.name] : []));
+
 export const getLocalizedNames = (transaction: ScopedTransaction, tenantId: string, productId: string) =>
   transaction
     .select({ name: productLocalizedFacts.name, state: productLocalizedFacts.state })
     .from(productLocalizedFacts)
     .where(and(eq(productLocalizedFacts.tenantId, tenantId), eq(productLocalizedFacts.productId, productId)))
-    .pipe(
-      Effect.mapError(unavailable),
-      Effect.map((rows) => rows.flatMap((row) => (row.state === 'SET' && row.name !== null ? [row.name] : []))),
-    );
+    .pipe(Effect.mapError(unavailable), Effect.map(currentNames));
+
+const loadStoredProduct = Effect.fn('CatalogPersistence.loadStoredProduct')(function* loadStoredProduct(
+  transaction: ScopedTransaction,
+  tenantId: string,
+  productId: string,
+) {
+  const [row] = yield* getProductRow(transaction, tenantId, productId);
+  if (row === undefined) {
+    return Option.none<StoredProduct>();
+  }
+  const variants = yield* getVariants(transaction, tenantId, productId);
+  const localizedNames = yield* getLocalizedNames(transaction, tenantId, productId);
+  return Option.some<StoredProduct>({ localizedNames, row, variants });
+});
 
 const loadProduct = Effect.fn('CatalogPersistence.loadProduct')(function* loadProduct(
   transaction: ScopedTransaction,
   tenantId: string,
   productId: string,
-  selectionEvidence: CatalogSelectionEvidenceReader | undefined,
+  selectionEvidence: ProductSelectionEvidenceReader | undefined,
 ) {
-  const [row] = yield* getProductRow(transaction, tenantId, productId);
-  if (row === undefined) {
-    return Option.none<Product>();
+  const stored = yield* loadStoredProduct(transaction, tenantId, productId);
+  return Option.isNone(stored)
+    ? Option.none<Product>()
+    : Option.some(yield* assessedProduct(stored.value, selectionEvidence));
+});
+
+const productRowsOf = Effect.fn('CatalogPersistence.productRowsOf')(function* productRowsOf(
+  transaction: ScopedTransaction,
+  tenantId: string,
+  productIds: readonly string[],
+) {
+  if (productIds.length === 0) {
+    return [];
   }
-  const variants = yield* getVariants(transaction, tenantId, productId);
-  const localizedNames = yield* getLocalizedNames(transaction, tenantId, productId);
-  const candidate = { variants: variants.map(toVariant) };
-  const evidence = yield* readProductSelectionEvidence(candidate, selectionEvidence);
-  return Option.some(toProduct(tenantId, row, variants, localizedNames, evidence));
+  const rows = yield* transaction
+    .select()
+    .from(products)
+    .where(and(eq(products.tenantId, tenantId), inArray(products.productId, [...productIds])))
+    .pipe(Effect.mapError(unavailable));
+  const variants = yield* transaction
+    .select()
+    .from(productVariants)
+    .where(and(eq(productVariants.tenantId, tenantId), inArray(productVariants.productId, [...productIds])))
+    .orderBy(asc(productVariants.createdAt))
+    .pipe(Effect.mapError(unavailable));
+  const variantsByProduct = Map.groupBy(variants, (row) => row.productId);
+  return rows.map((row) => ({ row, variants: variantsByProduct.get(row.productId) ?? [] }));
+});
+
+const byProductId = <Facts extends ProductFacts>(found: readonly Facts[]): ReadonlyMap<string, Facts> =>
+  new Map(found.map((product) => [product.productRef.resourceId, product]));
+
+/** The Products of these ids without their readiness, in two statements for any number of them and without a lock. */
+export const loadProductFacts = (transaction: ScopedTransaction, tenantId: string, productIds: readonly string[]) =>
+  productRowsOf(transaction, tenantId, productIds).pipe(Effect.map((rows) => byProductId(rows.map(productFacts))));
+
+/** The Current Products of these ids with their readiness: their rows are read once and assessed together. */
+export const loadCurrentProducts = Effect.fn('CatalogPersistence.loadCurrentProducts')(function* loadCurrentProducts(
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  productIds: readonly string[],
+  selectionEvidence: ProductSelectionEvidenceReader = catalogSelectionEvidenceForScope(transaction, scope),
+) {
+  const { tenantId } = scope;
+  const rows = yield* productRowsOf(transaction, tenantId, productIds);
+  if (rows.length === 0) {
+    return new Map<string, Product>();
+  }
+  const names = yield* transaction
+    .select({
+      name: productLocalizedFacts.name,
+      productId: productLocalizedFacts.productId,
+      state: productLocalizedFacts.state,
+    })
+    .from(productLocalizedFacts)
+    .where(and(eq(productLocalizedFacts.tenantId, tenantId), inArray(productLocalizedFacts.productId, [...productIds])))
+    .pipe(Effect.mapError(unavailable));
+  const namesByProduct = Map.groupBy(names, (row) => row.productId);
+  const found = yield* assessedProducts(
+    rows.map((stored) => ({
+      ...stored,
+      localizedNames: currentNames(namesByProduct.get(stored.row.productId) ?? []),
+    })),
+    selectionEvidence,
+  );
+  return byProductId(found);
 });
 
 const insertRevision = (
@@ -462,7 +557,7 @@ export interface CatalogPersistence {
 export const catalogPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
-  selectionEvidence?: CatalogSelectionEvidenceReader,
+  selectionEvidence?: ProductSelectionEvidenceReader,
 ): Effect.Effect<CatalogPersistence> => {
   const tenantId = scope.tenantId;
 
@@ -572,7 +667,7 @@ export const catalogPersistenceForScope = (
     const newId = crypto.uuidV4();
     const productId = yield* newId;
     const variantId = input.variantId ?? (yield* newId);
-    yield* transaction
+    const [createdProduct] = yield* transaction
       .insert(products)
       .values({
         createdByActionInvocationId: input.actionInvocationId,
@@ -583,8 +678,9 @@ export const catalogPersistenceForScope = (
         productId,
         tenantId,
       })
+      .returning()
       .pipe(Effect.mapError((error) => mapCatalogIdentityWriteError(error, 'PRODUCT_ID')));
-    yield* transaction
+    const [createdVariant] = yield* transaction
       .insert(productVariants)
       .values({
         createdByActionInvocationId: input.actionInvocationId,
@@ -594,7 +690,11 @@ export const catalogPersistenceForScope = (
         tenantId,
         variantId,
       })
+      .returning()
       .pipe(Effect.mapError((error) => mapCatalogIdentityWriteError(error, 'VARIANT_ID')));
+    if (createdProduct === undefined || createdVariant === undefined) {
+      return yield* unavailable();
+    }
     yield* transaction
       .insert(productVariantRevisions)
       .values({
@@ -625,37 +725,40 @@ export const catalogPersistenceForScope = (
       revision: 1,
       tenantId,
     });
-    const product = yield* loadProduct(transaction, tenantId, productId, selectionEvidence);
-    if (Option.isNone(product)) {
-      return yield* unavailable();
-    }
+    // A Product just stored is exactly its two returned rows: a DRAFT without a localized name.
+    const product = yield* assessedProduct(
+      { localizedNames: [], row: createdProduct, variants: [createdVariant] },
+      selectionEvidence,
+    );
     // The new Product's staff search entry is written in this same transaction.
-    yield* writeCreatedProductStaffEntry(
+    yield* writeStoredProductStaffEntry(
       transaction,
       scope,
       {
         description: input.description ?? null,
         lifecycleState: 'DRAFT',
+        localized: [],
+        localizedRevision: 0,
         name: input.name ?? null,
         productId,
         revision: 1,
       },
       unavailable,
     );
-    return { _tag: 'created' as const, product: product.value, variantId };
+    return { _tag: 'created' as const, product, variantId };
   });
 
   const retire: CatalogPersistence['retire'] = Effect.fn('CatalogPersistence.retire')(function* retire(input) {
-    const current = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    const current = yield* loadStoredProduct(transaction, tenantId, input.productId);
     if (Option.isNone(current)) {
       return { _tag: 'not_found' as const };
     }
-    const existing = current.value;
+    const existing = productFacts(current.value);
     if (existing.revision !== input.expectedRevision) {
       return { _tag: 'revision_conflict' as const, actualRevision: existing.revision };
     }
     if (existing.lifecycle === 'RETIRED') {
-      return { _tag: 'already_retired' as const, product: existing };
+      return { _tag: 'already_retired' as const, product: yield* assessedProduct(current.value, selectionEvidence) };
     }
     const revision = existing.revision + 1;
     const effectiveAt = input.effectiveAt;
@@ -707,12 +810,10 @@ export const catalogPersistenceForScope = (
       reason: input.reason,
       tenantId,
     });
-    const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    const product = yield* assessedProduct({ ...current.value, row: updated }, selectionEvidence);
     // A retired Product leaves staff search in this same transaction.
     yield* writeProductStaffEntry(transaction, scope, input.productId, unavailable);
-    return Option.isSome(resulting)
-      ? { _tag: 'retired' as const, product: resulting.value }
-      : { _tag: 'not_found' as const };
+    return { _tag: 'retired' as const, product };
   });
 
   // oxlint-disable-next-line complexity -- Lifecycle and optimistic-concurrency branches are the complete Product update state machine. expires: 2027-03-31.
@@ -726,11 +827,13 @@ export const catalogPersistenceForScope = (
         .limit(1)
         .pipe(Effect.mapError(unavailable));
     }
-    const current = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    const current = yield* loadStoredProduct(transaction, tenantId, input.productId);
     if (Option.isNone(current)) {
       return { _tag: 'not_found' as const };
     }
-    const existing = current.value;
+    const existing = productFacts(current.value);
+    // Assessed only for an answer that states the Product as it was found; a changed Product is assessed once, after.
+    const found = assessedProduct(current.value, selectionEvidence);
     const [initialVariant] = existing.variants;
     const sourceMatches = yield* catalogSourceProductIntentMatches(transaction, scope, {
       productRef: existing.productRef,
@@ -766,13 +869,13 @@ export const catalogPersistenceForScope = (
       input.description === undefined;
     if (existing.lifecycle === 'RETIRED') {
       return sourceRetirement
-        ? { _tag: 'updated' as const, changed: false, product: existing }
-        : { _tag: 'lifecycle_conflict' as const, product: existing };
+        ? { _tag: 'updated' as const, changed: false, product: yield* found }
+        : { _tag: 'lifecycle_conflict' as const, product: yield* found };
     }
     const lifecycle = input.targetLifecycle ?? existing.lifecycle;
     if (lifecycle === 'RETIRED') {
       if (!sourceRetirement) {
-        return { _tag: 'lifecycle_conflict' as const, product: existing };
+        return { _tag: 'lifecycle_conflict' as const, product: yield* found };
       }
       const retired = yield* retire({
         actionInvocationId: input.actionInvocationId,
@@ -797,7 +900,7 @@ export const catalogPersistenceForScope = (
       input.activateVariantId !== undefined &&
       (activatingVariant === undefined || activatingVariant.lifecycle === 'RETIRED')
     ) {
-      return { _tag: 'variant_conflict' as const, product: existing };
+      return { _tag: 'variant_conflict' as const, product: yield* found };
     }
     if (activatingVariant?.lifecycle === 'WORK_IN_PROGRESS') {
       // Product updates have no authoritative effective-axis/value proof or canonical combination
@@ -809,15 +912,14 @@ export const catalogPersistenceForScope = (
       variants: existing.variants,
     } as const;
     if (lifecycle === 'ACTIVE') {
-      const localizedNames = yield* getLocalizedNames(transaction, tenantId, input.productId);
-      const blockers = productActivationBlockers(candidate, localizedNames);
+      const blockers = productActivationBlockers(candidate, current.value.localizedNames);
       if (blockers.length > 0) {
-        return { _tag: 'not_catalog_ready' as const, product: existing, reasons: blockers };
+        return { _tag: 'not_catalog_ready' as const, product: yield* found, reasons: blockers };
       }
     }
     const changed = input.name !== undefined || input.description !== undefined || lifecycle !== existing.lifecycle;
     if (!changed) {
-      return { _tag: 'updated' as const, changed: false, product: existing };
+      return { _tag: 'updated' as const, changed: false, product: yield* found };
     }
     const revision = existing.revision + 1;
     const now = DateTime.toDateUtc(yield* DateTime.now);
@@ -872,10 +974,8 @@ export const catalogPersistenceForScope = (
         tenantId,
       });
     }
-    const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
-    return Option.isSome(resulting)
-      ? { _tag: 'updated' as const, changed: true, product: resulting.value }
-      : { _tag: 'not_found' as const };
+    const product = yield* assessedProduct({ ...current.value, row: updated }, selectionEvidence);
+    return { _tag: 'updated' as const, changed: true, product };
   });
 
   const reactivate: CatalogPersistence['reactivate'] = Effect.fn('CatalogPersistence.reactivate')(
@@ -929,8 +1029,15 @@ export const catalogPersistenceForScope = (
         };
       }
       yield* input.restateReadiness ?? Effect.void;
-      const currentEvidence = yield* readProductSelectionEvidence(candidate, selectionEvidence);
-      const readiness = catalogReadiness(candidate, localizedNames, currentEvidence);
+      const assessments =
+        selectionEvidence === undefined
+          ? []
+          : yield* selectionEvidence.assessMany(purchaseRequests(candidate.variants));
+      const readiness = catalogReadiness(
+        candidate,
+        localizedNames,
+        assessments.map(({ evidence }) => evidence),
+      );
       if (!readiness.catalogReady) {
         const [restored] = yield* transaction
           .update(products)
@@ -987,16 +1094,16 @@ export const catalogPersistenceForScope = (
   );
 
   const correct: CatalogPersistence['correct'] = Effect.fn('CatalogPersistence.correct')(function* correct(input) {
-    const current = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    const current = yield* loadStoredProduct(transaction, tenantId, input.productId);
     if (Option.isNone(current)) {
       return { _tag: 'not_found' as const };
     }
-    const existing = current.value;
+    const existing = productFacts(current.value);
     if (existing.revision !== input.expectedRevision) {
       return { _tag: 'revision_conflict' as const, actualRevision: existing.revision };
     }
     if (existing.lifecycle === 'RETIRED') {
-      return { _tag: 'retired' as const, product: existing };
+      return { _tag: 'retired' as const, product: yield* assessedProduct(current.value, selectionEvidence) };
     }
     if (input.variantId !== undefined && !existing.variants.some((variant) => variant.variantId === input.variantId)) {
       return { _tag: 'variant_conflict' as const };
@@ -1004,7 +1111,11 @@ export const catalogPersistenceForScope = (
     const cleared = input.clearDescription === true && existing.description !== undefined;
     const changed = input.name !== undefined || input.description !== undefined || cleared;
     if (!changed) {
-      return { _tag: 'corrected' as const, changed: false, product: existing };
+      return {
+        _tag: 'corrected' as const,
+        changed: false,
+        product: yield* assessedProduct(current.value, selectionEvidence),
+      };
     }
     const revision = existing.revision + 1;
     const now = DateTime.toDateUtc(yield* DateTime.now);
@@ -1046,12 +1157,10 @@ export const catalogPersistenceForScope = (
       revision,
       tenantId,
     });
-    const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    const product = yield* assessedProduct({ ...current.value, row: updated }, selectionEvidence);
     // The corrected name or description reaches the Product's staff search entry in this same transaction.
     yield* writeProductStaffEntry(transaction, scope, input.productId, unavailable);
-    return Option.isSome(resulting)
-      ? { _tag: 'corrected' as const, changed: true, product: resulting.value }
-      : { _tag: 'not_found' as const };
+    return { _tag: 'corrected' as const, changed: true, product };
   });
 
   const getHistory: CatalogPersistence['getHistory'] = Effect.fn('CatalogPersistence.getHistory')(
@@ -1149,5 +1258,5 @@ export const catalogPersistenceForScope = (
 export const catalogPersistenceWithCurrentSelectionEvidenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
-  selectionEvidence: CatalogSelectionEvidenceReader = catalogSelectionEvidenceForScope(transaction, scope),
+  selectionEvidence: ProductSelectionEvidenceReader = catalogSelectionEvidenceForScope(transaction, scope),
 ): Effect.Effect<CatalogPersistence> => catalogPersistenceForScope(transaction, scope, selectionEvidence);

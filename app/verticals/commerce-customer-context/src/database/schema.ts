@@ -1856,6 +1856,8 @@ const savedAddresses = commerceCustomerContextSchema.table.withRLS(
   },
   (table) => [
     scopeIdentity('ccc_saved_addresses_scope_id_uk', table, table.savedAddressId),
+    // Adding an address looks for the same address of its profile; without this it reads every address of the company.
+    index('ccc_saved_addresses_profile_idx').on(table.tenantId, table.legalEntityId, table.customerProfileId),
     foreignKey({
       columns: [table.tenantId, table.legalEntityId, table.customerProfileId],
       foreignColumns: [customerProfiles.tenantId, customerProfiles.legalEntityId, customerProfiles.customerProfileId],

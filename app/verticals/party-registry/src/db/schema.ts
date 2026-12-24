@@ -228,9 +228,8 @@ export const parties = enableGovernedRls(
         'gin',
         sql`party.fold_search_text(${table.currentDisplayName}) public.gin_trgm_ops`,
       ),
-      index('party_parties_current_name_idx')
-        .on(table.tenantId, table.currentDisplayName)
-        .where(sql`${table.archivedAt} is null`),
+      // The exact-name collision check reads archived and merged Parties too, so this index covers every Party.
+      index('party_parties_current_name_idx').on(table.tenantId, table.currentDisplayName),
       check('party_parties_type_ck', sql`${table.currentType} in ('PERSON', 'ORGANIZATION', 'UNRESOLVED')`),
       check(
         'party_parties_display_name_ck',
@@ -1086,8 +1085,16 @@ export const partyMatchDecisions = enableGovernedRls(
       candidateCaseId: uuid('candidate_case_id'),
       evidenceExplanation: jsonb('evidence_explanation').$type<readonly PartyEvidenceExplanation[]>().notNull(),
       decidedAt: timestamp('decided_at', { withTimezone: true }).defaultNow().notNull(),
+      // The record a client source named. Row security only lets a leakproof comparison of a stored column reach an
+      // index, so neither an index on the evidence document nor one on an expression over it can serve this lookup.
+      sourceRecordId: text('source_record_id').generatedAlwaysAs(
+        sql`jsonb_path_query_first("evidence_evaluation", '$.evidence[*] ? (@.kind == "CLIENT_SOURCE_ASSERTION").recordId') #>> '{}'`,
+      ),
     },
     (table) => [
+      index('party_match_decisions_source_record_idx')
+        .on(table.tenantId, table.sourceRecordId)
+        .where(sql`${table.sourceRecordId} is not null`),
       unique('party_match_decisions_tenant_id_uk').on(table.tenantId, table.matchDecisionId),
       unique('party_match_decisions_action_invocation_uk').on(table.tenantId, table.actionInvocationId),
       foreignKey({
@@ -1188,9 +1195,12 @@ export const partySourceEffectReceipts = enableGovernedRls(
       actionInvocationId: uuid('action_invocation_id').notNull(),
       result: jsonb('result').$type<Schema.Json>().notNull(),
       recordedAt: recordedAt(),
+      // Stored for the same reason as the record of a match decision: row security keeps an expression off the index.
+      sourceRecordId: text('source_record_id').generatedAlwaysAs(sql`"source_reference" ->> 'recordId'`),
     },
     (table) => [
       primaryKey({ columns: [table.tenantId, table.sourceOccurrenceHash] }),
+      index('party_source_effect_receipts_source_record_idx').on(table.tenantId, table.sourceRecordId),
       unique('party_source_effect_receipts_invocation_uk').on(table.tenantId, table.actionInvocationId),
       foreignKey({
         columns: [table.tenantId, table.partyId],
@@ -1355,6 +1365,9 @@ export const partyCorrections = enableGovernedRls(
     },
     (table) => [
       unique('party_corrections_tenant_id_uk').on(table.tenantId, table.correctionId),
+      index('party_corrections_contact_idx')
+        .on(table.tenantId, table.contactPointId)
+        .where(sql`${table.contactPointId} is not null`),
       // A bounded profile Action may correct both contact channels in one native invocation.
       // Keep one truthful audit row per corrected contact; all other correction kinds remain one per invocation.
       uniqueIndex('party_corrections_action_invocation_non_contact_uk')

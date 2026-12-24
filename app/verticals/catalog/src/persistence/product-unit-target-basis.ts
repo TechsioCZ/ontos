@@ -3,9 +3,10 @@ import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
 import type { SetProductUnitTargetDivisibilityPayload } from '../../shared/actions/set-product-unit-target-divisibility.ts';
-import { packageContentRevisions, packageDefinitions, productVariants, products } from '../database/schema.ts';
+import { packageContentRevisions, packageDefinitions, productVariants } from '../database/schema.ts';
 import { effectiveQuantityContent } from './package-persistence.ts';
 import { ProductUnitPersistenceUnavailable } from './product-unit-persistence.ts';
+import { lockProductOfVariant } from './variant-product-lock.ts';
 
 const unavailable = (cause: unknown) => {
   const failure = new ProductUnitPersistenceUnavailable({
@@ -104,6 +105,7 @@ export const productUnitTargetBasisForScope = (transaction: ScopedTransaction, s
       ({ variantId } = packageRow);
       packageProductId = packageRow.productId;
     }
+    const [product] = yield* lockProductOfVariant(transaction, scope.tenantId, variantId);
     const [variantRow] = yield* transaction
       .select()
       .from(productVariants)
@@ -125,12 +127,6 @@ export const productUnitTargetBasisForScope = (transaction: ScopedTransaction, s
     if (packageProductId !== undefined && packageProductId !== variantRow.productId) {
       return 'invalid' as const;
     }
-    const [product] = yield* transaction
-      .select()
-      .from(products)
-      .where(and(eq(products.tenantId, scope.tenantId), eq(products.productId, variantRow.productId)))
-      .for('update')
-      .limit(1);
     if (product?.lifecycleState !== 'ACTIVE') {
       return 'invalid' as const;
     }

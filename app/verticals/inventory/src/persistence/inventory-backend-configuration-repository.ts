@@ -35,7 +35,7 @@ const unavailable = (cause?: unknown) => {
 
 const decodeConfiguration = Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema);
 
-const toDomain = (row: typeof inventoryBackendConfigurations.$inferSelect) =>
+export const decodeInventoryBackendConfigurationRow = (row: typeof inventoryBackendConfigurations.$inferSelect) =>
   decodeConfiguration({
     configurationId: row.configurationId,
     customerConfigurationId: row.customerConfigurationId,
@@ -69,7 +69,9 @@ export const inventoryBackendConfigurationPersistenceForScope = (
 
   const findCurrent: InventoryBackendConfigurationPersistence['findCurrent'] = (customerConfigurationId) =>
     readRows(customerConfigurationId).pipe(
-      Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : toDomain(row).pipe(Effect.asSome))),
+      Effect.flatMap(([row]) =>
+        row === undefined ? Effect.succeedNone : decodeInventoryBackendConfigurationRow(row).pipe(Effect.asSome),
+      ),
     );
 
   const insertInitial: InventoryBackendConfigurationPersistence['insertInitial'] = Effect.fn(
@@ -97,13 +99,13 @@ export const inventoryBackendConfigurationPersistenceForScope = (
       .returning()
       .pipe(Effect.mapError(unavailable));
     if (inserted !== undefined) {
-      return { configuration: yield* toDomain(inserted), outcome: 'INSERTED' as const };
+      return { configuration: yield* decodeInventoryBackendConfigurationRow(inserted), outcome: 'INSERTED' as const };
     }
     const [existing] = yield* readRows(configuration.customerConfigurationId);
     if (existing === undefined) {
       return yield* unavailable('Conflicting Inventory Backend configuration could not be read');
     }
-    return { configuration: yield* toDomain(existing), outcome: 'EXISTING' as const };
+    return { configuration: yield* decodeInventoryBackendConfigurationRow(existing), outcome: 'EXISTING' as const };
   });
 
   return Object.freeze({ findCurrent, insertInitial });

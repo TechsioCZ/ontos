@@ -402,13 +402,37 @@ const planIdentityNameUpdate = Effect.fn('PartyIdentityPersistenceService.planId
   });
 });
 
+/** The recorded result of an update its source sends again, while the Party still is at that revision. */
+const replayIdentityUpdate = Effect.fn('PartyIdentityPersistenceService.replayIdentityUpdate')(function* replayUpdate(
+  transaction: Pick<PartyTransaction, 'select'>,
+  tenantId: string,
+  partyId: string,
+  recorded: Schema.Json,
+) {
+  const [current] = yield* transaction
+    .select()
+    .from(parties)
+    .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, partyId)))
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  if (current === undefined) {
+    return yield* unavailable();
+  }
+  const original = yield* Schema.decodeUnknownEffect(PartySourceUpdateReceiptResultSchema)(recorded).pipe(
+    Effect.mapError(unavailable),
+  );
+  if (current.revision !== original.revision) {
+    return { _tag: 'conflict', value: partyDto(current) } as const;
+  }
+  return { _tag: 'found', value: partyDto(current), replayed: true, changed: false } as const;
+});
+
 export const updatePartyIdentityRecord = Effect.fn('PartyIdentityPersistenceService.updatePartyIdentityRecord')(
   function* updateParty(
     transaction: Pick<PartyTransaction, 'select' | 'update' | 'insert' | 'delete'>,
     tenantId: string,
     input: UpdatePartyIdentityInput,
   ) {
-    yield* lockTenantIdentityWrites(transaction, tenantId);
     const request = yield* encodeIdentityUpdateRequest(tenantId, input);
     const sourceInput = { ...input, tenantId, operation: 'UPDATE' as const, request };
     const prepared = yield* preparePartySourceEffect(transaction, sourceInput);
@@ -433,22 +457,7 @@ export const updatePartyIdentityRecord = Effect.fn('PartyIdentityPersistenceServ
       );
     }
     if (prepared?.receipt !== undefined) {
-      const [current] = yield* transaction
-        .select()
-        .from(parties)
-        .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, input.partyId)))
-        .limit(1)
-        .pipe(Effect.mapError(unavailable));
-      if (current === undefined) {
-        return yield* unavailable();
-      }
-      const original = yield* Schema.decodeUnknownEffect(PartySourceUpdateReceiptResultSchema)(
-        prepared.receipt.result,
-      ).pipe(Effect.mapError(unavailable));
-      if (current.revision !== original.revision) {
-        return { _tag: 'conflict', value: partyDto(current) } as const;
-      }
-      return { _tag: 'found', value: partyDto(current), replayed: true, changed: false } as const;
+      return yield* replayIdentityUpdate(transaction, tenantId, input.partyId, prepared.receipt.result);
     }
     const [current] = yield* transaction
       .select()
@@ -460,7 +469,9 @@ export const updatePartyIdentityRecord = Effect.fn('PartyIdentityPersistenceServ
     if (current === undefined) {
       return { _tag: 'not_found' } as const;
     }
-    yield* requireCanonicalPartyWriteTarget(transaction, tenantId, input.partyId);
+    if (prepared === undefined) {
+      yield* requireCanonicalPartyWriteTarget(transaction, tenantId, input.partyId);
+    }
     const now = yield* DateTime.nowAsDate;
     if (identityUpdateConflicts(current, input, now)) {
       return { _tag: 'conflict', value: partyDto(current) } as const;

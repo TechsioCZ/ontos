@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Context, Effect, Option } from 'effect';
 
 import type { PartyAliasResolutionError } from '../../shared/domain/merge-alias-resolution.ts';
@@ -241,6 +241,16 @@ export const makeBatchPartyAliasResolution = (lookup: PartyAliasBatchLookup) =>
   );
 
 type AliasTransaction = Pick<PartyTransaction, 'select'>;
+
+/** For a writer that already proved its Party canonical (`partyIsCanonical`) in this transaction: nothing to look up. */
+export const provenPartyAliases = makePartyAliasResolutionService({
+  findAlias: () => Effect.succeedNone,
+  partyExists: () => Effect.succeed(true),
+});
+
+/** A `where` condition on a Party row: no merge has replaced this Party by a survivor. */
+export const partyIsCanonical = () =>
+  sql`not exists (select 1 from ${partyAliases} where ${partyAliases.tenantId} = ${parties.tenantId} and ${partyAliases.aliasPartyId} = ${parties.partyId})`;
 
 const attachCause = <Failure extends object>(failure: Failure, cause: unknown): Failure =>
   cause === undefined ? failure : Object.defineProperty(failure, 'cause', { value: cause });

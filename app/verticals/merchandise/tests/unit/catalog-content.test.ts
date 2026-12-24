@@ -317,7 +317,7 @@ it.effect('rejects a category slug already used elsewhere in the company, includ
       parentId: Option.none(),
       slug: 'srouby',
     } as const;
-    expect(workingSetRequestOf(create, 'create-slug').categorySlug).toBe('srouby');
+    expect(workingSetRequestOf(create, 'create-slug').categorySlugs).toEqual(['srouby']);
     const refused = yield* createCategoryCommand(state, create).pipe(Effect.flip);
     expect(Schema.is(MerchandiseLifecycleConflict)(refused)).toBe(true);
     const hidden = { ...state, categories: categories.map((category) => ({ ...category, published: false })) };

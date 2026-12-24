@@ -33,7 +33,7 @@ import {
 import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { projectSymmyOrganizationAcceptedEffect } from '../../shared/domain/symmy-source-organization-projections.ts';
 import { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
-import type { SymmyAdmissionRefusal } from '../../shared/domain/symmy-admission-refusal.ts';
+import type { SymmyAdmissionRefusal } from '@app/shared-contracts/symmy';
 import { symmyPartyCommerceIntentMatchesEffect } from './symmy-party-commerce-adapters.ts';
 import { symmyIntegrationEvidenceCall } from '../declared-evidence-calls.ts';
 

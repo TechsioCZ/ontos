@@ -1,5 +1,5 @@
 import type { ReadServiceFactory } from '@app/core-runtime';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 
 import { StockItemRejected, StockItemSchema } from '../../shared/domain/stock-item.ts';
@@ -86,6 +86,25 @@ const findCurrentByMeaning = (
       Effect.mapError(unavailable),
       Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : toDomain(row).pipe(Effect.asSome))),
     );
+
+/** The Stock Items of any lifecycle with these ids, in one statement. */
+export const findStockItemsByIds = (
+  transaction: ScopedTransaction,
+  tenantId: string,
+  stockItemIds: readonly string[],
+): Effect.Effect<readonly StockItem[], StockItemPersistenceUnavailable> =>
+  stockItemIds.length === 0
+    ? Effect.succeed([])
+    : transaction
+        .select()
+        .from(inventoryStockItems)
+        .where(
+          and(eq(inventoryStockItems.tenantId, tenantId), inArray(inventoryStockItems.stockItemId, [...stockItemIds])),
+        )
+        .pipe(
+          Effect.mapError(unavailable),
+          Effect.flatMap((rows) => Effect.forEach(rows, (row) => toDomain(row), { concurrency: 1 })),
+        );
 
 /** Insert attempts while a concurrent registration of the meaning keeps committing and retiring first. */
 const MAX_REGISTRATION_INSERT_ATTEMPTS = 3;

@@ -132,7 +132,7 @@ export const readSymmyMembershipCustomerFacts = Effect.fn('SymmyMembershipIntake
           Match.orElse(unavailable),
         );
       }),
-      { concurrency: 1 },
+      { concurrency: 4 },
     );
     return yield* Schema.decodeUnknownEffect(customerFactsSchema)({
       authority,

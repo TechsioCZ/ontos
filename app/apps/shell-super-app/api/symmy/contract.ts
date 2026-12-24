@@ -7,14 +7,15 @@ import {
 } from '@app/shared-contracts';
 import type { GatewayInternalProblemSchema } from '@app/shared-contracts';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
-import { SymmyItemOutcomeSchema, SymmySourceRecordKeySchema } from '@app/shared-contracts/symmy';
 import {
   SymmyAdmissionRefusalSchema,
   SymmyAdmissionUnavailableRefusalSchema,
-  SymmyInternalExecutionPlanSchema,
-  SymmyStockRowSchema,
-} from '@app/symmy-integration/symmy-internal-contracts';
-import type { SymmyAdmissionRefusal } from '@app/symmy-integration/symmy-internal-contracts';
+  SymmyItemOutcomeSchema,
+  SymmySourceRecordKeySchema,
+  SymmyStockInputRefusalSchema,
+} from '@app/shared-contracts/symmy';
+import type { SymmyAdmissionRefusal } from '@app/shared-contracts/symmy';
+import { SymmyInternalExecutionPlanSchema, SymmyStockRowSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { HttpApiSchema } from '@modern-js/bff-effect/effect-client';
 import { Schema, SchemaTransformation } from 'effect';
 import { HttpApiMiddleware } from 'effect/http-api';
@@ -51,7 +52,7 @@ const stockRowProblemFields = {
 };
 export const SymmyStockInputProblemSchema = makeProblemDetailsSchema('SymmyStockInputProblem', 422, {
   ...stockRowProblemFields,
-  reason: Schema.Literals(['LOCATION_NOT_ENROLLED', 'UNIT_NOT_ENROLLED']),
+  reason: SymmyStockInputRefusalSchema,
 });
 export const SymmyStockDependencyNotReadyProblemSchema = makeRetryableProblemDetailsSchema(
   'SymmyStockDependencyNotReadyProblem',

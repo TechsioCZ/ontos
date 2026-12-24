@@ -2,6 +2,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { Result, Schema } from 'effect';
 
 import { SymmyJobStatusRequestSchema } from '../../shared/apis/symmy-job-status.ts';
+import { SYMMY_ADMISSION_UNIT_ITEMS } from '../../shared/domain/symmy-admission-units.ts';
 import { AdmitSymmySyncPayloadSchema } from '../../shared/actions/admit-symmy-sync.ts';
 import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobResultSchema } from '../../shared/domain/symmy-job-admission.ts';
 import { admitSymmyJobAction } from '../../src/actions/admit-symmy-job.action.ts';
@@ -69,21 +70,63 @@ describe('Symmy internal job owner contracts', () => {
         parseAdmission({ ...admission, code: 'customer-group', routeKey: 'customerGroupCustomersBatch' }),
       ),
     ).toBe(true);
-    // A request no plan can hold never reaches the owner: 17 customers, or customers and addresses beyond 16 items.
+    // No request is refused by its size: more customers, or more addresses of one customer, than one job is given.
+    const moreThanOneJob = SYMMY_ADMISSION_UNIT_ITEMS + 1;
     expect(
-      Result.isFailure(parseAdmission({ ...admission, customers: Array.from({ length: 17 }, () => customers[0]) })),
+      Result.isSuccess(
+        parseAdmission({ ...admission, customers: Array.from({ length: moreThanOneJob }, () => customers[0]) }),
+      ),
     ).toBe(true);
     const postalAddress = { addressLine1: 'Ulice 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
     const withAddresses = (count: number) => ({
       ...customers[0],
       addresses: Array.from({ length: count }, () => ({ postalAddress, purposes: ['BILLING'] })),
     });
-    expect(Result.isSuccess(parseAdmission({ ...admission, customers: [withAddresses(10), withAddresses(4)] }))).toBe(
+    expect(Result.isSuccess(parseAdmission({ ...admission, customers: [withAddresses(10), withAddresses(10)] }))).toBe(
       true,
     );
-    expect(Result.isFailure(parseAdmission({ ...admission, customers: [withAddresses(10), withAddresses(5)] }))).toBe(
-      true,
-    );
+  });
+
+  it('takes a refused part with its request part, the rows of its route and a fixed refusal, and nothing more', () => {
+    const customer = {
+      addresses: [],
+      contacts: [],
+      customerId: 'customer-1',
+      firstName: 'Jana',
+      kind: 'PERSON',
+      lastName: 'Nováková',
+      officialIdentifiers: [],
+    };
+    const refused = {
+      customers: [customer],
+      idempotencyKey: 'unit-key',
+      refusal: { reason: 'privacy_use_refused', status: 'denied' },
+      requestPart: { index: 1, of: 2, requestKey: 'customers-key' },
+      routeKey: 'customersBatch',
+    };
+    expect(Result.isSuccess(parseAdmission(refused))).toBe(true);
+    expect(Result.isSuccess(parseAdmission({ ...refused, refusal: { status: 'invalid' } }))).toBe(true);
+    const { requestPart: _part, ...whole } = refused;
+    expect(Result.isFailure(parseAdmission(whole))).toBe(true);
+    const { customers: _rows, ...withoutRows } = refused;
+    expect(Result.isFailure(parseAdmission(withoutRows))).toBe(true);
+    const members = { groupCustomers: [{ customerId: 'AKROS-0001' }] };
+    for (const other of [
+      { refusal: { status: 'denied' } },
+      { refusal: { reason: 'Jana Nováková refused', status: 'denied' } },
+      { refusal: { detail: 'text', status: 'invalid' } },
+      { refusal: { status: 'unavailable' } },
+      { routeKey: 'productsBatch' },
+      { code: 'customer-group' },
+      { fixtureId: 'fixture-safe' },
+      { reviseFacts: [] },
+      members,
+    ]) {
+      expect(Result.isFailure(parseAdmission({ ...refused, ...other })), JSON.stringify(other)).toBe(true);
+    }
+    const group = { ...withoutRows, ...members, routeKey: 'customerGroupCustomersBatch' };
+    expect(Result.isSuccess(parseAdmission({ ...group, code: 'customer-group' }))).toBe(true);
+    expect(Result.isFailure(parseAdmission(group))).toBe(true);
   });
 
   it('admits stock rows only on the stock route and never beside a plan or a fixture', () => {
@@ -106,9 +149,15 @@ describe('Symmy internal job owner contracts', () => {
     const stock = { idempotencyKey: 'stock-key', routeKey: 'inventoryStockBatch', stock: [stockRow] };
     expect(Result.isSuccess(parseSyncAdmission(stock))).toBe(true);
     expect(Result.isFailure(parseSyncAdmission({ ...stock, stock: [] }))).toBe(true);
-    expect(Result.isFailure(parseSyncAdmission({ ...stock, stock: Array.from({ length: 17 }, () => stockRow) }))).toBe(
-      true,
-    );
+    // The owner states no count of its own.
+    expect(
+      Result.isSuccess(
+        parseSyncAdmission({
+          ...stock,
+          stock: Array.from({ length: SYMMY_ADMISSION_UNIT_ITEMS + 1 }, () => stockRow),
+        }),
+      ),
+    ).toBe(true);
     expect(Result.isFailure(parseSyncAdmission({ ...stock, stock: [{ ...stockRow, reservedQuantity: '1' }] }))).toBe(
       true,
     );
@@ -181,12 +230,13 @@ describe('Symmy internal job owner contracts', () => {
       { contractVersion: 'INTERNAL_C14' },
       { groupCustomers: [] },
       { groupCustomers: [{ customerId: 'AKROS-0001' }, { customerId: 'AKROS-0001' }] },
-      { groupCustomers: Array.from({ length: 17 }, (_, index) => ({ customerId: `AKROS-${index}` })) },
       { groupCustomers: [{ customerId: 'AKROS-0001', profileRef: {} }] },
     ]) {
       expect(Result.isFailure(parseAdmission({ ...members, ...other })), JSON.stringify(other)).toBe(true);
     }
-    const sixteen = Array.from({ length: 16 }, (_, index) => ({ customerId: `AKROS-${index}` }));
-    expect(Result.isSuccess(parseAdmission({ ...members, groupCustomers: sixteen }))).toBe(true);
+    const many = Array.from({ length: SYMMY_ADMISSION_UNIT_ITEMS + 1 }, (_, index) => ({
+      customerId: `AKROS-${index}`,
+    }));
+    expect(Result.isSuccess(parseAdmission({ ...members, groupCustomers: many }))).toBe(true);
   });
 });

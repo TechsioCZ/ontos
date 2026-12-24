@@ -17,7 +17,7 @@ import { ExternalStockKeySchema } from '../../shared/domain/external-stock-corre
 import type {
   EstablishExternalStockCorrelationInput,
   ExternalStockCorrelation,
-  ExternalStockCorrelationPersistence,
+  ExternalStockKey,
   ExternalStockCorrelationPersistenceError,
   ExternalStockTarget,
 } from '../../shared/domain/external-stock-correlation.ts';
@@ -44,20 +44,20 @@ import type { StockItem, StockItemRejected } from '../../shared/domain/stock-ite
 import type { StockLocationPersistenceUnavailable } from '../../shared/domain/stock-location-persistence-unavailable.ts';
 import { ActiveLifecycleSchema } from '../../shared/domain/stock-location.ts';
 import type { StockPositionPersistenceUnavailable } from '../../shared/domain/stock-position-persistence-unavailable.ts';
-import type { CreateStockPositionInput, StockPositionRejected } from '../../shared/domain/stock-position.ts';
-import type { StockPositionRef } from '../../shared/resources/stock-position.ts';
+import type { StockPositionRejected } from '../../shared/domain/stock-position.ts';
 import type { InventoryBackendConfigurationPersistence } from '../persistence/inventory-backend-configuration-repository.ts';
 import type {
   SourceProvisioningPolicyPersistence,
   SourceStockItemProvisioningReceiptPersistence,
 } from '../persistence/source-provisioning-repository.ts';
 import { sourceProvisioningUnavailable } from '../persistence/source-provisioning-repository.ts';
+import type { ExternalStockCorrelationSetReader } from '../persistence/external-stock-correlation-repository.ts';
 import type { StockLocationPersistenceRejected } from '../persistence/stock-location-persistence-rejected.ts';
 import type { StockLocationPersistence } from '../persistence/stock-location-repository.ts';
-import type { StockPositionPersistence } from '../persistence/stock-position-repository.ts';
+import type { StockPositionSetPersistence } from '../persistence/stock-position-repository.ts';
 import { sameProvisionSourceStockItemInput } from '../domain/source-provisioning-input.ts';
 import { stockItemRegistration } from './stock-item-service.ts';
-import { stockPositionEstablishment } from './stock-position-service.ts';
+import { newStockPosition } from './stock-position-service.ts';
 
 type OwnerUnavailable =
   | CatalogToStockBindingUnavailable
@@ -100,19 +100,22 @@ type Qualification = Pick<
   'customerConfigurationId' | 'externalScope' | 'issuer' | 'namespace'
 >;
 
-const qualifiedKey = (
+const qualifiedKeys = (
   qualification: Qualification,
-  key: { readonly identifierKind: 'ITEM' | 'LOCATION'; readonly tenantId: string; readonly value: string },
+  tenantId: string,
+  keys: readonly { readonly identifierKind: 'ITEM' | 'LOCATION'; readonly value: string }[],
 ) =>
-  Schema.decodeUnknownEffect(ExternalStockKeySchema)({
-    customerConfigurationId: qualification.customerConfigurationId,
-    externalScope: qualification.externalScope,
-    externalValue: key.value,
-    identifierKind: key.identifierKind,
-    issuer: qualification.issuer,
-    namespace: qualification.namespace,
-    tenantId: key.tenantId,
-  }).pipe(Effect.mapError(sourceProvisioningUnavailable));
+  Schema.decodeUnknownEffect(Schema.Array(ExternalStockKeySchema))(
+    keys.map(({ identifierKind, value }) => ({
+      customerConfigurationId: qualification.customerConfigurationId,
+      externalScope: qualification.externalScope,
+      externalValue: value,
+      identifierKind,
+      issuer: qualification.issuer,
+      namespace: qualification.namespace,
+      tenantId,
+    })),
+  ).pipe(Effect.mapError(sourceProvisioningUnavailable));
 
 /** The owner correlation lifecycle's establishment, bound by the Action's service factory. */
 export interface SourceProvisioningCorrelationEstablishment {
@@ -124,7 +127,8 @@ export interface SourceProvisioningCorrelationEstablishment {
 
 /** The owner binding lifecycle's establishment, bound by the Action's service factory. */
 export interface SourceProvisioningBindingEstablishment {
-  readonly establish: (request: {
+  /** Called after the meaning was read, in this transaction, to have no Current binding. */
+  readonly establishUnbound: (request: {
     readonly bindingId: string;
     readonly candidate: CatalogToStockBindingCandidate;
   }) => EffectType.Effect<CatalogToStockBinding, CatalogToStockBindingRejected | CatalogToStockBindingUnavailable>;
@@ -132,7 +136,7 @@ export interface SourceProvisioningBindingEstablishment {
 
 /** The current correlations of a key and the owner lifecycle that establishes a new one. */
 export interface SourceProvisioningCorrelations {
-  readonly current: Pick<ExternalStockCorrelationPersistence, 'findEffective'>;
+  readonly current: ExternalStockCorrelationSetReader;
   readonly lifecycle: SourceProvisioningCorrelationEstablishment;
 }
 
@@ -144,26 +148,24 @@ type CorrelationOutcome =
   | { readonly conflict: SourceStockItemProvisioning['itemCorrelation']['ref'] };
 
 /**
- * Makes the qualified ERP key correlate to exactly `target` from `effectiveFrom`: an exactly matching Current
- * correlation is adopted, none is established through the owner lifecycle, and one to any other target is a conflict.
+ * Makes the qualified ERP key correlate to exactly `target` from `effectiveFrom`. `current` is what the key correlates
+ * to now: an exactly matching Current correlation is adopted, none is established through the owner lifecycle, and one
+ * to any other target is a conflict.
  */
 const ensureCorrelation = Effect.fn('SourceProvisioning.ensureCorrelation')(function* ensureCorrelation(
-  correlations: SourceProvisioningCorrelations,
+  lifecycle: SourceProvisioningCorrelationEstablishment,
   request: {
+    readonly current: readonly ExternalStockCorrelation[];
     readonly effectiveFrom: string;
-    readonly identifierKind: 'ITEM' | 'LOCATION';
-    readonly qualification: Qualification;
+    readonly externalKey: ExternalStockKey;
     readonly target: ExternalStockTarget;
-    readonly tenantId: string;
-    readonly value: string;
   },
 ): EffectType.fn.Return<
   CorrelationOutcome,
   ExternalStockCorrelationPersistenceUnavailable | ExternalStockCorrelationRejected | SourceProvisioningUnavailable,
   SecureRandom.SecureRandom
 > {
-  const externalKey = yield* qualifiedKey(request.qualification, request);
-  const current = yield* correlations.current.findEffective(externalKey, yield* nowIso);
+  const { current, externalKey } = request;
   const [existing] = current;
   if (existing !== undefined) {
     return current.length === 1 && sameValue(existing.target, request.target)
@@ -171,7 +173,7 @@ const ensureCorrelation = Effect.fn('SourceProvisioning.ensureCorrelation')(func
       : { conflict: existing.correlationRef };
   }
   const correlationResourceId = yield* nextId;
-  const established = yield* correlations.lifecycle.establish({
+  const established = yield* lifecycle.establish({
     correlationResourceId,
     input: {
       effectiveFrom: request.effectiveFrom,
@@ -234,12 +236,13 @@ const policyContent = (policy: Omit<SourceProvisioningPolicy, 'definedAt' | 'pol
 const correlateAllowedLocation = Effect.fn('SourceProvisioningPolicy.correlateLocation')(function* correlateLocation(
   ports: SourceProvisioningPolicyPorts,
   request: {
-    readonly candidate: Omit<SourceProvisioningPolicy, 'definedAt' | 'policyRef'>;
+    readonly current: readonly ExternalStockCorrelation[];
+    readonly effectiveFrom: string;
+    readonly externalKey: ExternalStockKey;
     readonly location: SourceProvisioningPolicy['locations'][number];
-    readonly tenantId: string;
   },
 ) {
-  const { candidate, location, tenantId } = request;
+  const { current, effectiveFrom, externalKey, location } = request;
   const stored = yield* ports.locations.read(location.stockLocationRef);
   if (Option.isNone(stored)) {
     return yield* policyRejected('STOCK_LOCATION_NOT_FOUND', location.stockLocationRef);
@@ -247,13 +250,11 @@ const correlateAllowedLocation = Effect.fn('SourceProvisioningPolicy.correlateLo
   if (!Schema.is(ActiveLifecycleSchema)(stored.value.lifecycle)) {
     return yield* policyRejected('STOCK_LOCATION_NOT_ACTIVE', location.stockLocationRef);
   }
-  const correlation = yield* ensureCorrelation(ports.correlations, {
-    effectiveFrom: candidate.effectiveFrom,
-    identifierKind: 'LOCATION',
-    qualification: candidate,
+  const correlation = yield* ensureCorrelation(ports.correlations.lifecycle, {
+    current,
+    effectiveFrom,
+    externalKey,
     target: { _tag: 'STOCK_LOCATION', ref: location.stockLocationRef },
-    tenantId,
-    value: location.locationKey,
   });
   return 'conflict' in correlation
     ? yield* policyRejected('LOCATION_CORRELATION_CONFLICT', correlation.conflict)
@@ -311,9 +312,18 @@ export const recordSourceProvisioningPolicy = Effect.fn('SourceProvisioningPolic
     if (Option.isSome(existing)) {
       return yield* replayOrConflict(existing.value);
     }
+    const externalKeys = yield* qualifiedKeys(
+      candidate,
+      tenantId,
+      candidate.locations.map(({ locationKey: value }) => ({ identifierKind: 'LOCATION', value })),
+    );
+    const currentCorrelations = yield* ports.correlations.current.findEffectiveForKeys(externalKeys, yield* nowIso);
     yield* Effect.forEach(
-      candidate.locations,
-      (location) => correlateAllowedLocation(ports, { candidate, location, tenantId }),
+      candidate.locations.flatMap((location, index) => {
+        const externalKey = externalKeys[index];
+        return externalKey === undefined ? [] : [{ current: currentCorrelations[index] ?? [], externalKey, location }];
+      }),
+      (correlated) => correlateAllowedLocation(ports, { ...correlated, effectiveFrom: candidate.effectiveFrom }),
       { concurrency: 1, discard: true },
     );
     const policy = yield* Schema.decodeUnknownEffect(SourceProvisioningPolicySchema)({
@@ -369,10 +379,9 @@ export interface SourceProvisioningStockItems {
 export interface SourceStockItemProvisioningPorts {
   readonly bindingLifecycle: SourceProvisioningBindingEstablishment;
   readonly bindings: Pick<CatalogToStockBindingPersistence, 'findCurrentByExactSelectionMeaning'>;
-  readonly configurations: Pick<InventoryBackendConfigurationPersistence, 'findCurrent'>;
   readonly correlations: SourceProvisioningCorrelations;
-  readonly policies: Pick<SourceProvisioningPolicyPersistence, 'findByRef' | 'lockOwnerConfiguration'>;
-  readonly positions: StockPositionPersistence;
+  readonly policies: Pick<SourceProvisioningPolicyPersistence, 'findByRef' | 'lockItemProvisioning'>;
+  readonly positions: StockPositionSetPersistence;
   readonly receipts: SourceStockItemProvisioningReceiptPersistence;
   readonly stockItems: SourceProvisioningStockItems;
 }
@@ -490,53 +499,75 @@ const ensureStockItem = Effect.fn('SourceStockItemProvisioning.ensureStockItem')
   );
 });
 
-const ensurePosition = Effect.fn('SourceStockItemProvisioning.ensurePosition')(function* ensurePosition(
+/** One Current Position of the Item at every allowed location: each existing one is adopted, the rest are created. */
+const ensurePositions = Effect.fn('SourceStockItemProvisioning.ensurePositions')(function* ensurePositions(
   ports: SourceStockItemProvisioningPorts,
-  request: {
-    readonly item: StockItem;
-    readonly location: SourceProvisioningPolicy['locations'][number];
-    readonly policy: SourceProvisioningPolicy;
-  },
-): EffectType.fn.Return<
-  SourceStockItemProvisioning['positions'][number],
-  ProvisioningFailure,
-  SecureRandom.SecureRandom
-> {
-  const { item, location, policy } = request;
-  const input: CreateStockPositionInput = {
-    onHand: {
-      _tag: 'UNKNOWN',
-      meaning: 'ON_HAND',
-      ownerConfigurationRef: policy.ownerConfigurationRef,
-      unitRef: policy.unitRef,
-    },
-    scope: {
-      customerConfigurationId: policy.customerConfigurationId,
-      stockItemRef: item.stockItemRef,
-      stockLocationRef: location.stockLocationRef,
-      unitRef: policy.unitRef,
-    },
-  };
-  const provisioned = (disposition: ProvisioningDisposition, positionRef: StockPositionRef) => ({
-    disposition,
-    locationKey: location.locationKey,
-    positionRef,
-    stockLocationRef: location.stockLocationRef,
+  request: { readonly item: StockItem; readonly policy: SourceProvisioningPolicy },
+): EffectType.fn.Return<SourceStockItemProvisioning['positions'], ProvisioningFailure, SecureRandom.SecureRandom> {
+  const { item, policy } = request;
+  const stockLocationRefs = policy.locations.map(({ stockLocationRef }) => stockLocationRef);
+  // The configuration is held already; the Item and the Locations are locked before the Positions are read, so a
+  // concurrent provisioning of the same Item waits and then adopts.
+  yield* ports.positions.lockItemAndLocations({ stockItemRef: item.stockItemRef, stockLocationRefs });
+  const found = yield* ports.positions.findForItems({
+    customerConfigurationId: policy.customerConfigurationId,
+    stockItemIds: [item.stockItemRef.resourceId],
+    stockLocationIds: stockLocationRefs.map(({ resourceId }) => resourceId),
   });
-  // Locks the configuration, the Item and the Location first, so a concurrent provisioning waits and then adopts.
-  yield* ports.positions.lockEstablishmentTargets(input);
-  const current = yield* ports.positions.findCurrent(input.scope);
-  if (Option.isSome(current)) {
-    const position = current.value;
+  const current = new Map(
+    found.flatMap((position) =>
+      position.lifecycle === 'CURRENT' ? [[position.scope.stockLocationRef.resourceId, position] as const] : [],
+    ),
+  );
+  for (const position of current.values()) {
     if (!sameValue(position.onHand.ownerConfigurationRef, policy.ownerConfigurationRef)) {
       return yield* provisioningRejected('BACKEND_CONFLICT', position.ref);
     }
-    return sameValue(position.scope.unitRef, policy.unitRef)
-      ? provisioned('ADOPTED', position.ref)
-      : yield* provisioningRejected('STOCK_UNIT_CONFLICT', position.ref);
+    if (!sameValue(position.scope.unitRef, policy.unitRef)) {
+      return yield* provisioningRejected('STOCK_UNIT_CONFLICT', position.ref);
+    }
   }
-  const established = yield* stockPositionEstablishment(ports.positions, ports.configurations)(input);
-  return provisioned('ESTABLISHED', established.ref);
+  const missing = yield* Effect.forEach(
+    stockLocationRefs.filter(({ resourceId }) => !current.has(resourceId)),
+    (stockLocationRef) =>
+      newStockPosition({
+        onHand: {
+          _tag: 'UNKNOWN',
+          meaning: 'ON_HAND',
+          ownerConfigurationRef: policy.ownerConfigurationRef,
+          unitRef: policy.unitRef,
+        },
+        scope: {
+          customerConfigurationId: policy.customerConfigurationId,
+          stockItemRef: item.stockItemRef,
+          stockLocationRef,
+          unitRef: policy.unitRef,
+        },
+      }),
+    { concurrency: 1 },
+  );
+  const established = new Map(
+    (yield* ports.positions.createAll(missing)).map((position) => [
+      position.scope.stockLocationRef.resourceId,
+      position,
+    ]),
+  );
+  return yield* Effect.forEach(
+    policy.locations,
+    ({ locationKey, stockLocationRef }) => {
+      const adopted = current.get(stockLocationRef.resourceId);
+      const position = adopted ?? established.get(stockLocationRef.resourceId);
+      return position === undefined
+        ? Effect.fail(sourceProvisioningUnavailable('A provisioned Stock Position was not stored'))
+        : Effect.succeed({
+            disposition: adopted === undefined ? ('ESTABLISHED' as const) : ('ADOPTED' as const),
+            locationKey,
+            positionRef: position.ref,
+            stockLocationRef,
+          });
+    },
+    { concurrency: 1 },
+  );
 });
 
 const ensureBinding = Effect.fn('SourceStockItemProvisioning.ensureBinding')(function* ensureBinding(
@@ -557,7 +588,7 @@ const ensureBinding = Effect.fn('SourceStockItemProvisioning.ensureBinding')(fun
       : yield* provisioningRejected('BINDING_CONFLICT', existing.bindingRef);
   }
   const bindingId = yield* nextId;
-  const binding = yield* ports.bindingLifecycle.establish({
+  const binding = yield* ports.bindingLifecycle.establishUnbound({
     bindingId,
     candidate: {
       catalogSelection: input.catalogSelection,
@@ -588,7 +619,7 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
       return yield* provisioningRejected('POLICY_NOT_FOUND', input.policyRef);
     }
     const policy = found.value;
-    yield* ports.policies.lockOwnerConfiguration(policy.ownerConfigurationRef.resourceId);
+    const configuration = yield* ports.policies.lockItemProvisioning(policy, input.itemKey);
     if (
       !sameValue(
         canonicalSourceProvisioningExpectedPolicy(input.expectedPolicy),
@@ -603,48 +634,40 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
         ? original.value.provisioning
         : yield* sourceProvisioningUnavailable('Provisioning invocation already records different input');
     }
-    const configuration = yield* ports.configurations.findCurrent(policy.customerConfigurationId);
-    if (
-      Option.isNone(configuration) ||
-      !sourceProvisioningPolicyHasCurrentOwner(policy, configuration.value, yield* nowIso)
-    ) {
+    const asOf = yield* nowIso;
+    if (Option.isNone(configuration) || !sourceProvisioningPolicyHasCurrentOwner(policy, configuration.value, asOf)) {
       return yield* provisioningRejected('BACKEND_CONFLICT', policy.ownerConfigurationRef);
     }
+    const [itemExternalKey, ...locationExternalKeys] = yield* qualifiedKeys(policy, policy.policyRef.tenantId, [
+      { identifierKind: 'ITEM', value: input.itemKey },
+      ...policy.locations.map(({ locationKey: value }) => ({ identifierKind: 'LOCATION' as const, value })),
+    ]);
+    if (itemExternalKey === undefined) {
+      return yield* sourceProvisioningUnavailable('The ERP item key was not qualified');
+    }
+    const [currentItem = [], ...currentLocations] = yield* ports.correlations.current.findEffectiveForKeys(
+      [itemExternalKey, ...locationExternalKeys],
+      asOf,
+    );
     // An ended or corrected LOCATION correlation is an owner revocation, not a reason to recreate it.
-    yield* Effect.forEach(
-      policy.locations,
-      Effect.fn('SourceStockItemProvisioning.requireLocation')(function* requireLocation(location) {
-        const key = yield* qualifiedKey(policy, {
-          identifierKind: 'LOCATION',
-          tenantId: policy.policyRef.tenantId,
-          value: location.locationKey,
-        });
-        const current = yield* ports.correlations.current.findEffective(key, yield* nowIso);
-        const [correlation] = current;
-        if (
-          current.length !== 1 ||
-          correlation === undefined ||
-          !sameValue(correlation.target, { _tag: 'STOCK_LOCATION', ref: location.stockLocationRef })
-        ) {
-          return yield* provisioningRejected('STOCK_LOCATION_NOT_ACTIVE', location.stockLocationRef);
-        }
-        return yield* Effect.void;
-      }),
-      { concurrency: 1, discard: true },
-    );
+    const revoked = policy.locations.find((location, index) => {
+      const [correlation, ...others] = currentLocations[index] ?? [];
+      return (
+        correlation === undefined ||
+        others.length > 0 ||
+        !sameValue(correlation.target, { _tag: 'STOCK_LOCATION', ref: location.stockLocationRef })
+      );
+    });
+    if (revoked !== undefined) {
+      return yield* provisioningRejected('STOCK_LOCATION_NOT_ACTIVE', revoked.stockLocationRef);
+    }
     const stockItem = yield* ensureStockItem(ports, { input, policy });
-    const positions = yield* Effect.forEach(
-      policy.locations,
-      (location) => ensurePosition(ports, { item: stockItem.item, location, policy }),
-      { concurrency: 1 },
-    );
-    const correlation = yield* ensureCorrelation(ports.correlations, {
+    const positions = yield* ensurePositions(ports, { item: stockItem.item, policy });
+    const correlation = yield* ensureCorrelation(ports.correlations.lifecycle, {
+      current: currentItem,
       effectiveFrom: policy.effectiveFrom,
-      identifierKind: 'ITEM',
-      qualification: policy,
+      externalKey: itemExternalKey,
       target: { _tag: 'STOCK_ITEM', ref: stockItem.item.stockItemRef },
-      tenantId: policy.policyRef.tenantId,
-      value: input.itemKey,
     });
     if ('conflict' in correlation) {
       return yield* provisioningRejected('ITEM_CORRELATION_CONFLICT', correlation.conflict);

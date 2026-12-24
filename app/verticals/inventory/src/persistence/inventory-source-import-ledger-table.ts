@@ -78,6 +78,10 @@ export const inventorySourceImportLedger = inventorySchema.table.withRLS(
         table.orderingEvidenceValue,
       )
       .where(sql`${table.status} = 'ACCEPTED'`),
+    // An unresolved observation is found by its assertion id outside the stream of the Position.
+    index('inventory_source_import_ledger_unresolved_idx')
+      .on(table.tenantId, table.assertionId)
+      .where(sql`${table.status} = 'INDETERMINATE'`),
     foreignKey({
       columns: [table.tenantId, table.positionId],
       foreignColumns: [inventoryStockPositions.tenantId, inventoryStockPositions.stockPositionId],

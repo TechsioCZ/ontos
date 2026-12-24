@@ -84,6 +84,7 @@ const insertFreshRows = (
   });
 const conflictFreeInsert = <A>(write: Effect.Effect<A>) => ({
   onConflictDoNothing: () => ({ returning: () => write }),
+  returning: () => write,
 });
 const freshProductTransaction = () => {
   const rows = new Map<PgTable, readonly object[]>();

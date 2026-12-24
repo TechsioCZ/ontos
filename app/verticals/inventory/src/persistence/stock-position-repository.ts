@@ -1,6 +1,7 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import type { Effect as EffectType } from 'effect';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
@@ -46,6 +47,32 @@ export interface StockPositionPersistence {
     readonly expectedRevision: number;
     readonly next: StockPosition;
   }) => EffectType.Effect<StockPosition, StockPositionPersistenceError>;
+}
+
+/** The Stock Item a set of new Positions will reference, and their Stock Locations. */
+export interface StockPositionTargets {
+  readonly stockItemRef: StockPositionScope['stockItemRef'];
+  readonly stockLocationRefs: readonly StockPositionScope['stockLocationRef'][];
+}
+
+/** The set-based owner port: each operation is a fixed number of statements, however many Positions it covers. */
+export interface StockPositionSetPersistence {
+  readonly createAll: (
+    positions: readonly StockPosition[],
+  ) => EffectType.Effect<readonly StockPosition[], StockPositionPersistenceError>;
+  /** The Current and ended Positions of any of the Items at any of the Locations. */
+  readonly findForItems: (input: {
+    readonly customerConfigurationId: string;
+    readonly stockItemIds: readonly string[];
+    readonly stockLocationIds: readonly string[];
+  }) => EffectType.Effect<readonly StockPosition[], StockPositionPersistenceError>;
+  /**
+   * Locks the Stock Item and the Stock Locations until the transaction ends, and refuses an Item that is not CURRENT
+   * or a Location that is not ACTIVE. The caller already holds the backend configuration.
+   */
+  readonly lockItemAndLocations: (
+    targets: StockPositionTargets,
+  ) => EffectType.Effect<void, StockPositionPersistenceError>;
 }
 
 const unavailable = (cause: unknown): StockPositionPersistenceUnavailable => {
@@ -272,81 +299,99 @@ const mutableValues = (position: StockPosition) => ({
 export const stockPositionPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
-): StockPositionPersistence => {
+): StockPositionPersistence & StockPositionSetPersistence => {
   const requireTenant = (ref: StockPositionRef) =>
     ref.tenantId === scope.tenantId ? Effect.void : Effect.fail(reject(ref, 'TENANT_SCOPE_MISMATCH'));
 
-  const readRows = (ref: StockPositionRef) =>
+  /** Positions with the backend configuration their Customer Configuration selected for them, in one statement. */
+  const ownedRows = (predicate: SQL | undefined) =>
     transaction
-      .select()
+      .select({ position: inventoryStockPositions, selectedOwnerId: inventoryBackendConfigurations.configurationId })
       .from(inventoryStockPositions)
-      .where(
+      .leftJoin(
+        inventoryBackendConfigurations,
         and(
-          eq(inventoryStockPositions.tenantId, scope.tenantId),
-          eq(inventoryStockPositions.stockPositionId, ref.resourceId),
+          eq(inventoryBackendConfigurations.tenantId, inventoryStockPositions.tenantId),
+          eq(inventoryBackendConfigurations.configurationId, inventoryStockPositions.ownerConfigurationId),
+          eq(inventoryBackendConfigurations.customerConfigurationId, inventoryStockPositions.customerConfigurationId),
         ),
       )
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
+      .where(and(eq(inventoryStockPositions.tenantId, scope.tenantId), predicate));
 
-  const requireSelectedOwnerConfiguration = Effect.fn('StockPositionPersistence.requireSelectedOwnerConfiguration')(
-    function* requireSelectedOwner(
-      positionRef: StockPositionRef,
-      customerConfigurationId: string,
-      ownerConfigurationId: string,
-    ) {
-      const [selected] = yield* transaction
-        .select()
-        .from(inventoryBackendConfigurations)
-        .where(
-          and(
-            eq(inventoryBackendConfigurations.tenantId, scope.tenantId),
-            eq(inventoryBackendConfigurations.configurationId, ownerConfigurationId),
-            eq(inventoryBackendConfigurations.customerConfigurationId, customerConfigurationId),
-          ),
-        )
-        .limit(1)
-        .pipe(Effect.mapError(unavailable));
-      if (selected === undefined) {
-        return yield* reject(positionRef, 'OWNER_CONFIGURATION_MISMATCH');
-      }
-      return yield* Effect.void;
-    },
-  );
-
-  const decodeOwnedRow = Effect.fn('StockPositionPersistence.decodeOwnedRow')(function* decodeSelectedOwnerRow(
-    row: StockPositionRow,
-  ) {
-    const positionRef = positionRefFor(row);
-    yield* requireSelectedOwnerConfiguration(positionRef, row.customerConfigurationId, row.ownerConfigurationId);
-    return yield* decodeRow(row);
+  const decodeOwnedRow = Effect.fn('StockPositionPersistence.decodeOwnedRow')(function* decodeSelectedOwnerRow({
+    position,
+    selectedOwnerId,
+  }: {
+    readonly position: StockPositionRow;
+    readonly selectedOwnerId: string | null;
+  }) {
+    return selectedOwnerId === null
+      ? yield* reject(positionRefFor(position), 'OWNER_CONFIGURATION_MISMATCH')
+      : yield* decodeRow(position);
   });
 
-  const create: StockPositionPersistence['create'] = Effect.fn('StockPositionPersistence.create')(
-    function* createStockPosition(position) {
-      yield* requireTenant(position.ref);
-      if (!Schema.is(StockPositionSchema)(position) || position.lifecycle !== 'CURRENT' || position.revision !== 1) {
-        return yield* reject(position.ref, 'INVALID_POSITION');
+  /** The owner configuration and the exact Item Unit are checked by the table's triggers in the insert itself. */
+  const createAll: StockPositionSetPersistence['createAll'] = Effect.fn('StockPositionPersistence.createAll')(
+    function* createStockPositions(positions) {
+      const [first] = positions;
+      if (first === undefined) {
+        return [];
       }
-      yield* requireSelectedOwnerConfiguration(
-        position.ref,
-        position.scope.customerConfigurationId,
-        position.onHand.ownerConfigurationRef.resourceId,
+      yield* Effect.forEach(
+        positions,
+        (position) =>
+          requireTenant(position.ref).pipe(
+            Effect.andThen(
+              Schema.is(StockPositionSchema)(position) && position.lifecycle === 'CURRENT' && position.revision === 1
+                ? Effect.void
+                : Effect.fail(reject(position.ref, 'INVALID_POSITION')),
+            ),
+          ),
+        { concurrency: 1, discard: true },
       );
-      const [row] = yield* transaction
+      const rows = yield* transaction
         .insert(inventoryStockPositions)
-        .values(insertValues(position))
+        .values(positions.map(insertValues))
         .returning()
-        .pipe(Effect.mapError((cause) => mapStockPositionWriteError(position.ref, cause)));
-      return row === undefined ? yield* unavailable('Stock Position insert returned no row') : yield* decodeRow(row);
+        .pipe(Effect.mapError((cause) => mapStockPositionWriteError(first.ref, cause)));
+      return rows.length === positions.length
+        ? yield* Effect.forEach(rows, decodeRow, { concurrency: 1 })
+        : yield* unavailable('Stock Position insert did not return every row');
     },
   );
+
+  const create: StockPositionPersistence['create'] = (position) =>
+    createAll([position]).pipe(
+      Effect.flatMap(([created]) =>
+        created === undefined
+          ? Effect.fail(unavailable('Stock Position insert returned no row'))
+          : Effect.succeed(created),
+      ),
+    );
 
   const read: StockPositionPersistence['read'] = Effect.fn('StockPositionPersistence.read')(
     function* readStockPosition(ref) {
       yield* requireTenant(ref);
-      const [row] = yield* readRows(ref);
+      const [row] = yield* ownedRows(eq(inventoryStockPositions.stockPositionId, ref.resourceId))
+        .limit(1)
+        .pipe(Effect.mapError(unavailable));
       return row === undefined ? Option.none<StockPosition>() : Option.some(yield* decodeOwnedRow(row));
+    },
+  );
+
+  const findForItems: StockPositionSetPersistence['findForItems'] = Effect.fn('StockPositionPersistence.findForItems')(
+    function* findStockPositionsForItems({ customerConfigurationId, stockItemIds, stockLocationIds }) {
+      if (stockItemIds.length === 0 || stockLocationIds.length === 0) {
+        return [];
+      }
+      const rows = yield* ownedRows(
+        and(
+          eq(inventoryStockPositions.customerConfigurationId, customerConfigurationId),
+          inArray(inventoryStockPositions.stockItemId, [...stockItemIds]),
+          inArray(inventoryStockPositions.stockLocationId, [...stockLocationIds]),
+        ),
+      ).pipe(Effect.mapError(unavailable));
+      return yield* Effect.forEach(rows, decodeOwnedRow, { concurrency: 1 });
     },
   );
 
@@ -365,23 +410,70 @@ export const stockPositionPersistenceForScope = (
         };
         return yield* reject(syntheticRef, 'TENANT_SCOPE_MISMATCH');
       }
-      const [row] = yield* transaction
-        .select()
-        .from(inventoryStockPositions)
-        .where(
-          and(
-            eq(inventoryStockPositions.tenantId, scope.tenantId),
-            eq(inventoryStockPositions.customerConfigurationId, positionScope.customerConfigurationId),
-            eq(inventoryStockPositions.stockItemId, positionScope.stockItemRef.resourceId),
-            eq(inventoryStockPositions.stockLocationId, positionScope.stockLocationRef.resourceId),
-            eq(inventoryStockPositions.lifecycleState, 'CURRENT'),
-          ),
-        )
+      const [row] = yield* ownedRows(
+        and(
+          eq(inventoryStockPositions.customerConfigurationId, positionScope.customerConfigurationId),
+          eq(inventoryStockPositions.stockItemId, positionScope.stockItemRef.resourceId),
+          eq(inventoryStockPositions.stockLocationId, positionScope.stockLocationRef.resourceId),
+          eq(inventoryStockPositions.lifecycleState, 'CURRENT'),
+        ),
+      )
         .limit(1)
         .pipe(Effect.mapError(unavailable));
       return row === undefined ? Option.none<StockPosition>() : Option.some(yield* decodeOwnedRow(row));
     },
   );
+
+  const lockItemAndLocations: StockPositionSetPersistence['lockItemAndLocations'] = Effect.fn(
+    'StockPositionPersistence.lockItemAndLocations',
+  )(function* lockStockItemAndLocations({ stockItemRef, stockLocationRefs }) {
+    if (
+      stockItemRef.tenantId !== scope.tenantId ||
+      stockLocationRefs.some(({ tenantId }) => tenantId !== scope.tenantId)
+    ) {
+      return yield* refuseEstablishment('TENANT_SCOPE_MISMATCH');
+    }
+    // A retirement or a concurrent establishment for the same Item waits for this transaction.
+    const [item] = yield* transaction
+      .select({ lifecycleState: inventoryStockItems.lifecycleState })
+      .from(inventoryStockItems)
+      .where(
+        and(
+          eq(inventoryStockItems.tenantId, scope.tenantId),
+          eq(inventoryStockItems.stockItemId, stockItemRef.resourceId),
+        ),
+      )
+      .limit(1)
+      .for('update')
+      .pipe(Effect.mapError(unavailable));
+    if (item === undefined) {
+      return yield* refuseEstablishment('STOCK_ITEM_NOT_FOUND');
+    }
+    if (item.lifecycleState !== 'CURRENT') {
+      return yield* refuseEstablishment('STOCK_ITEM_NOT_CURRENT');
+    }
+    // A Location transition is an UPDATE and waits for this transaction; establishments for other Items at
+    // these Locations share the lock and proceed together.
+    const locationIds = [...new Set(stockLocationRefs.map(({ resourceId }) => resourceId))];
+    const locations = yield* transaction
+      .select({ lifecycleState: inventoryStockLocations.lifecycleState })
+      .from(inventoryStockLocations)
+      .where(
+        and(
+          eq(inventoryStockLocations.tenantId, scope.tenantId),
+          inArray(inventoryStockLocations.stockLocationId, locationIds),
+        ),
+      )
+      .orderBy(asc(inventoryStockLocations.stockLocationId))
+      .for('share')
+      .pipe(Effect.mapError(unavailable));
+    if (locations.length !== locationIds.length) {
+      return yield* refuseEstablishment('STOCK_LOCATION_NOT_FOUND');
+    }
+    return locations.every(({ lifecycleState }) => lifecycleState === 'ACTIVE')
+      ? yield* Effect.void
+      : yield* refuseEstablishment('STOCK_LOCATION_NOT_ACTIVE');
+  });
 
   const lockEstablishmentTargets: StockPositionPersistence['lockEstablishmentTargets'] = Effect.fn(
     'StockPositionPersistence.lockEstablishmentTargets',
@@ -410,49 +502,9 @@ export const stockPositionPersistenceForScope = (
       .limit(1)
       .for('key share')
       .pipe(Effect.mapError(unavailable));
-    if (configuration === undefined) {
-      return yield* refuseEstablishment('OWNER_CONFIGURATION_MISMATCH');
-    }
-    // A retirement or a concurrent establishment for the same Item waits for this transaction.
-    const [item] = yield* transaction
-      .select({ lifecycleState: inventoryStockItems.lifecycleState })
-      .from(inventoryStockItems)
-      .where(
-        and(
-          eq(inventoryStockItems.tenantId, scope.tenantId),
-          eq(inventoryStockItems.stockItemId, stockItemRef.resourceId),
-        ),
-      )
-      .limit(1)
-      .for('update')
-      .pipe(Effect.mapError(unavailable));
-    if (item === undefined) {
-      return yield* refuseEstablishment('STOCK_ITEM_NOT_FOUND');
-    }
-    if (item.lifecycleState !== 'CURRENT') {
-      return yield* refuseEstablishment('STOCK_ITEM_NOT_CURRENT');
-    }
-    // A Location transition is an UPDATE and waits for this transaction; establishments for other Items at
-    // this Location share the lock and proceed together.
-    const [location] = yield* transaction
-      .select({ lifecycleState: inventoryStockLocations.lifecycleState })
-      .from(inventoryStockLocations)
-      .where(
-        and(
-          eq(inventoryStockLocations.tenantId, scope.tenantId),
-          eq(inventoryStockLocations.stockLocationId, stockLocationRef.resourceId),
-        ),
-      )
-      .limit(1)
-      .for('share')
-      .pipe(Effect.mapError(unavailable));
-    if (location === undefined) {
-      return yield* refuseEstablishment('STOCK_LOCATION_NOT_FOUND');
-    }
-    if (location.lifecycleState !== 'ACTIVE') {
-      return yield* refuseEstablishment('STOCK_LOCATION_NOT_ACTIVE');
-    }
-    return yield* Effect.void;
+    return configuration === undefined
+      ? yield* refuseEstablishment('OWNER_CONFIGURATION_MISMATCH')
+      : yield* lockItemAndLocations({ stockItemRef, stockLocationRefs: [stockLocationRef] });
   });
 
   const save: StockPositionPersistence['save'] = Effect.fn('StockPositionPersistence.save')(
@@ -461,11 +513,6 @@ export const stockPositionPersistenceForScope = (
       if (!Schema.is(StockPositionSchema)(next) || next.revision !== expectedRevision + 1) {
         return yield* reject(next.ref, 'INVALID_POSITION');
       }
-      yield* requireSelectedOwnerConfiguration(
-        next.ref,
-        next.scope.customerConfigurationId,
-        next.onHand.ownerConfigurationRef.resourceId,
-      );
       const [row] = yield* transaction
         .update(inventoryStockPositions)
         .set({ ...mutableValues(next), updatedAt: DateTime.toDateUtc(yield* DateTime.now) })
@@ -479,36 +526,23 @@ export const stockPositionPersistenceForScope = (
         .returning()
         .pipe(Effect.mapError((cause) => mapStockPositionWriteError(next.ref, cause)));
       if (row === undefined) {
-        const [observed] = yield* readRows(next.ref);
+        const [observed] = yield* ownedRows(eq(inventoryStockPositions.stockPositionId, next.ref.resourceId))
+          .limit(1)
+          .pipe(Effect.mapError(unavailable));
         return yield* reject(next.ref, observed === undefined ? 'POSITION_NOT_FOUND' : 'POSITION_REVISION_CONFLICT');
       }
       return yield* decodeRow(row);
     },
   );
 
-  return Object.freeze({ create, findCurrent, lockEstablishmentTargets, read, save });
+  return Object.freeze({
+    create,
+    createAll,
+    findCurrent,
+    findForItems,
+    lockEstablishmentTargets,
+    lockItemAndLocations,
+    read,
+    save,
+  });
 };
-
-/** Tells a Position that has ended from one that was never established. */
-export const hasEndedStockPosition = (
-  transaction: ScopedTransaction,
-  scope: OperationalScope,
-  positionScope: StockPositionScope,
-) =>
-  transaction
-    .select({ stockPositionId: inventoryStockPositions.stockPositionId })
-    .from(inventoryStockPositions)
-    .where(
-      and(
-        eq(inventoryStockPositions.tenantId, scope.tenantId),
-        eq(inventoryStockPositions.customerConfigurationId, positionScope.customerConfigurationId),
-        eq(inventoryStockPositions.stockItemId, positionScope.stockItemRef.resourceId),
-        eq(inventoryStockPositions.stockLocationId, positionScope.stockLocationRef.resourceId),
-        eq(inventoryStockPositions.lifecycleState, 'HISTORICAL'),
-      ),
-    )
-    .limit(1)
-    .pipe(
-      Effect.map((rows) => rows.length > 0),
-      Effect.mapError(unavailable),
-    );

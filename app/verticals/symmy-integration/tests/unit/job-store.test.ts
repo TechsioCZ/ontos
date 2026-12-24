@@ -23,8 +23,8 @@ const governanceLegalEntityId = id(7);
 const jobId = id(8);
 const recordedAt = '2026-01-01T00:00:00.000Z';
 const lifecyclePolicy = { policyId: 'stock-retention', revision: 'v1' };
-/** The most rows one execution plan holds. */
-const batchSize = 16;
+/** More rows than a batch could once hold: an admission costs the same statements whatever its size. */
+const batchSize = 40;
 
 const scope: OperationalScope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -191,6 +191,7 @@ const statementKinds = [
   ['admission-insert', 'insert into "symmy_integration"."sync_admissions"'],
   ['admission-read', 'from "symmy_integration"."sync_admissions"'],
   ['retention', 'from "symmy_integration"."route_retention_policies"'],
+  ['refusal-read', 'select "refusal", "refused_items" from "symmy_integration"."import_jobs"'],
   ['job-read', 'from "symmy_integration"."import_jobs"'],
   ['route', 'from "symmy_integration"."job_routes"'],
 ] as const;
@@ -250,6 +251,7 @@ const makeStore = (state: DatabaseState = {}) => {
       'job-read': () => [{ jobId, phase: 'admitted', ready: false }],
       original: () => [{ actionInvocationId: id(3000), status: 'succeeded' }],
       pin: () => pinnedRows(params),
+      'refusal-read': () => [{ refusal: null, refusedItems: null }],
       retention: () => [retentionRow],
       route: () => [routeRow],
       'route-lock': () => [{ allowed: true }],
@@ -290,7 +292,7 @@ const makeStore = (state: DatabaseState = {}) => {
 };
 
 describe('database work of the Symmy job store', () => {
-  it.effect('admits a full 16-row stock batch in ten statements, none of them repeated per row', () =>
+  it.effect('admits a stock batch of any size in ten statements, none of them repeated per row', () =>
     Effect.gen(function* freshAdmission() {
       const database = makeStore();
       const receipt = yield* database.run((store) => store.admitSync(input, admissionId));
@@ -369,8 +371,8 @@ describe('database work of the Symmy job store', () => {
       const database = makeStore();
       const projection = Option.getOrThrow(yield* database.run((store) => store.poll(jobId)));
       expect(projection).toEqual({ items: [], jobId, phase: 'blocked' });
-      expect(database.kinds()).toEqual(['job-read']);
-      const selected = database.statements.at(-1)?.sql.split(' from ')[0];
+      expect(database.kinds()).toEqual(['job-read', 'refusal-read']);
+      const selected = database.statements.at(-2)?.sql.split(' from ')[0];
       expect(selected).toContain('"execution_plan" is not null');
     }),
   );

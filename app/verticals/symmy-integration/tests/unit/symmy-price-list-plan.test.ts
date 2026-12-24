@@ -348,12 +348,14 @@ describe('Symmy price list admission payload', () => {
     expect(Result.isFailure(parse({ ...admission, code: 'selected', routeKey: 'priceListPricesBatch' }))).toBe(true);
   });
 
-  it('refuses a missing, empty or oversized list, a catalog head, and a plan or fixture beside the rows', () => {
+  it('refuses a missing or empty list, a catalog head, and a plan or fixture beside the rows, and no list by its size', () => {
     const { priceLists: _rows, ...withoutRows } = admission;
     expect(Result.isFailure(parse(withoutRows))).toBe(true);
     expect(Result.isFailure(parse({ ...admission, catalogHead: 0 }))).toBe(true);
     expect(Result.isFailure(parse({ ...admission, priceLists: [] }))).toBe(true);
-    expect(Result.isFailure(parse({ ...admission, priceLists: Array.from({ length: 17 }, () => rows[0]) }))).toBe(true);
+    expect(Result.isSuccess(parse({ ...admission, priceLists: Array.from({ length: 129 }, () => rows[0]) }))).toBe(
+      true,
+    );
     expect(Result.isFailure(parse({ ...admission, fixtureId: 'fixture-safe' }))).toBe(true);
     expect(Result.isFailure(parse({ ...admission, contractVersion: 'INTERNAL_C14' }))).toBe(true);
   });

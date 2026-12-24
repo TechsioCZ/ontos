@@ -2,7 +2,7 @@
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Option, Result, Schema } from 'effect';
 
 import {
   SourceStockPositionResolutionRequestSchema,
@@ -11,6 +11,7 @@ import {
 import type {
   SourceStockPositionResolutionRequest,
   SourceStockPositionResolutionResponse,
+  SourceStockPositionRowResolution,
 } from '../../shared/apis/source-stock-position-resolution.ts';
 import {
   ExternalStockItemTargetSchema,
@@ -19,42 +20,43 @@ import {
 } from '../../shared/domain/external-stock-correlation.ts';
 import type { ExternalStockCorrelation } from '../../shared/domain/external-stock-correlation.ts';
 import type { SourceProvisioningPolicy } from '../../shared/domain/source-provisioning.ts';
-import type { StockPosition, StockPositionScope } from '../../shared/domain/stock-position.ts';
+import type { StockItem } from '../../shared/domain/stock-item.ts';
+import type { StockPosition } from '../../shared/domain/stock-position.ts';
 import { sourceProvisioningPolicyHasCurrentOwner } from '../services/source-provisioning.service.ts';
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
-import { makeDrizzleStockItemRepository } from '../persistence/stock-item-repository.ts';
-import { stockLocationPersistenceForScope } from '../persistence/stock-location-repository.ts';
+import { findStockItemsByIds } from '../persistence/stock-item-repository.ts';
+import { findActiveStockLocationIds } from '../persistence/stock-location-repository.ts';
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
 import { sourceProvisioningPolicyPersistenceForScope } from '../persistence/source-provisioning-repository.ts';
-import { hasEndedStockPosition, stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
+import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
 
-type UnresolvedReason = Extract<SourceStockPositionResolutionResponse, { readonly _tag: 'UNRESOLVED' }>['reason'];
-type PositionMiss = Extract<
-  UnresolvedReason,
-  'POSITION_NOT_FOUND' | 'POSITION_NOT_CURRENT' | 'POSITION_CONFIGURATION_MISMATCH'
->;
+type RowKeys = Pick<SourceStockPositionResolutionRequest, 'itemKey' | 'locationKey'>;
+type UnresolvedReason = Extract<SourceStockPositionRowResolution, { readonly _tag: 'UNRESOLVED' }>['reason'];
+type ResolvedRow = Omit<Extract<SourceStockPositionRowResolution, { readonly _tag: 'RESOLVED' }>, '_tag'>;
+type RowResult = Result.Result<ResolvedRow, UnresolvedReason>;
 
-/** The owner lookups one resolution needs; each answers only inside the trusted Tenant. */
+/** The owner lookups of one resolution. Each is asked once for all rows, and answers only inside the trusted Tenant. */
 export interface SourceStockPositionResolutionServices {
-  readonly findItemCorrelations: (
-    request: SourceStockPositionResolutionRequest,
+  readonly findActiveLocationIds: (
+    stockLocationIds: readonly string[],
+  ) => Effect.Effect<ReadonlySet<string>, ReadHandlerUnavailable>;
+  /** One list per key, in the order of `keys`, of what the policy's backend correlates the key to at `asOf`. */
+  readonly findCorrelations: (
+    policy: SourceProvisioningPolicy,
+    keys: readonly { readonly identifierKind: 'ITEM' | 'LOCATION'; readonly value: string }[],
     asOf: string,
-  ) => Effect.Effect<readonly ExternalStockCorrelation[], ReadHandlerUnavailable>;
+  ) => Effect.Effect<readonly (readonly ExternalStockCorrelation[])[], ReadHandlerUnavailable>;
+  readonly findItems: (stockItemIds: readonly string[]) => Effect.Effect<readonly StockItem[], ReadHandlerUnavailable>;
   readonly findPolicy: (
     request: SourceStockPositionResolutionRequest,
     asOf: string,
   ) => Effect.Effect<Option.Option<SourceProvisioningPolicy>, ReadHandlerUnavailable>;
-  readonly findPosition: (
-    scope: StockPositionScope,
-  ) => Effect.Effect<Result.Result<StockPosition, PositionMiss>, ReadHandlerUnavailable>;
-  readonly isItemRetired: (
-    stockItemRef: StockPositionScope['stockItemRef'],
-  ) => Effect.Effect<boolean, ReadHandlerUnavailable>;
-  readonly isLocationAllowed: (
-    policy: SourceProvisioningPolicy,
-    locationKey: string,
-    asOf: string,
-  ) => Effect.Effect<boolean, ReadHandlerUnavailable>;
+  /** The Current and ended Positions of any of the Items at any of the Locations. */
+  readonly findPositions: (input: {
+    readonly customerConfigurationId: string;
+    readonly stockItemIds: readonly string[];
+    readonly stockLocationIds: readonly string[];
+  }) => Effect.Effect<readonly StockPosition[], ReadHandlerUnavailable>;
 }
 
 const unavailable = (cause: unknown) => {
@@ -68,21 +70,27 @@ const unavailable = (cause: unknown) => {
 
 const services: ReadServiceFactory<SourceStockPositionResolutionServices> = (transaction, scope) =>
   Effect.succeed({
-    findItemCorrelations: (request, asOf) =>
-      Schema.decodeUnknownEffect(ExternalStockKeySchema)({
-        customerConfigurationId: request.customerConfigurationId,
-        externalScope: request.externalScope,
-        externalValue: request.itemKey,
-        identifierKind: 'ITEM',
-        issuer: request.issuer,
-        namespace: request.namespace,
-        tenantId: scope.tenantId,
-      }).pipe(
-        Effect.flatMap((externalKey) =>
-          externalStockCorrelationPersistenceForScope(transaction, scope).findEffective(externalKey, asOf),
+    findActiveLocationIds: (stockLocationIds) =>
+      findActiveStockLocationIds(transaction, scope.tenantId, stockLocationIds).pipe(Effect.mapError(unavailable)),
+    findCorrelations: (policy, keys, asOf) =>
+      Schema.decodeUnknownEffect(Schema.Array(ExternalStockKeySchema))(
+        keys.map(({ identifierKind, value }) => ({
+          customerConfigurationId: policy.customerConfigurationId,
+          externalScope: policy.externalScope,
+          externalValue: value,
+          identifierKind,
+          issuer: policy.issuer,
+          namespace: policy.namespace,
+          tenantId: scope.tenantId,
+        })),
+      ).pipe(
+        Effect.flatMap((externalKeys) =>
+          externalStockCorrelationPersistenceForScope(transaction, scope).findEffectiveForKeys(externalKeys, asOf),
         ),
         Effect.mapError(unavailable),
       ),
+    findItems: (stockItemIds) =>
+      findStockItemsByIds(transaction, scope.tenantId, stockItemIds).pipe(Effect.mapError(unavailable)),
     findPolicy: Effect.fn('SourceStockPositionResolution.findPolicy')(function* findCurrentPolicy(
       request: SourceStockPositionResolutionRequest,
       asOf: string,
@@ -101,151 +109,181 @@ const services: ReadServiceFactory<SourceStockPositionResolutionServices> = (tra
         ? policy
         : Option.none<SourceProvisioningPolicy>();
     }, Effect.mapError(unavailable)),
-    findPosition: Effect.fn('SourceStockPositionResolution.findPosition')(function* findUsablePosition(
-      positionScope: StockPositionScope,
-    ) {
-      const item = yield* makeDrizzleStockItemRepository(transaction).findById(
-        scope.tenantId,
-        positionScope.stockItemRef.resourceId,
-      );
-      if (
-        Option.isNone(item) ||
-        item.value.lifecycle !== 'CURRENT' ||
-        computeCanonicalValueHash(item.value.unitRef) !== computeCanonicalValueHash(positionScope.unitRef)
-      ) {
-        return Result.fail<PositionMiss>('POSITION_CONFIGURATION_MISMATCH');
-      }
-      const current = yield* stockPositionPersistenceForScope(transaction, scope).findCurrent(positionScope);
-      if (Option.isSome(current)) {
-        return Result.succeed(current.value);
-      }
-      return Result.fail<PositionMiss>(
-        (yield* hasEndedStockPosition(transaction, scope, positionScope))
-          ? 'POSITION_NOT_CURRENT'
-          : 'POSITION_NOT_FOUND',
-      );
-    }, Effect.mapError(unavailable)),
-    isItemRetired: (stockItemRef) =>
-      makeDrizzleStockItemRepository(transaction)
-        .findById(scope.tenantId, stockItemRef.resourceId)
-        .pipe(
-          Effect.map((item) => Option.isSome(item) && item.value.lifecycle === 'RETIRED'),
-          Effect.mapError(unavailable),
-        ),
-    isLocationAllowed: Effect.fn('SourceStockPositionResolution.isLocationAllowed')(function* currentLocationAuthority(
-      policy: SourceProvisioningPolicy,
-      locationKey: string,
-      asOf: string,
-    ) {
-      const location = policy.locations.find((entry) => entry.locationKey === locationKey);
-      if (location === undefined) {
-        return false;
-      }
-      const stored = yield* stockLocationPersistenceForScope(transaction, scope).read(location.stockLocationRef);
-      if (
-        Option.isNone(stored) ||
-        !Match.value(stored.value.lifecycle).pipe(
-          Match.tag('ACTIVE', () => true),
-          Match.orElse(() => false),
-        )
-      ) {
-        return false;
-      }
-      const key = yield* Schema.decodeUnknownEffect(ExternalStockKeySchema)({
-        customerConfigurationId: policy.customerConfigurationId,
-        externalScope: policy.externalScope,
-        externalValue: locationKey,
-        identifierKind: 'LOCATION',
-        issuer: policy.issuer,
-        namespace: policy.namespace,
-        tenantId: scope.tenantId,
-      });
-      const current = yield* externalStockCorrelationPersistenceForScope(transaction, scope).findEffective(key, asOf);
-      const [correlation] = current;
-      return (
-        current.length === 1 &&
-        correlation !== undefined &&
-        Schema.is(ExternalStockLocationTargetSchema)(correlation.target) &&
-        computeCanonicalValueHash(correlation.target.ref) === computeCanonicalValueHash(location.stockLocationRef)
-      );
-    }, Effect.mapError(unavailable)),
+    findPositions: (input) =>
+      stockPositionPersistenceForScope(transaction, scope).findForItems(input).pipe(Effect.mapError(unavailable)),
   });
 
-const unresolved = (reason: UnresolvedReason) => ({
-  resultCount: 0,
-  value: { _tag: 'UNRESOLVED', reason } satisfies SourceStockPositionResolutionResponse,
-});
+const unresolved = (reason: UnresolvedReason) => Result.fail(reason);
+
+const sameRecord = <Value>(left: Value, right: Value): boolean =>
+  computeCanonicalValueHash(left) === computeCanonicalValueHash(right);
+
+/** The Stock Item an item key names, or why it names none. */
+const correlatedItem = (
+  correlations: readonly ExternalStockCorrelation[] = [],
+): Result.Result<ResolvedRow['stockItemRef'], UnresolvedReason> => {
+  const [correlation, ...others] = correlations;
+  if (correlation === undefined) {
+    return unresolved('ITEM_NOT_PROVISIONED');
+  }
+  if (others.length > 0) {
+    return unresolved('ITEM_CORRELATION_AMBIGUOUS');
+  }
+  return Schema.is(ExternalStockItemTargetSchema)(correlation.target)
+    ? Result.succeed(correlation.target.ref)
+    : unresolved('ITEM_NOT_PROVISIONED');
+};
+
+/** The policy locations whose own records still allow them: an ACTIVE Location and its one exact correlation. */
+const authorizedLocations = (
+  locations: SourceProvisioningPolicy['locations'],
+  correlations: readonly (readonly ExternalStockCorrelation[])[],
+  activeLocationIds: ReadonlySet<string>,
+) =>
+  new Map(
+    locations.flatMap((location, index) => {
+      const [correlation, ...others] = correlations[index] ?? [];
+      return correlation !== undefined &&
+        others.length === 0 &&
+        activeLocationIds.has(location.stockLocationRef.resourceId) &&
+        Schema.is(ExternalStockLocationTargetSchema)(correlation.target) &&
+        sameRecord(correlation.target.ref, location.stockLocationRef)
+        ? [[location.locationKey, location.stockLocationRef] as const]
+        : [];
+    }),
+  );
+
+const positionKey = (stockItemId: string, stockLocationId: string) => `${stockItemId}:${stockLocationId}`;
+
+interface PolicyPositions {
+  readonly current: ReadonlyMap<string, StockPosition>;
+  readonly ended: ReadonlySet<string>;
+  readonly items: ReadonlyMap<string, StockItem>;
+}
+
+const positionResolution = (
+  policy: SourceProvisioningPolicy,
+  known: PolicyPositions,
+  target: Pick<ResolvedRow, 'stockItemRef' | 'stockLocationRef'>,
+): RowResult => {
+  const { stockItemRef, stockLocationRef } = target;
+  const item = known.items.get(stockItemRef.resourceId);
+  if (item?.lifecycle === 'RETIRED') {
+    return unresolved('STOCK_ITEM_RETIRED');
+  }
+  if (item === undefined || !sameRecord(item.unitRef, policy.unitRef)) {
+    return unresolved('POSITION_CONFIGURATION_MISMATCH');
+  }
+  const key = positionKey(stockItemRef.resourceId, stockLocationRef.resourceId);
+  const position = known.current.get(key);
+  if (position === undefined) {
+    return unresolved(known.ended.has(key) ? 'POSITION_NOT_CURRENT' : 'POSITION_NOT_FOUND');
+  }
+  return sameRecord(position.onHand.ownerConfigurationRef, policy.ownerConfigurationRef) &&
+    sameRecord(position.scope.unitRef, policy.unitRef)
+    ? Result.succeed({ policyRef: policy.policyRef, positionRef: position.ref, stockItemRef, stockLocationRef })
+    : unresolved('POSITION_CONFIGURATION_MISMATCH');
+};
+
+const distinct = (values: readonly string[]): readonly string[] => [...new Set(values)];
 
 /**
- * Resolves one stock row's ERP keys to the exact Current Stock Position the provisioning made: the policy that
- * qualifies the keys, its allowed location for the location key, the ITEM correlation for the item key, and the
- * Position of that Item at that Location. Every miss is a typed UNRESOLVED reason, never a guess.
+ * Resolves every row of one request at one instant. The rows share the policy, and each owner record kind is read once
+ * for all of them, so the number of statements does not depend on the number of rows.
+ */
+const resolveRows = Effect.fn('SourceStockPositionResolution.resolveRows')(function* resolveRows(
+  request: SourceStockPositionResolutionRequest,
+  rows: readonly RowKeys[],
+  owner: SourceStockPositionResolutionServices,
+): Effect.fn.Return<readonly RowResult[], ReadHandlerUnavailable> {
+  const asOf = DateTime.formatIso(yield* DateTime.now);
+  const found = yield* owner.findPolicy(request, asOf);
+  if (Option.isNone(found)) {
+    return rows.map(() => unresolved('POLICY_NOT_FOUND'));
+  }
+  const policy = found.value;
+  const requestedKeys = new Set<string>(rows.map(({ locationKey }) => locationKey));
+  const requested = policy.locations.filter(({ locationKey }) => requestedKeys.has(locationKey));
+  if (requested.length === 0) {
+    return rows.map(() => unresolved('LOCATION_NOT_ALLOWED'));
+  }
+  const itemKeys = distinct(rows.map(({ itemKey }) => itemKey));
+  const correlations = yield* owner.findCorrelations(
+    policy,
+    [
+      ...requested.map(({ locationKey: value }) => ({ identifierKind: 'LOCATION' as const, value })),
+      ...itemKeys.map((value) => ({ identifierKind: 'ITEM' as const, value })),
+    ],
+    asOf,
+  );
+  // One transaction holds one connection, so these reads run one after the other; each narrows the next.
+  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- One scoped SQL transaction serializes its statements; expires: 2027-03-31.
+  const activeLocationIds = yield* owner.findActiveLocationIds(
+    requested.map(({ stockLocationRef }) => stockLocationRef.resourceId),
+  );
+  const locations = authorizedLocations(requested, correlations, activeLocationIds);
+  const items = new Map(
+    itemKeys.map((itemKey, index) => [itemKey, correlatedItem(correlations[requested.length + index])] as const),
+  );
+  const stockItemIds = distinct(
+    [...items.values()].flatMap((item) => (Result.isSuccess(item) ? [item.success.resourceId] : [])),
+  );
+  const stockLocationIds = [...locations.values()].map(({ resourceId }) => resourceId);
+  const stockItems = locations.size === 0 ? [] : yield* owner.findItems(stockItemIds);
+  const positions =
+    stockItems.length === 0
+      ? []
+      : yield* owner.findPositions({
+          customerConfigurationId: policy.customerConfigurationId,
+          stockItemIds,
+          stockLocationIds,
+        });
+  const current = new Map<string, StockPosition>();
+  const ended = new Set<string>();
+  for (const position of positions) {
+    const { stockItemRef, stockLocationRef } = position.scope;
+    const key = positionKey(stockItemRef.resourceId, stockLocationRef.resourceId);
+    if (position.lifecycle === 'CURRENT') {
+      current.set(key, position);
+    } else {
+      ended.add(key);
+    }
+  }
+  const known: PolicyPositions = {
+    current,
+    ended,
+    items: new Map(stockItems.map((item) => [item.stockItemRef.resourceId, item])),
+  };
+  return rows.map(({ itemKey, locationKey }) => {
+    const stockLocationRef = locations.get(locationKey);
+    if (stockLocationRef === undefined) {
+      return unresolved('LOCATION_NOT_ALLOWED');
+    }
+    const item = items.get(itemKey) ?? unresolved('ITEM_NOT_PROVISIONED');
+    return Result.isSuccess(item)
+      ? positionResolution(policy, known, { stockItemRef: item.success, stockLocationRef })
+      : unresolved(item.failure);
+  });
+});
+
+const answered = (row: RowResult): SourceStockPositionRowResolution =>
+  Result.isSuccess(row) ? { _tag: 'RESOLVED', ...row.success } : { _tag: 'UNRESOLVED', reason: row.failure };
+
+/**
+ * Resolves stock rows' ERP keys to the exact Current Stock Positions the provisioning made: the policy that qualifies
+ * the keys, its allowed location for the location key, the ITEM correlation for the item key, and the Position of that
+ * Item at that Location. Every miss is a typed UNRESOLVED reason of its own row, never a guess.
  */
 export const sourceStockPositionResolutionHandler = Effect.fn('SourceStockPositionResolution.handle')(function* handle(
   request: SourceStockPositionResolutionRequest,
   context: { readonly services: SourceStockPositionResolutionServices },
 ) {
-  const resolve = Effect.gen(function* resolvePosition() {
-    const asOf = DateTime.formatIso(yield* DateTime.now);
-    const policy = yield* context.services.findPolicy(request, asOf);
-    if (Option.isNone(policy)) {
-      return unresolved('POLICY_NOT_FOUND');
-    }
-    const location = policy.value.locations.find(({ locationKey }) => locationKey === request.locationKey);
-    if (
-      location === undefined ||
-      !(yield* context.services.isLocationAllowed(policy.value, request.locationKey, asOf))
-    ) {
-      return unresolved('LOCATION_NOT_ALLOWED');
-    }
-    const correlations = yield* context.services.findItemCorrelations(request, asOf);
-    const [correlation] = correlations;
-    if (correlation === undefined) {
-      return unresolved('ITEM_NOT_PROVISIONED');
-    }
-    if (correlations.length !== 1) {
-      return unresolved('ITEM_CORRELATION_AMBIGUOUS');
-    }
-    const { target } = correlation;
-    if (!Schema.is(ExternalStockItemTargetSchema)(target)) {
-      return unresolved('ITEM_NOT_PROVISIONED');
-    }
-    if (yield* context.services.isItemRetired(target.ref)) {
-      return unresolved('STOCK_ITEM_RETIRED');
-    }
-    const position = yield* context.services.findPosition({
-      customerConfigurationId: policy.value.customerConfigurationId,
-      stockItemRef: target.ref,
-      stockLocationRef: location.stockLocationRef,
-      unitRef: policy.value.unitRef,
-    });
-    if (Result.isFailure(position)) {
-      return unresolved(position.failure);
-    }
-    const { lifecycle, onHand, ref, scope } = position.success;
-    if (lifecycle !== 'CURRENT') {
-      return unresolved('POSITION_NOT_CURRENT');
-    }
-    if (
-      computeCanonicalValueHash(onHand.ownerConfigurationRef) !==
-        computeCanonicalValueHash(policy.value.ownerConfigurationRef) ||
-      computeCanonicalValueHash(scope.unitRef) !== computeCanonicalValueHash(policy.value.unitRef)
-    ) {
-      return unresolved('POSITION_CONFIGURATION_MISMATCH');
-    }
-    return {
-      resultCount: 1,
-      value: {
-        _tag: 'RESOLVED',
-        policyRef: policy.value.policyRef,
-        positionRef: ref,
-        stockItemRef: target.ref,
-        stockLocationRef: location.stockLocationRef,
-      } satisfies SourceStockPositionResolutionResponse,
-    };
-  });
-  const { resultCount, value } = yield* resolve;
-  return { evidence: { resultCount }, result: value };
+  const { furtherRows } = request;
+  const rows = yield* resolveRows(request, [request, ...(furtherRows ?? [])], context.services);
+  const [own = unresolved('POLICY_NOT_FOUND'), ...further] = rows;
+  const result: SourceStockPositionResolutionResponse =
+    furtherRows === undefined ? answered(own) : { ...answered(own), furtherResolutions: further.map(answered) };
+  return { evidence: { resultCount: rows.filter(Result.isSuccess).length }, result };
 });
 
 const sourceStockPositionResolutionEntrypoint = defineTenantModuleEntrypoint({

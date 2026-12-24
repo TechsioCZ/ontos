@@ -1015,7 +1015,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
         const first = yield* addEmail(created.partyRef, contactSource, 'mail-g', 'first@example.invalid');
         const repeat = () =>
           addEmail(created.partyRef, contactSource, 'mail-g', 'first@example.invalid', 'mail-g-repeat');
-        expect(yield* repeat()).toMatchObject({ contactPointRef: first.contactPointRef, sourceUnchanged: true });
+        expect(yield* repeat()).toMatchObject({ contactPointRef: first.contactPointRef, sourceChanged: false });
         expect(yield* repeat()).toMatchObject({ contactPointRef: first.contactPointRef, sourceReplayed: true });
         const refused = () =>
           addEmail(created.partyRef, contactSource, 'mail-g', 'second@example.invalid', 'mail-g-refused').pipe(

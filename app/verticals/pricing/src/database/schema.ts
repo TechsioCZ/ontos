@@ -874,6 +874,13 @@ export const prices = pricingSchema.table.withRLS(
       table.basisQuantity,
       table.priceGroupSelector,
     ),
+    // Row-level security keeps the jsonb and numeric columns of the unique key out of index conditions. This leakproof
+    // hash of the same columns finds the exact key; every lookup still compares the columns themselves.
+    index('pricing_prices_identity_lookup_idx').on(
+      table.tenantId,
+      table.legalEntityId,
+      sql`pricing.price_identity_hash_v1(${table.catalogSelection}, ${table.channelId}, ${table.marketId}, ${table.currencyCode}, ${table.unitRef}, ${table.basisQuantity}, ${table.priceGroupSelector})`,
+    ),
     check(
       'pricing_prices_catalog_selection_ck',
       sql`jsonb_typeof(${table.catalogSelection}) = 'object' and jsonb_typeof(${table.catalogSelection}->'productRef') = 'object' and jsonb_typeof(${table.catalogSelection}->'variantRef') = 'object'`,
@@ -928,6 +935,12 @@ export const priceCandidateSetRoots = pricingSchema.table.withRLS(
       table.unitRef,
       table.basisQuantity,
       table.priceGroupSelector,
+    ),
+    // A Price and its root are inserted together under one creating invocation, which joins them by index.
+    index('pricing_price_candidate_set_roots_origin_idx').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.createdByActionInvocationId,
     ),
     check(
       'pricing_price_candidate_set_roots_catalog_ck',

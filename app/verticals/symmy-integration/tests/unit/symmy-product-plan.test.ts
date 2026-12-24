@@ -1045,6 +1045,55 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
+  it.effect('looks every price group fact up once for a unit of 128 priced products', () =>
+    Effect.gen(function* factsOnce() {
+      const unit = Array.from({ length: 128 }, (_, index) => index);
+      let read = 0;
+      const groups = unit.map((index) => ({
+        get code() {
+          read += 1;
+          return `list-${index}`;
+        },
+        priceGroupRef: { ...groupRef, resourceId: ref('', '', String(index)).resourceId },
+      }));
+      const rows = rowsOf(
+        ...unit.map((index) => product({}, [variant({ prices: [price({ priceGroupCode: `list-${index}` })] })])),
+      );
+      const plan = Option.getOrThrow(yield* build(rows, { groups }));
+      expect(read).toBe(unit.length);
+      expect(
+        unit.map(
+          (index) =>
+            priceRequestOf(effectOf(plan, `product-${index}-variant-0-price-0`, 'price-define'))?.identityKey
+              .priceGroupSelector,
+        ),
+      ).toEqual(groups.map(({ priceGroupRef }) => ({ kind: 'PRICE_GROUP', priceGroupRef })));
+    }),
+  );
+
+  it.effect('keeps the bytes of the plan of a mixed product: a plan is hashed and replayed', () =>
+    Effect.gen(function* sameBytes() {
+      const other = { ...groupRef, resourceId: '33333333-3333-4333-8333-000000000010' };
+      const rows = rowsOf(
+        product({ lifecycle: 'ACTIVE', localized: texts(2) }, [
+          variant({ localized: texts(1), prices: [price(), price({ priceGroupCode: 'wholesale' })], sku: 'A' }),
+          variant({ prices: [price({ priceGroupCode: 'wholesale' }), price({ priceGroupCode: 'unknown' })], sku: 'B' }),
+          variant({ prices: [price({ priceGroupCode: 'retail' })] }),
+        ]),
+        product({}, [variant({ prices: [price({ priceGroupCode: 'retail' })] })]),
+      );
+      const groups = [
+        { code: 'wholesale', priceGroupRef: groupRef },
+        { code: 'retail', priceGroupRef: other },
+        { code: 'wholesale', priceGroupRef: other },
+      ];
+      const plan = Option.getOrThrow(yield* build(rows, { groups }));
+      expect(yield* digest(JSON.stringify(plan))).toBe(
+        'e3d5be6d540c502092cb43c780431d6a8a00e0bd2b3e331b6c31fc79cb202afe',
+      );
+    }),
+  );
+
   it.effect('takes the route default for a missing scope or unit basis and reports a price it cannot name', () =>
     Effect.gen(function* defaults() {
       const rows = rowsOf(
@@ -1580,19 +1629,19 @@ describe('Symmy product plan size', () => {
     });
   });
 
-  it('accepts a product of 32 effects and rejects one of 33', () => {
-    const decode = decodeRows;
-    expect(Result.isSuccess(decode([product({}, [variant({ localized: texts(31) })])]))).toBe(true);
-    expect(Result.isFailure(decode([product({}, [variant({ localized: texts(32) })])]))).toBe(true);
-    expect(Result.isFailure(decode([product({ localized: texts(16) }, [variant({ localized: texts(16) })])]))).toBe(
-      true,
-    );
-  });
-
-  it('rejects a request that needs more than sixteen plan items', () => {
-    const decode = decodeRows;
-    expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => product())))).toBe(true);
-    const priced = Array.from({ length: 9 }, () => product({}, [variant({ prices: [price()] })]));
-    expect(Result.isFailure(decode(priced))).toBe(true);
+  it('refuses no product and no request by its size', () => {
+    expect(Result.isSuccess(decodeRows([product({}, [variant({ localized: texts(32) })])]))).toBe(true);
+    expect(
+      Result.isSuccess(
+        decodeRows([
+          product(
+            {},
+            Array.from({ length: 200 }, () => variant()),
+          ),
+        ]),
+      ),
+    ).toBe(true);
+    const priced = Array.from({ length: 129 }, () => product({}, [variant({ prices: [price()] })]));
+    expect(Result.isSuccess(decodeRows(priced))).toBe(true);
   });
 });

@@ -1,8 +1,9 @@
 import { executePriceGroupSourceAssociationsWithAuthorization } from '@app/price-group-catalog/api/client';
 import type { SymmyProductPriceGroupFacts, SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
-import { Effect, Option, Redacted } from 'effect';
+import { Effect, Redacted } from 'effect';
 
 import type { symmyUnavailableProblem, SymmyIngressProblem } from './contract.ts';
+import { findInOwnerPages, furtherOwnerPages, OWNER_PAGE_SIZE } from './owner-pages.ts';
 import {
   acquireSymmyReadAssertion,
   mapSymmyOwnerReadProblem,
@@ -37,14 +38,17 @@ export interface ProductBatchFactsInput {
  * code (its source association with the route's issuer, namespace and source route). A code no such list answers
  * to has no fact, and the price that names it ends unsupported instead of reaching an owner. Naming a code needs
  * the route to enroll the association read (403 without it).
+ *
+ * Several codes are read from the pages of the route's lists. The codes its first page does not answer are read one
+ * by one only when that takes no more reads than the pages left.
  */
 export const readSymmyProductPriceGroupFacts = Effect.fn('SymmyProductBatch.priceGroupFacts')(function* groupFacts(
   input: ProductBatchFactsInput,
   newRequestIdentifier: RequestIdentifier,
 ): Effect.fn.Return<SymmyProductPriceGroupFacts, SymmyIngressProblem> {
   const { admission, products, routeScope } = input;
-  const codes = namedPriceGroupCodes(products);
-  if (codes.length === 0) {
+  const named = namedPriceGroupCodes(products);
+  if (named.length === 0) {
     return [];
   }
   yield* requireRouteRead(
@@ -52,37 +56,53 @@ export const readSymmyProductPriceGroupFacts = Effect.fn('SymmyProductBatch.pric
     priceGroupModule,
     'pricing.price-group-catalog.api.price-group-source-associations',
   );
+  // A source record key has no surrounding blanks, so no list answers to a code that has them.
+  const codes = named.filter((code) => code === code.trim());
   const routeId = routeScope.sourceRouteId ?? routeScope.routeId;
-  const facts = yield* Effect.forEach(
-    codes.filter((code) => code === code.trim()),
-    Effect.fn('SymmyProductBatch.priceGroupFact')(function* readCode(code: string) {
-      const assertion = yield* acquireSymmyReadAssertion(admission, priceGroupCatalogAudience);
-      const page = yield* executePriceGroupSourceAssociationsWithAuthorization(
-        {
-          issuer: routeScope.issuerId,
-          limit: 2,
-          namespace: routeScope.sourceNamespace,
-          offset: 0,
-          recordKey: code,
-          routeId,
-        },
-        `Bearer ${Redacted.value(assertion.assertion)}`,
-        yield* newRequestIdentifier,
-        { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
-      ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
-      const [association] = page.associations;
-      return page.count === 1 &&
-        page.associations.length === 1 &&
-        association !== undefined &&
-        association.sourceCorrelation.recordKey === code &&
-        association.sourceCorrelation.issuer === routeScope.issuerId &&
-        association.sourceCorrelation.namespace === routeScope.sourceNamespace &&
-        association.sourceCorrelation.routeId === routeId &&
-        association.priceGroupRef.tenantId === routeScope.tenantId
-        ? Option.some({ code, priceGroupRef: association.priceGroupRef })
-        : Option.none();
-    }),
-    { concurrency: 4 },
-  );
-  return facts.flatMap((fact) => (Option.isSome(fact) ? [fact.value] : []));
+  const readAssociations = Effect.fn('SymmyProductBatch.priceGroupAssociations')(function* readAssociations(selection: {
+    readonly limit: number;
+    readonly offset: number;
+    readonly recordKey?: string;
+  }) {
+    const assertion = yield* acquireSymmyReadAssertion(admission, priceGroupCatalogAudience);
+    const { associations, count } = yield* executePriceGroupSourceAssociationsWithAuthorization(
+      { ...selection, issuer: routeScope.issuerId, namespace: routeScope.sourceNamespace, routeId },
+      `Bearer ${Redacted.value(assertion.assertion)}`,
+      yield* newRequestIdentifier,
+      { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
+    ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
+    return {
+      count,
+      entries: associations.flatMap(({ priceGroupRef, sourceCorrelation }) =>
+        sourceCorrelation.issuer === routeScope.issuerId &&
+        sourceCorrelation.namespace === routeScope.sourceNamespace &&
+        sourceCorrelation.routeId === routeId &&
+        priceGroupRef.tenantId === routeScope.tenantId
+          ? [[sourceCorrelation.recordKey, priceGroupRef] as const]
+          : [],
+      ),
+      size: associations.length,
+    };
+  });
+  const readCodes = (selected: readonly string[]) =>
+    Effect.forEach(selected, (code) => readAssociations({ limit: 2, offset: 0, recordKey: code }), {
+      concurrency: 4,
+    }).pipe(Effect.map((answers) => new Map(answers.flatMap(({ count, entries }) => (count === 1 ? entries : [])))));
+  const readPage = (offset: number) => readAssociations({ limit: OWNER_PAGE_SIZE, offset });
+  const findCodes = Effect.fn('SymmyProductBatch.priceGroupsOfCodes')(function* findCodes() {
+    if (codes.length <= 1) {
+      return yield* readCodes(codes);
+    }
+    const first = yield* readPage(0);
+    const answered = new Map(first.entries);
+    const missing = codes.filter((code) => !answered.has(code));
+    return missing.length <= furtherOwnerPages(first)
+      ? new Map([...answered, ...(yield* readCodes(missing))])
+      : yield* findInOwnerPages(first, readPage, new Set(codes));
+  });
+  const priceGroups = yield* findCodes();
+  return codes.flatMap((code) => {
+    const priceGroupRef = priceGroups.get(code);
+    return priceGroupRef === undefined ? [] : [{ code, priceGroupRef }];
+  });
 });
