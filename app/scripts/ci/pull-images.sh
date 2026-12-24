@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Pulls the given images at the same time (none given: the images of the Compose project in the current directory) and
 # reports each one's registry and seconds in the log and the job summary. A failed pull is retried once, after a pause:
-# public.ecr.aws refuses anonymous manifest requests above about one a second (measured 2026-12-24), and a pull makes
-# two or three. The summary keeps the first failure; a second one fails the step with docker's status.
+# registries refuse anonymous pulls now and then. Measured on 2026-12-24: Amazon's public mirror refused three of
+# thirteen integration jobs twice in a row from GitHub's runners ("Data limit exceeded"), so the official images come
+# from Docker Hub. The summary keeps the first failure; a second one fails the step with docker's status.
 set -euo pipefail
 export LC_ALL=C
 

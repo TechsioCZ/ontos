@@ -17,7 +17,7 @@ const privacySetHop = (entrypointKey: string) => {
       rule.entrypointKey === privacySetRead &&
       rule.sourceWorkloadKey === 'party.registry.source-read' &&
       rule.jobKey === 'integration.symmy.execute-symmy-job' &&
-      !('allowRecoverySource' in rule && rule.allowRecoverySource === true),
+      !('allowRecoverySource' in rule && rule.allowRecoverySource),
   );
   return { requirements, rules };
 };

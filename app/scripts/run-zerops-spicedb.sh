@@ -38,7 +38,7 @@ pull_image() {
   }
 }
 pull_image ghcr.io/authzed/spicedb:v1.57.0@sha256:a170d372c9f6b921bb6849064df6ca3566dd5b174882c1a2c4300c2ae1d60efd
-pull_image public.ecr.aws/docker/library/postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+pull_image docker.io/library/postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
 
 docker run --rm --network=host \
   -e SPICEDB_DATASTORE_ENGINE \
@@ -48,7 +48,7 @@ docker run --rm --network=host \
 schema_count="$(
   docker run --rm --network=host \
     -e SPICEDB_DATASTORE_CONN_URI \
-    public.ecr.aws/docker/library/postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5 sh -c \
+    docker.io/library/postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5 sh -c \
     'psql "$SPICEDB_DATASTORE_CONN_URI" --no-psqlrc --tuples-only --no-align --command "select count(*) from namespace_config"'
 )"
 

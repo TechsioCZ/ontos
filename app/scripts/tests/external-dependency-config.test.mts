@@ -6,10 +6,10 @@ import { expect, it } from 'effect-rstest';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const spiceDbImagePattern = /ghcr\.io\/authzed\/spicedb:v\d+\.\d+\.\d+@sha256:[a-f0-9]{64}/gu;
-const postgresImagePattern = /public\.ecr\.aws\/docker\/library\/postgres:\d+\.\d+-alpine@sha256:[a-f0-9]{64}/gu;
+const postgresImagePattern = /docker\.io\/library\/postgres:\d+\.\d+-alpine@sha256:[a-f0-9]{64}/gu;
 /** Every place that starts the service images: local and CI, the Zerops pull, and the Zerops start command. */
 const serviceImageFiles = ['docker-compose.yml', 'zerops.yaml', 'scripts/run-zerops-spicedb.sh'] as const;
-const postgresImage = 'public.ecr.aws/docker/library/postgres';
+const postgresImage = 'docker.io/library/postgres';
 /** Starts its container with --pull=never, so it needs the exact reference that docker-compose.yml pulled. */
 const postgresFixture =
   'verticals/commerce-customer-context/tests/integration/original-request-diagnostic-postgres.test.ts';
@@ -127,7 +127,7 @@ it.effect('pins every container image by digest on a registry other than Docker 
       ),
     );
     for (const image of references.flat()) {
-      expect(image).toMatch(/^(?:public\.ecr\.aws\/docker\/library|ghcr\.io)\/[\w./-]+:[\w.-]+@sha256:[a-f0-9]{64}$/u);
+      expect(image).toMatch(/^(?:docker\.io\/library|ghcr\.io)\/[\w./-]+:[\w.-]+@sha256:[a-f0-9]{64}$/u);
     }
   }).pipe(Effect.provide(NodeServices.layer)),
 );

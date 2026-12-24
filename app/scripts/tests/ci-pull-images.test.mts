@@ -8,7 +8,7 @@ import { expect, it } from 'effect-rstest';
 
 const SCRIPT = fileURLToPath(new URL('../ci/pull-images.sh', import.meta.url));
 const DIGEST = `sha256:${'a'.repeat(64)}`;
-const POSTGRES = `public.ecr.aws/docker/library/postgres:18.6-alpine@${DIGEST}`;
+const POSTGRES = `docker.io/library/postgres:18.6-alpine@${DIGEST}`;
 const SPICEDB = `ghcr.io/authzed/spicedb:v1.57.0@${DIGEST}`;
 
 /**
@@ -62,33 +62,29 @@ esac`,
 it('reports the registry and seconds of every Compose image', () => {
   const { output, pauses, pulls, status, summary } = pullImages(0, '');
   expect(status, output).toBe(0);
-  expect(pulls).toEqual([SPICEDB, POSTGRES]);
+  expect(pulls).toEqual([POSTGRES, SPICEDB]);
   expect(pauses).toEqual([]);
-  expect(output).toMatch(/Pulled docker\/library\/postgres:18\.6-alpine from public\.ecr\.aws in \d+\.\d s/u);
-  expect(summary).toMatch(
-    /\| docker\/library\/postgres:18\.6-alpine \| public\.ecr\.aws \| \d+\.\d \| 0 \| pulled \|/u,
-  );
+  expect(output).toMatch(/Pulled library\/postgres:18\.6-alpine from docker\.io in \d+\.\d s/u);
+  expect(summary).toMatch(/\| library\/postgres:18\.6-alpine \| docker\.io \| \d+\.\d \| 0 \| pulled \|/u);
   expect(summary).toMatch(/\| authzed\/spicedb:v1\.57\.0 \| ghcr\.io \| \d+\.\d \| 0 \| pulled \|/u);
 });
 
 it('retries a refused pull once after a pause and keeps the refusal in the summary', () => {
   const { output, pauses, pulls, status, summary } = pullImages(1, 'toomanyrequests: Rate exceeded');
   expect(status, output).toBe(0);
-  expect(pulls).toEqual([SPICEDB, POSTGRES, POSTGRES]);
+  expect(pulls).toEqual([POSTGRES, POSTGRES, SPICEDB]);
   expect(pauses).toHaveLength(1);
   expect(pauses[0]).toBeGreaterThanOrEqual(5);
-  expect(output).toContain(
-    '::warning::Pulling docker/library/postgres:18.6-alpine from public.ecr.aws failed with HTTP 429',
-  );
-  expect(summary).toMatch(/\| public\.ecr\.aws \| \d+\.\d \| 1 \| pulled; first attempt: HTTP 429 after \d+\.\d s \|/u);
+  expect(output).toContain('::warning::Pulling library/postgres:18.6-alpine from docker.io failed with HTTP 429');
+  expect(summary).toMatch(/\| docker\.io \| \d+\.\d \| 1 \| pulled; first attempt: HTTP 429 after \d+\.\d s \|/u);
 });
 
 it("fails with docker's status, the registry and the HTTP status after the second refusal", () => {
   const { output, pulls, status, summary } = pullImages(2, 'toomanyrequests: Rate exceeded');
   expect(status).toBe(29);
-  expect(pulls).toEqual([SPICEDB, POSTGRES, POSTGRES]);
+  expect(pulls).toEqual([POSTGRES, POSTGRES, SPICEDB]);
   expect(output).toMatch(
-    /::error title=Image pull failed::Pulling docker\/library\/postgres:18\.6-alpine from public\.ecr\.aws failed twice, last with HTTP 429 .*: toomanyrequests: Rate exceeded/u,
+    /::error title=Image pull failed::Pulling library\/postgres:18\.6-alpine from docker\.io failed twice, last with HTTP 429 .*: toomanyrequests: Rate exceeded/u,
   );
   expect(summary).toContain('**failed: HTTP 429**');
   expect(summary).toMatch(/\| ghcr\.io \| \d+\.\d \| 0 \| pulled \|/u);
@@ -98,18 +94,14 @@ it('names the HTTP status however docker words the failure, and says when there 
   for (const [image, message, expected] of [
     [
       POSTGRES,
-      'unexpected status from HEAD request to https://public.ecr.aws/v2/docker/library/postgres/manifests/x: 503 Service Unavailable',
-      'from public.ecr.aws failed twice, last with HTTP 503',
+      'unexpected status from HEAD request to https://registry-1.docker.io/v2/library/postgres/manifests/x: 503 Service Unavailable',
+      'from docker.io failed twice, last with HTTP 503',
     ],
+    [POSTGRES, 'received unexpected HTTP status: 502 Bad Gateway', 'from docker.io failed twice, last with HTTP 502'],
     [
       POSTGRES,
-      'received unexpected HTTP status: 502 Bad Gateway',
-      'from public.ecr.aws failed twice, last with HTTP 502',
-    ],
-    [
-      POSTGRES,
-      'dial tcp: lookup public.ecr.aws on 127.0.0.53:53: server misbehaving',
-      'from public.ecr.aws failed twice, last with no HTTP status',
+      'dial tcp: lookup registry-1.docker.io on 127.0.0.53:53: server misbehaving',
+      'from docker.io failed twice, last with no HTTP status',
     ],
     [
       'postgres:18.6-alpine',
